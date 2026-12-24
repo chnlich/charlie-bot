@@ -513,6 +513,7 @@ impl TaskExecutionAdapter {
     event[event_types::QUOTA_FAILOVER_SUMMARY] = json!(assembled.summary);
     let guard = store.control_lock().await;
     let event = store.append_control_fact(&guard, &meta.id, event).await?;
+    guard.release().await?;
     Ok((assembled.note, event))
   }
 
@@ -597,14 +598,17 @@ impl TaskExecutionAdapter {
       Some(parent) => Some(self.features.store.prime_aggregator(parent).await?),
       None => None,
     };
+    // Warm the shared history read outside the lock; the in-lock read answers from the warm cache.
+    let _ = self.features.store.load_all_facts_shared_sync(session_id)?;
     let (event, report, report_created) = {
       let guard = self.features.store.control_lock().await;
       let existing = self
         .features
         .store
-        .load_all_facts(session_id)?
-        .into_iter()
-        .find(|fact| fact.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()));
+        .load_all_facts_shared_sync(session_id)?
+        .iter()
+        .find(|fact| fact.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()))
+        .map(|event| event.as_ref().clone());
       let event = match existing {
         Some(event) => event,
         None => {
@@ -638,6 +642,7 @@ impl TaskExecutionAdapter {
       } else {
         (ChatEvent::Null, false)
       };
+      guard.release().await?;
       (event, result.0, result.1)
     };
     self.features.store.announce_appended_event(session_id, &event, epoch).await?;
@@ -755,32 +760,33 @@ impl TaskExecutionAdapter {
     let outcome = if run.pid.is_some() { "Turn failed" } else { "Turn did not start" };
     let event_id = control_events::stable_turn_launch_event_id(run_id, reason);
     let epoch = self.features.store.prime_aggregator(session_id).await?;
+    // Warm the shared history read outside the lock; the in-lock read answers from the warm cache.
+    let _ = self.features.store.load_all_facts_shared_sync(session_id)?;
     let event = {
-      let _guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock().await;
       if self
         .features
         .store
-        .load_all_facts(session_id)?
+        .load_all_facts_shared_sync(session_id)?
         .iter()
         .any(|event| event.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()))
       {
         return Ok(());
       }
-      self
-        .features
-        .store
-        .append_chat_event(
-          session_id,
-          json!({
-            "id": event_id,
-            "type": event_types::ERROR,
-            "source": "turn_launch",
-            (event_types::RUN_ID): run_id,
-            "content": format!("{outcome}: {reason}"),
-            "timestamp": UtcDateTime::now().to_isoformat_text(),
-          }),
-        )
-        .await?
+      let event = self.features.store.append_chat_event_locked(
+        &guard,
+        session_id,
+        json!({
+          "id": event_id,
+          "type": event_types::ERROR,
+          "source": "turn_launch",
+          (event_types::RUN_ID): run_id,
+          "content": format!("{outcome}: {reason}"),
+          "timestamp": UtcDateTime::now().to_isoformat_text(),
+        }),
+      )?;
+      guard.release().await?;
+      event
     };
     self.features.store.announce_appended_event(session_id, &event, epoch).await?;
     Ok(())

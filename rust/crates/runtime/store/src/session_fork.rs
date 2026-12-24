@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use charliebot_core::{event_types, fsutil, timefmt};
 use serde_json::json;
@@ -71,6 +71,25 @@ struct EloneCallbacks<'a> {
   source_archive: &'a dyn ReplacedSourceArchive,
 }
 
+/// A history spawn staged outside the control lock: the child's metadata and its chat log — the parent's
+/// `[0, end)` raw lines, the clone marker and the creation fact — written to a staging file beside the child's live
+/// log. `Store::commit_history_spawn` renames it into place; dropping an uncommitted value removes the staging file
+/// and the empty directories it made.
+struct PreparedHistorySpawn {
+  meta: SessionMetadata,
+  parent_session_dir: PathBuf,
+  session_dir: PathBuf,
+  staged_log: PathBuf,
+}
+
+impl Drop for PreparedHistorySpawn {
+  fn drop(&mut self) {
+    let _ = fs::remove_file(&self.staged_log);
+    let _ = fs::remove_dir(layout::data_dir(&self.session_dir));
+    let _ = fs::remove_dir(&self.session_dir);
+  }
+}
+
 impl Store {
   /// `SessionFork.fork_session`: copy the source's history up to `event_index` (all of it when `None`) into a new
   /// session. A closed parent task refuses the clone of a manager source before anything is written.
@@ -124,7 +143,9 @@ impl Store {
   }
 
   /// `TaskTreeManager.run_elone_replacement`: replace one manager source with its elone child under the control lock.
-  /// The steps run in order, and a failed step names the steps that completed in the log.
+  /// The steps run in order, and a failed step names the steps that completed in the log. The child's history copy
+  /// runs before the lock: appends only extend the source's log, so the staged `[0, end)` prefix stays valid, and a
+  /// recycle rewrite fails the copy the same way it did inside the lock.
   async fn run_elone_replacement(
     &self,
     source: &SessionMetadata,
@@ -133,11 +154,11 @@ impl Store {
     redelivery: &dyn CloseReportRedelivery,
     source_archive: &dyn ReplacedSourceArchive,
   ) -> StoreResult<SessionMetadata> {
+    let prepared = self.prepare_history_spawn(&source.id, Some(event_index), backend, "E").await?;
     let guard = self.control_lock().await;
     let mut completed = Vec::new();
     let callbacks = EloneCallbacks { redelivery, source_archive };
-    let result =
-      self.replace_source(&guard, source, event_index, backend, &callbacks, &mut completed).await;
+    let result = self.replace_source(&guard, source, prepared, &callbacks, &mut completed).await;
     if let Err(error) = &result {
       tracing::warn!(
         source_id = %source.id,
@@ -146,6 +167,7 @@ impl Store {
         "elone_replacement_failed"
       );
     }
+    guard.release().await?;
     result
   }
 
@@ -153,8 +175,7 @@ impl Store {
     &self,
     guard: &ControlGuard,
     source: &SessionMetadata,
-    event_index: i64,
-    backend: Option<&str>,
+    prepared: PreparedHistorySpawn,
     callbacks: &EloneCallbacks<'_>,
     completed: &mut Vec<&'static str>,
   ) -> StoreResult<SessionMetadata> {
@@ -165,7 +186,7 @@ impl Store {
     completed.push("validated the source");
     self.redeliver_subtree_close_reports(guard, &source.id, callbacks.redelivery).await?;
     completed.push("redelivered the subtree's undelivered close reports");
-    let new_meta = self.spawn_with_history(&source.id, Some(event_index), backend, "E").await?;
+    let new_meta = self.commit_history_spawn(prepared).await?;
     completed.push("published the new node");
     self.move_source_children(&source.id, &new_meta.id).await?;
     completed.push("moved the source's child tasks");
@@ -259,7 +280,8 @@ impl Store {
   }
 
   /// `SessionFork._spawn_with_history`: create a manager session whose chat log opens with the parent's raw event lines
-  /// for `[0, end)`, then the `clone_start` marker, then the child's creation fact.
+  /// for `[0, end)`, then the `clone_start` marker, then the child's creation fact. The copy stages outside the
+  /// control lock and `commit_history_spawn` publishes the node.
   async fn spawn_with_history(
     &self,
     parent_id: &str,
@@ -267,6 +289,22 @@ impl Store {
     backend: Option<&str>,
     name_prefix: &str,
   ) -> StoreResult<SessionMetadata> {
+    let prepared = self.prepare_history_spawn(parent_id, event_index, backend, name_prefix).await?;
+    self.commit_history_spawn(prepared).await
+  }
+
+  /// Stage one history spawn outside the control lock: read the parent's metadata and event count, build the child's
+  /// metadata, and write the child's log — the parent's raw `[0, end)` lines, the `clone_start` marker and the
+  /// creation fact — to a staging file beside the child's live log. Appends only extend the source's log, so the
+  /// staged prefix stays valid until `commit_history_spawn`; a recycle rewrite of the source's log fails the copy
+  /// here, before any node exists.
+  async fn prepare_history_spawn(
+    &self,
+    parent_id: &str,
+    event_index: Option<i64>,
+    backend: Option<&str>,
+    name_prefix: &str,
+  ) -> StoreResult<PreparedHistorySpawn> {
     let parent = self.get_session(parent_id).await?.ok_or_else(session_not_found)?;
     let count = self.get_chat_event_count_sync(parent_id)?;
     let end = match event_index {
@@ -324,17 +362,35 @@ impl Store {
     // The child log is born whole: the prefix, the marker and the creation fact land through one atomic stream.
     let tail =
       format!("{}{}", ndjson::encode_line(&clone_event), ndjson::encode_line(&created_event));
-    self.write_history_file(&self.chat_events_path(&meta.id), parent_id, end, &tail)?;
+    let staged_log = layout::data_dir(&session_dir).join(format!(".chat_events.spawn-{}", meta.id));
+    self.write_history_file(&staged_log, parent_id, end, &tail)?;
+    Ok(PreparedHistorySpawn {
+      meta,
+      parent_session_dir: self.session_dir(parent_id),
+      session_dir,
+      staged_log,
+    })
+  }
+
+  /// Publish a staged history spawn: rename its log into place, save the metadata, copy the runtime's fork files,
+  /// and announce the node. The in-lock work is one rename; everything else ran in `prepare_history_spawn`.
+  async fn commit_history_spawn(
+    &self,
+    mut prepared: PreparedHistorySpawn,
+  ) -> StoreResult<SessionMetadata> {
+    let live_log = self.chat_events_path(&prepared.meta.id);
+    fs::rename(&prepared.staged_log, &live_log)
+      .map_err(|error| crate::path_error(&live_log, error))?;
     {
-      let _session_guard = self.lock_for(&meta.id).await;
-      self.save_metadata_locked(&mut meta, false)?;
+      let _session_guard = self.lock_for(&prepared.meta.id).await;
+      self.save_metadata_locked(&mut prepared.meta, false)?;
     }
-    self.invalidate_tree_index_session(&meta.id);
-    self.runtime_hooks.copy_on_fork(&self.session_dir(parent_id), &session_dir)?;
+    self.invalidate_tree_index_session(&prepared.meta.id);
+    self.runtime_hooks.copy_on_fork(&prepared.parent_session_dir, &prepared.session_dir)?;
     // A contribution's copy lands after the metadata write, so a poll between the two re-probes the copied files.
-    sidebar_state::mark_sidebar_dirty(&meta.id);
-    self.broadcast_task_tree_changed(&meta.id).await?;
-    Ok(meta)
+    sidebar_state::mark_sidebar_dirty(&prepared.meta.id);
+    self.broadcast_task_tree_changed(&prepared.meta.id).await?;
+    Ok(prepared.meta.clone())
   }
 
   /// `SessionFork._write_history_file_sync`: write the parent's raw lines `[0, end)` and then `tail` into `path`.

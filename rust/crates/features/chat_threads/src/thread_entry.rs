@@ -694,7 +694,7 @@ async fn send_reply(
     });
     let epoch = features.store.prime_aggregator(session_id).await?;
     let event = {
-      let _guard = features.store.control_lock().await;
+      let guard = features.store.control_lock().await;
       let stored = features.store.stored_event_sync(session_id, event_id)?;
       if let Some(existing) = charliebot_store::control_events::replay_request_event(
         stored.iter(),
@@ -704,9 +704,12 @@ async fn send_reply(
         text,
         None,
       )? {
+        guard.release().await?;
         return Ok(reply_receipt(&existing, &operator_only_links, platform));
       }
-      features.store.append_chat_event(session_id, event).await?
+      let event = features.store.append_chat_event_locked(&guard, session_id, event)?;
+      guard.release().await?;
+      event
     };
     features.store.announce_appended_event(session_id, &event, epoch).await?;
     event
@@ -762,7 +765,7 @@ async fn persist_request_event(
   let event_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
   let epoch = features.store.prime_aggregator(session_id).await?;
   let event = {
-    let _guard = features.store.control_lock().await;
+    let guard = features.store.control_lock().await;
     let stored = features.store.stored_event_sync(session_id, &event_id)?;
     let request_fields = Value::Object(fields.clone());
     if let Some(existing) = charliebot_store::control_events::replay_request_event(
@@ -773,13 +776,16 @@ async fn persist_request_event(
       content,
       Some(&request_fields),
     )? {
+      guard.release().await?;
       return Ok(existing.into());
     }
     let mut event = json!({"id": event_id, (event_types::REQUEST_ID): request_id, "type": event_type, "content": content});
     for (key, value) in fields {
       event[key] = value;
     }
-    features.store.append_chat_event(session_id, event).await?
+    let event = features.store.append_chat_event_locked(&guard, session_id, event)?;
+    guard.release().await?;
+    event
   };
   features.store.announce_appended_event(session_id, &event, epoch).await?;
   Ok(event)

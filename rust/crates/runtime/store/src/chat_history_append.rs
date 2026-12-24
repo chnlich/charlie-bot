@@ -7,8 +7,10 @@ use std::sync::Arc;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::chat_events::append_event;
+use crate::append_sync::SyncTicket;
+use crate::chat_events::append_event_unsynced;
 use crate::compact::CompactValue;
+use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::history_change::HistoryChangeCheck;
 use crate::history_version::ChatHistoryVersion;
@@ -18,17 +20,34 @@ use crate::read_memos::{FileSignature, ends_with_newline, file_signature, stampe
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
-  /// Append one event, injecting its id and an ISO 8601 timestamp when absent.
+  /// Append one event, injecting its id and an ISO 8601 timestamp when absent. The event's data sync runs after the
+  /// write; the call returns once that sync completed, so an acknowledged append is durable.
   pub async fn append_chat_event(
     &self,
     session_id: &str,
     mut event: Value,
   ) -> StoreResult<ChatEvent> {
-    Ok(
-      self
-        .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
-        .expect("an unguarded append always writes"),
-    )
+    let (event, ticket) = self
+      .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
+      .expect("an unguarded append always writes");
+    self.wait_append_sync(ticket)?;
+    Ok(event)
+  }
+
+  /// Append one event while the caller holds the tree-wide control lock. The call returns before the line is on disk,
+  /// so the lock is not held across the fsync; the caller releases the guard with [`ControlGuard::release`] before it
+  /// reports success.
+  pub fn append_chat_event_locked(
+    &self,
+    guard: &ControlGuard,
+    session_id: &str,
+    mut event: Value,
+  ) -> StoreResult<ChatEvent> {
+    self.require_control_guard(guard)?;
+    let (event, _) = self
+      .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
+      .expect("an unguarded append always writes");
+    Ok(event)
   }
 
   /// Append an event only while its checked history snapshot still holds. The check and append share the session's
@@ -39,9 +58,15 @@ impl Store {
     mut event: Value,
     expected: &ChatHistoryVersion,
   ) -> StoreResult<Option<ChatEvent>> {
-    self.append_chat_event_checked(session_id, &mut event, |store| {
-      Ok(store.chat_history_version_sync(session_id)? == *expected)
-    })
+    let Some((event, ticket)) =
+      self.append_chat_event_checked(session_id, &mut event, |store| {
+        Ok(store.chat_history_version_sync(session_id)? == *expected)
+      })?
+    else {
+      return Ok(None);
+    };
+    self.wait_append_sync(ticket)?;
+    Ok(Some(event))
   }
 
   /// Append an event unless a relevant event landed since `expected`. Events that `is_relevant` rejects may land in
@@ -56,20 +81,52 @@ impl Store {
   where
     F: FnMut(&ChatEvent) -> bool,
   {
-    self.append_chat_event_checked(session_id, &mut event, |store| {
-      let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
-      Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
-    })
+    let Some((event, ticket)) =
+      self.append_chat_event_checked(session_id, &mut event, |store| {
+        let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
+        Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
+      })?
+    else {
+      return Ok(None);
+    };
+    self.wait_append_sync(ticket)?;
+    Ok(Some(event))
   }
 
-  /// Append under the session's event-cache lock, after `admit` approves the history under that same lock.
+  /// [`Store::append_chat_event_locked`], unless a relevant event landed since `expected`.
+  pub fn append_chat_event_if_history_unchanged_locked<F>(
+    &self,
+    guard: &ControlGuard,
+    session_id: &str,
+    mut event: Value,
+    expected: &ChatHistoryVersion,
+    is_relevant: F,
+  ) -> StoreResult<Option<ChatEvent>>
+  where
+    F: FnMut(&ChatEvent) -> bool,
+  {
+    self.require_control_guard(guard)?;
+    let appended = self.append_chat_event_checked(session_id, &mut event, |store| {
+      let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
+      Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
+    })?;
+    Ok(appended.map(|(event, _)| event))
+  }
+
+  /// Wait for a deferred append's data sync off the async workers, as the write's own sync used to run.
+  fn wait_append_sync(&self, ticket: SyncTicket) -> StoreResult<()> {
+    off_worker(|| ticket.wait()).map_err(|error| StoreError::new(error.to_string()))
+  }
+
+  /// Append under the session's event-cache lock, after `admit` approves the history under that same lock. The line's
+  /// data sync defers to the returned [`SyncTicket`]; the caller owns its wait.
   fn append_chat_event_checked(
     &self,
     session_id: &str,
     event: &mut Value,
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
-  ) -> StoreResult<Option<ChatEvent>> {
-    off_worker(|| -> StoreResult<Option<ChatEvent>> {
+  ) -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
+    off_worker(|| -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
       let object =
         event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
       if !object.contains_key("id") {
@@ -88,10 +145,12 @@ impl Store {
       #[cfg(any(test, feature = "write-faults"))]
       self.fail_chat_append(session_id, event, &path)?;
       let before = file_signature(&path)?.map(|(_, signature)| signature);
-      let appended = append_event(&path, event);
+      // The write runs under the session's event-cache lock and the file's sync write lock, so tickets on this path
+      // are in file order. Its fsync defers to the returned ticket.
+      let appended = self.append_syncs.append(&path, || append_event_unsynced(&path, event));
       // The count moves after every attempt: an append whose sync fails can still have written its line.
       self.note_history_change();
-      let line_bytes = appended?;
+      let (line_bytes, ticket) = appended?;
       self.record_appended_line_count(&path, before, line_bytes)?;
       let mut compact = ChatEvent::from_value(event);
       let mut cached_events = None;
@@ -138,7 +197,7 @@ impl Store {
       {
         crate::sidebar_state::mark_sidebar_dirty(session_id);
       }
-      Ok(Some(compact))
+      Ok(Some((compact, ticket)))
     })
   }
 

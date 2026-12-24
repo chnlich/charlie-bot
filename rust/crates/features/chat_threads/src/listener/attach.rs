@@ -194,12 +194,12 @@ async fn release_listener(
 /// Append one listener `system` event to the session under the control guard, and announce it.
 async fn listener_event(
   store: &Store,
-  _guard: &ControlGuard,
+  guard: &ControlGuard,
   session_id: &str,
   epoch: u64,
   record: Value,
 ) -> Result<(), ThreadReplyError> {
-  let event = store.append_chat_event(session_id, record).await?;
+  let event = store.append_chat_event_locked(guard, session_id, record)?;
   store.announce_appended_event(session_id, &event, epoch).await?;
   Ok(())
 }
@@ -325,7 +325,7 @@ pub async fn attach(
     }),
   };
   listener_event(store, &guard, session_id, epoch, arrival).await?;
-  drop(guard);
+  guard.release().await?;
 
   if let Some(previous_name) = left_previous {
     cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, previous_name)?).await?;
@@ -363,7 +363,7 @@ pub async fn remove(handles: &Arc<Handles>, session_id: &str) -> Result<Value, T
   let withdrawn =
     release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
       .await?;
-  drop(guard);
+  guard.release().await?;
   cancel_wakes(handles, session_id, &wake_prefix_of(&handles.features, name)?).await?;
   mark_sidebar_dirty(session_id);
   Ok(json!({"withdrawn_messages": withdrawn}))

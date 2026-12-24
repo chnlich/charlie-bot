@@ -17,10 +17,6 @@ A change to a web page takes its screenshots and serve trial from landing.md's W
 
 ## Topics
 
-- Topic: `Store::control_lock` holds queue every internal write for tens of seconds. Goal: p99 lock wait under 1 s
-  under the same disk pressure. The `slow_control_lock` task owns step 1 (the log line and the list of slow work);
-  moving slow work out of the lock follows from its records. Do not split the lock without the owner's approval.
-
 Rank topics by the user's wait in seconds: page topics use the page-load interval, and GET-route topics use
 slow-network transfer time. Byte-class and ratio-class scenarios in the poor-network bench do not rank. The bench's
 verdict decides whether a round whose change can affect one of those scenarios takes it as a topic.

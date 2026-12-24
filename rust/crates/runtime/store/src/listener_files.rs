@@ -202,7 +202,7 @@ mod tests {
   #[tokio::test]
   async fn listener_file_round_trips_and_lists_by_place_key() {
     let home = tempfile::tempdir().expect("a scratch home");
-    let lock = crate::control::ControlLock::new(uuid::Uuid::nil());
+    let lock = crate::control::ControlLock::new(uuid::Uuid::nil(), Default::default());
     let guard = lock.lock().await;
     write_listener(home.path(), "slack", "T1-C2-1700000000.000100", &sample("s-a"), &guard)
       .expect("writes");

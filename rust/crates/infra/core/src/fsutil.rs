@@ -190,11 +190,37 @@ pub fn is_sibling_name(name: &OsStr) -> bool {
 /// starts. A process killed mid-write can still leave a partial line; the newline rule puts the next record on a line
 /// of its own.
 pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
-  append_line_locked(path, line, mode)
+  append_line_inner(path, line, mode, true)
     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
-fn append_line_locked(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
+/// [`append_line`] without the data sync: the line is written and the call returns before its data reaches the disk.
+/// The caller owns durability through [`sync_data`], whose fsync covers every line written before it. A failed write
+/// still rolls the file back to its pre-append length.
+pub fn append_line_unsynced(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
+  append_line_inner(path, line, mode, false)
+    .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+/// Sync the data of the file at `path` to disk. An fsync on any descriptor of the file covers every write to it,
+/// including writes other processes made, so a caller that deferred its appends' syncs can confirm them all with one
+/// call. The error names the file.
+pub fn sync_data(path: &Path) -> std::io::Result<()> {
+  File::open(path)
+    .and_then(|file| file.sync_data())
+    .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+/// Truncate the file at `path` to `len` bytes under its exclusive lock, and sync the new length.
+pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
+  let file = OpenOptions::new().write(true).open(path)?;
+  let file =
+    Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
+  file.set_len(len)?;
+  file.sync_data()
+}
+
+fn append_line_inner(path: &Path, line: &[u8], mode: u32, sync: bool) -> std::io::Result<usize> {
   let file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
   let mut file =
     Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
@@ -216,7 +242,9 @@ fn append_line_locked(path: &Path, line: &[u8], mode: u32) -> std::io::Result<us
   } else {
     line
   };
-  if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_data()) {
+  let written = file.write_all(bytes);
+  let synced = if sync { written.and_then(|()| file.sync_data()) } else { written };
+  if let Err(error) = synced {
     return Err(roll_back_append(&file, before, error));
   }
   Ok(bytes.len())

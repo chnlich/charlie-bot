@@ -606,7 +606,7 @@ impl TaskExecutionAdapter {
       let guard = self.features.store.control_lock().await;
       // The source id is derived from the run, so the report's stable id dedupes every later wait report of this run.
       let source = ChatEvent::from(json!({ "id": control_events::stable_run_wait_id(&run.id) }));
-      self
+      let out = self
         .dispatch
         .deliver_child_report_locked(
           &guard,
@@ -617,7 +617,9 @@ impl TaskExecutionAdapter {
           Some(&[format!("{RUN_REF_PREFIX}{}", run.id)]),
           Some(parent),
         )
-        .await?
+        .await?;
+      guard.release().await?;
+      out
     };
     if created {
       self.features.store.announce_appended_event(parent, &report, parent_epoch).await?;

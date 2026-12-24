@@ -30,6 +30,11 @@ impl TaskExecutionAdapter {
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
+    let _run_lists = store.hold_session_run_lists(session_id);
+    // Warm the activity memo and the session's run listing outside the lock; the in-lock reads answer
+    // from them, and a run-record write drops the kept listing so the in-lock read stays current.
+    let _ = store.task_state(session_id);
+    let _ = store.list_run_records_sync(session_id);
     let guard = store.control_lock().await;
     if store.task_state(session_id)? != "open" {
       return Ok(());
@@ -44,11 +49,12 @@ impl TaskExecutionAdapter {
       .filter(|run| run.kind != RunKind::ConditionsCheck)
       .filter_map(|run| run.backend.clone())
       .collect::<HashSet<_>>();
+    guard.release().await?;
+    // Reviewer selection probes the backends, which is slow work: it runs outside the lock.
     let (backend, model, _tried) =
       match self.select_reviewer(session_id, work_run, &[], &used_backends).await? {
         ReviewerBackendDecision::Selected(selection) => selection,
         ReviewerBackendDecision::Unavailable { reason } => {
-          drop(guard);
           let reason = format!("no reviewer backend could run the check: {reason}");
           return self
             .complete_work(meta, work_run, None, conditions_check::delivery(Err(reason), None))
@@ -68,6 +74,14 @@ impl TaskExecutionAdapter {
       worktree_path: work_run.worktree_path.clone(),
       ..worker_run_record(session_id, &run_id, "", None)
     };
+    // The selection ran outside the lock, so the open-state and no-check-yet checks repeat inside it.
+    let guard = store.control_lock().await;
+    if store.task_state(session_id)? != "open" {
+      return Ok(());
+    }
+    if store.list_run_records_sync(session_id)?.iter().any(|run| is_check_of(run, &work_run.id)) {
+      return Ok(());
+    }
     store
       .register_run_locked(
         &guard,
@@ -76,7 +90,7 @@ impl TaskExecutionAdapter {
         Some(&format!("conditions check of work run {}", work_run.id)),
       )
       .await?;
-    drop(guard);
+    guard.release().await?;
     self.launch(session_id, &run_id)?;
     Ok(())
   }

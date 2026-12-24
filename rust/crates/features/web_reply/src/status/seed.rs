@@ -52,7 +52,8 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
   features.store.update_task_slot_fields_locked(&guard, &meta.id, OWNER, values).await?;
   features
     .store
-    .persist_and_broadcast(
+    .persist_and_broadcast_locked(
+      &guard,
       &meta.id,
       json!({
         "type": WEB_STATUS,
@@ -62,6 +63,6 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
       }),
     )
     .await?;
-  drop(guard);
+  guard.release().await?;
   Ok(())
 }

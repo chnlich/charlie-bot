@@ -148,6 +148,7 @@ pub(super) async fn replay_followups_with_records(
                 RunOutcome::new(RunOutcomeKind::Interrupted),
               )
               .await?;
+            guard.release().await?;
           }
           if outcome.is_some() || run.pid.is_none() {
             tracing::warn!(

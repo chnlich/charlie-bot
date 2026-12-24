@@ -35,7 +35,7 @@ pub struct ReleasedPlace<'a> {
 /// the new session already holds is not copied again, so a retry adds no duplicate.
 pub async fn release_waiting_inputs(
   store: &Store,
-  _guard: &ControlGuard,
+  guard: &ControlGuard,
   from_session: &str,
   place: &ReleasedPlace<'_>,
   inputs: &[Value],
@@ -57,14 +57,14 @@ pub async fn release_waiting_inputs(
     event_types::INPUT_IDS: input_ids,
   });
   let mut appended = Vec::with_capacity(inputs.len() + 1);
-  appended.push(store.append_chat_event(from_session, record).await?);
+  appended.push(store.append_chat_event_locked(guard, from_session, record)?);
   if let Some((to, _)) = place.to {
     for input in inputs {
       let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
       if store.stored_event_sync(to, id)?.is_some() {
         continue;
       }
-      appended.push(store.append_chat_event(to, input.clone()).await?);
+      appended.push(store.append_chat_event_locked(guard, to, input.clone())?);
     }
   }
   Ok(appended)

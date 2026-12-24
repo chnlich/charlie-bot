@@ -90,9 +90,9 @@ pub async fn register(
   };
   listener_files::write_listener(&home, platform.name, &key, &file, &guard)?;
   let record = listener_record(event_types::LISTENER_ATTACHED, &label);
-  let event = features.store.append_chat_event(session_id, record).await?;
+  let event = features.store.append_chat_event_locked(&guard, session_id, record)?;
+  guard.release().await?;
   features.store.announce_appended_event(session_id, &event, epoch).await?;
-  drop(guard);
   mark_sidebar_dirty(session_id);
   Ok(target)
 }
@@ -138,9 +138,9 @@ impl StartedDm {
     listener_files::remove_listener(&home, self.platform, &self.key, &guard)?;
     self.withdrawn = true;
     let record = listener_record(event_types::LISTENER_REMOVED, &label);
-    let event = features.store.append_chat_event(session_id, record).await?;
+    let event = features.store.append_chat_event_locked(&guard, session_id, record)?;
+    guard.release().await?;
     features.store.announce_appended_event(session_id, &event, epoch).await?;
-    drop(guard);
     mark_sidebar_dirty(session_id);
     Ok(())
   }

@@ -694,9 +694,9 @@ impl Store {
 
   /// Return the run whose terminal fact has the latest timestamp, or `None` before any finish.
   pub fn last_ended_run_id(&self, session_id: &str) -> StoreResult<Option<String>> {
-    let events = self.load_all_facts(session_id)?;
+    let events = self.load_all_facts_shared_sync(session_id)?;
     let mut fact_times = HashMap::<String, UtcDateTime>::new();
-    for event in &events {
+    for event in events.iter() {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_FINISHED) {
         continue;
       }
@@ -950,6 +950,9 @@ impl Store {
     pid: u32,
     pid_start: &str,
   ) -> StoreResult<RunRecord> {
+    // Warm the node's run facts outside the lock; the in-lock read answers from the memo while
+    // the session's history and records generations are unchanged.
+    self.node_state(session_id)?;
     let guard = self.control_lock().await;
     let mut run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
@@ -973,7 +976,7 @@ impl Store {
     run.pid_start = Some(pid_start.to_string());
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
-    drop(guard);
+    guard.release().await?;
     Ok(run)
   }
 
@@ -987,7 +990,7 @@ impl Store {
     run.pid_start = None;
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
-    drop(guard);
+    guard.release().await?;
     Ok(run)
   }
 
@@ -1217,7 +1220,7 @@ impl Store {
       run.held_since = Some(UtcDateTime::now());
       self.write_run_record(session_id, &run)?;
     }
-    drop(guard);
+    guard.release().await?;
     Ok(())
   }
 
@@ -1233,6 +1236,11 @@ impl Store {
     run_id: &str,
     reason: &str,
   ) -> StoreResult<StopRequest> {
+    // Warm the node's run facts and the run listing outside the lock; the in-lock reads answer
+    // from the memo and the held listing while the session's generations are unchanged.
+    self.node_state(session_id)?;
+    let _run_lists = self.hold_session_run_lists(session_id);
+    self.list_run_records_sync(session_id)?;
     let run;
     {
       let guard = self.control_lock().await;
@@ -1242,11 +1250,13 @@ impl Store {
         // A run that a SIGTERM ended before its continuation exists is still open to one: its stop
         // is recorded here, so the continuation check under the control lock sees it. The process
         // has ended, so nothing is signalled.
-        let continuable = self.outside_stop_continuable_outcome(session_id, &run, outcome)?;
+        let runs = self.list_run_records_sync(session_id)?;
+        let continuable = self.outside_stop_continuable_outcome(&run, outcome, &runs)?;
         if continuable {
           self
             .write_stop_request_fact_locked(&guard, session_id, run_id, reason, &facts.runs)
             .await?;
+          guard.release().await?;
           return Ok(StopResult {
             run_id: run_id.to_string(),
             stop_requested: true,
@@ -1262,6 +1272,7 @@ impl Store {
       self
         .append_stop_request_with_facts_locked(&guard, session_id, run_id, reason, &facts.runs)
         .await?;
+      guard.release().await?;
     }
     if run.pid.is_none() {
       return Ok(StopResult { run_id: run_id.to_string(), stop_requested: true, outcome: None });
@@ -1382,6 +1393,7 @@ impl Store {
           RunOutcome::new(RunOutcomeKind::Interrupted),
         )
         .await?;
+      guard.release().await?;
       let facts = self.node_state(session_id)?;
       let outcome = facts.runs.terminal_outcome(&run.id)?;
       return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome });

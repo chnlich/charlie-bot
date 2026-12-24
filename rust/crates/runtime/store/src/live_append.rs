@@ -46,6 +46,38 @@ where
   Ok(Some(event))
 }
 
+/// [`append_and_announce_if_history_unchanged`] while the caller holds the control lock: the append's data sync
+/// defers to the guard's [`crate::ControlGuard::release`], so the lock is not held across the fsync.
+pub async fn append_and_announce_if_history_unchanged_locked<F>(
+  store: &Arc<Store>,
+  guard: &crate::ControlGuard,
+  session_id: &str,
+  event: Value,
+  expected: &ChatHistoryVersion,
+  is_relevant: F,
+) -> StoreResult<Option<ChatEvent>>
+where
+  F: FnMut(&ChatEvent) -> bool,
+{
+  let _event_guard = store.event_lock(session_id).await;
+  let Some(mut event) = store.append_chat_event_if_history_unchanged_locked(
+    guard,
+    session_id,
+    event,
+    expected,
+    is_relevant,
+  )?
+  else {
+    return Ok(None);
+  };
+  store.stamp_event_index(session_id, &mut event)?;
+  match store.live_aggregator(session_id) {
+    Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
+    None => spawn_build(Arc::clone(store), session_id),
+  }
+  Ok(Some(event))
+}
+
 /// Announce `event`, which the caller appended under the control lock. `live_epoch` is the answer that
 /// [`Store::live_aggregator_epoch`] gave before the append.
 ///

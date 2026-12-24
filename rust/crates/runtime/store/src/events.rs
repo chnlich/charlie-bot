@@ -109,14 +109,14 @@ pub struct SharedChatEventRange {
 
 impl Store {
   /// Append one control fact while the caller holds the tree-wide control lock, then notify the sidebar of its type.
+  /// The fact's data sync defers to the guard's [`ControlGuard::release`].
   pub async fn append_control_fact(
     &self,
     guard: &ControlGuard,
     session_id: &str,
     event: Value,
   ) -> StoreResult<ChatEvent> {
-    self.require_control_guard(guard)?;
-    let event = self.append_chat_event(session_id, event).await?;
+    let event = self.append_chat_event_locked(guard, session_id, event)?;
     self.notify_task_tree_changed(session_id).await;
     Ok(event)
   }
@@ -667,6 +667,20 @@ impl Store {
     let mut cache = lock(&cache_entry, "session event cache mutex");
     *cache = None;
     lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
+  }
+
+  /// Drop every parsed log after a failed fsync rolled lines back, since a cached list can still hold them.
+  pub(crate) fn drop_caches_after_sync_failure(&self) {
+    let failures = self.append_syncs.failures();
+    if self.sync_failures_applied.swap(failures, Ordering::AcqRel) == failures {
+      return;
+    }
+    let sessions =
+      lock(&self.events_cache, "event cache mutex").keys().cloned().collect::<Vec<_>>();
+    for session_id in sessions {
+      self.clear_chat_events_cache(&session_id);
+    }
+    self.invalidate_tree_index();
   }
 
   /// Count one live-history change: a write this store attempted, or one a caller announced by clearing the parsed cache.

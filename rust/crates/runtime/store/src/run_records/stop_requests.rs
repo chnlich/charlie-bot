@@ -17,7 +17,10 @@ impl Store {
     let run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     match facts.runs.terminal_outcome(run_id)? {
-      Some(outcome) => self.outside_stop_continuable_outcome(session_id, &run, outcome),
+      Some(outcome) => {
+        let runs = self.list_run_records_sync(session_id)?;
+        self.outside_stop_continuable_outcome(&run, outcome, &runs)
+      }
       None => Ok(false),
     }
   }
@@ -27,18 +30,16 @@ impl Store {
   /// retry closes the window.
   pub(super) fn outside_stop_continuable_outcome(
     &self,
-    session_id: &str,
     run: &RunRecord,
     outcome: RunOutcomeKind,
+    runs: &[RunRecord],
   ) -> StoreResult<bool> {
     let sigterm_exit = run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code));
     if outcome != RunOutcomeKind::Failed || !sigterm_exit {
       return Ok(false);
     }
-    let retried = self
-      .list_run_records_sync(session_id)?
-      .iter()
-      .any(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()));
+    let retried =
+      runs.iter().any(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()));
     Ok(!retried)
   }
 

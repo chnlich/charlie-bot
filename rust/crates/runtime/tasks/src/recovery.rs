@@ -807,6 +807,7 @@ async fn reconcile_node_state(
         store.ensure_prompt_changed_fact_locked(&guard, session_id, &locked_meta, scope).await?;
       }
     }
+    guard.release().await?;
     steps.end("ensure_prompt_changed_fact");
   }
 

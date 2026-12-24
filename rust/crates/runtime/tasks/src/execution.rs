@@ -441,6 +441,7 @@ impl TaskExecutionAdapter {
           scheduled = Some(key);
         }
       }
+      guard.release().await?;
     }
     if let Some((meta, intent)) = switch_intent {
       match self.record_turn_start_switch(&meta, &run_id, &intent).await {
@@ -677,7 +678,7 @@ impl TaskExecutionAdapter {
               run_id,
               "manager_finish_already_recorded"
             );
-            drop(guard);
+            guard.release().await?;
             return Ok(true);
           }
           let stop_requested = features.store.run_stop_requested(&session_id, &run_id)?;
@@ -697,7 +698,7 @@ impl TaskExecutionAdapter {
             .store
             .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())
             .await?;
-          drop(guard);
+          guard.release().await?;
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.

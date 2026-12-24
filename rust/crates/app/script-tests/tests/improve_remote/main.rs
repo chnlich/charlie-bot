@@ -15,13 +15,13 @@ mod side_binary;
 mod trim;
 mod world;
 
-use std::fs;
-use std::io::Write as _;
+use std::fs::{self, File, Permissions};
+use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -30,9 +30,12 @@ use charliebot_backends::drivers::claude_code::test_support::default_backend;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{BackendLifecycle, LaunchArgs, RemoteLaunch};
 use charliebot_services::child_env::AgentBaseEnvironment;
-use charliebot_shell_harness::{self as harness, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use charliebot_store::run_records::RunKind;
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
+use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use world::{
@@ -45,7 +48,7 @@ use world::{
 /// The prompt the server writes to the launcher's standard input for a plain-text run.
 const PROMPT: &str = "Improve one topic in the performance direction.\nReply with the word OK.\n";
 
-fn stderr(run: &harness::Run) -> String {
+fn stderr(run: &Run) -> String {
   run.stderr.clone()
 }
 
@@ -71,8 +74,8 @@ fn branch_tip(world: &World, repo: &Path, branch: &str) -> String {
 }
 
 /// A process that works in `clone`, as a round's worker does, so the clone's checked-out branch is live.
-fn clone_process(clone: &Path) -> std::process::Child {
-  let process = std::process::Command::new("bash")
+fn clone_process(clone: &Path) -> Child {
+  let process = Command::new("bash")
     .arg("-c")
     .arg("exec sleep 30")
     .current_dir(clone)
@@ -281,7 +284,7 @@ fn the_round_receives_claudes_arguments_with_the_launch_directory_paths() {
     .iter()
     .position(|argument| argument == "--append-system-prompt-file")
     .unwrap_or_else(|| panic!("no --append-system-prompt-file in {received:?}"));
-  let copied = std::path::Path::new(&received[position + 1]);
+  let copied = Path::new(&received[position + 1]);
   assert!(copied.starts_with(world.remote_home.join("improve/launch")), "{received:?}");
   assert_eq!(
     copied.file_name().map(|name| name.to_string_lossy().into_owned()),
@@ -315,7 +318,7 @@ fn the_prompt_on_the_launchers_standard_input_reaches_the_remote_claude() {
   env.insert("FAKE_CLAUDE_STDIN".to_string(), world.claude_stdin.display().to_string());
   // The launcher's standard input is a file here, as the server's pipe is in production. Every process that inherits
   // it shares one offset, so a process that reads the prompt before the round's own ssh leaves that ssh nothing.
-  let stdin = fs::File::open(&prompt).expect("open the prompt");
+  let stdin = File::open(&prompt).expect("open the prompt");
   let mut command = world.launcher_command(&env);
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -340,7 +343,7 @@ fn local_round_record(world: &World) -> Option<String> {
 }
 
 /// A claude round whose turns end before the final report: the first turn names its session and writes no report.
-fn round_with_reportless_claude(world: &World, report: &str) -> harness::Run {
+fn round_with_reportless_claude(world: &World, report: &str) -> Run {
   let prompt = world.sandbox.root().join("prompt.txt");
   fs::write(&prompt, PROMPT).expect("the prompt");
   let mut env = world.env();
@@ -349,7 +352,7 @@ fn round_with_reportless_claude(world: &World, report: &str) -> harness::Run {
   env.insert("FAKE_CLAUDE_SESSION".to_string(), "synthetic-claude-session".to_string());
   let mut arguments = world.agent_arguments();
   arguments.extend(["--session-id".to_string(), "synthetic-claude-session".to_string()]);
-  let stdin = fs::File::open(&prompt).expect("open the prompt");
+  let stdin = File::open(&prompt).expect("open the prompt");
   harness::run_with_stdin(&mut world.launcher_command_for(&env, &arguments), Stdio::from(stdin))
 }
 
@@ -406,14 +409,14 @@ const SETTLED_ITEMS_SECTION: &str = "### Settled items\n\n- The transient toast 
 
 /// Launches one round with `prompt` on its standard input and returns the run and the settled.md that claude saw in
 /// the round's launch directory, when there was one. The prompt that claude received is at `world.claude_stdin`.
-fn launch_with_prompt(world: &World, prompt: &str) -> (harness::Run, Option<String>) {
+fn launch_with_prompt(world: &World, prompt: &str) -> (Run, Option<String>) {
   let prompt_file = world.sandbox.root().join("prompt.txt");
   fs::write(&prompt_file, prompt).expect("the prompt");
   let settled = world.sandbox.root().join("claude-settled.md");
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_STDIN".to_string(), world.claude_stdin.display().to_string());
   env.insert("FAKE_CLAUDE_SETTLED".to_string(), settled.display().to_string());
-  let stdin = fs::File::open(&prompt_file).expect("open the prompt");
+  let stdin = File::open(&prompt_file).expect("open the prompt");
   let mut command = world.launcher_command(&env);
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   let received =
@@ -491,7 +494,7 @@ fn launch_with_skill_roots(world: &World, instructions: &str, prompt: &str) -> (
   let mut env = world.env();
   env.insert("FAKE_CLAUDE_INSTRUCTIONS".to_string(), recorded.display().to_string());
   env.insert("FAKE_CLAUDE_STDIN".to_string(), world.claude_stdin.display().to_string());
-  let stdin = fs::File::open(&prompt_file).expect("open the prompt");
+  let stdin = File::open(&prompt_file).expect("open the prompt");
   let mut command = world.launcher_command(&env);
   let run = harness::run_with_stdin(&mut command, Stdio::from(stdin));
   assert_eq!(run.code, 0, "{}", run.describe());
@@ -586,7 +589,7 @@ fn a_round_worker_whose_parent_is_a_cron_session_still_runs_over_ssh() {
 }
 
 /// The in-flight list's run from `cwd`.
-fn run_inflight_list_from(world: &World, env: &harness::Env, cwd: &Path) -> harness::Run {
+fn run_inflight_list_from(world: &World, env: &Env, cwd: &Path) -> Run {
   let mut command = harness::command("bash", env);
   command
     .arg(world.repo.join("dev/improve/inflight-files.sh"))
@@ -595,12 +598,7 @@ fn run_inflight_list_from(world: &World, env: &harness::Env, cwd: &Path) -> harn
   harness::run(&mut command)
 }
 
-fn run_launcher_from(
-  world: &World,
-  env: &harness::Env,
-  cwd: &Path,
-  arguments: &[String],
-) -> harness::Run {
+fn run_launcher_from(world: &World, env: &Env, cwd: &Path, arguments: &[String]) -> Run {
   let mut command = harness::command("bash", env);
   command.arg(world.launcher()).args(arguments).current_dir(cwd);
   harness::run(&mut command)
@@ -966,8 +964,7 @@ fn the_agent_box_stamps_its_prepare_and_env_spans_before_the_send() {
 #[ignore = "integration"]
 fn the_launch_keeps_the_live_sessions_the_tree_lists_in_the_evidence_directory() {
   let world = World::new();
-  let page =
-    |items: serde_json::Value| serde_json::json!({"items": items, "next_cursor": null}).to_string();
+  let page = |items: Value| serde_json::json!({"items": items, "next_cursor": null}).to_string();
   fs::write(
     world.live_tree.join("roots.json"),
     page(serde_json::json!([
@@ -1128,9 +1125,9 @@ fn the_round_side_environment_matches_the_base_revisions_golden() {
   assert_eq!(run.code, 0, "{}", run.describe());
   let env = world.claude_environment();
   let sandbox = world.sandbox.root().display().to_string();
-  let launch = regex::Regex::new(r"\d{8}T\d{6}Z-\d+-\d+").expect("the launch id pattern");
-  let scope = regex::Regex::new(r"scope\.[A-Za-z0-9]{8}").expect("the scope name pattern");
-  let commit = regex::Regex::new(r"[0-9a-f]{40}").expect("the commit pattern");
+  let launch = Regex::new(r"\d{8}T\d{6}Z-\d+-\d+").expect("the launch id pattern");
+  let scope = Regex::new(r"scope\.[A-Za-z0-9]{8}").expect("the scope name pattern");
+  let commit = Regex::new(r"[0-9a-f]{40}").expect("the commit pattern");
   let mut lines = Vec::new();
   for name in [
     "CHARLIEBOT_HOME",
@@ -1646,17 +1643,12 @@ const MAIN_FILE: &str = "dev/leak-patterns.sh";
 /// The run of the runner's `--in-scope` form alone, with the stub improve-sandbox that records the scope's variables and
 /// the Codex home. The scope writes the review's login into the launch's review directory, and the round's credentials
 /// file under `CHARLIEBOT_HOME`, which the run exports as the round's profile home.
-fn run_in_scope(world: &World, launch_id: &str, kind: &str) -> harness::Run {
+fn run_in_scope(world: &World, launch_id: &str, kind: &str) -> Run {
   run_in_scope_with(world, launch_id, kind, &[])
 }
 
 /// [`run_in_scope`] with `extra` variables set over its environment, such as a `PATH` that names a stub.
-fn run_in_scope_with(
-  world: &World,
-  launch_id: &str,
-  kind: &str,
-  extra: &[(&str, String)],
-) -> harness::Run {
+fn run_in_scope_with(world: &World, launch_id: &str, kind: &str, extra: &[(&str, String)]) -> Run {
   run_in_scope_for(world, launch_id, FOCUS_DIRECTION, kind, extra)
 }
 
@@ -1667,7 +1659,7 @@ fn run_in_scope_for(
   direction: &str,
   kind: &str,
   extra: &[(&str, String)],
-) -> harness::Run {
+) -> Run {
   harness::run(&mut in_scope_command(world, launch_id, direction, kind, extra))
 }
 
@@ -1678,7 +1670,7 @@ fn in_scope_command(
   direction: &str,
   kind: &str,
   extra: &[(&str, String)],
-) -> std::process::Command {
+) -> Command {
   let env = in_scope_env(world, launch_id, direction, extra);
   // The start runs in a scope of its own: the leftover-review check reads the cgroup of its own process, and a review's
   // move into the round cgroup needs the user manager's cgroup tree.
@@ -1697,12 +1689,7 @@ fn in_scope_command(
 const SCOPE_HANDOVER: &str = "2026-12-18T07:12:56.000Z 1797575576000000000 0.42";
 
 /// The environment of the in-scope run of `direction` for `launch_id`. `extra` overrides any of it.
-fn in_scope_env(
-  world: &World,
-  launch_id: &str,
-  direction: &str,
-  extra: &[(&str, String)],
-) -> harness::Env {
+fn in_scope_env(world: &World, launch_id: &str, direction: &str, extra: &[(&str, String)]) -> Env {
   let launch = world.stage_launch(launch_id);
   // The launcher always sends a review record with the member's, so a launch with no records gets the gateway
   // member's and the gateway review's. A test that stages other records keeps them.
@@ -1719,7 +1706,7 @@ fn in_scope_env(
     &bin.join("improve-sandbox"),
     format!("#!/usr/bin/env bash\n{SCOPE_ENV_STUB}"),
   );
-  let mut env = harness::Env::new();
+  let mut env = Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("IMPROVE_DIRECTION".to_string(), direction.to_string());
   env.insert("IMPROVE_SCRATCH_ROOT".to_string(), world.scratch_root.display().to_string());
@@ -1813,8 +1800,8 @@ fn write_event_log(world: &World, name: &str, lines: &[String]) -> PathBuf {
 }
 
 /// Runs the skill check of `dev/improve/skill-reads.sh` over each of `events`, against the round's `skills` directory.
-fn skill_check(skills: &Path, events: &[&Path]) -> harness::Run {
-  let mut env = harness::Env::new();
+fn skill_check(skills: &Path, events: &[&Path]) -> Run {
+  let mut env = Env::new();
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
   let mut command = harness::command("bash", &env);
   command.arg(harness::repo_root().join("dev/improve/skill-reads.sh")).arg(skills).args(events);
@@ -2149,13 +2136,13 @@ fn a_failed_removal_of_an_earlier_round_entry_stops_the_round_with_its_path() {
   // A directory without write permission keeps its file: no removal can unlink it, so the earlier round's entry stays.
   fs::create_dir_all(&locked).expect("an earlier round's directory");
   fs::write(locked.join("held.txt"), "held").expect("an earlier round's file");
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500))
+  fs::set_permissions(&locked, Permissions::from_mode(0o500))
     .expect("the directory's write permission goes");
 
   let run = run_in_scope_for(&world, "20261202T090000Z-1-330", REFUSAL_DIRECTION, "claude", &[]);
   let agent_ran = world.sandbox.root().join("scope-env.txt").exists();
   // The sandbox removes its directories when the test ends, and a directory left without write permission would stay.
-  let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+  let _ = fs::set_permissions(&locked, Permissions::from_mode(0o700));
 
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(
@@ -2290,7 +2277,7 @@ fn a_round_that_ends_mid_trial_leaves_no_trial_tree_and_no_serve_unit() {
 fn process_ended(pid: u32) -> bool {
   match fs::read_to_string(format!("/proc/{pid}/stat")) {
     Ok(stat) => stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+    Err(error) if error.kind() == ErrorKind::NotFound => true,
     Err(error) => panic!("cannot read the stat of process {pid}: {error}"),
   }
 }
@@ -2504,7 +2491,7 @@ fn a_codex_member_without_its_login_exits_7_before_any_input_is_sent() {
 
 /// A process of this user that runs with CHARLIEBOT_HOME set to a host profile home, as a CharlieBot server on the host
 /// would. It ends when the value drops.
-struct ProfileHomeUser(std::process::Child);
+struct ProfileHomeUser(Child);
 
 impl ProfileHomeUser {
   fn start(profile_home: &Path) -> Self {
@@ -2600,7 +2587,7 @@ fn a_round_without_its_pinned_browser_exits_7_naming_the_build_and_starts_no_sco
 
 /// The assertion that the launcher refused a launch with exit 7 before it sent any input, and that stderr
 /// names `needle`.
-fn assert_refused_before_input(world: &World, run: &harness::Run, needle: &str) {
+fn assert_refused_before_input(world: &World, run: &Run, needle: &str) {
   assert_eq!(run.code, 7, "{}", run.describe());
   assert!(stderr(run).contains(needle), "the refusal does not name {needle}: {}", run.describe());
   assert!(
@@ -2612,7 +2599,7 @@ fn assert_refused_before_input(world: &World, run: &harness::Run, needle: &str) 
 
 /// The assertion that the runner refused a round with exit 7, that stderr names `needle`, and that the round
 /// started no scope and no agent.
-fn assert_refused_before_start(world: &World, run: &harness::Run, needle: &str) {
+fn assert_refused_before_start(world: &World, run: &Run, needle: &str) {
   assert_eq!(run.code, 7, "{}", run.describe());
   assert!(stderr(run).contains(needle), "the refusal does not name {needle}: {}", run.describe());
   assert!(
@@ -2837,7 +2824,7 @@ fn a_partly_copied_evidence_directory_completes_on_the_next_copy() {
 }
 
 /// The time a file's status last changed, as `(seconds, nanoseconds)`.
-fn status_change_time(path: &std::path::Path) -> (i64, i64) {
+fn status_change_time(path: &Path) -> (i64, i64) {
   let metadata = fs::metadata(path).expect("the local evidence's metadata");
   (metadata.ctime(), metadata.ctime_nsec())
 }
@@ -2854,13 +2841,13 @@ fn improve_evidence_section(enabled: bool) -> String {
 }
 
 /// Set the modification time of every entry under `root`, and of `root` itself, to `when`.
-fn age_tree(root: &Path, when: std::time::SystemTime) {
+fn age_tree(root: &Path, when: SystemTime) {
   if root.is_dir() {
     for entry in fs::read_dir(root).expect("the tree to age") {
       age_tree(&entry.expect("a tree entry").path(), when);
     }
   }
-  fs::File::open(root)
+  File::open(root)
     .expect("the entry to age")
     .set_modified(when)
     .expect("the aged modification time");
@@ -3043,7 +3030,7 @@ fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
   fs::write(round.join("fresh.txt"), "fresh\n").expect("the round's fresh file");
   age_tree(&round, days_ago(10));
   // A file rewritten in place renews that file, not the directory that holds it.
-  set_change_time(&round.join("fresh.txt"), std::time::SystemTime::now());
+  set_change_time(&round.join("fresh.txt"), SystemTime::now());
 
   let run = world.run(&world.env());
 
@@ -3324,7 +3311,7 @@ fn no_key_value_reaches_an_ssh_argument_or_any_file_but_the_credentials_file() {
 
 /// The assertion that the launcher refused a launch with exit 8 before it sent any input: the login's token has less
 /// life than a round needs, and stderr names the login and says no round started.
-fn assert_short_before_input(world: &World, run: &harness::Run, login: &Path) {
+fn assert_short_before_input(world: &World, run: &Run, login: &Path) {
   assert_eq!(run.code, 8, "{}", run.describe());
   let message = stderr(run);
   assert!(
@@ -3693,7 +3680,7 @@ fn a_wrapper_of_another_launch_of_the_direction_refuses_the_start() {
   fs::create_dir_all(&launch).expect("the live wrapper's launch directory");
   fs::write(launch.join("remote-runner.sh"), "#!/usr/bin/env bash\nsleep 30\n")
     .expect("the wrapper script");
-  let mut env = harness::Env::new();
+  let mut env = Env::new();
   env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
   let mut command = harness::command("bash", &env);
   command.arg(launch.join("remote-runner.sh")).args([launch_id, DIRECTION, "commit", "claude"]);
@@ -3855,12 +3842,8 @@ fn two_launches_prepared_at_once_keep_their_own_member_records_and_the_review_ke
 }
 
 /// Start `--prepare` for one launch with its records on standard input, and return the running child.
-fn prepare_in_background(
-  world: &World,
-  launch_id: &str,
-  records: &[(&str, &str)],
-) -> std::process::Child {
-  let mut env = harness::Env::new();
+fn prepare_in_background(world: &World, launch_id: &str, records: &[(&str, &str)]) -> Child {
+  let mut env = Env::new();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   env.insert("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string());
   let mut command = harness::command("bash", &env);
@@ -4426,8 +4409,7 @@ fn an_active_scope_with_a_live_round_still_refuses_with_status_5() {
   env.insert("FAKE_SCOPE_CGROUP".to_string(), cgroup.display().to_string());
   let run = world.run(&env);
   // The leader's `sleep` survives a lone kill of the bash that started it: stop the children first.
-  let _ =
-    std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
+  let _ = Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
   leader.kill().expect("kill the leader");
   let _ = leader.wait();
   assert_eq!(run.code, 5, "{}", run.describe());
@@ -4538,8 +4520,8 @@ fn a_termed_wrapper_ends_its_scope_and_leaves_no_process() {
     .expect("the remote-runner wrapper process");
 
   // The signal goes through kill(2), not the external `kill`, whose parser drops digits of a negative operand.
-  let wrapper = nix::unistd::Pid::from_raw(i32::try_from(wrapper_pid).expect("a pid fits i32"));
-  nix::sys::signal::kill(wrapper, nix::sys::signal::Signal::SIGTERM)
+  let wrapper = Pid::from_raw(i32::try_from(wrapper_pid).expect("a pid fits i32"));
+  nix::sys::signal::kill(wrapper, Signal::SIGTERM)
     .unwrap_or_else(|error| panic!("kill -TERM {wrapper_pid} failed: {error}"));
 
   let start = Instant::now();
@@ -4909,13 +4891,13 @@ fn a_dropped_connection_whose_round_left_no_status_exits_9_and_names_the_launch(
 
 /// A fake live round of `direction`: a leader whose command line the runner's round state reads, beside the
 /// launch directory that command line names. The caller stops the leader after the run.
-fn spawn_live_round(world: &World, direction: &str) -> std::process::Child {
+fn spawn_live_round(world: &World, direction: &str) -> Child {
   let launch_id = "20261103T120000Z-9-900";
   let launch = world.remote_home.join("improve/launch").join(launch_id);
   fs::create_dir_all(&launch).expect("the live round's launch directory");
   fs::write(launch.join("remote-runner.sh"), "#!/usr/bin/env bash\nsleep 30\n")
     .expect("the leader script");
-  let mut env = harness::Env::new();
+  let mut env = Env::new();
   env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
   let mut command = harness::command("bash", &env);
   command.arg(launch.join("remote-runner.sh")).args(["--in-scope", launch_id, direction]);
@@ -4924,9 +4906,8 @@ fn spawn_live_round(world: &World, direction: &str) -> std::process::Child {
 
 /// The stop of a leader that [`spawn_live_round`] started: the children first, since a lone kill of the
 /// bash that started them leaves them running.
-fn stop_live_round(leader: &mut std::process::Child) {
-  let _ =
-    std::process::Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
+fn stop_live_round(leader: &mut Child) {
+  let _ = Command::new("pkill").args(["-KILL", "-P", &leader.id().to_string()]).status();
   leader.kill().expect("stop the fake round's leader");
   let _ = leader.wait();
 }
@@ -5325,7 +5306,7 @@ fn a_process_in_another_directions_clone_keeps_its_checked_out_branchs_paths() {
   world.git(&clone, &["commit", "-q", "-m", "synthetic live topic"]);
   fs::write(clone.join("dirty.md"), "changed\n").expect("the uncommitted change");
   // No ux round runs, but a process works in the clone, as a round's worker does.
-  let mut process = std::process::Command::new("bash")
+  let mut process = Command::new("bash")
     .arg("-c")
     .arg("exec sleep 30")
     .current_dir(&clone)
@@ -5393,7 +5374,7 @@ fn an_other_directions_unreachable_origin_does_not_stop_the_round_and_every_clon
   fs::write(unreachable.join("committed.md"), "topic\n").expect("the committed file");
   world.git(&unreachable, &["add", "-A"]);
   world.git(&unreachable, &["commit", "-q", "-m", "synthetic live topic"]);
-  let mut process = std::process::Command::new("bash")
+  let mut process = Command::new("bash")
     .arg("-c")
     .arg("exec sleep 30")
     .current_dir(&unreachable)
@@ -5481,11 +5462,11 @@ fn a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref
   );
   // The pack must hold the commit's own objects: origin's rewritten topic does not reach them, so the claim check
   // could not read them from origin.
-  let pack = fs::File::open(world.claude_local_only.join(format!("{tip}.pack")))
+  let pack = File::open(world.claude_local_only.join(format!("{tip}.pack")))
     .expect("the local-only pack of the stale branch");
   let scratch = world.sandbox.dir("pack-check");
   world.git(&scratch, &["init", "-q", "--bare"]);
-  let status = std::process::Command::new("git")
+  let status = Command::new("git")
     .arg("-C")
     .arg(&scratch)
     .args(["index-pack", "--stdin"])
@@ -5660,7 +5641,7 @@ fn a_round_reads_and_runs_the_kit_of_its_charliebots_commit_when_origin_main_is_
 }
 
 /// Runs the round's wrapper, `remote-runner.sh`, on a launch staged under `launch_id`, with the arguments the start sends.
-fn run_round_wrapper(world: &World, launch_id: &str) -> harness::Run {
+fn run_round_wrapper(world: &World, launch_id: &str) -> Run {
   let mut env = world.env();
   env.insert("HOME".to_string(), world.remote_home.display().to_string());
   let mut command = world::scoped_command(&env);
@@ -5872,7 +5853,7 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
       .expect("the leak patterns");
     fs::create_dir_all(world.round_tmpdir(direction)).expect("the round's TMPDIR");
     let records = world.sandbox.dir(&format!("records-{direction}"));
-    let mut env = harness::Env::new();
+    let mut env = Env::new();
     env.insert("HOME".to_string(), world.remote_home.display().to_string());
     env.insert("IMPROVE_SCRATCH_ROOT".to_string(), world.scratch_root.display().to_string());
     env.insert(
@@ -5926,7 +5907,7 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     commands.push(command);
   }
 
-  let runs: Vec<harness::Run> = std::thread::scope(|scope| {
+  let runs: Vec<Run> = std::thread::scope(|scope| {
     commands
       .iter_mut()
       .map(|command| scope.spawn(move || harness::run(command)))
@@ -5966,7 +5947,7 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
     );
     assert_eq!(
       fs::read_link(runner_bin.join(tool)).expect("the runner's tool link"),
-      std::path::PathBuf::from(format!("{tool}-{commit}")),
+      PathBuf::from(format!("{tool}-{commit}")),
       "a round's {tool} link names another commit"
     );
   }
@@ -6156,7 +6137,7 @@ fn an_unowned_worktree_keeps_a_path_that_main_deleted() {
 
 /// One task lifecycle state written to the profile home's task store, and the task's row in the live server's tree. The
 /// owner lookup reads the tree for the open tasks, so the row carries the state the store gives the task.
-fn write_task_state(world: &World, task_id: &str, open: bool) -> std::path::PathBuf {
+fn write_task_state(world: &World, task_id: &str, open: bool) -> PathBuf {
   let session_dir = world.profile_home.join(format!("sessions/{task_id}"));
   fs::create_dir_all(session_dir.join("data")).expect("the task session directory");
   let metadata = serde_json::json!({"id": task_id});
@@ -6177,9 +6158,8 @@ fn write_task_state(world: &World, task_id: &str, open: bool) -> std::path::Path
 /// children, so the owner lookup reads the task as a root that is open or closed.
 fn publish_tree_row(world: &World, task_id: &str, open: bool) {
   let roots = world.live_tree.join("roots.json");
-  let page: serde_json::Value =
-    serde_json::from_str(&fs::read_to_string(&roots).expect("the live roots"))
-      .expect("the live roots JSON");
+  let page: Value = serde_json::from_str(&fs::read_to_string(&roots).expect("the live roots"))
+    .expect("the live roots JSON");
   let mut items = page["items"].as_array().expect("the live roots list").clone();
   items.retain(|item| item["id"] != task_id);
   items.push(serde_json::json!({
@@ -6193,7 +6173,7 @@ fn publish_tree_row(world: &World, task_id: &str, open: bool) {
 }
 
 /// A run record that links one task to its worktree. Its end time does not set the task state.
-fn write_run_record(world: &World, task_id: &str, run_id: &str, worktree: &std::path::Path) {
+fn write_run_record(world: &World, task_id: &str, run_id: &str, worktree: &Path) {
   let run_dir = world.profile_home.join(format!("sessions/{task_id}/data/runs/{run_id}"));
   fs::create_dir_all(&run_dir).expect("the run record directory");
   let record = serde_json::json!({
@@ -6207,7 +6187,7 @@ fn write_run_record(world: &World, task_id: &str, run_id: &str, worktree: &std::
 
 /// A task record that links one worktree to its owning session, as the store's `threads/` records do.
 /// The session's run records may be gone with the session they belong to.
-fn write_task_record(world: &World, owner_id: &str, thread_id: &str, worktree: &std::path::Path) {
+fn write_task_record(world: &World, owner_id: &str, thread_id: &str, worktree: &Path) {
   let record_dir = world.profile_home.join(format!("sessions/{owner_id}/threads/{thread_id}"));
   fs::create_dir_all(&record_dir).expect("the task record directory");
   let record = serde_json::json!({
@@ -6363,7 +6343,7 @@ fn a_stale_worktree_branch_is_not_local_only_when_origin_contains_its_commit() {
 }
 
 /// One landed branch with dirty, staged and untracked paths, as a task worktree can hold after its commits land.
-fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
+fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> PathBuf {
   let checkout = fixture_checkout(world, name);
   world.git(
     &world.repo,
@@ -6393,16 +6373,12 @@ fn landed_worktree_with_uncommitted_state(world: &World, name: &str) -> std::pat
 
 /// The checkout of a fixture branch named `name`. The prefix makes the directory name the server gives a task's
 /// worktree, so a `task-<seconds>-<tag>` name is a worktree that a run record with a `<tag>` run id can name.
-fn fixture_checkout(world: &World, name: &str) -> std::path::PathBuf {
+fn fixture_checkout(world: &World, name: &str) -> PathBuf {
   world.sandbox.root().join(format!("charliebot-{name}"))
 }
 
 /// One unlanded branch with one committed path, committed at `when`, and nothing uncommitted.
-fn committed_worktree_at(
-  world: &World,
-  name: &str,
-  when: std::time::SystemTime,
-) -> std::path::PathBuf {
+fn committed_worktree_at(world: &World, name: &str, when: SystemTime) -> PathBuf {
   let checkout = fixture_checkout(world, name);
   world.git(
     &world.repo,
@@ -6426,21 +6402,21 @@ fn committed_worktree_at(
 }
 
 /// One unlanded branch with both a committed path and a dirty path.
-fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> std::path::PathBuf {
+fn unlanded_worktree_with_uncommitted_state(world: &World, name: &str) -> PathBuf {
   let checkout = committed_worktree_at(world, name, days_ago(0));
   fs::write(checkout.join("dirty.md"), "uncommitted\n").expect("the uncommitted change");
   checkout
 }
 
 /// A git date for `when`, in the form `GIT_AUTHOR_DATE` takes.
-fn git_date(when: std::time::SystemTime) -> String {
+fn git_date(when: SystemTime) -> String {
   let seconds =
     when.duration_since(std::time::UNIX_EPOCH).expect("a time after the epoch").as_secs();
   format!("@{seconds} +0000")
 }
 
 /// The in-flight list's run out of its checkout, as the launcher does.
-fn run_inflight_list_with_env(world: &World, env: &harness::Env) -> harness::Run {
+fn run_inflight_list_with_env(world: &World, env: &Env) -> Run {
   let mut command = harness::command("bash", env);
   command
     .arg(world.repo.join("dev/improve/inflight-files.sh"))
@@ -6448,7 +6424,7 @@ fn run_inflight_list_with_env(world: &World, env: &harness::Env) -> harness::Run
   harness::run(&mut command)
 }
 
-fn run_inflight_list(world: &World) -> harness::Run {
+fn run_inflight_list(world: &World) -> Run {
   run_inflight_list_with_env(world, &world.env())
 }
 
@@ -6610,7 +6586,7 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
   let checkout = unlanded_worktree_with_uncommitted_state(&world, name);
   write_task_state(&world, "task-with-process", false);
   write_run_record(&world, "task-with-process", "8fa2c356-with-process", &checkout);
-  let mut process = std::process::Command::new("bash")
+  let mut process = Command::new("bash")
     .arg("-c")
     .arg("exec sleep 30")
     .current_dir(&checkout)
@@ -6618,7 +6594,7 @@ fn a_process_in_a_closed_tasks_worktree_keeps_its_paths_claimed() {
     .expect("the worktree process");
   let cwd = format!("/proc/{}/cwd", process.id());
   assert!(
-    wait_until(std::time::Duration::from_secs(5), || {
+    wait_until(Duration::from_secs(5), || {
       fs::read_link(&cwd).is_ok_and(|target| target == checkout)
     }),
     "the worktree process did not enter the worktree"
@@ -6651,9 +6627,8 @@ fn an_unreadable_task_state_stops_the_list_with_an_error() {
   // An open task is the one whose run record the owner lookup reads, so the unreadable state is the one it refuses.
   let events = write_task_state(&world, "task-unreadable", true);
   write_run_record(&world, "task-unreadable", "9ab3d467-unreadable", &checkout);
-  fs::set_permissions(&events, fs::Permissions::from_mode(0o000))
-    .expect("the unreadable task state");
-  assert!(fs::File::open(&events).is_err(), "the test needs task state this user cannot read");
+  fs::set_permissions(&events, Permissions::from_mode(0o000)).expect("the unreadable task state");
+  assert!(File::open(&events).is_err(), "the test needs task state this user cannot read");
 
   let run = run_inflight_list(&world);
 
@@ -6727,7 +6702,7 @@ fn a_launch_record_naming_the_worktree_claims_nothing() {
 }
 
 /// A worktree on a branch at origin/main's tip, with one tracked edit and one untracked file and no commit of its own.
-fn worktree_at_main_with_uncommitted_edits(world: &World, name: &str) -> std::path::PathBuf {
+fn worktree_at_main_with_uncommitted_edits(world: &World, name: &str) -> PathBuf {
   fs::write(world.repo.join("tracked.md"), "base\n").expect("the tracked file");
   world.git(&world.repo, &["add", "-A"]);
   world.git(&world.repo, &["commit", "-q", "-m", "add the tracked fixture file"]);
@@ -6848,13 +6823,13 @@ fn enable_live_sample_key_forward_failure_fails_closed_without_starting_round() 
 }
 
 /// The instant `days` days before now, for a change time that the in-flight list reads as old or recent.
-fn days_ago(days: u64) -> std::time::SystemTime {
-  std::time::SystemTime::now() - Duration::from_secs(days * 86_400)
+fn days_ago(days: u64) -> SystemTime {
+  SystemTime::now() - Duration::from_secs(days * 86_400)
 }
 
 /// Set a path's modification time, which the in-flight list reads as the path's change time.
-fn set_change_time(path: &Path, when: std::time::SystemTime) {
-  fs::File::options()
+fn set_change_time(path: &Path, when: SystemTime) {
+  File::options()
     .write(true)
     .open(path)
     .expect("the path to age")
@@ -6863,10 +6838,10 @@ fn set_change_time(path: &Path, when: std::time::SystemTime) {
 }
 
 /// `when` in the UTC form that the in-flight list's notice prints, formatted by the same `date`.
-fn utc_timestamp(when: std::time::SystemTime) -> String {
+fn utc_timestamp(when: SystemTime) -> String {
   let seconds =
     when.duration_since(std::time::UNIX_EPOCH).expect("a time after the epoch").as_secs();
-  let output = std::process::Command::new("date")
+  let output = Command::new("date")
     .args(["-u", "-d", &format!("@{seconds}"), "+%Y-%m-%dT%H:%M:%SZ"])
     .output()
     .expect("date");
@@ -7260,7 +7235,7 @@ fn write_fixtures(sandbox: &Sandbox, files: &[(&str, &str)]) {
 }
 
 /// Runs the production scan on `arguments`, from the fixture root.
-fn production_scan(sandbox: &Sandbox, arguments: &[&str]) -> harness::Run {
+fn production_scan(sandbox: &Sandbox, arguments: &[&str]) -> Run {
   let mut command = harness::command("node", &sandbox.env());
   command
     .current_dir(sandbox.root())

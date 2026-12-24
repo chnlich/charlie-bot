@@ -262,6 +262,8 @@ async function openSession(sessionId, fromSessionId, userStarted) {
     }
   }
 
+  if (screen.data.worker_summary) await Chat.loadWorkerSummary();
+
   // Discard stale response from rapid clicks
   if (gen !== viewState.switchGeneration) {
     // Keep the fetched first screen so an immediate re-click skips the fetch.
@@ -357,6 +359,7 @@ async function refetchFirstScreen(open) {
     refetchFailed(open);
     return;
   }
+  if (screen?.data.worker_summary) await Chat.loadWorkerSummary();
   if (screen === null || gen !== viewState.switchGeneration || catchUp !== open) return;
   if (screen.stored) throw new Error('a network-only first screen was answered from a copy');
   globalThis.renderSessionView(screen.data, {

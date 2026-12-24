@@ -51,6 +51,7 @@ function constantsScript(store) {
   const bootstrap = bootstrapPayload(store.sessionId, 0, false);
   bootstrap.session.name = SESSION_NAME;
   bootstrap.session.profile = store.profile;
+  if (store.workerSummary) bootstrap.worker_summary = store.workerSummary;
   bootstrap.messages = store.messages;
   bootstrap.event_count = store.messages.length;
   bootstrap.plan_registry = store.planRegistry;

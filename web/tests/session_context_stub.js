@@ -222,6 +222,8 @@ function standInForOfflineShell(context) {
 // load no websocket.js, so its refused-subscribe registration is stood in here too.
 function standInForUsageJs(context) {
   context.Chat.setStreamDraftModeSupplier = () => {};
+  // The loader's wait for the worker card module (templates/js/chat/worker-summary.js): these contexts hold the module.
+  context.Chat.loadWorkerSummary = async () => {};
   context.registerSubscribeRefusedHandler = () => {};
 }
 

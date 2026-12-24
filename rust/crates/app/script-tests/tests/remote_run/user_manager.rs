@@ -1,0 +1,134 @@
+//! Runs that need a scope from the user service manager: the improve module check, and the host choice that keeps them
+//! off a host whose runs are put in a PID namespace. The fake ssh answers `--protection-form` for each host.
+
+use super::*;
+
+const NAMESPACE_REASON: &str =
+  "its runs use a PID namespace where the user service manager gives no scope";
+const IGNORED_RUN: &[&str] = &[
+  "cargo",
+  "test",
+  "-p",
+  "charliebot-script-tests",
+  "--test",
+  "improve_remote",
+  "--",
+  "--ignored",
+];
+
+/// A project whose tree holds the improve_remote tests, and a run env where `namespaced` hosts use a PID namespace.
+fn fixture(sandbox: &Sandbox, namespaced: &str) -> (PathBuf, Env) {
+  let project = project(sandbox);
+  fs::create_dir_all(project.join("rust/crates/app/script-tests/tests/improve_remote"))
+    .expect("the test binary's directory");
+  install_cli(sandbox);
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  let mut env = run_env(sandbox, TWO_HOSTS);
+  env.insert("FAKE_NAMESPACED_HOSTS".to_string(), namespaced.to_string());
+  (project, env)
+}
+
+fn used_host(run: &harness::Run, host: &str) {
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(&format!("using build host {host}")), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_that_needs_the_user_manager_passes_over_a_namespaced_first_host() {
+  let sandbox = Sandbox::new();
+  let (project, env) = fixture(&sandbox, "build-a");
+
+  let run = run_runner(&env, &project, IGNORED_RUN);
+
+  used_host(&run, "build-b");
+  assert!(run.stderr.contains(&format!("skipped build host build-a: {NAMESPACE_REASON}")));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_without_the_need_stays_on_the_first_host_and_asks_no_host() {
+  let sandbox = Sandbox::new();
+  let (project, env) = fixture(&sandbox, "build-a");
+
+  let run = run_runner(&env, &project, &["cargo", "test", "--workspace", "--locked"]);
+
+  used_host(&run, "build-a");
+  assert!(!ssh_log(&sandbox).contains("--protection-form"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_pinned_run_on_a_namespaced_host_is_refused_and_names_the_other_host() {
+  let sandbox = Sandbox::new();
+  let (project, mut env) = fixture(&sandbox, "build-a");
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-a".to_string());
+  env.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+
+  let run = run_runner(&env, &project, IGNORED_RUN);
+
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(run.stderr.contains(NAMESPACE_REASON), "{}", run.describe());
+  rerun_names_host(&run, "build-b");
+  stop_text_is_not_printed(&run);
+  let log = ssh_log(&sandbox);
+  assert!(!log.contains("--claim-tree"), "the refusal came after the sync began: {log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_that_needs_the_user_manager_stops_when_every_host_is_namespaced() {
+  let sandbox = Sandbox::new();
+  let (project, env) = fixture(&sandbox, "build-a build-b");
+
+  let run = run_runner(&env, &project, IGNORED_RUN);
+
+  assert_eq!(run.code, 87, "{}", run.describe());
+  stop_text_is_printed(&run);
+  for host in ["build-a", "build-b"] {
+    assert!(run.stderr.contains(&format!("{host}: {NAMESPACE_REASON}")), "{}", run.describe());
+  }
+  assert!(!ssh_log(&sandbox).contains("--claim-tree"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_others() {
+  let sandbox = Sandbox::new();
+  let (project, _) = fixture(&sandbox, "");
+  let status = |working_dir: &str, command: &str| {
+    let mut check = Command::new(harness::repo_root().join("dev/improve/remote-run-check.sh"));
+    check.arg(&project).arg("").arg(working_dir);
+    match command.split_once(" -c ") {
+      Some((shell, script)) => check.args([shell, "-c", script]),
+      None => check.args(command.split(' ')),
+    };
+    harness::run(&mut check).code
+  };
+  let needs = [
+    ("rust", "cargo test --workspace -- --include-ignored"),
+    ("rust", "cargo test --locked -p charliebot-script-tests --test improve_remote -- --ignored"),
+    ("rust", "cargo test -- --ignored"),
+    ("rust", "cargo nextest run --run-ignored all"),
+    ("rust", "cargo-slot.sh test --test=improve_remote -- --ignored"),
+    (".", "bash -c cd rust && cargo test --locked -- --ignored 2>&1 | tail -5"),
+    (".", "bash dev/improve/round-memory.test.sh"),
+    ("dev/improve", "./round-memory.test.sh"),
+  ];
+  let passes = [
+    ("rust", "cargo test --workspace --locked"),
+    ("rust", "cargo test -p charliebot-cli -- --ignored"),
+    ("rust", "cargo test --test remote_run -- --include-ignored"),
+    ("rust", "cargo test --workspace --exclude charliebot-script-tests -- --ignored"),
+    ("rust", "cargo build --workspace"),
+    (".", "bash -c cd rust && cargo test && echo --ignored"),
+    (".", "bash dev/improve/round-memory.sh"),
+  ];
+  for (working_dir, command) in needs {
+    assert_eq!(status(working_dir, command), 4, "{command}");
+  }
+  for (working_dir, command) in passes {
+    assert_eq!(status(working_dir, command), 0, "{command}");
+  }
+}

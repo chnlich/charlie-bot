@@ -11,6 +11,9 @@
 # passed over, with no build directory removed there, for a host that has both the memory and the disk floor. Memory
 # only chooses between hosts: when none has both, the disk rule alone chooses, and memory never stops a run. A pinned or
 # bench run stays on its host and reports low memory there.
+#
+# A run that needs the user service manager takes only a host that does not put its runs in a PID namespace: there the
+# user manager gives no scope. The host's remote-exec.pl answers which protection its runs take; no other run asks.
 
 # ENABLE_BUILD_HOST_FAILOVER: 1 (or true, the default) lets a run move on to the next listed host. 0 (or false) limits
 # every run to REMOTE_RUN_FIRST_HOST, which a bench that holds that host's bench lock needs. The switch is read once by
@@ -21,6 +24,8 @@ REMOTE_RUN_MIN_AVAILABLE_MIB=25000
 # 1 when a module check (module-checks.sh) reports that the run holds the bench lock of REMOTE_RUN_FIRST_HOST. Such a run
 # never moves, so a refused one names no other host.
 REMOTE_RUN_BENCH_LOCK=0
+# 1 when a module check reports that the command needs a scope from the user service manager.
+REMOTE_RUN_NEEDS_USER_MANAGER=0
 # The hosts a run skipped, as "host<TAB>reason" lines, and the status the run stops with: 86 when any asked for a login.
 REMOTE_RUN_SKIPPED=()
 REMOTE_RUN_SKIP_STATUS=0
@@ -150,6 +155,9 @@ remote_run_refuse() {
       continue
     fi
     if [[ -n "$executable" ]] && ! remote_run_executable_step "$executable"; then
+      continue
+    fi
+    if (( REMOTE_RUN_NEEDS_USER_MANAGER )) && ! remote_run_user_manager_step; then
       continue
     fi
     detail=''
@@ -316,7 +324,33 @@ remote_run_executable_step() {
   return 1
 }
 
-# Chooses the build host for a run into REMOTE_RUN_HOST, for the command in the arguments. With remote_run.min_free_gib
+# Checks that runs on REMOTE_RUN_HOST can get a scope from the user service manager: syncs this checkout's
+# remote-exec.pl there and asks which protection a run takes. Returns 0 unless that is the PID namespace. Otherwise, and
+# when the host cannot be asked, records the host as skipped with the reason and returns 1: a Tailscale login link with
+# its own stop status, anything else with 87.
+remote_run_user_manager_step() {
+  local status=0
+  REMOTE_RUN_OUTPUT=''
+  remote_run_refresh_remote_exec && remote_run_capture "$(remote_run_protection_form_command)" || status=$?
+  if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
+    remote_run_skip_host "$REMOTE_RUN_HOST" "$status"
+  elif (( status != 0 )); then
+    remote_run_record_skip "$REMOTE_RUN_HOST" "its check of the run protection failed (exit $status)" 87
+  else
+    case "$REMOTE_RUN_OUTPUT" in
+      signal-scope|unprotected) return 0 ;;
+      pid-namespace)
+        remote_run_record_skip "$REMOTE_RUN_HOST" \
+          'its runs use a PID namespace where the user service manager gives no scope' 87
+        ;;
+      *) remote_run_fail "cannot read the run protection of build host $REMOTE_RUN_HOST: $REMOTE_RUN_OUTPUT" ;;
+    esac
+  fi
+  return 1
+}
+
+# Chooses the build host for a run into REMOTE_RUN_HOST, for the command in the arguments. A run that needs the user
+# service manager counts a host that fails remote_run_user_manager_step as skipped, before every rule below. With remote_run.min_free_gib
 # at 0 no disk is measured: a command without cargo takes the first host that answers the connectivity check, and a
 # command with cargo takes the first that has the memory, else the first that answered. Otherwise every listed host
 # answers the probe. A command without cargo needs no room, so no host gets a room check for it: it goes to the host
@@ -327,7 +361,7 @@ remote_run_executable_step() {
 # host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise; a pinned
 # run's 87 names each other listed host that can take it, and a bench run's names none (remote_run_refuse).
 remote_run_select_host() {
-  local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0
+  local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0 reached=0
   local -a answered=() last_uses=() available=() order=() passed_over=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
@@ -343,6 +377,10 @@ remote_run_select_host() {
   for host in "${REMOTE_RUN_CANDIDATES[@]}"; do
     REMOTE_RUN_HOST=$host
     if output=$(remote_run_check_host_run "$command"); then
+      reached=1
+      if (( REMOTE_RUN_NEEDS_USER_MANAGER )) && ! remote_run_user_manager_step; then
+        continue
+      fi
       answered+=("$host")
       if (( floor == 0 && needs_room == 0 )); then
         break
@@ -360,7 +398,11 @@ remote_run_select_host() {
     fi
   done
   if (( ${#answered[@]} == 0 )); then
-    if (( REMOTE_RUN_FAILOVER )); then
+    if (( reached && REMOTE_RUN_FAILOVER )); then
+      reason='no listed build host can take this run'
+    elif (( reached )); then
+      reason='the build host cannot take this run, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'
+    elif (( REMOTE_RUN_FAILOVER )); then
       reason='no listed build host answered'
     else
       reason='the build host did not answer, and ENABLE_BUILD_HOST_FAILOVER=0 keeps the run on it'

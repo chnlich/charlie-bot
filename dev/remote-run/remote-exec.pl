@@ -929,6 +929,13 @@ sub namespace_form_available {
   return 0;
 }
 
+# The protection that a command run takes on this host: signal-scope, pid-namespace or unprotected. A run takes its
+# form from here, and the host choice asks for it with --protection-form (build-hosts.sh).
+sub protection_form {
+  return 'signal-scope' if signal_scope_on();
+  return namespace_form_available() ? 'pid-namespace' : 'unprotected';
+}
+
 # Applies the signal scope to the calling process. Only a command child calls this: the restriction cannot be lifted,
 # so the runner itself never does. A kernel that reported ABI $LANDLOCK_SIGNAL_ABI or later must enforce the scope, so
 # a failure stops the child rather than run its command unguarded.
@@ -1149,6 +1156,10 @@ sub main {
     make_room($base, @ARGV);
     return 0;
   }
+  if (@ARGV == 1 && $ARGV[0] eq '--protection-form') {
+    print protection_form(), "\n";
+    return 0;
+  }
   if (@ARGV == 2 && $ARGV[0] eq '--namespaced') {
     load_module('namespace');
     load_module('limit');
@@ -1207,7 +1218,7 @@ sub run_command_in_tree {
   my ($tree, $relative_dir, $python_version, $argv) = @_;
   my $cwd = $relative_dir eq '.' ? $tree : "$tree/$relative_dir";
   fail(2, "command directory does not exist: $cwd") unless -d $cwd;
-  my $namespaced = !signal_scope_on() && namespace_form_available();
+  my $namespaced = protection_form() eq 'pid-namespace';
   return 128 + $SIGTERM_NUMBER if caller_output_channel_closed();
 
   remove_stale_temp_dirs();

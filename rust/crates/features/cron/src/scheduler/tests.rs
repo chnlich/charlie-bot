@@ -1,5 +1,4 @@
 use axum::http::StatusCode;
-use charliebot_core::agent_kill::AgentKillRule;
 use charliebot_core::event_types;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
@@ -24,7 +23,6 @@ use std::time::Instant;
 use tempfile::TempDir;
 
 use super::{CronScheduler, RunError};
-use crate::agent_kill_report;
 use crate::checkout_freshness::tests::{advance_origin, checkout_head, origin_and_checkout};
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
 use crate::fire_runs::FireRuns;
@@ -735,41 +733,6 @@ async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_sess
   let expected =
     format!("{}:1 model-id claude-opus-5-5", reported_path(&home.path().join("skills/guide.md")));
   assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
-}
-
-/// The server start reports the agent-kill rule's state to each enabled bound session: an absent or active unit
-/// posts nothing, and an installed but inactive unit posts one report naming the unit.
-#[tokio::test]
-async fn the_server_start_reports_an_inactive_agent_kill_unit_to_each_enabled_bound_session() {
-  let (home, tasks) = feature_context();
-  let features = Arc::clone(&tasks.features);
-  write_task(
-    home.path(),
-    "kill-rule-task",
-    &json!({"cron": "0 9 * * *", "handler": "synthetic_handler"}),
-  );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  scheduler.tick_at(due_clock()).await.unwrap();
-  let session_id = {
-    let binding: Value = serde_yaml::from_str(
-      &std::fs::read_to_string(home.path().join("config.d/cron.d/kill-rule-task.yaml")).unwrap(),
-    )
-    .unwrap();
-    binding["session_id"].as_str().unwrap().to_string()
-  };
-
-  for rule in [AgentKillRule::Absent, AgentKillRule::Active] {
-    agent_kill_report::report_rule(&scheduler, rule).await;
-  }
-  assert!(
-    posted_errors(&features, &session_id).is_empty(),
-    "an absent or active unit posts nothing"
-  );
-
-  agent_kill_report::report_rule(&scheduler, AgentKillRule::Inactive).await;
-  let errors = posted_errors(&features, &session_id);
-  assert_eq!(errors.len(), 1, "{errors:?}");
-  assert!(errors[0].contains(charliebot_core::agent_kill::AGENT_KILL_UNIT), "{errors:?}");
 }
 
 /// The task names of a session's handler results, in the order the scheduler wrote them.

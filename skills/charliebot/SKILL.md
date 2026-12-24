@@ -298,9 +298,6 @@ the directory again before you edit it, since other sessions change it.
   the previous exits 0, and report once. `handler` posts its result.
 - The bound session's backend runs the task, except a `steps` entry that names its own `backend`; both steps of a
   `distinct_backend_from` pair name one. Set the session's with `POST /api/sessions/{id}/backend`.
-- A `kill` of another session's pid that answers `Operation not permitted` was refused by the agent-kill kernel rule. To
-  end that process, read the pid's command line first, then run
-  `env -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --wait kill <pid>` so the user manager sends the signal.
 - Slack auto-reply: `handler: slack_auto_reply`, `cron: "* * * * *"`, a bound `session_id`, no `mode`. `enabled` is its
   master switch. Turn the feature on by setting `enabled: true` in the task file the host keeps, after the operator has
   approved it. `slack.auto_send_places` in `config.yaml` (default `[public_channel]`) names the places where a reply

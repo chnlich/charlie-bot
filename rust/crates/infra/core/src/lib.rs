@@ -4,7 +4,6 @@
 //! flags and headers parse, and the on/off environment switches.
 
 pub mod accounts;
-pub mod agent_kill;
 pub mod artifact_genre;
 pub mod auto_reply_row;
 pub mod backend_types;

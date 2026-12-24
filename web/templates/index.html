@@ -193,6 +193,10 @@
            this column with no session in it: the open path fills the name, the events link and the input area in
            from the first screen it fetches (session-view.js). -->
       <!-- Tab bar -->
+      {# The tabs keep their place from the first time they show: a paint of a header that is still arriving, or that
+         js/session-header-paint.js has not filled, would show them where they do not stay. The marker after that script
+         exists once the parser has run past it, so the tabs show also when the script fails. #}
+      <style>main > header:not(:has(~ [data-header-painted])) #tab-buttons { visibility: hidden }</style>
       <header data-session-header class="flex items-center border-b border-slate-700 bg-slate-800/50 px-4">
         <button class="hamburger-btn p-2 -ml-2 mr-1 rounded-lg hover:bg-slate-700 transition-colors" onclick="toggleMobileSidebar()" title="Menu">
           {{ icon('menu', 20, 'text-slate-400') }}
@@ -243,6 +247,7 @@
         </button>
       </header>
       <script>{% include 'js/session-header-paint.js' %}</script>
+      <span data-header-painted hidden></span>
       {% for part in page_parts('below_header') %}{% include part %}{% endfor %}
 
       <!-- Tab content wrapper (chat + worker leaf + package tab panels) -->

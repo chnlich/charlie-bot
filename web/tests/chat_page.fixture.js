@@ -133,6 +133,10 @@ function chatPageHtml(store, parts = {}) {
   const paint = 'session-header-paint.js';
   const headerPaint = INDEX_HTML.includes(paint) ? pageScriptTag(paint) : '';
   const names = pageScriptNames().filter((name) => !headerNames.includes(name) && name !== paint);
+  // What keeps the tabs unpainted until the header's paint has run: the rule ahead of the header and the marker
+  // after the paint. A checkout without them (the same base run) has neither.
+  const tabHold = INDEX_HTML.match(/<style>main > header[^\n]*<\/style>/)?.[0] ?? '';
+  const painted = INDEX_HTML.match(/<span data-header-painted hidden><\/span>/)?.[0] ?? '';
   const scripts = names.flatMap((name) => name === 'app.js' && parts.scripts
     ? [parts.scripts, pageScriptTag(name)]
     : [pageScriptTag(name)]).join('\n');
@@ -152,8 +156,10 @@ function chatPageHtml(store, parts = {}) {
 <div class="flex" style="height:var(--app-h,100dvh)">
 <main class="flex-1 flex flex-col min-w-0">
 ${headerScripts}
+${tabHold}
 ${header}
 ${headerPaint}
+${painted}
 ${column}
 </main>
 </div>

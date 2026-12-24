@@ -14,6 +14,10 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use charliebot_chat_threads::listener::arrival::{
+  ARRIVAL_THREAD, LISTENER_ARRIVAL, REPLY_PLACE, SENDER_USER_ID, reply_place,
+};
+use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_core::event_types::{
   AGENT_MESSAGE, FROM_SESSION_NAME, INPUT_IDS, LISTENER_PLACE, MASTER_DONE, REQUEST_ID,
   SLACK_REPLY, TASK_INPUT_ACKNOWLEDGED,
@@ -122,15 +126,12 @@ fn rows(id: &str, language: Language, timestamp: &str) -> Vec<Value> {
           "message_ts": message_id,
           "message_id": message_id,
           (LISTENER_PLACE): format!("{TEAM_ID}-{CHANNEL_ID}-{thread}"),
-          "listener_arrival": "thread",
-          "sender_role": "other",
-          "sender_user_id": SENDER_ID,
+          (LISTENER_ARRIVAL): ARRIVAL_THREAD,
+          (SENDER_ROLE): SenderRole::Other.as_str(),
+          (SENDER_USER_ID): SENDER_ID,
         }),
       ),
-      (
-        "reply_place".to_string(),
-        json!({"label": format!("Slack #example thread {thread}"), "thread": thread}),
-      ),
+      (REPLY_PLACE.to_string(), reply_place(&format!("Slack #example thread {thread}"), &thread)),
     ],
   );
   inbound["timestamp"] = json!(timestamp);
@@ -231,7 +232,7 @@ mod tests {
         if event["type"] == SLACK_REPLY {
           replies.push(event["content"].as_str().unwrap().to_string());
         } else if event["type"] == AGENT_MESSAGE && event.get("slack").is_some() {
-          assert_eq!(event["slack"]["sender_user_id"], SENDER_ID);
+          assert_eq!(event["slack"][SENDER_USER_ID], SENDER_ID);
           inbound.push(event["id"].clone());
         } else if event["type"] == TASK_INPUT_ACKNOWLEDGED {
           acknowledged.extend(event[INPUT_IDS].as_array().unwrap().clone());

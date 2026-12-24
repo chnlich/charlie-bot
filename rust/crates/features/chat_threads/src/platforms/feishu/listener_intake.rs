@@ -130,8 +130,8 @@ pub async fn accept_mention(
   let Some(target) = own_thread::resolve_mention(adapter, features, &origin, &thread).await? else {
     return Ok(None);
   };
-  mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
-  Ok(Some(target.session_id))
+  let taken = mention::take_mention(adapter, handles, &target, &origin, &thread).await?;
+  Ok(Some(taken.map_or(target.session_id, |(session_id, _)| session_id)))
 }
 
 /// Connect-time catch-up of every listened place of Feishu: the topic listeners through `backfill`, then each group

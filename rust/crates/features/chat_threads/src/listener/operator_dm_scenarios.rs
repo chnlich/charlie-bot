@@ -129,6 +129,26 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   assert_eq!(fixture.posted().len(), 2, "the replay posts nothing");
 }
 
+/// The operator's answer to a post of an eloned session reaches the successor, and the source stays archived.
+pub(crate) async fn an_answer_after_an_elone_reaches_the_successor<F: DmFixture>() {
+  let (fixture, root) = started::<F>().await;
+  let successor = fixture.home().elone_all("s-dm").await;
+  let id = fixture.message_id(1);
+
+  let landed =
+    fixture.deliver(&fixture.dm_channel(), Sender::Operator, &id, "可以", Some(&root)).await;
+
+  assert_eq!(landed.as_deref(), Some(successor.as_str()));
+  let file = fixture.home().listener(fixture.platform(), &fixture.listener_key(&root)).unwrap();
+  assert_eq!(file.session_id, successor);
+  assert_eq!(fixture.home().replaced("s-dm").await, (Some(successor.clone()), true));
+  fixture.home().receive_pending(&successor);
+  send(&fixture, &successor, "noted", "after", None).await.expect("the successor answers");
+  // Discord answers the newest message of the chain, the other platforms the thread's root.
+  let answered = fixture.posted().pop().expect("the successor's post").root;
+  assert!(answered == Some(root) || answered == Some(id), "{answered:?}");
+}
+
 /// The pending-wake check reads the place's kind from the key; `web_reply`'s tests cover the reminder it leads to.
 pub(crate) async fn the_dm_place_is_recognised_from_its_stored_key<F: DmFixture>() {
   let (fixture, root) = started::<F>().await;
@@ -465,6 +485,7 @@ macro_rules! operator_dm_scenarios {
       a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothing,
       an_agent_starts_a_dm_only_for_its_own_session,
       a_named_thread_with_no_place_is_refused_and_opens_nothing,
+      an_answer_after_an_elone_reaches_the_successor,
     );
   };
 }

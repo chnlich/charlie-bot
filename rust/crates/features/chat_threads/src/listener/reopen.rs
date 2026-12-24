@@ -49,18 +49,21 @@ pub(crate) async fn catch_up_reopened(
 /// Reopen an archived session for a message in its listened place, the steps a summon takes (`accept_summon`): a
 /// session archived itself is unarchived, and the chain of the input reopens, an archived ancestor's included.
 /// `bind_archive_policy` rewrites the session's archive mode to the configured one, as an `@` binds it; the operator-DM
-/// reopen keeps the mode. Returns whether the session was archived. A session whose chain is open is left as it is.
+/// reopen keeps the mode. Returns whether the session was archived. A session whose chain is open is left as it is, and
+/// so is one whose place `lost` reports moved away: it is asked after the session is seen archived, so an elone's source
+/// never reopens.
 pub(crate) async fn reopen_if_archived(
   handles: &Arc<Handles>,
   session_id: &str,
   request_id: &str,
   bind_archive_policy: bool,
+  lost: impl Fn() -> Result<bool, ThreadReplyError>,
 ) -> Result<bool, ThreadReplyError> {
   let features = &handles.features;
   let Some(meta) = features.store.get_session(session_id).await? else {
     return Ok(false);
   };
-  if !archived_for_follow(features, &meta).await? {
+  if !archived_for_follow(features, &meta).await? || lost()? {
     return Ok(false);
   }
   if meta.status == SessionStatus::Archived {

@@ -144,13 +144,13 @@ async fn accept_mention_message(
   origin: &Value,
   message: &ThreadMessage,
 ) -> Result<Option<String>, ThreadReplyError> {
-  if !backfill::takes(adapter.as_ref(), &target.session_id, message).await?
+  if !backfill::takes(adapter.as_ref(), &handles.features, &target.session_id, message).await?
     || !own_thread::takes_mention(adapter, &handles.features, target, origin, message).await?
   {
     return Ok(None);
   }
   let taken = mention::take_mention(adapter, handles, target, origin, message).await?;
-  Ok(taken.map(|_| target.session_id.clone()))
+  Ok(taken.map(|(session_id, _)| session_id))
 }
 
 /// Whether a message's text names the bot by its user id, in Slack's mention form `<@U...>` or its labelled form
@@ -238,8 +238,8 @@ pub(crate) async fn handle_mention(
   else {
     return Ok(None);
   };
-  mention::take_mention(&adapter, handles, &target, &origin, &message).await?;
-  Ok(Some(target.session_id))
+  let taken = mention::take_mention(&adapter, handles, &target, &origin, &message).await?;
+  Ok(Some(taken.map_or(target.session_id, |(session_id, _)| session_id)))
 }
 
 /// Connect-time catch-up of every listened place of Slack: the thread listeners through `backfill`, then each channel

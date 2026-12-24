@@ -451,7 +451,11 @@ async fn a_reopen_catch_up_that_stores_the_at_first_still_marks_it_a_mention() {
 
   // The reopen the mention runs spawns the background catch-up under the mention's request id; here it runs to the
   // end before the mention's own catch-up.
-  assert!(reopen::reopen_if_archived(&home.handles, "s-thread", &request_id, true).await.unwrap());
+  assert!(
+    reopen::reopen_if_archived(&home.handles, "s-thread", &request_id, true, || Ok(false))
+      .await
+      .unwrap()
+  );
   wait_until(|| !stored_for_message(&home, "s-thread", &mention_ts).is_empty()).await;
   let origin = json!({"team_id": TEAM, "channel_id": CHANNEL, "thread_ts": root});
   let target = arrival::resolve(&home.features, &SLACK, &origin).unwrap().unwrap();

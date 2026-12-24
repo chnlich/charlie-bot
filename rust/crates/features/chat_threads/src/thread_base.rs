@@ -29,8 +29,7 @@ pub const LINKED_PAGES_LINE: &str = concat!(
 );
 /// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
 pub const MESSAGE_IDS: &str = "message_ids";
-/// A thread-follow batch sleeps out this quiet delay from its newest message.
-pub(crate) const FOLLOW_QUIET_SECONDS: i64 = 10;
+pub(crate) use charliebot_services::listener::FOLLOW_QUIET_SECONDS;
 /// A follow chain never runs past this cap from its first message.
 const FOLLOW_CHAIN_CAP_SECONDS: i64 = 300;
 

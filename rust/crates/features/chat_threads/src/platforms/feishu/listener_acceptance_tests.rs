@@ -994,3 +994,71 @@ async fn a_group_catch_up_lands_no_topic_reply_from_before_the_attach_and_every_
   assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
   assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");
 }
+
+#[tokio::test]
+async fn an_elone_moves_a_group_and_a_topic_and_the_successor_answers_in_their_thread() {
+  let home = Home::new();
+  let stub = serve(|request| match (request.method.as_str(), request.target.as_str()) {
+    ("GET", "/open-apis/im/v1/messages/om_synthetic_root") => {
+      Answer::json(json!({"code": 0, "data": {"items": [root_item(ROOT)]}}))
+    }
+    ("GET", target) if target.starts_with("/open-apis/im/v1/chats/oc_synthetic_room/members") => Answer::json(json!({
+      "code": 0,
+      "data": {"items": [{"member_id": "ou_0000000000000000000000000000000000000001"}], "has_more": false}
+    })),
+    ("POST", "/open-apis/im/v1/messages/om_synthetic_root/reply") => {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_synthetic_reply"}}))
+    }
+    _ => Answer::json(json!({"code": 0, "data": {}})),
+  })
+  .await;
+  // The group has passed the 2023 root that the reply answers.
+  listen_group(&home, "s-source", Some("1700000000001-om_synthetic_floor")).await;
+  let topic_key = format!("{GROUP_KEY}-{OLD_ROOT}");
+  home.listen(&FEISHU, &topic_key, "s-source", "Feishu topic", read_points(OLD_ROOT, None)).await;
+
+  let next = home.elone_all("s-source").await;
+
+  for key in [GROUP_KEY, topic_key.as_str()] {
+    assert_eq!(home.listener(&FEISHU, key).expect("the place").session_id, next);
+  }
+  let top =
+    person(MEMBER, message("om_synthetic_top", &recent_millis(1), None, "to the group", false));
+  let in_topic = person(
+    MEMBER,
+    message(
+      "om_synthetic_more",
+      &recent_millis(2),
+      Some((OLD_ROOT, OLD_THREAD)),
+      "to the topic",
+      false,
+    ),
+  );
+  for payload in [&top, &in_topic] {
+    assert_eq!(route(&home, &stub, payload).await.as_deref(), Some(next.as_str()), "{payload}");
+  }
+  assert_eq!(home.replaced("s-source").await, (Some(next.clone()), true));
+
+  home.receive_pending(&next);
+  let request = Request::builder()
+    .method(Method::POST)
+    .uri("/api/internal/feishu/reply")
+    .header(header::CONTENT_TYPE, "application/json")
+    .body(Body::from(
+      json!({"session_id": next, "text": "the answer", "thread": "om_synthetic_root"}).to_string(),
+    ))
+    .expect("the request builds");
+  let response = crate::platforms::feishu::api::routes_at(&home.handles, &stub.base_url)
+    .oneshot(request)
+    .await
+    .expect("the router answers");
+
+  let status = response.status();
+  let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+  assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+  let requests = stub.requests.lock().expect("the request log is not poisoned");
+  assert!(requests.iter().any(|request| {
+    request.method == "POST"
+      && request.target == "/open-apis/im/v1/messages/om_synthetic_root/reply"
+  }));
+}

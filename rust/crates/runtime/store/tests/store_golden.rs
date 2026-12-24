@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,12 +17,12 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_records::terminal_outcome;
-use charliebot_store::session_fork::{CloseReportRedelivery, ReplacedSourceArchive};
+use charliebot_store::session_fork::{CloseReportRedelivery, ElonePlaces, ReplacedSourceArchive};
 use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, ControlGuard, CreateTask, EmptyRuntimeEventHooks,
   RetryRunFields, RunBlocker, RunKind, RunOrder, RunOutcome, RunOutcomeKind, RunPage, RunRecord,
   SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, StopResult, Store, StoreError,
-  StoreHookFuture, StoreHooks, TaskCaller,
+  StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
@@ -984,6 +984,21 @@ impl CloseReportRedelivery for NoRedelivery {
   }
 }
 
+impl ElonePlaces for NoRedelivery {
+  fn waiting_place_inputs(&self, _source_id: &str) -> StoreResult<HashSet<String>> {
+    Ok(HashSet::new())
+  }
+
+  fn move_places_locked<'a>(
+    &'a self,
+    _guard: &'a ControlGuard,
+    _source_id: &'a str,
+    _successor_id: &'a str,
+  ) -> StoreHookFuture<'a, ()> {
+    Box::pin(async { Ok(()) })
+  }
+}
+
 impl ReplacedSourceArchive for NoRedelivery {
   fn archive_replaced_source_locked<'a>(
     &'a self,
@@ -1074,7 +1089,14 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
     } else {
       let index = event_index.expect("an elone case names an index");
       store
-        .elone_session(FORK_ROOT_ID, index, Some("synthetic"), &NoRedelivery, &NoRedelivery)
+        .elone_session(
+          FORK_ROOT_ID,
+          index,
+          Some("synthetic"),
+          &NoRedelivery,
+          &NoRedelivery,
+          &NoRedelivery,
+        )
         .await
         .map(|_| ())
     };

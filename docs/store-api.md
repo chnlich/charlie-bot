@@ -197,15 +197,19 @@ launch starts a fresh native context; the four-argument method is the continuing
 ## Session fork and elone (S3, implemented)
 
 - `fork_session(&self, parent_id: &str, event_index: Option<i64>, backend: Option<&str>) -> StoreResult<SessionMetadata>`
-- `elone_session(&self, parent_id: &str, event_index: i64, backend: Option<&str>, redelivery: &dyn CloseReportRedelivery) -> StoreResult<SessionMetadata>`
+- `elone_session(&self, parent_id: &str, event_index: i64, backend: Option<&str>, places: &dyn ElonePlaces, redelivery: &dyn CloseReportRedelivery, source_archive: &dyn ReplacedSourceArchive) -> StoreResult<SessionMetadata>`
+- `ElonePlaces::waiting_place_inputs(&self, source_id: &str) -> StoreResult<HashSet<String>>` and `ElonePlaces::move_places_locked(&self, guard: &ControlGuard, source_id: &str, successor_id: &str) -> StoreHookFuture<'_, ()>` (implemented by session-api's `EloneMove`)
 - `CloseReportRedelivery::redeliver_close_reports_locked(&self, guard: &ControlGuard, session_id: &str) -> StoreHookFuture<'_, ()>` (implemented by `Dispatcher`; redelivers the subtree's close reports)
 - `RuntimeEventHooks::copy_on_fork(&self, parent_dir: &Path, child_dir: &Path) -> StoreResult<()>`
 - `FORK_BOOTSTRAP_OPENER`, `ELONE_BOOTSTRAP_OPENER`, `HISTORY_LOCATION_NOTE`
 
 The child's chat log is born whole: the parent's raw lines for `[0, end)`, then the `clone_start` marker and the child's
 `task_created` fact, written as one atomic stream. Elone runs under the control lock: it validates the blockers, redelivers
-the subtree's close reports through `CloseReportRedelivery`, moves the source's children, closes the source as archived,
-and archives it. The session-api route resolves the backend before either call, and it admits the bootstrap prompt and
+the subtree's close reports through `CloseReportRedelivery`, moves the source's children and listened places, closes the
+source as archived, and archives it. A worker source's elone validates and redelivers nothing: it moves the places and
+archives the source, under the same lock. The history copy leaves out the source's waiting chat messages, and the move of
+the places appends each one to the successor. A failed move leaves the source open: the places that moved belong to the
+successor, and the others stay with the source. The session-api route resolves the backend before either call, and it admits the bootstrap prompt and
 dispatches the successor's run after the call returns.
 
 ## Task errors (S3)

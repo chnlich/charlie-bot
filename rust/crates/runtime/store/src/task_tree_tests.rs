@@ -3129,6 +3129,28 @@ async fn activity_walks_past_a_sealed_task_fold_error() {
   );
 }
 
+/// A probe of a session whose events are cached leaves its fact memo warm, so the next facts read folds only the
+/// appended events.
+#[tokio::test]
+async fn a_probe_of_a_warm_session_keeps_its_fact_memo() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "warm-probe", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["unended"]);
+  for _ in 0..8 {
+    append(&store, &node.id, json!({"type": "user", "content": "kickoff"})).await;
+  }
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  store.load_all_facts_shared_sync(&node.id).unwrap();
+  store.node_facts(&node.id).unwrap();
+  append(&store, &node.id, json!({"type": "user", "content": "while warm"})).await;
+
+  let folded_before = store.history_work().folded_events;
+  store.task_tree_activity(&node.id).unwrap();
+  store.node_facts(&node.id).unwrap();
+  assert_eq!(store.history_work().folded_events - folded_before, 1);
+}
+
 #[tokio::test]
 async fn repeated_task_state_reads_fold_a_node_once() {
   let home = tempfile::tempdir().unwrap();

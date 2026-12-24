@@ -2340,8 +2340,8 @@ impl Store {
 
   /// The node's run facts at `identity`, folded from a walk over its history and memoized by that identity.
   ///
-  /// A fact checkpoint that covers the history's prefix answers first: it folds only the bytes past its offset and
-  /// seals the same facts under the identity, so the walk runs only when no checkpoint covers the log. The walk
+  /// While the session's events are not cached, a fact checkpoint that covers the history's prefix answers first: it
+  /// folds only the bytes past its offset and seals the same facts under the identity. Otherwise the walk runs. The walk
   /// collects the run facts newest first and folds them oldest first, so the last fact of each kind wins as
   /// [`RunFacts::observe`] requires.
   fn run_facts_at(
@@ -2359,7 +2359,10 @@ impl Store {
     if let Some(facts) = cached {
       return Ok(facts);
     }
-    if let Some(identity) = identity {
+    // Cold sessions only: the checkpoint fold replaces the node's fact memo, which a warm session extends per append.
+    if let Some(identity) = identity
+      && matches!(self.live_history(session_id)?, LiveHistory::Cold(_))
+    {
       let archived = self.read_archive_offset(session_id)?;
       if let Some(runs) =
         self.checkpoint_run_facts_until(session_id, identity, archived, &mut || false)?

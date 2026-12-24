@@ -662,6 +662,8 @@ impl TaskExecutionAdapter {
             )
             .await?;
 
+          // Fold the run facts outside the lock; the in-lock reads fold only what landed since.
+          let _ = features.store.node_state(&session_id);
           let guard = features.store.control_lock().await;
           if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
             let recorded = features.store.run_turn_facts_sync(
@@ -670,7 +672,10 @@ impl TaskExecutionAdapter {
               &[event_types::MASTER_DONE],
             )?;
             if recorded.is_empty() {
-              persist_done(session_id.clone(), done_event).await?;
+              features
+                .store
+                .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
+                .await??;
             }
             tracing::info!(
               target: "charliebot_tasks",
@@ -693,7 +698,10 @@ impl TaskExecutionAdapter {
           outcome.exit_code = Some(exit_code);
           outcome.ended_at = ended_at;
           outcome.error = run_error_text;
-          persist_done(session_id.clone(), done_event).await?;
+          features
+            .store
+            .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
+            .await??;
           features
             .store
             .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())

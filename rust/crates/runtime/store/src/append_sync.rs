@@ -295,6 +295,17 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_deferred_callback_append_reports_its_sync_failure_at_release() {
+    let (_home, store) = make_test_store();
+    let path = store.chat_events_path("worker");
+    let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+    let guard = store.control_lock().await;
+    let append = store.append_chat_event("worker", json!({"type": "user"}));
+    store.defer_append_syncs(&guard, append).await.unwrap().unwrap();
+    assert!(guard.release().await.is_err());
+  }
+
+  #[tokio::test]
   async fn concurrent_writers_keep_every_acknowledged_line_in_order() {
     let (_home, store) = make_test_store();
     let store = StdArc::new(store);

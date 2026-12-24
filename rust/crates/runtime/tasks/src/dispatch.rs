@@ -494,6 +494,7 @@ impl Dispatcher {
       })
       .collect::<Vec<_>>();
     if appended.is_empty() {
+      guard.release().await?;
       return Ok(Vec::new());
     }
     self.store.claim_input_events_locked(&guard, session_id, run_id, &appended)?;

@@ -740,6 +740,7 @@ impl TaskCompletion {
       let guard = store.control_lock_after_tree_rebuild()?.await;
       let meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
+        guard.release().await?;
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
@@ -782,6 +783,7 @@ impl TaskCompletion {
       .await;
       let target_meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
+        guard.release().await?;
         return Ok(Vec::new());
       }
       subtree = self.subtree_ids(session_id)?;
@@ -1206,6 +1208,7 @@ impl TaskCompletion {
           || user_finished::request_waits(self.store(), session_id, evidence.user_finished)?
           || listener_hold::reason(&self.features, session_id)?.is_some()
         {
+          guard.release().await?;
           return Ok(Some((200, json!({"session_id": session_id}))));
         }
       }

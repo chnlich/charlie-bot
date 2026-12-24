@@ -184,11 +184,6 @@ pub(super) async fn replay_followups_with_records(
     let Some(outcome) = outcome else {
       continue;
     };
-    // A `master_done` lost to a rolled-back sync is written back from the copy the finish kept in
-    // the run directory, so the turn's boundary and receipts read as they did.
-    if meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn {
-      restore_master_done(features, session_id, run).await?;
-    }
     if meta.profile != TaskProfile::Worker && run.kind != RunKind::ManagerTurn {
       continue;
     }
@@ -219,6 +214,11 @@ pub(super) async fn replay_followups_with_records(
         }
       }
       continue;
+    }
+    // A `master_done` lost to a rolled-back sync is written back from the copy the finish kept in
+    // the run directory, so the turn's boundary and receipts read as they did.
+    if meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn {
+      restore_master_done(features, session_id, run).await?;
     }
     if meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn {
       // The durable write landed and the crash came before after_run_finished: the owner-close
@@ -780,12 +780,8 @@ async fn restore_master_done(
   run: &RunRecord,
 ) -> anyhow::Result<()> {
   let store = &features.store;
-  let has_done = || -> anyhow::Result<bool> {
-    Ok(!store.run_turn_facts_sync(session_id, &run.id, &[event_types::MASTER_DONE])?.is_empty())
-  };
-  if has_done()? {
-    return Ok(());
-  }
+  // The kept file is read first: a run without one has nothing to restore, and the fact lookup below
+  // walks the history.
   let path = store.run_dir(session_id, &run.id).join(crate::prompts::DONE_EVENT_FILENAME);
   let text = match std::fs::read_to_string(&path) {
     Ok(text) => text,
@@ -794,6 +790,12 @@ async fn restore_master_done(
       return Err(anyhow!("reading the kept done event {}: {error}", path.display()));
     }
   };
+  let has_done = || -> anyhow::Result<bool> {
+    Ok(!store.run_turn_facts_sync(session_id, &run.id, &[event_types::MASTER_DONE])?.is_empty())
+  };
+  if has_done()? {
+    return Ok(());
+  }
   let event: Value = serde_json::from_str(&text)
     .map_err(|error| anyhow!("the kept done event {} does not parse: {error}", path.display()))?;
   let guard = store.control_lock().await;

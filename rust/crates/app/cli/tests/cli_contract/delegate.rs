@@ -3,11 +3,12 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::{Value, json};
 
 use super::stub::start_stub;
-use super::support::{CHECKOUT, Sandbox, run};
+use super::support::{CHECKOUT, Finished, Sandbox, run};
 
 /// The task spec the readback fixtures send. A child's recorded goal is this text, so the readback matches the child.
 /// The spec names a host path, because a repo-less implement with no path is refused at dispatch.
@@ -68,7 +69,7 @@ fn write_reader(sandbox: &Sandbox, answer: &str) {
 
 /// Run `charliebot` with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the read, and the
 /// checkout as its prompt tree.
-fn reader_command(sandbox: &Sandbox, args: &[&str]) -> std::process::Command {
+fn reader_command(sandbox: &Sandbox, args: &[&str]) -> Command {
   let mut command = sandbox.charliebot(args);
   command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
   command
@@ -92,7 +93,7 @@ fn script_delegate(spec: &Path) -> Vec<String> {
   .collect()
 }
 
-fn run_delegate(sandbox: &Sandbox, args: &[String]) -> super::support::Finished {
+fn run_delegate(sandbox: &Sandbox, args: &[String]) -> Finished {
   let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
   run(&mut reader_command(sandbox, &borrowed))
 }
@@ -156,7 +157,7 @@ fn test_main_refuses_an_expected_ref_the_worker_cannot_push_before_posting() {
     &["-C", path_text(&repo), "init", "-q"],
     &["-C", path_text(&repo), "remote", "add", "origin", path_text(&origin)],
   ] {
-    assert!(std::process::Command::new("git").args(args).status().expect("git runs").success());
+    assert!(Command::new("git").args(args).status().expect("git runs").success());
   }
   let task_spec =
     SPEC.replace("## Expected Outputs\n- (none)", "## Expected Outputs\n- ref:refs/heads/ci-check");
@@ -215,10 +216,7 @@ fn test_main_refuses_a_grant_on_the_default_branch_of_an_unlisted_repository() {
       ],
       &["-C", path_text(&repo), "push", "-q", "origin", "HEAD:trunk"],
     ] {
-      assert!(
-        std::process::Command::new("git").args(args).status().expect("git runs").success(),
-        "{args:?}"
-      );
+      assert!(Command::new("git").args(args).status().expect("git runs").success(), "{args:?}");
     }
     sandbox.write("home/task_spec.md", SPEC);
     let spec = sandbox.home().join("task_spec.md");

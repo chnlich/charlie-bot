@@ -90,14 +90,17 @@ mod tests {
   use std::sync::Arc;
   use std::sync::atomic::{AtomicU64, Ordering};
 
+  use axum::ServiceExt;
   use axum::extract::ws::Message;
 
-  use charliebot_services::{FeatureContext, Late, RuntimeHooks, WebSocketRequest};
+  use charliebot_compat::mimetypes::MimeTypes;
+  use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, WebSocketRequest};
 
   use futures_util::StreamExt;
   use futures_util::future::BoxFuture;
   use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
   use tokio::net::{TcpListener, TcpStream};
+  use tokio::task::JoinHandle;
 
   use super::*;
   use crate::buildinfo::BuildInfo;
@@ -146,7 +149,7 @@ mod tests {
       })
     })
   }
-  fn register_exchange(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  fn register_exchange(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.websocket("/ws/test/*", exchange)
   }
 
@@ -163,16 +166,16 @@ mod tests {
       handles: Late::default(),
       build_info: BuildInfo { sha: "synthetic".to_string(), started_at: "synthetic".to_string() },
       static_mounts: Vec::new(),
-      mime_types: charliebot_compat::mimetypes::MimeTypes::builtin(),
+      mime_types: MimeTypes::builtin(),
       lazy_highlight: true,
     });
     (state, home)
   }
 
-  async fn start_server(state: Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+  async fn start_server(state: Arc<AppState>) -> (SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind a loopback listener");
     let address = listener.local_addr().expect("read the loopback address");
-    let service = axum::ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(
+    let service = ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(
       crate::app::build(state),
     );
     let server = tokio::spawn(async move {

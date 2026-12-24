@@ -687,9 +687,12 @@ fn print_conclusion(text: &str) {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::fs::{self, OpenOptions};
+  use std::io::Write;
   use std::path::Path;
 
+  use charliebot_core::config::BackendsConfig;
+  use charliebot_store::MessageAggregator;
   use charliebot_tasks::user_finished::PENDING_UNTIL_USER_VIEW;
   use tempfile::TempDir;
 
@@ -745,11 +748,7 @@ mod tests {
       .lines()
       .map(|line| serde_json::from_str::<Value>(line).unwrap())
       .collect::<Vec<_>>();
-    let mut aggregator = charliebot_store::MessageAggregator::new(
-      0,
-      false,
-      charliebot_core::config::BackendsConfig::default(),
-    );
+    let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
     let mut messages = Vec::new();
     for event in &events {
       for frame in aggregator.feed(event).unwrap() {
@@ -821,9 +820,8 @@ mod tests {
   /// Append one raw line to the session's live chat log, as a torn write would leave it.
   fn append_raw_event_line(home: &TempDir, bytes: &[u8]) {
     let events_path = layout::chat_events_path(&config::sessions_dir_in(home.path()).join(TASK_ID));
-    let mut file =
-      fs::OpenOptions::new().append(true).open(&events_path).expect("the live log opens");
-    std::io::Write::write_all(&mut file, bytes).expect("the raw line is appended");
+    let mut file = OpenOptions::new().append(true).open(&events_path).expect("the live log opens");
+    Write::write_all(&mut file, bytes).expect("the raw line is appended");
   }
 
   #[test]

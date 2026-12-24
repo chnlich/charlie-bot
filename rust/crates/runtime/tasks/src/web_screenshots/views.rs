@@ -12,6 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use charliebot_cli_common::route;
+use charliebot_compat::session_links::events_page_session;
 
 /// The punctuation that wraps a path in prose or a Markdown list, which a named path sheds (`PATH_WRAPPERS`).
 pub const PATH_WRAPPERS: &[char] =
@@ -111,13 +112,6 @@ pub fn view_lines_of_message(message: &str) -> Vec<ViewLine> {
 fn is_session_id(session: &str) -> bool {
   !session.is_empty()
     && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
-/// The session id of a `/sessions/<id>/events` path — the session's events page, which `routes::pages` serves — with
-/// the query already split off. `None` for any other path.
-fn events_page_session(path: &str) -> Option<&str> {
-  let (id, page) = path.strip_prefix("/sessions/")?.split_once('/')?;
-  (page == "events" && !id.is_empty()).then_some(id)
 }
 
 /// Whether the live server knows `session`: its session route answers 2xx for a known session and 404 for an unknown

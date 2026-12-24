@@ -17,6 +17,7 @@ use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
 use charliebot_compat::routing::get_only;
+use charliebot_compat::session_links::{EVENTS_PAGE_ROUTE, events_page_session};
 use charliebot_core::config::{CharlieBotConfig, HomeService};
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
@@ -49,16 +50,11 @@ fn routes() -> Router<Arc<AppState>> {
     .route("/", get_only(index))
     .route(crate::auth::OFFLINE_SHELL_WORKER_PATH, get_only(offline_shell_worker))
     .route("/home", get_only(home_page))
-    .route("/sessions/{session_id}/events", get_only(events_viewer))
+    .route(EVENTS_PAGE_ROUTE, get_only(events_viewer))
 }
 
 fn is_page_path(path: &str) -> bool {
-  if path == "/" || path == "/home" {
-    return true;
-  }
-  let Some(rest) = path.strip_prefix("/sessions/") else { return false };
-  let Some((session_id, page)) = rest.split_once('/') else { return false };
-  !session_id.is_empty() && page == "events"
+  path == "/" || path == "/home" || events_page_session(path).is_some()
 }
 
 /// Stands in for the chat page's sidebar JSON inside the template.

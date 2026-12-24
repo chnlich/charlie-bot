@@ -2931,6 +2931,29 @@ async fn an_item_handed_to_another_session_is_held_twice_then_stored_on_the_thir
   assert_eq!(findings, [json!([finding]), json!([finding])], "both held reads keep their findings");
 }
 
+#[tokio::test]
+async fn a_read_that_heads_its_lines_with_the_question_names_stores_on_the_first_read() {
+  let home = Home::new();
+  let sid = home.manager("headed", None).await;
+  a_manager_with_remaining_and_an_input(&home, &sid, "run-1").await;
+  let list = ["Land the list", "Ship the release"];
+  let text = json!({"remaining": list}).to_string();
+
+  let unread = unread_waiting(&home.features, &sid, &text).await.expect("the query answers");
+  record_remaining_check(
+    &home.features,
+    &sid,
+    &read_text_of(&unread),
+    "synthetic-haiku",
+    "**Remaining：** 是。\n**Ownership：** OWNERSHIP: none",
+  )
+  .await
+  .expect("the read records");
+
+  set_status(&home.features, &sid, &text).await.expect("the list stores");
+  assert_eq!(stored(&home, &sid).await["remaining"], json!(list));
+}
+
 /// The `ITEM` lines of a Remaining read answer over `items`: item `named` reads OWN yes, ALONE yes, ASKS 2, and every
 /// other item passes.
 fn split_lines(items: usize, named: usize) -> String {

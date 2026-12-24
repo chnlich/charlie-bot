@@ -13,6 +13,7 @@ use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
 
 use crate::cold_read_record::{cold_read_record_name, remaining_read_text};
+use crate::remaining_rounds::skip_question_heading;
 use crate::reply_history;
 use crate::status_record::{REMAINING_SHA256, WebStatus};
 
@@ -114,10 +115,11 @@ fn list_values(list: &[String]) -> Vec<Value> {
   list.iter().map(|item| json!(item)).collect()
 }
 
-/// Whether an answer opens with no: `no` as a whole word, or one of the Chinese answers 否, 不是 and 不完整. Whitespace
-/// and the markup characters that lead a rendered answer do not count.
+/// Whether an answer opens with no: `no` as a whole word, or one of the Chinese answers 否, 不是 and 不完整. Whitespace,
+/// the markup characters that lead a rendered answer and a `Remaining` heading do not count.
 fn answer_says_no(answer: &str) -> bool {
-  let head = answer.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '#' | '>'));
+  let is_markup = |c: char| c.is_whitespace() || matches!(c, '*' | '#' | '>');
+  let head = skip_question_heading(answer.trim_start_matches(is_markup), "Remaining", is_markup);
   let opens_with_no = head.get(..2).is_some_and(|word| word.eq_ignore_ascii_case("no"))
     && !head[2..].starts_with(char::is_alphanumeric);
   opens_with_no || ["否", "不是", "不完整"].iter().any(|word| head.starts_with(word))
@@ -143,6 +145,20 @@ mod tests {
     assert!(!answer_says_no("Nothing changed"), "no must be a whole word");
     assert!(!answer_says_no("note: no change"), "no must open the answer");
     assert!(!answer_says_no(""));
+  }
+
+  #[test]
+  fn a_remaining_heading_before_the_answer_word_keeps_the_no() {
+    for answer in [
+      "**Remaining：否**",
+      "**Remaining:** 否。缺少的变化：...",
+      "**Remaining:** no. Missing changes: ...",
+      "**Remaining：no。** 缺少...",
+      "Remaining: 否。缺少的变更：...",
+    ] {
+      assert!(answer_says_no(answer), "{answer}");
+    }
+    assert!(!answer_says_no("Remaining: note, no change"));
   }
 
   #[test]

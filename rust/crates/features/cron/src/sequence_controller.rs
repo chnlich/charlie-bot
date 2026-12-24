@@ -896,7 +896,7 @@ async fn deliver_boundary_report(
   let epoch = tree.session_events().prime_aggregator(recipient).await?;
   let (report, created) = {
     let guard = tree.control_lock().await;
-    tree
+    let out = tree
       .dispatch()
       .deliver_child_report_locked(
         &guard,
@@ -907,7 +907,9 @@ async fn deliver_boundary_report(
         Some(&[firing_ref(task, firing)]),
         Some(recipient),
       )
-      .await?
+      .await?;
+    guard.release().await?;
+    out
   };
   if created {
     tree.session_events().announce_appended_event(recipient, &report, epoch).await?;

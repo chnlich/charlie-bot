@@ -796,7 +796,7 @@ async fn delegate_bound_round(
   let task_spec_text = crate::execution::canonical_task_spec_text(Some(&round.task_spec))
     .map_err(|error| DelegateError::Internal(error.to_string()))?;
   features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
-  drop(guard);
+  guard.release().await?;
   let adapter = Arc::clone(&runtime.adapter);
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({
@@ -969,7 +969,7 @@ async fn delegate_task_tree(
       .register_run_locked(&guard, &child.id, record, task_spec_text.as_deref())
       .await?;
   }
-  drop(guard);
+  guard.release().await?;
   let adapter = Arc::clone(&runtime.adapter);
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({

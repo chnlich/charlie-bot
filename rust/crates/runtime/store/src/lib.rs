@@ -2,6 +2,7 @@
 
 pub mod aggregator;
 mod aggregator_hold;
+mod append_sync;
 mod archive_cursor;
 mod archive_recycle;
 mod archive_write;

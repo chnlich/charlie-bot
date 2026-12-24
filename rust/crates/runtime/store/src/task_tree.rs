@@ -1620,8 +1620,16 @@ impl Store {
     caller: TaskCaller,
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
+    // Warm the reads a parented create makes under the lock — the ancestry check's index and the parent's state —
+    // outside it. A root create reads neither, so it warms nothing.
+    if let Some(parent_id) = request.task_parent_id.as_deref() {
+      let _ = self.tree_index();
+      let _ = self.task_state(parent_id);
+    }
     let guard = self.control_lock().await;
-    self.create_task_locked(&guard, request, caller, slot_values).await
+    let created = self.create_task_locked(&guard, request, caller, slot_values).await;
+    guard.release().await?;
+    created
   }
 
   /// Create a task node while the caller holds the tree control lock. A caller that checks the tree before creating
@@ -1806,7 +1814,9 @@ impl Store {
     scope: PromptScope,
   ) -> StoreResult<()> {
     let guard = self.control_lock().await;
-    self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await
+    let ensured = self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await;
+    guard.release().await?;
+    ensured
   }
 
   /// Reconcile a prompt-change fact while the caller owns the control lock.
@@ -1886,8 +1896,28 @@ impl Store {
     if caller != TaskCaller::Operator {
       return Err(StoreError::forbidden("permanent delete requires operator credentials"));
     }
-    let _guard = self.control_lock().await;
+    // Warm the metadata set, every session's facts and the deleted session's run listing outside
+    // the lock — but only when the task exists: a missing id returns before the locked body reads
+    // any history, so warming it would fold every session for an error answer. The in-lock reads
+    // answer from the listings revision, the fact memos and the held listing while nothing they
+    // name has changed.
     let metas = self.fresh_session_metas()?;
+    let listings_revision = self.listings_revision.load(Ordering::Acquire);
+    let _run_lists = self.hold_session_run_lists(session_id);
+    if metas.contains_key(session_id) {
+      for warm_id in metas.keys() {
+        // Best-effort: a session whose facts cannot fold reports its error at the in-lock read, in
+        // the order the locked body meets it.
+        let _ = self.node_facts(warm_id);
+      }
+      self.list_run_records_sync(session_id)?;
+    }
+    let _guard = self.control_lock().await;
+    let metas = if self.listings_revision.load(Ordering::Acquire) == listings_revision {
+      metas
+    } else {
+      self.fresh_session_metas()?
+    };
     if !metas.contains_key(session_id) {
       return Err(StoreError::not_found(format!("task {session_id} not found")));
     }
@@ -2001,9 +2031,14 @@ impl Store {
         return Err(StoreError::forbidden("task metadata mutations require operator credentials"));
       }
     };
-    let guard = self.control_lock().await;
+    // Warm the task-index build and the session's live events outside the lock; the in-lock index
+    // read merges only the sessions marked since, and the prompt-change reads answer from the
+    // event cache.
     let (index, tree_index_fields_changed, prompt_change_requested) =
       self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
+    let _ = self.load_chat_events_shared_sync(session_id);
+    let guard = self.control_lock().await;
+    let index = if index.is_some() { Some(self.tree_index()?) } else { None };
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
       patch;
     let meta = self.load_task_meta(session_id).await?;
@@ -2158,9 +2193,11 @@ impl Store {
       self.apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref()).await?;
     }
     self.notify_task_tree_changed(session_id).await;
-    self
+    let fresh = self
       .read_metadata_fresh(session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+    guard.release().await?;
+    Ok(fresh)
   }
 
   /// Swap one prompt scope's reference and land its fact. An interrupted earlier edit (metadata ahead of its fact) is

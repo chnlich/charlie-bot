@@ -2,6 +2,7 @@
 
 use super::model::*;
 use super::outside_stop;
+use super::review_spawn::{PreparedReview, reviews_of};
 use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
@@ -35,7 +36,7 @@ use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{
   COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{self, RunFacts, RunKind, RunOutcomeKind, RunRecord};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -68,6 +69,45 @@ pub(super) fn follower_of<'a>(run: &RunRecord, runs: &'a [RunRecord]) -> Option<
         },
       }
   })
+}
+
+/// What `review_spawn_gate` decides for `maybe_spawn_review`: report `Done`, or spawn with the fresh
+/// listing the gate read.
+enum ReviewGate {
+  Done(ReviewSpawnOutcome),
+  Spawn { work_run: Box<RunRecord>, runs: Vec<RunRecord>, existing: Vec<RunRecord> },
+}
+
+/// The review of `existing` that already covers a new attempt of its work run, when the folded run
+/// facts say one does: the registered retry of `retry_of`'s empty review, a review that ended in
+/// Success other than the retried one, or a review still in flight. Returns its record.
+fn covering_review(
+  run_facts: &RunFacts,
+  existing: &[RunRecord],
+  retry_of: Option<&RunRecord>,
+) -> anyhow::Result<Option<RunRecord>> {
+  if let Some(empty) = retry_of
+    && let Some(retry) = follower_of(empty, existing)
+  {
+    // The empty review's retry is registered already: it carries the outcome, so the retry
+    // fires at most once.
+    return Ok(Some(retry.clone()));
+  }
+  for review_run in existing {
+    // A retry follows the empty review that it retries: that review's Success does not block
+    // the retry.
+    if run_facts.terminal_outcome(&review_run.id)? == Some(RunOutcomeKind::Success)
+      && retry_of.is_none_or(|empty| empty.id != review_run.id)
+    {
+      return Ok(Some(review_run.clone()));
+    }
+  }
+  for review_run in existing {
+    if run_facts.terminal_outcome(&review_run.id)?.is_none() {
+      return Ok(Some(review_run.clone()));
+    }
+  }
+  Ok(None)
 }
 
 impl TaskExecutionAdapter {
@@ -590,48 +630,65 @@ impl TaskExecutionAdapter {
     retry_of: Option<&RunRecord>,
   ) -> anyhow::Result<ReviewSpawnOutcome> {
     let store = &self.features.store;
+    let _run_lists = store.hold_session_run_lists(session_id);
+    // Warm the incremental fact folds and the run listing outside the lock; the in-lock reads fold
+    // only what landed since and answer the listing from the hold.
+    let _ = store.run_facts(session_id);
+    let _ = store.task_state(session_id);
+    let _ = store.list_run_records_sync(session_id);
+    // The eligibility checks run without the lock first, so an ineligible call skips the slow
+    // reviewer selection. The same checks repeat inside the lock before the attempt registers.
+    let (work_run, runs, existing) = match self.review_spawn_gate(session_id, work_run, retry_of)? {
+      ReviewGate::Done(outcome) => return Ok(outcome),
+      ReviewGate::Spawn { work_run, runs, existing } => (work_run, runs, existing),
+    };
+    let prepared =
+      match self.prepare_review_attempt(session_id, &work_run, &runs, &existing, None).await? {
+        PreparedReview::Ready(prepared) => prepared,
+        PreparedReview::NoReviewer(reason) => {
+          return Ok(ReviewSpawnOutcome::NoReviewer(reason));
+        }
+      };
     let guard = store.control_lock().await;
+    let (work_run, existing) = match self.review_spawn_gate(session_id, &work_run, retry_of)? {
+      ReviewGate::Done(outcome) => return Ok(outcome),
+      ReviewGate::Spawn { work_run, runs: _, existing } => (work_run, existing),
+    };
+    let run_id = self
+      .register_review_attempt(&guard, session_id, &work_run, &existing, None, prepared)
+      .await?;
+    guard.release().await?;
+    self.launch(session_id, &run_id)?;
+    Ok(ReviewSpawnOutcome::Pending(run_id))
+  }
+
+  /// The eligibility checks of `maybe_spawn_review`, on whatever lock state the caller holds: the task
+  /// is open, the work run ended in Success, and no review of it already covers a new attempt. The slow
+  /// reviewer selection runs only after this passes.
+  fn review_spawn_gate(
+    &self,
+    session_id: &str,
+    work_run: &RunRecord,
+    retry_of: Option<&RunRecord>,
+  ) -> anyhow::Result<ReviewGate> {
+    let store = &self.features.store;
     if store.task_state(session_id)? != "open" {
-      return Ok(ReviewSpawnOutcome::NotEligible);
+      return Ok(ReviewGate::Done(ReviewSpawnOutcome::NotEligible));
     }
-    let events = store.load_all_facts(session_id)?;
-    if run_records::terminal_outcome(&events, &work_run.id)? != Some(RunOutcomeKind::Success) {
-      return Ok(ReviewSpawnOutcome::NotEligible);
+    let run_facts = store.run_facts(session_id)?;
+    if run_facts.terminal_outcome(&work_run.id)? != Some(RunOutcomeKind::Success) {
+      return Ok(ReviewGate::Done(ReviewSpawnOutcome::NotEligible));
     }
     let mut work_run = work_run.clone();
     if let Some(fresh) = store.read_run_sync(session_id, &work_run.id)? {
       work_run = fresh;
     }
     let runs = store.list_run_records_sync(session_id)?;
-    let existing = runs
-      .iter()
-      .filter(|run| {
-        run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run.id.as_str())
-      })
-      .cloned()
-      .collect::<Vec<_>>();
-    if let Some(empty) = retry_of
-      && let Some(retry) = follower_of(empty, &existing)
-    {
-      // The empty review's retry is registered already: it carries the outcome, so the retry
-      // fires at most once.
-      return Ok(ReviewSpawnOutcome::Pending(retry.id.clone()));
+    let existing = reviews_of(&runs, &work_run);
+    if let Some(blocker) = covering_review(&run_facts, &existing, retry_of)? {
+      return Ok(ReviewGate::Done(ReviewSpawnOutcome::Pending(blocker.id)));
     }
-    for review_run in &existing {
-      // A retry follows the empty review that it retries: that review's Success does not block
-      // the retry.
-      if run_records::terminal_outcome(&events, &review_run.id)? == Some(RunOutcomeKind::Success)
-        && retry_of.is_none_or(|empty| empty.id != review_run.id)
-      {
-        return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
-      }
-    }
-    for review_run in &existing {
-      if run_records::terminal_outcome(&events, &review_run.id)?.is_none() {
-        return Ok(ReviewSpawnOutcome::Pending(review_run.id.clone()));
-      }
-    }
-    self.spawn_review_attempt(session_id, guard, &work_run, &runs, &existing, None).await
+    Ok(ReviewGate::Spawn { work_run: Box::new(work_run), runs, existing })
   }
 
   /// Reports a review blocked to its parent: the head states the work's landing, and the body

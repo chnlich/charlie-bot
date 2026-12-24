@@ -215,12 +215,14 @@ impl Dispatcher {
           content,
           Some(&extra_fields),
         )? {
+          guard.release().await?;
           return Ok(existing.into());
         }
         event_id = Some(stable_id);
       } else if let Some(input_id) = fields.input_id.as_deref()
         && let Some(existing) = self.store.stored_event_sync(session_id, input_id)?
       {
+        guard.release().await?;
         return Ok(existing);
       }
       lap("replay");
@@ -289,7 +291,9 @@ impl Dispatcher {
       if event_type == event_types::USER {
         self.lift_user_message_node(session_id, &event).await?;
       }
-      self.store.append_control_fact(&guard, session_id, event).await?
+      let appended = self.store.append_control_fact(&guard, session_id, event).await?;
+      guard.release().await?;
+      appended
     };
     lap("append");
     on_admitted();
@@ -450,6 +454,11 @@ impl Dispatcher {
     run_id: &str,
     echoed_ids: &HashSet<String>,
   ) -> StoreResult<Vec<String>> {
+    let _run_lists = self.store.hold_session_run_lists(session_id);
+    // Warm the node fold and the run listing outside the lock; the in-lock reads answer from the
+    // warm caches.
+    let _ = self.store.node_state(session_id)?;
+    let _ = self.store.list_run_records_sync(session_id)?;
     let guard = self.store.control_lock().await;
     let run = self
       .store
@@ -488,6 +497,7 @@ impl Dispatcher {
       return Ok(Vec::new());
     }
     self.store.claim_input_events_locked(&guard, session_id, run_id, &appended)?;
+    guard.release().await?;
     Ok(appended)
   }
 
@@ -653,7 +663,9 @@ impl Dispatcher {
     }
     let run = {
       let guard = self.store.control_lock().await;
-      self.store.record_finish_locked(&guard, session_id, run_id, outcome).await?
+      let run = self.store.record_finish_locked(&guard, session_id, run_id, outcome).await?;
+      guard.release().await?;
+      run
     };
     let terminal = self.store.node_state(session_id)?.runs.terminal_outcome(run_id)?;
     if terminal == Some(RunOutcomeKind::Success) {
@@ -829,7 +841,7 @@ impl Dispatcher {
     let (report, created) = {
       let guard = self.store.control_lock().await;
       let result = self.deliver_child_report_locked_as(&guard, report_input).await;
-      drop(guard);
+      guard.release().await?;
       result?
     };
     if created {

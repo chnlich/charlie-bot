@@ -43,6 +43,17 @@ pub fn inject_run_record_write_fault(
   store.write_faults.install(Target::RunRecord { only_finished }, times, errno)
 }
 
+/// Fail the data sync of appended lines at `path` `times` times with `errno`. The appended lines stay in the
+/// file's page cache unconfirmed, as they would after a real fsync failure.
+pub fn inject_append_sync_fault(
+  store: &Store,
+  path: &Path,
+  times: usize,
+  errno: i32,
+) -> WriteFault {
+  store.write_faults.install(Target::Sync { path: path.to_path_buf() }, times, errno)
+}
+
 impl Store {
   /// Fail a chat-event append that an installed fault matches, before the event log is touched.
   pub(crate) fn fail_chat_append(

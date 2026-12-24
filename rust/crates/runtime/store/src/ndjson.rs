@@ -322,13 +322,28 @@ pub fn encode_string_body(text: &str) -> String {
 /// Returns the number of bytes the append wrote. A caller that keeps a count of the file's lines can check that its own
 /// line is the whole of the file's growth.
 pub(crate) fn append(path: &Path, value: &Value) -> StoreResult<usize> {
+  append_inner(path, value, true)
+}
+
+/// [`append`] without the data sync: the line lands in the file and the call returns before its data reaches the
+/// disk. The caller owns durability through the store's deferred sync tickets, whose fsync covers every line written
+/// before it.
+pub(crate) fn append_unsynced(path: &Path, value: &Value) -> StoreResult<usize> {
+  append_inner(path, value, false)
+}
+
+fn append_inner(path: &Path, value: &Value, sync: bool) -> StoreResult<usize> {
   let parent = path.parent().expect("an event-log path has a parent directory");
   fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
   let line = encode_line(value);
   // 0o666 is the mode `OpenOptions` creates a file with by default, so the umask still decides the file's access bits.
   // `append_line` names the file in its error.
-  fsutil::append_line(path, line.as_bytes(), 0o666)
-    .map_err(|error| StoreError::new(error.to_string()))
+  let appended = if sync {
+    fsutil::append_line(path, line.as_bytes(), 0o666)
+  } else {
+    fsutil::append_line_unsynced(path, line.as_bytes(), 0o666)
+  };
+  appended.map_err(|error| StoreError::new(error.to_string()))
 }
 
 /// Return the number of physical lines, charging one for a non-newline-terminated final line.

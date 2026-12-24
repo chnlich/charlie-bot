@@ -11,6 +11,7 @@ use charliebot_core::event_types;
 use crate::aggregator::MessageAggregator;
 use crate::aggregator_hold;
 use crate::chat_event_type::UnnamedPass;
+use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::lock::lock;
 use crate::metadata::{HAS_UNREAD, SessionMetadata};
@@ -33,6 +34,26 @@ impl Store {
     // snapshot. So no build can insert between this check and the append.
     let (event, aggregator) = {
       let mut event = self.append_chat_event(session_id, event).await?;
+      self.stamp_event_index(session_id, &mut event)?;
+      (event, self.live_aggregator(session_id))
+    };
+    if let Some(aggregator) = aggregator {
+      self.feed_and_broadcast(session_id, &event, &aggregator).await?;
+    }
+    Ok(event)
+  }
+
+  /// [`Store::persist_and_broadcast`] while the caller holds the control lock: the append's data sync defers to the
+  /// guard's [`ControlGuard::release`], so the lock is not held across the fsync.
+  pub async fn persist_and_broadcast_locked(
+    &self,
+    guard: &ControlGuard,
+    session_id: &str,
+    event: Value,
+  ) -> StoreResult<ChatEvent> {
+    let _event_guard = self.event_lock(session_id).await;
+    let (event, aggregator) = {
+      let mut event = self.append_chat_event_locked(guard, session_id, event)?;
       self.stamp_event_index(session_id, &mut event)?;
       (event, self.live_aggregator(session_id))
     };

@@ -676,8 +676,10 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("only a manager can archive another task"));
     }
     let inside_subtree = {
-      let _guard = self.store().control_lock_after_tree_rebuild()?.await;
-      self.store().task_below_caller(&claims.session_id, session_id)?
+      let guard = self.store().control_lock_after_tree_rebuild()?.await;
+      let inside = self.store().task_below_caller(&claims.session_id, session_id)?;
+      guard.release().await?;
+      inside
     };
     if !inside_subtree && !non_child {
       return Err(StoreError::forbidden(format!(
@@ -735,7 +737,7 @@ impl TaskCompletion {
     };
     let bindings = read_bindings()?;
     let (mut subtree, mut parent_id) = {
-      let _guard = store.control_lock_after_tree_rebuild()?.await;
+      let guard = store.control_lock_after_tree_rebuild()?.await;
       let meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         return Ok(Vec::new());
@@ -748,6 +750,7 @@ impl TaskCompletion {
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
+      guard.release().await?;
       (subtree, meta.task_parent_id.clone())
     };
 
@@ -842,6 +845,7 @@ impl TaskCompletion {
       for sid in &archived {
         store.sequence_archive_on_archive(sid).await?;
       }
+      guard.release().await?;
     }
 
     for (sid, event, epoch) in announcements {
@@ -921,6 +925,14 @@ impl TaskCompletion {
     let store = self.store();
     let epoch = store.prime_aggregator(session_id).await?;
     let request_id = format!("unsuccessful:{run_id}");
+    let _run_lists = store.hold_session_run_lists(session_id);
+    // Warm the shared history read, the metadata and the fact folds outside the lock; the in-lock
+    // reads answer from the warm caches.
+    let _ = store.load_meta(session_id).await;
+    let _ = store.load_all_facts_shared_sync(session_id)?;
+    let _ = store.node_facts(session_id)?;
+    let _ = store.run_facts(session_id)?;
+    let _ = store.list_run_records_sync(session_id)?;
     let close_event;
     {
       let guard = store.control_lock().await;
@@ -962,6 +974,7 @@ impl TaskCompletion {
         .await?;
       close_event = event;
       store.sequence_archive_on_archive(session_id).await?;
+      guard.release().await?;
     }
     store.announce_appended_event(session_id, &close_event, epoch).await?;
     Ok(true)
@@ -1027,7 +1040,7 @@ impl TaskCompletion {
     let facts = self.store().load_all_facts(session_id)?;
     excluded_inputs.extend(midturn_delivery::delivered_input_ids(&facts, &run.id));
     let blockers = {
-      let _guard = self.store().control_lock().await;
+      let guard = self.store().control_lock().await;
       let meta = self.store().load_task_meta(session_id).await?;
       let excluded_runs = HashSet::from([run.id.clone()]);
       let mut blockers = self.completion_blockers(session_id, &excluded_runs, &excluded_inputs)?;
@@ -1036,6 +1049,7 @@ impl TaskCompletion {
         evidence,
         Some(&excluded_runs),
       )?);
+      guard.release().await?;
       blockers
     };
     let meta = self.store().load_task_meta(session_id).await?;
@@ -1071,7 +1085,7 @@ impl TaskCompletion {
     );
     user_finished::stamp(&mut event, evidence.user_finished);
     self.store().append_control_fact(&guard, session_id, event).await?;
-    drop(guard);
+    guard.release().await?;
     tracing::info!(
       target: "charliebot_tasks",
       session_id,
@@ -1132,7 +1146,7 @@ impl TaskCompletion {
     let succeeding_run_ids = (outcome == "archived").then(|| exclude_run_ids.clone());
     let succeeding = succeeding_run_ids.as_ref();
     let (meta, blockers) = {
-      let _guard = self.store().control_lock().await;
+      let guard = self.store().control_lock().await;
       let meta = self.store().load_task_meta(session_id).await?;
       let blockers = match stop {
         Some(stop) => {
@@ -1149,6 +1163,7 @@ impl TaskCompletion {
         }
         None => self.completion_blockers(session_id, exclude_run_ids, exclude_input_ids)?,
       };
+      guard.release().await?;
       (meta, blockers)
     };
     if !blockers.is_empty() {
@@ -1238,6 +1253,7 @@ impl TaskCompletion {
           },
         )
         .await?;
+      guard.release().await?;
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
@@ -1407,6 +1423,7 @@ impl TaskCompletion {
           },
         )
         .await?;
+      guard.release().await?;
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;
@@ -1446,6 +1463,14 @@ impl TaskCompletion {
       Some(parent_id) => Some(self.store().prime_aggregator(parent_id).await?),
       None => None,
     };
+    let _run_lists = self.store().hold_session_run_lists(session_id);
+    // Warm the shared history read and the fact folds outside the lock; the in-lock reads answer
+    // from the warm caches.
+    let _ = self.store().load_meta(session_id).await;
+    let _ = self.store().load_all_facts_shared_sync(session_id)?;
+    let _ = self.store().node_facts(session_id)?;
+    let _ = self.store().run_facts(session_id)?;
+    let _ = self.store().list_run_records_sync(session_id)?;
     let (close_event, report, report_created, closed_event_id, stop_runs) = {
       let guard = self.store().control_lock().await;
       let fresh_meta = self.store().load_task_meta(session_id).await?;
@@ -1476,12 +1501,12 @@ impl TaskCompletion {
         if !open_descendants.is_empty() {
           return Err(StoreError::conflict(open_descendants));
         }
-        let events = self.store().load_all_facts(session_id)?;
+        let run_facts = self.store().run_facts(session_id)?;
         let run_records = self.store().list_run_records_sync(session_id)?;
         let mut sequence_blockers = Vec::new();
         let mut stoppable_runs = Vec::new();
         for run in run_records {
-          if run_records::terminal_outcome(&events, &run.id)?.is_some() {
+          if run_facts.terminal_outcome(&run.id)?.is_some() {
             continue;
           }
           if run.sequence_ref.is_some() {
@@ -1527,6 +1552,7 @@ impl TaskCompletion {
           .get("id")
           .map(CompactValue::to_value)
           .ok_or_else(|| StoreError::new("worker close event has no id"))?;
+        guard.release().await?;
         (Some(close_event), report, report_created, closed_event_id, stop_runs)
       }
     };
@@ -1619,7 +1645,7 @@ impl TaskCompletion {
     session_id: &str,
     request_id: &str,
   ) -> StoreResult<Vec<RunRecord>> {
-    let events = self.store().load_all_facts(session_id)?;
+    let events = self.store().load_all_facts_shared_sync(session_id)?;
     let mut records = self
       .store()
       .list_run_records_sync(session_id)?
@@ -1628,7 +1654,7 @@ impl TaskCompletion {
       .collect::<HashMap<_, _>>();
     let mut stopped_runs = Vec::new();
     let mut seen = HashSet::new();
-    for event in events {
+    for event in events.iter() {
       if event.get("type").and_then(CompactValue::as_str) != Some(event_types::RUN_STOP_REQUESTED)
         || event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) != Some(request_id)
       {
@@ -1654,7 +1680,7 @@ impl TaskCompletion {
     session_id: &str,
     request_id: &str,
   ) -> StoreResult<Vec<Value>> {
-    let events = self.store().load_all_facts(session_id)?;
+    let events = self.store().load_all_facts_shared_sync(session_id)?;
     self
       .cancellation_stop_runs(session_id, request_id)?
       .into_iter()
@@ -1705,7 +1731,10 @@ impl TaskCompletion {
   ) -> StoreResult<Vec<String>> {
     let (restored, announcements) = {
       let guard = self.store().control_lock().await;
-      self.restore_chain_locked(&guard, session_id, request_id, ACTOR_USER, reason).await?
+      let outcome =
+        self.restore_chain_locked(&guard, session_id, request_id, ACTOR_USER, reason).await?;
+      guard.release().await?;
+      outcome
     };
     for (node_id, event, epoch) in announcements {
       self.store().announce_appended_event(&node_id, &event, epoch).await?;
@@ -1881,6 +1910,7 @@ impl TaskCompletion {
         (event_types::INPUT_IDS): acked_now,
         "already_acknowledged": already_acknowledged,
       });
+      guard.release().await?;
       (event, response)
     };
     self.store().announce_appended_event(session_id, &event, epoch).await?;
@@ -1923,11 +1953,13 @@ impl TaskCompletion {
     let completing = outcome == SequenceCloseOutcome::Completed && !evidence.run_ids.is_empty();
     let pre_meta = self.store().load_task_meta(session_id).await?;
     let blockers = {
-      let _guard = self.store().control_lock().await;
+      let guard = self.store().control_lock().await;
       if self.store().task_state(session_id)? != "open" {
         return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
       }
-      self.cancellation_blockers(session_id)?
+      let blockers = self.cancellation_blockers(session_id)?;
+      guard.release().await?;
+      blockers
     };
     if !blockers.is_empty() {
       return Err(StoreError::conflict(sorted_unique(blockers)));
@@ -1979,6 +2011,7 @@ impl TaskCompletion {
           },
         )
         .await?;
+      guard.release().await?;
       (fresh_meta, close_event, report, report_created)
     };
     self.store().announce_appended_event(session_id, &close_event, child_epoch).await?;

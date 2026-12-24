@@ -39,7 +39,7 @@ use crate::metadata::{
 };
 use crate::page_links::{FoldSession, record_links};
 use crate::path_error;
-use crate::request_probe::{self, Lap};
+use crate::request_probe::{self, Lap, PageCompute};
 use crate::run_facts::{CachedRunFacts, RunFacts};
 use crate::run_records::{HostBoot, RunDisplayState, RunOutcomeKind, RunRecord};
 use crate::task_reparent;
@@ -1311,7 +1311,7 @@ impl Store {
     request_probe::page_served(false, false);
     let started = turn.start();
     let _compute = Lap::start(|probe| &mut probe.page_compute);
-    let _page_scope = request_probe::PageCompute::enter();
+    let _page_scope = PageCompute::enter();
     #[cfg(test)]
     {
       let hook = self.tree_rows_hook.lock().expect("tree rows hook mutex is not poisoned").clone();

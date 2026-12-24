@@ -24,21 +24,24 @@ fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
 }
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use serde_json::{Map, Value, json};
 
 use crate::ChatEvent;
 use crate::compact::CompactValue;
+use crate::hooks::EmptyRuntimeEventHooks;
 use crate::metadata::EventRef;
 
 use super::*;
 use crate::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use crate::page_links::FoldSession;
 use crate::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
-use crate::store::test_support::TestStoreBuilder;
+use crate::store::test_support::{SequenceArchive, TestStoreBuilder};
 use crate::store::{
   AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover,
   SequenceListingFields, StoreHookFuture, StoreHooks,
@@ -146,7 +149,7 @@ fn slots() -> Vec<MetadataSlot> {
 }
 
 pub(crate) fn make_store(home: &Path) -> Store {
-  make_store_with_archive(home, Arc::new(crate::store::test_support::SequenceArchive))
+  make_store_with_archive(home, Arc::new(SequenceArchive))
 }
 
 fn make_store_with_archive(home: &Path, sequence_archive: Arc<dyn SequenceArchiveHook>) -> Store {
@@ -155,7 +158,7 @@ fn make_store_with_archive(home: &Path, sequence_archive: Arc<dyn SequenceArchiv
     account_labels: Some(Arc::new(TestAccountLabels)),
     anchor_reconciler: Some(Arc::new(TestAnchorReconciler)),
     sequence_listing: Some(Arc::new(TestSequenceListing)),
-    runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
+    runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     sequence_archive: Some(sequence_archive),
     sequence_binding_mover: Some(Arc::new(TestSequenceBindingMover)),
   };
@@ -714,9 +717,9 @@ async fn a_sweep_compares_every_session_within_its_slice_count() {
   for _ in 0..TREE_INDEX_SWEEP_SLICES {
     store.expire_tree_index_for_test();
     store.tree_index().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while store.tree_index_flight.in_flight() {
-      assert!(std::time::Instant::now() < deadline, "the renewal ends");
+      assert!(Instant::now() < deadline, "the renewal ends");
       std::thread::yield_now();
     }
   }
@@ -735,8 +738,6 @@ async fn a_sweep_compares_every_session_within_its_slice_count() {
 
 #[tokio::test]
 async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
-  use std::io::Write;
-
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "history-root", None, TaskProfile::Manager).await;
@@ -748,7 +749,7 @@ async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
   store.enable_tree_index_background_refresh();
   // Another process appended to the live log: the history identity the build read has moved, so the renewal marks the
   // session for the next read to merge.
-  let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&root.id)).unwrap();
+  let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&root.id)).unwrap();
   log
     .write_all(
       b"{\"id\":\"external-append\",\"type\":\"user\",\"content\":\"outside the server\"}\n",
@@ -779,7 +780,7 @@ async fn a_stale_tree_index_whose_live_history_grew_merges_the_append() {
     1,
     "the moved history identity merges without a build"
   );
-  let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();
+  let sessions_dir = File::open(store.config().sessions_dir()).unwrap();
   let input = read_tree_input(&sessions_dir, &root.id, &mut Vec::with_capacity(96)).unwrap();
   assert_eq!(refreshed.inputs, [input], "the merged history identity matches the append");
 }
@@ -2221,10 +2222,9 @@ async fn task_state_tail_reads_an_archived_fact_without_caching_history() {
     .await
     .unwrap()
     .unwrap();
-  let mut live =
-    fs::OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
+  let mut live = OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
   for index in 0..3 {
-    std::io::Write::write_all(
+    Write::write_all(
       &mut live,
       format!("{{\"id\":\"filler-{index}\",\"type\":\"user\"}}\n").as_bytes(),
     )
@@ -2382,7 +2382,7 @@ async fn tree_rows_computed_across_an_append(stage: IdentityStage) {
   let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
   let resume_rx = Mutex::new(resume_rx);
   let worker_id = worker.id.clone();
-  let paused = std::sync::atomic::AtomicBool::new(false);
+  let paused = AtomicBool::new(false);
   *store.identity_hook.lock().unwrap() =
     Some(Arc::new(move |session_id: &str, seen: IdentityStage| {
       if session_id != worker_id || seen != stage || paused.swap(true, Ordering::SeqCst) {
@@ -2438,8 +2438,8 @@ async fn tree_row_computations_share_one_computation_at_a_time() {
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "tree-root", None, TaskProfile::Manager).await;
   create_node(&store, "tree-child", Some(&root.id), TaskProfile::Manager).await;
-  let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-  let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let active = Arc::new(AtomicUsize::new(0));
+  let peak = Arc::new(AtomicUsize::new(0));
   let (active_in_hook, peak_in_hook) = (Arc::clone(&active), Arc::clone(&peak));
   *store.tree_rows_hook.lock().unwrap() = Some(Arc::new(move || {
     let now = active_in_hook.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2449,7 +2449,7 @@ async fn tree_row_computations_share_one_computation_at_a_time() {
   }));
 
   let snapshot = store.task_tree_snapshot().unwrap();
-  let start = Arc::new(std::sync::Barrier::new(3));
+  let start = Arc::new(Barrier::new(3));
   let computations: Vec<_> = (0..2)
     .map(|_| {
       let store = Arc::clone(&store);
@@ -2541,7 +2541,7 @@ async fn a_repeat_tree_page_reads_no_history_identity_until_the_store_writes_a_h
   let first = store
     .task_tree_page(&store.task_tree_snapshot().unwrap(), Some(&root.id), true, None, 100)
     .unwrap();
-  let identity_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let identity_reads = Arc::new(AtomicUsize::new(0));
   let counter = Arc::clone(&identity_reads);
   *store.identity_hook.lock().unwrap() = Some(Arc::new(move |_: &str, stage: IdentityStage| {
     if stage == IdentityStage::BeforeStat {
@@ -2677,8 +2677,8 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
     };
     facts.push_str(&format!("{fact}\n"));
   }
-  let mut log = fs::OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
-  std::io::Write::write_all(&mut log, facts.as_bytes()).unwrap();
+  let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&node.id)).unwrap();
+  Write::write_all(&mut log, facts.as_bytes()).unwrap();
   // The facts landed behind the cache, so the derivation starts cold and parses the log.
   store.clear_chat_events_cache(&node.id);
 
@@ -2735,7 +2735,7 @@ fn a_settled_run_never_scans_the_history_for_a_withheld_reason() {
   // stop-request maps decline the Run. The closure is that question. A settled Run must not ask it, or a node's
   // display-state pass walks its whole history once per Run. That pass cost 912 Runs over a 15 MB log on the
   // production copy.
-  let mut facts = crate::run_records::RunFacts::default();
+  let mut facts = RunFacts::default();
   for event in [
     json!({"type": "run_finished", "run_id": "done", "outcome": "success"}),
     json!({"type": "run_stop_requested", "run_id": "stopped"}),
@@ -2743,7 +2743,7 @@ fn a_settled_run_never_scans_the_history_for_a_withheld_reason() {
   ] {
     facts.observe(&ChatEvent::from_value(&event));
   }
-  let mut boot = crate::run_records::HostBoot::default();
+  let mut boot = HostBoot::default();
   let mut scans = 0;
 
   let terminal = queued_run("session-a", "done");
@@ -3565,7 +3565,7 @@ async fn requests_in_line_for_one_page_share_one_computation() {
   let store = Arc::new(make_store(home.path()));
   let root = create_node(&store, "line-root", None, TaskProfile::Manager).await;
   let child = create_node(&store, "line-child", Some(&root.id), TaskProfile::Manager).await;
-  let computations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let computations = Arc::new(AtomicUsize::new(0));
   let (counted, writer, child_id) =
     (Arc::clone(&computations), Arc::downgrade(&store), child.id.clone());
   // A run write during the computation keeps the page out of the store's memo.

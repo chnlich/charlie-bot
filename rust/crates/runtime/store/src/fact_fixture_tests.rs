@@ -1,17 +1,20 @@
 //! Fixtures that the fact-scan and prewarm tests share: the event-log writers, the checkpoint version rewrite, the two
 //! legs of a history that a boot appends to, and the comparable values of a scan's facts.
 
+use std::collections::{BTreeMap, HashSet};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Store;
 use crate::run_facts::RunFacts;
 use crate::scanned_facts::ScannedLiveFacts;
+use crate::task_tree_state::TaskFacts;
 use crate::waiting_clicks::{ClickRecord, clicked_value};
 
-pub(crate) fn sorted_strings(values: &std::collections::HashSet<String>) -> Vec<String> {
+pub(crate) fn sorted_strings(values: &HashSet<String>) -> Vec<String> {
   let mut list: Vec<String> = values.iter().cloned().collect();
   list.sort();
   list
@@ -19,17 +22,15 @@ pub(crate) fn sorted_strings(values: &std::collections::HashSet<String>) -> Vec<
 
 /// The task facts as one comparable value. Objects compare by their members, so the collections' iteration order
 /// does not matter.
-pub(crate) fn task_value(task: &crate::task_tree_state::TaskFacts) -> serde_json::Value {
-  let events: Vec<serde_json::Value> =
-    task.events_by_id.values().map(|event| event.to_value()).collect();
-  let input_candidates: Vec<serde_json::Value> =
+pub(crate) fn task_value(task: &TaskFacts) -> Value {
+  let events: Vec<Value> = task.events_by_id.values().map(|event| event.to_value()).collect();
+  let input_candidates: Vec<Value> =
     task.input_candidates.iter().map(|event| event.to_value()).collect();
-  let close_events: Vec<serde_json::Value> =
-    task.close_events.iter().map(|event| event.to_value()).collect();
-  let close_requests: Vec<serde_json::Value> =
+  let close_events: Vec<Value> = task.close_events.iter().map(|event| event.to_value()).collect();
+  let close_requests: Vec<Value> =
     task.close_requests.iter().map(|event| event.to_value()).collect();
-  let first_close: Vec<serde_json::Value> = {
-    let mut pairs: Vec<(&String, serde_json::Value)> =
+  let first_close: Vec<Value> = {
+    let mut pairs: Vec<(&String, Value)> =
       task.first_close_by_request.iter().map(|(id, event)| (id, event.to_value())).collect();
     pairs.sort_by(|left, right| left.0.cmp(right.0));
     pairs.into_iter().map(|(id, event)| json!([id, event])).collect()
@@ -64,8 +65,8 @@ pub(crate) fn task_value(task: &crate::task_tree_state::TaskFacts) -> serde_json
 }
 
 /// The run facts as one comparable value.
-pub(crate) fn runs_value(runs: &RunFacts) -> serde_json::Value {
-  let stop_requests: std::collections::BTreeMap<&String, Vec<Option<String>>> = runs
+pub(crate) fn runs_value(runs: &RunFacts) -> Value {
+  let stop_requests: BTreeMap<&String, Vec<Option<String>>> = runs
     .stop_requests
     .iter()
     .map(|(run, ids)| {
@@ -79,7 +80,7 @@ pub(crate) fn runs_value(runs: &RunFacts) -> serde_json::Value {
 
 /// The facts a scan produced: the task facts, the run facts, the newest prompt fact of each scope and the history
 /// they cover.
-pub(crate) fn scanned_value(scan: &ScannedLiveFacts) -> serde_json::Value {
+pub(crate) fn scanned_value(scan: &ScannedLiveFacts) -> Value {
   json!({
     "task": task_value(scan.facts.task().expect("the test histories fold")),
     "runs": runs_value(&scan.runs),
@@ -91,7 +92,7 @@ pub(crate) fn scanned_value(scan: &ScannedLiveFacts) -> serde_json::Value {
 }
 
 /// A user input and its successful run completion, enough to compare the resumed facts with a whole-log scan.
-pub(crate) fn event_lines(events: impl IntoIterator<Item = serde_json::Value>) -> Vec<u8> {
+pub(crate) fn event_lines(events: impl IntoIterator<Item = Value>) -> Vec<u8> {
   let mut lines = Vec::new();
   for event in events {
     serde_json::to_writer(&mut lines, &event).unwrap();
@@ -100,19 +101,16 @@ pub(crate) fn event_lines(events: impl IntoIterator<Item = serde_json::Value>) -
   lines
 }
 
-pub(crate) fn write_events(
-  store: &Store,
-  events: impl IntoIterator<Item = serde_json::Value>,
-) -> u64 {
+pub(crate) fn write_events(store: &Store, events: impl IntoIterator<Item = Value>) -> u64 {
   let path = store.chat_events_path("synthetic");
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(&path, event_lines(events)).unwrap();
   std::fs::metadata(path).unwrap().len()
 }
 
-pub(crate) fn append_events(store: &Store, events: impl IntoIterator<Item = serde_json::Value>) {
+pub(crate) fn append_events(store: &Store, events: impl IntoIterator<Item = Value>) {
   let path = store.chat_events_path("synthetic");
-  let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+  let mut file = OpenOptions::new().append(true).open(path).unwrap();
   file.write_all(&event_lines(events)).unwrap();
 }
 
@@ -124,7 +122,7 @@ pub(crate) fn done_click(item_id: &str) -> ClickRecord {
 pub(crate) fn set_checkpoint_version(path: &Path, version: u64) {
   let bytes = std::fs::read(path).unwrap();
   let header_end = bytes.iter().position(|byte| *byte == b'\n').unwrap();
-  let mut header: serde_json::Value = serde_json::from_slice(&bytes[..header_end]).unwrap();
+  let mut header: Value = serde_json::from_slice(&bytes[..header_end]).unwrap();
   header["version"] = json!(version);
   let mut rewritten = serde_json::to_vec(&header).unwrap();
   rewritten.push(b'\n');

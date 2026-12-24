@@ -17,11 +17,13 @@ module.exports = `
     // the harness's speech is a tone near 900 a second, a noise burst thousands. Words that follow a pause
     // interrupt the answer in flight about a quarter second after the activity starts, and their transcription
     // follows the end mark; a noise gets neither, and the answer plays on whole. It also speaks a result it is
-    // handed. The trial's look: a test sets news to {item, sentence}, and the next look hands the item to the
-    // trial session, whose turn ends with the sentence. A number in echoDb plays what the page plays into the
-    // microphone too, this many dB down. playedAt holds when the page started each block of front audio, and parts
-    // how many answer parts it sent.
-    trialOpens: 0, looks: 0, news: null, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0, parts: 0},
+    // handed. The first message about an ended utterance goes out firstMs after its end mark, and an activity
+    // start that lands before it is lost, as the real service's is. The trial's look: a test sets news to
+    // {item, sentence}, and the next look hands the item to the trial session, whose turn ends with the
+    // sentence. A number in echoDb plays what the page plays into the microphone too, this many dB down.
+    // playedAt holds when the page started each block of front audio, and parts how many answer parts it sent.
+    trialOpens: 0, looks: 0, news: null, micContext: null,
+    front: {delayMs: 500, answerMs: 1000, firstMs: 100, echoDb: null, utterances: 0, parts: 0},
     playedAt: [],
   };
   const sourceStart = AudioBufferSourceNode.prototype.start;
@@ -92,11 +94,14 @@ module.exports = `
     socket.emit({serverContent: {turnComplete: true}});
   }
 
-  // The answer to a finished utterance: its transcription about 0.1 s after the end mark, answerMs of audio in
-  // 200 ms parts, then its words and the turn's end.
+  // The answer to a finished utterance: its transcription firstMs after the end mark — the first message about
+  // the ended speech — answerMs of audio in 200 ms parts, then its words and the turn's end.
   function answer(socket) {
     const n = ++state.front.utterances;
-    setTimeout(() => socket.emit({serverContent: {inputTranscription: {text: 'part' + n + ' '}}}), 100);
+    socket.pendingFirst = setTimeout(() => {
+      socket.pendingFirst = null;
+      socket.emit({serverContent: {inputTranscription: {text: 'part' + n + ' '}}});
+    }, state.front.firstMs);
     const parts = Math.max(1, Math.round(state.front.answerMs / 200));
     let sent = 0;
     const step = () => {
@@ -119,7 +124,9 @@ module.exports = `
     const input = frame.realtimeInput;
     if (frame.setup) setTimeout(() => socket.emit({setupComplete: {}}), 20);
     if (input?.activityStart) {
-      const turn = socket.turn = {crossings: 0, seconds: 0, judged: false, timer: null};
+      // A start before the service's first message about the ended speech is lost: its turn is never judged.
+      const lost = Boolean(socket.pendingFirst);
+      const turn = socket.turn = {crossings: 0, seconds: 0, judged: lost, timer: null};
       turn.timer = setTimeout(() => { if (socket.turn === turn) judge(socket, turn, false); }, 240);
     }
     if (input?.text) {
@@ -247,6 +254,7 @@ module.exports = `
       this.readyState = 3;
       if (this.turn) clearTimeout(this.turn.timer);
       if (this.answering) clearTimeout(this.answering);
+      if (this.pendingFirst) clearTimeout(this.pendingFirst);
       setTimeout(() => { if (this.onclose) this.onclose({}); }, 0);
     }
     // The live socket sends binary messages; with binaryType 'arraybuffer' the page gets each frame as an ArrayBuffer.

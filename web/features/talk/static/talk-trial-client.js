@@ -16,6 +16,10 @@ const TALK_TRIAL_MIC_STALL_MS = 2500;
 const TALK_TRIAL_SPAN_KEEP_MS = 15000;
 // A sound during the hold is judged noise when the service has said nothing this long after its end.
 const TALK_TRIAL_UNCLEAR_MS = 800;
+// After an end mark, the speech that follows waits for the service's first message about the ended speech, or this
+// long: a start that reaches the service before that message is lost. A sound without words gets no such message,
+// so the limit is what releases the speech after it.
+const TALK_TRIAL_FIRST_MSG_MS = 1000;
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
@@ -38,6 +42,12 @@ function createTalkTrialClient(deps, sessionId) {
   // Frames waiting for a ready socket, and the frames of the utterance in progress, sent again after a drop.
   let held = [];
   let utterance = null;
+  // The speech after an end mark waits for the service's first message about the ended speech: {until, frames}
+  // while it waits, null otherwise. Each end mark the socket takes arms the next wait.
+  let speechHold = null;
+  // Whether the service's turn that began before the newest end mark is still open: its messages are not the
+  // first about the ended speech. A turn opens on its first message with content and closes at turnComplete.
+  let turnOpen = false;
   let lastWordsAt = null;
   // The front's answer frames held back from the speaker and the screen, or null while they pass as they arrive. It
   // holds from the start of the person's speech until the quiet after it has lasted until `releaseAt`.
@@ -79,9 +89,44 @@ function createTalkTrialClient(deps, sessionId) {
   }
 
   function send(frame) {
-    if (ready) return socket.send(frame);
+    if (speechHold) {
+      speechHold.frames.push(frame);
+      return;
+    }
+    if (ready) {
+      socket.send(frame);
+      if (frame === talkTrialFrames.activityEnd()) {
+        speechHold = {until: deps.now() + TALK_TRIAL_FIRST_MSG_MS, frames: []};
+      }
+      return;
+    }
     held.push(frame);
     if (held.length > TALK_TRIAL_HELD_FRAMES) held.shift();
+  }
+
+  // Sends the speech the hold kept, in order and at once. An end mark inside it arms the next wait, so a pause
+  // inside the held speech waits the same way.
+  function releaseSpeechHold() {
+    if (!speechHold) return;
+    const frames = speechHold.frames;
+    speechHold = null;
+    for (const frame of frames) send(frame);
+  }
+
+  // Notes one frame of the service's and answers whether it is the first message about the speech whose end mark
+  // the page last sent. Only serverContent messages count, and a message of a turn that was already open does
+  // not: the turn's own turnComplete closes it without counting, and `interrupted` leaves it open since the
+  // turn's turnComplete still follows.
+  function serviceMessage(frame, events) {
+    if (!frame.serverContent) return false;
+    if (turnOpen) {
+      if (events.some((event) => event.type === 'turnComplete')) turnOpen = false;
+      return false;
+    }
+    if (events.some((event) => event.type === 'heard' || event.type === 'audio' || event.type === 'said')) {
+      turnOpen = true;
+    }
+    return true;
   }
 
   function finishHeard() {
@@ -175,7 +220,7 @@ function createTalkTrialClient(deps, sessionId) {
     } else if (event.type === 'ready') {
       ready = true;
       attempt = 0;
-      for (const frame of held) socket.send(frame);
+      for (const frame of held) send(frame);
       held = [];
       state('listening', 'Listening');
     } else if (event.type === 'audio') {
@@ -231,7 +276,9 @@ function createTalkTrialClient(deps, sessionId) {
     ws.onopen = () => ws.send(JSON.stringify(setup));
     ws.onmessage = (message) => {
       if (socket !== ws) return;
-      for (const event of talkTrialParse(message.data)) onEvent(event);
+      const {frame, events} = talkTrialParse(message.data);
+      if (serviceMessage(frame, events)) releaseSpeechHold();
+      for (const event of events) onEvent(event);
     };
     ws.onclose = (close) => {
       if (socket !== ws) return;
@@ -251,9 +298,15 @@ function createTalkTrialClient(deps, sessionId) {
         deps.ended('Talk moved to another page.');
         return;
       }
-      // A drop in the middle of an utterance sends it again from its start on the next socket.
-      // A socket that never got ready sent nothing, so what is held for it, marks included, stays held.
-      if (wasReady) held = utterance ? [talkTrialFrames.activityStart(), ...utterance] : [];
+      // A drop in the middle of an utterance sends it again from its start on the next socket; speech the hold
+      // kept goes whole the same way. A socket that never got ready sent nothing, so what is held for it, marks
+      // included, stays held.
+      if (wasReady) {
+        held = speechHold && speechHold.frames.length ? [...speechHold.frames]
+          : utterance ? [talkTrialFrames.activityStart(), ...utterance] : [];
+        speechHold = null;
+      }
+      turnOpen = false;
       retry(close.reason || 'the connection dropped');
     };
     ws.onerror = () => {};
@@ -326,6 +379,7 @@ function createTalkTrialClient(deps, sessionId) {
 
   async function tick() {
     if (!running) return;
+    if (speechHold && deps.now() >= speechHold.until) releaseSpeechHold();
     release();
     if (modelBusy && !frontSpeaking() && deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS) finishTurn();
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
@@ -351,7 +405,7 @@ function createTalkTrialClient(deps, sessionId) {
     const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
-      socket.send(talkTrialFrames.result(result.text));
+      send(talkTrialFrames.result(result.text));
       telling = {index: result.index, from: null, ended: false};
       modelBusy = true;
       lastModelAt = deps.now();
@@ -365,6 +419,8 @@ function createTalkTrialClient(deps, sessionId) {
     answer = null;
     unclear = false;
     held = [];
+    speechHold = null;
+    turnOpen = false;
     deps.mic.stop();
     stopPlayback();
     finishHeard();

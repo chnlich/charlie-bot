@@ -8,7 +8,8 @@ const talkTrialFrames = {
   result: (text) => JSON.stringify({realtimeInput: {text: `[后台结果] ${text}`}}),
 };
 
-// One server frame as the events the page acts on, in order. A frame the page does not use gives none.
+// One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page
+// does not use. The frame lets the client tell a service-content message from the rest.
 function talkTrialParse(raw) {
   const frame = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));
   const events = [];
@@ -16,7 +17,7 @@ function talkTrialParse(raw) {
   if (frame.goAway) events.push({type: 'reconnect'});
   if (frame.error) events.push({type: 'error', detail: frame.error});
   const content = frame.serverContent;
-  if (!content) return events;
+  if (!content) return {frame, events};
   if (content.interrupted) events.push({type: 'interrupted'});
   const heard = content.inputTranscription?.text;
   if (heard) events.push({type: 'heard', text: heard});
@@ -26,5 +27,5 @@ function talkTrialParse(raw) {
   const said = content.outputTranscription?.text;
   if (said) events.push({type: 'said', text: said});
   if (content.turnComplete) events.push({type: 'turnComplete'});
-  return events;
+  return {frame, events};
 }

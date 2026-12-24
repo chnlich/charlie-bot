@@ -669,10 +669,12 @@ impl Store {
     lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
   }
 
-  /// Drop every parsed log after a failed fsync rolled lines back, since a cached list can still hold them.
+  /// Drop every parsed log after a failed fsync rolled lines back, since a cached list can still hold them. A second
+  /// reader waits until the drop is done: marking the failure applied first would let it read a list not yet cleared.
   pub(crate) fn drop_caches_after_sync_failure(&self) {
     let failures = self.append_syncs.failures();
-    if self.sync_failures_applied.swap(failures, Ordering::AcqRel) == failures {
+    let mut applied = lock(&self.sync_failures_applied, "applied sync failures mutex");
+    if *applied == failures {
       return;
     }
     let sessions =
@@ -681,6 +683,7 @@ impl Store {
       self.clear_chat_events_cache(&session_id);
     }
     self.invalidate_tree_index();
+    *applied = failures;
   }
 
   /// Count one live-history change: a write this store attempted, or one a caller announced by clearing the parsed cache.

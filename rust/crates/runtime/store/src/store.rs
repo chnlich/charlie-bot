@@ -519,7 +519,7 @@ pub struct Store {
   /// The deferred data syncs of appended log lines.
   pub(crate) append_syncs: Arc<crate::append_sync::AppendSyncs>,
   /// The [`crate::append_sync::AppendSyncs::failures`] count whose rollbacks the caches already dropped.
-  pub(crate) sync_failures_applied: AtomicU64,
+  pub(crate) sync_failures_applied: StdMutex<u64>,
   pub(crate) records_generation: AtomicU64,
   /// Counts the live-history changes this store knows: every append and rewrite it writes, and every change a caller
   /// announces by clearing the parsed-events cache. The task-tree page memo stamps itself with this count, so a repeat
@@ -654,7 +654,7 @@ impl Store {
       tree_index_metadata_reads: AtomicU64::new(0),
       control: ControlLock::new(store_id, Arc::clone(&append_syncs)),
       append_syncs,
-      sync_failures_applied: AtomicU64::new(0),
+      sync_failures_applied: StdMutex::new(0),
       records_generation: AtomicU64::new(0),
       history_changes: AtomicU64::new(0),
       control_event_ids: StdMutex::new(None),

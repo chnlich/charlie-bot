@@ -139,7 +139,7 @@
     return {
       headRole: turn.head.msg.role,
       headKind: turn.head.msg.kind || null,
-      headText: String(turn.head.msg.content || ''),
+      headText: Chat.messageFieldText(turn.head.msg),
       headTs: turn.head.msg.timestamp || null,
       conclusionText: turn.conclusion ? String(turn.conclusion.msg.content || '') : null,
       foldCount: turn.fold.length,

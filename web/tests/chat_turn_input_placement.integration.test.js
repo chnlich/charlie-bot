@@ -653,6 +653,19 @@ test('(j) every closed segment folds only its own entries, and no stimulus lands
   }
 });
 
+test('a turn headed by a received chat-platform message names its mentions in the folded row', () => {
+  const slack = (id, user, name, text) => m('agent_message', id, text,
+      {from_session_name: name, slack: {sender_user_id: user, listener_arrival: 'thread', place: 'P'}});
+  const engineState = mountEngine([
+    slack('in1', 'U0EXAMPLE01', 'Dana Example', 'Noted.'), m('assistant', 'a1'), sep('s1'),
+    slack('in2', 'U0EXAMPLE02', 'Robin Example', '<@U0EXAMPLE01> ask <@U0EXAMPLE09> about `<@U0EXAMPLE01>`'),
+    m('assistant', 'a2'), sep('s2'),
+  ]);
+  settle(engineState.timers);
+  const titles = wrappers(engineState.root).map((wrap) => rowField(wrap.querySelector('.turn-row'), 'turn-row-title'));
+  assert.equal(titles[1], '@Dana Example ask @someone about <@U0EXAMPLE01>');
+});
+
 // --- (f) DOM parity with the engine -------------------------------------------
 test('(f) the DOM path places head, fold and carried nodes exactly as the engine', () => {
   for (const [name, msgs] of [['(a)', sequenceA()], ['(b)', sequenceB()]]) {

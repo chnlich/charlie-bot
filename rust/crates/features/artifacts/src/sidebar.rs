@@ -206,12 +206,13 @@ fn copy2(source: &Path, destination: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
   use serde_json::json;
+  use tempfile::TempDir;
 
   use super::*;
 
   /// The parent and child session directories under one sessions directory.
   struct Sessions {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     parent: PathBuf,
     child: PathBuf,
   }

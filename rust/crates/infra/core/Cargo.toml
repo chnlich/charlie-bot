@@ -42,6 +42,8 @@ test-support = []
 test-hooks = []
 
 [dev-dependencies]
+# Turns on this crate's test-support, which gates the HeldPort check in `test_support`.
+charliebot-core = { path = ".", features = ["test-support"] }
 charliebot-shell-harness.workspace = true
 tempfile.workspace = true
 

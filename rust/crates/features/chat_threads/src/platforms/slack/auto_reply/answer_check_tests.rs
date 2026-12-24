@@ -1,7 +1,6 @@
 //! The answer check's tests over the shared Slack double. Each case reads the conversation the way a send check does, and
 //! posts nothing.
 
-use std::net::TcpListener;
 use std::sync::Arc;
 
 use charliebot_services::draft::AnswerVerdict;
@@ -195,11 +194,11 @@ async fn an_answered_message_that_is_not_in_the_conversation_is_held_with_no_pos
 
 #[tokio::test]
 async fn an_unreadable_slack_is_an_error_for_the_caller_to_hold() {
-  let closed = TcpListener::bind("127.0.0.1:0").expect("a local port binds");
-  let port = closed.local_addr().expect("the port is known").port();
-  drop(closed);
-  let reader = SlackReader::new(format!("http://127.0.0.1:{port}/api/"), TOKEN.to_string())
-    .expect("the reader builds");
+  // A port nothing listens on, held so a parallel test cannot take it.
+  let held = charliebot_core::test_support::HeldPort::bind();
+  let reader =
+    SlackReader::new(format!("http://127.0.0.1:{}/api/", held.port()), TOKEN.to_string())
+      .expect("the reader builds");
   let outcome = check(&reader, BOT, CHANNEL, Some(ts(PROPOSAL)), ts(PROPOSAL)).await;
   assert!(outcome.is_err(), "a read that fails is an error: {outcome:?}");
 }

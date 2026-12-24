@@ -52,15 +52,9 @@ usage_stub_start() {
   local dir=$1 state port
   state=$(usage_stub_switch) || return 2
   if [[ $state == 0 ]]; then
-    # The port of a listener that has just closed: nothing listens on it when the server starts.
-    port=$(node -e '
-      const net = require("node:net");
-      const server = net.createServer();
-      server.listen(0, "127.0.0.1", () => { console.log(server.address().port); server.close(); });
-    ') || {
-      echo "usage_stub_start: no free loopback port for the closed proxy" >&2
-      return 1
-    }
+    # Port 1 is privileged: no unprivileged process, a parallel test's server included, can take it, so a connect to it
+    # stays refused for as long as the server runs.
+    port=1
   else
     mkdir -p "$dir/ca" || return 1
     node "$USAGE_STUB_HERE/usage-stub.mjs" --log "$dir/usage-stub.log" --ca-dir "$dir/ca" \

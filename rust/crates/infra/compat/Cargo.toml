@@ -41,6 +41,7 @@ zstd.workspace = true
 hash-count = []
 
 [dev-dependencies]
+charliebot-core = { workspace = true, features = ["test-support"] }
 sha1.workspace = true
 tower.workspace = true
 rcgen = "0.13"

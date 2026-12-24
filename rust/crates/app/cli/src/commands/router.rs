@@ -1615,11 +1615,9 @@ mod tests {
   fn a_transport_failure_reports_the_cause_beyond_the_url_error() {
     with_timeout(|| {
       let home = TestHome::new();
-      // A port nothing listens on: take one from the kernel, then release it.
-      let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-      let port = listener.local_addr().unwrap().port();
-      drop(listener);
-      let url = format!("http://127.0.0.1:{port}/v1/systemone");
+      // A port nothing listens on, held so a parallel test cannot take it.
+      let held = charliebot_core::test_support::HeldPort::bind();
+      let url = format!("http://127.0.0.1:{}/v1/systemone", held.port());
       write_rules(&home, &url, &default_classes(), DEFAULT_ROLES);
 
       let payload =

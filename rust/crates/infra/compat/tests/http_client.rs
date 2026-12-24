@@ -54,11 +54,10 @@ async fn https_requests_go_through_https_proxy() {
 
 #[tokio::test]
 async fn a_redirect_comes_back_unfollowed() {
-  // The Location names a port that nothing listens on: a followed redirect fails the send instead of answering.
-  let closed = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
-  let location =
-    format!("http://{}/followed", closed.local_addr().expect("the listener has an address"));
-  drop(closed);
+  // The Location names a port that nothing listens on, held so a parallel test cannot take it: a
+  // followed redirect fails the send instead of answering.
+  let held = charliebot_core::test_support::HeldPort::bind();
+  let location = format!("http://{}/followed", held.addr());
   let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
   let url = format!("http://{}/start", listener.local_addr().expect("the listener has an address"));
   let answer_location = location.clone();

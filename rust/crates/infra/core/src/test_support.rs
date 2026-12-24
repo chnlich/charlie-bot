@@ -10,9 +10,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
+use tokio::net::TcpSocket;
 use tracing::Event;
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
@@ -161,6 +163,35 @@ impl<S: Subscriber> Layer<S> for EventDispatch {
   }
 }
 
+/// A loopback port a test holds for its whole run: a socket bound to it that never listens, so a
+/// connect is refused and the kernel gives the port to no one else. A port picked by binding and
+/// releasing a listener can be taken by a parallel test before the refused connection runs; this
+/// socket keeps it. The port frees when the value drops.
+pub struct HeldPort {
+  _socket: TcpSocket,
+  addr: SocketAddr,
+}
+
+impl HeldPort {
+  /// Binds `127.0.0.1:0` without listening and holds the port until the returned value drops.
+  pub fn bind() -> HeldPort {
+    let socket = TcpSocket::new_v4().expect("a loopback socket opens");
+    socket.bind("127.0.0.1:0".parse().expect("a loopback address")).expect("a loopback port binds");
+    let addr = socket.local_addr().expect("the bound socket names its address");
+    HeldPort { _socket: socket, addr }
+  }
+
+  /// The held port number.
+  pub fn port(&self) -> u16 {
+    self.addr.port()
+  }
+
+  /// The held address, `127.0.0.1:<port>`.
+  pub fn addr(&self) -> SocketAddr {
+    self.addr
+  }
+}
+
 /// The synthetic configuration a test runs a turn or reads a registered package against: the given profile home,
 /// fixed synthetic paths and no backend entry.
 pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
@@ -202,5 +233,25 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
     linear: crate::linear_config::LinearConfig::default(),
     accounts: crate::accounts::AccountsConfig::default(),
     sections: Sections::default(),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io::ErrorKind;
+  use std::net::{TcpListener, TcpStream};
+
+  use super::HeldPort;
+
+  /// While the helper holds the port, a second bind to it fails and a connect to it is refused.
+  #[test]
+  fn a_held_port_refuses_a_second_bind_and_a_connect() {
+    let held = HeldPort::bind();
+
+    let bind = TcpListener::bind(("127.0.0.1", held.port()));
+    assert_eq!(bind.err().map(|error| error.kind()), Some(ErrorKind::AddrInUse));
+
+    let connect = TcpStream::connect(held.addr());
+    assert_eq!(connect.err().map(|error| error.kind()), Some(ErrorKind::ConnectionRefused));
   }
 }

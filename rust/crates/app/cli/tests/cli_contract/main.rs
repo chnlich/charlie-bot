@@ -477,6 +477,7 @@ fn a_memory_query_without_topic_or_index_names_both_forms() {
 mod authenticated_commands {
   use super::*;
   use charliebot_core::run_token::RunTokenClaims;
+  use charliebot_core::test_support::HeldPort;
   use std::io::{Read, Write};
   use std::net::{TcpListener, TcpStream};
   use std::process::Output;
@@ -714,10 +715,9 @@ mod authenticated_commands {
   #[test]
   #[ignore = "integration"]
   fn files_probe_connection_failures_have_no_status_or_credential() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let home = home_for_port(port);
+    // A port nothing listens on, held so a parallel test cannot take it.
+    let held = HeldPort::bind();
+    let home = home_for_port(held.port());
     let output = invoke_files(&home, "/unreachable", None);
 
     assert_eq!(output.status.code(), Some(1));
@@ -752,11 +752,10 @@ mod authenticated_commands {
   #[test]
   #[ignore = "integration"]
   fn linear_graphql_connection_failures_report_a_cause_without_credentials() {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let proxy_port = listener.local_addr().unwrap().port();
-    drop(listener);
+    // A port nothing listens on, held so a parallel test cannot take it.
+    let held = HeldPort::bind();
     let home = home_for_linear();
-    let output = invoke_linear(&home, proxy_port);
+    let output = invoke_linear(&home, held.port());
 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());

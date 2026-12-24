@@ -66,6 +66,7 @@ wait-timeout.workspace = true
 axum.workspace = true
 zstd.workspace = true
 charliebot-cli-common = { workspace = true, features = ["test-support"] }
+charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-shell-harness.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true

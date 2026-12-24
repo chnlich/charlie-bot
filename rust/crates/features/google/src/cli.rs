@@ -1128,9 +1128,10 @@ fn required_response_string(
 #[cfg(test)]
 mod tests {
   use std::fs::Permissions;
-  use std::net::TcpListener;
+  use std::ops::Deref;
 
   use charliebot_cli_common::test_support::LoopbackServer;
+  use charliebot_core::test_support::HeldPort;
   use tempfile::TempDir;
 
   use super::*;
@@ -1155,14 +1156,29 @@ mod tests {
     serde_json::to_string(&error.body).unwrap()
   }
 
-  /// One endpoint pair that no test reaches: a port with no listener.
-  fn refused_endpoints() -> Endpoints {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    Endpoints {
-      token_url: format!("http://127.0.0.1:{port}/token"),
-      profile_url: format!("http://127.0.0.1:{port}/profile"),
+  /// The endpoints of a port no test server holds, with the socket that keeps it refused for the test.
+  struct RefusedEndpoints {
+    endpoints: Endpoints,
+    _held: HeldPort,
+  }
+
+  impl Deref for RefusedEndpoints {
+    type Target = Endpoints;
+
+    fn deref(&self) -> &Endpoints {
+      &self.endpoints
+    }
+  }
+
+  /// One endpoint pair that no test reaches: a port with no listener, held so a parallel test cannot take it.
+  fn refused_endpoints() -> RefusedEndpoints {
+    let held = HeldPort::bind();
+    RefusedEndpoints {
+      endpoints: Endpoints {
+        token_url: format!("http://127.0.0.1:{}/token", held.port()),
+        profile_url: format!("http://127.0.0.1:{}/profile", held.port()),
+      },
+      _held: held,
     }
   }
 
@@ -2160,7 +2176,8 @@ appointments and the tax paperwork of the household";
       let home = credentials_home(DEFAULT_TABLE);
       let original = std::fs::read(credentials_path(&home)).unwrap();
       let stub = (!responses.is_empty()).then(|| Stub::start(responses.clone()));
-      let endpoints = stub.as_ref().map(Stub::endpoints).unwrap_or_else(refused_endpoints);
+      let refused = refused_endpoints();
+      let endpoints = stub.as_ref().map(Stub::endpoints).unwrap_or_else(|| refused.endpoints);
 
       let error = add(&home, "personal", email, redirect_url, None, None, &endpoints).unwrap_err();
 

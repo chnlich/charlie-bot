@@ -214,7 +214,6 @@ fn redact_key(text: &str, api_key: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::net::TcpListener;
 
   use charliebot_cli_common::test_support::LoopbackServer;
 
@@ -345,12 +344,15 @@ mod tests {
   #[test]
   fn graphql_network_and_credential_failures_do_not_include_the_key() {
     let home = credentials_home(Some(API_KEY));
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let error =
-      execute_graphql(REQUEST_BODY, &format!("http://127.0.0.1:{port}/graphql"), home.path(), None)
-        .unwrap_err();
+    // A port nothing listens on, held so a parallel test cannot take it.
+    let held = charliebot_core::test_support::HeldPort::bind();
+    let error = execute_graphql(
+      REQUEST_BODY,
+      &format!("http://127.0.0.1:{}/graphql", held.port()),
+      home.path(),
+      None,
+    )
+    .unwrap_err();
     assert_eq!(error.code, 1);
     assert!(error.body["error"].as_str().is_some_and(|cause| !cause.is_empty()));
     assert_no_key(&error_text(&error));

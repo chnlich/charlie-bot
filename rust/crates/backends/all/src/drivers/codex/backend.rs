@@ -538,6 +538,7 @@ mod tests {
   use super::*;
   use charliebot_agents::event_builders::make_text_event;
   use serde_json::json;
+  use toml::Table;
 
   /// The codex backend on the `binary` and `local_bin` paths, with the default options and no session cgroup.
   fn backend_with(binary: PathBuf, local_bin: &Path, launch: LaunchArgs) -> CodexBackend {
@@ -610,7 +611,7 @@ mod tests {
       "\nleading\n\nend",
       "'''\"\"\"",
     ] {
-      let decoded: toml::Table =
+      let decoded: Table =
         toml::from_str(&format!("developer_instructions = {}", toml_string_value(text))).unwrap();
       assert_eq!(decoded["developer_instructions"].as_str(), Some(text));
     }
@@ -735,7 +736,7 @@ mod tests {
     let profile_index = command.iter().position(|argument| argument == "--profile").unwrap();
     let profile_name = &command[profile_index + 1];
     let profile_path = codex_home.join(format!("{profile_name}.config.toml"));
-    let profile: toml::Table = toml::from_str(&fs::read_to_string(profile_path).unwrap()).unwrap();
+    let profile: Table = toml::from_str(&fs::read_to_string(profile_path).unwrap()).unwrap();
     assert!(command.iter().all(|argument| argument.len() <= MAX_ARGUMENT_BYTES), "{command:?}");
     assert!(command.iter().all(|argument| !argument.contains(&instructions)), "{command:?}");
     assert_eq!(profile["developer_instructions"].as_str(), Some(instructions.as_str()));

@@ -267,6 +267,7 @@ fn usage_count(usage: &Map<String, Value>, key: &str) -> anyhow::Result<i64> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::OpenOptions;
   use std::io::Write;
   use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -353,7 +354,7 @@ mod tests {
         message_line("m2", "claude-opus-5-5", "2024-01-02T00:00:00Z", 7, 3),
       ],
     );
-    let mut trailing = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut trailing = OpenOptions::new().append(true).open(&path).unwrap();
     trailing.write_all(b"{\"message\":{\"id\":\"m3\",\"usage\":{\"input_tokens\":1}}}").unwrap();
 
     let (signature, records) = read_transcript(&path, "work (default)").unwrap();
@@ -379,7 +380,7 @@ mod tests {
     let (previous, first) = read_transcript(&path, "work (default)").unwrap();
     assert_eq!(first.len(), 1);
 
-    let mut resumed = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut resumed = OpenOptions::new().append(true).open(&path).unwrap();
     resumed
       .write_all(message_line("m1", "claude-opus-5-5", "2024-01-01T00:00:00Z", 10, 5).as_bytes())
       .unwrap();

@@ -67,6 +67,8 @@ mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
 
+  use charliebot_core::config::CharlieBotConfig;
+
   use super::*;
 
   /// The Devin registration over a synthetic host. The host path holds no credentials file.
@@ -81,7 +83,7 @@ mod tests {
     root: &Path,
     name: &str,
     config: &str,
-  ) -> charliebot_core::config::CharlieBotConfig {
+  ) -> CharlieBotConfig {
     let dir = root.join(name);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("config.yaml"), config).unwrap();

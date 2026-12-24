@@ -32,6 +32,7 @@ pub use usage_logs::USAGE_SOURCE;
 pub(crate) mod tests {
   use std::path::PathBuf;
 
+  use charliebot_services::backend::Env;
   use charliebot_services::usage::{SNAPSHOT_READING_KIND, UsageOps};
   use charliebot_services::{HookError, RuntimeHooks};
 
@@ -45,7 +46,7 @@ pub(crate) mod tests {
       PathBuf::from("/synthetic/opencode/bin/opencode"),
       PathBuf::from("/synthetic/repo"),
       PathBuf::from("/synthetic/home"),
-      charliebot_services::backend::Env::new(),
+      Env::new(),
     );
     register_backend_type(registry, host, ServerTimeouts::default())?;
     register_source(registry, PathBuf::from("/synthetic/home/opencode/data/opencode/opencode.db"))?;
@@ -56,10 +57,11 @@ pub(crate) mod tests {
   fn config_loads_extra_body_on_an_endpoint_and_an_opencode_option() {
     use std::fs;
 
-    use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
+    use charliebot_services::backend::{BackendFactory, LaunchArgs};
     use serde_json::{Value as JsonValue, json};
 
     use crate::drivers::anthropic_compatible;
+    use crate::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
     use crate::drivers::claude_code::GATEWAY_EXTRA_BODY_ENV;
 
     use super::options::model_overrides_config;
@@ -107,9 +109,8 @@ pub(crate) mod tests {
       .iter()
       .find(|option| option.backend_type == "cc-anthropic-compatible")
       .unwrap();
-    let backend = anthropic_compatible::factory::AnthropicCompatibleFactory
-      .build(Some(endpoint), &cfg, LaunchArgs::default())
-      .unwrap();
+    let backend =
+      AnthropicCompatibleFactory.build(Some(endpoint), &cfg, LaunchArgs::default()).unwrap();
     let env = backend.prepare_env(Env::new()).unwrap();
     assert_eq!(
       serde_json::from_str::<JsonValue>(&env[GATEWAY_EXTRA_BODY_ENV]).unwrap(),

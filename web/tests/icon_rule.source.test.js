@@ -341,6 +341,10 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/tasks/src/handoff.rs', [
     ['format!("{}…", line.chars().take(MAX_SUMMARY_LINE_CHARS).collect::', PROSE_REASON],
   ]),
+  ...byFile('rust/crates/runtime/tasks/src/report_excerpt.rs', [
+    ['{ format!("{short}…") } else { claim.to_string() }', PROSE_REASON],
+    ['- five\\n- {short}…\\n\\nSix claims differ.', PROSE_REASON],
+  ]),
   ...byFile('rust/crates/runtime/tasks/src/routes.rs', [
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic-requ', CHAT_TEXT_REASON],
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic-requ', CHAT_TEXT_REASON],

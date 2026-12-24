@@ -15,6 +15,7 @@ use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceClo
 use crate::delivery_mode::{self, Delivery};
 use crate::expected_outputs_section;
 use crate::expected_outputs_worktree::refuse_worktree_path;
+use crate::report_excerpt;
 
 pub use crate::expected_outputs_section::{HEADING, NONE_SECTION};
 
@@ -553,15 +554,15 @@ pub async fn assess(
       None => format!("not approved: {reason}"),
     });
   }
-  let paragraph = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
-    Some(text) => first_paragraph(text).chars().take(600).collect::<String>(),
+  let excerpt = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+    Some(text) => report_excerpt::excerpt(text),
     None => {
       blockers.push("run conclusion is empty".to_string());
       "Run conclusion is empty.".to_string()
     }
   };
   let mut summary =
-    format!("{paragraph}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id);
+    format!("{excerpt}\n\ncharliebot session conclusion --session {} --run {}", meta.id, run.id);
   if !notes.is_empty() {
     summary.push_str(&format!("\n\n{}", notes.join("\n")));
   }
@@ -569,15 +570,6 @@ pub async fn assess(
     summary.push_str(&format!("\n\n{}", blockers.join("\n")));
   }
   Ok(Assessment { summary, blockers })
-}
-
-fn first_paragraph(text: &str) -> String {
-  text
-    .lines()
-    .skip_while(|line| line.trim().is_empty())
-    .take_while(|line| !line.trim().is_empty())
-    .collect::<Vec<_>>()
-    .join("\n")
 }
 
 /// The run whose pinned spec declares the outputs of `run`. A review run may pin its own review text rather than the
@@ -1096,14 +1088,6 @@ mod tests {
     git(&repo, &["push", "origin", "refs/tags/release"]);
     git(&repo, &["tag", "-d", "release"]);
     assert!(missing(&output, Some(&repo)).await.unwrap().is_empty());
-  }
-
-  #[test]
-  fn conclusion_paragraph_stops_on_crlf_and_whitespace_only_lines() {
-    assert_eq!(
-      first_paragraph("First line\r\ncontinued\r\n  \r\nSecond paragraph."),
-      "First line\ncontinued"
-    );
   }
 
   #[test]

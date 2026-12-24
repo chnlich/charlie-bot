@@ -259,12 +259,13 @@
     return span;
   }
 
+  // The vendored diff2html build carries no highlighter of its own: it takes the page's highlight.js.
   function renderFileDiff(container, diffText) {
     const ui = new Diff2HtmlUI(container, diffText, {
       drawFileList: false,
       matching: 'lines',
       outputFormat: formatSelect.value,
-    });
+    }, window.hljs);
     ui.draw();
     ui.highlightCode();
     return ui;

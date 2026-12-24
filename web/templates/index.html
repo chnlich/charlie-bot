@@ -286,6 +286,35 @@
           <span id="catch-up-line"
                 class="hidden ml-auto self-center whitespace-nowrap px-2 py-0.5 text-xs rounded-md bg-slate-800
                        text-slate-400">Catching up</span>
+          <!-- The update mark (release-notice.js). It keeps its place while unused (visibility, not display), so
+               showing, repeating or hiding it moves nothing. It takes the right end unless a mark above holds it.
+               To 964 px wide, the row's narrow width, it draws the dot and an update icon without the word and
+               reserves only the icon's width; wider it draws the word. On touch sizes its hit area reaches the
+               page's 44 px target through an ::after box that overhangs the button without moving the row. -->
+          <style>
+            #release-update-mark { visibility: hidden; margin-left: auto; flex: none; position: relative; }
+            #freshness-mark:not(.hidden) ~ #release-update-mark,
+            #catch-up-line:not(.hidden) ~ #release-update-mark { margin-left: 4px; }
+            #release-update-mark .release-update-icon { display: none; }
+            @media (max-width: 964px) {
+              #release-update-mark .release-update-word { display: none; }
+              #release-update-mark .release-update-icon { display: inline-flex; }
+            }
+            @media (hover: none) {
+              #release-update-mark::after {
+                content: ''; position: absolute; left: -2px; right: -2px; top: -14px; bottom: -14px;
+              }
+            }
+          </style>
+          <button type="button" id="release-update-mark"
+                  class="self-center inline-flex items-center gap-1 cursor-pointer whitespace-nowrap rounded-md
+                         bg-slate-800 px-2 py-0.5 text-xs text-slate-400 transition-colors hover:bg-slate-700"
+                  aria-label="New version available. This page still works. Update now."
+                  title="New version available. This page still works. Update now.">
+            {{ icon('dot', 8, 'text-blue-400') }}
+            <span class="release-update-word" data-update-label="Update">Update</span>
+            <span class="release-update-icon">{{ icon('retry', 12) }}</span>
+          </button>
         </div>
         <!-- Pending delayed triggers tray, above the message list (the tray module owns rendering; its height changes
              keep the list's rows in place through scroll.js keepRowsWhileTrayChanges). -->

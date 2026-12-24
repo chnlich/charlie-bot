@@ -18,7 +18,9 @@ const path = require('node:path');
 const {after, before, test} = require('node:test');
 
 const {until} = require('./session_page_fixture');
-const {answerChatRequest, chatPageHtml, createChatStore, openChatPage} = require('./chat_page.fixture');
+const {
+  acceptChatPost, answerChatRequest, chatPageHtml, createChatStore, openChatPage,
+} = require('./chat_page.fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 
 const PEER_VERSION = 'v2';
@@ -41,8 +43,7 @@ after(() => {
 // page took (?update=<version> for the stored shell, ?reloading=1 for today's reload). The served page carries the sidebar's
 // session list the fixture's bare #sidebar div lacks: without it restoreSidebarFromUrl throws and initPage — the
 // draft restore this suite asserts — never runs.
-async function listen() {
-  const store = createChatStore('release-update-flow');
+async function listen(store = createChatStore('release-update-flow')) {
   const requests = [];
   const server = http.createServer((req, res) => {
     requests.push(req.url);
@@ -110,7 +111,14 @@ function raiseMismatch(peerVersion) {
   })()`;
 }
 
-const NOTICE_BUTTON = `document.querySelector('#charliebot-release-notice button')`;
+// The update state on the chat page is the reserved mark in the view-toggle row (release-notice.js), not the top
+// strip: the mark's word is the element a preparing swap rewrites (release-update.js updateButtonLabel), and its
+// data-update-label value is the word the restore writes back.
+const NOTICE_BUTTON = `document.getElementById('release-update-mark')`;
+const NOTICE_WORD = `(${NOTICE_BUTTON}).querySelector('[data-update-label]')`;
+// The mark is ready again: enabled, its word back to "Update".
+const NOTICE_READY = `(() => { const b = ${NOTICE_BUTTON}; return b !== null && !b.disabled`
+  + ` && b.querySelector('[data-update-label]').textContent === 'Update'; })()`;
 
 // Polls a page expression through the navigation window, where an evaluate can hit the old context.
 async function untilPage(page, expression, what) {
@@ -161,7 +169,8 @@ test('a click before the warm lands keeps the page usable and switches when it l
       const input = document.getElementById('msg-input');
       input.value = 'draft typed while preparing';
       input.dispatchEvent(new Event('input', {bubbles: true}));
-      return {disabled: button.disabled, label: button.textContent, draft: input.value,
+      return {disabled: button.disabled,
+        label: button.querySelector('[data-update-label]').textContent, draft: input.value,
         warmCalls: window.__warm.calls, navigated: window.__preNav === undefined};
     })()`);
     assert.equal(preparing.disabled, true, 'the button shows its preparing state');
@@ -197,11 +206,11 @@ test('a warm that never answers gives the button back at the wait limit; a late 
     // The warm never answers: only the wait's limit restores the button, some 30 s after the click.
     await until(async () => {
       try {
-        return await page.evaluate(`!${NOTICE_BUTTON}.disabled && ${NOTICE_BUTTON}.textContent === 'Update now'`);
+        return await page.evaluate(NOTICE_READY);
       } catch {
         return false;
       }
-    }, 'the button to return to Update now', 45000);
+    }, 'the button to return to Update', 45000);
     const waitedMs = Date.now() - clickedAt;
     assert.ok(waitedMs >= 29000, `the button came back after ${waitedMs} ms, not the wait's limit`);
     assert.equal(await page.evaluate('window.__preNav === true'), true, 'no navigation while the warm is unanswered');
@@ -210,7 +219,7 @@ test('a warm that never answers gives the button back at the wait limit; a late 
     await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(PEER_VERSION)}})`);
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.equal(await page.evaluate('window.__preNav === true'), true, 'the late warm does not switch by itself');
-    assert.equal(await page.evaluate(`${NOTICE_BUTTON}.disabled`), false, 'the button stays Update now');
+    assert.equal(await page.evaluate(NOTICE_READY), true, 'the button stays ready for a click');
 
     await page.evaluate(`${NOTICE_BUTTON}.click()`);
     const switched = await waitForSwitchedPage(page, fixture.requests);
@@ -231,8 +240,7 @@ test('a failed warm restores the button and the next click takes today reload pa
     await untilPage(page, `${NOTICE_BUTTON}.disabled === true`, 'the preparing state');
 
     await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].reject(new Error('the download failed'))`);
-    await untilPage(page, `${NOTICE_BUTTON}.disabled === false && ${NOTICE_BUTTON}.textContent === 'Update now'`,
-      'the button to be restored');
+    await untilPage(page, NOTICE_READY, 'the button to be restored');
 
     const before = fixture.requests.length;
     await page.evaluate(`${NOTICE_BUTTON}.click()`);
@@ -273,6 +281,169 @@ test('a stored shell older than the version last received never opens in its pla
     await page.evaluate(`window.__warm.gates[${JSON.stringify(NEWER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(NEWER_VERSION)}})`);
     const switched = await waitForSwitchedPage(page, fixture.requests);
     assert.equal(switched.marked.length, 1, 'the switch followed the newer received version');
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+// A scrollable For-you history: enough web-reply rows to overfill the list, opened at the new-since divider so the
+// open itself lands mid-chat. The reader then scrolls off that place, as a reader catching up does.
+function scrollableStore(sessionId) {
+  const store = createChatStore(sessionId);
+  store.profile = 'manager';
+  for (let i = 0; i < 24; i += 1) {
+    acceptChatPost(store, {content: `Row ${i}: ${'lorem ipsum dolor sit amet '.repeat(4)}`, request_id: `${sessionId}-${i}`});
+    const message = store.messages[store.messages.length - 1];
+    message.role = 'web_reply';
+    message.id = `${sessionId}-${i}`;
+  }
+  store.returning = {lastSeenSeq: 12, newCount: 11};
+  return store;
+}
+
+test('a click on the mark keeps the unsent draft and the mid-chat scroll through the switch', async () => {
+  const store = scrollableStore('release-update-keep');
+  const fixture = await listen(store);
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, store.sessionId);
+  try {
+    await page.evaluate(GATE_WARM);
+    // The reader holds a mid-chat scroll — off the open's divider — and unsent text in the composer. The place is
+    // read as the engine's reading anchor: the message straddling the list's top edge and its offset.
+    const held = await page.evaluate(`(() => {
+      const messages = document.getElementById('messages');
+      messages.scrollTop = Math.round((messages.scrollHeight - messages.clientHeight) * 0.35);
+      messages.dispatchEvent(new Event('scroll'));
+      const input = document.getElementById('msg-input');
+      input.value = 'unsent draft across the update';
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      const engine = Chat.activeTurnEngineFor(messages);
+      return {scrollTop: messages.scrollTop, anchor: engine.captureReadingAnchor(), draft: input.value};
+    })()`);
+    assert.ok(held.scrollTop > 0 && held.anchor !== null, 'the reader is scrolled into the chat, not at its top');
+
+    await page.evaluate(raiseMismatch(PEER_VERSION));
+    await page.evaluate(`${NOTICE_BUTTON}.click()`);
+    await untilPage(page, `${NOTICE_BUTTON}.disabled === true`, 'the preparing state');
+    await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(PEER_VERSION)}})`);
+    const switched = await waitForSwitchedPage(page, fixture.requests);
+    assert.equal(switched.marked.length, 1, 'the click switched to the stored page');
+    // The restored place lands over the mount's projections: wait for the anchored message to reach the top edge.
+    await untilPage(page, `(() => { const a = Chat.activeTurnEngineFor(document.getElementById('messages'))`
+      + `.captureReadingAnchor(); return a !== null && a.id === ${JSON.stringify(held.anchor.id)}; })()`,
+      'the reading place to restore');
+
+    const after = await page.evaluate(`(() => {
+      const messages = document.getElementById('messages');
+      const engine = Chat.activeTurnEngineFor(messages);
+      return {scrollTop: messages.scrollTop, anchor: engine.captureReadingAnchor(),
+        draft: document.getElementById('msg-input').value};
+    })()`);
+    assert.equal(after.draft, held.draft,
+      `the unsent draft survives the switch (stored: ${JSON.stringify(switched.stored)})`);
+    assert.equal(after.anchor && after.anchor.id, held.anchor.id,
+      `the same message holds the list's top edge (was ${held.anchor && held.anchor.id}, now ${after.anchor && after.anchor.id})`);
+    assert.ok(Math.abs(after.anchor.offset - held.anchor.offset) <= 2,
+      `the anchored message keeps its offset (was ${held.anchor.offset}, now ${after.anchor.offset})`);
+    assert.ok(Math.abs(after.scrollTop - held.scrollTop) <= 4,
+      `the mid-chat scroll survives the switch (was ${held.scrollTop}, now ${after.scrollTop})`);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+// Switches to the stored page on a mark click, the warm landing at once.
+async function switchThroughMark(page, requests) {
+  await page.evaluate(raiseMismatch(PEER_VERSION));
+  await page.evaluate(`${NOTICE_BUTTON}.click()`);
+  await untilPage(page, `${NOTICE_BUTTON}.disabled === true`, 'the preparing state');
+  await page.evaluate(`window.__warm.gates[${JSON.stringify(PEER_VERSION)}].resolve({stored: true, version: ${JSON.stringify(PEER_VERSION)}})`);
+  return waitForSwitchedPage(page, requests);
+}
+
+test('a reader mid-chat in Everything comes back to Everything at the same message', async () => {
+  const store = scrollableStore('release-update-everything');
+  // Rows For you hides, so a place taken in Everything exists in Everything alone.
+  store.messages.forEach((message, i) => { if (i % 4 !== 0) message.role = 'assistant'; });
+  const fixture = await listen(store);
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, store.sessionId);
+  try {
+    await page.evaluate(GATE_WARM);
+    await page.evaluate(`setChatView('everything')`);
+    await untilPage(page, `Chat.activeTurnEngineFor(document.getElementById('messages')).captureReadingAnchor() !== null`,
+      'the Everything list to draw');
+    const held = await page.evaluate(`(() => {
+      const messages = document.getElementById('messages');
+      messages.scrollTop = Math.round((messages.scrollHeight - messages.clientHeight) * 0.35);
+      messages.dispatchEvent(new Event('scroll'));
+      const engine = Chat.activeTurnEngineFor(messages);
+      return {view: engine.view, anchor: engine.captureReadingAnchor()};
+    })()`);
+    assert.equal(held.view, 'everything');
+    assert.ok(held.anchor !== null);
+
+    await switchThroughMark(page, fixture.requests);
+    await untilPage(page, `(() => { const e = Chat.activeTurnEngineFor(document.getElementById('messages'));`
+      + ` const a = e.captureReadingAnchor(); return e.view === 'everything' && a !== null`
+      + ` && a.id === ${JSON.stringify(held.anchor.id)}; })()`, 'the Everything view and its place to restore');
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+test('a place on a message the new page did not load leaves the open its own position', async () => {
+  const store = scrollableStore('release-update-unloaded');
+  const fixture = await listen(store);
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, store.sessionId);
+  const topEdge = `(() => { const m = document.getElementById('messages');`
+    + ` return {scrollTop: m.scrollTop, id: Chat.activeTurnEngineFor(m).captureReadingAnchor()?.id ?? null}; })()`;
+  try {
+    const own = await page.evaluate(topEdge);
+    await page.evaluate(`sessionStorage.setItem('charliebot-release-scroll-place', JSON.stringify({
+      sessionId: ${JSON.stringify(store.sessionId)}, view: 'foryou', at: Date.now(),
+      place: {pinned: false, readingAnchor: {kind: 'message', id: 'older-page-row', offset: 0}},
+    }))`);
+    await page.evaluate('window.__preNav = true');
+    await page.send('Page.reload');
+    await untilPage(page, 'window.__preNav === undefined && window.sessionRendered >= 1', 'the reload');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(await page.evaluate(topEdge), own);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+test('a switch from the Status view, where the list has no layout, records no place', async () => {
+  const store = scrollableStore('release-update-status');
+  const fixture = await listen(store);
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, store.sessionId);
+  try {
+    await page.evaluate(`setChatView('status')`);
+    assert.equal(await page.evaluate(`(() => { recordReleaseScrollPlace();
+      return sessionStorage.getItem('charliebot-release-scroll-place'); })()`), null);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    fixture.server.close();
+  }
+});
+
+test('an update the mark offers moves to the strip when the welcome view replaces the chat column', async () => {
+  const fixture = await listen();
+  const {page, targetId} = await openUpdatePage(chrome.cdp, fixture.base, 'release-update-flow');
+  try {
+    await page.evaluate(GATE_WARM);
+    await page.evaluate(raiseMismatch(PEER_VERSION));
+    await page.evaluate(`(() => {
+      document.body.insertAdjacentHTML('beforeend', '<template id="welcome-view"><p>Welcome</p></template>');
+      history.pushState(null, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    })()`);
+    assert.equal(await page.evaluate(`document.getElementById('release-update-mark')`), null);
+    assert.equal(await page.evaluate(`document.getElementById('charliebot-release-notice')?.dataset.kind ?? null`),
+      'update');
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
     fixture.server.close();

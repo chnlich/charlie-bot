@@ -32,18 +32,35 @@ function element(tag) {
   };
 }
 
-function buildPage() {
+function findById(node, id) {
+  if (node.id === id) return node;
+  for (const child of node.children || []) {
+    const hit = findById(child, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function buildPage({withMark = false} = {}) {
   const main = element('main');
   main.style.height = 'var(--app-h,100dvh)';
   const body = element('body');
   body.children.push(main);
+  // The chat page's reserved mark sits inside the view-toggle row, not at the body's top level.
+  const mark = element('button');
+  mark.id = 'release-update-mark';
+  if (withMark) {
+    const row = element('div');
+    row.children.push(mark);
+    body.children.push(row);
+  }
   const events = [];
   const reloaded = [];
   const sessionStorageData = new Map();
   const document = {
     body,
     createElement: (tag) => element(tag),
-    getElementById: (id) => body.children.find((child) => child.id === id) ?? null,
+    getElementById: (id) => findById(body, id),
     querySelector: (selector) => selector === 'body > .flex:not(.fixed)' ? main : null,
     dispatchEvent: (event) => events.push(event),
   };
@@ -68,7 +85,7 @@ function buildPage() {
   vm.runInContext(RELOAD_STATE, context, {filename: 'reload-state.js'});
   vm.runInContext(RELOAD, context, {filename: 'release-reload.js'});
   vm.runInContext(SOURCE, context, {filename: 'release-notice.js'});
-  return {context, body, main, events, reloaded, sessionStorageData};
+  return {context, body, main, mark, events, reloaded, sessionStorageData};
 }
 
 test('the update notice reserves its height and its click records the versions before reloading', () => {
@@ -104,4 +121,50 @@ test('a protocol notice replaces a compatible update notice, while the reverse d
   assert.equal(page.body.children[0].dataset.kind, 'protocol');
   page.context.showReleaseNotice('update', {peer_version: 'v2'});
   assert.equal(page.body.children[0].dataset.kind, 'protocol');
+});
+
+test('the update notice shows the reserved mark, not a strip, and its click records the cause before reloading', () => {
+  const page = buildPage({withMark: true});
+  page.context.showReleaseNotice('update', {peer_version: 'v2', script_path: null});
+
+  assert.equal(page.body.children.some((child) => child.id === 'charliebot-release-notice'), false,
+      'the update state draws no strip on a page with the mark');
+  assert.equal(page.mark.style.visibility, 'visible');
+  assert.equal(page.main.style.height, 'var(--app-h,100dvh)', 'the main column keeps its height');
+
+  // A repeat of the same state refreshes the click's context and moves nothing.
+  page.context.showReleaseNotice('update', {peer_version: 'v3', script_path: null});
+  assert.equal(page.mark.style.visibility, 'visible');
+  assert.equal(page.body.children.some((child) => child.id === 'charliebot-release-notice'), false);
+
+  page.mark.onclick();
+  assert.deepEqual(page.reloaded, ['http://localhost/?reloading=1'],
+      'a page without the release update flow reloads past the stored shell');
+  const cause = JSON.parse(page.sessionStorageData.get('charliebot-page-load-cause'));
+  assert.equal(cause.cause, 'user_update');
+  assert.equal(cause.peer_version, 'v3', 'the repeat refreshed the recorded peer version');
+});
+
+test('the feature and protocol kinds keep the strip and hide the mark', () => {
+  const page = buildPage({withMark: true});
+  page.context.showReleaseNotice('update', {peer_version: 'v2'});
+  assert.equal(page.mark.style.visibility, 'visible');
+
+  page.context.showReleaseNotice('feature', {peer_version: 'v2', script_path: '/features/usage/static/ext_usage.js'});
+  assert.equal(page.mark.style.visibility, 'hidden', 'the strip state hides the mark');
+  const banner = page.body.children.find((child) => child.id === 'charliebot-release-notice');
+  assert.equal(banner.dataset.kind, 'feature');
+  assert.match(page.main.style.height, /calc\(var\(--app-h,100dvh\) - 32px\)/);
+
+  page.context.hideReleaseNotice();
+  assert.equal(page.mark.style.visibility, 'hidden', 'hiding leaves the mark hidden');
+});
+
+test('a more urgent strip keeps the update state from showing the mark', () => {
+  const page = buildPage({withMark: true});
+  page.context.showReleaseNotice('protocol', {});
+  page.context.showReleaseNotice('update', {peer_version: 'v2'});
+
+  assert.notEqual(page.mark.style.visibility, 'visible', 'the update state does not displace the protocol strip');
+  assert.equal(page.body.children.find((child) => child.id === 'charliebot-release-notice').dataset.kind, 'protocol');
 });

@@ -387,6 +387,31 @@ function reportForYouFirstRow(sessionId) {
   });
 }
 
+// A release navigation's stored reading place, taken once per session open and kept for the open's re-renders: the
+// update switch records the reader's place before it navigates (release-reload.js), and the first open of that
+// session restores it as the mount place. The record is consumed on the take, so a later open of the same session
+// falls back to the open's own position.
+let releaseScrollPlace = null;
+
+function takenReleasePlace(sessionId) {
+  if (releaseScrollPlace === null || releaseScrollPlace.sessionId !== sessionId) {
+    const taken = typeof takeReleaseScrollPlace === 'function' ? takeReleaseScrollPlace(sessionId) : null;
+    releaseScrollPlace = {sessionId, taken};
+  }
+  return releaseScrollPlace.taken;
+}
+
+// The taken place, when this paint's history holds its message. A reader who had loaded older pages can be on a
+// message the new page does not have; mounting at it would put the list at its top, so that open keeps its own
+// position.
+function releasePlaceFor(sessionId, data) {
+  const taken = takenReleasePlace(sessionId);
+  const anchor = taken?.options.readingAnchor;
+  if (!anchor || anchor.kind !== 'message') return taken;
+  const loaded = [...(data.messages || []), ...(data.older_for_you || [])];
+  return loaded.some((msg) => String(msg.id) === String(anchor.id)) ? taken : null;
+}
+
 // The open paths' mount choice in one function: first load, session switch
 // and new-session bootstrap all render through renderSessionView. An idle
 // master session with a committed reply mounts anchored at that reply's top
@@ -466,8 +491,13 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   // reply an idle open anchors on is one For you does not show. The engine
   // mounts the session's message view; the apply call then sets the Status
   // selection the session remembers on top of it.
-  const view = Chat.ForYou.viewFor(session);
-  const mountOptions = view === Chat.ForYou.FOR_YOU ? null : openMountOptions(session, data, messages);
+  // A release navigation's stored view and place win over the open's own: the reader keeps the message they were
+  // reading across the update switch (release-reload.js takeReleaseScrollPlace). The view is applied at the open
+  // alone, so a re-render keeps a view the reader has chosen since.
+  const release = releasePlaceFor(session.id, data);
+  const view = (opened && release?.view) || Chat.ForYou.viewFor(session);
+  const mountOptions = release?.options
+    || (view === Chat.ForYou.FOR_YOU ? null : openMountOptions(session, data, messages));
   // The "new since your last visit" marker's inputs, recorded before the mount
   // reads them: the position stored before this open (the bootstrap's session
   // object), the server's exact count of new rows after it, the index the open

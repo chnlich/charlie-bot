@@ -119,16 +119,25 @@ function statusReplyHeld() {
   return typeof StatusShortcuts !== 'undefined' && StatusShortcuts.holdsReplyText();
 }
 
+// The element a preparing swap rewrites. A plain button swaps its own text; a button whose label is an element —
+// the update mark's word, which data-update-label names — swaps that element's text, so the swap leaves the rest of
+// its markup (the mark's dot and icon) in place. The attribute's value is the label the restore writes back; a
+// button without one restores to UPDATE_NOW_LABEL.
+function updateButtonLabel(button) {
+  return button.querySelector?.('[data-update-label]') ?? button;
+}
+
 function showUpdatePreparing(button) {
   button.disabled = true;
-  button.textContent = UPDATE_PREPARING_LABEL;
+  updateButtonLabel(button).textContent = UPDATE_PREPARING_LABEL;
   button.style.opacity = '0.55';
   button.style.cursor = 'default';
 }
 
 function restoreUpdateButton(button) {
   button.disabled = false;
-  button.textContent = UPDATE_NOW_LABEL;
+  const label = updateButtonLabel(button);
+  label.textContent = label.dataset?.updateLabel ?? UPDATE_NOW_LABEL;
   button.style.opacity = '';
   button.style.cursor = 'pointer';
 }
@@ -155,11 +164,13 @@ function abandonPreparingWait() {
 }
 
 // The stored-page navigation: the update mark names the version last received, and that release's worker answers it
-// from the shell the warm stored (offline-shell-worker.js answerUpdate).
+// from the shell the warm stored (offline-shell-worker.js answerUpdate). The reader's place rides the navigation the
+// way the draft does (release-reload.js recordReleaseScrollPlace).
 function switchToStoredShell() {
   const url = new URL(location.href);
   url.searchParams.delete(RELOAD_PAST_SHELL_PARAM);
   url.searchParams.set(UPDATE_SHELL_PARAM, lastServerAssetVersion());
+  recordReleaseScrollPlace();
   location.replace(url.href);
 }
 

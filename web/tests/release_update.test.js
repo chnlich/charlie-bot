@@ -61,6 +61,14 @@ function buildPage({sw = true, href = 'http://localhost:8000/?session=session-a'
       return new Promise((resolve, reject) => warmSettles.push({version, resolve, reject}));
     },
     saveDraftNow: () => drafts.push('save'),
+    sessionStorage: (() => {
+      const data = new Map();
+      return {
+        getItem: (key) => data.get(key) ?? null,
+        setItem: (key, value) => data.set(key, String(value)),
+        removeItem: (key) => data.delete(key),
+      };
+    })(),
     noteServerAssetVersion: (version) => {
       if (typeof version === 'string' && version !== '') reportedVersion = version;
     },
@@ -381,4 +389,56 @@ test('text typed in a side-pane frame or another field holds the automatic switc
     assert.deepEqual(page.replaced, []);
     assert.equal(button.disabled, false);
   }
+});
+
+// The stored-shell switch carries the reader's place the way it carries the draft: the engine's reading place is
+// recorded for the next open of the same session, which takes it once as its mount place.
+test('the stored-shell switch records the reading place and the next open of the session takes it once', async () => {
+  const page = buildPage();
+  const place = {pinned: false, readingAnchor: {kind: 'message', id: 'm-7', offset: 12}};
+  page.context.Chat = {activeTurnEngineFor: () => ({sessionId: 'session-a', readingPlace: () => place})};
+  page.elements.set('messages', {});
+  page.fireMismatch('v2');
+  await page.settleWarm(0, {stored: true, version: 'v2'});
+  page.context.releaseUpdateNow('update', updateButton());
+  assert.deepEqual(page.replaced, ['http://localhost:8000/?session=session-a&update=v2']);
+
+  const saved = JSON.parse(page.context.sessionStorage.getItem('charliebot-release-scroll-place'));
+  assert.equal(saved.sessionId, 'session-a');
+  assert.deepEqual(saved.place, place);
+
+  const take = (sessionId) => JSON.parse(JSON.stringify(page.context.takeReleaseScrollPlace(sessionId)));
+  assert.deepEqual(take('session-a').options,
+    {pinned: false, readingAnchor: {kind: 'message', id: 'm-7', offset: 12}, scrollToNewSince: false},
+    'the open restores the recorded place and keeps the new-since scroll off it');
+  assert.equal(take('session-a'), null, 'the record is consumed on the take');
+});
+
+test('a pinned reading place restores the bottom pin without the new-since scroll', () => {
+  const page = buildPage();
+  page.context.sessionStorage.setItem('charliebot-release-scroll-place', JSON.stringify({
+    sessionId: 'session-a', place: {pinned: true, readingAnchor: null}, at: Date.now(),
+  }));
+
+  const taken = JSON.parse(JSON.stringify(page.context.takeReleaseScrollPlace('session-a')));
+  assert.deepEqual(taken.options, {pinned: true, readingAnchor: null, scrollToNewSince: false});
+});
+
+test('the reading place record serves only its own session and only while fresh', () => {
+  const page = buildPage();
+  const key = 'charliebot-release-scroll-place';
+  page.context.sessionStorage.setItem(key, JSON.stringify({
+    sessionId: 'session-b', place: {pinned: false, readingAnchor: null}, at: Date.now(),
+  }));
+  assert.equal(page.context.takeReleaseScrollPlace('session-a'), null,
+    'another session\'s open takes nothing — and consumes the record');
+  assert.equal(page.context.sessionStorage.getItem(key), null);
+
+  page.context.sessionStorage.setItem(key, JSON.stringify({
+    sessionId: 'session-a', place: {pinned: false, readingAnchor: null}, at: Date.now() - 121000,
+  }));
+  assert.equal(page.context.takeReleaseScrollPlace('session-a'), null, 'a stale record restores nothing');
+
+  page.context.sessionStorage.setItem(key, 'not json');
+  assert.equal(page.context.takeReleaseScrollPlace('session-a'), null, 'a corrupt record restores nothing');
 });

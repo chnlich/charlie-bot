@@ -148,6 +148,7 @@ function renderNoActiveSessionView() {
   const welcomeTpl = document.getElementById('welcome-view');
   if (!welcomeTpl) throw new Error('welcome-view template missing');
   main.innerHTML = welcomeTpl.innerHTML;
+  if (typeof releaseNoticeRehome === 'function') releaseNoticeRehome();
   switching = false;
 }
 

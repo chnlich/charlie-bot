@@ -7,6 +7,11 @@
 // and names the parts that went in its data-drop attribute, which styles.css hides. The pool name goes once less than
 // MIN_POOL_PX is left for it, where its ellipsis would draw a sliver of one letter. A pool name that is only shortened
 // keeps its arrow.
+//
+// Only the note's place name shrinks with an ellipsis; its icon, scope words, count and dots would be cut mid-glyph. So
+// the note goes whole once less is left for it than those parts and MIN_POOL_PX of the name. A note of several places
+// has no name and stays whole: the clock and the date give way to it, and it goes only when the model name leaves it no
+// room.
 (function() {
   const MIN_POOL_PX = 24;
 
@@ -30,9 +35,15 @@
     const arrow = width('.session-backend-arrow');
     const date = width('.session-date') + space;
     const poolName = line.querySelector('.session-backend-pool')?.scrollWidth || 0;
-    let need = date + clock + arrow + (model ? model.scrollWidth : 0);
+    const modelWidth = model ? model.scrollWidth : 0;
+    let need = date + clock + arrow + modelWidth;
     const room = line.clientWidth;
     const dropped = [];
+    const note = line.querySelector('.listener-note');
+    const noteMin = note ? noteMinWidth(note) : 0;
+    const noteStaysWhole = note !== null && note.classList.contains('several')
+      && modelWidth + noteMin <= room + 0.5;
+    if (noteStaysWhole) need += noteMin;
     // Half a pixel of rounding in the parts' widths does not drop a part that fits.
     if (poolName && room + 0.5 - need < Math.min(poolName, MIN_POOL_PX)) {
       dropped.push('pool');
@@ -43,7 +54,21 @@
       dropped.push(part);
       need -= partWidth;
     }
+    const poolKept = poolName && !dropped.includes('pool') ? poolName : 0;
+    if (note && !noteStaysWhole && room + 0.5 - need - poolKept < noteMin) dropped.push('note');
     return dropped.join(' ');
+  }
+
+  // The narrowest the note draws with no glyph cut. A gap precedes each child: styles.css gives the note a 1 px box of
+  // its own before the first.
+  function noteMinWidth(note) {
+    let width = 1 + parseFloat(getComputedStyle(note).columnGap) * note.children.length;
+    for (const part of note.children) {
+      width += part.classList.contains('ln-text')
+        ? Math.min(part.scrollWidth, MIN_POOL_PX)
+        : part.getBoundingClientRect().width;
+    }
+    return width;
   }
 
   const list = document.getElementById('session-list');

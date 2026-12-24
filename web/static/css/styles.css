@@ -581,7 +581,8 @@ main > header > .header-controls { flex: 0 1 auto; min-width: 0; }
 .session-line[data-drop~="pool"] .session-backend-arrow,
 .session-line[data-drop~="clock"] .session-clock,
 .session-line[data-drop~="date"] .session-date,
-.session-line[data-drop~="date"] .session-time::after { display: none; }
+.session-line[data-drop~="date"] .session-time::after,
+.session-line[data-drop~="note"] .listener-note { display: none; }
 /* A label the phone's tap shows whole takes the room the other parts leave, and wraps in it. */
 .session-line .session-backend.session-backend--full { flex: 1 1 0; white-space: normal; }
 /* The title reads at weight 500. The metadata line is 13 px on the same 16 px line box, so the row keeps its 44 px

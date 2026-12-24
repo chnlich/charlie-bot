@@ -14,6 +14,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const {after, before, test} = require('node:test');
 
 const {buildSidebarIndicatorContext, loadCronPackage, makeSessionMeta, paintListReply}
@@ -21,6 +22,7 @@ const {buildSidebarIndicatorContext, loadCronPackage, makeSessionMeta, paintList
 const {loadGroupsWithCron} = require('./sidebar_groups_context_stub');
 const {openPage, until} = require('./session_page_fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {readPackageStatic} = require('./lib/static_sources');
 
 const WEB_DIR = path.join(__dirname, '..');
 const STYLES = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
@@ -815,3 +817,53 @@ test('a 595 px sidebar with a mouse shows the full clock and pool name on every 
     assert.equal(row.height, ROW_HEIGHT_PX, `${row.id} is ${row.height} px tall`);
   }
 });
+
+// The listener note as chat_threads draws it on a row's second line, for one place and for several.
+function listenerNotes() {
+  const context = {
+    cbIcon: (key, size, cls = '') => `<svg class="cb-icon ${cls}" width="${size}" height="${size}"></svg>`,
+    escapeHtml: (value) => value,
+    escapeHtmlAttr: (value) => value,
+    registerHeaderSlot: () => {},
+    document: {addEventListener: () => {}},
+    Chat: {platformLabel: () => 'Slack'},
+  };
+  vm.createContext(context);
+  vm.runInContext(readPackageStatic('features', 'chat_threads', 'listener-ui.js'), context);
+  const place = {platform: 'slack', scope: 'thread', label: 'Slack thread #release-checklist thread 1.2'};
+  return [[place], [place, place, place]]
+    .map((listeners) => context.sidebarListenerNote({listeners}, 'all'));
+}
+
+// Gives every row's line one of the notes, then walks the sidebar's widths. A note that shows has each part but its
+// place name inside both the note and the line, so no glyph is cut.
+const NOTE_MEASURE = (notes) => `(async () => {
+  const lines = [...document.querySelectorAll('#session-list .session-line')];
+  lines.forEach((line, i) => line.insertAdjacentHTML('beforeend', ${JSON.stringify(notes)}[i % 2]));
+  const column = document.getElementById('session-list').parentElement;
+  const cut = [];
+  let shown = 0;
+  for (let width = 180; width <= 600; width += 6) {
+    column.style.width = width + 'px';
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done))));
+    for (const line of lines) {
+      const note = line.querySelector('.listener-note');
+      if (!line.clientWidth || !note.getClientRects().length) continue;
+      shown += 1;
+      const right = Math.min(note.getBoundingClientRect().right, line.getBoundingClientRect().right);
+      for (const part of note.querySelectorAll(':scope > :not(.ln-text)')) {
+        if (part.getBoundingClientRect().right > right + 0.5) cut.push(width + 'px ' + part.getAttribute('class'));
+      }
+    }
+  }
+  return {shown, cut};
+})()`;
+
+test('a listener note on a row line shows whole parts or not at all at every sidebar width',
+  {timeout: 120000}, async () => {
+    const css = readPackageStatic('features', 'chat_threads', 'listener-ui.css');
+    const html = `<style>${css}</style>` + paintedList(sidebarRows(), 'all');
+    const m = await measureList(html, 320, NOTE_MEASURE(listenerNotes()), 700);
+    assert.ok(m.shown > 0, 'the notes show at some widths');
+    assert.deepEqual(m.cut.slice(0, 8), []);
+  });

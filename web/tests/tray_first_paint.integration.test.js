@@ -24,6 +24,9 @@
 // The page's socket is not served here. The open's catch-up waits for the socket's replay, and the status poll waits
 // for the catch-up, so the test ends the replay after the first paint (as the socket does) and then runs the poll once
 // (globalThis.pollSessionStatus, the same call the page's timer makes).
+//
+// The last case covers the list's other block above the rows, the older-messages sentinel: an open with new replies
+// scrolls the "new since your last visit" divider to the list's top, and every painted frame must hold it there.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,6 +52,11 @@ const ROW_COUNT = 12;
 const FRAMES_AFTER_TRAY = 5;
 const WAIT_MS = 30000;
 const SETTLE_MS = 500;
+// The divider's place under the list's top, and the returning reader's stored read position.
+const DIVIDER_TOP_PX = 12;
+const RETURNING_LAST_SEEN = 2;
+// Whether a frame paints before the list's next projection is a race, so the case opens the page several times.
+const RETURNING_OPENS = 8;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore';
 
 // A pending trigger as GET /api/sessions/{id}/pending-triggers lists it.
@@ -82,6 +90,13 @@ const CASES = {
   statusOnlyEmpty: storeFor('status-only-empty', [], [trigger('tray-first-paint-status-only-empty')]),
   statusOnlyAbsent: storeFor('status-only-absent', undefined, [trigger('tray-first-paint-status-only-absent')]),
 };
+// A returning reader's For you: the rows are web replies, enough of them past the stored position to overfill the list,
+// and older pages remain.
+const RETURNING = storeFor('returning', [], []);
+RETURNING.profile = 'manager';
+for (const message of RETURNING.messages) message.role = 'web_reply';
+RETURNING.returning = {lastSeenSeq: RETURNING_LAST_SEEN, newCount: ROW_COUNT - RETURNING_LAST_SEEN - 1};
+CASES.returning = RETURNING;
 const STORES = new Map(Object.values(CASES).map((store) => [store.sessionId, store]));
 const POLL_CASES = [['an empty bootstrap list', CASES.statusOnlyEmpty],
   ['no bootstrap key', CASES.statusOnlyAbsent]];
@@ -149,7 +164,9 @@ function recordFirstPaint() {
       const trayShown = tray !== null && !tray.classList.contains('hidden') && tray.childElementCount > 0;
       const atBottom = messages.scrollTop + messages.clientHeight >= messages.scrollHeight - 1;
       const listBox = messages.getBoundingClientRect();
+      const divider = messages.querySelector('[data-new-since="divider"]');
       window.paintFrames.push({rows, trayShown, atBottom, scrollTop: messages.scrollTop,
+        dividerTop: divider === null ? null : divider.getBoundingClientRect().top - listBox.top,
         listTop: listBox.top, listBottom: listBox.bottom});
     }
     if (!window.paintSamplingStopped) afterPaint(frame);
@@ -346,3 +363,16 @@ for (const size of SIZES) {
       }
     });
 }
+
+test(`an open with new replies paints its divider at the list's top from the first frame (${SIZES[0].name})`,
+  async (t) => {
+    const off = [];
+    for (let open = 1; open <= RETURNING_OPENS; open += 1) {
+      const frames = (await openFirstPaint(CASES.returning, SIZES[0])).filter((f) => f.rows.length > 0);
+      t.diagnostic(`open ${open}: divider under the list's top in the first frames: `
+        + frames.slice(0, 3).map((f) => f.dividerTop).join(', '));
+      off.push(...frames.filter((f) => f.dividerTop === null || Math.abs(f.dividerTop - DIVIDER_TOP_PX) > SLACK_PX)
+        .map((f) => `open ${open}: ${f.dividerTop} px`));
+    }
+    assert.equal(off.length, 0, `the divider is painted off ${DIVIDER_TOP_PX} px under the list's top: ${off.join('; ')}`);
+  });

@@ -54,6 +54,13 @@ function constantsScript(store) {
   bootstrap.messages = store.messages;
   bootstrap.event_count = store.messages.length;
   bootstrap.plan_registry = store.planRegistry;
+  // A returning reader's open: the stored read position, the server's count of new rows after it, and older pages left
+  // to load. A store that leaves the field undefined opens as a session with no stored position and no older page.
+  if (store.returning !== undefined) {
+    bootstrap.session.last_seen_seq = store.returning.lastSeenSeq;
+    bootstrap.new_since_seen_count = store.returning.newCount;
+    bootstrap.has_more = true;
+  }
   // The pending triggers the bootstrap carries. A store that leaves the field undefined ships no key, as a page without
   // the field does.
   if (store.bootstrapTriggers !== undefined) bootstrap.pending_triggers = store.bootstrapTriggers;

@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::Path;
 
 use charliebot_core::fsutil;
+use serde_json::Value;
 
 use crate::{StoreError, StoreResult};
 
@@ -85,6 +86,6 @@ fn is_left_out(line: &[u8], left_out: &HashSet<String>) -> StoreResult<bool> {
   if !left_out.iter().any(|id| memchr::memmem::find(line, id.as_bytes()).is_some()) {
     return Ok(false);
   }
-  let event: serde_json::Value = serde_json::from_slice(line)?;
-  Ok(event.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| left_out.contains(id)))
+  let event: Value = serde_json::from_slice(line)?;
+  Ok(event.get("id").and_then(Value::as_str).is_some_and(|id| left_out.contains(id)))
 }

@@ -12,7 +12,9 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use charliebot_core::config::SESSIONS_DIR_NAME;
-use charliebot_core::event_types::{SERVER_READY_EVENT, STARTUP_SEGMENT_EVENT};
+use charliebot_core::event_types::{
+  SERVER_READY_EVENT, STARTUP_SEGMENT_EVENT, TASK_TREE_RECOVERY_PHASES_EVENT,
+};
 use charliebot_core::home::{
   BOOT_RECOVERY_FILE_NAME, BOOT_SKIP_PROOF_FILE_NAME, BOOT_TRIGGER_INDEX_FILE_NAME, STATE_DIR_NAME,
   state_rel_path,
@@ -48,7 +50,7 @@ static FIELD: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Lines that carry only timing, or that each build words differently by design.
 const DROP_EVENTS: [&str; 3] =
-  [STARTUP_SEGMENT_EVENT, "task_tree_recovery_phases", SERVER_READY_EVENT];
+  [STARTUP_SEGMENT_EVENT, TASK_TREE_RECOVERY_PHASES_EVENT, SERVER_READY_EVENT];
 /// The startup-only files that are line-oriented rather than one JSON document: the boot's skip proof (a header line,
 /// then one row per skipped node; `charliebot_store::boot_proof` owns its form), the boot's trigger index (a header
 /// line, then one row per trigger file a boot proved not pending; `charliebot_triggers::trigger_index` owns its form).

@@ -330,7 +330,7 @@ fn recovery_logs(home: &Path, adopt: bool) -> io::Result<()> {
     if ended_at.is_null() {
       if adopt {
         log(
-          "task_recovery_resume",
+          event_types::TASK_RECOVERY_RESUME_EVENT,
           json!({"session_id": meta["session_id"], (event_types::RUN_ID): meta["id"]}),
         );
       }

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_agents::transport::identity;
+use charliebot_core::event_types;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::ReattachHold;
@@ -631,7 +632,8 @@ pub(crate) async fn walk_task_tree(
     node_pass_step_ms = %node_pass_step_ms,
     node_pass_step_file_reads = %node_pass_step_file_reads,
     node_pass_step_file_read_bytes = %node_pass_step_file_read_bytes,
-    "task_tree_recovery_phases"
+    "{}",
+    event_types::TASK_TREE_RECOVERY_PHASES_EVENT
   );
   if stop.is_cancelled() {
     return Ok(PassEnd::Done(counters));
@@ -869,7 +871,7 @@ async fn reconcile_node_state(
     );
     if alive {
       counters.resumed += 1;
-      tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "task_recovery_resume");
+      tracing::info!(target: "charliebot_tasks", session_id, run_id = %run.id, "{}", event_types::TASK_RECOVERY_RESUME_EVENT);
       // The follow holds the login reservation the run's process took, taken before the follow
       // starts so the next placement's selection sees the reattached run.
       let meta =

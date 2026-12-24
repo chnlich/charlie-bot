@@ -164,6 +164,8 @@ impl CliDriver for AntigravityBackend {
 
 #[cfg(test)]
 mod tests {
+  use serde_json::Map;
+
   use super::*;
 
   fn backend(launch: LaunchArgs) -> AntigravityBackend {
@@ -198,10 +200,7 @@ mod tests {
   fn a_run_without_a_run_id_takes_no_offers_and_a_run_id_names_the_process() {
     assert_eq!(backend(LaunchArgs::default()).midturn_run_id(), None);
     let launch = LaunchArgs {
-      backend_kwargs: serde_json::Map::from_iter([(
-        RUN_ID_KWARG.to_string(),
-        Value::from("run-1"),
-      )]),
+      backend_kwargs: Map::from_iter([(RUN_ID_KWARG.to_string(), Value::from("run-1"))]),
       ..LaunchArgs::default()
     };
     assert_eq!(backend(launch).midturn_run_id().as_deref(), Some("run-1"));

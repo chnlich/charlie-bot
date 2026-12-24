@@ -12,14 +12,19 @@ module.exports = `
   const state = window.__fake = {
     socket: null, sockets: 0, sent: [], spoken: [], micGain: null, chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
     micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
-    // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio. A number in
-    // echoDb plays what the page plays into the microphone too, this many dB down. playedAt holds when the page started each
-    // block of front audio.
-    trialOpens: 0, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0}, playedAt: [],
+    // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio in 200 ms
+    // parts, so a noise can land inside the answer. It tells words from a bare noise by the audio's zero crossings:
+    // the harness's speech is a tone near 900 a second, a noise burst thousands. Words that follow a pause
+    // interrupt the answer in flight about a quarter second after the activity starts, and their transcription
+    // follows the end mark; a noise gets neither, and the answer plays on whole. A number in echoDb plays what the
+    // page plays into the microphone too, this many dB down. playedAt holds when the page started each block of
+    // front audio, and parts how many answer parts it sent.
+    trialOpens: 0, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0, parts: 0},
+    playedAt: [],
   };
   const sourceStart = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (...args) {
-    if (!this.__echo) {
+    if (!this.__echo && !this.__mic) {
       state.playedAt.push(performance.now());
       if (state.front.echoDb !== null) echo(this.buffer);
     }
@@ -48,26 +53,86 @@ module.exports = `
     source.start();
   }
 
-  // One frame the page sent to the trial's front. A new utterance interrupts an answer not yet given.
+  // The loud part of one audio frame as zero crossings per second and its level: the harness's tone crosses near
+  // 900 a second, a noise burst thousands, and a low rumble hundreds.
+  function crossingsOf(data) {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const view = new DataView(bytes.buffer);
+    let crossings = 0;
+    let sum = 0;
+    let prev = 0;
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+      const v = view.getInt16(i, true);
+      sum += v * v;
+      if (v !== 0 && prev !== 0 && (v < 0) !== (prev < 0)) crossings += 1;
+      prev = v;
+    }
+    const samples = bytes.length / 2;
+    return {crossings, seconds: samples / 16000, rms: Math.sqrt(sum / samples) / 32768};
+  }
+
+  // The front's verdict on the activity in flight. Words interrupt an answer in flight; a noise changes nothing.
+  // Words settle early so the interruption lands while the person still speaks; a noise is judged at the end
+  // mark, on all the audio the activity carried — a thin slice of it can still be an edge of speech.
+  function judge(socket, turn, final) {
+    if (turn.judged) return;
+    const rate = turn.seconds > 0 ? turn.crossings / turn.seconds : 0;
+    if (!final && !(rate > 250 && rate < 3000)) {
+      turn.timer = setTimeout(() => { if (socket.turn === turn) judge(socket, turn, false); }, 60);
+      return;
+    }
+    turn.judged = true;
+    turn.words = rate > 250 && rate < 3000;
+    if (!turn.words || !socket.answering) return;
+    clearTimeout(socket.answering);
+    socket.answering = null;
+    socket.emit({serverContent: {interrupted: true}});
+    socket.emit({serverContent: {turnComplete: true}});
+  }
+
+  // The answer to a finished utterance: its transcription about 0.1 s after the end mark, answerMs of audio in
+  // 200 ms parts, then its words and the turn's end.
+  function answer(socket) {
+    const n = ++state.front.utterances;
+    setTimeout(() => socket.emit({serverContent: {inputTranscription: {text: 'part' + n + ' '}}}), 100);
+    const parts = Math.max(1, Math.round(state.front.answerMs / 200));
+    let sent = 0;
+    const step = () => {
+      if (sent === parts) {
+        socket.answering = null;
+        socket.emit({serverContent: {outputTranscription: {text: 'answer' + n}}});
+        socket.emit({serverContent: {turnComplete: true}});
+        return;
+      }
+      state.front.parts += 1;
+      socket.emit({serverContent: {modelTurn: {parts: [{inlineData: {data: frontPcm(200)}}]}}});
+      sent += 1;
+      socket.answering = setTimeout(step, 200);
+    };
+    socket.answering = setTimeout(step, state.front.delayMs);
+  }
+
+  // One frame the page sent to the trial's front.
   function frontTakes(socket, frame) {
     const input = frame.realtimeInput;
-    const serve = (content) => socket.emit({serverContent: content});
     if (frame.setup) setTimeout(() => socket.emit({setupComplete: {}}), 20);
-    if (input?.activityStart && socket.answering) {
-      clearTimeout(socket.answering);
-      socket.answering = null;
-      serve({interrupted: true});
-      serve({turnComplete: true});
+    if (input?.activityStart) {
+      const turn = socket.turn = {crossings: 0, seconds: 0, judged: false, timer: null};
+      turn.timer = setTimeout(() => { if (socket.turn === turn) judge(socket, turn, false); }, 240);
     }
-    if (input?.activityEnd) {
-      const n = ++state.front.utterances;
-      serve({inputTranscription: {text: 'part' + n + ' '}});
-      socket.answering = setTimeout(() => {
-        socket.answering = null;
-        serve({modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}});
-        serve({outputTranscription: {text: 'answer' + n}});
-        serve({turnComplete: true});
-      }, state.front.delayMs);
+    if (input?.audio?.data && socket.turn && !socket.turn.judged) {
+      const stat = crossingsOf(input.audio.data);
+      if (stat.rms >= 0.02) {
+        socket.turn.crossings += stat.crossings;
+        socket.turn.seconds += stat.seconds;
+      }
+    }
+    if (input?.activityEnd && socket.turn) {
+      const turn = socket.turn;
+      socket.turn = null;
+      clearTimeout(turn.timer);
+      judge(socket, turn, true);
+      if (turn.words) answer(socket);
     }
   }
 
@@ -161,6 +226,8 @@ module.exports = `
     close() {
       if (this.readyState === 3) return;
       this.readyState = 3;
+      if (this.turn) clearTimeout(this.turn.timer);
+      if (this.answering) clearTimeout(this.answering);
       setTimeout(() => { if (this.onclose) this.onclose({}); }, 0);
     }
     // The live socket sends binary messages; with binaryType 'arraybuffer' the page gets each frame as an ArrayBuffer.
@@ -178,6 +245,24 @@ module.exports = `
     await new Promise((resolve) => setTimeout(resolve, 400));
     state.micGain.value = 0;
     await new Promise((resolve) => setTimeout(resolve, 1000));
+  };
+  // A burst of noise into the microphone for ms, as a bump or a horn would sound: loud, and nothing like the
+  // tone the harness's speech is.
+  window.__noise = (ms) => {
+    const context = state.micContext;
+    const length = Math.round(context.sampleRate * ms / 1000);
+    const buffer = context.createBuffer(1, length, context.sampleRate);
+    const data = buffer.getChannelData(0);
+    let seed = 1234567;
+    for (let i = 0; i < length; i++) {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      data[i] = (seed / 0x7fffffff - 0.5) * 0.9;
+    }
+    const source = context.createBufferSource();
+    source.__mic = true;
+    source.buffer = buffer;
+    source.connect(state.micDestination);
+    source.start();
   };
   window.__emit = (frame) => state.socket.emit(frame);
 

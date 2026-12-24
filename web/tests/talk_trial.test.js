@@ -212,7 +212,7 @@ test('a result cut off before half of it played is told once more', async () => 
   const client = context.createTalkTrialClient({
     storage: storage(),
     fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
-      : {messages, has_more: false}),
+      : {messages: [...messages], has_more: false}),
     openSocket: () => (socket = {send: (frame) => { if (frame.includes('answer')) results.push(frame); }, close() {}}),
     relayUrl: (path) => path,
     mic: {start: async () => {}, stop: () => {}},
@@ -261,7 +261,7 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
     const client = context.createTalkTrialClient({
       storage: store,
       fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
-        : {messages, has_more: false}),
+        : {messages: [...messages], has_more: false}),
       openSocket: () => (socket = {send: (frame) => { if (frame.includes('result-text')) results.push(frame); }, close() {}}),
       relayUrl: (path) => path,
       mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
@@ -302,6 +302,8 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
     serve({outputTranscription: {text: 'dropped'}});
     serve({turnComplete: true});
     hear(0.2, 5);
+    // The service judges the new sound as words and interrupts the held answer.
+    serve({interrupted: true});
     assert.equal(played.length, 0);
     assert.deepEqual(shown, []);
     hear(0.002, 20);
@@ -325,3 +327,156 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
     assert.deepEqual(shown, []);
     assert.doesNotMatch(JSON.stringify([...store.map.values()]), /dropped|lost/);
   });
+
+// A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket.
+function trialRig(messages = []) {
+  const context = load();
+  const results = [];
+  const clock = {t: 0};
+  const played = [];
+  const shown = [];
+  let socket = null;
+  let onChunk = null;
+  const client = context.createTalkTrialClient({
+    storage: storage(),
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+      : {messages: [...messages], has_more: false}),
+    openSocket: () => (socket = {send: (frame) => { if (frame.includes('result-text')) results.push(frame); }, close() {}}),
+    relayUrl: (path) => path,
+    mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
+    playback: {play: (data) => played.push(data), stop: () => {}},
+    now: () => clock.t,
+    sleep: async () => {},
+    random: Math.random,
+    report: (error) => { throw error; },
+    ui: {showState: () => {}, line: (speaker, text) => shown.push(`${speaker}: ${text}`), notice: () => {}},
+    ended: () => {},
+  }, 's');
+  return {
+    clock, played, shown, results, client,
+    pcm: (level) => context.talkFloatToPcm16Base64(chunk(level)),
+    audio: (data) => ({modelTurn: {parts: [{inlineData: {data}}]}}),
+    serve: (content) => socket.onmessage({data: JSON.stringify({serverContent: content})}),
+    hear: (level, chunks) => {
+      for (let i = 0; i < chunks; i++) {
+        clock.t += 100;
+        onChunk(chunk(level), 16000);
+      }
+    },
+    async start() {
+      await client.start();
+      await settle();
+      socket.onmessage({data: JSON.stringify({setupComplete: {}})});
+    },
+    async tick() {
+      await client.tick();
+      await settle();
+    },
+  };
+}
+
+for (const gap of [600, 800, 1000]) {
+  test(`a noise ${gap} ms after the words keeps the whole held answer`, async () => {
+    const rig = trialRig();
+    await rig.start();
+    const first = rig.pcm(0.1);
+    const middle = rig.pcm(0.2);
+    const last = rig.pcm(0.3);
+    // A quiet room, then the words: loud, then quiet until the end mark at t=2500.
+    rig.hear(0.002, 10);
+    rig.hear(0.2, 10);
+    rig.hear(0.002, 5);
+    // At one gap the words' transcription arrives late, while the noise goes on.
+    const transcribe = () => rig.serve({inputTranscription: {text: 'question'}});
+    if (gap !== 600) transcribe();
+    // The answer's first frames are held.
+    rig.serve(rig.audio(first));
+    rig.serve(rig.audio(middle));
+    // A 0.3 s noise `gap` ms after the words' last loud chunk (t=2000): the service says nothing about it.
+    while (rig.clock.t + 100 <= 2000 + gap) rig.hear(0.002, 1);
+    rig.hear(0.2, 3);
+    if (gap === 600) transcribe();
+    rig.hear(0.002, 5);
+    // The rest of the same answer arrives.
+    rig.serve(rig.audio(last));
+    rig.serve({outputTranscription: {text: 'whole answer'}});
+    rig.serve({turnComplete: true});
+    rig.hear(0.002, 20);
+    await rig.tick();
+    assert.deepEqual(rig.played, [first, middle, last], `gap ${gap}`);
+    assert.deepEqual(rig.shown, ['You: question', 'Talk: whole answer'], `gap ${gap}`);
+  });
+}
+
+test('a noise before a result\'s audio arrives leaves the result whole and told once', async () => {
+  const messages = [separator(1)];
+  const rig = trialRig(messages);
+  await rig.start();
+  rig.hear(0.002, 10);
+  await rig.tick();
+  messages.push(assistant('result-text', 2), separator(3));
+  rig.hear(0.002, 15);
+  await rig.tick();
+  await rig.tick();
+  assert.equal(rig.results.length, 1);
+  rig.hear(0.2, 3);
+  const first = rig.pcm(0.1);
+  rig.serve(rig.audio(first));
+  rig.hear(0.002, 5);
+  const last = rig.pcm(0.2);
+  rig.serve(rig.audio(last));
+  rig.serve({turnComplete: true});
+  rig.hear(0.002, 20);
+  for (let i = 0; i < 4; i++) {
+    rig.hear(0.002, 15);
+    await rig.tick();
+  }
+  assert.deepEqual(rig.played, [first, last]);
+  assert.equal(rig.results.length, 1);
+});
+
+for (const verdict of ['transcription', 'late-interrupted']) {
+  test(`words after a pause drop the held answer, verdict by ${verdict}`, async () => {
+    const rig = trialRig();
+    await rig.start();
+    rig.hear(0.002, 10);
+    rig.hear(0.2, 10);
+    rig.hear(0.002, 5);
+    rig.serve({inputTranscription: {text: 'question '}});
+    rig.serve(rig.audio(rig.pcm(0.1)));
+    rig.serve({outputTranscription: {text: 'old '}});
+    rig.serve(rig.audio(rig.pcm(0.2)));
+    // The person goes on: a second activity during the hold, ended before its verdict arrives.
+    rig.hear(0.2, 5);
+    rig.hear(0.002, 6);
+    if (verdict === 'transcription') rig.serve({inputTranscription: {text: 'more '}});
+    else rig.serve({interrupted: true});
+    const neu = rig.pcm(0.3);
+    rig.serve(rig.audio(neu));
+    rig.serve({outputTranscription: {text: 'new'}});
+    rig.serve({turnComplete: true});
+    rig.hear(0.002, 20);
+    await rig.tick();
+    assert.deepEqual(rig.played, [neu], verdict);
+    assert.ok(!rig.shown.some((line) => line.includes('old')), verdict);
+  });
+}
+
+test('a noise after the hold, before a slow answer arrives, keeps the whole answer', async () => {
+  const rig = trialRig();
+  await rig.start();
+  rig.hear(0.002, 10);
+  rig.hear(0.2, 10);
+  // The hold passes with nothing from the service, then a noise covers the answer's first frames.
+  rig.hear(0.002, 16);
+  rig.hear(0.2, 3);
+  const first = rig.pcm(0.1);
+  rig.serve(rig.audio(first));
+  rig.hear(0.002, 5);
+  const last = rig.pcm(0.2);
+  rig.serve(rig.audio(last));
+  rig.serve({turnComplete: true});
+  rig.hear(0.002, 20);
+  await rig.tick();
+  assert.deepEqual(rig.played, [first, last]);
+});

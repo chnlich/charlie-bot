@@ -12,6 +12,8 @@ const TALK_TRIAL_TURN_QUIET_MS = 8000;
 const TALK_TRIAL_MIC_STALL_MS = 2500;
 // The front's audio spans are kept this long for blocks that arrive late, past the capture's largest backlog.
 const TALK_TRIAL_SPAN_KEEP_MS = 15000;
+// A sound during the hold is judged noise when the service has said nothing this long after its end.
+const TALK_TRIAL_UNCLEAR_MS = 800;
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text)}, ended(reason).
@@ -41,6 +43,11 @@ function createTalkTrialClient(deps, sessionId) {
   let releaseAt = 0;
   // When the newest microphone block that was taken had been recorded.
   let heardTo = -Infinity;
+  // A sound that began while the front owed an answer (one held, one to the person's words or a result's not yet
+  // arrived) may hold words. While `unclear`, the service may still say what the sound held. It stays set through the
+  // sound's activity and `TALK_TRIAL_UNCLEAR_MS` past its end.
+  let unclear = false;
+  let unclearUntil = 0;
   // Whether any of the front's audio played since the person's last speech ended.
   let played = false;
   let modelBusy = false;
@@ -140,11 +147,20 @@ function createTalkTrialClient(deps, sessionId) {
     playEnd = Math.min(playEnd, now);
   }
 
+  // The person said more: the answer they have not heard goes whole, and a result it was telling is told again.
+  function dropAnswer() {
+    answer = [];
+    unclear = false;
+    telling = null;
+  }
+
   // Passes the held answer on once the person has been quiet long enough.
   function release() {
+    if (unclear && deps.now() > unclearUntil) unclear = false;
     if (!answer || utterance || !heardUntil(releaseAt)) return;
     const frames = answer;
     answer = null;
+    unclear = false;
     frames.forEach(onEvent);
   }
 
@@ -163,6 +179,10 @@ function createTalkTrialClient(deps, sessionId) {
       lastModelAt = deps.now();
       playAudio(event.data);
     } else if (event.type === 'heard') {
+      // Words transcribed after an unjudged sound ended prove it held words: the held answer is dropped whole, before
+      // the new answer's frames can join it. The service transcribes a sound after its end, so words that arrive while
+      // it still goes on are the earlier ones.
+      if (answer && unclear && !utterance) dropAnswer();
       heard += event.text;
       deps.ui.line('You', heard, `u${heardId}`);
     } else if (event.type === 'said') {
@@ -172,10 +192,7 @@ function createTalkTrialClient(deps, sessionId) {
       deps.ui.line('Talk', said, `t${saidId}`);
     } else if (event.type === 'interrupted') {
       // While the answer is held, the interrupted one was never heard, and the person's line goes on.
-      if (answer) {
-        answer = [];
-        return;
-      }
+      if (answer) return dropAnswer();
       cutResult();
       stopPlayback();
       finishTurn();
@@ -219,6 +236,7 @@ function createTalkTrialClient(deps, sessionId) {
       ready = false;
       modelBusy = false;
       answer = null;
+      unclear = false;
       // A result still playing when the socket drops is told again.
       telling = null;
       finishHeard();
@@ -253,14 +271,23 @@ function createTalkTrialClient(deps, sessionId) {
     const {event, lead, loudAt} = ears.feed(audio, recordedAt);
     if (event === 'start') {
       // The person speaks over the front: it stops now, without waiting for the service to say so.
-      cutResult();
+      // A result whose audio has not arrived waits for the service's verdict on the sound.
+      if (telling?.from !== null) cutResult();
       stopPlayback();
       // An answer of which nothing was heard or shown leaves the person's line open: they are still saying it.
       if (played || said) {
         finishHeard();
         finishSaid();
       }
-      answer = [];
+      // A slow answer may still be owed after the hold ran out with nothing to pass on.
+      if (answer || telling || (modelBusy && !played)) {
+        // The frames of an owed answer are kept until the service judges whether the sound held words.
+        answer ??= [];
+        unclear = true;
+        unclearUntil = Infinity;
+      } else {
+        answer = [];
+      }
       modelBusy = false;
       utterance = [];
       send(talkTrialFrames.activityStart());
@@ -273,8 +300,10 @@ function createTalkTrialClient(deps, sessionId) {
       send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = recordedAt;
-      // What arrived during the speech answered nothing the person still waits for.
-      answer = [];
+      // The ended sound's verdict may still be on its way; quiet that outlasts it proves a noise, which keeps
+      // every held frame. With no answer owed before the speech, what arrived during it answers nothing.
+      if (unclear) unclearUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
+      else answer = [];
       releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
       played = false;
       // The front now owes an answer; a back result sent before it starts would cut it off.
@@ -321,6 +350,7 @@ function createTalkTrialClient(deps, sessionId) {
     ready = false;
     utterance = null;
     answer = null;
+    unclear = false;
     held = [];
     deps.mic.stop();
     stopPlayback();

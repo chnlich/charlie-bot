@@ -3,7 +3,7 @@
 //! A running descendant, pending trigger or bound next fire keeps the line active. Outside
 //! continuous improvement, a waiting item or chat listener also counts. A second miss on
 //! a marked line arms the trigger service's idle check, which looks at the managers above at
-//! once and at the session itself an hour later. Other lines get the stop notice.
+//! once and at the session itself 10 minutes later. Other lines get the stop notice.
 
 use std::collections::HashSet;
 use std::sync::Arc;

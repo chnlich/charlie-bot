@@ -132,6 +132,9 @@ pub type OptionModel = fn(&Mapping) -> Result<(), String>;
 /// Edits one agent child process's environment in place (`backend_lifecycle_registration.register_child_env`).
 pub type ChildEnvFn = fn(&mut Env);
 
+/// The registry file of a session directory: the file a [`PlanRegistryFn`] reads.
+pub const PLAN_REGISTRY_FILE: &str = "plans.json";
+
 /// The reader of one session directory's plan registry: the `plans` list of its `plans.json`, or `None` when it
 /// has none.
 pub type PlanRegistryFn = fn(&Path) -> anyhow::Result<Option<Vec<Value>>>;

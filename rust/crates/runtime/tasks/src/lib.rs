@@ -83,6 +83,8 @@ mod native_session;
 mod no_work;
 pub mod on_demand_context;
 pub mod page_read;
+pub mod plan_close_check;
+pub mod plan_close_gate;
 pub mod prompts;
 pub mod push_guard;
 pub mod push_guard_checked_out;

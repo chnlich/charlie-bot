@@ -163,9 +163,9 @@ records and rules stay with the operator, and the user alone sets the rules a se
 
 ## Plan Registry
 
-`charliebot plan amend` rejects duplicate artifact filenames, so each version is a new `plan_NN_vK.html`. A delivered
-plan stays open; `approved` is the terminal state, and `close` ends a lineage as `superseded`, `abandoned` or
-`completed`.
+`charliebot plan amend` rejects duplicate artifact filenames, so each version is a new `plan_NN_vK.html`. `close` ends
+a lineage as `superseded`, `abandoned` or `completed`; a delivered plan is closed as `completed` before its delivery
+is handed over.
 
 ---
 

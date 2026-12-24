@@ -391,6 +391,8 @@ impl Harness {
     register_origin_slots(&mut registry).expect("origin slots register");
     charliebot_tasks::test_support::empty_memory::register(&mut registry)
       .expect("memory entries reader registers");
+    charliebot_tasks::test_support::plan_registry::register(&mut registry)
+      .expect("the plan registry reader registers");
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks::default());
     let store = Arc::new(

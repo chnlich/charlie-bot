@@ -31,6 +31,7 @@ use crate::cron_binding::CronBindings;
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::initiator_notice;
 use crate::midturn_delivery;
+use crate::plan_close_gate;
 use crate::review_text;
 use crate::worker_processes;
 use crate::{
@@ -655,6 +656,7 @@ impl TaskCompletion {
     user_finished::require_user_done(self.store(), session_id, &meta, evidence.user_finished)?;
     let mut blockers = self.own_run_close_blockers(session_id, &run, evidence).await?;
     blockers.extend(CronBindings::read(&self.features)?.blockers(&[session_id.to_string()]));
+    blockers.extend(self.agent_archive_plan_blockers(&[session_id.to_string()])?);
     if !blockers.is_empty() {
       return Err(StoreError::conflict(sorted_unique(blockers)));
     }
@@ -745,6 +747,9 @@ impl TaskCompletion {
         .await?;
       let mut blockers = self.archive_run_blockers(&subtree)?;
       blockers.extend(bindings.blockers(&subtree));
+      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+        blockers.extend(self.agent_archive_plan_blockers(&subtree)?);
+      }
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -792,6 +797,9 @@ impl TaskCompletion {
       .await?;
       let mut blockers = self.archive_run_blockers(&subtree)?;
       blockers.extend(bindings.blockers(&subtree));
+      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+        blockers.extend(self.agent_archive_plan_blockers(&subtree)?);
+      }
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));
       }
@@ -875,6 +883,30 @@ impl TaskCompletion {
       }
     }
     blockers.sort();
+    Ok(blockers)
+  }
+
+  /// The plan blockers of an agent archive: one per covered approved plan still open in each session the archive
+  /// would close, read through the plan-registry hook. The operator's archive, the TTL scanner and a cancel never
+  /// call it.
+  fn agent_archive_plan_blockers(&self, subtree: &[String]) -> StoreResult<Vec<String>> {
+    let read_plans = self
+      .features
+      .hooks
+      .plan_registry_reader()
+      .map_err(|error| StoreError::new(format!("{error:#}")))?;
+    let mut blockers = Vec::new();
+    for sid in subtree {
+      let session_dir = self.store().session_dir(sid);
+      let plans =
+        read_plans(&session_dir).map_err(|error| StoreError::new(format!("{error:#}")))?;
+      let Some(plans) = plans else { continue };
+      blockers.extend(
+        plan_close_gate::covered_open_plans(&plans)
+          .iter()
+          .map(|plan| format!("{sid}: {}", plan_close_gate::settle_blocker(plan))),
+      );
+    }
     Ok(blockers)
   }
 
@@ -1221,6 +1253,9 @@ impl TaskCompletion {
       };
       blockers.extend(self.evidence_blockers_with_success(&fresh_meta, evidence, succeeding)?);
       blockers.extend(bindings.blockers(&[session_id.to_string()]));
+      if expected_close_request_owner_run_id.is_some() {
+        blockers.extend(self.agent_archive_plan_blockers(&[session_id.to_string()])?);
+      }
       let blockers = sorted_unique(blockers);
       if !blockers.is_empty() {
         return Err(StoreError::conflict(blockers));

@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::cold_read_record::{self, CheckRecord};
 use crate::draft_rounds;
 use crate::now_rounds;
+use crate::plan_close_rounds;
 use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
 use crate::reply_bound;
@@ -338,6 +339,7 @@ struct ColdReadCheckBody {
   page: Option<String>,
   answer: Option<String>,
   target: Option<String>,
+  report_sha256: Option<String>,
 }
 
 impl ColdReadCheckBody {
@@ -354,7 +356,10 @@ impl ColdReadCheckBody {
       cold_read::DRAFT => (&["item", "page", "target"], &["text", "findings", "answer"]),
       cold_read::PAGE => (&["text", "item", "findings", "target"], &["page", "answer"]),
       cold_read::TASK_CONDITIONS => (&["item", "page", "text"], &["target", "findings"]),
-      _ => (&["text", "findings", "page", "target"], &["item", "answer"]),
+      cold_read::PLAN_CLOSE => {
+        (&["item", "page", "text"], &["target", "findings", "report_sha256"])
+      }
+      _ => (&["text", "findings", "page", "target", "report_sha256"], &["item", "answer"]),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
       let message = EXTRA_FORBIDDEN.to_string();
@@ -379,6 +384,7 @@ impl ColdReadCheckBody {
       "findings" => self.findings.is_some(),
       "page" => self.page.is_some(),
       "target" => self.target.is_some(),
+      "report_sha256" => self.report_sha256.is_some(),
       _ => self.answer.is_some(),
     }
   }
@@ -435,6 +441,21 @@ async fn dispatch(
         &model.backend,
         model.answer.as_deref(),
         model.findings.as_deref().expect("a validated task-conditions check carries its findings"),
+      )
+      .await
+    }
+    cold_read::PLAN_CLOSE => {
+      plan_close_rounds::record(
+        features,
+        &model.session_id,
+        model.target.as_deref().expect("a validated plan-close check carries its target"),
+        &model.backend,
+        model.answer.as_deref(),
+        model.findings.as_deref().expect("a validated plan-close check carries its findings"),
+        model
+          .report_sha256
+          .as_deref()
+          .expect("a validated plan-close check carries its report digest"),
       )
       .await
     }

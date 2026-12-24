@@ -1,11 +1,12 @@
 use std::collections::HashSet;
+use std::fs;
 use std::sync::Arc;
 
 use super::{ArchiveAuthority, CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 use crate::test_fixtures;
 
@@ -611,6 +612,117 @@ async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
         !joined.contains("in-midturn"),
         "the delivered input is not named as unprocessed: {joined}"
       );
+    }
+    error => panic!("expected a close conflict, got {error:?}"),
+  }
+}
+
+/// Plan 1 approved after the coverage constant, `closed` its close mark or null.
+fn covered_plan(closed: Value) -> Value {
+  json!({"id": 1, "title": "Replace the valves",
+    "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
+    "takeoff": {"v": 1, "at": "2026-12-26T00:00:00Z"}, "closed": closed})
+}
+
+fn write_session_plans(
+  features: &charliebot_services::hooks::FeatureContext,
+  session_id: &str,
+  plan: Value,
+) {
+  fs::write(
+    features.store.session_dir(session_id).join("plans.json"),
+    json!({"plans": [plan]}).to_string(),
+  )
+  .expect("the plan registry writes");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_agent_archive_holds_a_covered_open_plan_until_it_settles() {
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let completion = Arc::clone(&tasks.completion);
+  let node =
+    test_fixtures::manager_session(features, "archive-plan-node", "fable", None, "claude-archive")
+      .await;
+  write_session_plans(features, &node.id, covered_plan(Value::Null));
+  let agent = ArchiveAuthority::Agent { caller_task_id: "caller".to_string() };
+
+  // An agent's archive of the session is refused while the covered plan stays open.
+  let error = completion
+    .archive_subtree(&node.id, Some("archive-agent"), "archived", &[], &[], &agent)
+    .await
+    .unwrap_err();
+  match error {
+    charliebot_store::StoreError::Conflict(blockers) => {
+      let joined = blockers.join("\n");
+      assert!(joined.contains(&node.id), "{joined}");
+      assert!(joined.contains("plan 1"), "{joined}");
+      assert!(joined.contains("Replace the valves"), "{joined}");
+      assert!(joined.contains("--as completed --report"), "{joined}");
+    }
+    error => panic!("expected a close conflict, got {error:?}"),
+  }
+
+  // The operator's archive of the same session passes with the plan still open.
+  let archived = completion
+    .archive_subtree(
+      &node.id,
+      Some("archive-operator"),
+      "archived",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
+    .await
+    .expect("the operator archive passes");
+  assert_eq!(archived, vec![node.id.clone()]);
+
+  // A plan closed in any mode does not hold an agent archive.
+  let settled = test_fixtures::manager_session(
+    features,
+    "archive-plan-settled",
+    "fable",
+    None,
+    "claude-settled",
+  )
+  .await;
+  write_session_plans(
+    features,
+    &settled.id,
+    covered_plan(json!({"as": "superseded", "at": "2026-12-27T00:00:00Z"})),
+  );
+  let archived = completion
+    .archive_subtree(&settled.id, Some("archive-settled"), "archived", &[], &[], &agent)
+    .await
+    .expect("a settled plan does not block the agent archive");
+  assert_eq!(archived, vec![settled.id.clone()]);
+
+  // An own-task archive of a session with an open covered plan is refused the same way.
+  let own = test_fixtures::manager_session(
+    features,
+    "archive-plan-own",
+    "fable",
+    None,
+    "claude-own-archive",
+  )
+  .await;
+  write_session_plans(features, &own.id, covered_plan(Value::Null));
+  let run = live_manager_turn(features, &own.id, "own-archive-run").await;
+  let error = completion
+    .archive_own_task(&own.id, "own-archive", &self_archive_evidence(&run.id), &run.id)
+    .await
+    .unwrap_err();
+  match error {
+    charliebot_store::StoreError::Conflict(blockers) => {
+      let joined = blockers.join("\n");
+      assert!(joined.contains(&own.id), "{joined}");
+      assert!(joined.contains("plan 1"), "{joined}");
+      assert!(joined.contains("--as completed --report"), "{joined}");
     }
     error => panic!("expected a close conflict, got {error:?}"),
   }

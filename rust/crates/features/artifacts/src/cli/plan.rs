@@ -17,11 +17,12 @@ use charliebot_cli_common::route;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::str_methods;
+use charliebot_tasks::plan_close_gate;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::plan_opening;
+use super::{plan_close, plan_opening};
 use crate::api;
 use crate::plan_diff;
 use crate::plans;
@@ -50,6 +51,12 @@ enum PlanCommand {
   /// Record the plan's approval
   Approve(ApproveArgs),
   /// Terminate a plan lineage
+  ///
+  /// `--as completed` on a plan approved on or after 2026-12-25 compares the delivery with the approved plan and
+  /// its understanding page: `--report <file>` names the delivery page or a text file inside the session
+  /// directory, and the close is required to carry it. The comparison holds the close with its findings on the
+  /// first two submissions (exit 3; a read that gives no answer exits 1); the third submission closes the plan
+  /// and prints the findings that stay. `--report` is refused with `superseded` and `abandoned`.
   Close(CloseArgs),
   /// Print the local diff of one version against its predecessor
   Diff(DiffArgs),
@@ -128,6 +135,10 @@ struct CloseArgs {
   /// How the lineage ends
   #[arg(long = "as")]
   close_as: PlanCloseMode,
+  /// The delivery page or a text file with the delivery text, inside the session directory; required for a
+  /// covered plan's `completed` close
+  #[arg(long)]
+  report: Option<String>,
 }
 
 #[derive(Args)]
@@ -216,15 +227,52 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       })?;
     }
     Verb::Close(args) => {
-      let (plan, close_as) = (args.plan, args.close_as);
+      let (plan_id, close_as) = (args.plan, args.close_as);
       let request = CloseRequest {
         session_id: &session_id,
         plan_id: args.plan,
         close_as: args.close_as.as_str(),
+        report: args.report.as_deref(),
       };
-      register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
-        readback_close(plans, plan, close_as)
-      })?;
+      let covered = if close_as == PlanCloseMode::Completed {
+        covered_plan(&session_id, plan_id)?
+      } else {
+        None
+      };
+      let Some(plan) = covered else {
+        register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
+          readback_close(plans, plan_id, close_as)
+        })?;
+        return Ok(());
+      };
+      match plan_close::gate(host, &session_id, &plan, args.report.as_deref())? {
+        plan_close::Gate::Held { findings } => {
+          for finding in &findings {
+            println!("{finding}");
+          }
+          return Err(CliExit::contract(
+            json!({"error": concat!(
+              "the plan stays open: its close read holds it; ",
+              "revise the delivery or the plan and run the command again"
+            )}),
+            3,
+          ));
+        }
+        plan_close::Gate::Unanswered { reason } => {
+          return Err(CliExit::error(format!("the plan-close read gave no answer: {reason}")));
+        }
+        plan_close::Gate::Proceed { findings } => {
+          register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
+            readback_close(plans, plan_id, close_as)
+          })?;
+          if !findings.is_empty() {
+            for finding in &findings {
+              println!("{finding}");
+            }
+            println!("Name each finding above in your reply to the user.");
+          }
+        }
+      }
     }
   }
   Ok(())
@@ -290,6 +338,7 @@ struct CloseRequest<'a> {
   session_id: &'a str,
   plan_id: i64,
   close_as: &'a str,
+  report: Option<&'a str>,
 }
 
 /// The post of one registering verb to its `path`, answering a sent-but-lost call from the session's own registry and
@@ -393,6 +442,19 @@ fn readback_approve(plans: &[Value], plan_id: Option<i64>) -> Option<Value> {
     [plan] => Some(readback_verdict(plan)),
     [] | [_, _, ..] => None,
   }
+}
+
+/// The registry entry of plan `plan_id` when it is a covered open plan, else `None`: the plan-close read runs only
+/// for it. A plan the listing does not hold answers `None`, and the close post reports it.
+fn covered_plan(session_id: &str, plan_id: i64) -> Result<Option<Value>, CliExit> {
+  let Some(plans) = listing_plans(session_id)? else { return Ok(None) };
+  Ok(
+    plans
+      .iter()
+      .find(|plan| plan.get("id").and_then(Value::as_i64) == Some(plan_id))
+      .filter(|plan| plan_close_gate::covered_open(plan))
+      .cloned(),
+  )
 }
 
 fn readback_close(plans: &[Value], plan_id: i64, close_as: PlanCloseMode) -> Option<Value> {

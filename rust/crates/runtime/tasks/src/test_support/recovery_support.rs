@@ -431,6 +431,8 @@ fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> 
   registry.add_page_package("tests.taste")?;
   // The memory entries reader that the on-demand context reads on every turn, which the server registers at startup.
   super::empty_memory::register(&mut registry)?;
+  // The plan-registry reader that an agent archive's plan blockers read, which the server registers at startup.
+  super::plan_registry::register(&mut registry)?;
   if let Some((package, register)) = extra {
     register(&mut registry)?;
     registry.add_page_package(package)?;

@@ -10,11 +10,13 @@ use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
 pub use crate::cold_read_checks::{
-  ColdReadRow, REPLY_SHA256_FIELD, RefusalRule, TASK_CONDITIONS, TASK_CONDITIONS_QUESTIONS_SECTION,
-  TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY, THREAD_REPLY_QUESTIONS_SECTION,
-  THREAD_REPLY_SYSTEM_SECTION, TURN_RECORD_HEADER, thread_reply_probe_input,
+  ColdReadRow, PLAN_CLOSE, PLAN_CLOSE_QUESTIONS_SECTION, PLAN_CLOSE_SYSTEM_SECTION,
+  REPLY_SHA256_FIELD, REPORT_SHA256_FIELD, RefusalRule, TASK_CONDITIONS,
+  TASK_CONDITIONS_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY,
+  THREAD_REPLY_QUESTIONS_SECTION, THREAD_REPLY_SYSTEM_SECTION, TURN_RECORD_HEADER,
+  thread_reply_probe_input,
 };
-use crate::cold_read_checks::{TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
+use crate::cold_read_checks::{PLAN_CLOSE_ROW, TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;
 use crate::cold_read_lines::join_lines;
 use crate::cold_read_links::Links;
@@ -83,7 +85,7 @@ pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
 /// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
 /// reads the reply questions, so it is named by `DRAFT` and has no row here.
-pub const REGISTRY: [ColdReadRow; 10] = [
+pub const REGISTRY: [ColdReadRow; 11] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
@@ -134,6 +136,7 @@ pub const REGISTRY: [ColdReadRow; 10] = [
     refusal: RefusalRule::RefuseOnFindings,
   },
   TASK_CONDITIONS_ROW,
+  PLAN_CLOSE_ROW,
 ];
 
 /// The registry row named `name`, or `None` for a name no row carries.
@@ -150,7 +153,7 @@ impl ColdReadRow {
 
 /// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
 pub const RECORDED_NAMES: &[&str] =
-  &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS];
+  &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS, PLAN_CLOSE];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -644,6 +647,7 @@ mod tests {
       (NOW, RefusalRule::RefuseOnFindings),
       (OPENING, RefusalRule::RefuseOnFindings),
       (TASK_CONDITIONS, RefusalRule::HoldOnFindings),
+      (PLAN_CLOSE, RefusalRule::HoldOnFindings),
     ];
     assert_eq!(REGISTRY.len(), expected.len());
     let expected_and_registered = expected.into_iter().zip(REGISTRY.iter());
@@ -655,7 +659,7 @@ mod tests {
     assert!(row("unknown-check").is_none());
     assert_eq!(
       RECORDED_NAMES,
-      [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS]
+      [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS, PLAN_CLOSE]
     );
   }
 

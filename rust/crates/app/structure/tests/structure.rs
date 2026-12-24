@@ -1234,8 +1234,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "plans.json",
-    owner: "features/artifacts",
-    hint: "Read the plan registry through `RuntimeHooks::plan_registry_reader`, which `features/artifacts` registers.",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::hooks::PLAN_REGISTRY_FILE`.",
   },
   OwnerRow {
     name: "config.yaml",

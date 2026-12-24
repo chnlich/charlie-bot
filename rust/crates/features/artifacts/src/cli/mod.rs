@@ -5,6 +5,7 @@ pub mod artifact;
 mod chart;
 mod kept_read;
 pub mod plan;
+mod plan_close;
 mod plan_opening;
 pub mod publish;
 mod wrap;

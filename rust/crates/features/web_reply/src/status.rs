@@ -435,6 +435,41 @@ fn remaining_read(
   }
 }
 
+/// Refuse a set that turns a non-empty stored Remaining list into an empty one while the session holds a covered
+/// approved plan that is still open: the plan's `completed` close is where the delivery is compared with the approved
+/// texts, so the list cannot empty before it. The check reads the registry through the plan-registry hook and stores
+/// nothing.
+fn refuse_remaining_emptying(
+  features: &FeatureContext,
+  session_id: &str,
+  patch: &StatusPatch,
+  stored_remaining: &[String],
+) -> Result<(), WebReplyError> {
+  let emptying =
+    patch.remaining.as_ref().is_some_and(|next| next.is_empty()) && !stored_remaining.is_empty();
+  if !emptying {
+    return Ok(());
+  }
+  let read_plans = features.hooks.plan_registry_reader().map_err(WebReplyError::Failed)?;
+  let session_dir = features.store.session_dir(session_id);
+  let plans = read_plans(&session_dir).map_err(WebReplyError::Failed)?;
+  let Some(plans) = plans else { return Ok(()) };
+  let blockers = charliebot_tasks::plan_close_gate::covered_open_plans(&plans)
+    .iter()
+    .map(|plan| charliebot_tasks::plan_close_gate::settle_blocker(plan))
+    .collect::<Vec<_>>();
+  if blockers.is_empty() {
+    return Ok(());
+  }
+  Err(WebReplyError::refused(
+    StatusCode::CONFLICT,
+    format!(
+      "Status set refused; nothing was stored: emptying Remaining while these approved plans stay open:\n{}",
+      refusal_lines(&blockers)
+    ),
+  ))
+}
+
 /// Refuse a waiting item with no non-blank context before its digest is checked.
 fn require_waiting_context(items: &[WaitingItem]) -> Result<(), WebReplyError> {
   if let Some(item) = items.iter().find(|item| item.context.is_none()) {
@@ -634,6 +669,7 @@ pub async fn unread_waiting(
   let turn = session_turn::current_turn(features, session_id)?;
   let settle = settle_items(items, &stored_waiting, &turn);
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
+  refuse_remaining_emptying(features, session_id, &patch, &stored_remaining)?;
   let remaining = remaining_read(&patch, &stored_remaining, &turn);
   let mut answer = json!({"unread": unread});
   let stored_now = stored.as_ref().and_then(|status| status.now.as_deref());
@@ -877,6 +913,7 @@ pub async fn set_status(
     updated_at: UtcDateTime::now(),
     confirmed_at: None,
   });
+  refuse_remaining_emptying(features, session_id, &patch, &base.remaining)?;
   let stored_waiting = effective_waiting(&base);
   let prospective = patch.waiting.clone().unwrap_or_else(|| stored_waiting.clone());
   let page_refusals = page_link_refusals(&prospective);

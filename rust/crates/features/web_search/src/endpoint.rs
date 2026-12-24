@@ -29,7 +29,7 @@ impl WebSearch {
   }
 
   #[cfg(test)]
-  pub(crate) fn with_client(mut self, client: reqwest::Client) -> Self {
+  pub(crate) fn with_client(mut self, client: Client) -> Self {
     self.client = Some(client);
     self
   }

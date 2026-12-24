@@ -4,7 +4,11 @@
 //! chunk, with PCM or extensible PCM samples. Frames are the data chunk's bytes up to its declared size, cut to whole
 //! frames. The writer lays the same container out from the PCM16 mono frames the upload route stores.
 
+#[cfg(test)]
+use std::fs::File;
 use std::io::{self, Write};
+#[cfg(test)]
+use std::path::Path;
 
 use crate::audio::SAMPLE_RATE;
 
@@ -114,8 +118,8 @@ pub(crate) fn write_to<W: Write>(out: &mut W, pcm_bytes: &[u8]) -> io::Result<()
 
 /// [`write_to`] into a new file at `path`, for the tests that need a WAV on disk.
 #[cfg(test)]
-pub(crate) fn write(path: &std::path::Path, pcm_bytes: &[u8]) -> io::Result<()> {
-  write_to(&mut std::fs::File::create(path)?, pcm_bytes)
+pub(crate) fn write(path: &Path, pcm_bytes: &[u8]) -> io::Result<()> {
+  write_to(&mut File::create(path)?, pcm_bytes)
 }
 
 /// The `fmt ` chunk's channel count, sample width in bytes and frame rate.

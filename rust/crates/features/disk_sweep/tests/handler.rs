@@ -10,6 +10,8 @@ use charliebot_services::test_home;
 use charliebot_services::worktree_removal::WorktreeRemoval;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use futures_util::future::BoxFuture;
+use serde_json::Map;
+use tokio::runtime::Runtime;
 
 /// The removal the sweep asks for; an empty run asks for none.
 fn remove_worktree(_request: WorktreeRemoval<'_>) -> BoxFuture<'_, Option<String>> {
@@ -41,9 +43,9 @@ fn a_home_with_no_disk_sweep_section_runs_the_handler_and_removes_nothing() {
   let features = features_over(&home);
   let handler =
     features.hooks.scheduled_handler_named("disk_sweep").expect("the disk_sweep handler registers");
-  let summary = tokio::runtime::Runtime::new()
+  let summary = Runtime::new()
     .unwrap()
-    .block_on(handler(Arc::clone(&features), serde_json::Map::new()))
+    .block_on(handler(Arc::clone(&features), Map::new()))
     .expect("a home with no disk_sweep section still runs the sweep");
   assert!(run_file.exists(), "the empty class list removes nothing");
   let total = summary.lines().last().expect("the summary ends with its total line");

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use axum::response::Response;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::RuntimeHooks;
 use charliebot_shell_harness::write_executable;
@@ -104,7 +105,7 @@ fn built_example(name: &str) -> PathBuf {
   binary
 }
 
-async fn body_of(response: axum::response::Response) -> (StatusCode, Value) {
+async fn body_of(response: Response) -> (StatusCode, Value) {
   let status = response.status();
   let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))

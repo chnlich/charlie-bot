@@ -29,9 +29,16 @@ function main() {
       mapping.trackedFiles,
     );
   } else if (eventName === 'workflow_dispatch') {
-    const changedFiles = changedFilesFromMain(requiredEnvironment('GITHUB_SHA'));
-    mapping.cratePackages = workspaceCratePackages(mapping.trackedFiles);
-    selection = selectIntegrationTests(changedFiles, mapping);
+    const head = requiredEnvironment('GITHUB_SHA');
+    fetchMain();
+    // A head that main already holds has an empty diff against it, so the run selects every test, as on main does.
+    if (headIsOnMain(head)) {
+      selection = selectAllIntegrationTests('workflow_dispatch on a commit of main', mapping.trackedFiles);
+    } else {
+      const changedFiles = changedFilesFromMain(head);
+      mapping.cratePackages = workspaceCratePackages(mapping.trackedFiles);
+      selection = selectIntegrationTests(changedFiles, mapping);
+    }
   } else {
     throw new Error(`unsupported Integration event ${eventName} on ${reference}`);
   }
@@ -45,8 +52,26 @@ function main() {
   );
 }
 
-function changedFilesFromMain(head) {
+function fetchMain() {
   runCommand('git', ['fetch', '--no-tags', 'origin', 'main'], repositoryRoot);
+}
+
+// `git merge-base --is-ancestor` exits 1 when the head is not on main; only a git failure is an error.
+function headIsOnMain(head) {
+  const result = spawnSync('git', ['merge-base', '--is-ancestor', head, 'origin/main'], {
+    cwd: repositoryRoot,
+    encoding: 'utf8',
+  });
+  if (result.error !== undefined) {
+    throw new Error(`git merge-base --is-ancestor ${head} origin/main could not start: ${result.error.message}`);
+  }
+  if (result.status !== 0 && result.status !== 1) {
+    throw new Error(`git merge-base --is-ancestor ${head} origin/main exited ${result.status}: ${result.stderr.trim()}`);
+  }
+  return result.status === 0;
+}
+
+function changedFilesFromMain(head) {
   const base = runCommand('git', ['merge-base', 'origin/main', head], repositoryRoot).trim();
   const paths = runCommand(
     'git',

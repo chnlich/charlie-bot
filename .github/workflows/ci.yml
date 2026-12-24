@@ -162,6 +162,12 @@ jobs:
             --test-reporter=spec --test-reporter-destination=stdout \
             $suites
 
+      # The selector test builds a small git repository and runs run-selection.mjs as a process for each case, which
+      # takes longer than the unit gate allows, so it stays out of the Test step's report like the source-scan suites.
+      - name: Integration selector test
+        if: always()
+        run: node --test dev/integration-selection/run-selection.test.mjs
+
       # Each test over 0.1 s in the parallel run runs alone. A first alone run over the test's limit triggers two more
       # alone runs, and the shortest decides. The limit is 0.15 s, and an untouched test between 0.1 s and 0.15 s is
       # listed as a reminder. On a pull request, a test the diff from the base commit touches is judged at 0.1 s

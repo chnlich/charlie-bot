@@ -2,7 +2,7 @@
 // The session's chat page in a headless Chrome, served beside a sending page on the same origin, for the tests of a
 // tab closed right after Send (comment_post_leave.integration.test.js, artifact_picks.integration.test.js). The page
 // is web/templates/index.html's header and chat column, its constants rendered for one session, and each script the
-// page loads in document order (indexScriptPaths). A name with a template copy is inlined from web/templates/js, as the
+// page loads in document order (indexScriptPaths), those index.html writes above the header ahead of it. A name with a template copy is inlined from web/templates/js, as the
 // page's include inlines it, and every static path is served from web/static, as the app's static route serves it.
 //
 // The history is a store the sending fixture appends to: a POST the server takes becomes a user message that carries
@@ -105,7 +105,8 @@ const TEXT_MODAL = '<div id="text-modal-overlay" class="diff-modal-overlay" styl
 
 // The page's document: the header and chat column of index.html, the constants, and the page's scripts in order.
 // `parts` carries rendered page_parts HTML for the slots a suite needs — tab_buttons and tab_panels splice where
-// index.html's loops sit, and scripts insert ahead of app.js, the page's own order.
+// index.html's loops sit, header_scripts insert ahead of the header, and scripts insert ahead of app.js, the page's
+// own order. As on the page, the header paints right after its markup.
 function chatPageHtml(store, parts = {}) {
   const styles = fs.readFileSync(path.join(WEB_DIR, 'static', 'css', 'styles.css'), 'utf8');
   const splice = (markup, slot) => {
@@ -118,7 +119,13 @@ function chatPageHtml(store, parts = {}) {
     '</header>'), 'tab_buttons'));
   const column = renderJinja(splice(section(INDEX_HTML, '<div class="flex-1 flex min-h-0">',
     '<!-- end tab content wrapper -->'), 'tab_panels'));
-  const names = pageScriptNames();
+  const headerNames = headerScriptNames();
+  const headerScripts = [...headerNames.map(pageScriptTag), parts.header_scripts || ''].join('\n');
+  // index.html names the paint right after the header. A checkout without it (the base run of dev/web-bug-proof.mjs)
+  // paints with its page scripts alone.
+  const paint = 'session-header-paint.js';
+  const headerPaint = INDEX_HTML.includes(paint) ? pageScriptTag(paint) : '';
+  const names = pageScriptNames().filter((name) => !headerNames.includes(name) && name !== paint);
   const scripts = names.flatMap((name) => name === 'app.js' && parts.scripts
     ? [parts.scripts, pageScriptTag(name)]
     : [pageScriptTag(name)]).join('\n');
@@ -133,15 +140,17 @@ function chatPageHtml(store, parts = {}) {
 <!-- The sidebar's rows are not in this page. Its resize hook (sidebar/modals.js) binds the two elements it reads. -->
 <div id="sidebar" style="display:none"></div>
 <div id="resize-handle" style="display:none"></div>
+<script>${constantsScript(store)}</script>
+<script>${iconTableScript()}</script>
 <div class="flex" style="height:var(--app-h,100dvh)">
 <main class="flex-1 flex flex-col min-w-0">
+${headerScripts}
 ${header}
+${headerPaint}
 ${column}
 </main>
 </div>
 ${TEXT_MODAL}
-<script>${constantsScript(store)}</script>
-<script>${iconTableScript()}</script>
 <script src="/static/vendor/marked-15.0.12.min.js"></script>
 ${scripts}
 </body></html>`;
@@ -152,6 +161,12 @@ ${scripts}
 // does (LOADER_PREREQUISITES).
 function pageScriptNames() {
   return ['icons.js', ...indexScriptPaths().flatMap((name) => [...(LOADER_PREREQUISITES[name] || []), name])];
+}
+
+// The scripts index.html writes above the header, which the header's first paint runs on.
+function headerScriptNames() {
+  const above = section(INDEX_HTML, '<main ', '<header data-session-header');
+  return pageScriptNames().filter((name) => above.includes(`include '${'js/'}${name}'`));
 }
 
 // The file a static path names under web/static or a page package's static/, or null when none is there. A path

@@ -6,6 +6,12 @@
 // Check: from the first frame that shows a row on, the list's top stays within SLACK_PX of its top in that frame, and
 // the list-to-bottom gap (scrollHeight - clientHeight - scrollTop) stays within SLACK_PX in every frame.
 //
+// The desktop check: at each desktop size of dev/window-sizes.json the server holds the document after the header, as a
+// slow link does, until the Talk tab has been seen, then sends the rest, which carries the scripts that open the
+// session. From the first frame with a tab on screen until the page has loaded, each tab keeps its top, and its left
+// edge within TAB_SLACK_X_PX; a tap where the Talk tab first stood lands on it; and a tap on Plans during the hold
+// opens Plans once the page is ready. It runs for a header that stays on one row and for one that wraps.
+//
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
@@ -15,8 +21,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {answerChatRequest, createChatStore, STATIC_ASSET_VERSION} = require('./chat_page.fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {answerChatRequest, chatPageHtml, createChatStore, STATIC_ASSET_VERSION} = require('./chat_page.fixture');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {renderJinja, until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -60,11 +66,18 @@ function includeTemplate(name) {
   if (!file) throw new Error(`template include not found: ${name}`);
   return fs.readFileSync(file, 'utf8');
 }
-const LISTENER_PAGE_PARTS = ['chat_threads/page_modals.html', 'chat_threads/page_scripts.html']
-  .map((name) => includeTemplate(name))
-  .join('\n')
-  .replace(/\{#[\s\S]*?-#\}/g, '')
-  .replace(/\{% include '([^']+)' %\}/g, (_, name) => includeTemplate(name));
+function renderListenerParts(...names) {
+  return names.map((name) => includeTemplate(name))
+    .join('\n')
+    .replace(/\{#[\s\S]*?-#\}/g, '')
+    .replace(/\{% include '([^']+)' %\}/g, (_, name) => includeTemplate(name));
+}
+// The header pill's script loads ahead of the header, the rest of the listener's controls with the page parts.
+// A checkout from before the header part (the base run of dev/web-bug-proof.mjs) loads the pill with the page parts.
+const HEADER_PART = 'chat_threads/page_header_scripts.html';
+const LISTENER_HEADER_PARTS = fs.existsSync(path.join(FEATURE_TEMPLATE_ROOTS[1], HEADER_PART))
+  ? renderListenerParts(HEADER_PART) : '';
+const LISTENER_PAGE_PARTS = renderListenerParts('chat_threads/page_modals.html', 'chat_threads/page_scripts.html');
 
 // The page's constants carry the session's bootstrap. Its session object takes the listener, which the header pill
 // reads at the session-rendered event, and the bootstrap takes the usage the header's usage cell paints. A live
@@ -133,7 +146,8 @@ function answer(req, res) {
           .replace(BOOTSTRAP_MARK,
           `const SESSION_BOOTSTRAP = {"usage":${JSON.stringify(BOOTSTRAP_USAGE)},`
           + `"session":{"listener":${JSON.stringify(LISTENER)},"archived":false,"id":`)
-          .replace('</body>', `${LISTENER_PAGE_PARTS}\n</body>`);
+          .replace('</body>', `${LISTENER_PAGE_PARTS}\n</body>`)
+          .replace('<header data-session-header', () => `${LISTENER_HEADER_PARTS}\n<header data-session-header`);
       }
       res.writeHead(status, headers);
       res.end(out);
@@ -282,3 +296,132 @@ test('the header keeps the list top and the bottom gap within 2 px from the firs
       fs.rmSync(profileDir, {recursive: true, force: true});
     }
   });
+
+const DESKTOP_SIZES = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'))
+  .filter((size) => !size.touch);
+const TAB_SLACK_X_PX = 10;
+const TAB_IDS = ['btn-chat-plans', 'btn-talk', 'btn-terminal', 'btn-chat'];
+// The tabs the feature packages add ahead of Chat, without the scripts that open them.
+const TAB_BUTTONS = ['artifacts', 'talk', 'terminal'].map((name) => renderJinja(fs.readFileSync(
+  path.join(WEB_DIR, 'features', name, 'templates', name, 'page_tab_buttons.html'), 'utf8')
+  .replace(/<script>[\s\S]*?<\/script>/g, ''))).join('\n');
+// The openers the script tail defines.
+const OPENERS = '<script>window.opened = []; function openPlansTab() { window.opened.push("plans"); }'
+  + ' function talkTabTap() {} function openTerminalTab() {}</script>';
+// One row: a short name and no listener. Two rows: the listener pill and a name longer than the line at any width.
+const DESKTOP_CASES = [
+  {name: 'one row', title: 'Talk', listeners: [], rows: 1},
+  {name: 'wrapped', title: 'A session whose name is longer than the header line '.repeat(8), listeners: [LISTENER],
+    rows: 2},
+];
+
+// The desktop page of one case, in the two chunks the server sends: through the header's paint, then the rest.
+function desktopPage({title, listeners}) {
+  const html = chatPageHtml(STORE, {tab_buttons: TAB_BUTTONS, header_scripts: LISTENER_HEADER_PARTS,
+    scripts: LISTENER_PAGE_PARTS + OPENERS});
+  const out = inlinePageScripts(html)
+    .replace('<div id="sidebar" style="display:none"></div>', '')
+    .replace('<div class="flex" style="height:var(--app-h,100dvh)">',
+      () => `<div class="flex" style="height:var(--app-h,100dvh)"><div id="sidebar" style="width:${SIDEBAR_PX}px;`
+      + 'flex-shrink:0"></div>')
+    .replace('"switchable_backends":[]', () => `"switchable_backends":${JSON.stringify(SWITCHABLE_BACKENDS)}`)
+    .replace(/const SESSION_NAME = "[^"]*";/, () => `const SESSION_NAME = ${JSON.stringify(title)};`)
+    .replace('"name":"Chat page under test"', () => `"name":${JSON.stringify(title)}`)
+    .replace(/<\/div>(\s*<button id="header-details-toggle")/, (_, rest) => `${CONCURRENCY_BADGE}</div>${rest}`)
+    .replace(BOOTSTRAP_MARK, () => `const SESSION_BOOTSTRAP = {"usage":${JSON.stringify(BOOTSTRAP_USAGE)},`
+      + `"session":{"listeners":${JSON.stringify(listeners)},"archived":false,"id":`);
+  const cut = out.indexOf('<div class="flex-1 flex min-h-0">');
+  assert.ok(cut > 0, 'the page has a tab column');
+  return [out.slice(0, cut), out.slice(cut)];
+}
+
+// Installed before the page's scripts run: every frame records where each tab on screen stands.
+function recordTabsPerFrame(ids) {
+  window.tabSamples = [];
+  const frame = () => {
+    const tabs = {};
+    for (const id of ids) {
+      const box = document.getElementById(id)?.getBoundingClientRect();
+      if (box?.width) tabs[id] = {x: box.x, y: box.y, w: box.width, h: box.height};
+    }
+    if (Object.keys(tabs).length) window.tabSamples.push(tabs);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+async function click(page, box) {
+  const [x, y] = [box.x + box.w / 2, box.y + box.h / 2];
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
+  }
+}
+
+for (const scenario of DESKTOP_CASES) {
+  for (const size of DESKTOP_SIZES) {
+    test(`the tabs stay put through the load: ${scenario.name}, ${size.width}x${size.height}`, async () => {
+      const [head, rest] = desktopPage(scenario);
+      let release;
+      const released = new Promise((resolve) => { release = resolve; });
+      const held = http.createServer((req, res) => {
+        if (new URL(req.url, 'http://127.0.0.1').pathname === '/') {
+          res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+          res.write(head);
+          released.then(() => res.end(rest));
+          return;
+        }
+        answer(req, res);
+      });
+      await new Promise((resolve) => held.listen(0, '127.0.0.1', resolve));
+      const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'header-tabs-'));
+      const chrome = await launchChrome(profileDir, `${size.width},${size.height}`);
+      try {
+        const {Page} = await import('../../dev/poor-network/chrome.mjs');
+        const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+        const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+        const page = new Page(chrome.cdp, sessionId, targetId);
+        await page.send('Page.enable');
+        await page.send('Runtime.enable');
+        await page.send('Emulation.setDeviceMetricsOverride',
+          {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false});
+        await page.send('Page.addScriptToEvaluateOnNewDocument',
+          {source: `(${recordTabsPerFrame.toString()})(${JSON.stringify(TAB_IDS)});`});
+        await page.send('Page.navigate',
+          {url: `http://127.0.0.1:${held.address().port}/?session=${SESSION_ID}`});
+        await until(() => page.evaluate('window.tabSamples?.length > 5'), 'the tabs to show on the held document');
+        const first = await page.evaluate('window.tabSamples[0]');
+        assert.deepEqual(Object.keys(first).sort(), [...TAB_IDS].sort(), 'every tab shows at the first paint');
+        await click(page, first['btn-chat-plans']);
+        release();
+        await until(() => page.evaluate('document.readyState === "complete"'), 'the page to load', 30000);
+        // Every header value has landed once the pill's refresh and two more frames have run.
+        await page.evaluate('new Promise((done) => setTimeout(done, 500))');
+        await page.evaluate('window.tapped = []; addEventListener("click",'
+          + ' (event) => window.tapped.push(event.target.id), true)');
+        await click(page, first['btn-talk']);
+        const samples = await page.evaluate('window.tabSamples');
+        // The proof takes one picture per run: the wrapped header at the smallest desktop size.
+        if (scenario.rows === 2 && size === DESKTOP_SIZES[0]) await saveProofScreenshot(page);
+        assert.equal(await page.evaluate(
+          'document.querySelector("main > header").getBoundingClientRect().height > 60'), scenario.rows === 2,
+        `the loaded header has ${scenario.rows} row(s)`);
+        const moved = [];
+        for (const tabs of samples) {
+          for (const id of TAB_IDS) {
+            const dx = tabs[id].x - first[id].x;
+            const dy = tabs[id].y - first[id].y;
+            if (Math.abs(dy) > 0.5 || Math.abs(dx) > TAB_SLACK_X_PX) moved.push(`${id} moved ${dx}, ${dy} px`);
+          }
+        }
+        assert.deepEqual([...new Set(moved)], [], 'no tab moves from the first paint on');
+        assert.deepEqual(await page.evaluate('window.tapped'), ['btn-talk'], 'a tap on the first place opens Talk');
+        assert.deepEqual(await page.evaluate('window.opened'), ['plans'], 'the early Plans tap opens Plans once');
+      } finally {
+        await stopChrome(chrome);
+        fs.rmSync(profileDir, {recursive: true, force: true});
+        held.closeAllConnections();
+        held.close();
+      }
+    });
+  }
+}

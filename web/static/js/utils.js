@@ -23,7 +23,7 @@ function formatTimeLabel(isoStr) {
 }
 
 // The sidebar's rows (groups.js), its status panel and the cron list name their time through this label; the chat
-// bubbles name it through chat/shared.js's formatBubbleTime. Both are this one function, so a row and a bubble
+// bubbles name it through chat/attachments.js's formatBubbleTime. Both are this one function, so a row and a bubble
 // state one instant alike.
 function relativeTime(isoStr) {
   return formatTimeLabel(isoStr);

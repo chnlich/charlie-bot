@@ -178,6 +178,16 @@
 
     <!-- ==================== MAIN AREA ==================== -->
     <main class="flex-1 flex flex-col min-w-0">
+      {# What the header's first paint reads and runs (js/session-header.js): these load ahead of the header. A page
+         without a session loads them too, since the rest of the page reads them. #}
+      <script>{{ icon_script() }}{% include 'js/icons.js' %}</script>
+      <script>{% include 'js/config.js' %}</script>
+      <script>{% include 'js/chat/namespace.js' %}</script>
+      <script>{% include 'js/chat/shared.js' %}</script>
+      <script>{% include 'js/chat/displayed-session.js' %}</script>
+      <script>{% include 'js/view-requests.js' %}</script>
+      <script>{% include 'js/session-header.js' %}</script>
+      {% for part in page_parts('header_scripts') %}{% include part %}{% endfor %}
       {% if active_session or shell %}
       <!-- The shell (`?session=` with an empty value, the document the offline shell's worker stores) renders
            this column with no session in it: the open path fills the name, the events link and the input area in
@@ -232,6 +242,7 @@
           {{ icon('settings', 20, 'block') }}
         </button>
       </header>
+      <script>{% include 'js/session-header-paint.js' %}</script>
       {% for part in page_parts('below_header') %}{% include part %}{% endfor %}
 
       <!-- Tab content wrapper (chat + worker leaf + package tab panels) -->

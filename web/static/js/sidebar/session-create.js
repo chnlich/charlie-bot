@@ -2,10 +2,9 @@
   const Sidebar = globalThis.Sidebar;
   const {
     viewState, stopThinking, teardownActiveSessionView, buildEmptySessionBootstrap, scheduleLazySessionDataLoad,
-    cancelOlderPageRetry, switchSession, paintUsageOffline, pollActiveSessionView, getDefaultBackendId,
-    getActiveBackendId, setActiveBackendId, setSwitchableBackends, updateActiveBackendBadges, openSession,
+    cancelOlderPageRetry, switchSession, pollActiveSessionView, openSession,
     renderSessionView, openMountOptions, setWorkerTranscriptMode, setInputAreaVisible, transcriptTarget,
-    cancelTranscriptTarget, initScrollPagination, renderUsageFromData, stopActiveSessionViewPolling,
+    cancelTranscriptTarget, initScrollPagination, stopActiveSessionViewPolling,
     ensureActiveSessionViewPolling, startThinking, resumeThinkingIfMidThought, updateThinkingTime, cancelMaster,
     switchBackend, loadOlderIfNeeded, pollAfterTurn
   } = Sidebar.sessionViewParts;

@@ -14,24 +14,10 @@
 // separator line's Clone to here and Elon-e buttons paint on the first render,
 // to which a sidebar click never comes back. Core loads before every package,
 // so these registrations run before the first transcript paints.
-// The filter strip's four pills end 294 px from the sidebar's left edge. With
-// the strip's 12 px right padding, the sidebar needs 306 px for them. Below
-// that width the Archive pill paints over the chat column, so a drag and a
-// restored width both stop at 310 px. The New Session row shortens its button
-// label to "New" when the row is at most 21rem wide; the button title keeps
-// the full action name, and wider rows show "New Session".
-const MIN_SIDEBAR_WIDTH = 310;
-const MAX_SIDEBAR_WIDTH = 600;
-
-function sidebarWidth(width) {
-  return Math.min(Math.max(width, MIN_SIDEBAR_WIDTH), MAX_SIDEBAR_WIDTH);
-}
-
 function initSidebarResize() {
   const sidebar = document.getElementById('sidebar');
   const handle = document.getElementById('resize-handle');
-  const saved = Number.parseInt(localStorage.getItem('sidebar-width'), 10);
-  if (Number.isFinite(saved)) sidebar.style.width = sidebarWidth(saved) + 'px';
+  restoreSidebarWidth();
 
   let startX, startW;
   handle.addEventListener('mousedown', (e) => {

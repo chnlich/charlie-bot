@@ -10,6 +10,7 @@ pub use crate::hooks::{HomeCard, TemplateGlobalFn};
 pub const PAGE_SLOTS: &[&str] = &[
   "head",
   "tab_buttons",
+  "header_scripts",
   "below_header",
   "tab_panels",
   "input_buttons",

@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // formatTimeLabel (utils.js): the one label a reader's instants print in the sidebar rows, the status panel, the
-// cron list and the chat bubbles (chat/shared.js formatBubbleTime). A home whose sessions span more than a year
+// cron list and the chat bubbles (chat/attachments.js formatBubbleTime). A home whose sessions span more than a year
 // needs the year on the instants outside the current one; without it a session from last October and one from this
 // March read alike.
 // ---------------------------------------------------------------------------

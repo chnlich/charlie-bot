@@ -91,6 +91,7 @@ function buildPage(initialMessages = [], sessionId = 'session-a', {renderMessage
     context.formatTimeLabel = (value) => String(value);
     context.Chat.renderRoundRatingButtons = () => '';
     context.Chat.markFileLinks = () => {};
+    context.Chat.formatBubbleTime = (value) => context.formatTimeLabel(value);
     loadScripts(context, ['chat/rendering.js']);
     // The harness parses no HTML, so the node holds no toggles for the engine to carry open state across.
     context.Chat.buildTurnEngineMessageNode = (msg, sid) => ({

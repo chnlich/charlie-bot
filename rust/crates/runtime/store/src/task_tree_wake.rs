@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 #[cfg(any(test, feature = "write-faults"))]
-use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 use crate::metadata::SessionStatus;
@@ -52,16 +51,18 @@ impl TaskTreeSnapshot {
 }
 
 impl Store {
-  /// Count `tree_rows_lock` acquisitions since the store opened.
+  /// Count tree page lock acquisitions since the store opened.
   pub fn tree_rows_lock_count(&self) -> u64 {
     self.tree_rows_lock_acquisitions.load(Ordering::Relaxed)
   }
 
-  /// Hold `tree_rows_lock` in a cross-crate test that proves a reader does not wait for it.
+  /// Run `held` while holding the page lock of `parent_id`, in a cross-crate test that proves a reader does or
+  /// does not wait for it.
   #[cfg(any(test, feature = "write-faults"))]
-  pub fn lock_tree_rows_for_test(&self) -> MutexGuard<'_, ()> {
-    let guard = self.tree_rows_lock.lock().expect("tree rows lock is not poisoned");
+  pub fn with_tree_page_locked_for_test(&self, parent_id: Option<&str>, held: impl FnOnce()) {
+    let page_lock = self.tree_page_locks.of(parent_id);
+    let _guard = page_lock.lock().expect("tree page lock is not poisoned");
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
-    guard
+    held();
   }
 }

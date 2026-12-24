@@ -235,11 +235,11 @@ fn scan_names(text: &str) -> Vec<String> {
       .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
       .unwrap_or(after.len());
     let stem = &after[..stem_len];
-    let tail = &after[stem_len..];
-    let boundary = tail[SUFFIX.len()..].chars().next();
+    let ends_name = |c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-');
     if !stem.is_empty()
-      && tail.starts_with(SUFFIX)
-      && boundary.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+      && after[stem_len..]
+        .strip_prefix(SUFFIX)
+        .is_some_and(|tail| tail.chars().next().is_none_or(ends_name))
     {
       names.push(format!("{prefix}{stem}{SUFFIX}"));
     }
@@ -267,6 +267,18 @@ mod tests {
       understanding_pages(page).unwrap(),
       ["understanding_a_v1.html", "understanding_b_v2.html"]
     );
+  }
+
+  #[test]
+  fn text_that_only_starts_like_a_page_name_names_none() {
+    for text in [
+      "understanding_page",
+      "understanding_x 已答",
+      "understanding_a.md",
+      "understanding_a.htm中文",
+    ] {
+      assert!(scan_names(text).is_empty(), "{text:?}");
+    }
   }
 
   #[test]

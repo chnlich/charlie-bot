@@ -24,6 +24,7 @@ mod height_report;
 mod package;
 mod page_delivery;
 mod page_search;
+mod plan_close_verify;
 pub mod plan_diff;
 mod plan_paths;
 mod plan_verbs;

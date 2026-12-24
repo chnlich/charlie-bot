@@ -5,6 +5,8 @@
 //! command that settles it, so the reader knows how the hold lifts.
 
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_services::FeatureContext;
+use charliebot_store::{StoreError, StoreResult};
 use serde_json::Value;
 
 /// The takeoff instant from which a plan's `completed` close compares the delivery with the approved texts: the day
@@ -32,6 +34,30 @@ pub fn covered_open(plan: &Value) -> bool {
 /// The covered open plans of a registry's `plans` list, in registry order.
 pub fn covered_open_plans(plans: &[Value]) -> Vec<&Value> {
   plans.iter().filter(|plan| covered_open(plan)).collect()
+}
+
+/// One refusal line per covered plan still open in the session `session_id`, read through the plan-registry hook.
+pub fn session_blockers(features: &FeatureContext, session_id: &str) -> StoreResult<Vec<String>> {
+  let failed = |error: anyhow::Error| StoreError::new(format!("{error:#}"));
+  let read_plans = features.hooks.plan_registry_reader().map_err(failed)?;
+  let plans = read_plans(&features.store.session_dir(session_id)).map_err(failed)?;
+  Ok(
+    covered_open_plans(plans.as_deref().unwrap_or_default())
+      .into_iter()
+      .map(settle_blocker)
+      .collect(),
+  )
+}
+
+/// The plan blockers of an agent archive: [`session_blockers`] of each session the archive would close, each line
+/// named by its session. The operator's archive, the TTL scanner and a cancel never call it.
+pub fn archive_blockers(features: &FeatureContext, subtree: &[String]) -> StoreResult<Vec<String>> {
+  let mut blockers = Vec::new();
+  for sid in subtree {
+    let lines = session_blockers(features, sid)?;
+    blockers.extend(lines.into_iter().map(|line| format!("{sid}: {line}")));
+  }
+  Ok(blockers)
 }
 
 /// The `target` a `plan_close` record carries: the plan id and the approved version, so submissions of one approved

@@ -1,4 +1,4 @@
-//! The plan-close submissions of one approved plan version: each `plan_close` record counts toward the holds, over the
+//! The web reply side of the plan close: the Remaining refusal, and the submissions of one approved plan version: each `plan_close` record counts toward the holds, over the
 //! whole session and whatever report file the read judged.
 //!
 //! A recorded check is a `cold_read_check` named `plan_close`, with the plan id and approved version as its `target`
@@ -10,11 +10,41 @@ use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_services::FeatureContext;
 use charliebot_store::{CompactValue, SESSION_NOT_FOUND_DETAIL};
 use charliebot_tasks::cold_read;
+use charliebot_tasks::plan_close_gate;
 use serde_json::{Value, json};
 
 use crate::cold_read_record::{self, CheckRecord, cold_read_record_name};
 use crate::reply_history;
 use crate::reply_shared::WebReplyError;
+use crate::status_patch::StatusPatch;
+
+/// Refuse a set that turns a non-empty stored Remaining list into an empty one while the session holds a covered
+/// approved plan that is still open: the plan's `completed` close is where the delivery is compared with the approved
+/// texts, so the list cannot empty before it. The check stores nothing.
+pub(crate) fn refuse_emptying(
+  features: &FeatureContext,
+  session_id: &str,
+  patch: &StatusPatch,
+  stored_remaining: &[String],
+) -> Result<(), WebReplyError> {
+  let emptying =
+    patch.remaining.as_ref().is_some_and(|next| next.is_empty()) && !stored_remaining.is_empty();
+  if !emptying {
+    return Ok(());
+  }
+  let blockers = plan_close_gate::session_blockers(features, session_id)?;
+  if blockers.is_empty() {
+    return Ok(());
+  }
+  let lines: Vec<String> = blockers.iter().map(|blocker| format!("- {blocker}")).collect();
+  Err(WebReplyError::refused(
+    StatusCode::CONFLICT,
+    format!(
+      "Status set refused; nothing was stored: emptying Remaining while these approved plans stay open:\n{}",
+      lines.join("\n")
+    ),
+  ))
+}
 
 /// Record one read of the plan close `target`: its backend, the answer that gave the findings when there is one, the
 /// findings, and the digest of the report file's bytes. A read that gave no answer records the finding that names its

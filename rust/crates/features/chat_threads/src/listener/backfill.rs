@@ -2,6 +2,7 @@
 //! walk of one reopened session, and the catch-up one thread gets. A catch-up reads the thread, lands the messages
 //! above the read point that the listener takes, and arms the session's wake once per batch.
 
+use std::fmt::Display;
 use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
@@ -267,7 +268,7 @@ pub fn log_reopen_failure(
   platform: &ThreadPlatform,
   session_id: &str,
   place: &str,
-  error: &dyn std::fmt::Display,
+  error: &dyn Display,
 ) {
   let event = format!("{}_reopen_catch_up_failed", platform.name);
   tracing::warn!(%event, session = session_id, place, error = %error);

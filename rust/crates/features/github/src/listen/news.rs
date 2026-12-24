@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use charliebot_core::text_repr::one_line_text;
 use charliebot_store::control_events::ACTOR_FIELD;
+use chrono::DateTime;
 use serde_json::Value;
 
 /// The read-point key that holds the head and base commits of the conflict the session was told of.
@@ -234,7 +235,7 @@ pub fn collect(
 
 /// Whether two GitHub times are within a few seconds of each other.
 fn same_moment(a: &str, b: &str) -> bool {
-  let parse = |text: &str| chrono::DateTime::parse_from_rfc3339(text).ok();
+  let parse = |text: &str| DateTime::parse_from_rfc3339(text).ok();
   match (parse(a), parse(b)) {
     (Some(a), Some(b)) => (a - b).num_seconds().abs() <= 5,
     _ => a == b,

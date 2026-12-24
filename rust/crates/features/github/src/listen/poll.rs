@@ -22,6 +22,7 @@ use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{ControlGuard, control_events};
 use charliebot_tasks::github_api::{GhOutput, run_host_gh};
+use chrono::DateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -199,7 +200,7 @@ fn is_over(pull: &Value) -> Result<bool> {
   }
   let at = pull["mergedAt"].as_str().or_else(|| pull["closedAt"].as_str());
   let at = at.context("a pull request that is not open names no time it ended")?;
-  let at = chrono::DateTime::parse_from_rfc3339(at)?.timestamp();
+  let at = DateTime::parse_from_rfc3339(at)?.timestamp();
   Ok(UtcDateTime::now().into_inner().unix_timestamp() - at >= END_AFTER_SECONDS)
 }
 

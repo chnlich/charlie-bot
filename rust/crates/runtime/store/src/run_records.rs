@@ -1061,6 +1061,10 @@ impl Store {
     let run_facts = &node_state.runs;
     let mut run = require_run(self, session_id, run_id)?;
     if run_facts.terminal_outcome(run_id)?.is_some() {
+      // The repair below writes fields derived from the recorded outcome, so they land only once that
+      // fact — and every earlier pending line of the log — is durable: a rolled-back fact never
+      // leaves a finished-looking run record.
+      guard.wait_appends_durable(&self.chat_events_path(session_id)).await?;
       // The outcome is the last fact's and the payload is the first fact's. An empty `ended_at` is the half-written end
       // record: the caller's `ended_at`
       // and `exit_code` fill it, and values already written stay.
@@ -1106,6 +1110,10 @@ impl Store {
       ],
     );
     self.append_control_fact(guard, session_id, event).await?;
+    // The record's end fields derive from this fact: they are written only once the fact — and every
+    // earlier pending line of the log, a manager turn's `master_done` included — is durable, so a
+    // lost fact never leaves `ended_at` and the conclusion behind.
+    guard.wait_appends_durable(&self.chat_events_path(session_id)).await?;
     // The terminal fact ends the run's busy interval whichever path wrote it: a stop, a finish or a recovery.
     self.clear_run_busy(session_id, run_id);
     run.ended_at = Some(outcome.ended_at.unwrap_or_else(UtcDateTime::now));

@@ -32,11 +32,13 @@ use charliebot_store::trigger_files::{
 };
 use charliebot_store::{layout, metadata, trigger_files};
 use charliebot_triggers::triggers;
+use charliebot_web_reply::pending_wake;
 use clap::{Arg, ArgMatches, Command};
 use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 use crate::commands::session_trigger_request::TriggerRequest;
+use crate::commands::shell_lexer::{Bodies, lex};
 use crate::launcher::{self, Launch, LaunchError};
 use crate::session_cgroup;
 
@@ -291,7 +293,10 @@ registration starts nothing. Mutually exclusive with --watch.
 
 The contract for CMD: CMD may outlive the run that registers it. Once that run has ended, the server refuses a CharlieBot
 API call that CMD makes with the run token, with `run token does not reference an active run`. So CMD writes its result
-to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call.";
+to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call.
+
+On a `keep_improving` line a CMD that is one `sleep` and nothing else is refused: register a plain delay (--max-wait
+without --cmd), and use the time before it for other work.";
 
 /// The `cancel` subcommand: one trigger id.
 fn cancel_command() -> Command {
@@ -353,9 +358,52 @@ pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {
   base_url::refuse_in_round()?;
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let sessions_dir = config::sessions_dir_in(&charliebot_home_or_exit()?);
+  if args.cmd.as_deref().is_some_and(is_one_sleep) {
+    refuse_sleep_on_marked_line(&sessions_dir, &session_id)?;
+  }
   match &args.cmd {
     Some(cmd) => start_and_register(&sessions_dir, &session_id, &args, cmd),
     None => register_watch(&sessions_dir, &session_id, &args),
+  }
+}
+
+/// Whether `cmd` is one `sleep` command and nothing else.
+fn is_one_sleep(cmd: &str) -> bool {
+  let Ok(parsed) = lex(cmd, 1, Bodies::Data) else {
+    return false;
+  };
+  let [command] = parsed.commands.as_slice() else {
+    return false;
+  };
+  let [program, durations @ ..] = command.words.as_slice() else {
+    return false;
+  };
+  command.redirects.is_empty()
+    && matches!(program.as_str(), "sleep" | "/bin/sleep" | "/usr/bin/sleep")
+    && !durations.is_empty()
+    && durations.iter().all(|word| is_sleep_duration(word))
+}
+
+/// Whether `word` is one duration that `sleep` takes: a number with an optional unit, or `infinity`.
+fn is_sleep_duration(word: &str) -> bool {
+  let number = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
+  matches!(word, "inf" | "infinity")
+    || (number.chars().all(|c| c.is_ascii_digit() || c == '.') && number.parse::<f64>().is_ok())
+}
+
+/// A watched `sleep` would pass for work that a marked line waits on, so it is refused there. A mark that cannot be
+/// read refuses nothing.
+fn refuse_sleep_on_marked_line(sessions_dir: &Path, session_id: &str) -> Result<(), CliExit> {
+  match pending_wake::covered(|id| sessions_dir.join(id), session_id) {
+    Ok(true) => Err(CliExit::usage(
+      "--cmd that only sleeps is refused on a keep_improving line: register a plain delay instead \
+       (--max-wait <seconds> without --cmd). The time before it is for other work",
+    )),
+    Ok(false) => Ok(()),
+    Err(error) => {
+      eprintln!("warning: could not read the keep_improving mark: {error:#}");
+      Ok(())
+    }
   }
 }
 

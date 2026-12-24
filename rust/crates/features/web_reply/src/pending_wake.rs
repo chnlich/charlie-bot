@@ -1,11 +1,13 @@
 //! The `pending-wake` turn-end check: a web manager turn that ends with its task open leaves a wake.
 //!
-//! A running descendant, pending trigger or bound next fire keeps the line active. Outside
+//! A running descendant, pending trigger or bound next fire keeps the line active. On a marked
+//! line a trigger with no watch target only waits for a time and keeps nothing active. Outside
 //! continuous improvement, a waiting item or chat listener also counts. A second miss on
 //! a marked line arms the trigger service's idle check, which looks at the managers above at
 //! once and at the session itself 10 minutes later. Other lines get the stop notice.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,9 +19,9 @@ use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
-use charliebot_store::listener_files;
-use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::trigger_files::TriggerStatus;
+use charliebot_store::metadata::{UtcDateTime, read_session_metadata};
+use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
+use charliebot_store::{layout, listener_files};
 use charliebot_triggers::triggers::{
   MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, list_session_triggers,
   list_session_triggers_sync,
@@ -113,7 +115,9 @@ async fn check_pending_wake_slow_after(
   let steps = Arc::new(StepTimes::default());
   let store = features.clone();
   let session = input.session_id.clone();
-  let marked = tokio::task::spawn_blocking(move || covered(&store, &session)).await??;
+  let marked =
+    tokio::task::spawn_blocking(move || covered(|id| store.store.session_dir(id), &session))
+      .await??;
   if marked && (input.exit_code != 0 || input.continuation_failed) {
     return Ok(CheckResult::Pass);
   }
@@ -132,7 +136,8 @@ async fn check_pending_wake_slow_after(
       return Ok(CheckResult::Pass);
     }
     return Ok(CheckResult::Block(
-      "Continue with the next useful step now. When you have no ideas left, delegate a search \
+      "Continue with the next useful step now. A trigger set for a time still fires at that time, \
+       and the time before it is for other work. When you have no ideas left, delegate a search \
        for ideas. Keep Waiting on you items listed until settled."
         .into(),
     ));
@@ -143,15 +148,15 @@ async fn check_pending_wake_slow_after(
   Ok(CheckResult::Block(block_reason()))
 }
 
-fn covered(features: &FeatureContext, session: &str) -> anyhow::Result<bool> {
+/// Whether `session` is marked: it or a session above it holds `keep_improving`. `session_dir` names the directory
+/// of a session id.
+pub fn covered(session_dir: impl Fn(&str) -> PathBuf, session: &str) -> anyhow::Result<bool> {
   let mut seen = HashSet::new();
   let mut next = Some(session.to_owned());
   while let Some(id) = next {
     anyhow::ensure!(seen.insert(id.clone()), "cycle in task ancestry at {id}");
-    let Some(meta) = features
-      .store
-      .read_metadata_fresh(&id)
-      .map_err(|error| anyhow::anyhow!("read metadata of {id}: {error:?}"))?
+    let Some(meta) = read_session_metadata(&layout::metadata_path(&session_dir(&id)))
+      .map_err(|error| anyhow::anyhow!("read metadata of {id}: {error}"))?
     else {
       break;
     };
@@ -171,7 +176,7 @@ pub(crate) fn idle_due(
   created: UtcDateTime,
 ) -> anyhow::Result<bool> {
   let store = &features.store;
-  if !covered(features, session)?
+  if !covered(|id| store.session_dir(id), session)?
     || store.task_state_fast(session)? != OPEN
     || store.task_tree_activity(session)?.work_state == RUNNING
     || store
@@ -218,14 +223,14 @@ async fn wake_found(
     steps.timed("bound_next_fire", || bound_fire_of(features, &input.session_id))?;
   if held
     || steps
-      .timed_async("pending_triggers", pending_trigger_count(features, &input.session_id))
+      .timed_async("pending_triggers", trigger_holds_wake(features, &input.session_id, marked))
       .await?
-      > 0
   {
     return Ok(true);
   }
   let held_runs = steps.timed("held_runs", || features.hooks.held_runs()?.held_run_reasons())?;
-  subtree_holds_wake(features, &input.session_id, &scheduled, listened.as_ref(), &held_runs, steps)
+  let session = &input.session_id;
+  subtree_holds_wake(features, session, marked, &scheduled, listened.as_ref(), &held_runs, steps)
     .await
 }
 
@@ -283,12 +288,13 @@ fn wake_found_direct(
   }
   let (scheduled, held) = steps.timed("bound_next_fire", || bound_fire_of(features, session_id))?;
   if held
-    || steps.timed("pending_triggers", || pending_trigger_count_sync(features, session_id))? > 0
+    || steps.timed("pending_triggers", || trigger_holds_wake_sync(features, session_id, marked))?
   {
     return Ok(true);
   }
   let snapshot = steps.timed("tree_snapshot", || features.store.task_tree_snapshot())?;
-  subtree_holds_wake_direct(features, &snapshot, session_id, &scheduled, listened.as_ref(), steps)
+  let listened = listened.as_ref();
+  subtree_holds_wake_direct(features, &snapshot, session_id, marked, &scheduled, listened, steps)
 }
 
 /// The session ids that hold a chat listener that can wake them, read from the listener files of the profile home. An
@@ -344,22 +350,30 @@ fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool>
   Ok(waiting)
 }
 
-/// The number of a session's pending delayed triggers.
-async fn pending_trigger_count(
-  features: &FeatureContext,
-  session_id: &str,
-) -> anyhow::Result<usize> {
-  let triggers = list_session_triggers(features, session_id).await?;
-  Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
+/// Whether a session's triggers hold a wake: a pending one does, except that on a marked line a pending one with no
+/// watch target only waits for a time and holds none.
+fn any_holds_wake(triggers: &[PendingTrigger], marked: bool) -> bool {
+  triggers.iter().any(|trigger| {
+    trigger.status == TriggerStatus::Pending && (!marked || !trigger.watch_targets.is_empty())
+  })
 }
 
-/// The number of a session's pending delayed triggers, read through the trigger list's blocking form.
-fn pending_trigger_count_sync(
+/// Whether a session's delayed triggers hold a wake.
+async fn trigger_holds_wake(
   features: &FeatureContext,
   session_id: &str,
-) -> anyhow::Result<usize> {
-  let triggers = list_session_triggers_sync(features, session_id)?;
-  Ok(triggers.iter().filter(|trigger| trigger.status == TriggerStatus::Pending).count())
+  marked: bool,
+) -> anyhow::Result<bool> {
+  Ok(any_holds_wake(&list_session_triggers(features, session_id).await?, marked))
+}
+
+/// [`trigger_holds_wake`], read through the trigger list's blocking form.
+fn trigger_holds_wake_sync(
+  features: &FeatureContext,
+  session_id: &str,
+  marked: bool,
+) -> anyhow::Result<bool> {
+  Ok(any_holds_wake(&list_session_triggers_sync(features, session_id)?, marked))
 }
 
 /// Whether an open child of `parent_id` holds a wake, matching the inclusion rule of
@@ -369,6 +383,7 @@ fn subtree_holds_wake_direct(
   features: &Arc<FeatureContext>,
   snapshot: &TaskTreeSnapshot,
   parent_id: &str,
+  marked: bool,
   scheduled: &HashSet<String>,
   listened: Option<&HashSet<String>>,
   steps: &StepTimes,
@@ -406,7 +421,7 @@ fn subtree_holds_wake_direct(
   }
   let trigger_wake = steps.timed("subtree_triggers", || -> anyhow::Result<bool> {
     for child_id in &open {
-      if pending_trigger_count_sync(features, child_id)? > 0 {
+      if trigger_holds_wake_sync(features, child_id, marked)? {
         return Ok(true);
       }
     }
@@ -417,7 +432,9 @@ fn subtree_holds_wake_direct(
   }
   for child_id in &open {
     if !snapshot.child_ids(Some(child_id)).is_empty()
-      && subtree_holds_wake_direct(features, snapshot, child_id, scheduled, listened, steps)?
+      && subtree_holds_wake_direct(
+        features, snapshot, child_id, marked, scheduled, listened, steps,
+      )?
     {
       return Ok(true);
     }
@@ -431,6 +448,7 @@ fn subtree_holds_wake_direct(
 async fn subtree_holds_wake(
   features: &Arc<FeatureContext>,
   parent_id: &str,
+  marked: bool,
   scheduled: &HashSet<String>,
   listened: Option<&HashSet<String>>,
   held: &[HeldRunReason],
@@ -462,13 +480,14 @@ async fn subtree_holds_wake(
     }
   }
   for row in &open {
-    if pending_trigger_count(features, &row.id).await? > 0 {
+    if trigger_holds_wake(features, &row.id, marked).await? {
       return Ok(true);
     }
   }
   for row in &open {
     if row.open_descendant_count > 0
-      && Box::pin(subtree_holds_wake(features, &row.id, scheduled, listened, held, steps)).await?
+      && Box::pin(subtree_holds_wake(features, &row.id, marked, scheduled, listened, held, steps))
+        .await?
     {
       return Ok(true);
     }

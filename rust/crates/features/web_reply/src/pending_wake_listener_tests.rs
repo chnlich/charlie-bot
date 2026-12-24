@@ -8,10 +8,11 @@ use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::trigger_files::{self, IDLE_CHECK_FILE};
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
+use time::OffsetDateTime;
 
 use super::tests::{
-  archived_open_child_case, block_record, close_task, running_run, turn, update_metadata,
-  user_turn, web_turn,
+  add_watched_trigger, archived_open_child_case, block_record, close_task, running_run, turn,
+  update_metadata, user_turn, web_turn,
 };
 use super::*;
 use crate::test_support::Home;
@@ -277,14 +278,7 @@ async fn active_work_prevents_an_idle_check(direct: bool) {
       let id = if descendant { home.child(&root, "child").await } else { root.clone() };
       match wake {
         "run" => running_run(&home, &home.worker(&id, "worker").await),
-        "trigger" => {
-          home
-            .handles
-            .triggers
-            .create_trigger(&id, 3600, "wake", None, None, None, true)
-            .await
-            .unwrap();
-        }
+        "trigger" => add_watched_trigger(&home, &id).await,
         _ => std::fs::write(home.features.store.config().charliebot_home.join("next-fire"), id)
           .unwrap(),
       }
@@ -351,14 +345,7 @@ async fn recovered_check_admits_one_input_only_if_still_idle(direct: bool, cases
     let mut check = trigger_files::read_trigger(&path).unwrap();
     match case {
       "child" => running_run(&home, &home.worker(&root, "child").await),
-      "trigger" => {
-        home
-          .handles
-          .triggers
-          .create_trigger(&root, 3600, "wake", None, None, None, true)
-          .await
-          .unwrap();
-      }
+      "trigger" => add_watched_trigger(&home, &root).await,
       "running" => running_run(&home, &root),
       "finished" => {
         home.launch_run(&root, "later", &[], &UtcDateTime::now().to_str());
@@ -411,4 +398,83 @@ async fn recovered_check_weighs_new_work_on_the_legacy_path() {
 #[tokio::test]
 async fn recovered_check_weighs_a_change_on_the_legacy_path() {
   recovered_check_admits_one_input_only_if_still_idle(false, &RECOVERED_AFTER_A_CHANGE).await;
+}
+
+/// A marked root and the session `depth` levels below it, through a middle session that holds no mark of its own.
+async fn marked_line(depth: usize) -> (Home, String, String) {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  mark(&home, &root, true).await;
+  let mut owner = root.clone();
+  for name in ["middle", "leaf"].iter().take(depth) {
+    owner = home.child(&owner, name).await;
+  }
+  (home, root, owner)
+}
+
+async fn add_clock_trigger(home: &Home, id: &str, delay_seconds: i64) -> String {
+  let triggers = &home.handles.triggers;
+  triggers.create_trigger(id, delay_seconds, "wake", None, None, None, true).await.unwrap().id
+}
+
+#[tokio::test]
+async fn a_clock_only_trigger_holds_no_wake_on_a_marked_line() {
+  for direct in PATHS {
+    for depth in 0..=2 {
+      let (home, root, owner) = marked_line(depth).await;
+      add_clock_trigger(&home, &owner, 3600).await;
+      let first = answer_on(&home, &web_turn(&root), direct).await;
+      assert!(matches!(first, CheckResult::Block(_)), "depth {depth}, direct: {direct}");
+      assert!(!idle_path(&home, &root).exists());
+      assert_eq!(answer_on(&home, &after_block(&root), direct).await, CheckResult::Pass);
+      let check = trigger_files::read_trigger(&idle_path(&home, &root)).unwrap();
+      assert!(idle_due(&home.features, &root, check.created_at).unwrap(), "depth {depth}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn a_watched_trigger_and_an_unmarked_clock_only_trigger_hold_the_wake() {
+  for direct in PATHS {
+    for depth in 0..=2 {
+      let (home, root, owner) = marked_line(depth).await;
+      add_watched_trigger(&home, &owner).await;
+      assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass);
+
+      let (home, root, owner) = marked_line(depth).await;
+      mark(&home, &root, false).await;
+      add_clock_trigger(&home, &owner, 3600).await;
+      assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass);
+    }
+  }
+}
+
+#[tokio::test]
+async fn a_clock_only_trigger_that_held_no_wake_still_fires() {
+  let (home, root, _) = marked_line(0).await;
+  let id = add_clock_trigger(&home, &root, 3600).await;
+  assert!(matches!(answer_on(&home, &web_turn(&root), true).await, CheckResult::Block(_)));
+  // The fire time moves close only after the check, and a second manager recovers it from the file.
+  let dir = home.features.store.session_dir(&root);
+  let path = dir.join("triggers").join(format!("{id}.json"));
+  let mut trigger = trigger_files::read_trigger(&path).unwrap();
+  trigger.fire_at = (OffsetDateTime::now_utc() + time::Duration::milliseconds(30)).into();
+  trigger_files::write_trigger(&dir, &trigger).unwrap();
+  let dispatch = &home.handles.tasks.dispatch;
+  dispatch.set_executor(None);
+  let rebuilt = Arc::new(TriggerManager::new(home.features.clone(), dispatch.clone()));
+  rebuilt.recover_pending().await.unwrap();
+  let fired = tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let current = trigger_files::read_trigger(&path).unwrap();
+      if current.status == TriggerStatus::Fired {
+        break current;
+      }
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .expect("the trigger fires at its time");
+  assert!(fired.fired_at.is_some_and(|at| at >= trigger.fire_at));
+  assert_eq!(dispatch.pending_inputs(&root).unwrap().len(), 1);
 }

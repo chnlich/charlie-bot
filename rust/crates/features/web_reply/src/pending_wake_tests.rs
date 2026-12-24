@@ -4,6 +4,7 @@ use std::fs;
 use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::trigger_files::WatchTarget;
 use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
 use serde_json::json;
 use time::OffsetDateTime;
@@ -119,6 +120,22 @@ fn add_pending_trigger_at(home: &Home, session_id: &str, trigger_id: &str, fire_
 /// Writes one pending trigger for `session_id` whose deadline has passed.
 fn add_pending_trigger(home: &Home, session_id: &str, trigger_id: &str) {
   add_pending_trigger_at(home, session_id, trigger_id, "2026-11-22T00:00:00Z");
+}
+
+/// Registers a pending trigger of `session_id` that watches this test's own process.
+pub(super) async fn add_watched_trigger(home: &Home, session_id: &str) {
+  let target = WatchTarget::LocalPid {
+    pid: i64::from(std::process::id()),
+    exit_file: None,
+    log: None,
+    pid_start: None,
+  };
+  home
+    .handles
+    .triggers
+    .create_trigger(session_id, 3600, "wake", Some(vec![target]), None, None, true)
+    .await
+    .expect("the watch registers");
 }
 
 #[tokio::test]
@@ -400,13 +417,14 @@ async fn an_archived_open_child_with_a_running_closed_descendant_keeps_its_own_w
       &home.features,
       &snapshot,
       &root,
+      false,
       &scheduled,
       Some(&listened),
       &steps,
     )
     .expect("the direct subtree answers");
     let legacy =
-      subtree_holds_wake(&home.features, &root, &scheduled, Some(&listened), &[], &steps)
+      subtree_holds_wake(&home.features, &root, false, &scheduled, Some(&listened), &[], &steps)
         .await
         .expect("the tree-page subtree answers");
     assert_eq!(direct, legacy, "{wake}: the direct and tree-page inclusion rules differ");
@@ -435,14 +453,16 @@ async fn an_archived_open_child_without_running_descendant_is_skipped() {
     &home.features,
     &snapshot,
     &root,
+    false,
     &scheduled,
     Some(&listened),
     &steps,
   )
   .expect("the direct subtree answers");
-  let legacy = subtree_holds_wake(&home.features, &root, &scheduled, Some(&listened), &[], &steps)
-    .await
-    .expect("the tree-page subtree answers");
+  let legacy =
+    subtree_holds_wake(&home.features, &root, false, &scheduled, Some(&listened), &[], &steps)
+      .await
+      .expect("the tree-page subtree answers");
   assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
   assert!(!direct);
   assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));

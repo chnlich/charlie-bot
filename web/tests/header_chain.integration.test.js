@@ -315,17 +315,21 @@ const TAB_BUTTONS = ['artifacts', 'talk', 'terminal'].map((name) => renderJinja(
 const OPENERS = '<script>window.opened = []; function openPlansTab() { window.opened.push("plans"); }'
   + ' function talkTabTap() {} function openTerminalTab() {}</script>';
 // One row: a short name and no listener, or, at 1920 px and wider, the listener pill and a name longer than the
-// line, which ellipsizes. Two rows: that pill and name in a narrower window.
+// line, which ellipsizes, also beside a backend name too wide for the line. Two rows: that pill and name in a
+// narrower window.
 const LONG_TITLE = 'A session whose name is longer than the header line '.repeat(8);
 const DESKTOP_CASES = [
   {name: 'one row', title: 'Talk', listeners: [], rows: 1, sizes: DESKTOP_SIZES},
   {name: 'long title', title: LONG_TITLE, listeners: [LISTENER], rows: 1, sizes: DESKTOP_SIZES},
+  {name: 'long title and backend name', title: LONG_TITLE, listeners: [LISTENER], rows: 1,
+    backends: ['claude-sonnet-4.6-on-the-second-subscription-account-at-high-reasoning-effort', 'claude-opus-4.6'],
+    sizes: DESKTOP_SIZES.filter((size) => size.width === 1920)},
   {name: 'wrapped', title: LONG_TITLE, listeners: [LISTENER], rows: 2, sizes: [{width: 1536, height: 900}]},
 ];
 
 // The desktop page of one case, in the chunks the server sends: up to the header, then up to each start tag between
 // the header and the tab column, then up to that column, then the rest.
-function desktopPage({title, listeners}) {
+function desktopPage({title, listeners, backends = SWITCHABLE_BACKENDS}) {
   const html = chatPageHtml(STORE, {tab_buttons: TAB_BUTTONS, header_scripts: LISTENER_HEADER_PARTS,
     scripts: LISTENER_PAGE_PARTS + OPENERS});
   const out = inlinePageScripts(html)
@@ -333,7 +337,7 @@ function desktopPage({title, listeners}) {
     .replace('<div class="flex" style="height:var(--app-h,100dvh)">',
       () => `<div class="flex" style="height:var(--app-h,100dvh)"><div id="sidebar" style="width:${SIDEBAR_PX}px;`
       + 'flex-shrink:0"></div>')
-    .replace('"switchable_backends":[]', () => `"switchable_backends":${JSON.stringify(SWITCHABLE_BACKENDS)}`)
+    .replace('"switchable_backends":[]', () => `"switchable_backends":${JSON.stringify(backends)}`)
     .replace(/const SESSION_NAME = "[^"]*";/, () => `const SESSION_NAME = ${JSON.stringify(title)};`)
     .replace('"name":"Chat page under test"', () => `"name":${JSON.stringify(title)}`)
     .replace(/<\/div>(\s*<button id="header-details-toggle")/, (_, rest) => `${CONCURRENCY_BADGE}</div>${rest}`)

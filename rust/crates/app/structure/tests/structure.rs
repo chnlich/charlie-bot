@@ -2021,6 +2021,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::proc_identity::read_environ`.",
   },
   OwnerRow {
+    name: "sender_role",
+    owner: "features/chat_threads",
+    hint: "Use `charliebot_chat_threads::listener::sender_role::SENDER_ROLE`, the platform block's key for the \
+           sender's role.",
+  },
+  OwnerRow {
     name: "tenant_key",
     owner: "features/chat_threads",
     hint: "Use `TENANT_KEY` in `features/chat_threads/src/platforms/feishu/fields.rs`.",

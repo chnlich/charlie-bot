@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use charliebot_chat_threads::listener::arrival::{BOT_ID, SENDER_USER_ID};
-use charliebot_chat_threads::listener::sender_role::SENDER_ROLE;
+use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_chat_threads::thread_base::{arm_batch_trigger, armed_batch_triggers};
 use charliebot_core::event_types;
 use charliebot_services::Late;
@@ -270,7 +270,7 @@ fn arrival_event(session_id: &str, key: &str, pull: &Value, item: &News) -> Valu
     (event_types::LISTENER_PLACE): key,
     "message_id": item.id,
     "url": pull["url"],
-    (SENDER_ROLE): if item.bot { "bot" } else { "other" },
+    (SENDER_ROLE): SenderRole::of(item.bot, false).as_str(),
   });
   block[if item.bot { BOT_ID } else { SENDER_USER_ID }] = json!(item.writer);
   let event_id = control_events::stable_request_event_id(session_id, &request_id);

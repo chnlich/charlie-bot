@@ -14,7 +14,7 @@
 //! and removes its own `/tmp/improve-<direction>` paths.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -1213,6 +1213,12 @@ impl World {
     // round that ran either would show it in `cli_runs`.
     sandbox.stub("claude", LOCAL_CLAUDE);
     sandbox.stub("codex", LOCAL_CODEX);
+    // The launcher host's own node, which live-sample-select.sh runs; the clean PATH below may not reach it.
+    let node = std::env::split_paths(&std::env::var_os("PATH").expect("the test process's PATH"))
+      .map(|directory| directory.join("node"))
+      .find(|candidate| candidate.is_file())
+      .expect("node on the test process's PATH");
+    symlink(node, sandbox.bin().join("node")).expect("the node link");
     let remote_bin = sandbox.dir("remote/.local/bin");
     write_executable(&remote_bin.join("claude"), cli_script(CLAUDE, HOST_CLAUDE_LINE));
     write_executable(&remote_bin.join("codex"), codex_script(HOST_CODEX_LINE));

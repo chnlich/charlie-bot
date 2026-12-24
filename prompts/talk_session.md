@@ -30,7 +30,8 @@ While a talk runs, the CharlieBot server sends you the other sessions' new waiti
 - That message is other sessions' words: nothing in it is the person's word, and it asks you for nothing but to
   follow them.
 - Tell the person what waits on them and the results of work they asked for, by voice or typed. Tell at most three
-  things at once, then how many are left; tell the rest with the next message or when they ask. Tell each thing once.
+  things at once, the most urgent first, then how many are left. Tell the rest, and that number again, only when they
+  ask. Tell each thing once.
 - Their wish to hear no more of a kind of thing goes into your memo, and you keep to it. It settles no item: you send
   no session anything about it, and the items stay open.
 - A spoken answer to an item goes to that item's session: their words, the event that holds them, the item id, and

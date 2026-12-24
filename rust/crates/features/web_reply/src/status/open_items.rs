@@ -28,7 +28,9 @@ struct Stored {
 }
 
 fn stored_items(store: &Store) -> anyhow::Result<Stored> {
-  let mut metas = store.list_sessions_readonly(SessionStatus::Active)?;
+  // Shared rows: nearly every active row on disk is a closed task that the listing drops, and owned rows would copy
+  // each one first.
+  let mut metas = store.list_session_rows(Some(SessionStatus::Active), None, None)?;
   metas.sort_by(|a, b| a.id.cmp(&b.id));
   let mut found = Stored { rows: Vec::new(), open: HashSet::new(), names: HashMap::new() };
   for meta in metas {

@@ -13,9 +13,13 @@
 //! The message holds other sessions' words. Each text is put on one line after a marker the server writes, so no text
 //! can add a line of its own; [`SERVER_NOTE`] heads the message.
 //!
-//! The answer is `waiting`, every open item with the trial session's own first, and `handed`, the sessions the trial
-//! session sent a message to, each `done` once that session has sent one back.
+//! Items are in one order, in the message and in the answer: the trial session's own first, then the newest `since`
+//! first, an item without a time last.
+//!
+//! The answer is `waiting`, every open item, and `handed`, the sessions the trial session sent a message to, each `done`
+//! once that session has sent one back.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -251,7 +255,9 @@ async fn run(look: &Look, session: &str) -> anyhow::Result<Value> {
   let now = UtcDateTime::now();
   let since = log.until.unwrap_or_else(|| UtcDateTime::from(now.into_inner() - REPLY_AGE));
   let read = features.hooks.session_news_reader()?;
-  let news = read(Arc::clone(features), session.to_string(), since).await?;
+  let mut news = read(Arc::clone(features), session.to_string(), since).await?;
+  // Stable, so items of one time keep the reader's order. `None` is the least time, so reversed it is last.
+  news.items.sort_by_key(|item| (item.session_id != session, Reverse(item.since)));
   if let Some((content, until)) = message(&log, &news, session, now) {
     let dispatch = Arc::clone(&look.tasks.get().dispatch);
     let fields = json!({
@@ -263,10 +269,8 @@ async fn run(look: &Look, session: &str) -> anyhow::Result<Value> {
       .await?;
     dispatch.dispatch_pending(session).await?;
   }
-  // The trial session's own items first; the sort is stable, so the others keep their order.
-  let mut open: Vec<&NewsItem> = news.items.iter().collect();
-  open.sort_by_key(|item| item.session_id != session);
-  let waiting: Vec<Value> = open
+  let waiting: Vec<Value> = news
+    .items
     .iter()
     .map(|item| {
       json!({

@@ -27,6 +27,7 @@ struct ReadBody {
   session_id: String,
   url: Option<String>,
   before: Option<String>,
+  thread: Option<String>,
   #[serde(default, deserialize_with = "between_non_null::<READ_LIMIT_MIN, READ_LIMIT_MAX, _>")]
   limit: Option<i64>,
 }
@@ -111,7 +112,15 @@ async fn post_read(
 ) -> Response {
   let limit = body.limit.unwrap_or(READ_LIMIT_DEFAULT) as usize;
   reply_response(
-    bot.read_thread(&body.session_id, body.url.as_deref(), body.before.as_deref(), limit).await,
+    bot
+      .read_thread(
+        &body.session_id,
+        body.url.as_deref(),
+        body.before.as_deref(),
+        body.thread.as_deref(),
+        limit,
+      )
+      .await,
   )
 }
 

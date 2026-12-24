@@ -60,23 +60,27 @@ pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
 
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part(mention: Option<&str>) -> String {
-  contract_part(None, mention)
+  contract_part(String::new(), mention)
+}
+
+/// The contract for a session that listens to more than one place, which `places` lists.
+pub fn several_contract_part(places: &str, mention: Option<&str>) -> String {
+  contract_part(format!("{places}\n"), mention)
 }
 
 /// The Discord contract for a session that listens to the channel `channel_id` as a whole.
 pub fn channel_contract_part(channel_id: &str, mention: Option<&str>) -> String {
-  contract_part(Some(channel_id), mention)
+  contract_part(format!("本频道：channel `{channel_id}`。\n"), mention)
 }
 
-fn contract_part(channel_id: Option<&str>, mention: Option<&str>) -> String {
-  let channel_line = channel_id.map(|id| format!("本频道：channel `{id}`。\n")).unwrap_or_default();
+fn contract_part(place_lines: String, mention: Option<&str>) -> String {
   let mention_line =
     mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
     "{}\n\
-     {channel_line}\
+     {place_lines}\
      用 `{READ_COMMAND}` 读这条线程（服务端代读，返回 bot 在这条线程里能看到的消息，未读的随之记为已读）。\n\
-     回复挂着整个频道的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个线程时不带。\n\
+     回复在监听多个地点或整个频道时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是线程 id 或要回复的根消息），只监听一个线程时不带；读命令同样接受 `--thread`。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
      {mention_line}\

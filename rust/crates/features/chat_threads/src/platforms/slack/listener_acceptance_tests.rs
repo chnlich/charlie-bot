@@ -506,7 +506,7 @@ async fn the_reopening_at_counts_for_the_reply_check_and_its_eyes_clear_after_th
       last_input_provenance: None,
       turn,
     };
-    thread_entry::check_thread_reply(&SLACK, &input).unwrap()
+    thread_entry::reply_check::check_thread_reply(&SLACK, &input).unwrap()
   };
   assert!(
     matches!(check(&home), CheckResult::Block(_)),
@@ -637,7 +637,7 @@ async fn only_the_operators_message_in_its_own_thread_reopens_an_archived_channe
 }
 
 #[tokio::test]
-async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and_is_answered() {
+async fn an_at_to_a_session_that_listens_elsewhere_adds_its_thread_and_is_answered() {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
@@ -664,19 +664,14 @@ async fn an_at_to_a_session_that_listens_elsewhere_writes_no_thread_listener_and
     "the session that listens elsewhere answers the @"
   );
 
+  // The @ adds its thread to the session, and the place it already listens to stays.
   let root = home_of(&home.features).expect("the home resolves");
-  assert!(
-    listener_files::read_listener(&root, SLACK.name, &format!("{CHANNEL_KEY}-{OLD_ROOT}"))
-      .unwrap()
-      .is_none(),
-    "the @ writes no listener file for its thread"
-  );
-  let held = listener_files::listener_of_session(&root, SLACK.name, &session_id).unwrap();
-  assert_eq!(
-    held.map(|(key, _)| key).as_deref(),
-    Some(format!("{CHANNEL_KEY}-{elsewhere}").as_str()),
-    "the session keeps the place it listens to"
-  );
+  let held: Vec<String> = listener_files::listeners_of_session(&root, SLACK.name, &session_id)
+    .unwrap()
+    .into_iter()
+    .map(|(key, _)| key)
+    .collect();
+  assert_eq!(held, vec![format!("{CHANNEL_KEY}-{OLD_ROOT}"), format!("{CHANNEL_KEY}-{elsewhere}")]);
 
   // The reply goes to the @'s thread, not to the place the session listens to. The summon's turn claims its input
   // first, as a round does.

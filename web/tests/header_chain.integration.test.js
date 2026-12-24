@@ -27,7 +27,7 @@ const SAMPLE_MS = 4000;
 const SLACK_PX = 2;
 const FILLER = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor'.split(' ');
 // The session's listener: the Slack channel whose pill the header shows beside its usage cell.
-const LISTENER = {platform: 'slack', label: 'Slack #fixture-channel', scope: 'channel'};
+const LISTENER = {platform: 'slack', place: 'T1-C1', label: 'Slack #fixture-channel', scope: 'channel'};
 // The live page's sidebar column (index.html's #sidebar at its default width), shown beside the chat column
 // at this size.
 const SIDEBAR_PX = 320;
@@ -99,7 +99,7 @@ function answer(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === `/api/sessions/${SESSION_ID}`) {
     res.writeHead(200, {'Content-Type': 'application/json'});
-    res.end(JSON.stringify({id: SESSION_ID, name: SESSION_NAME, listener: LISTENER, archived: false,
+    res.end(JSON.stringify({id: SESSION_ID, name: SESSION_NAME, listeners: [LISTENER], archived: false,
       status: 'active'}));
     return;
   }

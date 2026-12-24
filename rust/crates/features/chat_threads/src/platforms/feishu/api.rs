@@ -41,6 +41,8 @@ struct ReadBody {
   topic_id: Option<String>,
   #[serde(default, deserialize_with = "non_null")]
   page: Option<String>,
+  #[serde(default, deserialize_with = "non_null")]
+  thread: Option<String>,
 }
 
 /// The download request's fields: the calling session's id, the message and resource keys, the kind, and the output
@@ -54,6 +56,8 @@ struct DownloadBody {
   #[serde(deserialize_with = "DownloadKind::text")]
   kind: String,
   output: String,
+  #[serde(default, deserialize_with = "non_null")]
+  thread: Option<String>,
 }
 
 /// The four internal route paths. The `cli` verbs build their requests from these names, so a rename here cannot
@@ -138,11 +142,14 @@ async fn post_read(
 ) -> Response {
   let limit = body.limit.unwrap_or(READ_LIMIT_DEFAULT) as usize;
   let page = body.page.as_deref();
+  let thread = body.thread.as_deref();
   let result = match (body.mode.as_deref(), body.topic_id.as_deref(), page) {
-    (None, None, None) => bot.read_thread(&body.session_id, limit).await,
-    (Some(READ_MODE_CHAT), None, page) => bot.read_chat(&body.session_id, limit, page).await,
+    (None, None, None) => bot.read_thread(&body.session_id, thread, limit).await,
+    (Some(READ_MODE_CHAT), None, page) => {
+      bot.read_chat(&body.session_id, thread, limit, page).await
+    }
     (Some(READ_MODE_TOPIC), Some(thread_id), page) => {
-      bot.read_topic(&body.session_id, thread_id, limit, page).await
+      bot.read_topic(&body.session_id, thread, thread_id, limit, page).await
     }
     _ => Err(ThreadReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
@@ -160,7 +167,14 @@ async fn post_download(
 ) -> Response {
   reply_response(
     bot
-      .download(&body.session_id, &body.message_id, &body.file_key, &body.kind, &body.output)
+      .download(
+        &body.session_id,
+        body.thread.as_deref(),
+        &body.message_id,
+        &body.file_key,
+        &body.kind,
+        &body.output,
+      )
       .await,
   )
 }

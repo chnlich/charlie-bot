@@ -1,12 +1,12 @@
 {% from 'partials/close_button.html' import close_button %}
 {#- The session listener dialog: one input takes a link of a chat platform this instance configured, and the field is
-    hidden while none is configured. The card shows the place the session listens to, with Remove beside it. The preview
-    names the platform and scope the link carries, and Save attaches the place, moving it when another session holds it.
+    hidden while none is configured. One card per place the session listens to, each with its own Remove. The preview
+    names the platform and scope the link carries, and Save adds the place, moving it when another session holds it.
     Escape and a click on the backdrop close it. -#}
 {% set platforms = chat_link_platforms() %}
 {% set link_class = 'listener-link-field' if platforms else 'listener-link-field hidden' %}
 {% set add_label = platforms ~ ' channel or message link' if platforms else '' %}
-{% set edit_label = 'Switch to another ' ~ platforms ~ ' link' if platforms else '' %}
+{% set edit_label = 'Add another ' ~ platforms ~ ' channel or message link' if platforms else '' %}
 <div id="listener-modal" class="listener-modal hidden" data-platforms="{{ platforms }}"
      onclick="closeListenerDialogOnBackdrop(event)">
   <div class="listener-box" role="dialog" aria-modal="true" aria-labelledby="listener-modal-title">
@@ -18,19 +18,7 @@
       {{ close_button('closeListenerDialog()', 'Close', 'listener-close') }}
     </div>
     <div class="listener-body">
-      <div id="listener-current" class="listener-card hidden">
-        <div class="listener-card-text">
-          <div class="listener-card-top">
-            <span id="listener-card-platform"></span>
-            <span id="listener-card-scope" class="listener-card-scope"></span>
-            <span class="listener-card-kind">Current listener</span>
-          </div>
-          <div id="listener-card-label" class="listener-card-label"></div>
-          <div id="listener-card-archived" class="listener-card-note hidden"></div>
-        </div>
-        <button type="button" id="listener-remove-btn" class="listener-btn danger"
-                onclick="removeListenerDialog()">Remove</button>
-      </div>
+      <div id="listener-current" class="listener-cards hidden"></div>
       <div class="{{ link_class }}">
         <label for="listener-link" class="listener-field-label">
           <span id="listener-label-add">{{ add_label }}</span>

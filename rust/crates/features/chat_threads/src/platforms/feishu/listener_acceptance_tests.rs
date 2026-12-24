@@ -193,7 +193,7 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
   let group_segments = turn
     .instruction_segments(&group, "manager_turn", &config, &repo)
     .expect("the whole-group listener contract builds");
-  assert_eq!(group_segments.len(), 1);
+  assert_eq!(group_segments.len(), 2);
   assert!(group_segments[0].text.contains(&format!("chat `{CHAT}`")));
   assert!(group_segments[0].text.contains("--thread <MESSAGE_ID>"));
   assert!(group_segments[0].text.contains("操作者的提及形式是 `@tester`"));
@@ -204,7 +204,7 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
       .any(|source| source.source_ref == "prompts/feishu_reply_scope.md")
   );
   assert!(
-    group_segments[0]
+    group_segments[1]
       .sources
       .iter()
       .any(|source| source.source_ref == "prompts/thread_reply_format.md")
@@ -214,7 +214,7 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
   let topic_segments = turn
     .instruction_segments(&topic, "manager_turn", &config, &repo)
     .expect("the manual topic listener contract builds");
-  assert_eq!(topic_segments.len(), 1);
+  assert_eq!(topic_segments.len(), 2);
   assert!(topic_segments[0].text.contains("操作者的提及形式是 `@tester`"));
   assert!(
     topic_segments[0]
@@ -223,7 +223,7 @@ async fn group_and_manual_topic_listeners_get_the_full_reply_contract() {
       .any(|source| source.source_ref == "prompts/feishu_reply_scope.md")
   );
   assert!(
-    topic_segments[0]
+    topic_segments[1]
       .sources
       .iter()
       .any(|source| source.source_ref == "prompts/thread_reply_format.md")

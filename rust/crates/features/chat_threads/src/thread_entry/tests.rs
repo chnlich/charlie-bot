@@ -33,6 +33,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
+use super::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply, show_turn_notice};
 use super::*;
 use crate::channel_harness::RecordingExecutor;
 use crate::listener::place::ListenerPlace;
@@ -378,7 +379,7 @@ async fn thread_replies_and_assistant_errors_do_not_notify_task_tree_changes() {
   let mut stored = summon.clone();
   stored["received_at"] = summon["timestamp"].clone();
 
-  show_turn_notice(&dyn_adapter, &home.features, "error-session", &[stored], NO_REPLY_NOTICE)
+  show_turn_notice(&dyn_adapter, &home.features, "error-session", &[stored], 1, NO_REPLY_NOTICE)
     .await
     .expect("the no-reply notice posts its assistant error");
 
@@ -1122,7 +1123,8 @@ fn the_contract_joins_the_platform_part_and_the_three_docs() {
   let (_dir, repo) = checkout(&all_docs("scope text"));
   let contract =
     thread_reply_contract(&repo, home(&[]).path(), &FAKECHAT, "platform part").unwrap();
-  assert_eq!(contract.text, "platform part\n\nscope text\nred line\nreply format");
+  assert_eq!(contract.platform_text, "platform part\n\nscope text");
+  assert_eq!(contract.shared_text, "red line\nreply format");
   assert_eq!(contract.scope_source, format!("prompts/{SCOPE}"));
 }
 
@@ -1131,7 +1133,7 @@ fn a_host_scope_doc_replaces_the_repo_scope_doc() {
   let (_dir, repo) = checkout(&all_docs("repo scope"));
   let host = home(&[(SCOPE, "host scope\r\n")]);
   let contract = thread_reply_contract(&repo, host.path(), &FAKECHAT, "platform part").unwrap();
-  assert_eq!(contract.text, "platform part\n\nhost scope\nred line\nreply format");
+  assert_eq!(contract.platform_text, "platform part\n\nhost scope");
   assert_eq!(contract.scope_source, host.path().join("prompts").join(SCOPE).display().to_string());
 }
 
@@ -1143,7 +1145,7 @@ fn an_absent_host_scope_doc_falls_back_to_the_repo_scope_doc() {
   let home_is_a_file = NamedTempFile::new().unwrap();
   for host in [plain_home.path(), no_scope_doc.path(), home_is_a_file.path()] {
     let contract = thread_reply_contract(&repo, host, &FAKECHAT, "platform part").unwrap();
-    assert_eq!(contract.text, "platform part\n\nrepo scope\nred line\nreply format");
+    assert_eq!(contract.platform_text, "platform part\n\nrepo scope");
     assert_eq!(contract.scope_source, format!("prompts/{SCOPE}"));
   }
 }
@@ -1170,8 +1172,8 @@ fn an_edited_host_scope_doc_reaches_the_next_contract() {
   let first = thread_reply_contract(&repo, host.path(), &FAKECHAT, "part").unwrap();
   fs::write(host.path().join("prompts").join(SCOPE), "second\n").unwrap();
   let second = thread_reply_contract(&repo, host.path(), &FAKECHAT, "part").unwrap();
-  assert!(first.text.contains("\n\nfirst\n"), "{}", first.text);
-  assert!(second.text.contains("\n\nsecond\n"), "{}", second.text);
+  assert!(first.platform_text.ends_with("\n\nfirst"), "{}", first.platform_text);
+  assert!(second.platform_text.ends_with("\n\nsecond"), "{}", second.platform_text);
 }
 
 #[test]
@@ -1188,15 +1190,22 @@ fn a_missing_contract_doc_fails_with_its_own_likely_cause() {
 }
 
 #[test]
-fn the_segment_names_the_scope_source_and_the_two_repo_docs_as_base_full_sources() {
+fn the_segments_name_the_scope_source_and_the_two_repo_docs_as_base_full_sources() {
   let contract = ThreadReplyContract {
-    text: "text".to_string(),
+    platform_text: "platform".to_string(),
+    shared_text: "shared".to_string(),
     scope_source: "/synthetic/home/prompts/fakechat_reply_scope.md".to_string(),
   };
-  let segment = thread_reply_segment(contract);
-  assert_eq!(segment.text, "text");
-  assert_eq!(segment.delivery, "full");
-  let refs: Vec<&str> = segment.sources.iter().map(|source| source.source_ref.as_str()).collect();
+  let segments = thread_reply_segments(contract);
+  assert_eq!(
+    segments.iter().map(|segment| segment.text.as_str()).collect::<Vec<_>>(),
+    ["platform", "shared"]
+  );
+  let refs: Vec<&str> = segments
+    .iter()
+    .flat_map(|segment| segment.sources.iter())
+    .map(|source| source.source_ref.as_str())
+    .collect();
   assert_eq!(
     refs,
     [
@@ -1205,10 +1214,11 @@ fn the_segment_names_the_scope_source_and_the_two_repo_docs_as_base_full_sources
       "prompts/thread_reply_format.md"
     ]
   );
+  assert!(segments.iter().all(|segment| segment.delivery == "full"));
   assert!(
-    segment
-      .sources
+    segments
       .iter()
+      .flat_map(|segment| segment.sources.iter())
       .all(|source| source.scope == "base" && source.source_session_id.is_none())
   );
 }
@@ -1246,11 +1256,11 @@ fn replied_nudged_noticed_read_the_fakechat_shapes() {
     json!({"id": "n1", "type": event_types::AGENT_MESSAGE, "fakechat": {"nudge_of": "s1"}}),
     json!({"id": "x1", "type": event_types::ASSISTANT_ERROR, "fakechat_notice": {event_types::INPUT_EVENT_ID: "s1"}}),
   ];
-  assert!(replied(&FAKECHAT, &receipt, &events).unwrap());
+  assert!(replied(&FAKECHAT, &receipt, &json!({}), &events).unwrap());
   // A reply at the receipt's own instant or before it does not answer the message.
   let later =
     Receipt { at: UtcDateTime::parse("2026-11-02T08:23:00Z").unwrap(), ..receipt.clone() };
-  assert!(!replied(&FAKECHAT, &later, &events).unwrap());
+  assert!(!replied(&FAKECHAT, &later, &json!({}), &events).unwrap());
   assert!(noticed(&FAKECHAT, &events, "s1"));
   assert!(!noticed(&FAKECHAT, &events, "s2"));
 }
@@ -1647,7 +1657,7 @@ fn an_attachment_only_summon_stores_the_summon_line_and_is_checked() {
 /// The nudge that a failed round leaves for an earlier summon: it copies the summon's block and names it in `nudge_of`.
 fn nudge_received(id: &str, summon_id: &str) -> Value {
   json!({
-    "id": id, "type": event_types::AGENT_MESSAGE, "content": failed_turn_guidance(&FAKECHAT),
+    "id": id, "type": event_types::AGENT_MESSAGE, "content": failed_turn_guidance(&FAKECHAT, None),
     "timestamp": "2026-01-01T00:00:01Z", "received_at": "2026-01-01T00:00:01Z",
     "fakechat": {
       "channel_id": "c1", "thread_ts": "t1", "mention_id": "m1", (event_types::NUDGE_OF): summon_id,
@@ -1700,8 +1710,8 @@ async fn a_notice_posts_once_and_is_recorded_after_its_post() {
   stored["received_at"] = summon["timestamp"].clone();
   let turn = [stored];
 
-  show_turn_notice(&dyn_adapter, &home.features, "s1", &turn, NO_REPLY_NOTICE).await.unwrap();
-  show_turn_notice(&dyn_adapter, &home.features, "s1", &turn, NO_REPLY_NOTICE).await.unwrap();
+  show_turn_notice(&dyn_adapter, &home.features, "s1", &turn, 1, NO_REPLY_NOTICE).await.unwrap();
+  show_turn_notice(&dyn_adapter, &home.features, "s1", &turn, 1, NO_REPLY_NOTICE).await.unwrap();
 
   assert_eq!(adapter.posts.lock().unwrap().len(), 1);
   let notices =
@@ -1721,7 +1731,7 @@ async fn a_notice_on_a_turn_without_a_summon_attaches_to_nothing() {
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
 
   let attached =
-    show_turn_notice(&dyn_adapter, &home.features, "s1", &[], NO_REPLY_NOTICE).await.unwrap();
+    show_turn_notice(&dyn_adapter, &home.features, "s1", &[], 1, NO_REPLY_NOTICE).await.unwrap();
 
   assert!(!attached);
   assert!(adapter.posts.lock().unwrap().is_empty());
@@ -1746,7 +1756,7 @@ async fn a_refused_notice_post_records_nothing_and_fails_the_delivery() {
   stored["received_at"] = summon["timestamp"].clone();
 
   let result =
-    show_turn_notice(&dyn_adapter, &home.features, "s1", &[stored], NO_REPLY_NOTICE).await;
+    show_turn_notice(&dyn_adapter, &home.features, "s1", &[stored], 1, NO_REPLY_NOTICE).await;
   clear_keyed_post_retry_delays();
 
   assert!(result.is_err());
@@ -1911,7 +1921,7 @@ async fn a_reply_on_a_resumed_turn_clears_the_received_summons_ack() {
     .into_iter()
     .find(|event| event["type"] == reply_type())
     .expect("the reply is persisted");
-  assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1}));
+  assert_eq!(reply["fakechat_reply"], json!({"chars": 10, "chunks": 1, "thread": "t1"}));
 }
 
 /// A reply clears the 👀 of the follow-up mention its running turn received, as it clears a summon's. The follow-up's
@@ -2696,7 +2706,7 @@ async fn replay_r3_blocks_a_summon_whose_reply_preceded_the_run() {
     receipts[0].at,
     UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("the fixture time parses")
   );
-  assert!(!replied(&FAKECHAT, &receipts[0], shared.as_ref()).expect("the reply reads"));
+  assert!(!replied(&FAKECHAT, &receipts[0], &json!({}), shared.as_ref()).expect("the reply reads"));
 
   let input = fakechat_turn(stamped_turn(events, &receipts), 0);
   let answer = check_thread_reply(&FAKECHAT, &input).expect("the check reads the turn");
@@ -2726,7 +2736,7 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
     receipts[0].at,
     UtcDateTime::parse("2026-11-03T09:40:26.064432Z").expect("the fixture time parses")
   );
-  assert!(replied(&FAKECHAT, &receipts[0], shared.as_ref()).expect("the reply reads"));
+  assert!(replied(&FAKECHAT, &receipts[0], &json!({}), shared.as_ref()).expect("the reply reads"));
 
   let input = fakechat_turn(stamped_turn(events, &receipts), 0);
   assert_eq!(
@@ -3524,7 +3534,7 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
 }
 
 #[tokio::test]
-async fn a_session_that_attaches_a_second_place_drops_the_first() {
+async fn a_session_that_attaches_a_second_place_keeps_the_first() {
   let home = Home::new();
   home.plain_session("s2").await;
   attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), false)
@@ -3533,8 +3543,9 @@ async fn a_session_that_attaches_a_second_place_drops_the_first() {
   attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
     .await
     .expect("the second place attaches");
-  assert_eq!(home.listener("c1-t1"), None);
-  assert_eq!(home.listener("c1-t2").map(|(session, _, _)| session), Some("s2".to_string()));
+  for place in ["c1-t1", "c1-t2"] {
+    assert_eq!(home.listener(place).map(|(session, _, _)| session), Some("s2".to_string()));
+  }
 }
 
 /// The listener events of one session, in log order: the `listener` system events and the `listener_moved` records.
@@ -3589,21 +3600,23 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
 
   attach::attach(&home.handles, "s2", "fakechat:c1-t2", Some("fakechat"), false)
     .await
-    .expect("s2 switches to a second place");
-  let switched: Vec<Value> = listener_events(&home, "s2").into_iter().rev().take(2).collect();
-  assert_eq!(switched[0]["kind"], "attached", "the new place's event is the last one");
-  assert_eq!(
-    switched[1]["kind"], "switched",
-    "the place s2 held leaves with the waiting messages it had"
-  );
-  assert_eq!(switched[1]["input_ids"].as_array().map(Vec::len), Some(2));
-  assert_eq!(switched[1]["to_session_id"], Value::Null);
+    .expect("s2 adds a second place");
+  let newest = listener_events(&home, "s2").last().expect("the attach").clone();
+  assert_eq!(newest["kind"], "attached", "the first place leaves no departure event");
+  assert_eq!(home.handles.tasks.dispatch.pending_inputs("s2").expect("reads").len(), 2);
 
-  attach::remove(&home.handles, "s2").await.expect("s2 removes its listener");
+  attach::remove(&home.handles, "s2", "fakechat", "c1-t2").await.expect("s2 removes one place");
   let removed = listener_events(&home, "s2").last().expect("the removal").clone();
   assert_eq!(removed["kind"], "removed");
   assert_eq!(removed["label"], "fake c1-t2");
   assert_eq!(removed["input_ids"].as_array().map(Vec::len), Some(0), "no message was waiting");
+  assert_eq!(
+    home.handles.tasks.dispatch.pending_inputs("s2").expect("reads").len(),
+    2,
+    "the other place keeps its waiting messages"
+  );
+  let gone = attach::remove(&home.handles, "s2", "fakechat", "c1-t2").await.expect_err("refused");
+  assert_eq!(gone.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

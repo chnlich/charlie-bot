@@ -5,10 +5,81 @@
 //! records carry, so a change to a key name, its order or its separator fails before a stored session or a listener
 //! file stops reading.
 
+use std::path::Path;
+
 use charliebot_services::listener::ListenerPlace;
 use serde_json::{Map, Value, json};
 
 use crate::listener::place::{split_key, str_field};
+use crate::listener::session_place::{HeldPlace, places_of};
+use crate::thread_base::ThreadPlatform;
+
+/// What a session answers on one platform, which decides its contract part.
+pub enum Listening {
+  Nothing,
+  /// One thread: the one it was summoned from, or the one it listens to.
+  Thread(Value),
+  /// One whole channel, by its id.
+  Channel(String),
+  /// More than one place, as the lines that list them.
+  Several(String),
+}
+
+/// What `session_id` answers on the platform, from its stored summons origin and its listener files.
+pub fn listening(
+  platform: &ThreadPlatform,
+  stored: Option<Value>,
+  home: &Path,
+  session_id: &str,
+) -> anyhow::Result<Listening> {
+  let places = places_of(home, platform, session_id)?;
+  if let Some(origin) = &stored {
+    let key = (platform.listener.key_of)(origin);
+    if places.iter().all(|place| key.as_deref() == Some(place.key.as_str())) {
+      return Ok(Listening::Thread(origin.clone()));
+    }
+  }
+  Ok(match (stored, places.as_slice()) {
+    (None, []) => Listening::Nothing,
+    (None, [only]) => match &only.origin {
+      Some(origin) => Listening::Thread(origin.clone()),
+      None => Listening::Channel(only.channel_id(platform)?),
+    },
+    (stored, places) => Listening::Several(place_lines(platform, stored.as_ref(), places)?),
+  })
+}
+
+/// One line for each place a session holds on the platform, and one for the thread it was summoned from when no place is
+/// that thread, each with the `--thread` value that answers it.
+fn place_lines(
+  platform: &ThreadPlatform,
+  summons: Option<&Value>,
+  places: &[HeldPlace],
+) -> anyhow::Result<String> {
+  let message = format!("<要回复消息的 {}>", platform.id_label);
+  let mut lines = vec![format!("本会话在 {} 监听多个地点：", platform.display_name)];
+  for place in places {
+    let label = place.label_line();
+    let channel = split_key(&place.key, 3).or_else(|| split_key(&place.key, 2));
+    let channel = channel.map(|parts| parts[1].to_string()).unwrap_or_default();
+    lines.push(match place.thread_id(platform) {
+      Some(thread) => {
+        format!("- {label}：channel `{channel}`，线程 `{thread}`，`--thread {thread}`")
+      }
+      None => format!("- {label}：channel `{channel}`，整个频道，`--thread {message}`"),
+    });
+  }
+  let summoned = summons.and_then(|origin| {
+    let key = (platform.listener.key_of)(origin)?;
+    let thread = (platform.listener.thread_of)(origin)?;
+    (!places.iter().any(|place| place.key == key)).then_some(thread)
+  });
+  if let Some(thread) = summoned {
+    lines.push(format!("- 召唤线程：`{thread}`，`--thread {thread}`"));
+  }
+  lines.push("回复、确认和读命令都用 `--thread` 指明地点，省略时命令被拒。".to_string());
+  Ok(lines.join("\n"))
+}
 
 /// A platform's origin shape: the fields of its thread origin, in the order its stored record and its listener file key
 /// spell them.

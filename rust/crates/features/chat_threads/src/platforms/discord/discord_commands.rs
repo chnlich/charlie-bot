@@ -79,10 +79,12 @@ impl Bot {
   async fn read_own_thread(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     limit: usize,
   ) -> Result<Value, ThreadReplyError> {
     let session =
-      thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id).await?;
+      thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id, thread)
+        .await?;
     let origin: DiscordOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let read_point = arrival::read_point(&self.handles.features, &DISCORD, &session.origin)?;
@@ -151,6 +153,7 @@ impl Bot {
   async fn read_older(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     before: &str,
     limit: usize,
   ) -> Result<Value, ThreadReplyError> {
@@ -158,7 +161,8 @@ impl Bot {
       ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "before is a Discord message id")
     })?;
     let session =
-      thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id).await?;
+      thread_entry::thread_read_session(&DISCORD, &self.handles.features, session_id, thread)
+        .await?;
     let config = self.config().map_err(ThreadReplyError::failure)?;
     let allowed_users = &config.section::<DiscordConfig>("discord").allowed_users;
     let adapter = DiscordThreadAdapter::new(self.clone());
@@ -210,12 +214,14 @@ impl Bot {
   /// The readback of `charliebot discord read`: the session's own thread (`url` None and `before` None), the earlier
   /// history before `before`, or the newest messages of the channel a link names. `before` and `url` do not combine.
   /// Refusals: 404 unknown session, 409 no Discord thread, 422 a link that is not discord.com, a `before` that is not a
-  /// message id, or a `before` with a link, 404 a channel the bot cannot see, 502 Discord refused the read.
+  /// message id, or a `before` with a link, the refusals of `thread_choice::choose_thread` for the session's own thread
+  /// (which `thread` names when it listens to several places), 404 a channel the bot cannot see, 502 Discord refused the read.
   pub async fn read_thread(
     &self,
     session_id: &str,
     url: Option<&str>,
     before: Option<&str>,
+    thread: Option<&str>,
     limit: usize,
   ) -> Result<Value, ThreadReplyError> {
     match (url, before) {
@@ -224,8 +230,8 @@ impl Bot {
         "before reads the session's own thread and does not combine with a link",
       )),
       (Some(url), None) => self.read_linked_channel(url, limit).await,
-      (None, Some(before)) => self.read_older(session_id, before, limit).await,
-      (None, None) => self.read_own_thread(session_id, limit).await,
+      (None, Some(before)) => self.read_older(session_id, thread, before, limit).await,
+      (None, None) => self.read_own_thread(session_id, thread, limit).await,
     }
   }
 

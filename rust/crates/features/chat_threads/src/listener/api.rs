@@ -1,5 +1,5 @@
-//! The listener routes: `PUT /api/sessions/{id}/listener` attaches a place to the session, and `DELETE` on the same path
-//! removes the session's listener.
+//! The listener routes: `PUT /api/sessions/{id}/listener` adds a place to the session, and `DELETE` on the same path,
+//! with `?platform=&place=`, removes that one place.
 //!
 //! An agent may listen only for its own session; the operator's web requests name any session.
 
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::put;
@@ -34,6 +34,15 @@ pub struct AttachBody {
   pub platform: Option<String>,
   #[serde(default, rename = "move")]
   pub move_place: bool,
+}
+
+/// The query of a removal: the platform and the file key of the place.
+#[derive(Deserialize)]
+pub struct DeleteQuery {
+  #[serde(default)]
+  pub platform: Option<String>,
+  #[serde(default)]
+  pub place: Option<String>,
 }
 
 /// The route table, built over the handle bundle.
@@ -85,12 +94,19 @@ async fn put_listener(
 async fn delete_listener(
   State(route): State<SessionRouteState>,
   Path(session_id): Path<String>,
+  Query(query): Query<DeleteQuery>,
   headers: HeaderMap,
 ) -> Response {
   if let Some(refusal) = refuse_other_session(&route.0.features, &headers, &session_id).await {
     return refusal;
   }
-  answer(attach::remove(&route.0, &session_id).await)
+  let (Some(platform), Some(place)) = (query.platform, query.place) else {
+    return answer(Err(ThreadReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "name the place to remove with ?platform= and &place=",
+    )));
+  };
+  answer(attach::remove(&route.0, &session_id, &platform, &place).await)
 }
 
 /// The 403 for an agent caller that names another session. None when the request may proceed.

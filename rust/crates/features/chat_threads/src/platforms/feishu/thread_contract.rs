@@ -66,24 +66,28 @@ pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
 
 /// The Feishu part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
 pub fn thread_contract_part(mention: Option<&str>) -> String {
-  contract_part(None, mention)
+  contract_part(String::new(), mention)
+}
+
+/// The contract for a session that listens to more than one place, which `places` lists.
+pub fn several_contract_part(places: &str, mention: Option<&str>) -> String {
+  contract_part(format!("{places}\n"), mention)
 }
 
 /// The Feishu contract for a session that listens to the chat `chat_id` as a whole.
 pub fn channel_contract_part(chat_id: &str, mention: Option<&str>) -> String {
-  contract_part(Some(chat_id), mention)
+  contract_part(format!("本群：chat `{chat_id}`。\n"), mention)
 }
 
-fn contract_part(chat_id: Option<&str>, mention: Option<&str>) -> String {
-  let channel_line = chat_id.map(|id| format!("本群：chat `{id}`。\n")).unwrap_or_default();
+fn contract_part(place_lines: String, mention: Option<&str>) -> String {
   let mention_line =
     mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
   format!(
     "{}\n\
-     {channel_line}\
+     {place_lines}\
      用 `{READ_COMMAND}` 读这条话题（未读消息随之记为已读）；召唤指向话题外的内容时，用 `{READ_COMMAND} --chat` \
      读本群主聊天、`{READ_COMMAND} --topic <thread_id>` 读本群其他话题，两者只读、不记已读，也不读其他群。\n\
-     回复挂着整个群的 session 时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是要回复的根消息），挂着一个话题时不带。\n\
+     回复在监听多个地点或整个群时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是话题根消息或要回复的根消息），只监听一个话题时不带；读和下载命令同样接受 `--thread`。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
      `{READ_COMMAND}` 返回顶层的 `bot`（飞书名与 open_id）、`{READ_BOT_NAME}` 和 `members`（群成员的真实飞书名、open_id 与 \
@@ -102,7 +106,7 @@ fn feishu_mention(user_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{channel_contract_part, contract_part, feishu_mention};
+  use super::{channel_contract_part, feishu_mention, thread_contract_part};
 
   #[test]
   fn a_whole_chat_contract_names_the_chat_and_reply_target() {
@@ -118,7 +122,7 @@ mod tests {
     let mention = feishu_mention("<author_id>");
     assert_eq!(mention, "<at user_id=\"<author_id>\"></at>");
     for part in
-      [contract_part(None, Some("@tester")), contract_part(Some("oc_synthetic_chat"), None)]
+      [thread_contract_part(Some("@tester")), channel_contract_part("oc_synthetic_chat", None)]
     {
       assert!(part.contains("@<飞书名>"), "{part}");
       assert!(part.contains("operator 别名"), "{part}");
@@ -128,7 +132,7 @@ mod tests {
 
   #[test]
   fn a_feishu_contract_says_the_bot_name_and_self_mark_mean_the_agent() {
-    let part = contract_part(None, None);
+    let part = thread_contract_part(None);
     assert!(part.contains("`self: true`"), "{part}");
     assert!(part.contains("`bot_name`"), "{part}");
   }

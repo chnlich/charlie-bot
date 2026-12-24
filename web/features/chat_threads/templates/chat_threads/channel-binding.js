@@ -1,4 +1,4 @@
-// The Task & context dialog's sections for a session that listens to a place or is bound to a chat thread. The listener
+// The Task & context dialog's sections for a session that listens to places or is bound to a chat thread. The listener
 // section reads the live overlay the session carries, and the channel binding section shows the platform origin the
 // session stores. Both are read-only: the listener is changed from the Settings menu, and the binding on the platform.
 //
@@ -41,18 +41,18 @@ function channelBindingSection(entry, origin, session) {
   </div>`;
 }
 
-// The listener section of a session that listens to a place: the platform, the place and its scope, and the paused note
+// The listener section of a session that listens to places: each place's platform, name and scope, and the paused note
 // while the session is archived.
-function listenerSection(listener, archived) {
-  const rows = [
+function listenerSection(listeners, archived) {
+  const places = listeners.map((listener) => '<div class="space-y-3">' + [
     Sidebar.taskContextField('Platform', escapeHtml(Chat.platformLabel(listener.platform))),
     Sidebar.taskContextField('Place', escapeHtml(listener.label)),
     Sidebar.taskContextField('Scope', escapeHtml(listenerScopeText(listener.scope))),
-  ].join('');
+  ].join('') + '</div>').join('');
   const paused = archived ? escapeHtml(LISTENER_ARCHIVED_TITLE) + '. ' : '';
   return `<div class="space-y-3">
-    <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Listener</div>
-    <div class="space-y-3">${rows}</div>
+    <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">${listeners.length > 1 ? 'Listeners' : 'Listener'}</div>
+    ${places}
     <div class="text-xs text-slate-400">${paused}Read-only: change it from the session's Settings menu.</div>
   </div>`;
 }
@@ -63,7 +63,7 @@ async function loadChannelBindingSection(sessionId) {
   const res = await fetch('/api/sessions/' + sessionId);
   if (!res.ok) throw new Error(`session fetch failed: ${res.status}`);
   const session = await res.json();
-  const listener = session.listener ? listenerSection(session.listener, session.archived === true) : '';
+  const listener = session.listeners ? listenerSection(session.listeners, session.archived === true) : '';
   const bindings = CHANNEL_BINDING_ORIGINS
     .filter((entry) => session[entry.origin])
     .map((entry) => channelBindingSection(entry, session[entry.origin], session))

@@ -17,7 +17,6 @@ use crate::driver::ChannelDriver;
 #[cfg(test)]
 use crate::driver::OriginFixture;
 use crate::listener::place::split_key;
-use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::discord::api_base::api_base_of;
 use crate::platforms::discord::config::{DiscordConfig, NAME};
 use crate::platforms::discord::discord_listener::{
@@ -28,9 +27,10 @@ use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
 use crate::platforms::discord::operator_dm::DM_GUILD;
 use crate::platforms::discord::thread_contract::{
-  DISCORD, channel_contract_part, operator_mention, thread_contract_part,
+  DISCORD, channel_contract_part, operator_mention, several_contract_part, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+use crate::thread_contract::{Listening, listening};
 
 /// The Discord driver, the one value the shared engine is parameterized over for Discord.
 pub struct DiscordDriver;
@@ -62,16 +62,15 @@ impl ChannelDriver for DiscordDriver {
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
     let mention = operator_mention(cfg);
-    if discord_origin(meta)?.is_some() {
-      return Ok(Some(thread_contract_part(mention.as_deref())));
-    }
-    if let Some(channel_id) = whole_channel_id(&cfg.charliebot_home, &DISCORD, &meta.id)? {
-      return Ok(Some(channel_contract_part(&channel_id, mention.as_deref())));
-    }
-    Ok(
-      listens_to_place(&cfg.charliebot_home, DISCORD.name, &meta.id)?
-        .then(|| thread_contract_part(mention.as_deref())),
-    )
+    let mention = mention.as_deref();
+    // The origin parses first, so a stored origin that misses a field fails the build.
+    let stored = discord_origin(meta)?.and_then(|_| meta.extra(DISCORD.origin_field).cloned());
+    Ok(match listening(&DISCORD, stored, &cfg.charliebot_home, &meta.id)? {
+      Listening::Nothing => None,
+      Listening::Thread(_) => Some(thread_contract_part(mention)),
+      Listening::Channel(id) => Some(channel_contract_part(&id, mention)),
+      Listening::Several(places) => Some(several_contract_part(&places, mention)),
+    })
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {
@@ -94,12 +93,13 @@ impl ChannelDriver for DiscordDriver {
     Box::pin(async move {
       let features = &handles.features;
       // The place is read before the client: a session that listens to no Discord place needs no bot token.
-      let Some(place) = listener_intake::session_place(features, session_id)? else {
+      let places = listener_intake::session_places(features, session_id)?;
+      if places.is_empty() {
         return Ok(());
-      };
+      }
       let client = client_of(features, &api_base_of(features))?;
       let adapter = listener_adapter(&handles, client.clone());
-      listener_intake::catch_up_session(&adapter, &client, &handles, session_id, request_id, place)
+      listener_intake::catch_up_session(&adapter, &client, &handles, session_id, request_id, places)
         .await
     })
   }

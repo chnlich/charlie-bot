@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
-use charliebot_store::listener_files;
 use serde_json::Value;
 
-use crate::listener::arrival::{self, Target};
+use crate::listener::arrival::Target;
 use crate::listener::backfill;
 use crate::listener::operator_dm::{dm_label, land_reopened, register, takes_reopen};
 use crate::listener::operator_dm_place::{is_operator_dm_place, is_operator_message};
@@ -205,7 +204,6 @@ async fn pending_dm(
   origin: &Value,
   messages: &[ThreadMessage],
 ) -> Result<Option<(OperatorDm, String)>, ThreadReplyError> {
-  let platform = adapter.platform();
   let Some(root) = root_of(adapter, origin, messages) else {
     return Ok(None);
   };
@@ -213,14 +211,6 @@ async fn pending_dm(
     return Ok(None);
   };
   if features.store.get_session(&session_id).await?.is_none() {
-    return Ok(None);
-  }
-  // A session that has moved to another place is not waiting on this start.
-  let home = arrival::home_of(features)?;
-  let key = (platform.listener.key_of)(origin);
-  if let Some((held, _)) = listener_files::listener_of_session(&home, platform.name, &session_id)?
-    && Some(&held) != key.as_ref()
-  {
     return Ok(None);
   }
   Ok(Some((OperatorDm { origin: origin.clone(), root_id: root.id.clone() }, session_id)))

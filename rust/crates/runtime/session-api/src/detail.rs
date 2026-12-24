@@ -124,7 +124,7 @@ fn session_detail_with_listener(
 ) -> StoreResult<Value> {
   let mut detail = session_detail_shown(store, session_id)?;
   let object = detail.as_object_mut().expect("a session detail is an object");
-  listener_overlay::insert_session_listener(
+  listener_overlay::insert_session_listeners(
     object,
     hooks,
     &store.config().charliebot_home,

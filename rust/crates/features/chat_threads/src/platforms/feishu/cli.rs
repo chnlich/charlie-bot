@@ -39,9 +39,9 @@ struct FeishuCli {
 
 #[derive(Subcommand)]
 enum FeishuCommand {
-  /// A reply on this session's Feishu thread, or to a group's `--thread`; exits 3 when the cold read holds it
+  /// A reply on this session's Feishu thread, or to the `--thread` it names; exits 3 when the cold read holds it
   Reply(FeishuReplyArgs),
-  /// Attach this session to a Feishu chat or topic link; `--move` takes it from the session that holds it
+  /// Add a Feishu chat or topic link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// This session's topic, the group's main chat, or another topic
   Read(ReadArgs),
@@ -61,7 +61,7 @@ enum FeishuCommand {
 struct FeishuReplyArgs {
   #[command(flatten)]
   reply: ReplyArgs,
-  /// Feishu root message id to reply to in its thread; required for a whole-group listener
+  /// Feishu root message id to reply to; required when the session listens to several places or a whole group
   #[arg(long, value_name = "MESSAGE_ID")]
   thread: Option<String>,
 }
@@ -80,6 +80,9 @@ struct ReadArgs {
   /// The next page of a main-chat or topic listing
   #[arg(long, value_name = "TOKEN")]
   page: Option<String>,
+  /// Which place this read is for, as on `reply`; required when the session listens to several places
+  #[arg(long, value_name = "MESSAGE_ID")]
+  thread: Option<String>,
   /// Session ID (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the command
   /// runs in). With --chat or --topic (pure reads), --session names any session; plain read marks unread messages read
   /// and acts only on the run's own session.
@@ -99,6 +102,9 @@ struct DownloadArgs {
   /// Where to write the bytes. It must resolve inside the session directory
   #[arg(long)]
   output: String,
+  /// Which place this download is for, as on `reply`; required when the session listens to several places
+  #[arg(long, value_name = "MESSAGE_ID")]
+  thread: Option<String>,
   /// Session ID (optional). It is taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment
   #[arg(long)]
   session: Option<String>,
@@ -170,7 +176,10 @@ fn reply(args: &FeishuReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
-  let extra = read_mode_fields(args)?;
+  let mut extra = read_mode_fields(args)?;
+  if let Some(thread) = &args.thread {
+    extra.get_or_insert_with(Map::new).insert(THREAD.to_string(), json!(thread));
+  }
   let pure_read = args.chat || args.topic.is_some();
   post_read(READ_PATH, args.session.as_deref(), args.limit, pure_read, extra)
 }
@@ -210,18 +219,17 @@ fn download(args: &DownloadArgs) -> Result<(), CliExit> {
   let output = output
     .to_str()
     .ok_or_else(|| CliExit::usage(format!("--output {} is not UTF-8", args.output)))?;
-  let result = client::post(
-    DOWNLOAD_PATH,
-    json!({
-      (SESSION_ID): session_id,
-      (MESSAGE_ID): args.message_id,
-      (FILE_KEY): args.file_key,
-      (KIND): args.kind,
-      (OUTPUT): output,
-    }),
-    None,
-    &[],
-  )?;
+  let mut body = json!({
+    (SESSION_ID): session_id,
+    (MESSAGE_ID): args.message_id,
+    (FILE_KEY): args.file_key,
+    (KIND): args.kind,
+    (OUTPUT): output,
+  });
+  if let Some(thread) = &args.thread {
+    body[THREAD] = json!(thread);
+  }
+  let result = client::post(DOWNLOAD_PATH, body, None, &[])?;
   print!("{}", json_out::render(&result, None));
   Ok(())
 }

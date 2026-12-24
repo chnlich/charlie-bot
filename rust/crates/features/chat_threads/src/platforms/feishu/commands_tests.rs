@@ -105,7 +105,7 @@ async fn group_chat_reads_are_newest_first_paged_and_leave_the_topic_read_point_
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
   let before = Some(json!(home.read_point(&session_id).await));
 
-  let first_read = bot.read_chat(&session_id, 2, None).await.unwrap();
+  let first_read = bot.read_chat(&session_id, None, 2, None).await.unwrap();
   assert_eq!(first_read["messages"].as_array().unwrap().len(), 2);
   assert_eq!(first_read["messages"][0]["content"], "newest");
   assert_eq!(first_read["messages"][0]["author_id"], USER_ID);
@@ -122,7 +122,7 @@ async fn group_chat_reads_are_newest_first_paged_and_leave_the_topic_read_point_
   assert_eq!(first_read["members"][0]["name"], "Reader");
   assert_eq!(first_read["members"][0]["operator"], true);
 
-  let second_read = bot.read_chat(&session_id, 2, Some("older")).await.unwrap();
+  let second_read = bot.read_chat(&session_id, None, 2, Some("older")).await.unwrap();
   assert_eq!(second_read["messages"][0]["content"], "older");
   assert!(second_read.get("next_page").is_none());
   assert_eq!(Some(json!(home.read_point(&session_id).await)), before);
@@ -163,7 +163,7 @@ async fn group_chat_reads_fetch_a_second_api_page_to_fill_a_larger_limit() {
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  let readback = bot.read_chat(&session_id, 60, None).await.unwrap();
+  let readback = bot.read_chat(&session_id, None, 60, None).await.unwrap();
   assert_eq!(readback["messages"].as_array().unwrap().len(), 60);
   assert_eq!(readback["next_page"], "page_three");
   let requests = stub.requests.lock().unwrap();
@@ -235,7 +235,7 @@ async fn topic_reads_pages_without_changing_the_read_point() {
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  let readback = bot.read_topic(&session_id, TOPIC_ID, 2, None).await.unwrap();
+  let readback = bot.read_topic(&session_id, None, TOPIC_ID, 2, None).await.unwrap();
   assert_eq!(readback["bot"]["name"], "BotName");
   assert_eq!(readback["members"].as_array().unwrap().len(), 1);
   assert_eq!(
@@ -252,10 +252,10 @@ async fn topic_reads_pages_without_changing_the_read_point() {
   let next_page = readback["next_page"].as_str().unwrap();
   assert!(next_page.starts_with(TOPIC_PAGE_TOKEN_PREFIX));
   let wrong_topic =
-    bot.read_topic(&session_id, "omt_wrong_topic", 2, Some(next_page)).await.unwrap_err();
+    bot.read_topic(&session_id, None, "omt_wrong_topic", 2, Some(next_page)).await.unwrap_err();
   assert_eq!(wrong_topic.status, StatusCode::UNPROCESSABLE_ENTITY);
 
-  let second_read = bot.read_topic(&session_id, TOPIC_ID, 2, Some(next_page)).await.unwrap();
+  let second_read = bot.read_topic(&session_id, None, TOPIC_ID, 2, Some(next_page)).await.unwrap();
   assert_eq!(
     second_read["messages"]
       .as_array()
@@ -302,10 +302,10 @@ async fn topic_reads_reject_other_groups_and_feishu_errors() {
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  let cross_error = bot.read_topic(&session_id, "omt_cross", 10, None).await.unwrap_err();
+  let cross_error = bot.read_topic(&session_id, None, "omt_cross", 10, None).await.unwrap_err();
   assert_eq!(cross_error.status, StatusCode::NOT_FOUND);
   assert_eq!(error_text(&cross_error), "the message is not in this session's group");
-  let feishu_error = bot.read_topic(&session_id, "omt_refused", 10, None).await.unwrap_err();
+  let feishu_error = bot.read_topic(&session_id, None, "omt_refused", 10, None).await.unwrap_err();
   assert_eq!(feishu_error.status, StatusCode::BAD_GATEWAY);
   assert!(error_text(&feishu_error).contains("permission denied"));
   assert_eq!(Some(json!(home.read_point(&session_id).await)), Some(json!(read_point)));
@@ -328,8 +328,14 @@ async fn chat_and_default_topic_reads_refuse_messages_from_another_group() {
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  assert_eq!(bot.read_chat(&session_id, 10, None).await.unwrap_err().status, StatusCode::NOT_FOUND);
-  assert_eq!(bot.read_thread(&session_id, 10).await.unwrap_err().status, StatusCode::NOT_FOUND);
+  assert_eq!(
+    bot.read_chat(&session_id, None, 10, None).await.unwrap_err().status,
+    StatusCode::NOT_FOUND
+  );
+  assert_eq!(
+    bot.read_thread(&session_id, None, 10).await.unwrap_err().status,
+    StatusCode::NOT_FOUND
+  );
 }
 
 #[tokio::test]
@@ -339,7 +345,7 @@ async fn a_default_read_maps_feishu_refusals_to_bad_gateway() {
   let stub = serve(move |_| api_error(400, 230027, "permission denied")).await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  let error = bot.read_thread(&session_id, 10).await.unwrap_err();
+  let error = bot.read_thread(&session_id, None, 10).await.unwrap_err();
   assert_eq!(error.status, StatusCode::BAD_GATEWAY);
   assert!(error_text(&error).contains("permission denied"));
 }
@@ -373,7 +379,7 @@ async fn a_default_read_checks_the_root_group_before_acknowledging_unread_replie
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
   let before = Some(json!(home.read_point(&session_id).await));
 
-  let error = bot.read_thread(&session_id, 10).await.unwrap_err();
+  let error = bot.read_thread(&session_id, None, 10).await.unwrap_err();
   assert_eq!(error.status, StatusCode::NOT_FOUND);
   assert_eq!(Some(json!(home.read_point(&session_id).await)), before);
 }
@@ -402,6 +408,7 @@ async fn downloads_accept_any_message_in_the_group_and_reject_another_group() {
   bot
     .download(
       &session_id,
+      None,
       "1700000000000-om_main",
       "img_key",
       "image",
@@ -415,6 +422,7 @@ async fn downloads_accept_any_message_in_the_group_and_reject_another_group() {
     bot
       .download(
         &session_id,
+        None,
         "1700000000000-om_other",
         "img_key",
         "image",
@@ -468,7 +476,7 @@ async fn default_read_keeps_its_existing_fields_and_adds_thread_id() {
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
-  let readback = bot.read_thread(&session_id, 50).await.unwrap();
+  let readback = bot.read_thread(&session_id, None, 50).await.unwrap();
   assert_eq!(
     readback,
     json!({
@@ -547,7 +555,7 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
   assert!(!posted(&stub), "a refused reply posts nothing");
 
-  let readback = bot.read_thread(&session_id, 10).await.unwrap();
+  let readback = bot.read_thread(&session_id, None, 10).await.unwrap();
   assert_eq!(readback["more_unread"], 0);
 
   bot

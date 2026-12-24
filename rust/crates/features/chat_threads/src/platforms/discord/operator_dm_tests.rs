@@ -236,7 +236,7 @@ async fn two_sessions_in_one_dm_receive_and_wait_on_only_their_own_answers() {
   assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED, "{refused}");
 
   let read = Bot::new(Arc::clone(&fixture.home.handles), fixture.home.api.clone())
-    .read_thread("s-b", None, None, 20)
+    .read_thread("s-b", None, None, None, 20)
     .await
     .expect("the chain reads");
   let texts: Vec<&str> =

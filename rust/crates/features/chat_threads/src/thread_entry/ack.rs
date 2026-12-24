@@ -5,58 +5,16 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
-use charliebot_store::listener_files;
 use serde_json::{Value, json};
 
-use super::{MESSAGE_IDS, ThreadSession, thread_read_session};
+use super::{MESSAGE_IDS, thread_read_session};
 use crate::listener::arrival::{self, Target};
 use crate::listener::reply_list::{self, ACK_THREAD};
-use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
-
-/// The thread `session` answers for an ack. A session that listens to a whole channel names its thread (`thread`); any
-/// other session answers its own thread, and a named thread that differs from it is refused (409).
-fn ack_origin(
-  platform: &ThreadPlatform,
-  features: &FeatureContext,
-  session: &ThreadSession,
-  session_id: &str,
-  thread: Option<&str>,
-) -> Result<Value, ThreadReplyError> {
-  let home = arrival::home_of(features)?;
-  match listener_files::listener_of_session(&home, platform.name, session_id)? {
-    Some((key, _)) if (platform.listener.origin_of_key)(&key).is_none() => {
-      let named = thread.ok_or_else(|| {
-        ThreadReplyError::refused(
-          StatusCode::UNPROCESSABLE_ENTITY,
-          format!(
-            "this session listens to a whole {} channel: name the message to acknowledge with --thread",
-            platform.display_name
-          ),
-        )
-      })?;
-      (platform.listener.thread_origin_in_channel)(&key, named).ok_or_else(|| {
-        ThreadReplyError::failure(format!("the {} listener key names no channel", platform.name))
-      })
-    }
-    _ => {
-      let answered = (platform.listener.thread_of)(&session.origin).ok_or_else(|| {
-        ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
-      })?;
-      match thread {
-        Some(named) if named != answered => Err(ThreadReplyError::refused(
-          StatusCode::CONFLICT,
-          format!("this session does not answer the {} thread {named}", platform.display_name),
-        )),
-        _ => Ok(session.origin.clone()),
-      }
-    }
-  }
-}
+use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 
 /// Advance the session's read point over `message_ids` of the thread `thread` names (or the session's own thread), and
-/// return the readback. Refusals: 404 unknown session, 409 no thread or a thread the session does not answer, 422 an
+/// return the readback. Refusals: 404 unknown session, 409 no thread, 422 no one place for the call, 422 an
 /// empty set, 422 an id the judgment does not know, 422 a listed id at or below the newest id that the set leaves out.
 /// A refusal persists nothing. An id the session has already acked changes nothing; an ack persists one event when it
 /// moves the read point or names an id no ack named before. A thread another session listens to is left as it is:
@@ -70,8 +28,8 @@ pub async fn ack_messages(
 ) -> Result<Value, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
-  let session = thread_read_session(platform, features, session_id).await?;
-  let origin = ack_origin(platform, features, &session, session_id, thread)?;
+  let session = thread_read_session(platform, features, session_id, thread).await?;
+  let origin = session.origin.clone();
   let thread_id = (platform.listener.thread_of)(&origin).ok_or_else(|| {
     ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
   })?;

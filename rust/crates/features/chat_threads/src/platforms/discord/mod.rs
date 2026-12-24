@@ -27,4 +27,4 @@ mod listener_acceptance_tests;
 #[cfg(test)]
 mod operator_dm_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;

@@ -206,7 +206,7 @@ pub fn build_bootstrap_payload(
   // costs its turns' serializations alone.
   let mut base = Map::new();
   let mut session = listing::metadata_value(store, &response_meta)?;
-  listener_overlay::insert_session_listener(
+  listener_overlay::insert_session_listeners(
     session.as_object_mut().expect("session metadata serializes to an object"),
     hooks,
     &store.config().charliebot_home,
@@ -514,7 +514,7 @@ pub(super) struct PageBootstrapKey {
   thinking_since: Option<UtcDateTime>,
   activity: TaskTreeActivity,
   backend: Map<String, Value>,
-  listener: Option<Value>,
+  listeners: Option<Value>,
   config: Arc<CharlieBotConfig>,
   events: EventLogIdentity,
   plan_files: Vec<Option<EventLogIdentity>>,
@@ -530,7 +530,7 @@ pub(super) struct PageBootstrapInputs<'a> {
   thinking_since: Option<UtcDateTime>,
   activity: TaskTreeActivity,
   backend: Map<String, Value>,
-  listener: Option<Value>,
+  listeners: Option<Value>,
   config: &'a Arc<CharlieBotConfig>,
   events: EventLogIdentity,
   plan_files: Vec<Option<EventLogIdentity>>,
@@ -547,7 +547,7 @@ impl PageBootstrapKey {
       thinking_since: inputs.thinking_since,
       activity: inputs.activity.clone(),
       backend: inputs.backend.clone(),
-      listener: inputs.listener.clone(),
+      listeners: inputs.listeners.clone(),
       config: Arc::clone(inputs.config),
       events: inputs.events,
       plan_files: inputs.plan_files.clone(),
@@ -563,7 +563,7 @@ impl PageBootstrapKey {
       && self.thinking_since == inputs.thinking_since
       && self.activity == inputs.activity
       && self.backend == inputs.backend
-      && self.listener == inputs.listener
+      && self.listeners == inputs.listeners
       && Arc::ptr_eq(&self.config, inputs.config)
       && self.events == inputs.events
       && self.plan_files == inputs.plan_files
@@ -589,8 +589,8 @@ pub(super) fn page_bootstrap_inputs<'a>(
   // The payload renders the displayed backend from the row's own backend, its profile and its bound picker entries,
   // so the row itself carries every input this payload reads.
   let backend = active_backend_payload(store, meta, cfg)?;
-  let listener =
-    listener_overlay::session_listener(hooks, &store.config().charliebot_home, &meta.id)?;
+  let listeners =
+    listener_overlay::session_listeners(hooks, &store.config().charliebot_home, &meta.id)?;
   Ok(Some(PageBootstrapInputs {
     session_id: &meta.id,
     meta,
@@ -598,7 +598,7 @@ pub(super) fn page_bootstrap_inputs<'a>(
     thinking_since: store.busy_since(&meta.id),
     activity: store.task_tree_activity(&meta.id)?,
     backend,
-    listener,
+    listeners,
     config: cfg,
     events,
     plan_files: plan_file_identities(store, hooks, &meta.id)?,

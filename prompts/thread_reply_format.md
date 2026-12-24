@@ -36,8 +36,8 @@ every summoner, the operator included; the summon line and this contract set no 
   what settles the main conclusion.
 - A wake with a blocker report for an action only the operator can take posts a reply that names the action, with the
   report's URL if it has one.
-- When a session answers one thread, the same turn posts one line there for each new or changed Waiting on you item, each
-  finished operator request and each requested result: what waits or finished, the contract's operator mention, and the
+- For each thread that an item belongs to, the same turn posts one line in that thread for each new or changed Waiting on
+  you item, each finished operator request and each requested result: what waits or finished, the contract's operator mention, and the
   published page or application-route URL to act on. A same-turn post covering it counts. Every other line addressed to
   the operator stays in the session. In a thread that the session joined while it worked elsewhere, such as a direct
   message that it opened to the operator, this covers only a new Waiting on you item and the result of what the operator

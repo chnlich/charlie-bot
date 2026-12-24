@@ -61,7 +61,7 @@ async fn read_a_thread_with_bot_info(bot_status: u16, bot_body: Value) -> Value 
   })
   .await;
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
-  bot.read_thread(&session_id, 50).await.unwrap()
+  bot.read_thread(&session_id, None, 50).await.unwrap()
 }
 
 fn view_of<'a>(readback: &'a Value, message_id: &str) -> &'a Value {

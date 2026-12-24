@@ -1,9 +1,10 @@
-//! The session listener: a chat place (a Slack, Discord or Feishu channel or thread) that one session listens to. The
-//! listener file of a place names the session and holds each thread's read point. A message lands in the listening
-//! session under the store's lock (`arrival`), a connect or a reopen catches the threads up (`backfill`), an `@` in a
-//! listened place is taken as a message (`mention`), and a reply goes to its
-//! thread through the freshness gate (`reply`). An archived listener takes a live message (`live`) or an `@` only where
-//! `own_thread` and `operator_dm` say so. The open trade-offs are answered at one switch point each (`policy`).
+//! The session listener: the chat places (Slack, Discord or Feishu channels or threads) that a session listens to, any
+//! number of them; each place belongs to one session. The listener file of a place names the session and holds each
+//! thread's read point. A message lands in the listening session under the store's lock (`arrival`), a connect or a
+//! reopen catches the threads up (`backfill`), an `@` in a listened place is taken as a message (`mention`), and a reply
+//! goes to the thread `thread_choice` picks, through the freshness gate (`reply`). An archived listener takes a live
+//! message (`live`) or an `@` only where `own_thread` and `operator_dm` say so. The open trade-offs are answered at one
+//! switch point each (`policy`).
 
 pub mod api;
 pub mod arrival;
@@ -31,4 +32,5 @@ pub mod sender_opener;
 pub mod sender_role;
 pub mod session_place;
 pub mod skip_log;
+pub mod thread_choice;
 pub mod turn;

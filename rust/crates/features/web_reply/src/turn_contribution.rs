@@ -62,6 +62,7 @@ impl TurnContribution for WebReplyTurnContribution {
     features: &'a Arc<FeatureContext>,
     session_id: &'a str,
     turn: &'a [Value],
+    _exit_code: i64,
     message: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(audit::show_notice(features, session_id, turn, message))

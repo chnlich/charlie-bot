@@ -302,15 +302,20 @@ impl Deref for Home {
 impl Home {
   /// A home whose config allows `ALLOWED_USER` and whose credentials hold `TEST_TOKEN` when `token`.
   pub async fn new(token: bool) -> Self {
-    Self::create_home(token).await
+    Self::create_home(token, false).await
+  }
+
+  /// A home with credentials and a second platform package, Slack, so one session can listen on both.
+  pub async fn new_with_slack() -> Self {
+    Self::create_home(true, true).await
   }
 
   /// A home for listener cases with no followed sessions or task dispatch.
   pub async fn new_without_thread_runtime(token: bool) -> Self {
-    Self::create_home(token).await
+    Self::create_home(token, false).await
   }
 
-  async fn create_home(token: bool) -> Self {
+  async fn create_home(token: bool, with_slack: bool) -> Self {
     let fake_discord = FakeDiscord {
       channels: HashMap::new(),
       channel_objects: HashMap::new(),
@@ -333,11 +338,20 @@ impl Home {
     let api =
       serve(move |request| fake.lock().expect("the fake lock is never poisoned").answer(request))
         .await;
+    let mut config =
+      format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n");
+    let mut credentials = token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n"));
+    if with_slack {
+      config.push_str("slack:\n  allowed_user_ids:\n    - U_ALLOWED\n");
+      if let Some(credentials) = &mut credentials {
+        credentials.push_str("slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n");
+      }
+    }
     let home = ChannelHome::new(HomeSpec {
-      config: format!("discord:\n  allowed_users:\n    \"{ALLOWED_USER}\": {ALLOWED_PERSON}\n"),
-      credentials: token.then(|| format!("discord:\n  bot_token: {TEST_TOKEN}\n")),
+      config,
+      credentials,
       package: "features.discord",
-      register: register_for_test,
+      register: if with_slack { register_with_slack } else { register_for_test },
       backend: FIXTURE_BACKEND,
       route_sessions: true,
       caller: TaskCaller::Operator,
@@ -471,4 +485,12 @@ fn register_for_test(
 ) -> Result<(), HookError> {
   crate::platforms::discord::register(registry, handles)?;
   registry.owner_dm(record_owner_dm)
+}
+
+fn register_with_slack(
+  registry: &mut RuntimeHooks,
+  handles: &Late<Handles>,
+) -> Result<(), HookError> {
+  crate::platforms::discord::register(registry, handles)?;
+  crate::platforms::slack::entry::register_with_owner_dm(registry, handles, record_owner_dm)
 }

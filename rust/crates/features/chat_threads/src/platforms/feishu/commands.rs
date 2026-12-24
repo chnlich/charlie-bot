@@ -67,10 +67,12 @@ impl Bot {
   pub async fn read_thread(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     limit: usize,
   ) -> Result<Value, ThreadReplyError> {
     let session =
-      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id, thread)
+        .await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let read_point = arrival::read_point(&self.handles.features, &FEISHU, &session.origin)?;
@@ -142,11 +144,13 @@ impl Bot {
   pub async fn read_chat(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     limit: usize,
     page: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
     let session =
-      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id, thread)
+        .await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let chat_id = operator_dm::api_chat_id(&origin.chat_id);
@@ -198,12 +202,14 @@ impl Bot {
   pub async fn read_topic(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     thread_id: &str,
     limit: usize,
     page: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
     let session =
-      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id).await?;
+      thread_entry::thread_read_session(&FEISHU, &self.handles.features, session_id, thread)
+        .await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let chat_id = operator_dm::api_chat_id(&origin.chat_id);
@@ -420,13 +426,15 @@ impl Bot {
   pub async fn download(
     &self,
     session_id: &str,
+    thread: Option<&str>,
     message_id: &str,
     file_key: &str,
     kind: &str,
     output: &str,
   ) -> Result<Value, ThreadReplyError> {
     let session =
-      thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id).await?;
+      thread_entry::require_thread_session(&FEISHU, &self.handles.features, session_id, thread)
+        .await?;
     let origin: FeishuOrigin =
       serde_json::from_value(session.origin.clone()).map_err(ThreadReplyError::failure)?;
     let chat_id = operator_dm::api_chat_id(&origin.chat_id);

@@ -17,7 +17,6 @@ use crate::driver::ChannelDriver;
 #[cfg(test)]
 use crate::driver::OriginFixture;
 use crate::listener::place::split_key;
-use crate::listener::session_place::{listens_to_place, whole_channel_id};
 use crate::platforms::feishu::adapter::{Bot, backfill_lost_summons};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::config::FeishuConfig;
@@ -29,9 +28,10 @@ use crate::platforms::feishu::operator_dm;
 use crate::platforms::feishu::owners;
 use crate::platforms::feishu::package::NAME;
 use crate::platforms::feishu::thread_contract::{
-  FEISHU, channel_contract_part, operator_mention, thread_contract_part,
+  FEISHU, channel_contract_part, operator_mention, several_contract_part, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
+use crate::thread_contract::{Listening, listening};
 
 /// The Feishu driver, the one value the shared engine is parameterized over for Feishu.
 pub struct FeishuDriver;
@@ -63,16 +63,15 @@ impl ChannelDriver for FeishuDriver {
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
     let mention = operator_mention(cfg);
-    if feishu_origin(meta)?.is_some() {
-      return Ok(Some(thread_contract_part(mention.as_deref())));
-    }
-    if let Some(chat_id) = whole_channel_id(&cfg.charliebot_home, &FEISHU, &meta.id)? {
-      return Ok(Some(channel_contract_part(&chat_id, mention.as_deref())));
-    }
-    Ok(
-      listens_to_place(&cfg.charliebot_home, FEISHU.name, &meta.id)?
-        .then(|| thread_contract_part(mention.as_deref())),
-    )
+    let mention = mention.as_deref();
+    // The origin parses first, so a stored origin that misses a field fails the build.
+    let stored = feishu_origin(meta)?.and_then(|_| meta.extra(FEISHU.origin_field).cloned());
+    Ok(match listening(&FEISHU, stored, &cfg.charliebot_home, &meta.id)? {
+      Listening::Nothing => None,
+      Listening::Thread(_) => Some(thread_contract_part(mention)),
+      Listening::Channel(id) => Some(channel_contract_part(&id, mention)),
+      Listening::Several(places) => Some(several_contract_part(&places, mention)),
+    })
   }
 
   fn adapter(handles: &Arc<Handles>) -> Arc<dyn ThreadAdapter> {

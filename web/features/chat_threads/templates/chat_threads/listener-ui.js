@@ -1,7 +1,7 @@
 // The session listener's web controls (chat_threads): the header pill of the displayed session, the listener line
-// under a sidebar row, and the Add or Edit listener dialog. Each draws a session's `listener` overlay, {platform,
-// label, scope}, which the server answers on every session read. A session that listens to no place has no `listener`
-// key.
+// under a sidebar row, and the Add or Edit listener dialog. Each draws a session's `listeners` overlay, a list of
+// {platform, place, label, scope} in a stable order, which the server answers on every session read. A session that
+// listens to no place has no `listeners` key.
 //
 // The header pill reads the session the page loaded: the session-header-seed event paints it before the engine mounts,
 // the session-rendered event re-reads it, a listener event in the displayed session's stream re-reads it, and an
@@ -12,7 +12,7 @@
 
 const LISTENER_ARCHIVED_TITLE = 'Archived: listener paused until reopened';
 
-// The header's listener state: the displayed session's id, name, place and archived flag, from the session the page
+// The header's listener state: the displayed session's id, name, places and archived flag, from the session the page
 // loaded. Null until a session has rendered.
 let listenerHeader = null;
 
@@ -48,47 +48,64 @@ function listenerTitle(listener, state) {
   return listenerScopeSentence(listener.scope) + ' ' + listener.label + ' · ' + state;
 }
 
+// The hover title of several places: each place's title, one per line.
+function listenerTitles(listeners, state) {
+  return listeners.map((listener) => listenerTitle(listener, state)).join('\n');
+}
+
 // The header pill: the radio icon, the platform badge, the scope words, and the place's name. An archived session's pill
 // shows the muted pause icon in place of the radio icon, with no text for its state (T1335); its title says the listener
 // is paused and carries the full label.
-function listenerPillHtml(listener, archived) {
+function listenerPillHtml(listeners, archived) {
+  const [listener] = listeners;
   const state = archived ? LISTENER_ARCHIVED_TITLE : 'Listening';
-  const title = listenerTitle(listener, state) + ' (click to edit)';
+  const title = listenerTitles(listeners, state) + ' (click to edit)';
   const icon = archived
     ? '<span class="lp-pause" title="' + escapeHtmlAttr(LISTENER_ARCHIVED_TITLE) + '">'
       + cbIcon('listener-paused', 11) + '</span>'
     : cbIcon('listener', 12);
+  const more = listeners.length > 1 ? '<span class="lp-more">+' + (listeners.length - 1) + '</span>' : '';
   return '<button type="button" class="listener-pill' + (archived ? ' paused' : '') + '" title="'
     + escapeHtmlAttr(title) + '" onclick="openDisplayedListenerDialog()">' + icon
     + Chat.platformBadgeHtml(listener.platform)
     + '<span class="lp-scope">' + listenerScopeWords(listener.scope) + '</span>'
-    + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span></button>';
+    + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span>' + more + '</button>';
 }
 
 // The header slot's answer: the displayed session's pill when it listens to a place, and '' otherwise, so an unbound
 // session shows no listener control.
 function listenerHeaderHtml() {
   if (listenerHeader === null || listenerHeader.id !== composerTargetSession().id) return '';
-  if (listenerHeader.listener === null) return '';
-  return listenerPillHtml(listenerHeader.listener, listenerHeader.archived);
+  if (listenerHeader.listeners.length === 0) return '';
+  return listenerPillHtml(listenerHeader.listeners, listenerHeader.archived);
 }
 
 registerHeaderSlot(listenerHeaderHtml);
 
-// The listener line under a sidebar row, on one line: the platform's dot, the scope words, and the place's name, which is
-// cut at the row's width. A Threads row draws none, since its group header and title already name the place. An
-// archived row draws the pause icon and no text (T1335), and its title says the listener is paused.
+// The listener line under a sidebar row, on one line. One place shows the platform's dot, the scope words, and the
+// place's name, which is cut at the row's width; several show their count and one dot per platform, and the title lists
+// every place. A Threads row draws none, since its group header and title already name the place. An archived row draws
+// the pause icon and no text (T1335), and its title says the listener is paused.
 function sidebarListenerNote(s, filter) {
-  if (!s.listener || filter === 'threads') return '';
-  const listener = s.listener;
-  const scope = '<span class="ln-scope">' + listenerScopeWords(listener.scope) + '</span>';
-  const name = '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>';
-  if (s.status === 'archived') {
-    return '<span class="listener-note paused" title="' + escapeHtmlAttr(listenerTitle(listener, LISTENER_ARCHIVED_TITLE))
-      + '"><span class="ln-pause">' + cbIcon('listener-paused', 11) + '</span>' + scope + name + '</span>';
+  if (!s.listeners || filter === 'threads') return '';
+  const listeners = s.listeners;
+  const archived = s.status === 'archived';
+  const [listener] = listeners;
+  const dot = (platform) => cbIcon('dot', 6, 'ln-dot ' + platform);
+  const several = listeners.length > 1;
+  const name = several
+    ? '<span class="ln-scope">' + listeners.length + '</span>'
+      + [...new Set(listeners.map((place) => place.platform))].map(dot).join('')
+    : '<span class="ln-scope">' + listenerScopeWords(listener.scope) + '</span>'
+      + '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>';
+  const title = escapeHtmlAttr(listenerTitles(listeners, archived ? LISTENER_ARCHIVED_TITLE : 'Listening'));
+  if (archived) {
+    return '<span class="listener-note paused' + (several ? ' several' : '') + '" title="' + title
+      + '"><span class="ln-pause">'
+      + cbIcon('listener-paused', 11) + '</span>' + name + '</span>';
   }
-  return '<span class="listener-note" title="' + escapeHtmlAttr(listenerTitle(listener, 'Listening')) + '">'
-    + cbIcon('listener', 12) + cbIcon('dot', 6, 'ln-dot ' + listener.platform) + scope + name + '</span>';
+  return '<span class="listener-note' + (several ? ' several' : '') + '" title="' + title + '">' + cbIcon('listener', 12)
+    + (several ? '' : dot(listener.platform)) + name + '</span>';
 }
 
 // Takes the listener and the archived state of a session the page read, and repaints the header when it is the
@@ -98,13 +115,13 @@ function setListenerHeader(session) {
   listenerHeader = {
     id: session.id,
     name: session.name,
-    listener: session.listener ?? null,
+    listeners: session.listeners ?? [],
     archived: session.archived === true,
   };
   repaintDisplayedSessionHeader();
 }
 
-// Re-reads a session's listener and paints the header pill when the session is the displayed one. A change made here,
+// Re-reads a session's places and paints the header pill when the session is the displayed one. A change made here,
 // in another tab, or by a move elsewhere reaches the pill this way.
 async function refreshDisplayedListener(sessionId) {
   if (sessionId !== composerTargetSession().id) return;
@@ -119,7 +136,7 @@ function reportListenerRefreshError(error) {
   showToast(error.message, true);
 }
 
-// renderSessionView announces the session before the engine mounts, and the header paints its listener place from it
+// renderSessionView announces the session before the engine mounts, and the header paints its listener places from it
 // there, so the header's height is final when the list is pinned.
 document.addEventListener('charliebot:session-header-seed', (event) => {
   setListenerHeader(event.detail.session);
@@ -196,11 +213,11 @@ function updateListenerPreview() {
     preview.textContent = '';
   }
   document.getElementById('listener-save-btn').disabled = parsed.kind !== 'ok' || listenerRequestPending;
-  document.getElementById('listener-remove-btn').disabled = listenerRequestPending;
 }
 
 function setListenerRequestPending(pending) {
   listenerRequestPending = pending;
+  if (listenerDialog !== null) fillListenerCards();
   updateListenerPreview();
 }
 
@@ -210,26 +227,39 @@ function showListenerError(text) {
   box.classList.toggle('hidden', text === '');
 }
 
-// The current listener card: the platform, the scope, the place's label, and a note while the session is archived.
-function fillListenerCard(listener, archived) {
-  const card = document.getElementById('listener-current');
-  card.classList.toggle('hidden', listener === null);
-  if (listener === null) return;
-  document.getElementById('listener-card-platform').innerHTML = Chat.platformBadgeHtml(listener.platform);
-  document.getElementById('listener-card-scope').textContent = listenerScopeText(listener.scope);
-  document.getElementById('listener-card-label').textContent = listener.label;
-  const note = document.getElementById('listener-card-archived');
-  note.classList.toggle('hidden', !archived);
-  note.textContent = LISTENER_ARCHIVED_TITLE + '. Reopen the session to resume.';
+// One card of the dialog: the platform, the scope, the place's label, its Remove, and a note while the session is
+// archived. A session with one place names it the current listener.
+function listenerCardHtml(listener, index, several, archived) {
+  const kind = several ? '' : '<span class="listener-card-kind">Current listener</span>';
+  const note = archived
+    ? '<div class="listener-card-note">' + escapeHtml(LISTENER_ARCHIVED_TITLE) + '. Reopen the session to resume.</div>'
+    : '';
+  return '<div class="listener-card"><div class="listener-card-text"><div class="listener-card-top">'
+    + Chat.platformBadgeHtml(listener.platform)
+    + '<span class="listener-card-scope">' + listenerScopeText(listener.scope) + '</span>' + kind + '</div>'
+    + '<div class="listener-card-label">' + escapeHtml(listener.label) + '</div>' + note + '</div>'
+    + '<button type="button" class="listener-btn danger"' + (listenerRequestPending ? ' disabled' : '')
+    + ' onclick="removeListenerDialog(' + index + ')">Remove</button></div>';
 }
 
-// Opens the dialog for one session, {id, name, listener, archived}: Add when it listens to no place, Edit when it does.
+// The dialog's cards, one per place; hidden for a session that listens to none.
+function fillListenerCards() {
+  const {listeners, archived} = listenerDialog;
+  const cards = document.getElementById('listener-current');
+  cards.classList.toggle('hidden', listeners.length === 0);
+  cards.innerHTML = listeners
+    .map((listener, index) => listenerCardHtml(listener, index, listeners.length > 1, archived))
+    .join('');
+}
+
+// Opens the dialog for one session, {id, name, listeners, archived}: Add when it listens to no place, Edit when it does.
 function openListenerDialog(session) {
-  listenerDialog = {id: session.id};
-  const editing = session.listener !== null;
-  document.getElementById('listener-modal-title').textContent = editing ? 'Edit listener' : 'Add listener';
+  listenerDialog = {id: session.id, listeners: session.listeners, archived: session.archived};
+  const editing = session.listeners.length > 0;
+  const title = session.listeners.length > 1 ? 'Edit listeners' : 'Edit listener';
+  document.getElementById('listener-modal-title').textContent = editing ? title : 'Add listener';
   document.getElementById('listener-modal-session').textContent = session.name;
-  fillListenerCard(session.listener, session.archived);
+  fillListenerCards();
   document.getElementById('listener-label-add').classList.toggle('hidden', editing);
   document.getElementById('listener-label-edit').classList.toggle('hidden', !editing);
   document.getElementById('listener-link').value = '';

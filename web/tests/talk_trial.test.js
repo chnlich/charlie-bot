@@ -147,7 +147,7 @@ test('a relay that a newer page took is not opened again', async () => {
     sleep: async () => { slept += 1; },
     random: Math.random,
     report: (error) => { throw error; },
-    ui: {showState: () => {}, line: () => {}, notice: () => {}},
+    ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
     ended: (reason) => ended.push(reason),
   }, 's');
   await client.start();
@@ -179,7 +179,7 @@ test('the front\'s answer stays one line when the person\'s line ends while it s
     sleep: async () => {},
     random: Math.random,
     report: (error) => { throw error; },
-    ui: {showState: () => {}, line: (speaker, text, id) => shown.set(id, `${speaker}: ${text}`), notice: () => {}},
+    ui: {showState: () => {}, line: (speaker, text, id) => shown.set(id, `${speaker}: ${text}`), notice: () => {}, looked: () => {}},
     ended: () => {},
   }, 's');
   await client.start();
@@ -221,7 +221,7 @@ test('a result cut off before half of it played is told once more', async () => 
     sleep: async () => {},
     random: Math.random,
     report: (error) => { throw error; },
-    ui: {showState: () => {}, line: () => {}, notice: () => {}},
+    ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
     ended: () => {},
   }, 's');
   const tick = async () => {
@@ -270,7 +270,7 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
       sleep: async () => {},
       random: Math.random,
       report: (error) => { throw error; },
-      ui: {showState: () => {}, line: (speaker, text) => shown.push(text), notice: () => {}},
+      ui: {showState: () => {}, line: (speaker, text) => shown.push(text), notice: () => {}, looked: () => {}},
       ended: () => {},
     }, 's');
     const serve = (content) => socket.onmessage({data: JSON.stringify({serverContent: content})});

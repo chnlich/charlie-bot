@@ -16,7 +16,7 @@ const TALK_TRIAL_MIC_STALL_MS = 2500;
 const TALK_TRIAL_SPAN_KEEP_MS = 15000;
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
-// report(error), ui {showState(key, line), line(speaker, text, id), notice(text)}, ended(reason).
+// report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
 function createTalkTrialClient(deps, sessionId) {
   const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`)},
     sessionId);
@@ -313,6 +313,8 @@ function createTalkTrialClient(deps, sessionId) {
       lookedAt = deps.now();
       looking = true;
       talkRequestJson(deps.fetchFn, '/api/voice/talk/trial/look', {method: 'POST'})
+        // An answer that arrives after the talk ended draws nothing.
+        .then((data) => { if (running) deps.ui.looked(data); })
         .catch(deps.report).finally(() => { looking = false; });
     }
     if (telling?.ended && !frontSpeaking()) told();

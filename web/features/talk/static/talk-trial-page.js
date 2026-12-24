@@ -73,6 +73,7 @@
     if (sentinel) sentinel.then((lock) => lock.release()).catch(report);
     sentinel = null;
     client = null;
+    window.talkTrialSide.show(null);
   }
 
   function end() {
@@ -98,7 +99,7 @@
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
       random: Math.random,
       report,
-      ui: {showState, line, notice},
+      ui: {showState, line, notice, looked: (data) => window.talkTrialSide.show(data)},
       ended: (reason) => {
         release();
         setRunning(false);

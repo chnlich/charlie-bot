@@ -60,7 +60,8 @@ function resolveFileServerUrl(href) {
 
 // ---------------------------------------------------------------------------
 // Missing file links — a file link whose target the server has nothing at is
-// marked where it appears. A wrong path shows up on the render rather than
+// marked where it appears, in its own style: the mark takes no width, so a late
+// probe answer moves no line. A wrong path shows up on the render rather than
 // on the click that fails. A 404 marks probed links. Retired prefixes are
 // marked by path. Other statuses and network errors leave probed links alone.
 // A link under the file-server prefix resolves to an absolute path. A package that owns a family of file links registers it:
@@ -103,37 +104,32 @@ function registerFileLinkFamily(family) {
   fileLinkFamilies.set(family.name, family);
 }
 
-// The marker's mark is the warning icon; the label follows it.
-function missingMarkerInnerHtml() {
-  return cbIcon('warning', 12) + ' ' + MISSING_FILE_MARKER_LABEL;
-}
-
-function buildMissingMarker() {
-  const marker = document.createElement('span');
-  marker.className = 'file-link-missing';
-  marker.title = MISSING_FILE_MARKER_TITLE;
-  marker.innerHTML = missingMarkerInnerHtml();
-  return marker;
-}
-
+// The marker of an artifact card's toolbar: the warning icon, then the label.
 function missingMarkerHtml() {
   return '<span class="file-link-missing" title="' + escapeHtml(MISSING_FILE_MARKER_TITLE) + '">'
-    + missingMarkerInnerHtml() + '</span>';
+    + cbIcon('warning', 12) + ' ' + MISSING_FILE_MARKER_LABEL + '</span>';
+}
+
+// A link in message text carries the mark itself: a class, and the reason as tooltip and screen-reader description.
+function markAsMissing(element) {
+  element.classList.add('file-link-broken');
+  element.title = MISSING_FILE_MARKER_TITLE;
+  element.setAttribute('aria-description', MISSING_FILE_MARKER_TITLE);
 }
 
 // One occurrence of a file link: the key its probe budget dedupes on. The key is the absolute
 // path for a link under the prefix, and the literal URL for a family link outside it. The
-// occurrence also carries the URL a probe would ask for, and where the marker goes. `end` is the
-// offset just past the link inside a text node, which is where that node has to be split.
-// Element carriers take the marker as a sibling instead.
-function fileServerOccurrence(href, node, kind, end) {
+// occurrence also carries the URL a probe would ask for, and what to mark: `range` is the
+// [start, end) span of the link inside the text of a text node or `code` element, and null
+// marks the whole element (an anchor).
+function fileServerOccurrence(href, node, range) {
   const url = resolveFileServerUrl(href);
   if (!url) return null;
   const pathname = url.pathname || '';
   const page = new URL(window.location.href);
   if (url.origin !== page.origin) return null;
   if (isRetiredFileServerPath(pathname)) {
-    return {key: 'retired:' + url.href, probeUrl: url.href, node: node, kind: kind, end: end, immediate: true};
+    return {key: 'retired:' + url.href, probeUrl: url.href, node: node, range: range, immediate: true};
   }
   const absPath = absolutePathFromServedPathname(pathname);
   if (absPath !== null) {
@@ -142,29 +138,29 @@ function fileServerOccurrence(href, node, kind, end) {
     for (const family of fileLinkFamilies.values()) {
       if (family.answersFor(pathname)) return null;
     }
-    return {key: absPath, probeUrl: url.href, node: node, kind: kind, end: end};
+    return {key: absPath, probeUrl: url.href, node: node, range: range};
   }
-  return familyOccurrence(url, node, kind, end);
+  return familyOccurrence(url, node, range);
 }
 
 // A link the prefix does not resolve can still name a file here when a family recognizes it. It
 // is probed at its literal URL. Only links that already name the page origin reach the family
 // check. A link on another host or port is left as written and unprobed because this server
 // would not answer for that origin.
-function familyOccurrence(url, node, kind, end) {
+function familyOccurrence(url, node, range) {
   const page = new URL(window.location.href);
   if (url.origin !== page.origin) return null;
   for (const family of fileLinkFamilies.values()) {
-    if (family.recognizes(url)) return {key: url.href, probeUrl: url.href, node: node, kind: kind, end: end};
+    if (family.recognizes(url)) return {key: url.href, probeUrl: url.href, node: node, range: range};
   }
   return null;
 }
 
-function collectFileServerOccurrences(out, text, node, kind) {
+function collectFileServerOccurrences(out, text, node) {
   if (!text) return;
   // One URL run can match several patterns (a scheme-full link under the prefix that a family
   // pattern also finds). The span key keeps such a run one occurrence, so neither its probe
-  // budget nor its marker is doubled.
+  // budget nor its mark is doubled.
   const claimed = new Set();
   const sources = [FILE_SERVER_LINK_SOURCE, RETIRED_FILE_SERVER_LINK_SOURCE];
   fileLinkFamilies.forEach(function(family) { sources.push(family.textSource); });
@@ -176,7 +172,7 @@ function collectFileServerOccurrences(out, text, node, kind) {
       const span = match.index + ':' + (match.index + href.length);
       if (claimed.has(span)) continue;
       claimed.add(span);
-      const occurrence = fileServerOccurrence(href, node, kind, match.index + href.length);
+      const occurrence = fileServerOccurrence(href, node, [match.index, match.index + href.length]);
       if (occurrence) out.push(occurrence);
     }
   });
@@ -218,44 +214,66 @@ function markMissingFileLinks(occurrences) {
 }
 
 function markOccurrencesMissing(occurrences) {
-  const textNodes = new Map();
+  const ranges = new Map();
   occurrences.forEach(function(occurrence) {
-    if (occurrence.kind === 'text') {
-      let group = textNodes.get(occurrence.node);
-      if (!group) {
-        group = [];
-        textNodes.set(occurrence.node, group);
-      }
-      group.push(occurrence);
+    if (occurrence.range === null) {
+      markAsMissing(occurrence.node);
       return;
     }
-    insertMissingMarkerAfter(occurrence.node);
+    let group = ranges.get(occurrence.node);
+    if (!group) {
+      group = [];
+      ranges.set(occurrence.node, group);
+    }
+    group.push(occurrence.range);
   });
-  textNodes.forEach(splitTextNodeAroundMarkers);
+  ranges.forEach(markTextRanges);
 }
 
-// The chat can be rebuilt (SPA session switch) while a probe is in flight, which leaves the
-// carrier detached. A marker on a detached node would never be seen, so there is nothing to do.
-function insertMissingMarkerAfter(node) {
-  const parent = node.parentNode;
-  if (!parent) return;
-  parent.insertBefore(buildMissingMarker(), node.nextSibling);
+// Wraps each range of the carrier's text in a marked span. A code block that still waits for its highlight has its
+// contents replaced by it (markdown-render.js), so its ranges are wrapped after that swap removes data-hl.
+function markTextRanges(spans, carrier) {
+  if (carrier.nodeType === Node.ELEMENT_NODE && carrier.hasAttribute('data-hl')) {
+    new MutationObserver(function(records, observer) {
+      observer.disconnect();
+      markTextRanges(spans, carrier);
+    }).observe(carrier, {attributeFilter: ['data-hl']});
+    return;
+  }
+  spans.sort(function(a, b) { return a[0] - b[0]; });
+  // Highlighted code spreads its text over several nodes, so each range is cut to the part each node holds.
+  const nodes = [];
+  (function collect(node) {
+    if (node.nodeType === Node.TEXT_NODE) nodes.push(node);
+    else Array.from(node.childNodes).forEach(collect);
+  })(carrier);
+  let offset = 0;
+  nodes.forEach(function(node) {
+    const text = node.nodeValue || '';
+    wrapTextNodeRanges(node, spans, offset);
+    offset += text.length;
+  });
 }
 
-// A text node carries no attribute to hang a marker off, so it is split just past each missing
-// link and the marker goes between the halves. Offsets ascend, so one pass rebuilds the node.
-function splitTextNodeAroundMarkers(occurrences, node) {
+// The chat can be rebuilt (SPA session switch) while a probe is in flight, which leaves the carrier detached. A node
+// with no parent is never seen, so there is nothing to do.
+function wrapTextNodeRanges(node, spans, offset) {
   const parent = node.parentNode;
-  if (!parent) return;
   const text = node.nodeValue || '';
   const pieces = document.createDocumentFragment();
   let cursor = 0;
-  occurrences.sort(function(a, b) { return a.end - b.end; });
-  occurrences.forEach(function(occurrence) {
-    pieces.appendChild(document.createTextNode(text.slice(cursor, occurrence.end)));
-    pieces.appendChild(buildMissingMarker());
-    cursor = occurrence.end;
+  spans.forEach(function(span) {
+    const start = Math.max(span[0] - offset, cursor);
+    const end = Math.min(span[1] - offset, text.length);
+    if (start >= end) return;
+    pieces.appendChild(document.createTextNode(text.slice(cursor, start)));
+    const mark = document.createElement('span');
+    markAsMissing(mark);
+    mark.appendChild(document.createTextNode(text.slice(start, end)));
+    pieces.appendChild(mark);
+    cursor = end;
   });
+  if (!parent || cursor === 0) return;
   pieces.appendChild(document.createTextNode(text.slice(cursor)));
   parent.replaceChild(pieces, node);
 }
@@ -269,7 +287,7 @@ function localPathOccurrence(href, node) {
   if (url.origin !== page.origin || isFileServerPath(url.pathname || '') || isRetiredFileServerPath(url.pathname || '')) {
     return null;
   }
-  return {key: 'local:' + url.href, probeUrl: url.href, node: node, kind: 'element', end: null};
+  return {key: 'local:' + url.href, probeUrl: url.href, node: node, range: null};
 }
 
 // Every message prose of a freshly rendered root: same-origin file-server links and local-path
@@ -281,7 +299,7 @@ function markFileLinks(root) {
     Array.from(prose.querySelectorAll('a[href]')).forEach(function(anchor) {
       const href = anchor.getAttribute('href') || '';
       const writtenHref = href;
-      const occurrence = fileServerOccurrence(href, anchor, 'element', null);
+      const occurrence = fileServerOccurrence(href, anchor, null);
       if (occurrence) occurrences.push(occurrence);
       else {
         const localOccurrence = localPathOccurrence(writtenHref, anchor);
@@ -289,13 +307,13 @@ function markFileLinks(root) {
       }
     });
     Array.from(prose.querySelectorAll('code')).forEach(function(code) {
-      collectFileServerOccurrences(occurrences, code.textContent || '', code, 'element');
+      collectFileServerOccurrences(occurrences, code.textContent || '', code);
     });
     (function scanPlainText(node) {
       if (!node) return;
       const type = node.nodeType;
       if (type === Node.TEXT_NODE) {
-        collectFileServerOccurrences(occurrences, node.nodeValue || '', node, 'text');
+        collectFileServerOccurrences(occurrences, node.nodeValue || '', node);
         return;
       }
       if (type === Node.ELEMENT_NODE) {

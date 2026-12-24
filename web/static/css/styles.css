@@ -363,10 +363,19 @@ body.resizing { cursor: col-resize; user-select: none; }
     overflow-y: auto;
 }
 #session-move-overlay .session-move-list { flex: 1; min-height: 8rem; }
-/* A file link the server found nothing at. Sits next to the link it belongs to, and reads as a
-   warning without hiding the link, which stays clickable. Its 22 px border box is 2 px taller than the
-   20 px line it sits in; the -2px top and bottom margins keep a marker that arrives after the first paint
-   from growing that line, so the rows below it do not move. */
+/* A link in message text the server found nothing at: red with a dashed underline, so shape and not color alone
+   tells it from a live link. It adds no box, so a mark that arrives after the first paint changes no line's width or
+   height. The link stays clickable. */
+.prose-msg .file-link-broken, .prose-msg .file-link-broken code {
+  color: #f87171;
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+}
+/* A marked code span inside a marked link draws the link's underline only. */
+.prose-msg .file-link-broken .file-link-broken { text-decoration-line: none; }
+/* The missing marker in an artifact card's toolbar. Its 22 px border box is 2 px taller than the 20 px line it sits
+   in; the -2px top and bottom margins keep a marker that arrives after the first paint from growing that line, so the
+   rows below it do not move. */
 .file-link-missing {
   display: inline-block;
   margin-top: -2px;

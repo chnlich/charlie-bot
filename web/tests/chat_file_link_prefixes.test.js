@@ -13,8 +13,7 @@ const test = require('node:test');
 const {
   PAGE_URL,
   ARTIFACT_ABS,
-  TEXT_NODE,
-  MARKER_CLASS,
+  CARD_MARKER_CLASS,
   FakeText,
   anchor,
   inlineCode,
@@ -105,7 +104,7 @@ test('a missing-prefix path in an anchor is marked and stays clickable', async (
   assert.deepEqual(requests, [{url: 'https://charliebot.example' + href, method: 'HEAD'}]);
   const markers = markersIn(prose);
   assert.equal(markers.length, 1);
-  assert.equal(link.nextSibling, markers[0], 'the marker sits at the occurrence');
+  assert.equal(markers[0], link, 'the link itself carries the mark');
   assert.equal(link.getAttribute('href'), href, 'the anchor is left clickable');
 });
 
@@ -119,7 +118,8 @@ test('a foreign-root path in inline code is marked', async () => {
   assert.equal(requests.length, 1);
   assert.equal(requests[0].method, 'HEAD');
   assert.equal(markersIn(prose).length, 1);
-  assert.equal(code.nextSibling, markersIn(prose)[0]);
+  assert.equal(markersIn(prose)[0].textContent, '/absolute_filepath/lustre/fsw/runs/step100/trace.json');
+  assert.equal(markersIn(prose)[0].parentNode, code);
 });
 
 test('a missing path in prose text is marked at the occurrence, splitting the text node', async () => {
@@ -131,10 +131,9 @@ test('a missing path in prose text is marked at the occurrence, splitting the te
 
   const markers = markersIn(prose);
   assert.equal(markers.length, 1);
-  const before = markers[0].parentNode.childNodes[markers[0].parentNode.childNodes.indexOf(markers[0]) - 1];
-  assert.equal(before.nodeType, TEXT_NODE);
-  assert.ok(before.nodeValue.endsWith(missing), 'the split lands just past the link');
-  assert.equal(prose.textContent.indexOf('if you want them.') !== -1, true, 'the rest of the sentence survives');
+  assert.equal(markers[0].textContent, missing, 'the mark covers the path and nothing else');
+  assert.equal(prose.textContent, 'the numbers are at ' + missing + ' if you want them.',
+    'the mark adds no text to the sentence');
 });
 
 test('a wrong artifact filename is marked on its card, by the fetch the expand already makes', async () => {
@@ -149,7 +148,7 @@ test('a wrong artifact filename is marked on its card, by the fetch the expand a
   await context.Chat.expandArtifactCard(card);
 
   assert.equal(requests.length, 1, 'the card fetch is the only request');
-  assert.match(card.querySelector('.html-artifact-toolbar').innerHTML, new RegExp(MARKER_CLASS));
+  assert.match(card.querySelector('.html-artifact-toolbar').innerHTML, new RegExp(CARD_MARKER_CLASS));
 });
 
 test('a target the server has adds no marking', async () => {
@@ -322,7 +321,7 @@ test('an unrecognized-prefix artifact link on this host is probed at its literal
   assert.deepEqual(requests, [{url: href, method: 'HEAD'}]);
   const markers = markersIn(prose);
   assert.equal(markers.length, 1);
-  assert.equal(link.nextSibling, markers[0], 'the marker sits at the occurrence');
+  assert.equal(markers[0], link, 'the link itself carries the mark');
   assert.equal(link.getAttribute('href'), href, 'the anchor is left clickable');
 });
 
@@ -406,10 +405,8 @@ test('an unrecognized-prefix artifact URL in prose text is probed and marked at 
   assert.deepEqual(requests, [{url: href, method: 'HEAD'}]);
   const markers = markersIn(prose);
   assert.equal(markers.length, 1);
-  const before = markers[0].parentNode.childNodes[markers[0].parentNode.childNodes.indexOf(markers[0]) - 1];
-  assert.equal(before.nodeType, TEXT_NODE);
-  assert.ok(before.nodeValue.endsWith(href), 'the split lands just past the link');
-  assert.equal(prose.textContent.indexOf('if you need it.') !== -1, true, 'the rest of the sentence survives');
+  assert.equal(markers[0].textContent, href, 'the mark covers the URL and nothing else');
+  assert.equal(prose.textContent, 'the page is at ' + href + ' if you need it.', 'the mark adds no text');
 });
 
 test('an unrecognized-prefix artifact URL in inline code is probed and marked', async () => {
@@ -423,7 +420,7 @@ test('an unrecognized-prefix artifact URL in inline code is probed and marked', 
   assert.deepEqual(requests, [{url: href, method: 'HEAD'}]);
   const markers = markersIn(prose);
   assert.equal(markers.length, 1);
-  assert.equal(code.nextSibling, markers[0], 'the code carrier takes the marker as a sibling');
+  assert.equal(markers[0].parentNode, code, 'the mark sits inside the code carrier');
 });
 
 test('a scheme-full known-prefix run carrying /artifacts/ is collected once and probed once', async () => {

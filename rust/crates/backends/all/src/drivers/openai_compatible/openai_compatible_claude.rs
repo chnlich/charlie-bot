@@ -48,6 +48,7 @@ pub fn backend(
 mod tests {
 
   use super::*;
+  use charliebot_services::backend::AgentBackend;
 
   #[test]
   fn each_constructor_check_names_its_missing_input() {
@@ -91,8 +92,7 @@ mod tests {
       SessionCgroupConfig::disabled(),
     )
     .unwrap();
-    let env = charliebot_services::backend::AgentBackend::prepare_env(&backend, Default::default())
-      .unwrap();
+    let env = AgentBackend::prepare_env(&backend, Default::default()).unwrap();
     assert_eq!(env["ANTHROPIC_BASE_URL"], "http://localhost:8000/proxy");
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "charliebot-key");
     assert_eq!(env["ANTHROPIC_MODEL"], "nvidia/GLM-5.2-NVFP4");

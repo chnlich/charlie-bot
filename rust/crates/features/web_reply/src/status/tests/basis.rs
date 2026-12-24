@@ -6,7 +6,7 @@ use std::fs;
 use axum::http::StatusCode;
 use charliebot_core::home::memory_entries_dir;
 use charliebot_store::metadata::UtcDateTime;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use super::*;
 use crate::basis::{mark_recheck, mark_recheck_item, refuse_missing_basis};
@@ -109,7 +109,7 @@ async fn a_rule_file_newer_than_since_is_marked_and_the_stored_item_is_untouched
     context: Some("Waits on memory/entries/policy/rules.md:1 for the rule.".to_string()),
     link: Some(home.decision_link()),
     kind: None,
-    since: Some(UtcDateTime::from(OffsetDateTime::now_utc() - time::Duration::hours(1))),
+    since: Some(UtcDateTime::from(OffsetDateTime::now_utc() - Duration::hours(1))),
     since_exact: Some(true),
   };
   let row = || json!({"item_id": waiting_id::item_id(&item), "text": "Pick a layout"});
@@ -128,7 +128,7 @@ async fn a_rule_file_newer_than_since_is_marked_and_the_stored_item_is_untouched
   assert_eq!(derived["stale_rule_files"], json!(["memory/entries/policy/rules.md"]));
 
   let since_later = WaitingItem {
-    since: Some(UtcDateTime::from(OffsetDateTime::now_utc() + time::Duration::hours(1))),
+    since: Some(UtcDateTime::from(OffsetDateTime::now_utc() + Duration::hours(1))),
     ..item.clone()
   };
   let mut unmarked = json!({"waiting": [row()]});

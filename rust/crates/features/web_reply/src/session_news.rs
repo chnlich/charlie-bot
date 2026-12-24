@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::num::NonZero;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -19,6 +20,7 @@ use charliebot_services::session_news::{NewsReply, SessionNews};
 use charliebot_store::Store;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use serde_json::Value;
+use time::OffsetDateTime;
 
 use crate::status::open_items::open_items;
 
@@ -91,7 +93,7 @@ fn read_replies(
       position: kept.positions.get(&meta.id).copied(),
     })
     .collect();
-  let readers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(READERS);
+  let readers = std::thread::available_parallelism().map_or(1, NonZero::get).min(READERS);
   let per_reader = followed.len().div_ceil(readers).max(1);
   let read: Vec<Moved> = std::thread::scope(|scope| {
     let handles: Vec<_> = followed
@@ -143,9 +145,7 @@ fn read_log(
     return Ok(None);
   }
   // A log unchanged since the asked time holds no such reply: its position starts at its end.
-  if appended_from.is_none()
-    && UtcDateTime::from(time::OffsetDateTime::from(stat.modified()?)) < since
-  {
+  if appended_from.is_none() && UtcDateTime::from(OffsetDateTime::from(stat.modified()?)) < since {
     return Ok(Some((Position { inode, offset: size }, Vec::new())));
   }
   let mut file =
@@ -244,6 +244,7 @@ fn reply_of(line: &[u8]) -> Option<(UtcDateTime, String)> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::OpenOptions;
   use std::io::Write;
 
   use charliebot_services::host_row::{HostLoginRow, RowState};
@@ -340,7 +341,7 @@ mod tests {
     let path = home.features.store.chat_events_path("a");
     let line = reply("2026-01-05T00:00:00Z", "third").to_string();
     let (head, tail) = line.split_at(line.len() / 2);
-    let mut log = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let mut log = OpenOptions::new().append(true).open(path).unwrap();
     log.write_all(head.as_bytes()).unwrap();
     assert_eq!(texts(read(&reader, &home, "2026-01-02T00:00:00Z").await), ["first", "second"]);
     writeln!(log, "{tail}").unwrap();

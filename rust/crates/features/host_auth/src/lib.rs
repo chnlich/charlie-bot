@@ -88,8 +88,8 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_services::RuntimeHooks;
   use charliebot_services::hooks::Phase;
+  use charliebot_services::{Late, RuntimeHooks};
 
   use super::*;
 
@@ -97,9 +97,7 @@ mod tests {
   fn register_mounts_the_router_starts_the_service_and_lists_the_card() {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.host_auth", |hooks| {
-        register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("features.host_auth", |hooks| register(hooks, &Late::default()))
       .expect("the package registers");
     assert_eq!(registry.routers().len(), 1);
     let services = registry.services_in(Phase::Ready);

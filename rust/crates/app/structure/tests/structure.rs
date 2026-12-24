@@ -1523,6 +1523,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::merge_base_args` or `charliebot_core::git::ancestry_args`.",
   },
   OwnerRow {
+    name: "merge-tree",
+    owner: "runtime/tasks",
+    hint: "`git merge-tree` runs in `land::merge_check::merge_tree` of `runtime/tasks`.",
+  },
+  OwnerRow {
     name: "data",
     owner: "runtime/store",
     hint: "Use `charliebot_store::layout::data_dir`.",

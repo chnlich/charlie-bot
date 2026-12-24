@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CREDENTIALS_FILE};
+use nix::unistd::User;
 use serde_json::Value;
 use walkdir::WalkDir;
 
 /// The values of the generating host that a file must not carry, each with its kind: the login name, the home path, the
 /// host name, and the session id in the environment. A value the host does not hold is left out.
 pub(crate) fn generating_host_values() -> Result<Vec<(&'static str, String)>> {
-  let login = nix::unistd::User::from_uid(nix::unistd::getuid())?
+  let login = User::from_uid(nix::unistd::getuid())?
     .ok_or_else(|| anyhow!("the generating host has no login name for this user"))?;
   let host = charliebot_core::hostname::os_name()?.to_string_lossy().into_owned();
   let home = std::env::var("HOME")?;

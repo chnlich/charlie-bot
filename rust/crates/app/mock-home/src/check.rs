@@ -396,6 +396,7 @@ mod tests {
   use axum::http::{StatusCode, Uri};
   use axum::{Json, Router};
   use serde_json::json;
+  use tokio::sync::oneshot::Sender;
 
   use super::*;
   use crate::manifest::ManifestCronTask;
@@ -679,7 +680,7 @@ mod tests {
   /// own, and the server stops when the value drops.
   struct FakeServer {
     url: String,
-    _stop: tokio::sync::oneshot::Sender<()>,
+    _stop: Sender<()>,
   }
 
   impl FakeServer {
@@ -690,8 +691,7 @@ mod tests {
       let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
       let routes = Arc::new(routes);
       std::thread::spawn(move || {
-        let runtime =
-          tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+        let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
         runtime.block_on(async move {
           let listener = tokio::net::TcpListener::from_std(listener).expect("a tokio listener");
           let app = Router::new().fallback(move |uri: Uri| {

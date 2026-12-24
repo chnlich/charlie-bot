@@ -353,6 +353,9 @@ pub fn items(log: &Path, seed: &Path, lab: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::{File, FileTimes};
+  use std::time::SystemTime;
+
   use super::*;
 
   /// Two trials of one seed differ in times, fresh ids, pids, durations and trial paths; the digests hide exactly that.
@@ -373,9 +376,9 @@ mod tests {
     )
     .expect("meta");
     let stamp = lab.path().join("stamp");
-    std::fs::File::create(&stamp)
+    File::create(&stamp)
       .expect("stamp")
-      .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+      .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
       .expect("set stamp before trial files");
 
     let digest_of = |fresh: &str, pid: u32| {

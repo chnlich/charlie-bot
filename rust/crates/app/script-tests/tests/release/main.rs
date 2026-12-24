@@ -1210,9 +1210,7 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
   assert_eq!(run.code, 0, "{}", run.describe());
   // The log directory keeps the stage logs and the artifact's checksums, and no binary.
   let names = world.log_names();
-  for name in
-    ["download.log", "units.log", "install.log", "prune.log", "release-logs.log", "sha256sums.txt"]
-  {
+  for name in ["download.log", "units.log", "install.log", "prune.log", "sha256sums.txt"] {
     assert!(names.contains(&name.to_string()), "the log directory lacks {name}: {names:?}");
   }
   for name in ["charliebot", "charliebot-server", "artifact"] {
@@ -1222,12 +1220,6 @@ fn test_a_passing_run_keeps_no_binary_in_the_log_directory_and_removes_the_artif
   assert_eq!(
     copied,
     fs::read_to_string(world.artifact.join("sha256sums.txt")).expect("the artifact checksums")
-  );
-  assert!(
-    fs::read_to_string(world.stage_log("release-logs.log"))
-      .unwrap()
-      .contains("release_logs\t/synthetic/log"),
-    "the release log cleanup candidates are recorded before the stage completes"
   );
   // The artifact temporary directory is gone.
   assert!(

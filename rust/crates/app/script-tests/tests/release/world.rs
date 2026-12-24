@@ -478,10 +478,7 @@ pub fn workflow_runs_json(runs: &[(i64, &str, &str, Option<&str>)]) -> String {
 /// verifies.
 fn install_artifacts(artifact: &Path) {
   let binaries = [
-    (
-      "charliebot",
-      "#!/usr/bin/env bash\nif [ \"$1 $2 $3\" = \"disk-sweep release-logs --apply\" ]; then\n  printf 'release_logs\\t/synthetic/log\\t0\\tcandidate\\tunchanged-168h\\n'\n  exit 0\nfi\nexit 1\n",
-    ),
+    ("charliebot", "#!/usr/bin/env bash\nexit 1\n"),
     ("charliebot-server", "fake server binary\n"),
   ];
   let mut checksums = String::new();

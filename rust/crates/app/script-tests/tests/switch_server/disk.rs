@@ -157,28 +157,6 @@ fn test_session_rbytes_table_names_a_missing_io_stat_and_reads_proc_instead() {
   assert!(!run.stdout.contains("charliebot-sess-bbbb\tio.stat\t0"), "{}", run.describe());
 }
 
-#[test]
-#[ignore = "integration"]
-fn test_switch_records_session_reads_before_the_stop_and_after_the_new_server_is_ready() {
-  let mut world = World::new();
-  world.write_session_cgroup("charliebot-sess-cccc", 4096);
-  let pid = world.spawn_live();
-
-  let run = world.switch_forward(pid, "", ":");
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let logged = world.report(&run);
-  let before =
-    "session reads before the old server stops: charliebot-sess-cccc 4096 bytes from io.stat";
-  let after =
-    "session reads after the new server is ready: charliebot-sess-cccc 4096 bytes from io.stat";
-  assert!(logged.contains(before), "{logged}");
-  assert!(logged.contains(after), "{logged}");
-  let stopped = logged.find("old server stopped").unwrap_or_else(|| panic!("{logged}"));
-  assert!(logged.find(before).expect("the before record") < stopped, "{logged}");
-  assert!(stopped < logged.find(after).expect("the after record"), "{logged}");
-}
-
 /// A sampler's exit code reaches the preflight: a sampler that cannot read the disk fails it instead of waiting.
 #[test]
 #[ignore = "integration"]

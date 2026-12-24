@@ -18,16 +18,21 @@
 # the clone holds the old commit until the move. With --config FILE the target checks a home view with FILE as
 # config.yaml, while the old release checks the unchanged home. After the stop the switch backs up config.yaml, logs
 # the backup path and installs FILE; a switch back restores that backup before checking the old release.
-# Before it stops the old server, the target's `switch-helper prewarm-checkpoints` builds the live home's fact
-# checkpoints under CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s): a timeout or failure is logged and the switch goes on. The
-# switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
+# The preflight's order: the clone checks, the release checksums and the helper binary come first. Then the target's
+# `switch-helper prewarm-checkpoints`, which builds the live home's fact checkpoints under
+# CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s), and the disk gate start, and run beside the remaining checks: check A, the
+# fetch, the cron prompt check, the backend check, the live-run scan, the launcher and weight controller checks, and
+# the two config checks, which run side by side. The gate's verdict is read last, before `preflight passed`. The switch
+# waits for the prewarm before it stops anything; a timeout or failure of the prewarm is logged and the switch goes on.
+# The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
 # reads it back, probes a turn and checks a delegation. A refusal changes nothing and exits 1 with the refusing
 # release's text, except that a missing helper binary exits 2 (below). The switch
 # runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server ends the master turn that
 # started this command, and a kill of that command's process group, process tree or cgroup must not stop the switch.
-# The command prints the log path, waits for the verdict and exits with it: 0 when the readback, the probe turn and the
-# delegation check passed, whatever their cleanup left (the final line names each leftover); 2 when a check failed on
+# The command prints the log path, waits for the verdict and exits with it, after the live capture stage: 0 when the
+# readback, the probe turn and the delegation check passed, whatever their cleanup left (the final line names each
+# leftover); 2 when a check failed on
 # the server's side and the switch switched back, so the previous
 # implementation serves again; 3 when the switch back failed too, and the log ends with the state the server is in, and
 # with the old release's refusal text when that is the cause; 4 when the switch completed but a recorded run died
@@ -41,7 +46,8 @@
 # commit keeps its captures and verdicts. Neither is a server fault. 8 when every commit's captures passed but the live
 # judge waits for a live run, because the switch runs under a run that has ended: the live server refuses that run's
 # token. The new release keeps serving, nothing is switched back, and the log names the command the waking run runs
-# (`pending-judge.txt` in the stage directory). A recorded run that died during the switch exits 4 instead.
+# (`pending-judge.txt` in the stage directory), and logs a second line that starts `SWITCH COMPLETE, LIVE JUDGE PENDING`.
+# A recorded run that died during the switch exits 4 instead. Codes 4, 7 and 8 all follow a `SWITCH COMPLETE` line.
 #
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
 # selected or the server stops. Check A (the prior switch accounted for every run) is scripts/switch/prior-check.sh,
@@ -70,8 +76,11 @@
 # cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
 # no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is named in a warning and in the final line.
 #
-# After the checks pass and before it reports SWITCH COMPLETE, the forward switch runs the live capture stage,
-# `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. The stage captures the live page of each `View:` trailer a commit
+# The forward switch reports SWITCH COMPLETE once the readback, the probe turn, the delegation check and the skill
+# sync are done. It then frees the host release lock, so the next release or switch starts at once, and runs the live
+# capture stage, `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. A switch that starts during a stage restarts the
+# server under it, and the stage redoes each call that the restart interrupted against the newer release, which holds
+# these commits too (scripts/live-capture.sh, "A restart during the stage"). The stage captures the live page of each `View:` trailer a commit
 # carries at every window size, from the new server on 127.0.0.1, and judges each commit whose captures all pass. A
 # `View (not-found):` trailer is neither captured nor judged: its commit fails `not-visible` when the live server does
 # not know its session. A commit fails on its own: a view the live server does not resolve, a capture that is not the
@@ -154,8 +163,7 @@
 # The disk preflight reads files only. It samples the root disk's read rate and waits while the rate stays above the
 # threshold, up to the bound, logging why it waits. A quiet disk proceeds at once. On timeout the switch exits 1 with
 # the old server untouched, and the log names the heaviest session cgroups and processes over the last sample with
-# their bytes. Every switch also logs each charliebot-sess-* cgroup's read bytes before the old server stops and after
-# the new server is ready. The threshold and bound are the 40 MB/s and 15 min the switch runbook has used live: the
+# their bytes. The threshold and bound are the 40 MB/s and 15 min the switch runbook has used live: the
 # findings' 20 MB/s over 60 s sits inside the quiet tail of the 2026-10-29 incident (0.1-25 MB/s), where it would keep
 # waiting after the reader ended, while 40 MB/s leaves at least 85 MB/s of the 125 MB/s volume for the boot's reads.
 # A switch back skips the gate: the previous release starts from a page cache the new release's start has just filled,
@@ -298,7 +306,35 @@ while [ $# -gt 0 ]; do
 done
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: $*"; }
-fail() { log "preflight failed: $*"; exit 1; }
+fail() { stop_background; log "preflight failed: $*"; exit 1; }
+
+# The disk gate and the prewarm run beside the preflight's checks. A switch that ends early stops them.
+GATE_PID=""
+PREWARM_PID=""
+PREWARM_OUT=""
+stop_background() {
+  [ -z "$GATE_PID" ] || kill "$GATE_PID" 2> /dev/null
+  if [ -n "$PREWARM_PID" ]; then
+    kill "$PREWARM_PID" 2> /dev/null
+    rm -f "$PREWARM_OUT"
+  fi
+  GATE_PID=""
+  PREWARM_PID=""
+}
+
+# free_release_lock: the switch is over once the new release is proven, so the capture stage that follows holds no
+# release lock. Closing the lock's descriptor frees the flock before this process exits.
+free_release_lock() {
+  local lock fd
+  release_lock_release
+  RELEASE_LOCK_MINE=0
+  lock="$(readlink -f "$RELEASE_LOCK_FILE")"
+  for fd in /proc/$$/fd/*; do
+    [ "$(readlink "$fd")" = "$lock" ] || continue
+    fd=${fd##*/}
+    exec {fd}>&-
+  done
+}
 
 # lab_mark NAME: one timestamped stage boundary for the release lab, which sets CHARLIEBOT_SWITCH_LAB_MARKS to time the
 # lab_mark points: the preflight, the disk gate, the stop and the start. A switch without the variable logs no lab_mark.
@@ -363,12 +399,25 @@ helper() {
   "$HELPER_BIN" switch-helper "$@"
 }
 
-# prewarm_checkpoints: the target builds the live home's current-version fact checkpoints while the old server still
-# serves, so the new boot reads only each log's tail. A timeout or failure changes only the boot's time.
-prewarm_checkpoints() {
+# prewarm_start: the target starts to build the live home's current-version fact checkpoints while the old server still
+# serves, so the new boot reads only each log's tail. The preflight starts it, so the build runs beside the checks.
+prewarm_start() {
+  [ -z "$PREWARM_PID" ] || return 0
   helper_binary
+  PREWARM_OUT="$(mktemp)" || die "cannot make a file for the prewarm's output"
+  timeout "$PREWARM_WAIT_S" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" > "$PREWARM_OUT" 2>&1 &
+  PREWARM_PID=$!
+}
+
+# prewarm_checkpoints: waits for the prewarm before the old server stops, and starts it when nothing has. A timeout or
+# failure changes only the boot's time.
+prewarm_checkpoints() {
+  prewarm_start
   local out rc=0
-  out="$(timeout "$PREWARM_WAIT_S" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" 2>&1)" || rc=$?
+  wait "$PREWARM_PID" || rc=$?
+  out="$(<"$PREWARM_OUT")"
+  rm -f "$PREWARM_OUT"
+  PREWARM_PID=""
   case "$rc" in
     0) log "prewarm checkpoints: $out" ;;
     124) log "prewarm checkpoints: no finish within ${PREWARM_WAIT_S}s; the switch goes on" ;;
@@ -1457,34 +1506,6 @@ wait_for_quiet_disk() {
   done
 }
 
-# record_session_reads LABEL: logs each charliebot-sess-* cgroup's read bytes at one moment of the switch. A cgroup
-# without io.stat is logged with the missing path and its source instead, and the final line says the accounting was
-# degraded. The return status reports that degradation; a caller records it without failing the switch.
-record_session_reads() {
-  local label=$1 dir name source bytes detail rc=0
-  dir="$(mktemp -d)" || {
-    log "session reads $label: cannot make a work directory"
-    return 1
-  }
-  session_rbytes_table > "$dir/table" || rc=1
-  if [ -s "$dir/table" ]; then
-    while IFS=$'\t' read -r name source bytes detail; do
-      if [ -n "$detail" ]; then
-        log "session reads $label: $name $bytes bytes from $source ($detail)"
-      else
-        log "session reads $label: $name $bytes bytes from $source"
-      fi
-    done < "$dir/table"
-  else
-    log "session reads $label: no charliebot-sess-* cgroups"
-  fi
-  [ "$rc" -eq 0 ] \
-    || log "session reads $label:" \
-      "io.stat is missing for at least one cgroup; each row names the path and the source read instead"
-  rm -rf "$dir"
-  return "$rc"
-}
-
 # dry_run_disk: the disk preflight's readings without a switch: the sampled root-disk read rate and the per-session
 # rbytes table. It stops nothing and changes nothing.
 dry_run_disk() {
@@ -1567,6 +1588,14 @@ preflight() {
   (cd "$RELEASE_DIR" && sha256sum -c sha256sums.txt) || fail "$RELEASE_DIR does not match its sha256sums.txt"
   helper_binary
   config_prepare || fail "cannot prepare --config $CONFIG_FILE"
+  # The prewarm and the disk gate need no other check's result, so they start here and run beside the checks below.
+  # The gate's verdict is read before `preflight passed`.
+  prewarm_start
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    lab_mark gate_start
+    wait_for_quiet_disk &
+    GATE_PID=$!
+  fi
   # A back run continues the forward switch that it reverts, whose runs its own readback adopts: check A reads that
   # switch's runs as a prior switch's, which the forward switch's failed readback left unaccounted.
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
@@ -1621,25 +1650,42 @@ preflight() {
   fi
   PANE_PID="$(tm display-message -p -t "$PANE" '#{pane_pid}' 2> /dev/null)" || fail "no tmux pane $PANE"
   WANT="rust $TARGET_RELEASE"
-  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
-    lab_mark gate_start
-    wait_for_quiet_disk \
-      || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
-        "the heaviest readers are the lines above"
-    lab_mark gate_end
-  fi
-  # Each release checks its own config and source tree before the old server stops.
-  local refusal
-  refusal="$(helper config-check "$REPO_ROOT" "$TARGET_SHA" "$TARGET_HOME" "$RELEASE_DIR/charliebot-server")" \
-    || fail "--check-config of $TARGET_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
-  log "config check: rust $TARGET_SHA accepts $HOME_DIR"
+  # Each release checks its own config and source tree before the old server stops. The two checks run side by side.
   # A back run's old release is the one it stops only to fail over, so the serving release's check of the home is the
   # forward switch's check, not the back run's: the forward switch restored the backup this run reads.
+  local checks target_pid old_pid="" target_rc=0 old_rc=0 refusal
+  checks="$(mktemp -d)" || fail "cannot make a temporary directory for the config checks"
+  helper config-check "$REPO_ROOT" "$TARGET_SHA" "$TARGET_HOME" "$RELEASE_DIR/charliebot-server" \
+    > "$checks/target" &
+  target_pid=$!
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
-    refusal="$(helper config-check "$REPO_ROOT" "$OLD_SHA" "$HOME_DIR" \
-      "$RELEASES_DIR/$PREV_CURRENT/charliebot-server")" \
-      || fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+    helper config-check "$REPO_ROOT" "$OLD_SHA" "$HOME_DIR" "$RELEASES_DIR/$PREV_CURRENT/charliebot-server" \
+      > "$checks/old" &
+    old_pid=$!
+  fi
+  wait "$target_pid" || target_rc=$?
+  [ -z "$old_pid" ] || wait "$old_pid" || old_rc=$?
+  if [ "$target_rc" -ne 0 ]; then
+    refusal="$(<"$checks/target")"
+    rm -rf "$checks"
+    fail "--check-config of $TARGET_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+  fi
+  log "config check: rust $TARGET_SHA accepts $HOME_DIR"
+  if [ -n "$old_pid" ]; then
+    if [ "$old_rc" -ne 0 ]; then
+      refusal="$(<"$checks/old")"
+      rm -rf "$checks"
+      fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+    fi
     log "config check: $OLD_IMPL accepts $HOME_DIR at $OLD_SHA"
+  fi
+  rm -rf "$checks"
+  if [ -n "$GATE_PID" ]; then
+    wait "$GATE_PID" \
+      || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
+        "the heaviest readers are the lines above"
+    GATE_PID=""
+    lab_mark gate_end
   fi
   log "preflight passed: $OLD_IMPL -> $WANT; clone at $OLD_SHA; pane $PANE; port $PORT"
 }
@@ -1767,33 +1813,37 @@ switch_forward() {
   scan_home || die "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || die "live work appeared after the preflight: ${BLOCKERS//$'\n'/; }"
   log "recorded $(wc -l < "$RUNS_FILE") live run(s) in $RUNS_FILE"
-  record_session_reads "before the old server stops" || true
   prewarm_checkpoints
   switch_move
-  record_session_reads "after the new server is ready" || true
   serving "$WANT" || die "the new server failed its readback"
   adopted || die "a live run was not adopted"
   post_ready_checks
   sync_skills
+  local head summary
+  head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
+  summary="$(cleanup_summary)$(skill_sync_summary)"
+  if [ "$DIED_RUNS" -gt 0 ]; then
+    log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head; $summary"
+  else
+    log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $summary"
+  fi
+  free_release_lock
   live_capture_stage
   local capture_rc=$?
   if [ "$capture_rc" -ne 0 ] && [ "$capture_rc" -ne 8 ]; then
-    log "live capture stage failed; the new release keeps serving, nothing is switched back; $(cleanup_summary)$(skill_sync_summary)"
+    log "live capture stage failed; the new release keeps serving, nothing is switched back; $summary"
     exit 7
   fi
-  local head
-  head="$(git -C "$REPO_ROOT" rev-parse --short HEAD)"
   if [ "$DIED_RUNS" -gt 0 ]; then
-    log "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: $WANT serves port $PORT; clone at $head;" \
-      "$(cleanup_summary)$(skill_sync_summary)"
+    log "live capture stage done; a recorded run died during the switch; $summary"
     exit 4
   fi
   if [ "$capture_rc" -eq 8 ]; then
     log "SWITCH COMPLETE, LIVE JUDGE PENDING: $WANT serves port $PORT; clone at $head;" \
-      "the judge waits for a live run; $(cleanup_summary)$(skill_sync_summary)"
+      "the judge waits for a live run; $summary"
     exit 8
   fi
-  log "SWITCH COMPLETE: $WANT serves port $PORT; clone at $head; $(cleanup_summary)$(skill_sync_summary)"
+  log "live capture stage done: $WANT serves port $PORT; $summary"
   exit 0
 }
 
@@ -1801,7 +1851,7 @@ run_detached() {
   LOG=$DETACHED_LOG
   RUNS_FILE="${LOG%.log}.runs"
   WORK="$(mktemp -d)"
-  trap 'rm -rf "$WORK"; release_lock_release' EXIT
+  trap 'stop_background; rm -rf "$WORK"; release_lock_release' EXIT
   release_lock_take switch-server.sh "$TARGET_SHA" || exit 1
   RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"
   lab_mark switch_start

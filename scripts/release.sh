@@ -48,10 +48,8 @@
 #   prune      keeps the KEPT_VERSIONS most recently installed version directories, the one just installed among
 #              them, and the one `current` names; deletes the other version directories and prints each deletion to
 #              the prune log. A deleted version re-releases with `scripts/release.sh <commit>` while CI keeps its
-#              artifact for 30 days;
-#   release-logs runs the installed CLI's disk_sweep `release_logs` selector, writes its candidates to the stage log,
-#              then removes only logs past the 7-day line that are not among the newest five, `current`, rollback or
-#              in-use evidence.
+#              artifact for 30 days.
+# The script removes no release log: the daily disk_sweep's `release_logs` class does, off the release's path.
 #
 # The release checks live on the switch, not here: scripts/switch-server.sh runs every check that needs no model
 # before it stops the old server, and reads the new server back, probes a turn and checks a delegation once it is
@@ -317,8 +315,6 @@ run_stage download stage_download
 run_stage units stage_units
 run_stage install stage_install
 run_stage prune stage_prune
-run_stage release-logs env CHARLIEBOT_RELEASES_DIR="$RELEASES_DIR" CHARLIEBOT_RELEASE_LOG_DIR="$LOG_ROOT" \
-  "$RELEASES_DIR/$COMMIT/charliebot" disk-sweep release-logs --apply
 
 echo "release: installed $RELEASES_DIR/$COMMIT"
 echo "release: switch with: scripts/switch-server.sh rust $COMMIT"

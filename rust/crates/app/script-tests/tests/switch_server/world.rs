@@ -764,7 +764,7 @@ serving() { :; }
 probe_turn() { :; }
 delegation_check() { :; }
 live_capture_stage() { :; }
-record_session_reads() {
+prewarm_checkpoints() {
   if [ "$GAP_START" = during_rescan ]; then
     touch "$GAP_TRIGGER"
   else

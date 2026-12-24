@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::off_worker::off_worker;
 
 use crate::StoreResult;
 use crate::lock::lock;
@@ -118,17 +119,32 @@ impl AppendSyncs {
   /// Tickets that resolve once every line appended before this call is on disk.
   pub(crate) fn barrier(&self) -> Vec<SyncTicket> {
     let files = lock(&self.files, "append sync registry");
-    files
-      .values()
-      .filter_map(|file| {
-        let mut state = lock(&file.state, "append sync state");
-        state.draining.then(|| {
-          let (sender, receiver) = channel();
-          state.pending.push_back(sender);
-          SyncTicket { receiver }
-        })
-      })
-      .collect()
+    files.values().filter_map(file_barrier).collect()
+  }
+
+  /// The ticket that resolves once every line appended to `path` so far has a sync result, or none when the file
+  /// has no deferred appends pending. A caller that replaces the file waits on it first, so no rollback of the old
+  /// content can land on the new file.
+  pub(crate) fn pending_for(&self, path: &Path) -> Option<SyncTicket> {
+    let file = lock(&self.files, "append sync registry").get(path).cloned()?;
+    file_barrier(&file)
+  }
+
+  /// `path`'s file was replaced under its appends' exclusion: the new file's `len` bytes are the durable baseline a
+  /// later rollback keeps. Without this a rollback would truncate the rewritten file to the old file's length.
+  pub(crate) fn note_rewritten(&self, path: &Path, len: u64) {
+    let Some(file) = lock(&self.files, "append sync registry").get(path).cloned() else {
+      return;
+    };
+    lock(&file.state, "append sync state").durable_len = len;
+  }
+
+  /// Wait until every line appended to `path` so far has a sync result. A failed sync's rollback has already run
+  /// when the wait returns, so the caller reads the file's durable content either way; its error is not reported
+  /// here because the rollback, not this wait, owns it.
+  pub(crate) fn settle(&self, path: &Path) {
+    let Some(ticket) = self.pending_for(path) else { return };
+    let _ = off_worker(|| ticket.wait());
   }
 
   /// The number of rollbacks a failed fsync has caused.
@@ -145,6 +161,16 @@ impl AppendSyncs {
 
 fn file_len(path: &Path) -> u64 {
   std::fs::metadata(path).map_or(0, |metadata| metadata.len())
+}
+
+/// A ticket queued behind `file`'s pending appends, when its drain is still running.
+fn file_barrier(file: &Arc<FileSync>) -> Option<SyncTicket> {
+  let mut state = lock(&file.state, "append sync state");
+  state.draining.then(|| {
+    let (sender, receiver) = channel();
+    state.pending.push_back(sender);
+    SyncTicket { receiver }
+  })
 }
 
 impl FileSync {

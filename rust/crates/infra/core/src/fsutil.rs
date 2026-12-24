@@ -211,11 +211,19 @@ pub fn sync_data(path: &Path) -> std::io::Result<()> {
     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
-/// Truncate the file at `path` to `len` bytes under its exclusive lock, and sync the new length.
+/// Truncate the file at `path` to `len` bytes under its exclusive lock, and sync the new length. A `len` past the
+/// file's end is an error, never an extension: `set_len` would fill the gap with NUL bytes.
 pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
   let file = OpenOptions::new().write(true).open(path)?;
   let file =
     Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, errno)| io::Error::from(errno))?;
+  let current = file.metadata()?.len();
+  if len > current {
+    return Err(io::Error::new(
+      io::ErrorKind::InvalidInput,
+      format!("{}: truncate to {len} bytes would extend the {current}-byte file", path.display()),
+    ));
+  }
   file.set_len(len)?;
   file.sync_data()
 }

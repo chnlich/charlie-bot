@@ -185,6 +185,7 @@ mod tests {
   use tempfile::TempDir;
 
   use super::*;
+  use crate::test_support::Home;
 
   /// A synthetic checkout whose `prompts/web_reply.md` holds `text`.
   fn checkout(text: &str) -> (TempDir, RepoRoot) {
@@ -354,7 +355,7 @@ mod tests {
     assert!(contribution.claims_turn_end_unread(&manager));
     assert!(contribution.claims_turn_end_unread(&thread));
     assert!(!contribution.claims_turn_end_unread(&worker));
-    let home = crate::test_support::Home::new();
+    let home = Home::new();
     assert!(contribution.applies_to_turn(&home.features, &manager).unwrap());
     assert!(contribution.applies_to_turn(&home.features, &thread).unwrap());
     assert!(!contribution.applies_to_turn(&home.features, &worker).unwrap());

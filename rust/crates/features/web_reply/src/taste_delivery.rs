@@ -165,6 +165,7 @@ mod tests {
   use std::cell::Cell;
   use std::ffi::OsStr;
   use std::fs::OpenOptions;
+  use std::io::ErrorKind;
   use std::time::Duration;
 
   use serde_json::json;
@@ -195,7 +196,7 @@ mod tests {
       Some("old.html" | "old-two.html" | "changed-to.html") => Ok(before()),
       Some("at-gate.html") => Ok(gate()),
       Some("after.html") => Ok(after()),
-      _ => Err(io::Error::new(io::ErrorKind::NotFound, "no such page")),
+      _ => Err(io::Error::new(ErrorKind::NotFound, "no such page")),
     }
   }
 

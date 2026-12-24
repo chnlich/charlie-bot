@@ -91,13 +91,13 @@ async fn require_session(features: &FeatureContext, session_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
   use axum::http::{Method, StatusCode};
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   use crate::test_support::Home;
 
   const SPEC: &str = "/synthetic/specs/page-load-check.md";
 
-  fn read_of(body: &serde_json::Value) -> bool {
+  fn read_of(body: &Value) -> bool {
     body["read"].as_bool().expect("the round answers a boolean read")
   }
 

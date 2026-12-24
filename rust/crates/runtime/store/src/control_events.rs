@@ -245,6 +245,8 @@ pub fn build_task_created_event(
 
 /// The close fact's field naming the parent task that receives the close report.
 pub const REPORT_TO_FIELD: &str = "report_to";
+/// The close fact's field naming the session that archived the task.
+pub const ARCHIVED_BY_FIELD: &str = "archived_by";
 
 /// The fields of one task-close fact: its outcome and summary, the report recipient, and the archive or sequence
 /// detail its outcome carries.
@@ -277,7 +279,7 @@ pub fn close_event(fact: CloseFact<'_>) -> Value {
     payload.push(("archived_with".to_string(), json!(archived_with)));
   }
   if let Some(archived_by) = fact.archived_by {
-    payload.push(("archived_by".to_string(), json!(archived_by)));
+    payload.push((ARCHIVED_BY_FIELD.to_string(), json!(archived_by)));
   }
   if let Some(sequence_outcome) = fact.sequence_outcome {
     payload.push((event_types::SEQUENCE_OUTCOME.to_string(), json!(sequence_outcome)));

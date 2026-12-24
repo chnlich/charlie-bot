@@ -15,7 +15,9 @@
 
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_FIELD, ACTOR_USER, REPORT_TO_FIELD};
+use charliebot_store::control_events::{
+  ACTOR_AGENT, ACTOR_FIELD, ACTOR_USER, ARCHIVED_BY_FIELD, REPORT_TO_FIELD,
+};
 use charliebot_store::{ChatEvent, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
 
@@ -48,7 +50,7 @@ pub fn close_report_is_deferred(close: &ChatEvent) -> bool {
   match text(ACTOR_FIELD) {
     Some(ACTOR_USER) => true,
     Some(ACTOR_AGENT) if text("outcome") == Some("cancelled") => true,
-    _ => text("archived_by").is_some_and(|by| text(REPORT_TO_FIELD) == Some(by)),
+    _ => text(ARCHIVED_BY_FIELD).is_some_and(|by| text(REPORT_TO_FIELD) == Some(by)),
   }
 }
 

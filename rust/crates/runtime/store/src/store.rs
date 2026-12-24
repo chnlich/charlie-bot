@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::aggregator::MessageAggregator;
+use crate::append_sync::AppendSyncs;
 use crate::boot_proof::BootLifecyclePass;
 use crate::chat_event_type::ChatEventType;
 use crate::control::ControlLock;
@@ -524,8 +525,8 @@ pub struct Store {
   pub(crate) tree_index_metadata_reads: AtomicU64,
   pub(crate) control: ControlLock,
   /// The deferred data syncs of appended log lines.
-  pub(crate) append_syncs: Arc<crate::append_sync::AppendSyncs>,
-  /// The [`crate::append_sync::AppendSyncs::failures`] count whose rollbacks the caches already dropped.
+  pub(crate) append_syncs: Arc<AppendSyncs>,
+  /// The [`AppendSyncs::failures`] count whose rollbacks the caches already dropped.
   pub(crate) sync_failures_applied: StdMutex<u64>,
   pub(crate) records_generation: AtomicU64,
   /// Counts the live-history changes this store knows: every append and rewrite it writes, and every change a caller
@@ -597,7 +598,7 @@ impl Store {
     validate_slots(&slots)?;
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
-    let append_syncs = Arc::new(crate::append_sync::AppendSyncs::default());
+    let append_syncs = Arc::new(AppendSyncs::default());
     let store = Self {
       cfg,
       new_session_backend: StdMutex::new(new_session_backend),

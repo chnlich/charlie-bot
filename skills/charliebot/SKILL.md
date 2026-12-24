@@ -43,9 +43,9 @@ release's commit contains it. Only a release switch or the rollback in README.md
 checkout, so keep it at its current commit.
 
 To put each green version of main live without starting each switch by hand, hold the follower with
-`charliebot session trigger --cmd "scripts/release-follow.sh --min-gap <minutes>"`. It stops and wakes you with one
-sentence when something needs you; its header holds the contract. Stop it to pause; to switch to one chosen commit,
-stop it and run the two scripts above.
+`charliebot session trigger --cwd ~/workspace/charlie-bot --max-wait 604800 --message "release follower" --cmd "scripts/release-follow.sh --min-gap 60"`.
+It stops and wakes you with one sentence when something needs you; its header holds the contract. Stop it to pause;
+to switch to one chosen commit, stop it and run the two scripts above.
 
 A release-run server reads page templates, page packages, static assets, prompt documents, skills and cron prompt files
 from the release directory beside its binary; a server without a release reads them from the checkout. Agents run the

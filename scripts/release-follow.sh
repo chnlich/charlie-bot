@@ -1,54 +1,73 @@
 #!/usr/bin/env bash
-# Follow main: switch the live server to each new version of main as soon as its checks are green, and stop with a clear
-# reason when something is wrong.
+# Follow main: switch the live server to each new version of main as soon as its checks are green, and stop with a
+# clear reason when something is wrong.
 #
 #   scripts/release-follow.sh --min-gap MINUTES [--dry-run]
 #
-# A manager session holds it with `charliebot session trigger --cmd`, for at most 7 days. It holds no state of its own:
-# every pass reads main, the check results and the live release again. --min-gap starts at most one switch per MINUTES
-# minutes, counted from the newest switch log; 0 means no limit, and it is the default. --dry-run prints what one pass
-# would do and exits 0; it fetches origin in the runtime clone and changes nothing else.
+# A manager session holds it with `charliebot session trigger --cmd`, for at most 7 days. It holds no state of its
+# own: every pass reads main, the check results and the live release again. --min-gap starts at most one switch per
+# MINUTES minutes, counted from the newest switch log; 0 means no limit, and it is the default. --dry-run prints
+# what one pass would do and exits 0; it fetches origin in the runtime clone and changes nothing else.
 #
-# Target: the newest commit on origin/main, newer than the live release, whose newest CI (ci.yml) and Integration
-# (integration.yml) push or workflow_dispatch runs on main, cancelled ones aside, both succeeded. Some commit of type
-# fix, feat or perf between the live release and the target must change a file a release ships: rust/ (the CI build),
-# scripts/systemd/ (the units scripts/release.sh installs), and the SERVED_TREES and SERVED_PROMPT_DIRS markdown that
-# scripts/release.sh lists. A commit with red or unfinished checks is passed over, never a stop.
+# Target, each pass: the newest commit on origin/main, newer than the live release, whose check runs pass the rule
+# scripts/release.sh applies, read without its waits (release_checks below). A commit with red or unfinished checks
+# is passed over, never a stop. Some commit of type fix, feat or perf between the live release and the target must
+# change a file a release ships: rust/ (the CI build), scripts/systemd/ (the units scripts/release.sh installs),
+# the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists, and the EMBEDDED files below that
+# no served tree covers — every file the release build embeds from outside rust/, which the release_follow script
+# test keeps this list complete against.
 #
 # It installs and switches with the target's own scripts/release.sh and scripts/switch-server.sh, from a clean clone
 # pinned at the target, with no override flag.
 #
-# Only a manager turn may start it, the rule scripts/release.sh states (scripts/release/executor.sh). The server refuses a
-# run token once its turn has ended, so it runs that check once at the start and then drops CHARLIEBOT_RUN_TOKEN, as
-# scripts/switch/back-run.sh does. release.sh and switch-server.sh then run without a token, for the program's life.
+# The caller gate of the release entry points (scripts/release/executor.sh) runs once at the start and again inside
+# every release.sh and switch-server.sh the follower starts. The follower keeps CHARLIEBOT_RUN_TOKEN in the
+# environment it passes to them for its whole life — it never unsets, blanks or replaces it — because a signed run
+# token still reads GET /api/sessions/{id}/runs after its run ended, which is all the check needs, so the follower
+# may outlive the turn that registered it. A refusal at the start check exits 3 with the refusal's text; with no
+# token at all the check passes, as it does for a person at a terminal. The follower never works around a refusal,
+# and scripts/switch/back-run.sh keeps its own rule.
 #
 # It waits, and looks again each poll, while:
 #   - the 5-minute load (/proc/loadavg) is LOAD_MAX (50) or more, or disk pressure (/proc/pressure/io, some avg60) is
 #     IO_MAX (25) or more;
 #   - it is 11:10Z to 11:50Z;
-#   - the target release's `charliebot switch-helper home-helper scan` prints a `block` line, which is the switch's own
-#     refusal rule (an improve loop the target cannot take over). Read once the target is installed;
+#   - the target release's `charliebot switch-helper home-helper scan` prints a `block` line, which is the switch's
+#     own refusal rule (an improve loop the target cannot take over). Read once the target is installed;
 #   - a live voice conversation is open: the live server's log (server-latest.log) has more `talk_relay_opened` than
-#     `talk_relay_closed` events. A server that logs neither cannot show one.
-# Waiting 30 minutes for a target, in one stretch, exits 5. The daily window does not count.
+#     `talk_relay_closed` events. A server that logs neither cannot show one;
+#   - the 5-minute render-error window of the previous switch is still open: the next target is already chosen and
+#     installed; only its switch waits.
+# Waiting WAIT_BUDGET_S (30 minutes) for a target, in one stretch and across read failures, exits 5. The daily
+# window does not count.
+#
+# No wait is silent for ever. A git fetch or gh read that keeps failing for WAIT_BUDGET_S in one stretch exits 5
+# naming the failing read, and a short failure does not reset the count of a target that is already waiting. The
+# live release not being on main exits 5 at once; having no newer green commit is the normal idle state and never
+# ends the program.
 #
 # Stop conditions and their sources:
-#   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or 3;
+#   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or 3,
+#     or the start caller check refused;
 #   - exit 4, a recorded run died during the switch: switch-server.sh exit 4 (its readback, scripts/switch/readback.sh,
 #     proves every recorded run was taken over before it exits 0 or 8). Exits 5, 6 and 7 are also 4: the new release
 #     serves and a check failed;
-#   - exit 4, no server answered GET /api/internal/version before a switch: it starts no server that is down;
+#   - exit 4, no server answered: it starts no server that is down — before a switch, and at the start, with or
+#     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: the time from the switch log's `stopping the old server` to the new server log's first
 #     `http_request` is over 15 s; the new log's first `GET /api/sessions/` took over 10 s; scripts/live-shot.mjs, on
-#     the home page and one session page, fails to find the app; or the new log holds a `phase=render_error` line whose
-#     forwarded_for is not `-` (`-` is a browser on this host) within 5 minutes. No next switch starts meanwhile.
+#     the home page and one session page, fails to find the app or raises an uncaught script error; or the new log
+#     holds a `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5
+#     minutes. A failed post-switch check stops the program before any further switch.
 # Other exits: 0 SIGTERM, taken between two switches (a release or switch in flight finishes first); 2 usage or a
-# missing tool; 5 above. A switch that ends with a pending screenshot judge (switch-server.sh exit 8) is complete: the
-# program prints the record's path and goes on. It pauses no scheduled task. A second follower waits on
-# $CHARLIEBOT_HOME/run/release-follow.lock. The last output line says what happened, with the commit and the log path.
+# missing tool; 5 above, or the live release not on main. A switch that ends with a pending screenshot judge
+# (switch-server.sh exit 8) is complete: the program prints the record's path and goes on. It pauses no scheduled
+# task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock. The last output line says what
+# happened, with the commit and the log path.
 #
-# GitHub requests: two `gh run list` calls per pass, at most 120 an hour at the default 60 s poll (limit 5,000), plus
-# the ones release.sh makes for a release.
+# GitHub requests: two `gh run list` calls per pass, at most 120 an hour at the default 60 s poll, plus the reads
+# release_checks makes for a commit whose workflow runs are green — normally just the newest — and the ones
+# release.sh makes for a release.
 #
 # Environment: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_RELEASE_LOG_DIR as
 # scripts/home-paths.sh names them. CHARLIEBOT_REPO_ROOT is the runtime clone; unset, it is the working directory of
@@ -62,6 +81,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/home-paths.sh"
 # The caller gate of the release entry points.
 . "$SCRIPT_DIR/release/executor.sh" || exit 2
+# The required-check names and verdict rule of the release gate; release_checks below reads the same check runs
+# without the gate's waits.
+. "$SCRIPT_DIR/release/required-checks.sh" || exit 2
+declare -F judge_check_runs required_check_names > /dev/null \
+  || { echo "release-follow: cannot load the required-check rule from $SCRIPT_DIR/release/required-checks.sh" >&2; exit 2; }
 
 usage() {
   echo "usage: release-follow.sh [--min-gap MINUTES] [--dry-run]" >&2
@@ -106,7 +130,11 @@ read -ra SERVED <<< "$(served_list SERVED_TREES)"
 read -ra PROMPT_DIRS <<< "$(served_list SERVED_PROMPT_DIRS)"
 [ "${#SERVED[@]}" -gt 0 ] && [ "${#PROMPT_DIRS[@]}" -gt 0 ] \
   || { echo "release-follow: scripts/release.sh names no served trees" >&2; exit 2; }
-SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_DIRS[@]/#/:(glob)}")
+# The files the release build embeds from outside rust/ that no served tree or prompt dir covers: production
+# include_str!/include_bytes! calls and build.rs reads. The release_follow script test
+# every_embedded_file_is_shipped keeps this list complete.
+EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_kinds.txt dev/window-sizes.json)
+SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_DIRS[@]/#/:(glob)}" "${EMBEDDED[@]}")
 SHIPPED=("${SHIPPED[@]/%dev\/improve/dev\/improve/**/*.md}")
 SHIPPED=("${SHIPPED[@]/%dev\/cron/dev\/cron/**/*.md}")
 
@@ -215,23 +243,77 @@ ships() {
   return 1
 }
 
-# select_target: sets TARGET (empty when none) and WHY. The newest green commit decides: every older green commit's
-# range is a part of its range.
+# release_checks SHA: 0 when scripts/release.sh's check gates would take SHA now, 1 when they would refuse it —
+# red, unfinished or missing checks, or a ci.yml run-gate refusal — and 2 when a gh read failed, with READ_NAME
+# naming the call. It judges the same runs the gates judge, without their waits: the ci.yml judged run of
+# scripts/release/ci-run.sh (the newest push or manual run that is not cancelled, completed and concluded success,
+# with a successful run whose release-build job concluded success) and the required check runs of
+# scripts/release/required-checks.sh's judge_check_runs.
+release_checks() {
+  local sha=$1 runs id status conclusion green names check_runs workflow_runs verdict artifact=""
+  READ_NAME=""
+  runs=$(gh run list --repo "$REPO_SLUG" --workflow ci.yml --commit "$sha" --limit 20 \
+    --json databaseId,event,headSha,status,conclusion \
+    --jq '.[] | select((.event == "push" or .event == "workflow_dispatch") and .headSha == "'"$sha"'")
+        | [.databaseId, .status, (.conclusion // "")] | @tsv') \
+    || { READ_NAME="gh run list --commit $sha"; return 2; }
+  local judged_id="" judged_status="" judged_conclusion=""
+  # gh run list answers newest first; the judged run is the newest that is not cancelled.
+  while IFS=$'\t' read -r id status conclusion; do
+    [ -n "$id" ] || continue
+    if [ -z "$judged_id" ] && [ "$conclusion" != "cancelled" ]; then
+      judged_id=$id; judged_status=$status; judged_conclusion=$conclusion
+    fi
+  done <<< "$runs"
+  if [ -z "$judged_id" ] || [ "$judged_status" != "completed" ] || [ "$judged_conclusion" != "success" ]; then
+    return 1
+  fi
+  # The artifact run: the newest successful run whose release-build job concluded success.
+  while IFS=$'\t' read -r id status conclusion; do
+    [ "$conclusion" = "success" ] || continue
+    green=$(gh run view "$id" --repo "$REPO_SLUG" --json jobs \
+      --jq '[.jobs[] | select(.conclusion == "success") | .name] | index("release-build") != null') \
+      || { READ_NAME="gh run view $id"; return 2; }
+    if [ "$green" = true ]; then artifact=$id; break; fi
+  done <<< "$runs"
+  [ -n "$artifact" ] || return 1
+  names=$(required_check_names "$sha") || return 1
+  [ -n "$names" ] || return 1
+  check_runs=$(gh api --paginate "repos/$REPO_SLUG/commits/$sha/check-runs?per_page=100" \
+    --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.html_url // ""),
+      (.check_suite.id | tostring)] | @tsv') \
+    || { READ_NAME="gh api check-runs of $sha"; return 2; }
+  workflow_runs=$(gh api --paginate "repos/$REPO_SLUG/actions/runs?head_sha=$sha&per_page=100" \
+    --jq '.workflow_runs[] | [(.check_suite_id | tostring), .event, .status, (.conclusion // "")] | @tsv') \
+    || { READ_NAME="gh api actions/runs of $sha"; return 2; }
+  verdict=$(judge_check_runs "$names" "$check_runs" "$workflow_runs")
+  [ -z "$verdict" ]
+}
+
+# select_target: sets TARGET (empty when none), WHY (the reason), READ_FAIL (the failing read, empty when the reads
+# worked) and FATAL (a stop reason, empty when the pass may go on). The newest commit that passes release_checks
+# decides: every older passing commit's range is a part of its range.
 select_target() {
-  TARGET=""
+  TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
   local live green sha
-  git -C "$RUNTIME" fetch --quiet origin || { WHY="git fetch origin failed"; return; }
-  live=$(live_sha) || { WHY="no live release under $RELEASES_DIR"; return; }
+  git -C "$RUNTIME" fetch --quiet origin || { READ_FAIL="git fetch origin"; WHY="$READ_FAIL failed"; return; }
+  live=$(live_sha) || { FATAL="no live release under $RELEASES_DIR"; WHY=$FATAL; return; }
   git -C "$RUNTIME" merge-base --is-ancestor "$live" origin/main 2> /dev/null \
-    || { WHY="live release $live is not on main"; return; }
-  green=$(green_commits) || { WHY="gh could not read the check runs"; return; }
-  WHY="no commit newer than $live has green CI and Integration"
+    || { FATAL="live release $live is not on main"; WHY=$FATAL; return; }
+  green=$(green_commits) || { READ_FAIL="gh run list"; WHY="gh could not read the check runs"; return; }
+  WHY="no commit newer than $live passes the release checks and ships a fix, feat or perf change"
   while read -r sha; do
     grep -qx "$sha" <<< "$green" || continue
+    release_checks "$sha"
+    case $? in
+      0) ;;
+      2) READ_FAIL=$READ_NAME; WHY="gh could not read $READ_FAIL"; return ;;
+      *) continue ;;
+    esac
     if ships "$live" "$sha"; then
       TARGET=$sha
     else
-      WHY="newest green $sha brings no fix, feat or perf change a release ships"
+      WHY="newest passing $sha brings no fix, feat or perf change a release ships"
     fi
     return
   done < <(git -C "$RUNTIME" rev-list "$live..origin/main")
@@ -340,7 +422,8 @@ switch_to() {
 millis() { date ${2:-} -d "$1" +%s%3N; }
 
 capture() {
-  CHARLIEBOT_ACCESS_KEY="$(cat "$WORK/key")" node "$1/scripts/live-shot.mjs" "http://127.0.0.1:$PORT" "$2" 1920 955 \
+  CHARLIEBOT_ACCESS_KEY="$(cat "$WORK/key")" LIVE_SHOT_FAIL_ON_PAGE_ERROR=1 \
+    node "$1/scripts/live-shot.mjs" "http://127.0.0.1:$PORT" "$2" 1920 955 \
     "$WORK/shot.png" > "$WORK/shot.out" 2>&1
 }
 
@@ -379,14 +462,29 @@ check_render_errors() {
 
 PORT=$(live_helper config "$HOME_DIR") && [[ $PORT =~ ^[0-9]+$ ]] \
   || { echo "release-follow: the live release cannot read the server port from $HOME_DIR" >&2; exit 2; }
+# A follower starts no server that is down. The public auth-status route answers only while one serves, so this
+# check needs neither the runtime clone nor the access key and precedes both lookups.
+[ "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/auth/status" 2>/dev/null)" = 200 ] \
+  || finish 4 "no server answered on port $PORT at start; the follower starts no server that is down"
 RUNTIME=$(find_runtime) && [ -n "$RUNTIME" ] \
   || { echo "release-follow: cannot find the runtime clone; set CHARLIEBOT_REPO_ROOT" >&2; exit 2; }
 ORIGIN_URL=$(git -C "$RUNTIME" remote get-url origin) || exit 2
 export CHARLIEBOT_REPO_ROOT="$RUNTIME"
+REPO_ROOT="$RUNTIME"
+REPO_SLUG=$(cd "$RUNTIME" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) \
+  || { echo "release-follow: cannot resolve the GitHub repository of $RUNTIME" >&2; exit 2; }
 
 if [ "$DRY_RUN" = 1 ]; then
   select_target
   echo "live release: $(live_sha)"
+  if [ -n "$FATAL" ]; then
+    echo "would stop: $FATAL"
+    exit 0
+  fi
+  if [ -n "$READ_FAIL" ]; then
+    echo "would wait: $WHY"
+    exit 0
+  fi
   if [ -z "$TARGET" ]; then
     echo "would not switch: $WHY"
     exit 0
@@ -406,9 +504,12 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
-# Checked before anything can block, while the turn that registered the program is still live.
-(release_executor_check "$RELEASES_DIR/current/charliebot" "$HOME_DIR") || exit 2
-unset CHARLIEBOT_RUN_TOKEN
+# The caller gate runs once here, before anything can block; every release.sh and switch-server.sh the follower
+# starts runs it again with the same CHARLIEBOT_RUN_TOKEN, which stays in the environment for the program's life.
+# A refusal ends it with exit 3 and the refusal's text.
+if ! caller_check=$(release_executor_check "$RELEASES_DIR/current/charliebot" "$HOME_DIR" 2>&1); then
+  finish 3 "the caller check refused: $caller_check"
+fi
 
 # The lock comes before the work directory, so a parked follower holds no scratch space.
 mkdir -p "$HOME_DIR/run" && exec 9> "$HOME_DIR/run/release-follow.lock" || exit 2
@@ -426,6 +527,8 @@ POST_UNTIL=0
 CHECKED=0
 WAITED=0
 WAIT_LAST=0
+WAIT_TARGET=""
+READ_SINCE=0
 LAST_NOTE=""
 # note TEXT: says TEXT when it differs from the previous note.
 note() {
@@ -435,6 +538,8 @@ note() {
 
 while :; do
   exit_on_term
+  # The previous switch's post-switch checks run over the passes its render-error window covers; only a failed one
+  # stops the program, and the window's end frees the next switch — the next target's release is already installed.
   if [ -n "$POST_TARGET" ]; then
     [ "$CHECKED" = 1 ] || check_switch
     CHECKED=1
@@ -442,10 +547,8 @@ while :; do
       say "post-switch checks passed for $POST_TARGET"
       rm -rf -- "$WORK/checkout-$POST_TARGET"
       POST_TARGET=""
-      continue
+      POST_UNTIL=0
     fi
-    pause "$POLL_S"
-    continue
   fi
   if [ "$MIN_GAP_MIN" -gt 0 ]; then
     newest=$(find "$LOG_DIR" -maxdepth 1 -name 'switch_*.log' -printf '%f\n' | sort | tail -n 1)
@@ -458,10 +561,26 @@ while :; do
       fi
     fi
   fi
+  now=$(date +%s)
   select_target
+  if [ -n "$FATAL" ]; then
+    finish 5 "$FATAL"
+  fi
+  if [ -n "$READ_FAIL" ]; then
+    # One stretch of failing reads, counted from the first; a target already waiting keeps its count.
+    [ "$READ_SINCE" != 0 ] || READ_SINCE=$now
+    if [ $((now - READ_SINCE)) -ge "$WAIT_BUDGET_S" ]; then
+      finish 5 "the read of $READ_FAIL kept failing for $((now - READ_SINCE)) s: $WHY"
+    fi
+    note "waiting: $WHY"
+    pause "$POLL_S"
+    continue
+  fi
+  READ_SINCE=0
   if [ -z "$TARGET" ]; then
     WAITED=0
     WAIT_LAST=0
+    WAIT_TARGET=""
     note "waiting: $WHY"
     pause "$POLL_S"
     continue
@@ -473,6 +592,7 @@ while :; do
   fi
   holds=$(grep . <<< "$holds" | paste -sd';' -)
   now=$(date +%s)
+  [ "$TARGET" = "$WAIT_TARGET" ] || { WAITED=0; WAIT_TARGET=$TARGET; }
   [ "$WAIT_LAST" = 0 ] || WAITED=$((WAITED + now - WAIT_LAST))
   WAIT_LAST=0
   if in_quiet_window; then
@@ -491,6 +611,11 @@ while :; do
   server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
   if ! installed "$TARGET"; then
     install_release "$TARGET" || { note "waiting: the host release lock is held"; pause "$POLL_S"; }
+    continue
+  fi
+  if [ -n "$POST_TARGET" ]; then
+    note "target $TARGET waits: the render-error window of $POST_TARGET"
+    pause "$POLL_S"
     continue
   fi
   WAITED=0

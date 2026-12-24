@@ -43,6 +43,7 @@ touch "$CHARLIEBOT_RELEASES_DIR/$1/sha256sums.txt"
 // exists; `$STATE/server_lines` are appended to the new server's log.
 const SWITCH: &str = r#"#!/usr/bin/env bash
 echo "switch $*" >> "$STATE/calls"
+echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
 while [ -e "$STATE/hold" ]; do sleep 0.05; done
 stamp=$(date +%Y%m%d_%H%M%S)
 log="$CHARLIEBOT_LOG_DIR/switch_$stamp.log"
@@ -66,11 +67,52 @@ ln -sfn "$CHARLIEBOT_RELEASES_DIR/$2" "$CHARLIEBOT_RELEASES_DIR/current"
 exit "$rc"
 "#;
 
+/// The check names dev/required-checks.txt declares at every test commit, in the file's own order.
+const REQUIRED_NAMES: [&str; 6] = [
+  "frontend-test",
+  "release-build",
+  "rust-test",
+  "rust-lint",
+  "rust-integration",
+  "node-integration",
+];
+
+/// dev/required-checks.txt as the test commits carry it.
+const REQUIRED_CHECKS: &str = "\
+# The required checks of the test repository.
+frontend-test
+release-build
+rust-test
+rust-lint
+rust-integration release-only
+node-integration release-only
+";
+
+/// The check-runs rows the stub's gh api answers: every required name green, or `fail` red.
+fn check_runs_tsv(fail: Option<&str>) -> String {
+  REQUIRED_NAMES
+    .iter()
+    .enumerate()
+    .map(|(index, name)| {
+      let conclusion = if Some(*name) == fail { "failure" } else { "success" };
+      format!("{name}\tcompleted\t{conclusion}\thttp://checks/{name}\t{}\n", 300 + index)
+    })
+    .collect()
+}
+
+/// The workflow-run rows that close every check suite above: completed pushes, none cancelled.
+fn workflow_runs_tsv() -> String {
+  (0..REQUIRED_NAMES.len())
+    .map(|index| format!("{}\tpush\tcompleted\tsuccess\n", 300 + index))
+    .collect()
+}
+
 pub struct World {
   pub sandbox: Sandbox,
   pub state: PathBuf,
   pub releases: PathBuf,
   pub logs: PathBuf,
+  pub origin: PathBuf,
   work: PathBuf,
   script: PathBuf,
   pub env: Env,
@@ -94,7 +136,13 @@ impl World {
     let home = sandbox.dir("home");
     let follower = sandbox.dir("follower/scripts");
     sandbox.dir("follower/scripts/release");
-    for name in ["release-follow.sh", "home-paths.sh", "release.sh", "release/executor.sh"] {
+    for name in [
+      "release-follow.sh",
+      "home-paths.sh",
+      "release.sh",
+      "release/executor.sh",
+      "release/required-checks.sh",
+    ] {
       harness::copy_file(&harness::repo_root().join("scripts").join(name), &follower.join(name));
     }
     let mut env = sandbox.env();
@@ -117,13 +165,44 @@ impl World {
       env.insert(key.to_string(), value);
     }
     env.remove("CHARLIEBOT_RUN_TOKEN");
+    // gh answers the reads release-follow.sh makes: run lists and views from the run records, the check-run APIs
+    // from $STATE TSV files, the repository slug as test/repo. $STATE/gh_down fails every read but auth status and
+    // the start's repo view, so a follower starts and then cannot read the check runs.
     sandbox.stub(
       "gh",
-      r#"case "$1 $2" in
-  "auth status") exit 0 ;;
-  "run list") cat "$STATE/$4" ;;
-  *) exit 1 ;;
+      r#"[ "$1 $2" = "auth status" ] && exit 0
+case "$1 $2" in
+  "repo view") echo "test/repo"; exit 0 ;;
 esac
+[ ! -e "$STATE/gh_down" ] || exit 1
+commit=""; workflow=""; prev=""
+for a in "$@"; do
+  case "$prev" in --commit) commit=$a ;; --workflow) workflow=$a ;; esac
+  prev=$a
+done
+case "$1 $2" in
+  "run list")
+    if [ -n "$commit" ]; then
+      cat "$STATE/ci_$commit.txt" 2> /dev/null
+    else
+      cat "$STATE/$workflow"
+    fi
+    exit 0 ;;
+  "run view") cat "$STATE/run_view_jobs" 2> /dev/null || echo true; exit 0 ;;
+  "api "*)
+    endpoint=""
+    for a in "$@"; do case "$a" in repos/*) endpoint=$a ;; esac; done
+    case "$endpoint" in
+      *check-runs*)
+        sha=${endpoint#*commits/}; sha=${sha%%/*}
+        cat "$STATE/check_runs_$sha.tsv" 2> /dev/null || cat "$STATE/check_runs.tsv" ;;
+      *actions/runs*)
+        sha=${endpoint#*head_sha=}; sha=${sha%%&*}
+        cat "$STATE/workflow_runs_$sha.tsv" 2> /dev/null || cat "$STATE/workflow_runs.tsv" ;;
+    esac
+    exit 0 ;;
+esac
+exit 1
 "#,
     );
     sandbox.stub(
@@ -141,9 +220,16 @@ esac
 printf 200
 "#,
     );
+    // $STATE/page_error fails the capture only when the caller sets LIVE_SHOT_FAIL_ON_PAGE_ERROR, as the follower
+    // does; other callers of live-shot.mjs keep the plain node_rc answer.
     sandbox.stub(
       "node",
-      r#"echo "page $3" >> "$STATE/calls"; exit "$(cat "$STATE/node_rc" 2> /dev/null || echo 0)""#,
+      r#"echo "page $3" >> "$STATE/calls"
+if [ -e "$STATE/page_error" ] && [ "${LIVE_SHOT_FAIL_ON_PAGE_ERROR:-}" = "1" ]; then
+  echo "the page raised an uncaught script error: boom" >&2
+  exit 1
+fi
+exit "$(cat "$STATE/node_rc" 2> /dev/null || echo 0)""#,
     );
     harness::write_executable(&state.join("helper"), HELPER);
 
@@ -151,9 +237,11 @@ printf 200
     git(&env, &work, &["init", "-q", "-b", "main"]);
     git(&env, &work, &["remote", "add", "origin", &origin.display().to_string()]);
     fs::create_dir_all(work.join("scripts")).expect("the scripts directory");
+    fs::create_dir_all(work.join("dev")).expect("the dev directory");
     harness::write_executable(&work.join("scripts/release.sh"), RELEASE);
     harness::write_executable(&work.join("scripts/switch-server.sh"), SWITCH);
     fs::write(work.join("scripts/live-shot.mjs"), "").expect("the capture tool");
+    fs::write(work.join("dev/required-checks.txt"), REQUIRED_CHECKS).expect("the required checks");
     git(&env, &work, &["add", "-A"]);
     git(&env, &work, &["commit", "-qm", "chore: base"]);
     git(&env, &work, &["push", "-q", "origin", "main"]);
@@ -169,7 +257,8 @@ printf 200
     harness::copy_file(&state.join("helper"), &releases.join(&base).join("charliebot"));
     symlink(releases.join(&base), releases.join("current")).expect("the current link");
     let script = follower.join("release-follow.sh");
-    let world = Self { sandbox, state, releases, logs, work, script, env, runs: Vec::new() };
+    let world =
+      Self { sandbox, state, releases, logs, origin, work, script, env, runs: Vec::new() };
     world.write_runs();
     world
   }
@@ -188,8 +277,8 @@ printf 200
   /// Records a finished run of both workflows on `commit`.
   pub fn checks(&mut self, commit: &str, conclusion: &str) {
     let number = self.runs.len();
-    self.runs.push(json!({"headSha": commit, "status": "completed", "conclusion": conclusion,
-      "event": "push", "createdAt": format!("2026-01-01T00:{number:02}:00Z")}));
+    self.runs.push(json!({"databaseId": 1000 + number, "headSha": commit, "status": "completed",
+      "conclusion": conclusion, "event": "push", "createdAt": format!("2026-01-01T00:{number:02}:00Z")}));
     self.write_runs();
   }
 
@@ -200,10 +289,37 @@ printf 200
     commit
   }
 
+  /// The required check runs of `commit` answer with `fail` red, or all green when None.
+  pub fn set_check_runs(&self, commit: &str, fail: Option<&str>) {
+    self.set(&format!("check_runs_{commit}.tsv"), &check_runs_tsv(fail));
+  }
+
   fn write_runs(&self) {
     for workflow in ["ci.yml", "integration.yml"] {
       self.set(workflow, &Value::from(self.runs.clone()).to_string());
     }
+    // gh run list --commit answers the commit's newest-first push and manual runs as id, status, conclusion.
+    let mut by_commit: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for run in self.runs.iter().rev() {
+      let event = run["event"].as_str().unwrap_or_default();
+      if event != "push" && event != "workflow_dispatch" {
+        continue;
+      }
+      let sha = run["headSha"].as_str().unwrap_or_default().to_string();
+      let row = format!(
+        "{}\t{}\t{}\n",
+        run["databaseId"],
+        run["status"].as_str().unwrap_or_default(),
+        run["conclusion"].as_str().unwrap_or_default()
+      );
+      by_commit.entry(sha).or_default().push(row);
+    }
+    for (sha, rows) in by_commit {
+      self.set(&format!("ci_{sha}.txt"), &rows.concat());
+    }
+    self.set("check_runs.tsv", &check_runs_tsv(None));
+    self.set("workflow_runs.tsv", &workflow_runs_tsv());
+    self.set("run_view_jobs", "true");
   }
 
   /// Writes a stub's control file.

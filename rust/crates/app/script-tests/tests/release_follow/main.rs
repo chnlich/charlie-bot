@@ -1,14 +1,16 @@
 //! The release follower (scripts/release-follow.sh), for real, against stub release and switch scripts, a stub gh and
 //! stub server answers.
 
+mod embedded;
 #[path = "../common/world.rs"]
 #[allow(dead_code)] // The follower needs the git helpers, not the hash.
 mod shared_world;
 mod world;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use world::{World, until};
 
@@ -159,8 +161,16 @@ fn a_failed_condition_on_the_new_version_exits_4() {
 #[ignore = "integration"]
 #[test]
 fn no_server_before_a_switch_exits_4_and_starts_none() {
-  let (code, last, switches) = stops(&[("down", "")], &[]);
-  assert_eq!((code, switches), (4, 0), "{last}");
+  let mut world = World::new();
+  let target = world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  // The server answers the start check and goes down while the target installs.
+  follower.says(&format!("installing release {target}"));
+  world.set("down", "");
+  let (code, last) = follower.end();
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains(&target) && last.contains("release-follow-"), "{last}");
+  assert!(world.switches().is_empty());
 }
 
 #[ignore = "integration"]
@@ -233,7 +243,7 @@ fn a_dry_run_names_the_target_and_installs_nothing() {
 
 #[ignore = "integration"]
 #[test]
-fn only_a_manager_turn_starts_it_and_its_releases_run_without_the_token() {
+fn the_run_token_reaches_every_release_and_switch_for_the_programs_life() {
   // The payload is {"session_id":"s1","run_id":"r1"}.
   let token = "eyJzZXNzaW9uX2lkIjoiczEiLCJydW5faWQiOiJyMSJ9.signature";
   let mut world = World::new();
@@ -241,15 +251,202 @@ fn only_a_manager_turn_starts_it_and_its_releases_run_without_the_token() {
   world.env.insert("CHARLIEBOT_RUN_TOKEN".to_string(), token.to_string());
   world.set("run_kind", "work");
   let (code, last) = world.start("worker", &[]).end();
-  assert_eq!(code, 2, "{last}");
+  assert_eq!(code, 3, "{last}");
+  assert!(last.contains("refused"), "{last}");
   assert!(world.calls("release").is_empty());
+  assert!(world.switches().is_empty());
 
   world.set("run_kind", "manager_turn");
   let follower = world.start("manager", &[]);
+  until("the first switch", || world.switches().len() == 1);
+  world.land_green("fix(x): two", "rust/b.rs");
+  until("the second switch", || world.switches().len() == 2);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  // First and later passes alike: every release.sh and switch-server.sh the follower started saw the token it was
+  // started with, and no switch followed the refusal.
+  let tokens = world.calls("token");
+  assert_eq!(tokens.len(), 4, "{tokens:?}");
+  assert!(tokens.iter().all(|seen| seen == token), "{tokens:?}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_read_failure_past_its_budget_exits_5_naming_the_read() {
+  // git fetch origin keeps failing: the bare origin is gone.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  fs::rename(&world.origin, world.origin.with_extension("gone")).expect("hide the origin");
+  let (code, last) = world.start("fetch", &[]).end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("git fetch"), "{last}");
+
+  // gh keeps failing after the start reads.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  world.set("gh_down", "");
+  let (code, last) = world.start("gh", &[]).end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("gh"), "{last}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_live_release_off_main_exits_5_at_once() {
+  let world = World::new();
+  // A release whose commit is not on main: a sha no commit of the runtime clone has.
+  let stray = "d".repeat(40);
+  fs::create_dir(world.releases.join(&stray)).expect("the stray release");
+  // The stray release still answers the start's helper reads; only its commit is off main.
+  charliebot_shell_harness::copy_file(
+    &world.state.join("helper"),
+    &world.releases.join(&stray).join("charliebot"),
+  );
+  fs::remove_file(world.releases.join("current")).expect("the old link");
+  symlink(world.releases.join(&stray), world.releases.join("current")).expect("the stray link");
+  // The default wait budget is half an hour; an exit inside the test's own bound proves it did not wait.
+  let (code, last) = world.start("f", &[]).end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("not on main"), "{last}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_short_read_failure_keeps_the_target_wait_count() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  fs::write(world.logs.join("server-latest.log"), "x talk_relay_opened\n").expect("the log");
+  world.env.insert(BUDGET.0.to_string(), "5".to_string());
+  let began = Instant::now();
+  let follower = world.start("f", &[]);
+  follower.says("a live voice conversation is open");
+  // gh fails for a stretch shorter than the budget, then recovers: the target's wait count must not restart.
+  world.set("gh_down", "");
+  thread::sleep(Duration::from_millis(2500));
+  fs::remove_file(world.state.join("gh_down")).expect("restore gh");
+  let (code, last) = follower.end();
+  let elapsed = began.elapsed();
+  assert_eq!(code, 5, "{last}");
+  assert!(
+    elapsed < Duration::from_millis(7200),
+    "the wait restarted after the read failure: {elapsed:?}"
+  );
+}
+
+#[ignore = "integration"]
+#[test]
+fn the_next_target_installs_during_the_render_window_but_waits_to_switch() {
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_RENDER_S".to_string(), "5".to_string());
+  let first = world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  until("the first switch", || world.switches().len() == 1);
+  let second = world.land_green("feat(x): two", "rust/b.rs");
+  // Inside the window the next target's release installs; only its switch waits for the window's end.
+  until("the second install", || world.calls("release").contains(&second));
+  assert_eq!(world.switches(), [format!("rust {first}")]);
+  assert!(!follower.output().contains(PASSED), "{}", follower.output());
+  follower.says(PASSED);
+  until("the second switch", || world.switches().len() == 2);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches(), [format!("rust {first}"), format!("rust {second}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_commit_the_release_gate_would_refuse_is_passed_over() {
+  let mut world = World::new();
+  let older = world.land_green("fix(x): one", "rust/a.rs");
+  let newer = world.land("fix(x): two", "rust/b.rs");
+  world.checks(&newer, "success");
+  // The newer commit's workflow runs are green, but a required check run on it is red: release.sh would refuse it.
+  world.set_check_runs(&newer, Some("rust-test"));
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.says("no commit newer than");
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.calls("release"), [older.as_str()]);
+  assert_eq!(world.switches(), [format!("rust {older}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_commit_that_only_embeds_a_shipped_file_still_ships() {
+  let mut world = World::new();
+  let target = world.land_green("fix(x): sizes", "dev/window-sizes.json");
+  let follower = world.start("f", &[]);
   follower.says(PASSED);
   follower.terminate();
   assert_eq!(follower.end().0, 0);
-  assert_eq!(world.calls("token"), ["none"]);
+  assert_eq!(world.switches(), [format!("rust {target}")]);
+}
+
+/// The words of a `NAME=(...)` array literal in a shell script.
+fn list_arg(script: &str, name: &str) -> Vec<String> {
+  let open = script.find(&format!("{name}=(")).expect("the array") + name.len() + 2;
+  let close = script[open..].find(')').expect("the array's end") + open;
+  script[open..close].split_whitespace().map(String::from).collect()
+}
+
+#[ignore = "integration"]
+#[test]
+fn every_embedded_file_is_shipped() {
+  let repo = charliebot_shell_harness::repo_root();
+  let embedded = embedded::embedded_outside_rust(&repo);
+  assert!(!embedded.is_empty(), "the embed scan found no file outside rust/");
+  let follower_script =
+    fs::read_to_string(repo.join("scripts/release-follow.sh")).expect("scripts/release-follow.sh");
+  let release_script =
+    fs::read_to_string(repo.join("scripts/release.sh")).expect("scripts/release.sh");
+  let listed = list_arg(&follower_script, "EMBEDDED");
+  let trees = list_arg(&release_script, "SERVED_TREES");
+  let prompt_dirs = list_arg(&release_script, "SERVED_PROMPT_DIRS");
+  let covered = |path: &str| {
+    path.starts_with("scripts/systemd/")
+      || trees.iter().any(|tree| path.starts_with(&format!("{tree}/")))
+      || (prompt_dirs.iter().any(|dir| path.starts_with(&format!("{dir}/")))
+        && path.ends_with(".md"))
+      || listed.iter().any(|entry| entry == path)
+  };
+  let missing: Vec<&String> = embedded.iter().filter(|path| !covered(path)).collect();
+  assert!(
+    missing.is_empty(),
+    "the release build embeds these files from outside rust/ and no shipped pathspec names them: {missing:?}"
+  );
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_server_down_at_start_exits_4_with_or_without_the_repo_root() {
+  for with_root in [true, false] {
+    let mut world = World::new();
+    world.land_green("fix(x): one", "rust/a.rs");
+    world.set("down", "");
+    if !with_root {
+      world.env.remove("CHARLIEBOT_REPO_ROOT");
+    }
+    let (code, last) = world.start("f", &[]).end();
+    assert_eq!(code, 4, "with_root={with_root}: {last}");
+    assert!(last.contains("at start"), "{last}");
+    assert!(world.calls("release").is_empty());
+    assert!(world.switches().is_empty());
+  }
+}
+
+#[ignore = "integration"]
+#[test]
+fn an_uncaught_script_error_on_the_new_page_exits_4() {
+  let mut world = World::new();
+  let target = world.land_green("fix(x): one", "rust/a.rs");
+  world.set("page_error", "");
+  let (code, last) = world.start("f", &[]).end();
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains(&target), "{last}");
+  assert_eq!(world.switches().len(), 1);
 }
 
 #[ignore = "integration"]

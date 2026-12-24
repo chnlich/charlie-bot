@@ -1,11 +1,12 @@
 use std::fmt::Write;
 use std::io::{self, BufRead, BufReader, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -136,7 +137,7 @@ fn start_server(
 fn start_server_on_handed_listener(
   root: &Path,
   home: &Path,
-  listener: std::net::TcpListener,
+  listener: TcpListener,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
   spawn_server(root, home, false, Cpus::All, Some(listener), DEFAULT_PATH, &real_repo_root())
 }
@@ -146,7 +147,7 @@ fn spawn_server(
   home: &Path,
   gate_recovery: bool,
   cpus: Cpus,
-  handed: Option<std::net::TcpListener>,
+  handed: Option<TcpListener>,
   path: &str,
   repo_root: &Path,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
@@ -220,13 +221,13 @@ fn wait_for_events(
         }
       }
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
-      Err(mpsc::RecvTimeoutError::Timeout) => {
+      Err(RecvTimeoutError::Timeout) => {
         let status = child.0.try_wait().expect("the server child status can be read");
         panic!(
           "the server did not log {missing:?} within {timeout:?}; status: {status:?}; output: {lines:?}"
         );
       }
-      Err(mpsc::RecvTimeoutError::Disconnected) => {
+      Err(RecvTimeoutError::Disconnected) => {
         let status = child.0.try_wait().expect("the server child status can be read");
         panic!("the server log closed before {missing:?}; status: {status:?}; output: {lines:?}");
       }
@@ -244,7 +245,7 @@ fn collect_available(receiver: &Receiver<io::Result<String>>, lines: &mut Vec<St
     match receiver.try_recv() {
       Ok(Ok(line)) => lines.push(line),
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
-      Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => return,
+      Err(TryRecvError::Empty | TryRecvError::Disconnected) => return,
     }
   }
 }
@@ -275,8 +276,8 @@ fn drain_logs(receiver: &Receiver<io::Result<String>>, lines: &mut Vec<String>) 
     match receiver.recv_timeout(Duration::from_secs(2)) {
       Ok(Ok(line)) => lines.push(line),
       Ok(Err(error)) => panic!("reading the server log failed: {error}"),
-      Err(mpsc::RecvTimeoutError::Disconnected) => return,
-      Err(mpsc::RecvTimeoutError::Timeout) => {
+      Err(RecvTimeoutError::Disconnected) => return,
+      Err(RecvTimeoutError::Timeout) => {
         panic!("the server log reader did not close after process exit")
       }
     }
@@ -438,7 +439,7 @@ fn a_default_cron_entry_naming_a_missing_backend_does_not_stop_the_start() {
 #[ignore = "integration"]
 fn a_failed_bind_logs_an_error_line_and_exits_with_the_config_status() {
   let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
-  let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to occupy");
+  let occupied = TcpListener::bind("127.0.0.1:0").expect("a port to occupy");
   let port = occupied.local_addr().expect("the occupied address").port();
   let home = prepare_home(temporary.path(), port);
 
@@ -518,7 +519,7 @@ fn the_ready_boot_logs_one_memory_accounting_reading() {
 #[ignore = "integration"]
 fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
   let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
-  let handed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
+  let handed = TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
   let port = handed.local_addr().expect("the handed address").port();
   let home = prepare_home(temporary.path(), port);
 
@@ -533,8 +534,8 @@ const IDLE_COMPACTION_START_LIMIT_MS: u64 = 100;
 
 /// The status line of the server's answer to a GET of `/` on `port`.
 fn first_status_line(port: u16) -> String {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-    .expect("the server port accepts a connection");
+  let mut stream =
+    TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
   stream
     .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
@@ -550,7 +551,7 @@ fn first_status_line(port: u16) -> String {
 #[ignore = "integration"]
 fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
   let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
-  let handed = std::net::TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
+  let handed = TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
   let port = handed.local_addr().expect("the handed address").port();
   let home = prepare_home(temporary.path(), port);
 
@@ -785,9 +786,9 @@ fn link_entries(from: &Path, to: &Path, skip: &str) {
 
 /// Opens a session's event stream on `port` through the WebSocket upgrade and holds it open: the
 /// caller reads no frame.
-fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-    .expect("the server port accepts a connection");
+fn open_session_stream(port: u16, session_id: &str) -> TcpStream {
+  let mut stream =
+    TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
   stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
   let request = format!(
     "GET /ws/sessions/{session_id}?cursor=0&protocol={WEB_PROTOCOL}&token={STOP_ACCESS_KEY} HTTP/1.1\r\n\
@@ -811,9 +812,9 @@ fn open_session_stream(port: u16, session_id: &str) -> std::net::TcpStream {
 
 /// Starts a POST to `path` whose body is still arriving: the server keeps the request in flight,
 /// and the caller holds the connection until the test ends.
-fn hold_unfinished_post(port: u16, path: &str) -> std::net::TcpStream {
-  let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-    .expect("the server port accepts a connection");
+fn hold_unfinished_post(port: u16, path: &str) -> TcpStream {
+  let mut stream =
+    TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
   let head = format!(
     "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {STOP_ACCESS_KEY}\r\n\
      Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{{\"partial\":"
@@ -835,7 +836,7 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   std::fs::create_dir_all(temporary.path().join("workspace"))
     .expect("the run workspace under HOME is created");
   let repo = stub_repo_root(temporary.path(), SLOW_SWEEP_BODY);
-  let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the server");
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port for the server");
   let port = listener.local_addr().expect("the server address").port();
   let home = prepare_home(temporary.path(), port);
   std::fs::write(
@@ -873,7 +874,7 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   ));
   // The sweep starts in the same tick as the live run; a second lets its runner process start.
   thread::sleep(Duration::from_secs(1));
-  let streams: Vec<std::net::TcpStream> =
+  let streams: Vec<TcpStream> =
     (0..OPEN_STREAMS).map(|_| open_session_stream(port, "synthetic-session-00000")).collect();
   let unfinished = hold_unfinished_post(port, "/api/cron/tasks/stop-probe/run");
   send_signal(&server, Signal::SIGTERM);

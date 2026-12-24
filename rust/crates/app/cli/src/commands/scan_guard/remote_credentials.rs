@@ -7,6 +7,7 @@
 //! same forms inside `bash -c` texts, `--` tails, shell stdin scripts and option texts. A local read, a
 //! remote-to-local copy and a transfer of any other file pass. A command the guard cannot read is refused.
 
+use std::cmp::Reverse;
 use std::ops::ControlFlow;
 
 use charliebot_core::config::CREDENTIALS_FILENAME;
@@ -649,7 +650,7 @@ fn needles(homes: &[String]) -> Vec<String> {
     needles.push(format!("{home}/{CREDENTIALS_FILENAME}"));
     needles.push(format!("{home}/{CREDENTIALS_DIR_NAME}"));
   }
-  needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
+  needles.sort_by_key(|needle| Reverse(needle.len()));
   needles.dedup();
   needles
 }

@@ -11,33 +11,47 @@ mod thread_rules_tests;
 #[cfg(test)]
 mod web_search_gate;
 
+#[cfg(test)]
+use crate::state::StaticMount;
+#[cfg(test)]
+use axum::body::Body;
+#[cfg(test)]
+use axum::http::Request;
+#[cfg(test)]
+use axum::response::Response;
+#[cfg(test)]
+use charliebot_services::FeatureContext;
+#[cfg(test)]
+use std::convert::Infallible;
+#[cfg(test)]
+use std::path::Path;
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
+use tokio::sync::RwLock;
+#[cfg(test)]
+use tower::util::BoxCloneSyncService;
+
 /// Guards the sidebar generation and the listing corpus memos, which the test binary's one process shares between
 /// its tests. A test that creates sessions or serves their listing holds it for reading. A test that asserts a memo
 /// hit or miss holds it for writing.
 #[cfg(test)]
-pub(crate) static PAGE_STATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+pub(crate) static PAGE_STATE: RwLock<()> = RwLock::const_new(());
 
 /// The composed router beside the features it serves.
 #[cfg(test)]
-type ComposedApp = (
-  tower::util::BoxCloneSyncService<
-    axum::http::Request<axum::body::Body>,
-    axum::response::Response,
-    std::convert::Infallible,
-  >,
-  std::sync::Arc<charliebot_services::FeatureContext>,
-);
+type ComposedApp = (BoxCloneSyncService<Request<Body>, Response, Infallible>, Arc<FeatureContext>);
 
 /// The composed app over `home` with no static mounts; see [`composed_app_with_mounts`].
 #[cfg(test)]
-pub(crate) fn composed_app(home: &std::path::Path) -> ComposedApp {
+pub(crate) fn composed_app(home: &Path) -> ComposedApp {
   composed_app_with_mounts(home, Vec::new())
 }
 
 /// The composed app over `home`, rendering the checkout at `repo_root` instead of this repository's; see
 /// [`composed_app_with_mounts`]. A test that needs a small template tree points this at a synthetic checkout.
 #[cfg(test)]
-pub(crate) fn composed_app_at(home: &std::path::Path, repo_root: &std::path::Path) -> ComposedApp {
+pub(crate) fn composed_app_at(home: &Path, repo_root: &Path) -> ComposedApp {
   composed_app_at_with_mounts(home, repo_root, Vec::new())
 }
 
@@ -46,22 +60,20 @@ pub(crate) fn composed_app_at(home: &std::path::Path, repo_root: &std::path::Pat
 /// service, so a test seeds the store the app reads.
 #[cfg(test)]
 pub(crate) fn composed_app_with_mounts(
-  home: &std::path::Path,
-  static_mounts: Vec<crate::state::StaticMount>,
+  home: &Path,
+  static_mounts: Vec<StaticMount>,
 ) -> ComposedApp {
-  let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   composed_app_at_with_mounts(home, &repo_root, static_mounts)
 }
 
 /// [`composed_app_with_mounts`] over the checkout at `repo_root`.
 #[cfg(test)]
 fn composed_app_at_with_mounts(
-  home: &std::path::Path,
-  repo_root: &std::path::Path,
-  static_mounts: Vec<crate::state::StaticMount>,
+  home: &Path,
+  repo_root: &Path,
+  static_mounts: Vec<StaticMount>,
 ) -> ComposedApp {
-  use std::sync::Arc;
-
   use charliebot_compat::mimetypes::MimeTypes;
   use charliebot_services::child_env::Env;
   use charliebot_services::test_home;

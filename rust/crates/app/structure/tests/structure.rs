@@ -18,14 +18,17 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use charliebot_core::ui_text::is_ui_text;
+use glob::{MatchOptions, Pattern};
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
-  Arm, Attribute, Expr, ExprCall, ExprLit, ExprMethodCall, Field, FieldValue, ImplItem, ImplItemFn,
-  Item, ItemFn, ItemMacro, ItemMod, ItemUse, Lit, LitStr, Local, Meta, StmtMacro, TraitItemFn,
-  UseTree,
+  Arm, Attribute, Expr, ExprCall, ExprLit, ExprMethodCall, Field, FieldValue, ForeignItemFn,
+  ForeignItemStatic, ForeignItemType, Ident, ImplItem, ImplItemFn, Item, ItemConst, ItemEnum,
+  ItemFn, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType,
+  ItemUnion, ItemUse, Lit, LitStr, Local, Macro, Meta, StmtMacro, TraitItemFn, UseTree, Visibility,
 };
+use toml::Table;
 
 const CHAT_CHANNELS: [&str; 4] = ["slack", "discord", "feishu", "github"];
 
@@ -3184,7 +3187,7 @@ struct FunctionCollector {
 }
 
 impl FunctionCollector {
-  fn enter(&mut self, name: &syn::Ident) {
+  fn enter(&mut self, name: &Ident) {
     self.open.push(FunctionRecord {
       name: name.to_string(),
       line: name.span().start().line,
@@ -3292,7 +3295,7 @@ impl<'ast> Visit<'ast> for FunctionCollector {
     syn::visit::visit_expr_method_call(self, node);
   }
 
-  fn visit_macro(&mut self, node: &'ast syn::Macro) {
+  fn visit_macro(&mut self, node: &'ast Macro) {
     if let Some(record) = self.current() {
       scan_macro_tokens(node.tokens.clone(), record);
       if node.path.segments.last().is_some_and(|segment| segment.ident == "json") {
@@ -3560,11 +3563,11 @@ impl<'ast> Visit<'ast> for GlobalStateCollector {
     // An inline module is its own scope, and `process_scope` reads it.
   }
 
-  fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+  fn visit_item_static(&mut self, node: &'ast ItemStatic) {
     self.statics.push(StaticRecord {
       name: node.ident.to_string(),
       line: node.ident.span().start().line,
-      has_visibility: !matches!(node.vis, syn::Visibility::Inherited),
+      has_visibility: !matches!(node.vis, Visibility::Inherited),
     });
   }
 
@@ -3582,7 +3585,7 @@ impl<'ast> Visit<'ast> for GlobalStateCollector {
     }
   }
 
-  fn visit_macro(&mut self, node: &'ast syn::Macro) {
+  fn visit_macro(&mut self, node: &'ast Macro) {
     collect_macro_statics(node.tokens.clone(), &mut self.statics);
     syn::visit::visit_macro(self, node);
   }
@@ -3901,7 +3904,7 @@ fn structure_selection(repo: &Path) -> Vec<String> {
   let path = repo.join(INTEGRATION_PATHS);
   let text =
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-  let document: toml::Table =
+  let document: Table =
     toml::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()));
   let entries = document
     .get("entry")
@@ -3923,10 +3926,10 @@ fn structure_selection(repo: &Path) -> Vec<String> {
 
 /// Whether one of `globs` selects `file`. A `*` stays within one path component, and a `**` crosses them.
 fn selects(globs: &[String], file: &str) -> bool {
-  let options = glob::MatchOptions { require_literal_separator: true, ..glob::MatchOptions::new() };
+  let options = MatchOptions { require_literal_separator: true, ..MatchOptions::new() };
   globs
     .iter()
-    .any(|glob| glob::Pattern::new(glob).expect("a path glob parses").matches_with(file, options))
+    .any(|glob| Pattern::new(glob).expect("a path glob parses").matches_with(file, options))
 }
 
 /// The product-UI failures: a surface that read no file, an embedded file outside `selection`, an exemption whose
@@ -5093,7 +5096,7 @@ struct Collector {
 
 impl Collector {
   fn record_use(&mut self, node: &ItemUse) {
-    let is_pub = !matches!(node.vis, syn::Visibility::Inherited);
+    let is_pub = !matches!(node.vis, Visibility::Inherited);
     let line = node.use_token.span.start().line;
     let mut flattened = Vec::new();
     flatten_use(&node.tree, &mut Vec::new(), &mut flattened);
@@ -5118,7 +5121,7 @@ impl<'ast> Visit<'ast> for Collector {
     self.child_mods.push(node.clone());
   }
 
-  fn visit_visibility(&mut self, _node: &'ast syn::Visibility) {
+  fn visit_visibility(&mut self, _node: &'ast Visibility) {
     // `pub(crate)` and `pub(super)` hold a path that names no module reference.
   }
 
@@ -5135,53 +5138,53 @@ impl<'ast> Visit<'ast> for Collector {
     syn::visit::visit_path(self, path);
   }
 
-  fn visit_macro(&mut self, node: &'ast syn::Macro) {
+  fn visit_macro(&mut self, node: &'ast Macro) {
     let line = node.path.span().start().line;
     scan_tokens(&node.tokens, line, &mut self.macro_paths, &mut self.idents);
     syn::visit::visit_macro(self, node);
   }
 
-  fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+  fn visit_item_fn(&mut self, node: &'ast ItemFn) {
     self.defs.insert(node.sig.ident.to_string());
     syn::visit::visit_item_fn(self, node);
   }
 
-  fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+  fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_struct(self, node);
   }
 
-  fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+  fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_enum(self, node);
   }
 
-  fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
+  fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_trait(self, node);
   }
 
-  fn visit_item_trait_alias(&mut self, node: &'ast syn::ItemTraitAlias) {
+  fn visit_item_trait_alias(&mut self, node: &'ast ItemTraitAlias) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_trait_alias(self, node);
   }
 
-  fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
+  fn visit_item_type(&mut self, node: &'ast ItemType) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_type(self, node);
   }
 
-  fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+  fn visit_item_const(&mut self, node: &'ast ItemConst) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_const(self, node);
   }
 
-  fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+  fn visit_item_static(&mut self, node: &'ast ItemStatic) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_static(self, node);
   }
 
-  fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
+  fn visit_item_union(&mut self, node: &'ast ItemUnion) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_item_union(self, node);
   }
@@ -5193,17 +5196,17 @@ impl<'ast> Visit<'ast> for Collector {
     syn::visit::visit_item_macro(self, node);
   }
 
-  fn visit_foreign_item_fn(&mut self, node: &'ast syn::ForeignItemFn) {
+  fn visit_foreign_item_fn(&mut self, node: &'ast ForeignItemFn) {
     self.defs.insert(node.sig.ident.to_string());
     syn::visit::visit_foreign_item_fn(self, node);
   }
 
-  fn visit_foreign_item_static(&mut self, node: &'ast syn::ForeignItemStatic) {
+  fn visit_foreign_item_static(&mut self, node: &'ast ForeignItemStatic) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_foreign_item_static(self, node);
   }
 
-  fn visit_foreign_item_type(&mut self, node: &'ast syn::ForeignItemType) {
+  fn visit_foreign_item_type(&mut self, node: &'ast ForeignItemType) {
     self.defs.insert(node.ident.to_string());
     syn::visit::visit_foreign_item_type(self, node);
   }
@@ -5315,7 +5318,7 @@ fn path_attr(attrs: &[Attribute]) -> Option<(String, usize)> {
       continue;
     }
     let Meta::NameValue(name_value) = &attr.meta else { continue };
-    let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(value), .. }) = &name_value.value else {
+    let Expr::Lit(ExprLit { lit: syn::Lit::Str(value), .. }) = &name_value.value else {
       continue;
     };
     return Some((value.value(), attr.path().span().start().line));
@@ -5421,7 +5424,7 @@ impl<'ast> Visit<'ast> for LiteralCollector {
     }
   }
 
-  fn visit_macro(&mut self, node: &'ast syn::Macro) {
+  fn visit_macro(&mut self, node: &'ast Macro) {
     // Syn does not parse a macro call's tokens, so their literals are read from the tokens.
     collect_token_literals(node.tokens.clone(), &mut self.literals);
     if node.path.segments.last().is_some_and(|segment| segment.ident == "include_str") {

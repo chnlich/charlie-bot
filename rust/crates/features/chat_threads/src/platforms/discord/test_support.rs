@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -14,6 +14,7 @@ use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
 use serde_json::{Map, Value, json};
+use tokio::net::TcpListener;
 
 use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::discord::thread_contract::DISCORD;
@@ -90,7 +91,7 @@ pub async fn serve(responder: impl Fn(&Recorded) -> Reply + Send + Sync + 'stati
     let responder = Arc::clone(&responder);
     async move { responder(&Recorded::read(request).await) }
   });
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a loopback port binds");
+  let listener = TcpListener::bind("127.0.0.1:0").await.expect("a loopback port binds");
   let address = listener.local_addr().expect("the listener has an address");
   tokio::spawn(async move { axum::serve(listener, app).await.expect("the fake Discord serves") });
   format!("http://{address}/api/v10")
@@ -389,7 +390,7 @@ impl Home {
   }
 
   /// The recorded state of the fake Discord server.
-  pub fn fake(&self) -> std::sync::MutexGuard<'_, FakeDiscord> {
+  pub fn fake(&self) -> MutexGuard<'_, FakeDiscord> {
     self.discord.lock().expect("the fake lock is never poisoned")
   }
 }

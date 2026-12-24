@@ -10,6 +10,8 @@ use charliebot_services::FeatureContext;
 use charliebot_services::listener::ResolvedPlace;
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
+#[cfg(test)]
+use serde_json::Value;
 
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 
@@ -73,7 +75,7 @@ pub trait ChannelDriver: Send + Sync + 'static {
 #[cfg(test)]
 pub(crate) trait OriginFixture: ChannelDriver {
   /// A complete origin in the platform's stored shape.
-  fn complete_origin() -> serde_json::Value;
+  fn complete_origin() -> Value;
   /// An origin that misses one of the platform's origin fields.
-  fn origin_missing_a_field() -> serde_json::Value;
+  fn origin_missing_a_field() -> Value;
 }

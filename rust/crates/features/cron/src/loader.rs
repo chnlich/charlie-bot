@@ -630,10 +630,11 @@ fn cron_files_problems(cfg: &CharlieBotConfig, repo: &RepoRoot) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
   use std::sync::Arc;
 
   use charliebot_core::config::{CharlieBotConfig, HOST_AUTH_SECTION_KEY, HostAuthConfig};
+  use charliebot_core::test_support::LogCapture;
   use serde_json::{Value, json};
 
   use super::{
@@ -649,7 +650,7 @@ mod tests {
       .unwrap();
   }
 
-  fn write_prompt(directory: &Path, name: &str, body: &str) -> std::path::PathBuf {
+  fn write_prompt(directory: &Path, name: &str, body: &str) -> PathBuf {
     std::fs::create_dir_all(directory).unwrap();
     let path = directory.join(name);
     std::fs::write(&path, body).unwrap();
@@ -950,7 +951,7 @@ mod tests {
     let features = Arc::clone(&tasks.features);
     let cfg = features.config.get().unwrap();
     write_task(&cfg, "keyed", &json!({"cron":"0 3 * * *", "backend":"synthetic"}));
-    let capture = charliebot_core::test_support::LogCapture::default();
+    let capture = LogCapture::default();
     let _guard = capture.install();
     let snapshot = load_snapshot(&features, &cfg).unwrap();
     assert_eq!(snapshot.errors.len(), 1, "{:?}", snapshot.errors);

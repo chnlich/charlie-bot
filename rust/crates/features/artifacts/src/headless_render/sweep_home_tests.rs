@@ -3,13 +3,14 @@
 use charliebot_core::proc_identity::{parse_stat_fields, read_stat_text};
 
 use super::*;
+use crate::renderer_owner::RendererOwner;
 use crate::test_support::chrome_program;
 
 /// The owner that names a process by its pid and start tick, read while the process runs.
-fn owner_of(pid: u32) -> renderer_owner::RendererOwner {
+fn owner_of(pid: u32) -> RendererOwner {
   let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
     .expect("the owner stat parses");
-  renderer_owner::RendererOwner { pid, pid_start: fields.start_tick.to_string() }
+  RendererOwner { pid, pid_start: fields.start_tick.to_string() }
 }
 
 /// A renderer that another home started stays running when its owner has ended: the sweep ends none of it and keeps

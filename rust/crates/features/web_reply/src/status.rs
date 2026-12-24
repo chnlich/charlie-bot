@@ -54,6 +54,7 @@ use crate::waiting_id;
 use crate::waiting_kind;
 use crate::waiting_kind::Judgement;
 
+pub(crate) mod archived;
 mod click_marks;
 mod confirmation;
 mod derived_waiting;
@@ -1093,6 +1094,8 @@ struct StatusTree {
   open: Vec<String>,
   /// The open descendants that hold a stored status, in the same order.
   statuses: Vec<StatusDescendant>,
+  /// The session or ancestor whose closed task archives the read session.
+  closed: Option<SessionMetadata>,
 }
 
 /// Read the session's subtree: the direct children, then each descendant's metadata and stored status while that
@@ -1100,7 +1103,7 @@ struct StatusTree {
 ///
 /// A session deleted since the task-tree index was read is absent, so it answers no row.
 fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebReplyError> {
-  let (children, open_descendants) = store.status_subtree(session_id)?;
+  let (children, open_descendants, closed) = store.status_subtree(session_id)?;
   let config = store.config();
   let mut open = Vec::new();
   let mut statuses = Vec::new();
@@ -1111,7 +1114,7 @@ fn read_status_tree(store: &Store, session_id: &str) -> Result<StatusTree, WebRe
     }
     open.push(descendant_id);
   }
-  Ok(StatusTree { children, open, statuses })
+  Ok(StatusTree { children, open, statuses, closed })
 }
 
 /// The derived Waiting on you items that the registry's readers give: those held by a session in `holders`, or all of
@@ -1141,7 +1144,8 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
 
 /// The session's status, waiting items of open descendants and Now items of open children, newest
 /// first. A descendant needs waiting items; a child needs a Now value. The derived items the session holds ride
-/// beside the stored ones, under `derived_waiting`. The session's own task state rides under `own_task_state`.
+/// beside the stored ones, under `derived_waiting`. The session's own task state rides under `own_task_state`, and an
+/// archived session's answer also carries [`archived::ARCHIVED_FIELD`].
 pub async fn read_status(
   features: &FeatureContext,
   session_id: &str,
@@ -1150,14 +1154,17 @@ pub async fn read_status(
   let stored = stored_status(&meta)?;
   // The exact click fold is needed only when the session stores waiting items; see has_unanswered_waiting above.
   let own_has_waiting = stored.as_ref().is_some_and(|status| !status.waiting.is_empty());
-  let (tree, own_task_state, own_clicked) = tree_read_reply(&features.store, {
+  let metadata_archived = meta.status == SessionStatus::Archived;
+  let (tree, own_task_state, own_clicked, archived) = tree_read_reply(&features.store, {
     let session_id = session_id.to_string();
     move |store| {
       let tree = read_status_tree(store, &session_id)?;
       let own_task_state = store.status_task_state(&session_id)?;
       let own_clicked =
         if own_has_waiting { store.status_clicked(&session_id)? } else { Vec::new() };
-      Ok((tree, own_task_state, own_clicked))
+      let archived =
+        archived::payload(store, &session_id, metadata_archived, tree.closed.as_ref())?;
+      Ok((tree, own_task_state, own_clicked, archived))
     }
   })
   .await?;
@@ -1237,7 +1244,7 @@ pub async fn read_status(
     &mut descendants,
     &mut derived_waiting,
   )?;
-  Ok(json!({
+  let mut answer = json!({
     "session_id": session_id,
     "own_task_state": own_task_state,
     (WEB_STATUS): own_status,
@@ -1245,7 +1252,11 @@ pub async fn read_status(
     "login_waiting": login_waiting,
     "descendants": descendants,
     "children": children.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-  }))
+  });
+  if let Some(archived) = archived {
+    answer[archived::ARCHIVED_FIELD] = archived;
+  }
+  Ok(answer)
 }
 
 /// The status read with the session's Remaining reminder, which the read-budget hook asks for after a `web status set`.

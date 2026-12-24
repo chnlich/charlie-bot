@@ -166,16 +166,7 @@ impl NodeState {
   /// An archived node's newest close is the fact that archived it: `user` for an operator archive, `agent` for a
   /// manager's archive, `system` for the session's own archive and `server` for the archive time limit.
   pub fn latest_close_actor(&self) -> StoreResult<Option<String>> {
-    Ok(
-      self
-        .facts
-        .task()?
-        .close_events
-        .last()
-        .and_then(|close| close.get(crate::control_events::ACTOR_FIELD))
-        .and_then(CompactValue::as_str)
-        .map(str::to_string),
-    )
+    Ok(self.facts.task()?.latest_close().actor)
   }
 
   pub fn display_state(

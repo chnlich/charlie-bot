@@ -57,6 +57,22 @@ pub struct TaskFacts {
   pub covered: usize,
 }
 
+/// The time and actor that the newest `task_closed` fact records. A field the fact lacks is None.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LatestClose {
+  pub at: Option<String>,
+  pub actor: Option<String>,
+}
+
+impl TaskFacts {
+  /// Read the newest `task_closed` fact. Both fields are None when the history holds no close.
+  pub(crate) fn latest_close(&self) -> LatestClose {
+    let Some(close) = self.close_events.last() else { return LatestClose::default() };
+    let text = |field: &str| close.get(field).and_then(CompactValue::as_str).map(str::to_string);
+    LatestClose { at: text("timestamp"), actor: text(crate::control_events::ACTOR_FIELD) }
+  }
+}
+
 /// Insertion-ordered references to events, indexed by a content hash so the index does not duplicate each event id.
 ///
 /// A checkpoint answers most of an index without parsing it. [`EventIdIndex::from_prefix`] keeps the checkpoint's

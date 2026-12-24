@@ -77,10 +77,18 @@ impl Server {
 
   /// A manager session that waits on the user for `items`.
   fn session(&self, session_id: &str, items: &[&str]) {
+    let since = stamp(Duration::HOUR);
+    let items: Vec<(&str, Option<&str>)> =
+      items.iter().map(|text| (*text, Some(since.as_str()))).collect();
+    self.session_since(session_id, &items);
+  }
+
+  /// A manager session whose items carry these `since` times.
+  fn session_since(&self, session_id: &str, items: &[(&str, Option<&str>)]) {
     let waiting: Vec<Value> = items
       .iter()
-      .map(|text| {
-        json!({"text": text, "context": null, "link": null, "kind": "takeoff", "since": stamp(Duration::HOUR)})
+      .map(|(text, since)| {
+        json!({"text": text, "context": null, "link": null, "kind": "takeoff", "since": since})
       })
       .collect();
     let mut meta = SessionMetadata::new(session_id, session_id, TaskProfile::Manager);
@@ -330,10 +338,12 @@ async fn a_long_break_leaves_out_replies_older_than_12_hours_and_no_item() {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_trial_sessions_own_items_are_first_in_waiting() {
+async fn items_are_the_trial_sessions_own_then_the_newest_first() {
   let server = Server::new().await;
-  server.session("a", &["Pick a layout"]);
-  server.session("u", &["Pick a color"]);
+  let (old, new) = (stamp(Duration::days(1)), stamp(Duration::minutes(1)));
+  server.session_since("a", &[("no time", None), ("old", Some(&old))]);
+  server.session_since("b", &[("new", Some(&new))]);
+  server.session_since("c", &[("also old", Some(&old))]);
   server.talk_waits(&["Say yes"]);
   let answer = server.look().await;
   let texts: Vec<&str> = answer["waiting"]
@@ -342,7 +352,14 @@ async fn the_trial_sessions_own_items_are_first_in_waiting() {
     .iter()
     .filter_map(|item| item["text"].as_str())
     .collect();
-  assert_eq!(texts, ["Say yes", "Pick a layout", "Pick a color"]);
+  assert_eq!(texts, ["Say yes", "new", "old", "also old", "no time"]);
+  let messages = server.messages();
+  let sent: Vec<&str> = messages[0]
+    .lines()
+    .filter(|line| line.starts_with("- item="))
+    .filter_map(|line| line.rsplit(": ").next())
+    .collect();
+  assert_eq!(sent, ["new", "old", "also old", "no time"]);
 }
 
 #[tokio::test]

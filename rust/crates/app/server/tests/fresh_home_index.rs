@@ -3,6 +3,7 @@
 //! serves them from the runtime clone.
 
 use std::fs;
+use std::fs::Permissions;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use serde_json::json;
+use serde_yaml::Value;
+use tempfile::{Builder, TempDir};
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -47,10 +50,10 @@ fn write_session(home: &Path, id: &str) {
 
 /// A server over a new home, with one session when `with_session` holds and the usage ledger `ledger` when given.
 /// The returned directory holds the server log and stays alive with the server.
-fn start(with_session: bool, ledger: Option<&str>) -> (tempfile::TempDir, PathBuf, Server) {
+fn start(with_session: bool, ledger: Option<&str>) -> (TempDir, PathBuf, Server) {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("fresh-home-index-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -196,7 +199,7 @@ fn install_release_binary(release: &Path) -> PathBuf {
   fs::copy(env!("CARGO_BIN_EXE_charliebot-server"), &binary).expect("the release binary is copied");
   let cli = release.join("charliebot");
   fs::write(&cli, "#!/bin/sh\nexit 0\n").expect("the agent CLI stub is written");
-  fs::set_permissions(&cli, fs::Permissions::from_mode(0o755))
+  fs::set_permissions(&cli, Permissions::from_mode(0o755))
     .expect("the agent CLI stub is made executable");
   binary
 }
@@ -209,7 +212,7 @@ fn install_release_binary(release: &Path) -> PathBuf {
 #[ignore = "integration"]
 fn a_released_server_keeps_the_index_page_when_the_runtime_clone_moves() {
   let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("served-web-release-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -255,7 +258,7 @@ fn a_released_server_keeps_the_index_page_when_the_runtime_clone_moves() {
 #[ignore = "integration"]
 fn a_release_without_a_web_tree_serves_the_runtime_clone() {
   let checkout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("served-web-no-tree-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -294,8 +297,8 @@ const PACIFIC_NAMES: [&str; 4] = ["America/Los_Angeles", "Pacific", "PST", "PDT"
 const UNCONFIGURED: &str = "is not configured in config.yaml";
 
 /// A new home under a new root. The root holds the server log.
-fn new_home(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
-  let root = tempfile::Builder::new()
+fn new_home(name: &str) -> (TempDir, PathBuf, PathBuf) {
+  let root = Builder::new()
     .prefix(name)
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -416,10 +419,10 @@ fn a_minimal_home_names_no_unconfigured_option() {
 
 /// The ids under `voice.backends` in a config's text, in the order the config lists them.
 fn voice_backend_ids(config: &str) -> Vec<String> {
-  let parsed: serde_yaml::Value = serde_yaml::from_str(config).expect("the config parses as YAML");
+  let parsed: Value = serde_yaml::from_str(config).expect("the config parses as YAML");
   let backends = parsed.get("voice").and_then(|voice| voice.get("backends"));
   backends
-    .and_then(serde_yaml::Value::as_mapping)
+    .and_then(Value::as_mapping)
     .into_iter()
     .flatten()
     .map(|(id, _)| id.as_str().expect("a backend id is a string").to_owned())

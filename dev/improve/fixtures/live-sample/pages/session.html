@@ -2,11 +2,19 @@
 <html>
 <head><meta charset="utf-8"><title>CharlieBot fixture session</title></head>
 <body>
-<div id="messages"><div data-message-id="fixture-message-1">The last human message of the fixture session.</div></div>
+<div id="messages"></div>
 <script>
-  // The app's own requests on load: the bootstrap read, and the read receipt that a write-refusing guard must refuse.
+  // The app's data and requests on load. The server fills in the embedded data, or null. With null the page reads the
+  // bootstrap route instead. The content is drawn late, as on a busy host. The read receipt is a write that the guard
+  // must refuse.
+  const SESSION_BOOTSTRAP = __SESSION_BOOTSTRAP__;
   const id = new URLSearchParams(location.search).get('session');
-  fetch(`/api/sessions/${id}/bootstrap`).catch(() => {});
+  const draw = () => setTimeout(() => {
+    document.getElementById('messages').innerHTML =
+      '<div data-message-id="fixture-message-1">The last human message of the fixture session.</div>';
+  }, 1500);
+  if (SESSION_BOOTSTRAP) draw();
+  else fetch(`/api/sessions/${id}/bootstrap`).then((answer) => { if (answer.ok) draw(); });
   fetch(`/api/sessions/${id}/read`, { method: 'POST' }).catch(() => {});
 </script>
 </body>

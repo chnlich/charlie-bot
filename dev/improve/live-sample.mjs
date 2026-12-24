@@ -11,9 +11,11 @@
 // The browser profile is PROFILE_DIR. It holds the access key in its local storage, so the run removes it before the
 // browser starts and after the browser closes.
 //
-// A page fails the sample, with the reason on stderr, when the session page's bootstrap request does not answer 2xx,
-// when the session page shows no session content, or when the page is not the app (ux-shot.mjs refuses it). The key
-// reaches the browser through the request headers and the page's storage only; nothing prints it.
+// A session page embeds its data in SESSION_BOOTSTRAP and requests /api/sessions/{id}/bootstrap only when that is
+// empty. Its capture waits up to LOAD_WAIT_MS for a session content node. A page fails the sample, with the reason on
+// stderr, when no content node appears, when the embedded data names another session, when a bootstrap request answers
+// other than 2xx, or when the page is not the app (ux-shot.mjs refuses it). The key reaches the browser through the
+// request headers and the page's storage only; nothing prints it.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,27 +57,37 @@ function countMessages(send) {
   return evaluate(send, "document.querySelectorAll('#messages [data-message-id]').length");
 }
 
-function bootstrapPath(id) {
-  return `/api/sessions/${id}/bootstrap`;
+// The session id of the data the page embeds, or null when it embeds none.
+function embeddedSessionId(send) {
+  return evaluate(send, "typeof SESSION_BOOTSTRAP === 'undefined' ? null : SESSION_BOOTSTRAP?.session.id ?? null");
 }
 
-// Resolves once the page has recorded an answer to its session's bootstrap request, or once LOAD_WAIT_MS has passed
-// without one; checkSessionLoad then names a missing answer. The read guard records an answer only after it continues
-// the request, so the answer can arrive after the capture has closed the page's view.
-async function awaitBootstrapAnswer(page, id) {
+// The answers the page has received to its session's bootstrap request.
+function bootstrapAnswers(id, responses) {
+  return responses.filter((response) => new URL(response.url).pathname === `/api/sessions/${id}/bootstrap`);
+}
+
+const is2xx = (status) => status >= 200 && status <= 299;
+
+// Resolves once the page shows session content, once its bootstrap request has answered other than 2xx (no content
+// follows that), or after LOAD_WAIT_MS; checkSessionLoad names what is wrong.
+async function awaitSessionContent(page, id) {
   const deadline = Date.now() + LOAD_WAIT_MS;
-  const answered = () => page.responses().some((response) => new URL(response.url).pathname === bootstrapPath(id));
-  while (!answered() && Date.now() < deadline) await sleep(50);
+  while (Date.now() < deadline) {
+    if (bootstrapAnswers(id, page.responses()).some((answer) => !is2xx(answer.status))) return;
+    if (await countMessages(page.send) > 0) return;
+    await sleep(50);
+  }
 }
 
-// Refuses a session page's load whose bootstrap request did not answer 2xx, or whose page shows no session content.
+// Refuses a session page's load that embeds another session, has a bootstrap answer other than 2xx, or shows no
+// session content.
 function checkSessionLoad(id, load) {
-  const answers = load.responses.filter((response) => new URL(response.url).pathname === bootstrapPath(id));
-  const answer = answers.at(-1);
-  if (!answer) throw new Error(`the session page of ${id} made no bootstrap request`);
-  if (answer.status < 200 || answer.status > 299) {
-    throw new Error(`the session page of ${id}: its bootstrap answered ${answer.status}, not 2xx`);
+  if (load.embeddedId !== null && load.embeddedId !== id) {
+    throw new Error(`the session page of ${id} embeds the data of ${load.embeddedId}`);
   }
+  const refused = bootstrapAnswers(id, load.responses).find((answer) => !is2xx(answer.status));
+  if (refused) throw new Error(`the session page of ${id}: its bootstrap answered ${refused.status}, not 2xx`);
   if (load.messages === 0) throw new Error(`the session page of ${id} shows no session content`);
 }
 
@@ -86,21 +98,24 @@ async function samplePage(browser, { id, url }, key, settleMs) {
   const loads = [];
   const openPageFor = async () => {
     const page = await browser.openPage({ origin: url.origin, key });
-    const load = { refused: 0, responses: [], messages: 0, status: undefined };
+    const load = { refused: 0, responses: [], messages: 0, embeddedId: null };
     loads.push(load);
     return {
       send: page.send,
       async navigate(target) {
-        load.status = await page.navigate(target);
-        return load.status;
+        const status = await page.navigate(target);
+        // Only a 2xx view runs the app, which draws the content.
+        if (kind === 'session' && is2xx(status)) await awaitSessionContent(page, id);
+        return status;
       },
       async close() {
-        // A view that answered 2xx runs its app, which requests its bootstrap; any other answer runs no app.
-        if (kind === 'session' && load.status >= 200 && load.status <= 299) await awaitBootstrapAnswer(page, id);
         load.refused = page.refused();
         load.responses = page.responses();
         try {
-          if (kind === 'session') load.messages = await countMessages(page.send);
+          if (kind === 'session') {
+            load.messages = await countMessages(page.send);
+            load.embeddedId = await embeddedSessionId(page.send);
+          }
         } finally {
           await page.close();
         }

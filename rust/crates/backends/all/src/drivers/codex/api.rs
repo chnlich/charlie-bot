@@ -8,6 +8,7 @@ use charliebot_services::backend::{BackendTraits, ResumeStyle, ReviewImageReads}
 use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
+use crate::drivers::codex::REVIEW_VIEWS;
 use crate::drivers::codex::account_provider::CodexLogin;
 use crate::drivers::codex::factory::CodexFactory;
 use crate::drivers::codex::host::{CodexHost, codex_home};
@@ -37,7 +38,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
     TypeRegistration {
       type_name: backend_types::CODEX,
       traits: BackendTraits {
-        review_image_reads: ReviewImageReads::ViewImage,
+        review_image_reads: ReviewImageReads::ViewImage(REVIEW_VIEWS),
         restart_reattach: true,
         family_prefix: Some("codex"),
         compact_hint: Some(

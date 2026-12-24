@@ -100,9 +100,24 @@ pub enum ReviewImageReads {
   /// `enable_review_image_reads` key can deny the reads; a type without that key always reads.
   ReadTool { per_option: bool },
   /// The review runs view images with `view_image`. The Codex session file of the run's thread records each view as
-  /// an `ImageView` item.
-  ViewImage,
+  /// an `ImageView` item, and the backend type that writes that file supplies its reader.
+  ViewImage(ViewImageReader),
 }
+
+/// The reader of the image paths that one review run viewed. It takes the Codex home that holds the run's session file
+/// and the run's raw event record.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewImageReader(
+  pub fn(codex_home: &Path, record: &Path) -> anyhow::Result<Vec<PathBuf>>,
+);
+
+impl PartialEq for ViewImageReader {
+  fn eq(&self, other: &Self) -> bool {
+    std::ptr::fn_addr_eq(self.0, other.0)
+  }
+}
+
+impl Eq for ViewImageReader {}
 
 /// The behaviors that runtime code reads by backend type (`backend_type_registration.BackendTraits`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

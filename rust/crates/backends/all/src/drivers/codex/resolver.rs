@@ -4,7 +4,6 @@
 //! codex package's registered host. The config and store values the resolver reads come from [`UsageHost`],
 //! retained by the resolver constructed for the usage owner.
 
-use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -24,7 +23,7 @@ use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
 
 use super::options;
-use super::rollout::{self, RolloutUsage, walk_files};
+use super::rollout::{self, RolloutUsage};
 
 /// The two server values the resolver reads beyond the registry's arguments.
 pub trait CodexSessionHost: Send + Sync {
@@ -179,23 +178,7 @@ impl CodexUsageResolver {
       return Ok(Some(cached.clone()));
     }
     let sessions = self.codex_home.join(rollout::CODEX_SESSIONS_DIR_NAME);
-    if !sessions.exists() {
-      return Ok(None);
-    }
-    let suffix = format!("{thread_id}.jsonl");
-    let matches =
-      walk_files(&sessions, |name| rollout::is_rollout_file(name) && name.ends_with(&suffix))
-        .with_context(|| format!("listing rollouts under {}", sessions.display()))?;
-    let mut newest: Vec<(i128, PathBuf)> = matches
-      .into_iter()
-      .map(|path| {
-        let metadata =
-          fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
-        Ok((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), path))
-      })
-      .collect::<anyhow::Result<_>>()?;
-    newest.sort_by_key(|(mtime, _)| Reverse(*mtime));
-    let Some((_, path)) = newest.into_iter().next() else {
+    let Some(path) = rollout::newest_rollout(&sessions, thread_id)? else {
       return Ok(None);
     };
     self

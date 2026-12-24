@@ -1172,8 +1172,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "rollout-",
     owner: "infra/core",
-    hint: "Use `charliebot_core::home::CODEX_ROLLOUT_PREFIX`; the Codex backend and the review reads both find \
-           rollout files by it.",
+    hint: "Use `charliebot_core::home::CODEX_ROLLOUT_PREFIX`; the Codex backend finds rollout files by \
+           it.",
   },
   OwnerRow {
     name: "SKILL.md",

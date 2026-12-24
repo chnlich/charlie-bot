@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use charliebot_core::event_types;
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_store::metadata::{
@@ -15,7 +16,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
@@ -436,7 +437,7 @@ async fn a_fire_after_a_skip_admits_its_input_and_the_slot_reads_delivered_at_it
   let delivered = session.extra[TASK_SCHEDULE_SLOTS][&task.name].clone();
   assert_eq!(delivered[LAST_RUN_STATUS], "delivered", "{delivered}");
   let fired_at = |slot: &Value| {
-    chrono::DateTime::parse_from_rfc3339(slot[LAST_SCHEDULED_RUN].as_str().unwrap()).unwrap()
+    DateTime::parse_from_rfc3339(slot[LAST_SCHEDULED_RUN].as_str().unwrap()).unwrap()
   };
   assert!(fired_at(&delivered) > fired_at(&skipped), "{delivered} is not later than {skipped}");
 }
@@ -471,7 +472,7 @@ async fn a_queued_trigger_input_of_the_task_skips_the_due_fire_and_another_tasks
 
 #[tokio::test]
 async fn an_open_round_of_the_task_skips_its_due_fire_and_another_tasks_open_round_does_not() {
-  let log = charliebot_core::test_support::LogCapture::default();
+  let log = LogCapture::default();
   let _log_guard = log.install();
   let (_home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);

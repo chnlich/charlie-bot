@@ -121,12 +121,11 @@ mod tests {
 
   #[test]
   fn a_section_without_keys_takes_the_defaults_and_an_unknown_key_is_refused() {
-    let defaults =
-      (section().parse)(&serde_yaml::Value::Mapping(Default::default())).expect("defaults parse");
+    let defaults = (section().parse)(&Value::Mapping(Default::default())).expect("defaults parse");
     let defaults = defaults.downcast_ref::<CodeServerConfig>().expect("the section holds its type");
     assert_eq!(defaults.bin, None);
     assert_eq!(defaults.config, "configs/code-server.yaml");
-    let unknown: serde_yaml::Value = serde_yaml::from_str("bogus: 1").expect("the YAML parses");
+    let unknown: Value = serde_yaml::from_str("bogus: 1").expect("the YAML parses");
     assert!((section().parse)(&unknown).is_err());
   }
 }

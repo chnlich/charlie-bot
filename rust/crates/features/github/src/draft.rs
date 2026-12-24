@@ -141,6 +141,7 @@ pub fn platform_factory() -> DraftPlatformFactory {
 mod tests {
   use std::io::{Read, Write};
   use std::net::{TcpListener, TcpStream};
+  use std::path::Path;
   use std::sync::{Arc, Mutex};
   use std::thread;
 
@@ -257,10 +258,10 @@ mod tests {
 
   fn platform(base: &str, token_command: Option<String>) -> GithubDraftPlatform {
     charliebot_cli_common::http::ensure_crypto_provider();
-    GithubDraftPlatform::with_client(reqwest::Client::new(), base.to_string(), token_command)
+    GithubDraftPlatform::with_client(Client::new(), base.to_string(), token_command)
   }
 
-  fn token_script(dir: &std::path::Path) -> String {
+  fn token_script(dir: &Path) -> String {
     let path = dir.join("print-token");
     charliebot_shell_harness::write_executable(&path, "#!/bin/sh\necho synthetic-github-token\n");
     path.to_str().unwrap().to_string()

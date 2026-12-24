@@ -15,6 +15,7 @@ use charliebot_store::metadata::{
 use charliebot_store::{CreateTask, TaskCaller};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 
 use crate::fire_runs::FireRuns;
 use crate::firing::parse_firing_ref;
@@ -97,8 +98,7 @@ fn lost_turn(
 /// Hold `member-a` out on its quota until `until`.
 fn put_out(tasks: &TaskRuntime, until: DateTime<Utc>) {
   let cfg = tasks.features.config.get().unwrap();
-  let until =
-    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(until.timestamp()).unwrap());
+  let until = UtcDateTime::from(OffsetDateTime::from_unix_timestamp(until.timestamp()).unwrap());
   tasks
     .pool
     .record_member_failure(
@@ -142,7 +142,7 @@ async fn a_lost_fire_is_retried_once_at_the_reset_and_fails_on_the_second_failur
   install_execution(&tasks).await;
   let reset = utc_whole_second(Utc::now() + Duration::hours(2));
   let reset_utc =
-    UtcDateTime::from(time::OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
+    UtcDateTime::from(OffsetDateTime::from_unix_timestamp(reset.timestamp()).unwrap());
   let node = bound_task(&tasks, "America/Los_Angeles").await;
   let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   scheduler.run_now(TASK).await.ok().expect("the fire is admitted");

@@ -102,6 +102,7 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
 mod tests {
   use super::*;
   use serde_json::json;
+  use tempfile::TempDir;
 
   fn draft_args() -> DraftArgs {
     DraftArgs {
@@ -115,13 +116,13 @@ mod tests {
     }
   }
 
-  fn body_file(text: &str) -> tempfile::TempDir {
+  fn body_file(text: &str) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("body.txt"), text).unwrap();
     dir
   }
 
-  fn with_body(mut args: DraftArgs, dir: &tempfile::TempDir) -> DraftArgs {
+  fn with_body(mut args: DraftArgs, dir: &TempDir) -> DraftArgs {
     args.file = dir.path().join("body.txt").to_str().unwrap().to_string();
     args
   }

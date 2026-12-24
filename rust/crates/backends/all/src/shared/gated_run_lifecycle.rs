@@ -1,5 +1,5 @@
-//! The antigravity lifecycle: a gated Run (a manager turn or a worker work run) names its Run to the process, which then
-//! takes live input from it.
+//! The lifecycle of a backend that takes live input: a gated Run (a manager turn or a worker work run) names its Run to
+//! the process, which then takes live input from it.
 
 use charliebot_services::backend::{
   BackendLifecycle, Launch, LaunchContext, LaunchRefused, MemberFailure,
@@ -10,9 +10,9 @@ use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
-pub struct AntigravityLifecycle;
+pub struct GatedRunLifecycle;
 
-impl BackendLifecycle for AntigravityLifecycle {
+impl BackendLifecycle for GatedRunLifecycle {
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       let meta = ctx.session_meta.lock().expect("launch metadata mutex is not poisoned");

@@ -19,7 +19,7 @@ use charliebot_store::metadata::{
   HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, SessionMetadata,
   SessionStatus, TASK_STATE, TaskProfile, WORK_STATE,
 };
-use charliebot_store::request_probe::Lap;
+use charliebot_store::request_probe::{Lap, note};
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use charliebot_store::sidebar_state::DerivedMapKey;
 use charliebot_store::{Store, StoreError, StoreResult};
@@ -161,6 +161,7 @@ pub(crate) fn resolve_sidebar_state(
       )
     })
     .collect();
+  let signatures_started = Instant::now();
   let checked: Vec<Option<(String, Vec<Value>)>> = spread_across_threads(&candidates, |meta| {
     let session_id = &meta.id;
     let signature = probe_signature(store, registry, session_id);
@@ -172,6 +173,7 @@ pub(crate) fn resolve_sidebar_state(
       None
     }
   });
+  let signatures_wall = signatures_started.elapsed();
   let mut selected = Vec::new();
   let mut signatures = HashMap::new();
   let changed_sessions = checked.into_iter().flatten();
@@ -180,9 +182,24 @@ pub(crate) fn resolve_sidebar_state(
     selected.push(session_id);
   }
   charliebot_store::sidebar_state::discard_dirty(&selected);
-  let probed =
-    spread_across_threads(&selected, |session_id| probe_session(store, registry, session_id));
-  let indexed_probes = probed.into_iter().enumerate();
+  let bytes_before = store.history_work().file_read_bytes;
+  let probes_started = Instant::now();
+  let timed_probes = spread_across_threads(&selected, |session_id| {
+    let started = Instant::now();
+    let probed = probe_session(store, registry, session_id);
+    (started.elapsed(), probed)
+  });
+  let probes_wall = probes_started.elapsed();
+  let probe_max = timed_probes.iter().map(|(elapsed, _)| *elapsed).max();
+  note(|probe| {
+    probe.sidebar_signatures = Some(signatures_wall);
+    probe.sidebar_probes = Some(probes_wall);
+    probe.sidebar_probe_max = probe_max;
+    probe.sidebar_rows_probed = Some(selected.len());
+    probe.sidebar_history_bytes = Some(store.history_work().file_read_bytes - bytes_before);
+  });
+  let probed = timed_probes.into_iter().map(|(_, probed)| probed);
+  let indexed_probes = probed.enumerate();
   for (index, result) in indexed_probes {
     let session_id = &selected[index];
     match result {
@@ -452,6 +469,7 @@ fn schedule_sidebar_sweep(
   let sessions = sweep_slice(sessions);
   let spawned = Builder::new().name("sidebar-self-heal-sweep".to_string()).spawn(move || {
     let _flight = SidebarSweepFlight;
+    let sweep_started = Instant::now();
     let mut selected = Vec::new();
     for meta in sessions {
       if charliebot_store::sidebar_state::is_dirty(&meta.id) {
@@ -483,6 +501,11 @@ fn schedule_sidebar_sweep(
         }
       }
     }
+    tracing::info!(
+      probed = selected_ids.len(),
+      elapsed_ms = timefmt::duration_millis(sweep_started.elapsed()),
+      "sidebar_sweep"
+    );
   });
   if let Err(error) = spawned {
     SIDEBAR_SWEEP_RUNNING.store(false, Ordering::Release);

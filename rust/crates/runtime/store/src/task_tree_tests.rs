@@ -24,6 +24,7 @@ fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
 }
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
@@ -2945,6 +2946,205 @@ async fn the_task_state_memo_answers_the_full_fold() {
   )
   .await;
   assert_eq!(store.run_display_state(&node.id, "queued").unwrap(), RunDisplayState::Failed);
+}
+
+/// Writes `run_ids`' run records without runs, as the fifty-runs fixture does.
+fn write_run_records(store: &Store, session_id: &str, run_ids: &[&str]) {
+  for run_id in run_ids {
+    let run_dir = store.run_dir(session_id, run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let record = serde_json::to_string(&queued_run(session_id, run_id)).unwrap();
+    fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), record).unwrap();
+  }
+}
+
+/// The activity derivation's run facts and the queued gate's task state answer from the fact checkpoint
+/// and the sealed fold, and give the verdicts the history walk gives.
+#[tokio::test]
+async fn activity_answers_from_the_fact_checkpoint_and_sealed_fold() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "checkpoint-activity", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["done", "stopped", "queued"]);
+  append(&store, &node.id, json!({"type": "user", "content": "kickoff"})).await;
+  append(&store, &node.id, json!({"type": "run_finished", "run_id": "done", "outcome": "success"}))
+    .await;
+  append(
+    &store,
+    &node.id,
+    json!({"type": "run_stop_requested", "run_id": "stopped", "request_id": "stop-1"}),
+  )
+  .await;
+  append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
+  append(&store, &node.id, json!({"type": "task_reopened"})).await;
+  // The checkpoint covers this history; the appended tail folds past it.
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  append(&store, &node.id, json!({"type": "user", "content": "after the checkpoint"})).await;
+  store.clear_chat_events_cache(&node.id);
+
+  let walks_before = store.history_fact_walk_count();
+  let archives_before = store.history_fact_walk_archive_count();
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+  );
+  assert_eq!(store.history_fact_walk_count(), walks_before, "the run facts walk nothing");
+  assert_eq!(
+    store.history_fact_walk_archive_count(),
+    archives_before,
+    "the run facts open no archive"
+  );
+  assert!(store.cached_chat_events(&node.id).is_none(), "the derivation loads no history");
+
+  // A close after the checkpoint folds into the tail, and the queued run's gate reads the sealed state.
+  append(&store, &node.id, json!({"type": "task_closed", "outcome": "failed"})).await;
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(activity.work_state, "idle", "a queued run on a closed task waits on nothing");
+  assert_eq!(store.task_state_for_tree_index(&node.id).unwrap(), "failed");
+  assert_eq!(store.history_fact_walk_count(), walks_before, "the close still walks nothing");
+
+  // Without the checkpoint the same history walks to the same verdicts.
+  std::fs::remove_file(store.fact_checkpoint_path(&node.id)).unwrap();
+  drop(store);
+  let store = make_store(home.path());
+  let walked = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(walked, activity, "the walk gives the checkpoint fold's verdict");
+  assert!(store.history_fact_walk_count() > 0, "the fallback did walk the history");
+}
+
+/// The three session shapes the sidebar probe reads: a run that never ended, a run with a stop request, and a task
+/// that closed and reopened. Each log's checkpoint covers a prefix and a tail follows it.
+async fn write_probe_shapes(store: &Store) -> Vec<String> {
+  let shapes = [
+    ("unended", vec![json!({"type": "user", "content": "kickoff"})]),
+    (
+      "stopping",
+      vec![json!({"type": "run_stop_requested", "run_id": "unended", "request_id": "stop-1"})],
+    ),
+    (
+      "reopened",
+      vec![
+        json!({"type": "run_finished", "run_id": "unended", "outcome": "success"}),
+        json!({"type": "task_closed", "outcome": "completed"}),
+        json!({"type": "task_reopened"}),
+      ],
+    ),
+  ];
+  let mut ids = Vec::new();
+  for (name, events) in shapes {
+    let node = create_node(store, name, None, TaskProfile::Manager).await;
+    write_run_records(store, &node.id, &["unended"]);
+    for event in events {
+      append(store, &node.id, event).await;
+    }
+    assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+    append(store, &node.id, json!({"type": "user", "content": "after the checkpoint"})).await;
+    ids.push(node.id);
+  }
+  ids
+}
+
+/// What the sidebar probe reads of one session: its run outcomes, its stop requests, its task state and its activity.
+/// `observed_events` is left out: the walk counts run facts only, a fold counts every event, and no verdict reads it.
+fn probe_answers(store: &Store, session_id: &str, sealed: bool) -> (String, TaskTreeActivity) {
+  let identity = NodeReads::new(store).identity(session_id).unwrap();
+  let activity = store.task_tree_activity(session_id).unwrap();
+  let runs = store.run_facts_at(session_id, identity).unwrap();
+  let state = store.task_state_at(session_id, identity, sealed).unwrap();
+  (format!("{:?} {:?} {state:?}", runs.outcomes, runs.stop_requests), activity)
+}
+
+/// The checkpoint and sealed-fold reads answer every probed item as the history walk does.
+#[tokio::test]
+async fn probe_reads_equal_the_history_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let ids = write_probe_shapes(&store).await;
+  drop(store);
+
+  let store = make_store(home.path());
+  let read: Vec<_> = ids.iter().map(|id| probe_answers(&store, id, true)).collect();
+  assert_eq!(store.history_fact_walk_count(), 0, "the checkpoint answered every run fact");
+  for id in &ids {
+    std::fs::remove_file(store.fact_checkpoint_path(id)).unwrap();
+  }
+  drop(store);
+  let store = make_store(home.path());
+  let walked: Vec<_> = ids.iter().map(|id| probe_answers(&store, id, false)).collect();
+  assert!(store.history_fact_walk_count() > 0, "the control walked the history");
+  assert_eq!(read, walked);
+}
+
+/// A probe of a checkpointed session reads the checkpoint and the tail: its history walks and whole-log loads stay
+/// under the cap.
+#[tokio::test]
+async fn a_probe_of_a_checkpointed_session_reads_under_a_byte_cap() {
+  const CAP: u64 = 256 * 1024;
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "large-log", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["unended"]);
+  let filler = "x".repeat(64 * 1024);
+  for _ in 0..32 {
+    append(&store, &node.id, json!({"type": "assistant", "content": filler})).await;
+  }
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  drop(store);
+
+  let store = make_store(home.path());
+  store.task_tree_activity(&node.id).unwrap();
+  let read = store.history_fact_walk_live_bytes.load(Ordering::Relaxed)
+    + store.history_work().file_read_bytes;
+  assert!(read < CAP, "the probe read {read} bytes of a log above 2 MiB");
+}
+
+/// A sealed fold whose task facts failed still lets the activity's lifecycle gate walk the tail, so the
+/// row answers as it always did.
+#[tokio::test]
+async fn activity_walks_past_a_sealed_task_fold_error() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "sealed-task-error", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["queued"]);
+  append(
+    &store,
+    &node.id,
+    json!({"id": "bad-import", "type": "task_imported", "pending_inputs": "malformed"}),
+  )
+  .await;
+  // A cold fold seals the log's facts; its task fold keeps the import's error.
+  store.clear_chat_events_cache(&node.id);
+  store.node_facts(&node.id).unwrap();
+  store.clear_chat_events_cache(&node.id);
+
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+  );
+}
+
+/// A probe of a session whose events are cached leaves its fact memo warm, so the next facts read folds only the
+/// appended events.
+#[tokio::test]
+async fn a_probe_of_a_warm_session_keeps_its_fact_memo() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "warm-probe", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["unended"]);
+  for _ in 0..8 {
+    append(&store, &node.id, json!({"type": "user", "content": "kickoff"})).await;
+  }
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  store.load_all_facts_shared_sync(&node.id).unwrap();
+  store.node_facts(&node.id).unwrap();
+  append(&store, &node.id, json!({"type": "user", "content": "while warm"})).await;
+
+  let folded_before = store.history_work().folded_events;
+  store.task_tree_activity(&node.id).unwrap();
+  store.node_facts(&node.id).unwrap();
+  assert_eq!(store.history_work().folded_events - folded_before, 1);
 }
 
 #[tokio::test]

@@ -1001,3 +1001,18 @@ fn the_whole_listing_form_compresses_with_the_state_unlocked_and_keeps_it() {
     .and_then(|whole| CachedEncoding::held(&whole.compressed, CompressedEncoding::Gzip));
   assert_eq!(kept, Some(form));
 }
+
+/// The session list reads its rows inside the slow-request line's record, so the read leaves that record armed.
+#[tokio::test]
+async fn the_row_read_notes_into_the_callers_request_record() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  crate::test_support::create_node(&features.store, "probed", None, TaskProfile::Manager).await;
+
+  let (page, probe) =
+    charliebot_store::request_probe::collect(|| active_page_rows(&features.store, &features.hooks));
+  page.unwrap();
+
+  assert!(probe.sidebar_rows_probed.is_some(), "the probe parts reach the caller's record");
+  assert!(probe.sequence_fields.is_some(), "a lap after the corpus read still records");
+}

@@ -16,7 +16,6 @@ use crate::route_paths::{
   STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH, TASK_CONDITIONS_ROUND_PATH,
 };
 use crate::sidebar::WebReplySidebar;
-use crate::status::goal_sweep::GoalSweep;
 use crate::turn_contribution::WebReplyTurnContribution;
 use crate::{api, config, status_record};
 
@@ -28,7 +27,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
   registry.config_section(config::section())?;
-  registry.service(Arc::new(GoalSweep::default()))?;
   registry.register_page_answer_close(crate::status::page_answer::close())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {

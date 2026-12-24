@@ -937,19 +937,14 @@ impl TaskCompletion {
     {
       let guard = store.control_lock().await;
       let meta = store.load_task_meta(session_id).await?;
-      if meta.profile != TaskProfile::Worker || store.task_state(session_id)? != "open" {
-        return Ok(false);
-      }
-      if store.last_ended_run_id(session_id)?.as_deref() != Some(run_id) {
-        return Ok(false);
-      }
-      if !self.execution_blockers(session_id, &HashSet::new())?.is_empty() {
-        return Ok(false);
-      }
-      if self.pause_reason(session_id)?.is_some() {
-        return Ok(false);
-      }
-      if close_request_answered(store, session_id, &request_id)? {
+      let declined = meta.profile != TaskProfile::Worker
+        || store.task_state(session_id)? != "open"
+        || store.last_ended_run_id(session_id)?.as_deref() != Some(run_id)
+        || !self.execution_blockers(session_id, &HashSet::new())?.is_empty()
+        || self.pause_reason(session_id)?.is_some()
+        || close_request_answered(store, session_id, &request_id)?;
+      if declined {
+        guard.release().await?;
         return Ok(false);
       }
       let summary = format!("run {run_id} ended {outcome}; archived by the server");
@@ -1067,6 +1062,7 @@ impl TaskCompletion {
   ) -> StoreResult<(usize, Value)> {
     let guard = self.store().control_lock().await;
     if let Some(replay) = self.replay_close_request(session_id, request_id)? {
+      guard.release().await?;
       return Ok(replay);
     }
     let mut event = control_events::build_control_event(
@@ -1396,6 +1392,7 @@ impl TaskCompletion {
         )]));
       }
       if let Some((_, replay)) = self.replay_close_request(session_id, request_id)? {
+        guard.release().await?;
         return with_cancel_outcome(replay, Vec::new(), PendingTriggerCancelOutcome::default());
       }
       let fresh_meta = self.store().load_task_meta(session_id).await?;
@@ -1477,6 +1474,7 @@ impl TaskCompletion {
       if let Some((status, replay)) = self.replay_close_request(session_id, request_id)? {
         if status == 202 {
           let triggers = self.cancel_worker_triggers(session_id).await;
+          guard.release().await?;
           return with_cancel_outcome(replay, Vec::new(), triggers);
         }
         let closed_event_id = replay
@@ -1484,6 +1482,7 @@ impl TaskCompletion {
           .cloned()
           .ok_or_else(|| StoreError::new("closed worker replay has no closed_event_id"))?;
         let stop_runs = self.cancellation_stop_runs(session_id, &stop_request_id)?;
+        guard.release().await?;
         (None, ChatEvent::Null, false, closed_event_id, stop_runs)
       } else {
         let state = self.store().task_state(session_id)?;
@@ -1856,6 +1855,7 @@ impl TaskCompletion {
       let guard = self.store().control_lock().await;
       self.store().load_task_meta(session_id).await?;
       if let Some(replay) = self.replay_input_ack(session_id, request_id)? {
+        guard.release().await?;
         return Ok(replay);
       }
       let pending = self.dispatcher()?.all_pending_inputs(session_id)?;
@@ -1882,6 +1882,7 @@ impl TaskCompletion {
         .cloned()
         .collect::<Vec<_>>();
       if acked_now.is_empty() {
+        guard.release().await?;
         return Ok(json!({
           "session_id": session_id,
           "acknowledged_event_id": null,
@@ -1978,6 +1979,7 @@ impl TaskCompletion {
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock().await;
       if let Some(replay) = self.replay_close_request(session_id, request_id)? {
+        guard.release().await?;
         return Ok(replay);
       }
       if self.store().task_state(session_id)? != "open" {

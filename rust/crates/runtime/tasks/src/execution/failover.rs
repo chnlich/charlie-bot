@@ -237,6 +237,7 @@ impl TaskExecutionAdapter {
     let (report, report_created) = {
       let guard = self.features.store.control_lock().await;
       if self.features.store.task_state(session_id)? != "open" {
+        guard.release().await?;
         return Ok(());
       }
       let out = self

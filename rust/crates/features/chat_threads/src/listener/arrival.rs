@@ -387,6 +387,7 @@ pub async fn land(
       file.read_points.insert(String::new(), message.id.clone());
     }
     listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
+    guard.release().await?;
     stored
   };
   if let Some(event) = &stored {

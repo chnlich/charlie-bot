@@ -1263,6 +1263,7 @@ impl Store {
             outcome: Some(outcome),
           });
         }
+        guard.release().await?;
         return Ok(StopResult {
           run_id: run_id.to_string(),
           stop_requested: false,

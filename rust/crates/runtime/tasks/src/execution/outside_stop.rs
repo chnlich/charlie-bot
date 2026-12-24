@@ -139,6 +139,7 @@ impl TaskExecutionAdapter {
         .iter()
         .any(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()))
     {
+      guard.release().await?;
       return Ok(false);
     }
     // A sequence run's continuation carries the prompt its owner composed for the stopped run;

@@ -110,7 +110,7 @@ impl TaskExecutionAdapter {
     let repo_less_script;
     let mut decision;
     {
-      let _guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock().await;
       meta = self.features.store.load_task_meta(session_id).await?;
       run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
         StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
@@ -139,6 +139,7 @@ impl TaskExecutionAdapter {
             .map(|shortfall| shortfall.map(|s| shortfall_text(&s)))
         },
       );
+      guard.release().await?;
     }
     // A new worker run queues behind the held runs that wait: they start first, oldest first, and this run waits when
     // one of them cannot start. A repository-less script run takes no place in that queue. The check runs outside the
@@ -771,6 +772,7 @@ impl TaskExecutionAdapter {
         .iter()
         .any(|event| event.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()))
       {
+        guard.release().await?;
         return Ok(());
       }
       let event = self.features.store.append_chat_event_locked(

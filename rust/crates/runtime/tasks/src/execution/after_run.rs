@@ -651,7 +651,10 @@ impl TaskExecutionAdapter {
       };
     let guard = store.control_lock().await;
     let (work_run, existing) = match self.review_spawn_gate(session_id, &work_run, retry_of)? {
-      ReviewGate::Done(outcome) => return Ok(outcome),
+      ReviewGate::Done(outcome) => {
+        guard.release().await?;
+        return Ok(outcome);
+      }
       ReviewGate::Spawn { work_run, runs: _, existing } => (work_run, existing),
     };
     let run_id = self

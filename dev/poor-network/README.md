@@ -792,7 +792,10 @@ served `web/static/css/styles.css`, then the trial server restarted from its own
 probe message after the replacement logs `server_ready`, and times the measured tab's return to its catch-up: the
 page's first `catchup_complete` after its last document started, or after the replacement's `server_ready` when it
 never reloaded.
-The probe row's paint is reported beside it, not gated. The bench waits for the probe session and its follow-on runs to
+The probe row's paint is reported beside it, not gated.
+Every cell publishes its release only after the page reports its on-demand files stored
+(`charliebot:offline-shell-files-stored`); a report with an error, or none, fails the run. `staticRequests` lists the
+`/static/` requests of the page and its service worker from the release to the catch-up. The bench waits for the probe session and its follow-on runs to
 finish before another restart and leaves the final server running until the trial wrapper has waited for every run.
 
 | Cell | The tab | Return point | Gated metric (target <= 2000 ms, median) | Report only |
@@ -804,7 +807,10 @@ finish before another restart and leaves the final server running until the tria
 | `restart-frozen` | hidden, frozen across the release, thawed, then shown after the reload loads | the show | `waitMs` | `probeWaitMs` |
 | `restart-1006` | hidden; the link resets every connection when the server stops | the show | `waitMs` | `probeWaitMs` |
 
-A hidden cell whose phase never comes is shown at the 120 s cap, and its record says `capped: true`. Each repetition's
+A release leaves a usable hidden page on its old code: it catches up and shows the update notice instead of
+reloading. The cells whose point is the reload navigation or the reloaded document click the notice's Update now
+while the tab is hidden — the page's own reload path — so those moments still happen. A hidden cell whose phase
+never comes is shown at the 120 s cap, and its record says `capped: true`. Each repetition's
 `catchupBytes` is the page's own count of its socket replay (the telemetry's `catchup_bytes`). A hidden repetition
 whose count is 0 caught up with nothing to replay, so it is invalid: rerun it. `restart.mjs` restarts the trial server;
 the trial wrapper follows the replacement PID and stops it after every run has ended.

@@ -4,21 +4,39 @@
   window.TALK_TABLE = {{ talk_table()|tojson }};
   // The session the talk opens and sends to: the server's configured default, fixed for the page's run.
   window.TALK_SESSION = {{ talk_session()|tojson }};
+  {%- if talk_trial() %}
+  // With `voice.talk.trial` configured, every entry opens this session and the trial's screen instead.
+  window.TALK_TRIAL_SESSION = {{ talk_trial()|tojson }};
+  {%- endif %}
 
-  // A shell boot (`?session=` empty) with `talk=1` names no session: the configured default fills the empty
+  // A shell boot (`?session=` empty) with `talk=1` names no session: the talk's session fills the empty
   // parameter before the page's own boot reads it, so the open that follows lands on it.
   (function () {
     const params = new URLSearchParams(location.search);
     if (params.get('talk') === '1' && params.get('session') === '') {
-      params.set('session', window.TALK_SESSION);
+      params.set('session', window.TALK_TRIAL_SESSION || window.TALK_SESSION);
       history.replaceState(history.state, '', location.pathname + '?' + params.toString());
     }
   })();
 
-  // The talk surface loads on the first entry, as the terminal tab does: twelve modules and one stylesheet cost
-  // nothing to a reader who never opens it. The order is the standalone page's script order, which the modules'
-  // load-time reads depend on; talk-page.js registers the tab, so the switch that follows finds it.
+  // The talk surface loads on the first entry, as the terminal tab does: its modules and stylesheet cost nothing to a
+  // reader who never opens it. The order is the one the modules' load-time reads depend on; the last script registers
+  // the tab, so the switch that follows finds it.
+  {%- if talk_trial() %}
   const TALK_SCRIPTS = [
+    '/static/features/talk/talk-address.js',
+    '/static/features/talk/talk-api.js',
+    '/static/features/talk/talk-audio.js',
+    '/static/features/talk/talk-trial-ears.js',
+    '/static/features/talk/talk-trial-frames.js',
+    '/static/features/talk/talk-trial-outbox.js',
+    '/static/features/talk/talk-trial-replies.js',
+    '/static/features/talk/talk-trial-client.js',
+    '/static/features/talk/talk-trial-page.js',
+  ];
+  {%- else %}
+  const TALK_SCRIPTS = [
+    '/static/features/talk/talk-address.js',
     '/static/features/talk/talk-text.js',
     '/static/features/talk/talk-approval.js',
     '/static/features/talk/talk-message.js',
@@ -32,23 +50,13 @@
     '/static/features/talk/talk-controller.js',
     '/static/features/talk/talk-page.js',
   ];
-  {%- if talk_trial() %}
-  window.TALK_TRIAL_SESSION = {{ talk_trial()|tojson }};
-  TALK_SCRIPTS.push(
-    '/static/features/talk/talk-trial-ears.js',
-    '/static/features/talk/talk-trial-frames.js',
-    '/static/features/talk/talk-trial-outbox.js',
-    '/static/features/talk/talk-trial-replies.js',
-    '/static/features/talk/talk-trial-client.js',
-    '/static/features/talk/talk-trial-page.js',
-  );
   {%- endif %}
 
   // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
-  // carries #tab-talk. A kept early tap (`kept`) yields to a tab the person picked while its modules loaded: the
-  // entry ends here, before the switch, microphone off.
+  // carries #tab-talk. A kept early tap (`kept`), and every entry of the trial talk, yields to a tab the person picked
+  // while its modules loaded: the entry ends here, before the switch, microphone off.
   function landTalkTab(source, kept) {
-    if (kept && window.talkEntryCancelled) return;
+    if ((kept || window.TALK_TRIAL_SESSION) && window.talkEntryCancelled) return;
     if (document.getElementById('tab-talk')) {
       switchTab('talk');
       if (typeof window.talkEnter === 'function') window.talkEnter(source);
@@ -67,10 +75,19 @@
   // browsers want before they let a page play sound or open the microphone, and it runs there for an early tap too.
   globalThis.openTalkTab = function (source, kept) {
     unlockTalkAudio();
+    // The kept tap's boot pass owns these flags itself.
+    const marks = window.TALK_TRIAL_SESSION && !kept;
+    if (marks) {
+      window.talkEntryCancelled = false;
+      window.talkEntryFlying = true;
+    }
     return Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
       loadPageScripts('talk', TALK_SCRIPTS),
-    ]).then(() => landTalkTab(source, kept)).catch((error) => console.error(error));
+    ]).then(() => landTalkTab(source, kept)).catch((error) => console.error(error))
+      .finally(() => {
+        if (marks) window.talkEntryFlying = false;
+      });
   };
 
   // `talk=1` in the address is the talk mode: the tab opens once the page's own boot has run, and the `from`

@@ -31,6 +31,12 @@ function createTalkTrialClient(deps, sessionId) {
   let held = [];
   let utterance = null;
   let lastWordsAt = null;
+  // The front's answer frames held back from the speaker and the screen, or null while they pass as they arrive. It
+  // holds from the start of the person's speech until the quiet after it has lasted until `releaseAt`.
+  let answer = null;
+  let releaseAt = 0;
+  // Whether any of the front's audio played since the person's last speech ended.
+  let played = false;
   let modelBusy = false;
   let lastModelAt = 0;
   let heard = '';
@@ -86,17 +92,23 @@ function createTalkTrialClient(deps, sessionId) {
     telling = null;
   }
 
-  // The person spoke over the front. A result of which they heard less than half is told once more.
+  // The person spoke while a result was being told. One of which they heard nothing is told again, and one of which
+  // they heard less than half is told once more.
   function cutResult() {
     if (!telling) return;
     const {index, from, ended} = telling;
-    const heardHalf = ended && from !== null && deps.now() - from >= (playEnd - from) / 2;
+    if (from === null || from > deps.now()) {
+      telling = null;
+      return;
+    }
+    const heardHalf = ended && deps.now() - from >= (playEnd - from) / 2;
     if (heardHalf || cutOnce === index) return told();
     cutOnce = index;
     telling = null;
   }
 
   function playAudio(data) {
+    played = true;
     const samples = talkPcm16Base64ToFloat(data);
     const slice = TALK_OUT_RATE / 10;
     let at = Math.max(deps.now(), playEnd);
@@ -119,8 +131,19 @@ function createTalkTrialClient(deps, sessionId) {
     playEnd = Math.min(playEnd, now);
   }
 
+  // Passes the held answer on once the person has been quiet long enough.
+  function release() {
+    if (!answer || utterance || deps.now() < releaseAt) return;
+    const frames = answer;
+    answer = null;
+    frames.forEach(onEvent);
+  }
+
   function onEvent(event) {
-    if (event.type === 'ready') {
+    if (answer && (event.type === 'audio' || event.type === 'said' || event.type === 'turnComplete')) {
+      lastModelAt = deps.now();
+      answer.push(event);
+    } else if (event.type === 'ready') {
       ready = true;
       attempt = 0;
       for (const frame of held) socket.send(frame);
@@ -139,6 +162,11 @@ function createTalkTrialClient(deps, sessionId) {
       said += event.text;
       deps.ui.line('Talk', said, `t${saidId}`);
     } else if (event.type === 'interrupted') {
+      // While the answer is held, the interrupted one was never heard, and the person's line goes on.
+      if (answer) {
+        answer = [];
+        return;
+      }
       cutResult();
       stopPlayback();
       finishTurn();
@@ -181,6 +209,7 @@ function createTalkTrialClient(deps, sessionId) {
       const wasReady = ready;
       ready = false;
       modelBusy = false;
+      answer = null;
       // A result still playing when the socket drops is told again.
       telling = null;
       finishHeard();
@@ -210,13 +239,18 @@ function createTalkTrialClient(deps, sessionId) {
   function onChunk(samples, rate) {
     if (!running) return;
     const audio = talkResample(samples, rate, TALK_MIC_RATE);
-    const {event, lead} = ears.feed(audio, deps.now());
+    const {event, lead, loudAt} = ears.feed(audio, deps.now());
     if (event === 'start') {
       // The person speaks over the front: it stops now, without waiting for the service to say so.
-      if (frontSpeaking()) {
-        cutResult();
-        stopPlayback();
+      cutResult();
+      stopPlayback();
+      // An answer of which nothing was heard or shown leaves the person's line open: they are still saying it.
+      if (played || said) {
+        finishHeard();
+        finishSaid();
       }
+      answer = [];
+      modelBusy = false;
       utterance = [];
       send(talkTrialFrames.activityStart());
       for (const chunk of lead) sendAudio(chunk);
@@ -228,10 +262,15 @@ function createTalkTrialClient(deps, sessionId) {
       send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = deps.now();
+      // What arrived during the speech answered nothing the person still waits for.
+      answer = [];
+      releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
+      played = false;
       // The front now owes an answer; a back result sent before it starts would cut it off.
       modelBusy = true;
       lastModelAt = deps.now();
     }
+    release();
   }
 
   function sendAudio(chunk) {
@@ -243,6 +282,7 @@ function createTalkTrialClient(deps, sessionId) {
 
   async function tick() {
     if (!running) return;
+    release();
     if (modelBusy && !frontSpeaking() && deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS) finishTurn();
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
     if (!utterance && lastWordsAt !== null && deps.now() - lastWordsAt >= TALK_TRIAL_SEND_QUIET_MS) finishHeard();
@@ -254,7 +294,7 @@ function createTalkTrialClient(deps, sessionId) {
     }
     if (telling?.ended && !frontSpeaking()) told();
     const result = replies.next();
-    const quiet = ready && !utterance && !modelBusy && !telling && !frontSpeaking();
+    const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking();
     if (result && quiet) {
       socket.send(talkTrialFrames.result(result.text));
       telling = {index: result.index, from: null, ended: false};
@@ -266,7 +306,8 @@ function createTalkTrialClient(deps, sessionId) {
   function stop() {
     running = false;
     ready = false;
-    if (utterance) utterance = null;
+    utterance = null;
+    answer = null;
     held = [];
     deps.mic.stop();
     stopPlayback();

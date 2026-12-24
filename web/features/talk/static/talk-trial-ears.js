@@ -3,8 +3,11 @@
 // speaks, only speech that lasts TALK_TRIAL_BARGE_MS and is clearly louder than the front's echo counts, so the front's
 // own voice in the microphone stops nothing. All thresholds stand here: change them after a trial on a real phone.
 
-// Speech ends after this much quiet. It is shorter than today's talk, since the answer starts only then.
+// Speech ends after this much quiet. It is short, so the service starts on its answer early.
 const TALK_TRIAL_END_MS = 400;
+// The front's answer is heard once the quiet has lasted this long: a pause of 1.2 s inside a sentence, plus one
+// microphone chunk and its delivery. A person who goes on sooner never hears it.
+const TALK_TRIAL_HOLD_MS = 1350;
 // Speech over the front must last this long, unbroken, to stop it.
 const TALK_TRIAL_BARGE_MS = 400;
 // The echo is taken to reach the microphone at most this far below the front's own output level: 0.2 is -14 dB.
@@ -47,8 +50,9 @@ function createTalkEars(output) {
 
   return {
     speaking: () => speaking,
-    // Takes one chunk of 16 kHz samples that arrived at `nowMs`. Returns {event, lead, rms}: `event` is 'start', 'end'
-    // or null; on 'start', `lead` holds the chunks to send first, this one included.
+    // Takes one chunk of 16 kHz samples that arrived at `nowMs`. Returns {event, lead}: `event` is 'start', 'end'
+    // or null; on 'start', `lead` holds the chunks to send first, this one included; on 'end', `loudAt` is when the
+    // speech was last loud.
     feed(samples, nowMs) {
       const ms = samples.length / TALK_MIC_RATE * 1000;
       const rms = talkRms(samples);
@@ -58,7 +62,7 @@ function createTalkEars(output) {
       if (speaking && !overFront) {
         const event = detector.feed(samples, nowMs) === 'end' ? 'end' : null;
         if (event === 'end') speaking = false;
-        return {event, lead: []};
+        return {event, lead: [], loudAt: detector.lastLoudAt()};
       }
       if (speaking && overFront) {
         // The front has been told to stop; once its echo is gone the detector takes over at the usual level.
@@ -68,7 +72,7 @@ function createTalkEars(output) {
           speaking = false;
           overFront = false;
           runStart = null;
-          return {event: 'end', lead: []};
+          return {event: 'end', lead: [], loudAt: runLast};
         }
         return {event: null, lead: []};
       }

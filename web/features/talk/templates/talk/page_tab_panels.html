@@ -1,5 +1,22 @@
 {%- if talk_enabled() %}
 <div id="tab-talk" class="hidden flex-1 min-h-0 min-w-0 flex flex-col">
+  {%- if talk_trial() %}
+  <section id="talk-trial">
+    <div class="trial-live">
+      <div class="trial-head">
+        <p id="talk-trial-state" class="trial-state" aria-live="polite"></p>
+        <div class="trial-orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <p id="talk-trial-hint" class="trial-hint">Just say what you need.</p>
+      <ol id="talk-trial-log" class="trial-log" aria-label="Talk log"></ol>
+    </div>
+    <div class="trial-actions">
+      <p id="talk-trial-notice" class="trial-notice" role="alert" hidden></p>
+      <p id="talk-trial-parked" class="trial-parked" hidden>Use it only while parked.</p>
+      <button id="talk-trial-toggle" type="button">Start talking</button>
+    </div>
+  </section>
+  {%- else %}
   <div class="talk-stage">
     <section id="talk-start" class="talk-start">
       <div class="talk-hero">
@@ -54,22 +71,6 @@
       <button id="talk-retry" class="talk-retry" type="button" hidden></button>
     </div>
   </div>
-  {%- if talk_trial() %}
-  <section id="talk-trial" hidden>
-    <div class="trial-live">
-      <div class="trial-head">
-        <p id="talk-trial-state" class="trial-state" aria-live="polite"></p>
-        <div class="trial-orb" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-      </div>
-      <p id="talk-trial-hint" class="trial-hint">Just say what you need.</p>
-      <ol id="talk-trial-log" class="trial-log" aria-label="Talk log"></ol>
-    </div>
-    <div class="trial-actions">
-      <p id="talk-trial-notice" class="trial-notice" role="alert" hidden></p>
-      <p id="talk-trial-parked" class="trial-parked" hidden>Use it only while parked.</p>
-      <button id="talk-trial-toggle" type="button">Start talking</button>
-    </div>
-  </section>
   {%- endif %}
 </div>
 {%- endif %}

@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // The browser-side fakes the talk tab harnesses inject before the page's own scripts run: a voice endpoint that
 // answers the token request, a live socket the harness answers frame by frame on the fake.invalid URL only, a
-// silent microphone, the task tree and the events of the sessions the test holds, and the chat route's send. The
+// silent microphone, the trial talk's front, the task tree and the events of the sessions the test holds, and the chat route's send. The
 // page's code is the real code; only the voice network, the voice socket and the microphone are fake — the session
 // page's own socket and fetches run for real. The harness reads `window.__fake` and drives `window.__emit`.
 // ---------------------------------------------------------------------------
@@ -12,7 +12,65 @@ module.exports = `
   const state = window.__fake = {
     socket: null, sockets: 0, sent: [], spoken: [], micGain: null, chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
     micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
+    // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio. A number in
+    // echoDb plays what the page plays into the microphone too, this many dB down. playedAt holds when the page started each
+    // block of front audio.
+    trialOpens: 0, micContext: null, front: {delayMs: 500, answerMs: 1000, echoDb: null, utterances: 0}, playedAt: [],
   };
+  const sourceStart = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function (...args) {
+    if (!this.__echo) {
+      state.playedAt.push(performance.now());
+      if (state.front.echoDb !== null) echo(this.buffer);
+    }
+    return sourceStart.apply(this, args);
+  };
+
+  // 24 kHz PCM16 of a square tone at about the level of speech, as base64.
+  const frontPcm = (ms) => {
+    const bytes = new Uint8Array(new Int16Array(24 * ms).map((_, i) => (i % 100 < 50 ? 3000 : -3000)).buffer);
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+
+  // What the speaker plays reaches the microphone too, state.front.echoDb down.
+  function echo(played) {
+    const context = state.micContext;
+    const buffer = context.createBuffer(1, played.length, played.sampleRate);
+    buffer.copyToChannel(played.getChannelData(0), 0);
+    const source = context.createBufferSource();
+    source.__echo = true;
+    source.buffer = buffer;
+    const gain = context.createGain();
+    gain.gain.value = 10 ** (state.front.echoDb / 20);
+    source.connect(gain).connect(state.micDestination);
+    source.start();
+  }
+
+  // One frame the page sent to the trial's front. A new utterance interrupts an answer not yet given.
+  function frontTakes(socket, frame) {
+    const input = frame.realtimeInput;
+    const serve = (content) => socket.emit({serverContent: content});
+    if (frame.setup) setTimeout(() => socket.emit({setupComplete: {}}), 20);
+    if (input?.activityStart && socket.answering) {
+      clearTimeout(socket.answering);
+      socket.answering = null;
+      serve({interrupted: true});
+      serve({turnComplete: true});
+    }
+    if (input?.activityEnd) {
+      const n = ++state.front.utterances;
+      serve({inputTranscription: {text: 'part' + n + ' '}});
+      socket.answering = setTimeout(() => {
+        socket.answering = null;
+        serve({modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}});
+        serve({outputTranscription: {text: 'answer' + n}});
+        serve({turnComplete: true});
+      }, state.front.delayMs);
+    }
+  }
+
   const json = (body, status = 200) =>
     new Response(JSON.stringify(body), {status, headers: {'Content-Type': 'application/json'}});
   const realFetch = window.fetch.bind(window);
@@ -28,6 +86,10 @@ module.exports = `
         return json({detail: 'synthetic token failure'}, 503);
       }
       return json({id: 'synthetic-interaction-' + state.tokens, url: 'wss://fake.invalid/live', token: 'synthetic-token'});
+    }
+    if (url.pathname === '/api/voice/talk/trial') {
+      state.trialOpens += 1;
+      return json({url: '/fake.invalid/trial', setup: {setup: {}}});
     }
     if (url.pathname === '/api/voice/talk/speak') {
       state.spoken.push(JSON.parse(init.body).text);
@@ -94,6 +156,7 @@ module.exports = `
       const frame = JSON.parse(data);
       this.frames.push(frame);
       state.sent.push(frame);
+      if (this.url.includes('fake.invalid/trial')) frontTakes(this, frame);
     }
     close() {
       if (this.readyState === 3) return;
@@ -129,6 +192,8 @@ module.exports = `
     oscillator.connect(gain).connect(destination);
     oscillator.start();
     state.micGain = gain.gain;
+    state.micContext = context;
+    state.micDestination = destination;
     state.micStreams.push(destination.stream);
     return destination.stream;
   };

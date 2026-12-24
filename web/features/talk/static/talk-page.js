@@ -5,8 +5,6 @@
 // page's run: an entry opens that session first, and browsing other sessions never moves it.
 // The session the talk opens and sends to: the server's configured default.
 const TALK_SESSION = window.TALK_SESSION;
-// The URL parameter that marks the talk mode while the tab is the visible one.
-const TALK_TALK_PARAM = 'talk';
 // The entry gesture that may start the talk by itself: the header tab.
 const TALK_ENTRY_SOURCE = 'tab';
 // The page's timer checks the poll and the reading start at this interval, so
@@ -244,22 +242,11 @@ const TALK_CARD_COPY = {
     });
   }
 
-  // `talk=1` is the mode flag: written while the tab is the visible one, removed when the person leaves it, and put
-  // back after a session switch rewrites the address. A reload with the flag lands on the tab through the boot hook.
-  function writeTalkParam(on) {
-    const url = new URL(location.href);
-    if ((url.searchParams.get(TALK_TALK_PARAM) === '1') === on) return;
-    if (on) url.searchParams.set(TALK_TALK_PARAM, '1');
-    else url.searchParams.delete(TALK_TALK_PARAM);
-    history.replaceState(history.state, '', url.href);
-  }
-
   function showPanel() {
     talkVisible = true;
     panel.classList.remove('hidden');
-    writeTalkParam(true);
+    talkWriteParam(true);
     refreshStartRows();
-    window.talkTrial?.show();
     // A talk paused for the hidden tab resumes here only while the browser page itself is visible; the browser's
     // own visibility rule is unchanged and keeps its say through the visibilitychange handler below.
     if (document.visibilityState === 'visible' && controller) controller.resume().catch(reportError);
@@ -268,8 +255,7 @@ const TALK_CARD_COPY = {
   function hidePanel() {
     talkVisible = false;
     panel.classList.add('hidden');
-    writeTalkParam(false);
-    window.talkTrial?.hide();
+    talkWriteParam(false);
     // The microphone must not run while the Talk surface is invisible; pause() is a no-op unless listening.
     if (controller) controller.pause();
   }
@@ -389,16 +375,9 @@ const TALK_CARD_COPY = {
   // repeated entry a no-op.
   globalThis.talkEnter = function (source) {
     if (controller) return;
-    // The trial takes the entry on its own session; every other entry runs today's talk.
-    if (window.talkTrial?.enter()) return;
     routeToChiefSession(source).then((routed) => {
       if (routed && source === TALK_ENTRY_SOURCE) maybeAutoStart().catch(reportError);
     }).catch(reportError);
-  };
-
-  // The trial's screen takes the tab from today's talk, which must not keep its microphone behind it.
-  globalThis.talkEndToday = function () {
-    if (controller) end();
   };
 
   screen.toggle.addEventListener('click', () => {
@@ -446,7 +425,7 @@ const TALK_CARD_COPY = {
   document.addEventListener('charliebot:session-switched', () => {
     if (!talkVisible) return;
     refreshStartRows();
-    writeTalkParam(true);
+    talkWriteParam(true);
   });
 
   fillStartScreen();

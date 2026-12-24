@@ -1,12 +1,13 @@
-// The trial talk's screen, in the #talk-trial part of the Talk tab. It takes the tab over while the shown session is
-// the trial session (window.TALK_TRIAL_SESSION). talk-page.js calls `window.talkTrial` for that.
+// The Talk tab where `voice.talk.trial` is configured (window.TALK_TRIAL_SESSION): every entry opens the trial session
+// and this screen, and the header tab's tap starts the talk at once, without waiting for the session to load.
 
 (function talkTrialPage() {
   const section = document.getElementById('talk-trial');
+  // The welcome view carries no tab panels; the entries there are inert.
   if (!section) return;
   const SESSION = window.TALK_TRIAL_SESSION;
   const $ = (id) => document.getElementById(id);
-  const stage = section.previousElementSibling;
+  const panel = $('tab-talk');
   const screen = {
     state: $('talk-trial-state'),
     hint: $('talk-trial-hint'),
@@ -15,6 +16,10 @@
     button: $('talk-trial-toggle'),
     parked: $('talk-trial-parked'),
   };
+  // Whether the Talk tab is the shown one.
+  let visible = false;
+  // The open of the trial session while it runs: repeated entries share it.
+  let opening = null;
   let client = null;
   let timer = null;
   let sentinel = null;
@@ -22,15 +27,6 @@
   let resume = false;
 
   const report = (error) => console.error(error);
-
-  function show() {
-    const wanted = SESSION_ID === SESSION;
-    section.hidden = !wanted;
-    stage.hidden = wanted;
-    if (!wanted && client) end();
-    // Today's talk runs on across a session switch, and the trial's screen would hide it.
-    if (wanted && !$('tab-talk').classList.contains('hidden')) window.talkEndToday();
-  }
 
   function showState(key, line) {
     section.dataset.key = key;
@@ -127,6 +123,28 @@
     if (client === started) timer = setInterval(() => started.tick().catch(report), 100);
   }
 
+  // Opens the trial session with the page's own open. With no session open, switchSession would load a new page and
+  // lose the tap, so that case takes openSession, which lands in place.
+  function openTrialSession() {
+    if (SESSION_ID === SESSION || opening) return;
+    let open;
+    if (SESSION_ID === null) {
+      const url = new URL(location.href);
+      url.searchParams.set('session', SESSION);
+      history.replaceState(history.state, '', url.href);
+      open = openSession(SESSION, null, true);
+    } else {
+      open = switchSession(SESSION);
+    }
+    opening = Promise.resolve(open).catch(report).finally(() => { opening = null; });
+  }
+
+  // openTalkTab calls this after the switch to the tab lands. Only the header tab's tap starts the talk by itself.
+  globalThis.talkEnter = function (source) {
+    openTrialSession();
+    if (source === 'tab') start().catch(report);
+  };
+
   screen.button.addEventListener('click', () => {
     if (client) end();
     else start().catch(report);
@@ -137,26 +155,43 @@
       end();
     } else if (document.visibilityState === 'visible' && resume) {
       resume = false;
-      if (!section.hidden) start().catch(report);
+      if (visible) start().catch(report);
     }
   });
-  document.addEventListener('charliebot:active-session-changed', show);
-  document.addEventListener('charliebot:session-switched', show);
+  // The Talk tab belongs to the trial session: a pick of another session shows its chat, and the welcome view removes
+  // the tab's panel. Both end the talk.
+  document.addEventListener('charliebot:active-session-changed', () => {
+    if (SESSION_ID === null) {
+      visible = false;
+      if (client) end();
+    } else if (visible && SESSION_ID !== SESSION) {
+      switchTab('chat');
+    }
+  });
+  // A session switch rewrites the address without the mode flag.
+  document.addEventListener('charliebot:session-switched', () => {
+    if (visible) talkWriteParam(true);
+  });
   setRunning(false);
   showState('idle', 'Not listening');
   loadPageStyles('talk-trial', ['/static/features/talk/talk-trial.css']).catch(report);
 
-  window.talkTrial = {
-    // Takes the entry when the shown session is the trial session.
-    enter() {
-      show();
-      return SESSION_ID === SESSION;
+  registerTab({
+    id: 'talk',
+    showsChat: false,
+    fullScreenOnMobile: false,
+    keepOnSessionSwitch: true,
+    onShow() {
+      visible = true;
+      panel.classList.remove('hidden');
+      talkWriteParam(true);
     },
-    show,
-    // The tab was left: the microphone does not run while the Talk surface is invisible.
-    hide() {
+    // The microphone does not run while the Talk surface is invisible.
+    onHide() {
+      visible = false;
+      panel.classList.add('hidden');
+      talkWriteParam(false);
       if (client) end();
     },
-  };
-  show();
+  });
 })();

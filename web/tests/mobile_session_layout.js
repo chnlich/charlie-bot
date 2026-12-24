@@ -56,7 +56,10 @@ const ICON_PATHS = {
 };
 
 function renderPagePart(markup) {
-  const withIcons = markup.replace(
+  // The Talk panel this fixture measures is the one of a config without a trial.
+  const withoutTrial = markup.replace(
+    /\{%-?\s*if talk_trial\(\)\s*-?%\}[\s\S]*?\{%-?\s*else\s*-?%\}([\s\S]*?)\{%-?\s*endif\s*-?%\}/g, '$1');
+  const withIcons = withoutTrial.replace(
     /\{\{\s*icon\('([^']+)',\s*(\d+)(?:,\s*'([^']*)')?(?:,\s*'([^']*)')?\)\s*\}\}/g,
     (_, name, size, classes = '', attributes = '') => `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}"`
       + ` class="${classes}" fill="none" stroke="currentColor" stroke-width="1.7"`

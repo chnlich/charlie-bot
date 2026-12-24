@@ -246,3 +246,82 @@ test('a result cut off before half of it played is told once more', async () => 
   await tick();
   assert.equal(results.length, 2);
 });
+
+test('a held answer is dropped when the person goes on or the socket drops, and a dropped result is told again',
+  async () => {
+    const context = load();
+    let messages = [separator(1)];
+    const clock = {t: 0};
+    const results = [];
+    const played = [];
+    const shown = [];
+    const store = storage();
+    let socket = null;
+    let onChunk = null;
+    const client = context.createTalkTrialClient({
+      storage: store,
+      fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+        : {messages, has_more: false}),
+      openSocket: () => (socket = {send: (frame) => { if (frame.includes('result-text')) results.push(frame); }, close() {}}),
+      relayUrl: (path) => path,
+      mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
+      playback: {play: (data) => played.push(data), stop: () => {}},
+      now: () => clock.t,
+      sleep: async () => {},
+      random: Math.random,
+      report: (error) => { throw error; },
+      ui: {showState: () => {}, line: (speaker, text) => shown.push(text), notice: () => {}},
+      ended: () => {},
+    }, 's');
+    const serve = (content) => socket.onmessage({data: JSON.stringify({serverContent: content})});
+    const audio = {modelTurn: {parts: [{inlineData: {data: context.talkFloatToPcm16Base64(chunk(0.1))}}]}};
+    const hear = (level, chunks) => {
+      for (let i = 0; i < chunks; i++) {
+        clock.t += 100;
+        onChunk(chunk(level), 16000);
+      }
+    };
+    const tick = async () => {
+      await client.tick();
+      await settle();
+    };
+    await client.start();
+    await settle();
+    socket.onmessage({data: JSON.stringify({setupComplete: {}})});
+    hear(0.002, 10);
+    await tick();
+    messages = [...messages, assistant('result-text', 2), separator(3)];
+    clock.t += 1500;
+    await tick();
+    await tick();
+    assert.equal(results.length, 1);
+    // The person speaks before the result's audio arrives.
+    hear(0.2, 5);
+    hear(0.002, 6);
+    serve(audio);
+    serve({outputTranscription: {text: 'dropped'}});
+    serve({turnComplete: true});
+    hear(0.2, 5);
+    assert.equal(played.length, 0);
+    assert.deepEqual(shown, []);
+    hear(0.002, 20);
+    // The front ends its turn on the second half.
+    serve({turnComplete: true});
+    await tick();
+    await tick();
+    assert.equal(results.length, 2, 'the dropped result is told again');
+    serve({turnComplete: true});
+    // A held answer does not survive the socket.
+    hear(0.2, 5);
+    hear(0.002, 6);
+    serve(audio);
+    serve({outputTranscription: {text: 'lost'}});
+    socket.onclose({reason: 'the connection dropped'});
+    await settle();
+    hear(0.002, 20);
+    client.stop();
+    await settle();
+    assert.equal(played.length, 0);
+    assert.deepEqual(shown, []);
+    assert.doesNotMatch(JSON.stringify([...store.map.values()]), /dropped|lost/);
+  });

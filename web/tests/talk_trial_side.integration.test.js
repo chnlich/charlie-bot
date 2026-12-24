@@ -330,9 +330,16 @@ for (const size of SIZES) {
   });
 }
 
-// The trial screen up and listening, for the click that must end the talk.
+// The trial screen up and listening. The talk's own looks stay unanswered: the fake's answer is two empty lists, which
+// would draw over what the test shows.
 async function openListeningTrial(chrome, base, size) {
   const opened = await openTrialSide(chrome, base, size, sessions());
+  await opened.page.evaluate(`(() => {
+    const faked = window.fetch;
+    window.fetch = (path, init) => String(path).endsWith('/api/voice/talk/trial/look')
+      ? new Promise(() => {}) : faked(path, init);
+    return true;
+  })()`);
   await tapSelector(opened.page, '#talk-trial-toggle', size.touch);
   await until(() => opened.page.evaluate(`document.getElementById('talk-trial')?.dataset.key === 'listening'`),
     'the trial talk to listen', 60000);
@@ -346,7 +353,10 @@ test('a handed row opens its session and ends the talk, a waiting row its link i
   let targetId = null;
   try {
     ({page, targetId} = await openListeningTrial(chrome, server.base, size));
-    const targetsBefore = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length;
+    const tabIds = async () => (await chrome.cdp.send('Target.getTargets')).targetInfos
+      .filter((t) => t.type === 'page').map((t) => t.targetId);
+    const tabsBefore = await tabIds();
+    const targetsBefore = tabsBefore.length;
     await show(page, {
       handed: [handedItem(0, {title: 'Deploy the <img src=x onerror="window.__pwned = 2"> fix'})],
       waiting: [waitingItem(0), waitingItem(1, {link: 'javascript:window.__pwned = 1'})],
@@ -369,23 +379,22 @@ test('a handed row opens its session and ends the talk, a waiting row its link i
     // The waiting row's link opens in a new tab; the current page stays.
     await page.evaluate(`document.querySelectorAll('#talk-trial-side .trial-needs')[0].scrollIntoView({block: 'nearest'}); true`);
     await tapSelector(page, '#talk-trial-side .trial-needs', size.touch);
-    await until(async () => (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length > targetsBefore,
-      'the link to open a new tab', 15000);
-    const targetsAfterLink = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page');
-    for (const t of targetsAfterLink) {
-      if (t.targetId !== targetId) await chrome.cdp.send('Target.closeTarget', {targetId: t.targetId}).catch(() => {});
+    await until(async () => (await tabIds()).length > targetsBefore, 'the link to open a new tab', 15000);
+    for (const id of await tabIds()) {
+      if (!tabsBefore.includes(id)) await chrome.cdp.send('Target.closeTarget', {targetId: id}).catch(() => {});
     }
+    // closeTarget answers before the tab is gone, and the counts below must not include it.
+    await until(async () => (await tabIds()).length === targetsBefore, 'the opened tab to close', 15000);
     assert.equal(await page.evaluate('window.__pwned'), undefined, 'the javascript: link opened nothing');
 
     // A "+N more" line opens nothing.
     await show(page, {handed: [], waiting: Array.from({length: 7}, (_, i) => waitingItem(i))});
     await until(() => page.evaluate(`document.querySelector('#talk-trial-side .trial-more')?.textContent === '+4 more'`), 'the more line');
     assert.equal(await page.evaluate(`document.querySelector('#talk-trial-side .trial-more').tagName`), 'P');
-    const before = (await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length;
+    const before = (await tabIds()).length;
     await tapSelector(page, '#talk-trial-side .trial-more', size.touch);
     await new Promise((resolve) => setTimeout(resolve, 400));
-    assert.equal((await chrome.cdp.send('Target.getTargets')).targetInfos.filter((t) => t.type === 'page').length, before,
-      'the more line opens nothing');
+    assert.equal((await tabIds()).length, before, 'the more line opens nothing');
 
     // The handed row opens its session through the sidebar's path, which ends the talk.
     await show(page, {handed: [handedItem(0)], waiting: []});
@@ -508,11 +517,8 @@ test('on a phone three long entries in both lists keep the first waiting item, t
     let targetId = null;
     try {
       let page;
-      ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
       // A talk under way, so the screen carries its whole footer.
-      await tapSelector(page, '#talk-trial-toggle', size.touch);
-      await until(() => page.evaluate(`document.getElementById('talk-trial').dataset.key === 'listening'`),
-        'the trial talk to listen', 60000);
+      ({page, targetId} = await openListeningTrial(chrome, server.base, size));
       await page.evaluate(`(() => {
         const log = document.getElementById('talk-trial-log');
         log.scrollTop = log.scrollHeight;

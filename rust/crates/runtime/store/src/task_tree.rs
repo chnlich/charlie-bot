@@ -418,13 +418,14 @@ impl<'a> NodeReads<'a> {
     Ok(identity)
   }
 
-  /// The node's lifecycle state from its history at the pass's identity.
+  /// The node's lifecycle state from its history at the pass's identity, answered from the sealed fold when one
+  /// covers the log, as [`Store::task_state_for_tree_index`] answers.
   pub(crate) fn task_state(&mut self, session_id: &str) -> StoreResult<TaskState> {
     if let Some(state) = self.states.get(session_id) {
       return Ok(state.clone());
     }
     let identity = self.identity(session_id)?;
-    let state = self.store.task_state_at(session_id, identity, false)?;
+    let state = self.store.task_state_at(session_id, identity, true)?;
     self.states.insert(session_id.to_string(), state.clone());
     Ok(state)
   }
@@ -1105,12 +1106,13 @@ impl Store {
           Some(entry)
             if entry.key == NodeFactsKey::File(identity) && entry.archived == archived =>
           {
-            Some(entry.facts.task().map(|task| task.task_state.clone()))
+            // A fold whose task facts failed answers no state; the tail walk still can.
+            entry.facts.task().ok().map(|task| task.task_state.clone())
           }
           _ => None,
         })
       };
-      if let Some(state) = sealed.transpose()? {
+      if let Some(state) = sealed {
         // Recovery already folded this file. Use the same (inode, size, mtime) verdict before opening its tail again.
         self.cache_task_state_tail(session_id, identity, None, &state);
         return Ok(state);
@@ -2338,7 +2340,9 @@ impl Store {
 
   /// The node's run facts at `identity`, folded from a walk over its history and memoized by that identity.
   ///
-  /// The walk collects the run facts newest first and folds them oldest first, so the last fact of each kind wins as
+  /// A fact checkpoint that covers the history's prefix answers first: it folds only the bytes past its offset and
+  /// seals the same facts under the identity, so the walk runs only when no checkpoint covers the log. The walk
+  /// collects the run facts newest first and folds them oldest first, so the last fact of each kind wins as
   /// [`RunFacts::observe`] requires.
   fn run_facts_at(
     &self,
@@ -2354,6 +2358,14 @@ impl Store {
       .map(|cached| Arc::clone(&cached.facts));
     if let Some(facts) = cached {
       return Ok(facts);
+    }
+    if let Some(identity) = identity {
+      let archived = self.read_archive_offset(session_id)?;
+      if let Some(runs) =
+        self.checkpoint_run_facts_until(session_id, identity, archived, &mut || false)?
+      {
+        return Ok(runs);
+      }
     }
     let mut newest_first = Vec::new();
     self.visit_chat_facts_from_end(session_id, RUN_FACT_TYPES, live_end(identity), |event| {

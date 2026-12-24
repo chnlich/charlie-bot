@@ -80,10 +80,14 @@ async fn a_write_to_one_session_leaves_a_sibling_verdict_cached() {
     "A's verdict reflects its new run"
   );
 
-  // The control: an invalidation of B drops its verdict, and the next read derives it from the mutated file.
+  // The control: an invalidation of B drops its verdict, and the next read derives it from the mutated file. The
+  // derivation reads the history's facts, by the walk or by the fact checkpoint that covers it.
+  let fact_reads =
+    || store.history_fact_walk_count() + store.history_work().checkpoint_parses;
+  let reads = fact_reads();
   store.invalidate_cache(&b.id);
   store.task_tree_activity(&b.id).unwrap();
-  assert!(store.history_fact_walk_count() > walks, "a derivation of B walks its history");
+  assert!(fact_reads() > reads, "a derivation of B reads its history's facts");
 }
 
 #[tokio::test]

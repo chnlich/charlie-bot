@@ -524,6 +524,26 @@ impl Store {
     })
   }
 
+  /// A node's run facts from its checkpoint, for a reader whose event cache is cold: [`Store::fold_from_checkpoint`],
+  /// memoized under the identity, as a seal is.
+  pub(crate) fn checkpoint_run_facts_until(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    archived: usize,
+    should_stop: &mut impl FnMut() -> bool,
+  ) -> StoreResult<Option<Arc<RunFacts>>> {
+    off_worker(|| -> StoreResult<Option<Arc<RunFacts>>> {
+      let Some(folded) = self.fold_from_checkpoint(session_id, identity, archived, should_stop)?
+      else {
+        return Ok(None);
+      };
+      let runs = Arc::clone(&folded.runs);
+      self.insert_facts(folded);
+      Ok(Some(runs))
+    })
+  }
+
   /// The checkpoint's facts folded with the bytes past its offset, up to the log prefix that `identity` names, with no
   /// whole-log load. `None` when no checkpoint covers that prefix, which leaves the caller's fold to load the log.
   pub(crate) fn fold_from_checkpoint(

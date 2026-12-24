@@ -2947,6 +2947,101 @@ async fn the_task_state_memo_answers_the_full_fold() {
   assert_eq!(store.run_display_state(&node.id, "queued").unwrap(), RunDisplayState::Failed);
 }
 
+/// Writes `run_ids`' run records without runs, as the fifty-runs fixture does.
+fn write_run_records(store: &Store, session_id: &str, run_ids: &[&str]) {
+  for run_id in run_ids {
+    let run_dir = store.run_dir(session_id, run_id);
+    fs::create_dir_all(&run_dir).unwrap();
+    let record = serde_json::to_string(&queued_run(session_id, run_id)).unwrap();
+    fs::write(run_dir.join(crate::run_records::RUN_METADATA_NAME), record).unwrap();
+  }
+}
+
+/// The activity derivation's run facts and the queued gate's task state answer from the fact checkpoint
+/// and the sealed fold, and give the verdicts the history walk gives.
+#[tokio::test]
+async fn activity_answers_from_the_fact_checkpoint_and_sealed_fold() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "checkpoint-activity", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["done", "stopped", "queued"]);
+  append(&store, &node.id, json!({"type": "user", "content": "kickoff"})).await;
+  append(
+    &store,
+    &node.id,
+    json!({"type": "run_finished", "run_id": "done", "outcome": "success"}),
+  )
+  .await;
+  append(
+    &store,
+    &node.id,
+    json!({"type": "run_stop_requested", "run_id": "stopped", "request_id": "stop-1"}),
+  )
+  .await;
+  append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
+  append(&store, &node.id, json!({"type": "task_reopened"})).await;
+  // The checkpoint covers this history; the appended tail folds past it.
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  append(&store, &node.id, json!({"type": "user", "content": "after the checkpoint"})).await;
+  store.clear_chat_events_cache(&node.id);
+
+  let walks_before = store.history_fact_walk_count();
+  let archives_before = store.history_fact_walk_archive_count();
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+  );
+  assert_eq!(store.history_fact_walk_count(), walks_before, "the run facts walk nothing");
+  assert_eq!(
+    store.history_fact_walk_archive_count(),
+    archives_before,
+    "the run facts open no archive"
+  );
+  assert!(store.cached_chat_events(&node.id).is_none(), "the derivation loads no history");
+
+  // A close after the checkpoint folds into the tail, and the queued run's gate reads the sealed state.
+  append(&store, &node.id, json!({"type": "task_closed", "outcome": "failed"})).await;
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(activity.work_state, "idle", "a queued run on a closed task waits on nothing");
+  assert_eq!(store.task_state_for_tree_index(&node.id).unwrap(), "failed");
+  assert_eq!(store.history_fact_walk_count(), walks_before, "the close still walks nothing");
+
+  // Without the checkpoint the same history walks to the same verdicts.
+  std::fs::remove_file(store.fact_checkpoint_path(&node.id)).unwrap();
+  drop(store);
+  let store = make_store(home.path());
+  let walked = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(walked, activity, "the walk gives the checkpoint fold's verdict");
+  assert!(store.history_fact_walk_count() > 0, "the fallback did walk the history");
+}
+
+/// A sealed fold whose task facts failed still lets the activity's lifecycle gate walk the tail, so the
+/// row answers as it always did.
+#[tokio::test]
+async fn activity_walks_past_a_sealed_task_fold_error() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "sealed-task-error", None, TaskProfile::Manager).await;
+  write_run_records(&store, &node.id, &["queued"]);
+  append(
+    &store,
+    &node.id,
+    json!({"id": "bad-import", "type": "task_imported", "pending_inputs": "malformed"}),
+  )
+  .await;
+  // A cold fold seals the log's facts; its task fold keeps the import's error.
+  store.clear_chat_events_cache(&node.id);
+  store.node_facts(&node.id).unwrap();
+  store.clear_chat_events_cache(&node.id);
+
+  let activity = store.task_tree_activity(&node.id).unwrap();
+  assert_eq!(
+    activity,
+    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+  );
+}
+
 #[tokio::test]
 async fn repeated_task_state_reads_fold_a_node_once() {
   let home = tempfile::tempdir().unwrap();

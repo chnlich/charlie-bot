@@ -46,8 +46,10 @@ document.addEventListener('charliebot:version-mismatch', (event) => {
 });
 
 // The notice button's click goes through release-reload.js's releaseUpdateClick, which falls back to the reload
-// past the stored shell on a page that never registered this handler.
+// past the stored shell on a page that never registered this handler; the rebuilt notice's preparing-state
+// handoff goes through its adoptPreparingUpdateButton the same way.
 if (typeof registerReleaseUpdateClick === 'function') registerReleaseUpdateClick(releaseUpdateNow);
+if (typeof registerAdoptPreparingUpdateButton === 'function') registerAdoptPreparingUpdateButton(adoptPreparingButton);
 
 const UPDATE_NOW_LABEL = 'Update now';
 const UPDATE_PREPARING_LABEL = 'Preparing…';
@@ -62,7 +64,7 @@ let updateWaitExpired = false;
 
 // The notice rebuilds its button on every report (release-notice.js), so a wait in progress takes the new one. The
 // protocol notice's button stays enabled: its click reloads at once.
-function adoptPreparingUpdateButton(kind, button) {
+function adoptPreparingButton(kind, button) {
   if (preparingUpdateButton === null || kind === 'protocol') return;
   preparingUpdateButton = button;
   showUpdatePreparing(button);

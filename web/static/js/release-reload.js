@@ -57,3 +57,15 @@ function releaseUpdateClick(kind, button) {
   if (releaseUpdateClickHandler === null) reloadPastStoredShell();
   else releaseUpdateClickHandler(kind, button);
 }
+
+// The notice's rebuilt button taking over a preparing wait. The chat page's release update flow
+// (release-update.js) registers its handler at load; a page without it — the diff view — has no wait to move.
+let adoptPreparingUpdateButtonHandler = null;
+
+function registerAdoptPreparingUpdateButton(handler) {
+  adoptPreparingUpdateButtonHandler = handler;
+}
+
+function adoptPreparingUpdateButton(kind, button) {
+  if (adoptPreparingUpdateButtonHandler !== null) adoptPreparingUpdateButtonHandler(kind, button);
+}

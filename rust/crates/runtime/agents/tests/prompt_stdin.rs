@@ -15,8 +15,9 @@ use tokio::runtime::Builder;
 const STDIN_WAIT_SCRIPT: &str =
   "timeout 3 cat > \"$OUT\"; if [ -s \"$OUT\" ]; then exit 0; else exit 1; fi";
 
-/// Spawns the stub with `payload` as its prompt. The runtime then stalls for 5 s while the spawn's clone runs, and the
-/// spawn resumes afterwards. Returns the stub's exit code and the bytes it read from stdin.
+/// Spawns the stub with `payload` as its prompt. The runtime then stalls for 5 s after the spawn's first poll, before
+/// anything else polls it, while the clone runs and the child starts reading its stdin. Returns the stub's exit code
+/// and the bytes it read from stdin.
 fn spawn_past_a_runtime_stall(payload: &[u8]) -> (Option<i32>, Vec<u8>) {
   let root = tempfile::tempdir().unwrap();
   let out = root.path().join("stdin.bin");
@@ -48,13 +49,20 @@ fn spawn_past_a_runtime_stall(payload: &[u8]) -> (Option<i32>, Vec<u8>) {
       ChildStdin::Prompt(payload.to_vec()),
       SpawnSetup::None,
     ));
-    // Poll the spawn once: it has queued its clone on the blocking pool and is waiting for it.
-    let waiting =
-      std::future::poll_fn(|cx| Poll::Ready(spawn.as_mut().poll(cx).is_pending())).await;
-    assert!(waiting, "the spawn must wait for its clone");
+    // Poll the spawn once. Its clone runs on the blocking pool and can end before this poll reads the handle, so the
+    // spawn can already be done; take either outcome and leave it alone until after the stall.
+    let first = std::future::poll_fn(|cx| Poll::Ready(spawn.as_mut().poll(cx))).await;
+    eprintln!(
+      "prompt_stdin: the spawn's first poll answered {}",
+      if first.is_pending() { "pending" } else { "ready" }
+    );
     // The runtime stalls here while the clone runs and the child starts reading its stdin.
     std::thread::sleep(Duration::from_secs(5));
-    let SpawnedChild { mut child, prompt, .. } = spawn.await.unwrap();
+    let spawned = match first {
+      Poll::Ready(result) => result,
+      Poll::Pending => spawn.await,
+    };
+    let SpawnedChild { mut child, prompt, .. } = spawned.unwrap();
     let (_, written) = prompt.expect("a prompt spawn returns its prompt write").finish().await;
     written.unwrap();
     let status = child.wait().await.unwrap();

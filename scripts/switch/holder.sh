@@ -52,3 +52,16 @@ holder_end() {
   HOLDER_PID=""
   rm -f "$(holder_socket "$HOME_DIR")"
 }
+
+# After handoff the booting server alone holds the queue. Stop it before rollback, whose own
+# preflight can fail. A back run has no further rollback at all.
+holder_stop_unready() {
+  local LISTENER OLD_IMPL
+  [ -n "$HOLDER_PID" ] && grep -q '^handed over' "$WORK/holder.log" || return 0
+  LISTENER="$(listener_pids)"
+  [ -n "$LISTENER" ] && [[ "$LISTENER" != *$'\n'* ]] || return 0
+  OLD_IMPL="$(impl_of_pid "$LISTENER")"
+  [ "$OLD_IMPL" = "$WANT" ] || return 0
+  log "stopping the unready server that took the held socket"
+  stop_old || die "the unready server did not stop"
+}

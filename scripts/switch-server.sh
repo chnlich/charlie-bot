@@ -1736,7 +1736,10 @@ switch_move() {
   install_slice_units "$TARGET_SHA" || die "the slice units of $TARGET_SHA did not install"
   lab_mark start_start
   start_in_pane || die "could not type the launcher into pane $PANE"
-  wait_ready || die "the new server did not reach server_ready"
+  if ! wait_ready; then
+    holder_stop_unready
+    die "the new server did not reach server_ready"
+  fi
   holder_taken
   lab_mark start_end
 }

@@ -68,3 +68,23 @@ fn test_a_switch_whose_holder_cannot_listen_restarts_as_before() {
   );
   assert!(refused > 0, "{report}");
 }
+
+#[test]
+#[ignore = "integration"]
+fn a_stalled_boot_releases_the_handed_socket_before_rollback() {
+  let mut world = World::new();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  world.env.insert("CHARLIEBOT_SWITCH_READY_WAIT_S".to_string(), "5".to_string());
+  let new_sha = world.new_sha.clone();
+  super::write_behavior(
+    &world.releases.join(&new_sha),
+    &[("version_route", serde_json::json!("boot_stops"))],
+  );
+
+  let run = world.switch(&["rust", &new_sha]);
+  let report = world.report(&run);
+  assert_eq!(run.code, 2, "{report}");
+  assert!(report.contains("stopping the unready server that took the held socket"), "{report}");
+  world.assert_untouched();
+}

@@ -155,7 +155,7 @@ struct Behavior {
   caller_run_kind: String,
   /// What the server does with the version route. `answers` answers it. `silent` reads the request and holds its
   /// connection with no answer. `stops` stops this process (SIGSTOP) after `server_ready`, before it accepts any
-  /// connection, so a request waits unread in the kernel.
+  /// connection, so a request waits unread in the kernel. `boot_stops` stops before readiness.
   version_route: String,
 }
 
@@ -275,8 +275,10 @@ fn serve() -> io::Result<()> {
       "the handed listener serves {address}, not 127.0.0.1:{port}"
     )));
   }
-  log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
-  if behavior.version_route == "stops" {
+  if behavior.version_route != "boot_stops" {
+    log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
+  }
+  if matches!(behavior.version_route.as_str(), "stops" | "boot_stops") {
     // SAFETY: raise takes no pointer, and it signals this process alone.
     unsafe { libc::raise(libc::SIGSTOP) };
   }

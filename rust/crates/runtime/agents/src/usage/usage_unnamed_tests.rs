@@ -47,6 +47,23 @@ fn listener_shapes_fold_to_the_same_usage_and_log_no_unnamed_type() {
 }
 
 #[test]
+fn a_sent_message_folds_to_the_same_usage_and_logs_no_unnamed_type() {
+  let usage = vec![json!({"type": "result", "total_cost_usd": 0.25})];
+  let mut with_send = usage.clone();
+  with_send.push(json!({"type": event_types::MESSAGE_SENT, "text": "x"}));
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let folded =
+    fold_usage(&event_refs(&with_send), RunKind::Work, &RuntimeHooks::new(), None).unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 0, "{text}");
+  assert_eq!(
+    folded,
+    fold_usage(&event_refs(&usage), RunKind::Work, &RuntimeHooks::new(), None).unwrap()
+  );
+}
+
+#[test]
 fn an_unlisted_type_beside_listener_shapes_still_logs_once() {
   let mut events = listener_shapes();
   events.push(json!({"type": "a_type_a_newer_writer_added", "content": "x"}));

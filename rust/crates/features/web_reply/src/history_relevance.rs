@@ -5,14 +5,15 @@
 
 use charliebot_core::event_types::{
   AI_TITLE, ASSISTANT, ATIS_LATCH, ATTACHMENT, COMMAND, COMMAND_LIFECYCLE, CONTEXT, COST_STATE,
-  FILE_HISTORY_SNAPSHOT, FILE_WRITE, LAST_PROMPT, LISTENER_SUBTYPE, MODE, OBSERVATION,
-  PARENT_TOOL_USE_ID, PERMISSION_MODE, PR_LINK, QUEUE_OPERATION, RATE_LIMIT_EVENT, SESSION, SYSTEM,
-  THINKING, THOUGHT, TOOL_PROGRESS, TOOL_RESULT, TOOL_USE, UPLOADED_FILES, USER, is_truthy,
+  FILE_HISTORY_SNAPSHOT, FILE_WRITE, LAST_PROMPT, LISTENER_SUBTYPE, MESSAGE_SENT, MODE,
+  OBSERVATION, PARENT_TOOL_USE_ID, PERMISSION_MODE, PR_LINK, QUEUE_OPERATION, RATE_LIMIT_EVENT,
+  SESSION, SYSTEM, THINKING, THOUGHT, TOOL_PROGRESS, TOOL_RESULT, TOOL_USE, UPLOADED_FILES, USER,
+  is_truthy,
 };
 use charliebot_store::control_events;
 use charliebot_store::{ChatEvent, CompactValue};
 
-/// Turn-internal execution, progress, streaming and metadata events. Their appends cannot change a reply's judgment.
+/// Turn-internal execution, progress, streaming and metadata events, and the record of a `session send`. Their appends cannot change a reply's judgment.
 const TURN_INTERNAL_TYPES: &[&str] = &[
   TOOL_PROGRESS,
   ASSISTANT,
@@ -37,6 +38,7 @@ const TURN_INTERNAL_TYPES: &[&str] = &[
   SESSION,
   ATIS_LATCH,
   ATTACHMENT,
+  MESSAGE_SENT,
 ];
 
 /// The relevance predicate of one request. The request's own event is always relevant, so a concurrent duplicate of

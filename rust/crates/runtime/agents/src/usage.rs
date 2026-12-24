@@ -138,6 +138,7 @@ impl UsageFold {
           | event_types::HANDLER_RESULT
           | event_types::INPUT_DELIVERED
           | event_types::MASTER_DONE
+          | event_types::MESSAGE_SENT
           | event_types::MODEL_FALLBACK_NOTICE
           | event_types::PROMPT_CHANGED
           | event_types::QUOTA_FAILOVER

@@ -14,8 +14,8 @@ use charliebot_backends::drivers::codex;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::backend::{ContextLimits, Env};
-use charliebot_store::Store;
 use charliebot_store::metadata::TaskProfile;
+use charliebot_store::{NAMED_CHAT_EVENT_TYPES, Store};
 
 use super::*;
 use charliebot_services::{HookError, RuntimeHooks};
@@ -308,28 +308,6 @@ fn a_session_marker_is_skipped_but_untyped_and_malformed_types_still_log() {
 
 #[test]
 fn the_stored_names_the_writers_emit_log_nothing_in_the_usage_fold() {
-  let types = [
-    event_types::AI_TITLE,
-    event_types::ATIS_LATCH,
-    event_types::ATTACHMENT,
-    event_types::COMMAND,
-    event_types::CONTEXT,
-    event_types::COST_STATE,
-    event_types::FILE_HISTORY_SNAPSHOT,
-    event_types::FILE_WRITE,
-    event_types::IMPROVE_COMPLETED,
-    event_types::IMPROVE_STOPPED,
-    event_types::LAST_PROMPT,
-    event_types::LISTENER_MOVED,
-    event_types::MODE,
-    event_types::OBSERVATION,
-    event_types::PERMISSION_MODE,
-    event_types::PR_LINK,
-    event_types::QUEUE_OPERATION,
-    event_types::SESSION,
-    event_types::THOUGHT,
-    event_types::TOOL_PROGRESS,
-  ];
   let subtypes = [
     event_types::API_RETRY,
     event_types::CODE_CHANGE_PUBLISHED,
@@ -347,7 +325,7 @@ fn the_stored_names_the_writers_emit_log_nothing_in_the_usage_fold() {
     event_types::VCS_STATE_CHANGED,
   ];
   let mut records: Vec<Value> =
-    types.iter().map(|name| json!({"type": name, "id": name})).collect();
+    NAMED_CHAT_EVENT_TYPES.iter().map(|name| json!({"type": name, "id": name})).collect();
   records
     .extend(subtypes.iter().map(|name| json!({"type": "system", "subtype": name, "id": name})));
   let log = LogCapture::default();

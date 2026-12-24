@@ -1,12 +1,16 @@
 //! The `backup:` section's rules and the exclusion list a snapshot uses.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use charliebot_core::config::SectionValue;
+use serde_yaml::Value;
 
 use crate::backup::config::{BackupConfig, NAME, ResticSettings, section};
 use crate::backup::exclude_patterns;
 
 fn parse(yaml: &str) -> BackupConfig {
-  let raw: serde_yaml::Value = serde_yaml::from_str(yaml).expect("the test YAML parses");
+  let raw: Value = serde_yaml::from_str(yaml).expect("the test YAML parses");
   let value = (section().parse)(&raw).expect("the backup section parses");
   value.downcast_ref::<BackupConfig>().expect("the section holds a BackupConfig").clone()
 }
@@ -54,8 +58,7 @@ password_file: $CHARLIEBOT_HOME/secrets/backup-restic.key
 
 #[test]
 fn the_section_dumps_its_configured_values() {
-  let value: charliebot_core::config::SectionValue =
-    std::sync::Arc::new(parse("repository: dir:/repo\npassword_file: /key\n"));
+  let value: SectionValue = Arc::new(parse("repository: dir:/repo\npassword_file: /key\n"));
   let dumped = (section().dump)(&value).expect("the section dumps");
   assert_eq!(dumped["repository"], serde_json::json!("dir:/repo"));
   assert_eq!(dumped["password_file"], serde_json::json!("/key"));

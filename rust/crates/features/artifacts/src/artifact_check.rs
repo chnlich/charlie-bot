@@ -1736,8 +1736,10 @@ mod tests {
   use std::io::Read;
   use std::path::{Path, PathBuf};
 
+  use charliebot_services::RuntimeHooks;
   use charliebot_shell_harness::write_executable;
   use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_PATH;
+  use flate2::read::GzDecoder;
   use serde_json::{Value, json};
   use uuid::Uuid;
 
@@ -2136,9 +2138,8 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn recorded_cases_match_every_plan_assertion_and_control_difference() {
-    let mut decoder = flate2::read::GzDecoder::new(
-      include_bytes!("../tests/data/artifact_check_golden.json.gz").as_slice(),
-    );
+    let mut decoder =
+      GzDecoder::new(include_bytes!("../tests/data/artifact_check_golden.json.gz").as_slice());
     let mut json = String::new();
     decoder.read_to_string(&mut json).expect("the recorded fixture decompresses");
     let fixture: Value = serde_json::from_str(&json).expect("the recorded fixture is valid JSON");
@@ -2627,7 +2628,7 @@ mod tests {
   fn the_plan_template_forks_match_the_shared_fixture() {
     let forks = page_forks(include_str!("../../../../../prompts/plan_template.html"))
       .expect("the template parses");
-    let expected: serde_json::Value =
+    let expected: Value =
       serde_json::from_str(include_str!("../tests/data/plan_template_forks.json"))
         .expect("the fixture is JSON");
     assert_eq!(serde_json::to_value(&forks).expect("the forks serialize"), expected);
@@ -3083,7 +3084,7 @@ mod tests {
       "user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n",
     )
     .unwrap();
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.user_text_checks", charliebot_user_text_checks::register)
       .unwrap();

@@ -245,7 +245,9 @@ mod tests {
 
   use super::*;
   use charliebot_core::config::BackendOption;
+  use charliebot_core::test_support::LogCapture;
   use serde_json::json;
+  use tempfile::TempDir;
 
   use crate::test_support::checkout_at;
 
@@ -255,7 +257,7 @@ mod tests {
   }
 
   /// A temp repo with the checkout's own `configs/cron.default.yaml` and the prompt files it points to.
-  fn repo_with_defaults() -> tempfile::TempDir {
+  fn repo_with_defaults() -> TempDir {
     let repo = tempfile::tempdir().expect("a temp repo");
     let checkout = checkout_root();
     let defaults = fs::read_to_string(checkout.join("configs/cron.default.yaml"))
@@ -468,7 +470,7 @@ mod tests {
       let (_home, tasks) = crate::test_support::feature_context_with_extra_backends(&[present]);
       let features = &tasks.features;
       let cfg = features.config.get().expect("the test config loads");
-      let capture = charliebot_core::test_support::LogCapture::default();
+      let capture = LogCapture::default();
       let guard = capture.install();
 
       let report =
@@ -529,7 +531,7 @@ mod tests {
       );
 
       let mut configured = (*cfg).clone();
-      configured.backends.options.push(charliebot_core::config::BackendOption {
+      configured.backends.options.push(BackendOption {
         id: missing.to_string(),
         label: missing.to_string(),
         prompt_overlay: None,

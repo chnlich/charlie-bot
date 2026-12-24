@@ -46,7 +46,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 - Leave the home directory's top level as it is. Put each `git worktree add` target under `paths.worktree_dir` of `$CHARLIEBOT_HOME/config.yaml`.
 
 ## Skills and Purpose
-- Before you act, read the skills that match the repository or the task (`~/.claude/skills/`, `~/.agents/skills/`).
+- Before you act, read the skills that match the repository or the task (`~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md`).
 - A local run killed by the session memory cap moves to the host's remote-compute entry.
 - Judge your work by your Goal (`## Goal` in the task spec, or the session Goal for a manager), and act from it where no
   instruction covers the case. Consult an attached understanding page only for intent or scope the Goal leaves unclear.

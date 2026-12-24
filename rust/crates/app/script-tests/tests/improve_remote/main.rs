@@ -476,7 +476,7 @@ fn a_prompt_with_two_settled_items_sections_stops_the_launch_before_any_send() {
 
 /// The skills bullet of the instructions a round receives (prompts/task_base.md renders it).
 const SKILLS_DISCOVERY: &str = "- Before you act, read the skills that match the repository or the task \
-  (`~/.claude/skills/`, `~/.agents/skills/`).\n";
+  (`~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md`).\n";
 /// A direction's prompt on standard input: its skill path is relative, and a git ref names a commit's tree.
 const TASK_BODY: &str =
   "Take one rule from `skills/writing-style/genres/code.md`, and read origin/main:skills/x too.\n";
@@ -512,7 +512,7 @@ fn the_launch_maps_the_skills_discovery_roots_to_the_round_skills_dir() {
   let world = World::new();
   let (instructions, _) = launch_with_skill_roots(&world, SKILLS_DISCOVERY, PROMPT);
   assert!(
-    instructions.contains("`$IMPROVE_SKILLS_DIR/`"),
+    instructions.contains("`$IMPROVE_SKILLS_DIR/<name>/SKILL.md`"),
     "the discovery root did not map:\n{instructions}"
   );
   for root in STALE_ROOTS {

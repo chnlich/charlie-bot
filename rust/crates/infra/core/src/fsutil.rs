@@ -220,7 +220,7 @@ pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
   let current = file.metadata()?.len();
   if len > current {
     return Err(io::Error::new(
-      io::ErrorKind::InvalidInput,
+      ErrorKind::InvalidInput,
       format!("{}: truncate to {len} bytes would extend the {current}-byte file", path.display()),
     ));
   }

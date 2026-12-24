@@ -31,6 +31,7 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tempfile::Builder;
 
   #[test]
   fn generated_goal_declares_escaped_iteration_reports() {
@@ -77,11 +78,11 @@ mod tests {
 
   #[test]
   fn unrelated_tmpfs_output_in_goal_is_refused() {
-    let loop_dir = tempfile::Builder::new()
+    let loop_dir = Builder::new()
       .prefix("improve-loop-")
       .tempdir_in("/tmp")
       .expect("a temporary loop directory");
-    let outside = tempfile::Builder::new()
+    let outside = Builder::new()
       .prefix("improve-outside-")
       .tempdir_in("/tmp")
       .expect("an unrelated temporary directory");

@@ -28,6 +28,8 @@ use tokio::time::timeout;
 
 use super::live_shared::{TOKEN_LIFETIME, live_url, scrub, talk_key};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+#[cfg(test)]
+use hooks::SendMark;
 
 /// The path the page opens the relay at.
 pub(crate) const RELAY_PATH: &str = "/ws/talk/relay";
@@ -64,7 +66,7 @@ fn close_bound() -> Duration {
 /// Runs one frame's send. A test build marks it in flight, so a test can wait until a send stands still.
 async fn in_flight<F: Future>(send: F) -> F::Output {
   #[cfg(test)]
-  let _mark = hooks::SendMark::new();
+  let _mark = SendMark::new();
   send.await
 }
 
@@ -459,7 +461,7 @@ mod tests {
   use axum::extract::ws::WebSocketUpgrade;
   use axum::routing::get;
   use charliebot_core::test_support::LogCapture;
-  use futures_util::{SinkExt, StreamExt};
+  use futures_util::{Sink, SinkExt, StreamExt};
   use tokio::io::{AsyncRead, AsyncWrite};
   use tokio::net::{TcpListener, TcpSocket, TcpStream};
   use tokio_tungstenite::tungstenite::Message as TestMessage;
@@ -553,7 +555,7 @@ mod tests {
     (socket, received)
   }
 
-  async fn timeout<T>(future: impl std::future::Future<Output = T>) -> T {
+  async fn timeout<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(WAIT, future).await.expect("the step finishes in time")
   }
 
@@ -745,7 +747,7 @@ mod tests {
   }
 
   /// Sends large frames into `socket` until its peer is gone, so a side that reads nothing fills every buffer.
-  fn flood(mut socket: impl futures_util::Sink<TestMessage> + Send + Unpin + 'static) {
+  fn flood(mut socket: impl Sink<TestMessage> + Send + Unpin + 'static) {
     tokio::spawn(async move {
       while socket.send(TestMessage::Binary(vec![0; 1024 * 1024].into())).await.is_ok() {}
     });

@@ -6,6 +6,7 @@ use crate::run_records::{RunOutcome, RunOutcomeKind, run_record_text};
 use crate::task_tree::TaskCaller;
 use crate::task_tree::tests::{create_node, make_store, queued_run};
 use crate::task_tree_state::{TaskTreeActivity, TaskTreeRow};
+use serde_json::json;
 
 fn idle() -> TaskTreeActivity {
   TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() }
@@ -158,6 +159,47 @@ async fn a_verdict_derived_before_a_write_to_its_session_is_not_stored() {
     store.activity_cache.lock().unwrap().contains_key(&node.id),
     "a current derivation is stored"
   );
+}
+
+#[tokio::test]
+async fn a_recovery_idle_fill_returns_the_derived_row_and_a_later_run_write_misses() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let root = create_node(&store, "fill-root", None, TaskProfile::Manager).await;
+  let child = create_node(&store, "fill-child", Some(&root.id), TaskProfile::Manager).await;
+  settle_run(&store, &child.id, "settled").await;
+  crate::task_tree::tests::append(
+    &store,
+    &child.id,
+    json!({"type": "task_closed", "outcome": "completed"}),
+  )
+  .await;
+
+  // What the startup walk records for a node it skips: idle, keyed on the current generation and
+  // history identity. The memo then answers without reading the node's run records.
+  store.note_recovery_idle(&child.id);
+  let record_reads = store.run_record_read_count();
+  assert_eq!(store.task_tree_activity(&child.id).unwrap(), idle());
+  assert_eq!(
+    store.run_record_read_count(),
+    record_reads,
+    "the filled verdict reads no run records"
+  );
+  let filled = row_of(&store, &root.id, &child.id);
+  assert_eq!(filled.task_state, "completed");
+
+  // The same row derived from the run records, with the fill dropped. A run-record write moves the
+  // page's generation too, so the next page re-derives the row rather than serving its memo.
+  store.invalidate_cache(&child.id);
+  start_run(&store, &root.id, "page-poke").await;
+  assert_eq!(row_of(&store, &root.id, &child.id), filled, "fill and derivation agree");
+
+  // A run record written after the fill moves the generation, so the next read derives the run.
+  start_run(&store, &child.id, "after-start").await;
+  let pid = std::process::id();
+  let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
+  store.record_launch(&child.id, "after-start", pid, &pid_start).await.unwrap();
+  assert_eq!(store.task_tree_activity(&child.id).unwrap().work_state, "running");
 }
 
 #[tokio::test]

@@ -77,6 +77,7 @@ mod non_finite_constants;
 mod page_links;
 pub mod projection;
 mod read_memos;
+mod recovery_idle;
 pub mod reply_order;
 pub mod request_probe;
 pub mod requester_quotes;

@@ -9,6 +9,8 @@
   const isErrorRow = Chat.isErrorRow;
   const threadReplyOf = Chat.threadReplyOf;
   const summonPlatformOf = Chat.summonPlatformOf;
+  const noteMentionName = Chat.noteMentionName;
+  const mentionNamesHtml = Chat.mentionNamesHtml;
   const platformBadgeHtml = Chat.platformBadgeHtml;
   const platformLabel = Chat.platformLabel;
   const githubTextHtml = Chat.githubTextHtml;
@@ -614,7 +616,7 @@ function renderMessagesIntoContainer(container, messages, sessionId) {
   Chat.renderingParts = {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration

@@ -414,6 +414,36 @@ function inboundWriterHtml(msg, platform) {
     + '</span><span class="text-slate-500">&middot;</span>';
 }
 
+// The names behind the mention ids in a posted reply, keyed `<platform>:<user id>`. An inbound platform message pairs
+// its writer's name (from_session_name) with the id its block holds, so the page learns a name from each one it loads.
+const mentionNames = new Map();
+
+function noteMentionName(msg) {
+  const platform = summonPlatformOf(msg);
+  const id = platform && msg[platform].sender_user_id;
+  if (!id) return;
+  // The stored name falls back to the id, or to the platform's label on an old summon; neither is a name.
+  const name = inboundWriterOf(msg, platform);
+  if (name && name !== id) mentionNames.set(platform + ':' + id, name);
+}
+
+// A reply's rendered HTML with each mention (`<@id>`, Discord's also `<@!id>`) shown as @name, or @someone for an id no
+// loaded message names. Only text is rewritten: tags keep their attributes, so data-raw and the copy keep the source,
+// and code blocks and code spans keep the mention as written.
+function mentionNamesHtml(html, platform) {
+  let codeDepth = 0;
+  return html.split(/(<[^>]*>)/).map((part, index) => {
+    if (index % 2) {
+      const code = /^<(\/?)(?:pre|code)\b/.exec(part);
+      if (code) codeDepth += code[1] ? -1 : 1;
+      return part;
+    }
+    if (codeDepth) return part;
+    return part.replace(/&lt;@!?(\w+)&gt;/g,
+      (mention, id) => '@' + escapeHtml(mentionNames.get(platform + ':' + id) ?? 'someone'));
+  }).join('');
+}
+
 function isRenderedMessage(msg) {
   const id = messageRenderId(msg);
   if (!id) return false;
@@ -499,6 +529,8 @@ const CHAT_ONLY = {
   summonPlatformOf,
   inboundUpdateLabel,
   inboundWriterHtml,
+  noteMentionName,
+  mentionNamesHtml,
   disclosureIcon,
   escapeJsSingleQuoted,
   messageIdentityAttrs,

@@ -1616,14 +1616,10 @@ impl Store {
     caller: TaskCaller,
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
-    // Warm the reads a parented create makes under the lock — the ancestry check's index and the parent's state —
-    // outside it. A root create reads neither, so it warms nothing.
-    if let Some(parent_id) = request.task_parent_id.as_deref() {
-      let _ = self.tree_index();
-      let _ = self.task_state(parent_id);
-    }
+    let prepared = self.prepare_task_create(&request, &caller)?;
     let guard = self.control_lock().await;
-    let created = self.create_task_locked(&guard, request, caller, slot_values).await;
+    let created =
+      self.create_prepared_task_locked(&guard, request, caller, slot_values, prepared).await;
     guard.release().await?;
     created
   }
@@ -1637,15 +1633,47 @@ impl Store {
     caller: TaskCaller,
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
+    self.create_prepared_task_locked(guard, request, caller, slot_values, None).await
+  }
+
+  /// The slow half of a create, run before the control lock: it warms the reads a parented create makes under the lock
+  /// (the ancestry check's index and the parent's state) and writes and syncs the new node's creation fact in a staging
+  /// directory. `None` when the node already exists, so the locked create only replays it. The create checks the request
+  /// under the lock; a refused create drops the staging directory.
+  pub fn prepare_task_create(
+    &self,
+    request: &CreateTask,
+    caller: &TaskCaller,
+  ) -> StoreResult<Option<StagedTaskNode>> {
+    if request.request_id.is_empty() {
+      return Ok(None);
+    }
+    if let Some(parent_id) = request.task_parent_id.as_deref() {
+      let _ = self.tree_index();
+      let _ = self.task_state(parent_id);
+    }
+    if self.read_metadata_fresh(&created_task_id(request))?.is_some() {
+      return Ok(None);
+    }
+    self.stage_task_node(request, caller).map(Some)
+  }
+
+  /// [`Store::create_task_locked`] with the node that [`Store::prepare_task_create`] staged for the same request.
+  pub async fn create_prepared_task_locked(
+    &self,
+    guard: &ControlGuard,
+    request: CreateTask,
+    caller: TaskCaller,
+    slot_values: Map<String, Value>,
+    prepared: Option<StagedTaskNode>,
+  ) -> StoreResult<SessionMetadata> {
     if request.request_id.is_empty() {
       return Err(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED));
     }
     if !matches!(request.profile, TaskProfile::Manager | TaskProfile::Worker) {
       return Err(StoreError::invalid("profile must be 'manager' or 'worker'"));
     }
-    let task_id = request.session_id.clone().unwrap_or_else(|| {
-      control_events::stable_task_id(request.task_parent_id.as_deref(), &request.request_id)
-    });
+    let task_id = created_task_id(&request);
     self.require_control_guard(guard)?;
 
     if let Some(existing) = self.read_metadata_fresh(&task_id)? {
@@ -1718,20 +1746,14 @@ impl Store {
       .ok_or_else(|| StoreError::new("task create requires a configured backend"))?;
     set_registered_slot_values(&self.slots, &mut metadata, slot_values)?;
 
-    let created_event_id = Uuid::new_v4().to_string();
-    let created_event = control_events::build_task_created_event(
-      caller_actor(&caller),
-      &task_id,
-      &request.request_id,
-      request.task_parent_id.as_deref(),
-      request.task.as_ref().map(task_spec_hash).transpose()?.as_deref(),
-      Some(&created_event_id),
-      None,
-    );
+    let staged = match prepared {
+      Some(staged) => staged,
+      None => self.stage_task_node(&request, &caller)?,
+    };
     metadata.created_by_event =
-      Some(EventRef { session_id: task_id.clone(), event_id: Some(created_event_id) });
+      Some(EventRef { session_id: task_id.clone(), event_id: Some(staged.event_id.clone()) });
 
-    self.publish_task_node(&metadata, &created_event)?;
+    self.publish_task_node(&metadata, staged)?;
     self.invalidate_metadata_cache_entry(&task_id);
     self.invalidate_tree_index_session(&task_id);
     let fresh = self
@@ -2589,23 +2611,45 @@ impl Store {
     }
   }
 
-  fn publish_task_node(&self, meta: &SessionMetadata, event: &Value) -> StoreResult<()> {
+  /// Write and sync a new node's creation fact in a staging directory beside the sessions.
+  fn stage_task_node(
+    &self,
+    request: &CreateTask,
+    caller: &TaskCaller,
+  ) -> StoreResult<StagedTaskNode> {
+    let task_id = created_task_id(request);
+    let event_id = Uuid::new_v4().to_string();
+    let event = control_events::build_task_created_event(
+      caller_actor(caller),
+      &task_id,
+      &request.request_id,
+      request.task_parent_id.as_deref(),
+      request.task.as_ref().map(task_spec_hash).transpose()?.as_deref(),
+      Some(&event_id),
+      None,
+    );
     let sessions_dir = self.cfg.sessions_dir();
     fs::create_dir_all(&sessions_dir).map_err(|error| path_error(&sessions_dir, error))?;
-    let final_dir = sessions_dir.join(&meta.id);
-    let temp_dir = sessions_dir.join(staging_dir_name(&meta.id));
+    let temp_dir = sessions_dir.join(staging_dir_name(&task_id));
     fs::create_dir(&temp_dir).map_err(|error| path_error(&temp_dir, error))?;
+    let staged = StagedTaskNode { temp_dir, event_id };
+    let data_dir = staged.temp_dir.join("data");
+    fs::create_dir(&data_dir).map_err(|error| path_error(&data_dir, error))?;
+    let events_path = layout::chat_events_path(&staged.temp_dir);
+    #[cfg(any(test, feature = "write-faults"))]
+    self.fail_chat_append(&task_id, &event, &events_path)?;
+    chat_events::append_event(&events_path, &event)?;
+    Ok(staged)
+  }
+
+  fn publish_task_node(&self, meta: &SessionMetadata, staged: StagedTaskNode) -> StoreResult<()> {
+    let final_dir = self.cfg.sessions_dir().join(&meta.id);
+    let temp_dir = &staged.temp_dir;
     let operation = (|| {
-      let data_dir = temp_dir.join("data");
-      fs::create_dir(&data_dir).map_err(|error| path_error(&data_dir, error))?;
-      let events_path = layout::chat_events_path(&temp_dir);
-      #[cfg(any(test, feature = "write-faults"))]
-      self.fail_chat_append(&meta.id, event, &events_path)?;
-      chat_events::append_event(&events_path, event)?;
       let metadata_path = temp_dir.join(METADATA_FILE_NAME);
       fsutil::atomic_write_text(&metadata_path, &meta.to_json_string(&self.slots, true))
         .map_err(|error| path_error(&metadata_path, error))?;
-      match fs::rename(&temp_dir, &final_dir) {
+      match fs::rename(temp_dir, &final_dir) {
         Ok(()) => Ok(()),
         Err(rename_error) => {
           if let Some(existing) = self.read_metadata_path(&final_dir.join(METADATA_FILE_NAME))? {
@@ -2623,7 +2667,7 @@ impl Store {
       }
     })();
     if temp_dir.exists() {
-      fs::remove_dir_all(&temp_dir).map_err(|error| path_error(&temp_dir, error))?;
+      fs::remove_dir_all(temp_dir).map_err(|error| path_error(temp_dir, error))?;
     }
     operation
   }
@@ -3789,8 +3833,9 @@ fn strip_heading(line: &str) -> &str {
 fn count_session_dirs(sessions_dir: &Path) -> StoreResult<i64> {
   let mut count = 0;
   for entry in fs::read_dir(sessions_dir).map_err(|error| path_error(sessions_dir, error))? {
+    let entry = entry.map_err(|error| path_error(sessions_dir, error))?;
     // Path::is_dir follows symlinks. DirEntry::file_type would not.
-    if entry.map_err(|error| path_error(sessions_dir, error))?.path().is_dir() {
+    if !is_staging_name(&entry.file_name().to_string_lossy()) && entry.path().is_dir() {
       count += 1;
     }
   }
@@ -3800,6 +3845,26 @@ fn count_session_dirs(sessions_dir: &Path) -> StoreResult<i64> {
 /// The prefix and suffix of an unpublished create's staging directory, `.task-{task_id}-{pid}-{uuid}.tmp`.
 const STAGING_PREFIX: &str = ".task-";
 const STAGING_SUFFIX: &str = ".tmp";
+
+/// A new task node whose synced creation fact waits in a staging directory. Publishing renames the directory into
+/// place; dropping an unpublished value removes it.
+pub struct StagedTaskNode {
+  temp_dir: PathBuf,
+  event_id: String,
+}
+
+impl Drop for StagedTaskNode {
+  fn drop(&mut self) {
+    // A published node's staging directory is gone already.
+    let _ = fs::remove_dir_all(&self.temp_dir);
+  }
+}
+
+fn created_task_id(request: &CreateTask) -> String {
+  request.session_id.clone().unwrap_or_else(|| {
+    control_events::stable_task_id(request.task_parent_id.as_deref(), &request.request_id)
+  })
+}
 
 /// The unpublished create's staging directory name.
 pub fn staging_dir_name(task_id: &str) -> String {

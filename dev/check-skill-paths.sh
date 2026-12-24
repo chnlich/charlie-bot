@@ -5,8 +5,8 @@
 #     concrete name (a placeholder such as `skills/<name>/SKILL.md` passes);
 #   - non-test Rust code holds a home-rooted skill file path such as `~/.claude/skills/<name>/<file>`;
 #   - non-test Rust prints `skills/<name>/<file>` inside a longer string, as a help text or a refusal message does.
-#     A string literal that is the path alone is a path the code opens (a root joins it), so it passes; comments and
-#     test code never reach the Rust scan.
+#     A string literal that is the path alone is a path the code opens (a root joins it), so it passes; the scan
+#     blanks comments and leaves test code out, so neither reaches the match.
 # A path that code itself opens, relative to the served tree, passes. CI runs it through dev/check-static.sh; run it by
 # hand from anywhere inside the checkout. With --self-test, it also proves on a synthetic tree that it fails one added
 # path of each kind. Usage: dev/check-skill-paths.sh [--self-test]
@@ -91,9 +91,8 @@ check_tree() {
     fi
   )
   if [[ -n $(git ls-files -- '*.rs') ]]; then
-    # The scan yields production lines alone; a comment line holds no string.
-    rust=$(node "$scan" . 2> /dev/null) || { node "$scan" . > /dev/null; return 1; }
-    rust=$({ grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' <<< "$rust" || true; })
+    # The scan yields production lines alone, each comment blanked to spaces; a comment holds no string.
+    rust=$(node "$scan" --blank-comments . 2> /dev/null) || { node "$scan" --blank-comments . > /dev/null; return 1; }
     home_rooted=$(grep -E -- "$rust_path" <<< "$rust" || true)
     if [[ -n $home_rooted ]]; then
       findings+=${findings:+$'\n'}$(report "$rust_path" <<< "$home_rooted")
@@ -122,6 +121,11 @@ self_test() {
   git add -A
 
   expect 'the allowed forms pass' 0 '' || return 1
+  printf '%s\n' 'const TRAIL: &str = "ok"; // skills/demo/SKILL.md' \
+    '/* skills/demo/SKILL.md' '   and ~/.claude/skills/demo/SKILL.md' '*/' \
+    'const BLK: &str = "x"; /* trailing block */' >> src/lib.rs
+  expect 'paths in trailing and block comments pass' 0 '' || return 1
+  git checkout -q -- src/lib.rs
   printf 'Read `skills/writing-style/genres/code.md`.\n' >> prompts/rule.md
   expect 'a path in rule text fails' 1 'prompts/rule.md:2: names a skill file path; write `skill writing-style, genre code`' ||
     return 1
@@ -132,6 +136,14 @@ self_test() {
   printf 'const HELP: &str = r#"See skills/demo/SKILL.md for the contract."#;\n' >> src/lib.rs
   expect 'a repo-relative path in printed Rust text fails' 1 \
     'src/lib.rs:7: names a skill file path; write `skill demo`' || return 1
+  git checkout -q -- src/lib.rs
+  printf 'const MSG: &str = "see https://example.com/skills/demo/SKILL.md for details";\n' >> src/lib.rs
+  expect 'a path after a URL in a string fails' 1 \
+    'src/lib.rs:7: names a skill file path; write `skill demo`' || return 1
+  git checkout -q -- src/lib.rs
+  printf '%s\n' 'const MSG: &str = "first' '// skills/demo/SKILL.md' 'end";' >> src/lib.rs
+  expect 'a path on a multiline string continuation fails' 1 \
+    'src/lib.rs:8: names a skill file path; write `skill demo`' || return 1
 }
 
 # Compare the check's exit status, and the text it prints, with what the case expects.

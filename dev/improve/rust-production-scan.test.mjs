@@ -131,9 +131,13 @@ function buildTree() {
 }
 
 // Runs the scan on `paths` (default `.`) from `cwd` in the given mode, and returns its status, its stdout lines and its
-// stderr.
-function scanDirectory(mode, cwd = TREE, paths = ['.']) {
-  const args = mode === 'test' ? ['--test', ...paths] : paths;
+// stderr. blankComments adds --blank-comments to the arguments.
+function scanDirectory(mode, cwd = TREE, paths = ['.'], blankComments = false) {
+  const args = [
+    ...(mode === 'test' ? ['--test'] : []),
+    ...(blankComments ? ['--blank-comments'] : []),
+    ...paths,
+  ];
   const run = spawnSync(process.execPath, [SCAN, ...args], { cwd, encoding: 'utf8' });
   return { status: run.status, stdout: run.stdout.split('\n').filter((line) => line !== ''), stderr: run.stderr };
 }
@@ -210,4 +214,81 @@ test('a path outside a git work tree stops the scan and names the path, in both 
     assert.deepEqual(run.stdout, [], mode);
     assert.match(run.stderr, /rust-production-scan: src is not inside a git work tree/, mode);
   }
+});
+
+test('the --blank-comments mode prints comment text as spaces and drops comment-only lines', () => {
+  const repo = path.join(ROOT, 'comments');
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  const lines = [
+    'pub fn f() -> u8 { // trailing line comment',
+    '  1',
+    '} /* trailing block comment */',
+    '/* block head',
+    '   * nested /* inner */ still comment',
+    '   tail */',
+    'const S: &str = "http://example.com//kept";',
+    'const R: &str = r#"// raw kept"#;',
+    'const M: &str = "multi',
+    '// string continuation kept',
+    'end";',
+    '#[cfg(test)]',
+    'mod tests {',
+    '  // test comment',
+    '  #[test]',
+    '  fn t() {}',
+    '}',
+  ];
+  fs.writeFileSync(path.join(repo, 'src/lib.rs'), `${lines.join('\n')}\n`);
+  fs.writeFileSync(path.join(repo, 'tests/it.rs'), 'pub fn it() {}\n// a comment\n');
+  git(repo, ['init', '-q']);
+  git(repo, ['add', '--all']);
+
+  // The text of `lines[index]` with its comment, which starts at index `at`, printed as spaces.
+  const commentAsSpaces = (index, at) => {
+    const line = lines[index];
+    return `${line.slice(0, at)}${' '.repeat(line.length - at)}`;
+  };
+  const row = (file, n, text) => `${file}:${n}:${text}`;
+
+  // Without the option every comment prints as written.
+  const plainProduction = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => row('src/lib.rs', n, lines[n - 1]));
+  const plainTest = [12, 13, 14, 15, 16, 17].map((n) => row('src/lib.rs', n, lines[n - 1])).concat([
+    'tests/it.rs:1:pub fn it() {}',
+    'tests/it.rs:2:// a comment',
+  ]);
+  // With it, comment characters print as spaces at their own columns, a line that holds nothing but a comment
+  // prints no line, and the `//` inside strings — a multiline continuation's included — stays.
+  const blankedProduction = [
+    row('src/lib.rs', 1, commentAsSpaces(0, lines[0].indexOf('//'))),
+    row('src/lib.rs', 2, lines[1]),
+    row('src/lib.rs', 3, commentAsSpaces(2, lines[2].indexOf('/*'))),
+    row('src/lib.rs', 7, lines[6]),
+    row('src/lib.rs', 8, lines[7]),
+    row('src/lib.rs', 9, lines[8]),
+    row('src/lib.rs', 10, lines[9]),
+    row('src/lib.rs', 11, lines[10]),
+  ];
+  const blankedTest = [12, 13, 15, 16, 17]
+    .map((n) => row('src/lib.rs', n, lines[n - 1]))
+    .concat(['tests/it.rs:1:pub fn it() {}']);
+
+  const plain = scanDirectory('default', repo);
+  const plainTestRun = scanDirectory('test', repo);
+  const blankedRun = scanDirectory('default', repo, ['.'], true);
+  const blankedTestRun = scanDirectory('test', repo, ['.'], true);
+  for (const run of [plain, plainTestRun, blankedRun, blankedTestRun]) {
+    assert.equal(run.status, 0, run.stderr);
+  }
+  assert.deepEqual(plain.stdout, plainProduction);
+  assert.deepEqual(plainTestRun.stdout, plainTest);
+  assert.deepEqual(blankedRun.stdout, blankedProduction);
+  assert.deepEqual(blankedTestRun.stdout, blankedTest);
+
+  // Columns stay: a blanked line keeps its length, and the string continuation prints as written.
+  const head = blankedRun.stdout.find((line) => line.startsWith('src/lib.rs:1:'));
+  assert.equal(head.length, row('src/lib.rs', 1, lines[0]).length);
+  assert.ok(blankedRun.stdout.includes('src/lib.rs:10:// string continuation kept'));
+  assert.match(blankedRun.stderr, /^rust-production-scan [0-9a-f]{12} production: /);
+  assert.match(blankedTestRun.stderr, /^rust-production-scan [0-9a-f]{12} --test: /);
 });

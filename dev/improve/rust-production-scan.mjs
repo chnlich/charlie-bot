@@ -9,14 +9,18 @@
 // The element runs from its first attribute to its last token, so production code after a test module stays. Also left
 // out: the external module file that a #[cfg(test)] `mod name;` names, the module files that file declares, and every
 // file under a `tests/` directory. The lexer skips strings, raw strings, chars, lifetimes and nested block comments, so
-// a brace inside them moves no element's end.
+// a brace inside them moves no element's end; it records each comment's range for --blank-comments.
+//
+// With --blank-comments, the characters of each comment print as spaces in the emitted text, delimiters included, so
+// a scan of the output reads code and strings only; a line that holds nothing but a comment prints no line. Columns
+// and line numbers stay, and the production/test split reads the text before blanking. It composes with --test.
 //
 // A file that does not lex, whose delimiters do not balance, whose test element has no end this scan can find, or whose
 // module file is missing or ambiguous fails with its path and line on stderr and exit 1. Nothing reaches stdout then.
 // A path outside a git work tree, or a file argument that git does not track, fails with its path on stderr and exit 2.
 // The stderr summary line names the tool's revision, a hash of this file's text.
 //
-// Usage: node dev/improve/rust-production-scan.mjs [--test] <file-or-directory>...
+// Usage: node dev/improve/rust-production-scan.mjs [--test] [--blank-comments] <file-or-directory>...
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -29,7 +33,7 @@ const REVISION = createHash('sha256')
   .digest('hex')
   .slice(0, 12);
 
-const USAGE = 'usage: node rust-production-scan.mjs [--test] <file-or-directory>...\n';
+const USAGE = 'usage: node rust-production-scan.mjs [--test] [--blank-comments] <file-or-directory>...\n';
 const CLOSE_OF = new Map([
   ['(', ')'],
   ['[', ']'],
@@ -188,20 +192,26 @@ function lexWord(source, start) {
   return ['word', end];
 }
 
-// The tokens of a file. Comments and whitespace are not tokens; each token keeps its offsets in the file text.
+// The tokens of a file and the ranges of its comments, each as [start, end) offsets in the file text. Comments and
+// whitespace are not tokens; each token keeps its offsets too.
 function lex(source) {
   const { text } = source;
   const tokens = [];
+  const comments = [];
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
     if (ch === '/' && text[i + 1] === '/') {
       const newline = text.indexOf('\n', i);
-      i = newline < 0 ? text.length : newline;
+      const end = newline < 0 ? text.length : newline;
+      comments.push([i, end]);
+      i = end;
       continue;
     }
     if (ch === '/' && text[i + 1] === '*') {
-      i = skipBlockComment(source, i);
+      const end = skipBlockComment(source, i);
+      comments.push([i, end]);
+      i = end;
       continue;
     }
     if (ch === ' ' || ch === '\n' || ch === '\t' || ch === '\r') {
@@ -221,7 +231,7 @@ function lex(source) {
     tokens.push({ kind, start: i, end, text: text.slice(i, end) });
     i = end;
   }
-  return tokens;
+  return { tokens, comments };
 }
 
 // Fails at a closing delimiter that does not match the innermost opening one, and at an opening one that nothing
@@ -592,15 +602,35 @@ function moduleFile(owner, decl) {
 
 function parseFile(display) {
   const source = new Source(display, readFileSync(display, 'utf8'));
-  const tokens = lex(source);
+  const { tokens, comments } = lex(source);
   checkDelimiters(source, tokens);
-  return { display, source, ...analyze(source, tokens) };
+  return { display, source, comments, ...analyze(source, tokens) };
+}
+
+// A mask parallel to the file text that marks each offset a comment holds.
+function commentMaskOf(source, comments) {
+  const mask = new Uint8Array(source.text.length);
+  for (const [start, end] of comments) mask.fill(1, start, end);
+  return mask;
+}
+
+// `text` — one line's emitted text, whose first character sits at file offset `lineStart` — with each character a
+// comment holds replaced by a space, so columns stay.
+function blankCommentChars(text, lineStart, commentMask) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    out += commentMask[lineStart + i] ? ' ' : text[i];
+  }
+  return out;
 }
 
 // The `path:line:text` lines of one file in one mode. A line that keeps production code prints in the default mode,
 // with each test character as a space. A line of test code prints in the test mode, as written. A file that is test
-// code as a whole (`wholeTest`) has no production line.
-function codeLines({ display, source, mask }, wholeTest, testMode) {
+// code as a whole (`wholeTest`) has no production line. With blankComments each comment's characters print as spaces,
+// and a line that holds nothing but a comment prints no line; the production/test split reads the text before
+// blanking.
+function codeLines({ display, source, mask, comments }, wholeTest, testMode, blankComments) {
+  const commentMask = blankComments ? commentMaskOf(source, comments) : null;
   const lines = [];
   source.lineStarts.forEach((start, index) => {
     const end = index + 1 < source.lineStarts.length ? source.lineStarts[index + 1] - 1 : source.text.length;
@@ -614,16 +644,30 @@ function codeLines({ display, source, mask }, wholeTest, testMode) {
     masked = masked.replace(/\r$/, '');
     if (written.trim() === '') return;
     const test = wholeTest || masked.trim() === '';
-    if (testMode && test) lines.push(`${display}:${index + 1}:${written}`);
-    else if (!testMode && !test) lines.push(`${display}:${index + 1}:${masked}`);
+    let shown = null;
+    if (testMode && test) shown = written;
+    else if (!testMode && !test) shown = masked;
+    if (shown === null) return;
+    if (commentMask !== null) shown = blankCommentChars(shown, start, commentMask);
+    if (shown.trim() === '') return;
+    lines.push(`${display}:${index + 1}:${shown}`);
   });
   return lines;
 }
 
-// A file that is test code as a whole, read without parsing: every line of it is test code.
-function readUnit(display) {
+// A file that is test code as a whole, read without parsing: every line of it is test code. With blankComments its
+// comments come from the lexer alone, so a file the lexer rejects keeps its comments rather than failing the scan.
+function readUnit(display, blankComments) {
   const source = new Source(display, readFileSync(display, 'utf8'));
-  return { display, source, mask: new Uint8Array(source.text.length) };
+  let comments = [];
+  if (blankComments) {
+    try {
+      ({ comments } = lex(source));
+    } catch (error) {
+      if (!(error instanceof ScanError)) throw error;
+    }
+  }
+  return { display, source, comments, mask: new Uint8Array(source.text.length) };
 }
 
 // Whether a path has a component named `tests`, as the path is given.
@@ -633,7 +677,8 @@ function underTests(p) {
 
 // Scans the files that `args` name. The default mode prints the production lines of the production files. The test
 // mode prints the lines that the default leaves out, and reads the files under `tests/` directories too.
-function scan(args, testMode) {
+// blankComments prints each comment's characters as spaces in both modes.
+function scan(args, testMode, blankComments) {
   const files = new Map();
   for (const arg of args) {
     if (!testMode && underTests(arg)) {
@@ -676,7 +721,7 @@ function scan(args, testMode) {
 
   const units = new Map();
   for (const [key, display] of files) {
-    units.set(key, underTests(display) ? readUnit(display) : analysisOf(display));
+    units.set(key, underTests(display) ? readUnit(display, blankComments) : analysisOf(display));
   }
   for (const [key, display] of leftOut) {
     if (!units.has(key)) units.set(key, analysisOf(display));
@@ -685,7 +730,9 @@ function scan(args, testMode) {
   if (read.length === 0) {
     throw new ScanError(`no ${testMode ? 'Rust' : 'production Rust'} file under ${args.join(' ')}`);
   }
-  const lines = read.flatMap(([key, unit]) => codeLines(unit, leftOut.has(key) || underTests(unit.display), testMode));
+  const lines = read.flatMap(([key, unit]) =>
+    codeLines(unit, leftOut.has(key) || underTests(unit.display), testMode, blankComments),
+  );
   const summary = testMode
     ? `${read.length} files, ${lines.length} test lines, ${leftOut.size} test-module files included`
     : `${read.length} files, ${lines.length} production lines, ${leftOut.size} test-module files left out`;
@@ -696,7 +743,8 @@ function scan(args, testMode) {
 
 function run(argv) {
   const testMode = argv.includes('--test');
-  const args = argv.filter((arg) => arg !== '--test');
+  const blankComments = argv.includes('--blank-comments');
+  const args = argv.filter((arg) => arg !== '--test' && arg !== '--blank-comments');
   if (args.length === 0) {
     process.stderr.write(USAGE);
     return 2;
@@ -712,7 +760,7 @@ function run(argv) {
     }
   }
   try {
-    return scan(args, testMode);
+    return scan(args, testMode, blankComments);
   } catch (error) {
     if (error instanceof TrackedFilesError) {
       process.stderr.write(`rust-production-scan: ${error.message}\n`);

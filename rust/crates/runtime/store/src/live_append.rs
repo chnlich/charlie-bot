@@ -16,7 +16,7 @@ use crate::aggregator_hold;
 use crate::event_types::ChatEvent;
 use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
-use crate::{Store, StoreError, StoreResult};
+use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 /// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator.
 ///
@@ -50,7 +50,7 @@ where
 /// defers to the guard's [`crate::ControlGuard::release`], so the lock is not held across the fsync.
 pub async fn append_and_announce_if_history_unchanged_locked<F>(
   store: &Arc<Store>,
-  guard: &crate::ControlGuard,
+  guard: &ControlGuard,
   session_id: &str,
   event: Value,
   expected: &ChatHistoryVersion,

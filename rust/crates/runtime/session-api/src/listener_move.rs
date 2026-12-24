@@ -7,12 +7,14 @@
 //! side. The wakes are cancelled and armed after the guard is released, since the trigger manager takes its own locks.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::event_types;
 use charliebot_services::listener::{FOLLOW_QUIET_SECONDS, ListenerPlatform, scope_of_key};
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::listener_moved::{self, ReleasedPlace};
+use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::session_fork::ElonePlaces;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{ControlGuard, StoreError, StoreHookFuture, StoreResult};
@@ -41,9 +43,7 @@ pub async fn move_place_locked(
 ) -> StoreResult<()> {
   let store = &handles.features.store;
   let from = place.file.session_id.as_str();
-  let name_of = |meta: Option<charliebot_store::metadata::SessionMetadata>| {
-    meta.map(|meta| meta.name).unwrap_or_default()
-  };
+  let name_of = |meta: Option<SessionMetadata>| meta.map(|meta| meta.name).unwrap_or_default();
   let from_name = name_of(store.get_session(from).await?);
   let to_name = name_of(store.get_session(place.to).await?);
   let from_epoch = store.prime_aggregator(from).await?;
@@ -133,7 +133,7 @@ pub async fn arm_wake(handles: &Handles, session_id: &str, label: &str) -> Store
   Ok(())
 }
 
-fn store_error(error: impl std::fmt::Display) -> StoreError {
+fn store_error(error: impl Display) -> StoreError {
   StoreError::new(error.to_string())
 }
 

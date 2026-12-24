@@ -427,6 +427,7 @@ async fn dispatch(
           findings: Some(
             model.findings.as_deref().expect("a validated thread-reply check carries its findings"),
           ),
+          passed: None,
           run: None,
           link: None,
           target: model.target.as_deref(),

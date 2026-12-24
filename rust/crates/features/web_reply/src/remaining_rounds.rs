@@ -1,20 +1,28 @@
-//! The gates of a Remaining list: the length cap of each item, and the findings rounds of the list.
+//! The gates of a Remaining list: the length cap of each item, and the findings rounds of its reads.
 //!
 //! An item of a status set's `remaining` list is at most `MAX_ITEM_CHARS` Unicode scalar values long. A set that holds a
 //! longer item stores nothing, and the check runs before any cold read, so no round overrides it.
 //!
 //! The Remaining cold read answers one `OWNERSHIP:` line for each item that fails the ownership boundary, or one
 //! `OWNERSHIP: none` line, and one `ITEM` line per item for the split question. Its findings are the failing items of
-//! the ownership lines and the items the split lines name as lines of work of their own; the two kinds share one count
-//! of rounds. Rounds count per submitted list content: a read records the digest of the list it judged
-//! (`cold_read_record::remaining_read_text`), and the reads of one digest after the turn's last input decide the next
-//! submission. A read holds the list only through a finding; a read that passes does not hold it. The first and second
-//! reads of one content may hold the list, the third submission stores it, and the findings of the reads stay on their
-//! records, as the findings of an ask read do.
+//! the ownership lines and the items the split lines name as lines of work of their own.
+//!
+//! The server judges each read once (`status::record_remaining_check`): the findings it records are the findings it
+//! answers with as hold lines, and the findings the next submission counts.
+//!
+//! - A pass holds until the turn's next input. An item whose text passed the ownership question in an earlier read
+//!   since the last input gets no ownership finding, whatever its position; the read's record lists these texts in
+//!   `passed`. A new input can bring facts that move an item to another session, so it ends the pass.
+//! - Two held reads are the bound. Reads that hold count together whatever list each judged, from the later of the
+//!   turn's last input and its last status store. After two of them the next submission stores without a read. The
+//!   findings stay on the reads' records, as the findings of an ask read do.
+//! - A list whose read passed since the last input needs no second read.
 //!
 //! An answer whose `OWNERSHIP:` lines do not read is a reader-format fault. `read_answer` reads it again within the
 //! reader-fault bound, and the last unreadable read ends the check with the reader-fault error; no verdict is assumed.
 //! Split lines that do not name every item of the list give no finding and log a line; they hold and fail nothing.
+
+use std::collections::HashSet;
 
 use axum::http::StatusCode;
 use charliebot_agents::cli_host::CliHost;
@@ -29,7 +37,7 @@ use charliebot_tasks::cold_read_reread::ReadBudget;
 use charliebot_tasks::{cold_read, session_turn};
 use serde_json::{Value, json};
 
-use crate::cold_read_record::{cold_read_record_name, remaining_read_text};
+use crate::cold_read_record::{PASSED_FIELD, cold_read_record_name, remaining_read_text};
 use crate::reply::WebReplyError;
 use crate::status_record::REMAINING_SHA256;
 
@@ -38,6 +46,12 @@ pub(crate) const MAX_ITEM_CHARS: usize = 400;
 
 /// The label of the answer line that names an item failing the ownership boundary, or `none`.
 const OWNERSHIP_LABEL: &str = "OWNERSHIP:";
+
+/// The field of the server's answer to a recorded Remaining read that carries the read's hold lines.
+pub(crate) const HOLDS_FIELD: &str = "holds";
+
+/// The count of held reads after which the next submission stores without a read.
+const HELD_READS_BOUND: usize = 2;
 
 /// Refuse a list whose item is longer than `MAX_ITEM_CHARS`, naming each such item by its number and length.
 pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
@@ -64,7 +78,8 @@ pub(crate) fn refuse_long_items(items: &[String]) -> Result<(), WebReplyError> {
 }
 
 /// The findings of a Remaining cold read's ownership answer: the text after each `OWNERSHIP:` line that names a failing
-/// item, in answer order. An answer with no such line, a line with no text, or a `none` line beside a finding is refused.
+/// item, in answer order. A line that says none, explained or not (`says_none`), is never a finding. An answer with no
+/// `OWNERSHIP:` line, a line with no text, or a bare `none` line beside a finding is refused.
 /// A repeated label on one line reads as one label, so `**OWNERSHIP:** OWNERSHIP: none` is a `none` line.
 pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
   let values: Vec<String> = answer.lines().filter_map(ownership_value).collect();
@@ -76,9 +91,9 @@ pub(crate) fn ownership_findings(answer: &str) -> anyhow::Result<Vec<String>> {
     values.iter().all(|value| !value.is_empty()),
     "an `{OWNERSHIP_LABEL}` line of the Remaining cold-read answer has no text; the answer:\n{answer}"
   );
-  let findings: Vec<String> = values.iter().filter(|value| !is_none(value)).cloned().collect();
+  let findings: Vec<String> = values.iter().filter(|value| !says_none(value)).cloned().collect();
   anyhow::ensure!(
-    findings.is_empty() || findings.len() == values.len(),
+    findings.is_empty() || !values.iter().any(|value| is_bare_none(value)),
     "the `{OWNERSHIP_LABEL}` lines of the Remaining cold-read answer say both none and a finding; the answer:\n{answer}"
   );
   Ok(findings)
@@ -101,9 +116,33 @@ fn trim_markup(text: &str) -> &str {
   text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`'))
 }
 
-/// Whether an ownership value says none: the word `none`, with any final full stop.
-fn is_none(value: &str) -> bool {
+/// Whether an ownership value is the word `none` alone, with any final full stop.
+fn is_bare_none(value: &str) -> bool {
   value.trim_end_matches(['.', '。']).trim().eq_ignore_ascii_case("none")
+}
+
+/// Whether an ownership value says none: `none`, alone or followed by punctuation that opens an explanation, with or
+/// without an `item <n>:` label before it. A word after `none` (`none of the workers ...`) makes it a finding.
+fn says_none(value: &str) -> bool {
+  let body = labelled_item(value).map_or(value, |(_, rest)| rest);
+  let Some((word, rest)) = body.split_at_checked(4) else { return false };
+  let rest = trim_markup(rest);
+  word.eq_ignore_ascii_case("none")
+    && (rest.is_empty()
+      || rest.starts_with(['(', '（', '.', '。', ',', '，', ';', '；', ':', '：', '-', '—', '–']))
+}
+
+/// The item number and the text after the colon of a value in the `item <n>: <text>` form.
+fn labelled_item(value: &str) -> Option<(usize, &str)> {
+  let (word, rest) = value.split_at_checked(4)?;
+  if !word.eq_ignore_ascii_case("item") {
+    return None;
+  }
+  let rest = trim_markup(rest);
+  let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+  let number = rest[..digits].parse().ok()?;
+  let text = trim_markup(&rest[digits..]).strip_prefix([':', '：'])?;
+  Some((number, trim_markup(text)))
 }
 
 /// One item's verdict on the Remaining read's split question: whether the item is a piece of work with a deliverable
@@ -213,6 +252,49 @@ fn split_findings(answer: &str, list: &[String], session_id: &str) -> Vec<String
     .collect()
 }
 
+/// Drops each ownership finding on an item whose text `earlier` holds, and returns the texts of `list` that this read
+/// passed or that keep an earlier pass, in list order. A finding that names no item of `list` in the `item <n>:` form
+/// holds, and the read then passes no further text, since the finding may be about any of them.
+pub(crate) fn keep_passes(
+  findings: &mut Findings,
+  list: &[String],
+  earlier: &HashSet<String>,
+) -> Vec<String> {
+  let mut held: HashSet<&String> = HashSet::new();
+  let mut unattributed = false;
+  findings.ownership.retain(|finding| {
+    let item = labelled_item(finding)
+      .and_then(|(number, _)| number.checked_sub(1))
+      .and_then(|index| list.get(index));
+    match item {
+      Some(item) if earlier.contains(item) => false,
+      Some(item) => {
+        held.insert(item);
+        true
+      }
+      None => {
+        unattributed = true;
+        true
+      }
+    }
+  });
+  list
+    .iter()
+    .filter(|item| earlier.contains(*item) || (!unattributed && !held.contains(item)))
+    .cloned()
+    .collect()
+}
+
+/// The item texts that the Remaining reads written after `since` passed. A record without `passed` gives none.
+pub(crate) fn passed_since(turn: &[Value], since: Option<UtcDateTime>) -> HashSet<String> {
+  remaining_reads(turn, since)
+    .filter_map(|event| event[PASSED_FIELD].as_array())
+    .flatten()
+    .filter_map(Value::as_str)
+    .map(str::to_string)
+    .collect()
+}
+
 /// Reads with `read` until the ownership lines of its answer read (`ownership_findings`), within the reader-fault bound.
 pub(crate) fn read_answer(
   read: impl FnMut(&ReadBudget) -> anyhow::Result<LightProbe>,
@@ -261,9 +343,9 @@ pub(crate) fn hold_lines(findings: &Findings) -> Vec<String> {
 }
 
 /// Whether the next submission of `list` reads it cold. `previous` is the stored list that the set replaced, when it
-/// did. The first submission of a content reads it; a submission after one read that holds reads it again; a
-/// submission after two reads, or after one read that passes, stores it. The reads count since `since`, the turn's
-/// last input. A set that leaves a list unchanged needs no read of a list this turn already stored.
+/// did. It stores without a read when a read of the same content passed since `since`, the turn's last input, or when
+/// `HELD_READS_BOUND` reads held since the later of `since` and the turn's last status store, whatever list each of
+/// them judged. A set that leaves a list unchanged needs no read of a list this turn already stored.
 pub(crate) fn needs_read(
   turn: &[Value],
   since: Option<UtcDateTime>,
@@ -274,11 +356,15 @@ pub(crate) fn needs_read(
     return false;
   }
   let digest = read_digest(list, previous);
-  match reads_of(turn, since, &digest).as_slice() {
-    [] => true,
-    [only] => !only.is_empty(),
-    _ => false,
+  if remaining_reads(turn, since)
+    .any(|event| event[REMAINING_SHA256].as_str() == Some(digest.as_str()) && !holds(event))
+  {
+    return false;
   }
+  let after_store =
+    turn.iter().rposition(|event| event["type"] == WEB_STATUS).map_or(0, |index| index + 1);
+  remaining_reads(&turn[after_store..], since).filter(|event| holds(event)).count()
+    < HELD_READS_BOUND
 }
 
 /// The digest that a Remaining read of `list` carries: the SHA-256 of the text the read records for the list and the
@@ -289,24 +375,17 @@ fn read_digest(list: &[String], previous: Option<&[String]>) -> String {
   sha256_bytes_hex(remaining_read_text(&values(list), previous.as_deref()).as_bytes())
 }
 
-/// The findings of each Remaining read of `digest` written after `since`, oldest first. A read that holds nothing gives
-/// an empty list.
-fn reads_of(turn: &[Value], since: Option<UtcDateTime>, digest: &str) -> Vec<Vec<String>> {
+/// The Remaining read records written after `since`, oldest first.
+fn remaining_reads(turn: &[Value], since: Option<UtcDateTime>) -> impl Iterator<Item = &Value> {
   turn
     .iter()
     .filter(|event| cold_read_record_name(*event) == Some(cold_read::REMAINING))
-    .filter(|event| event[REMAINING_SHA256].as_str() == Some(digest))
-    .filter(|event| written_after(event, since))
-    .map(|event| {
-      event["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect()
-    })
-    .collect()
+    .filter(move |event| written_after(event, since))
+}
+
+/// Whether a read record holds its list: it has a finding.
+fn holds(record: &Value) -> bool {
+  record["findings"].as_array().is_some_and(|findings| !findings.is_empty())
 }
 
 /// Whether this turn stored `list` as the Remaining list after its last input, in the turn's event order. A store
@@ -372,6 +451,34 @@ mod tests {
   fn an_ownership_answer_with_none_finds_nothing() {
     assert_eq!(ownership_findings("Yes.\nOWNERSHIP: none").unwrap(), Vec::<String>::new());
     assert_eq!(ownership_findings("Yes.\n**OWNERSHIP:** none。").unwrap(), Vec::<String>::new());
+  }
+
+  #[test]
+  fn an_explained_none_line_is_not_a_finding() {
+    for line in [
+      "OWNERSHIP: none（第 2 项是最后一项，即 Goal 完成条件，免除\"只剩你的决定\"的判定）",
+      "OWNERSHIP: none**（列表为空，没有需要判定归属的条目）",
+      "OWNERSHIP: item 2: none（等待方是用户，但下一步「开工」由本会话执行，合格）",
+    ] {
+      assert_eq!(ownership_findings(line).unwrap(), Vec::<String>::new(), "{line}");
+    }
+    let beside = "OWNERSHIP: item 1: the parent takes it.\n\
+                  OWNERSHIP: none（除上一行外，其余条目的下一步都由本会话或其工作者承担）";
+    assert_eq!(ownership_findings(beside).unwrap(), ["item 1: the parent takes it."]);
+    let finding = "item 1: none of this session's workers takes the next step.";
+    assert_eq!(ownership_findings(&format!("OWNERSHIP: {finding}")).unwrap(), [finding]);
+  }
+
+  #[test]
+  fn a_finding_that_names_no_single_item_holds_and_passes_no_further_text() {
+    let list = list(&["a", "b", "c"]);
+    let earlier = HashSet::from(["a".to_string()]);
+    let mut found = Findings {
+      ownership: vec!["items 2 and 3: the parent takes them.".to_string()],
+      split: Vec::new(),
+    };
+    assert_eq!(keep_passes(&mut found, &list, &earlier), ["a"]);
+    assert_eq!(found.ownership.len(), 1);
   }
 
   #[test]
@@ -535,16 +642,13 @@ mod tests {
   }
 
   #[test]
-  fn a_passing_read_stores_and_a_revised_list_starts_its_own_rounds() {
+  fn a_passing_read_stores_and_a_revised_list_needs_its_own_read() {
     let items = list(&["Land the list"]);
     let since = UtcDateTime::parse("2026-01-01T00:00:00Z").ok();
     let turn = vec![read(&["Land the list"], &[], "2026-01-01T00:00:01Z")];
 
     assert!(!needs_read(&turn, since, &items, None));
-    assert!(
-      needs_read(&turn, since, &list(&["Revised milestone"]), None),
-      "a new content reads its own round"
-    );
+    assert!(needs_read(&turn, since, &list(&["Revised milestone"]), None), "a new content is read");
   }
 
   #[test]

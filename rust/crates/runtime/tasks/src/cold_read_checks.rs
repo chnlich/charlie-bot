@@ -16,9 +16,9 @@ pub enum RefusalRule {
   RequireRecordSinceInput,
   /// Findings refuse the command; nothing is recorded.
   RefuseOnFindings,
-  /// The ownership findings hold the submitted list for two reads per list content. The third submission of that
-  /// content stores it with the findings of its reads recorded.
-  HoldPerListRound,
+  /// Findings hold a submitted list. Two held reads since the turn's last input and last status store, of the same
+  /// list or of revised ones, are the bound: the third submission stores without a read.
+  HoldTwoReads,
 }
 
 /// One row of the cold-read registry: the check's name, its prompt pair under `prompts/cold_read.md`, and what a

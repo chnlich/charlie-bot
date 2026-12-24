@@ -55,7 +55,7 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
       "turn_text": "[2026-01-01T00:00:00] user: a milestone was reached\n[2026-01-01T00:00:01] agent: done"
     }}),
     json!({"status": 200, "body": {"web_status": {"waiting": []}, "descendants": [], "children": [], "derived_waiting": []}}),
-    json!({"status": 200, "body": {"remaining_sha256": "digest"}}),
+    json!({"status": 200, "body": {"remaining_sha256": "digest", "holds": ["FAIL Remaining: the server's finding"]}}),
   ]);
   sandbox.configure(stub.port, "");
   configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
@@ -75,6 +75,7 @@ fn test_the_cli_status_set_holds_a_remaining_item_that_fails_the_ownership_rule_
   ));
 
   assert_eq!(finished.code, 3, "{}", finished.stderr);
+  assert!(finished.stdout.contains("FAIL Remaining: the server's finding"), "{}", finished.stdout);
   assert_eq!(
     stub.routes(),
     [

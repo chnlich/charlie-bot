@@ -260,6 +260,7 @@ pub async fn record_reply_check(
       digest_field: REPLY_SHA256,
       digest: &digest,
       findings: Some(findings),
+      passed: None,
       run,
       link: None,
       target: None,

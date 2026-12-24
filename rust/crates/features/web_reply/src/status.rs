@@ -543,6 +543,7 @@ pub async fn record_item_check(
       digest_field: ITEM_SHA256,
       digest: &digest,
       findings: findings.as_deref(),
+      passed: None,
       run: None,
       link: item.link.as_deref(),
       target: None,
@@ -553,8 +554,9 @@ pub async fn record_item_check(
 }
 
 /// Record one cold read of the Remaining list. The read's `text` names the lists the probe read, and its findings —
-/// the failing `OWNERSHIP:` items and the items its split lines name — are recorded with it. A blank answer records
-/// nothing; an answer with no `OWNERSHIP:` line is refused.
+/// the failing `OWNERSHIP:` items, less those that keep an earlier pass, and the items its split lines name — are
+/// recorded with it, with the item texts that passed. The answer carries the hold lines of those findings. A blank
+/// answer records nothing; an answer with no `OWNERSHIP:` line is refused.
 pub async fn record_remaining_check(
   features: &FeatureContext,
   session_id: &str,
@@ -570,9 +572,13 @@ pub async fn record_remaining_check(
     ));
   }
   let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
-  let findings = remaining_rounds::findings(answer, &read_remaining_items(text), session_id)
-    .map_err(WebReplyError::Failed)?
-    .all();
+  let list = read_remaining_items(text);
+  let mut judged =
+    remaining_rounds::findings(answer, &list, session_id).map_err(WebReplyError::Failed)?;
+  let turn = session_turn::current_turn(features, session_id)?;
+  let earlier = remaining_rounds::passed_since(&turn, session_turn::last_input_at(&turn));
+  let passed = remaining_rounds::keep_passes(&mut judged, &list, &earlier);
+  let findings = judged.all();
   cold_read_record::record(
     features,
     session_id,
@@ -583,13 +589,17 @@ pub async fn record_remaining_check(
       digest_field: REMAINING_SHA256,
       digest: &digest,
       findings: Some(&findings),
+      passed: Some(&passed),
       run: None,
       link: None,
       target: None,
     },
   )
   .await?;
-  Ok(json!({REMAINING_SHA256: digest}))
+  Ok(json!({
+    REMAINING_SHA256: digest,
+    remaining_rounds::HOLDS_FIELD: remaining_rounds::hold_lines(&judged),
+  }))
 }
 
 /// The items of the Remaining list a read's `text` names, or an empty list when the text does not parse; the split

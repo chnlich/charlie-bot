@@ -5,7 +5,7 @@
   const {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration
@@ -375,6 +375,7 @@ function replaceMessageRoleRenderer(role, render) {
 function renderMessage(msg, sessionId) {
   const roleRenderer = messageRoleRenderers.get(msg.role);
   if (roleRenderer) return roleRenderer(msg, sessionId);
+  noteMentionName(msg);
 
   function timeDiv(colorClass) {
     if (!msg.timestamp) return '';
@@ -443,7 +444,7 @@ function renderMessage(msg, sessionId) {
       + '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
       + platformBadgeHtml(threadReply.platform)
       + '<span>Posted to ' + escapeHtml(platformLabel(threadReply.platform)) + ' thread</span></div>'
-      + mdDiv(threadReply.content) + timeDiv() + '</div></div>';
+      + mentionNamesHtml(mdDiv(threadReply.content), threadReply.platform) + timeDiv() + '</div></div>';
   }
   // A message from a platform thread that summoned this session: the thread's own text, under its platform badge.
   const summonPlatform = summonPlatformOf(msg);

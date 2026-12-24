@@ -404,6 +404,7 @@
     // A new entry for one message. The caller places it in `this.entries`.
     makeEntry(msg) {
       const entry = {msg, node: null, ready: false};
+      Chat.noteMentionName(msg);
       const key = this.messageKey(msg);
       if (key !== null) this.messageRecords.add(key);
       return entry;

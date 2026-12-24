@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use charliebot_services::host_row::{Finding, ProbeStatus, RowState};
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 
 use super::tests::{LoginStub, PRINT_LINK, SERIAL, host_entry};
@@ -100,7 +100,7 @@ impl Listed {
     self.connections.load(Ordering::SeqCst)
   }
 
-  fn stored_status(&self) -> serde_json::Value {
+  fn stored_status(&self) -> Value {
     let state = host_auth::read_state(&self.paths.state).expect("the state reads");
     host_entry(&state, "host1")["status"].clone()
   }

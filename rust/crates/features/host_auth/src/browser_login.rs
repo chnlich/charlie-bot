@@ -1116,7 +1116,7 @@ mod tests {
 
   use super::*;
   use crate::host_auth::State;
-  use crate::login_state::LoginStatus;
+  use crate::login_state::{LoginState, LoginStatus};
   use crate::process_tree::is_running;
   use crate::rows;
   use crate::state_file;
@@ -1202,7 +1202,7 @@ mod tests {
   }
 
   /// The stored record of `name`.
-  pub(super) fn login_record(paths: &AttemptPaths, name: &str) -> login_state::LoginState {
+  pub(super) fn login_record(paths: &AttemptPaths, name: &str) -> LoginState {
     let state = host_auth::read_state(&paths.state).expect("the state reads");
     login_state::login_state(&state, name).expect("the record reads")
   }

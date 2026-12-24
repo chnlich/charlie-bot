@@ -103,6 +103,7 @@ mod tests {
   use std::sync::OnceLock;
 
   use charliebot_shell_harness::write_executable;
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -181,7 +182,7 @@ esac
   /// The stand-in's path. It is written once, by `write_executable`, which never leaves the file open for writing in
   /// this process, so a probe can execute it while other tests fork.
   fn stand_in() -> PathBuf {
-    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    static DIR: OnceLock<TempDir> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
       let dir = tempfile::tempdir().expect("a temporary directory");
       write_executable(&dir.path().join("ssh"), STAND_IN);

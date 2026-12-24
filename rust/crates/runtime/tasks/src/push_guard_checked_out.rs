@@ -4,10 +4,9 @@
 //! count. A bare repository checks nothing out, so a push into it is never refused here.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, bail};
-use charliebot_core::git::{GIT_DIR_ENV, GIT_PROGRAM, GIT_WORK_TREE_ENV, HEADS_REF_PREFIX};
+use charliebot_core::git::{HEADS_REF_PREFIX, command_in};
 
 /// The `file://` scheme that a remote URL may carry before a local path.
 const FILE_URL_PREFIX: &str = "file://";
@@ -22,13 +21,8 @@ pub fn local_repo(url: &str, repo: &Path) -> Option<PathBuf> {
 
 /// The branch names that the worktrees of the repository at `repo` have checked out.
 pub fn checked_out_branches(repo: &Path) -> anyhow::Result<Vec<String>> {
-  // An inherited GIT_DIR or GIT_WORK_TREE would name the pushing repository, not the remote that `-C` selects.
-  let output = Command::new(GIT_PROGRAM)
-    .arg("-C")
-    .arg(repo)
+  let output = command_in(repo)
     .args(["worktree", "list", "--porcelain"])
-    .env_remove(GIT_DIR_ENV)
-    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .with_context(|| format!("run git worktree list in {}", repo.display()))?;
   if !output.status.success() {
@@ -79,12 +73,8 @@ pub fn refusal_all(repo: &Path) -> anyhow::Result<Option<String>> {
 
 /// The branch that `HEAD` names in the repository at `dir`, or `None` when `HEAD` is detached.
 pub fn head_branch(dir: &Path) -> anyhow::Result<Option<String>> {
-  let output = Command::new(GIT_PROGRAM)
-    .arg("-C")
-    .arg(dir)
+  let output = command_in(dir)
     .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
-    .env_remove(GIT_DIR_ENV)
-    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .with_context(|| format!("run git symbolic-ref in {}", dir.display()))?;
   match output.status.code() {
@@ -131,6 +121,7 @@ fn refusal_text(repo: &Path, branch: &str) -> String {
 mod tests {
   use super::*;
   use std::fs;
+  use std::process::Command;
 
   fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")

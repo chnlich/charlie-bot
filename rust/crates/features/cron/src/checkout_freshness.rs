@@ -4,11 +4,9 @@
 //! checkout with no `origin`, or with none of those references, has nothing to be stale against, and its fire runs.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use charliebot_core::git::{
-  GIT_DIR_ENV, GIT_DIR_NAME, GIT_PROGRAM, GIT_WORK_TREE_ENV, REMOTE_NAME,
-};
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, command_in};
 use charliebot_core::repo_root::RepoRoot;
 
 use crate::config::ScheduledTaskConfig;
@@ -105,13 +103,9 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 
 /// The output of a git command run in `root`, whatever its exit status. An error means git did not run.
 fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
-  Command::new(GIT_PROGRAM)
-    .arg("-C")
-    .arg(root)
+  command_in(root)
     .args(args)
     .env("GIT_TERMINAL_PROMPT", "0")
-    .env_remove(GIT_DIR_ENV)
-    .env_remove(GIT_WORK_TREE_ENV)
     .output()
     .map_err(|error| format!("run git {} in {}: {error}", args.join(" "), root.display()))
 }
@@ -120,6 +114,7 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
 pub(crate) mod tests {
   use super::*;
   use std::fs;
+  use std::process::Command;
   use tempfile::TempDir;
 
   /// Runs git in `dir` with the hooks off, so a work run's push guard does not judge the fixture's pushes.

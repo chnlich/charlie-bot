@@ -12,6 +12,7 @@ use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::{RepoRoot, event_types, paths, text_repr, timefmt};
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
+use charliebot_tasks::expected_outputs;
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
@@ -205,8 +206,7 @@ fn compose_spec(
      {}\n\
      ## Acceptance Tests\n\
      - The spec file's Acceptance Tests hold this check's report contract.\n\
-     ## Expected Outputs\n\
-     - (none)\n\
+     {}\n\
      ## Reviewer Checklist\n\
      - The verdict report is this task's final output.\n\
      ## Out of Scope\n\
@@ -214,7 +214,8 @@ fn compose_spec(
     paths::display(page),
     paths::display(spec_path),
     items,
-    answers
+    answers,
+    expected_outputs::NONE_SECTION
   )
 }
 

@@ -53,6 +53,7 @@ pub mod execution;
 pub mod existing_pr_landing;
 pub mod expected_outputs;
 mod expected_outputs_roots;
+mod expected_outputs_section;
 pub mod expected_outputs_turn;
 mod expected_outputs_worktree;
 pub mod force_push_grant;

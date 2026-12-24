@@ -13,7 +13,10 @@ use charliebot_store::run_records::{RunKind, RunRecord};
 
 use crate::completion_evidence::{CompletionEvidence, RUN_REF_PREFIX, SequenceCloseOutcome};
 use crate::delivery_mode::{self, Delivery};
+use crate::expected_outputs_section;
 use crate::expected_outputs_worktree::refuse_worktree_path;
+
+pub use crate::expected_outputs_section::{HEADING, NONE_SECTION};
 
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
@@ -55,11 +58,11 @@ fn has_commit_id_suffix(reference: &str) -> bool {
 /// Parse the declared outputs. A missing section is returned separately for tasks already in flight. Dispatch and the
 /// close both read each item through the same parser.
 pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
-  if spec.lines().filter(|line| line.trim_end() == "## Expected Outputs").count() > 1 {
+  if spec.lines().filter(|line| line.trim_end() == HEADING).count() > 1 {
     bail!(section_format());
   }
   let mut lines = spec.lines();
-  if !lines.any(|line| line.trim_end() == "## Expected Outputs") {
+  if !lines.any(|line| line.trim_end() == HEADING) {
     return Ok(None);
   }
   let mut entries = Vec::new();
@@ -82,6 +85,12 @@ pub fn parse(spec: &str) -> anyhow::Result<Option<Vec<String>>> {
     entries.clear();
   }
   Ok(Some(entries))
+}
+
+/// `spec` with `output` declared: a missing section is appended, `- (none)` is replaced, and a spec that already
+/// declares `output` is returned unchanged. The caller validates the result.
+pub fn with_output(spec: &str, output: &str) -> anyhow::Result<String> {
+  Ok(expected_outputs_section::declare(spec, parse(spec)?, output))
 }
 
 /// Parse one bullet into an absolute path or glob, a git reference, or `(none)`. The bullet is the whole entry: a

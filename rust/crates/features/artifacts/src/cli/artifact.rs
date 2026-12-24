@@ -29,6 +29,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_tasks::cold_read::{self, ColdReadOutcome};
 use charliebot_tasks::cold_read_reread::{self, ReadBudget};
+use charliebot_tasks::expected_outputs;
 use charliebot_tasks::routes as task_routes;
 use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -409,7 +410,7 @@ fn delegate_manager_checks(
 
 /// The spec of a cold read of `artifact`. It declares no output file: a cold read delivers its conclusion, not a file.
 fn cold_read_description(artifact: &Path) -> String {
-  format!("cold read of {}\n\n## Expected Outputs\n- (none)\n", paths::display(artifact))
+  format!("cold read of {}\n\n{}\n", paths::display(artifact), expected_outputs::NONE_SECTION)
 }
 
 /// The POST of the cold-read child, returning the started line.

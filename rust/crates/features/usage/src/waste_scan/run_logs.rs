@@ -18,7 +18,7 @@ use charliebot_core::list_price::TokenCounts;
 use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_core::web_search;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
-use charliebot_tasks::prompts::{CHAR_COUNT_FIELD, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_store::run_records::{CHAR_COUNT_FIELD, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Value;

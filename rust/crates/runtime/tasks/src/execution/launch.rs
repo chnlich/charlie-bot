@@ -446,7 +446,7 @@ impl TaskExecutionAdapter {
     )
     .await?;
     let run_dir = self.features.store.run_dir(&meta.id, &run.id);
-    let snapshot_path = run_dir.join(prompts::SNAPSHOT_FILENAME);
+    let snapshot_path = run_dir.join(charliebot_store::run_records::SNAPSHOT_FILENAME);
     let snapshot_text = serde_json::to_string_pretty(&coherent.snapshot.to_json_dict())?;
     fsutil::atomic_write_text(&snapshot_path, &snapshot_text)?;
     self
@@ -580,7 +580,11 @@ impl TaskExecutionAdapter {
     run_id: &str,
     prompt: &str,
   ) -> StoreResult<()> {
-    let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
+    let path = self
+      .features
+      .store
+      .run_dir(session_id, run_id)
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME);
     fsutil::atomic_write_text(&path, prompt)
       .map_err(|error| charliebot_store::path_error(&path, error))
   }

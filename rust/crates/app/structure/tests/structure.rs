@@ -1023,8 +1023,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "char_count",
-    owner: "runtime/tasks",
-    hint: "Use `charliebot_tasks::prompts::CHAR_COUNT_FIELD`, the key of a stored prompt snapshot's length.",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::CHAR_COUNT_FIELD`, the key of a stored prompt snapshot's length.",
   },
   OwnerRow {
     name: "received_at",
@@ -1044,13 +1044,13 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "launch_prompt.md",
-    owner: "runtime/tasks",
-    hint: "Use `charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME`.",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::LAUNCH_TEXT_FILENAME`.",
   },
   OwnerRow {
     name: "prompt_snapshot.json",
-    owner: "runtime/tasks",
-    hint: "Use `charliebot_tasks::prompts::SNAPSHOT_FILENAME`.",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::SNAPSHOT_FILENAME`.",
   },
   OwnerRow {
     name: "prompts",

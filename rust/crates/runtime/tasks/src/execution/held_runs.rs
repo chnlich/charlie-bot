@@ -18,7 +18,6 @@ use super::held_reason::{blocking_count, blocks, held_reason_text};
 use super::launch_types::LaunchSettlement;
 use super::model::{LaunchKey, LaunchState, TaskExecutionAdapter};
 use crate::completion_evidence::RUN_REF_PREFIX;
-use crate::prompts;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -424,7 +423,11 @@ impl TaskExecutionAdapter {
     session_id: &str,
     run_id: &str,
   ) -> StoreResult<Option<String>> {
-    let path = self.features.store.run_dir(session_id, run_id).join(prompts::LAUNCH_TEXT_FILENAME);
+    let path = self
+      .features
+      .store
+      .run_dir(session_id, run_id)
+      .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME);
     match std::fs::read_to_string(&path) {
       Ok(text) => Ok(Some(text)),
       Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

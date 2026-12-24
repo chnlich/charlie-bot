@@ -20,6 +20,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 
 type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
 use charliebot_store::{CreateTask, RunRecord, TaskCaller};
@@ -28,7 +29,7 @@ use charliebot_tasks::master_queue::PersistAndBroadcastFn;
 use charliebot_tasks::master_run::{
   FINISH_ERROR_MESSAGE, FINISH_FAILURE_REASON, FINISH_QUOTA_EXHAUSTED,
 };
-use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME};
+use charliebot_tasks::prompts::HANDOFF_NOTE_FILENAME;
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_TYPE, Stack, script_option, settle_until, synthetic_run,
 };

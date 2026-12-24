@@ -1450,7 +1450,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
       let launch = stack
         .store()
         .run_dir(&child_id, &run.id)
-        .join(charliebot_tasks::prompts::LAUNCH_TEXT_FILENAME);
+        .join(charliebot_store::run_records::LAUNCH_TEXT_FILENAME);
       if launch.is_file() {
         break run.clone();
       }

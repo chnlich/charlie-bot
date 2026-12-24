@@ -60,6 +60,12 @@ pub const MIDTURN_INPUT_LOG_NAME: &str = "midturn.input.jsonl";
 /// The named pipe in a Run directory that carries the live input of a backend whose input is a pipe file.
 pub const MIDTURN_INPUT_FIFO_NAME: &str = "midturn.stdin.fifo";
 pub const RUN_TASK_SPEC_NAME: &str = "task_spec.md";
+/// The prompt snapshot file of a Run directory.
+pub const SNAPSHOT_FILENAME: &str = "prompt_snapshot.json";
+/// The launch text file of a Run directory.
+pub const LAUNCH_TEXT_FILENAME: &str = "launch_prompt.md";
+/// The snapshot file's key of the measured prompt length. The usage waste scan reads it.
+pub const CHAR_COUNT_FIELD: &str = "char_count";
 
 /// The run metadata file's field naming the session's native (backend) session id. A reader of the file, such as the
 /// usage capture scan, takes the name from here.

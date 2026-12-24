@@ -42,10 +42,11 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{
   self, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
 };
+use charliebot_store::run_records::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
-use charliebot_tasks::prompts::{HANDOFF_NOTE_FILENAME, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_tasks::prompts::HANDOFF_NOTE_FILENAME;
 
 use charliebot_tasks::{
   cold_read, cold_read_shorthand, completion, handoff, reader_vocabulary, routes, spawner_backends,

@@ -1,8 +1,6 @@
 //! The text of a task spec's `## Expected Outputs` section: its heading, its empty form and the edit that declares an
 //! output. `expected_outputs` re-exports the public names.
 
-use crate::expected_outputs::parse;
-
 /// The heading of the section.
 pub const HEADING: &str = "## Expected Outputs";
 /// The line that declares no output.
@@ -10,14 +8,13 @@ const NONE_LINE: &str = "- (none)";
 /// The section of a spec that declares no output.
 pub const NONE_SECTION: &str = concat!("## Expected Outputs\n", "- (none)");
 
-/// `spec` with `output` declared: a missing section is appended, `- (none)` is replaced, and a spec that already
-/// declares `output` is returned unchanged. The caller validates the result.
-pub fn with_output(spec: &str, output: &str) -> anyhow::Result<String> {
-  let Some(outputs) = parse(spec)? else {
-    return Ok(format!("{spec}\n\n{HEADING}\n- {output}\n"));
+/// `spec`, whose section declares `outputs`, with `output` declared as well.
+pub(crate) fn declare(spec: &str, outputs: Option<Vec<String>>, output: &str) -> String {
+  let Some(outputs) = outputs else {
+    return format!("{spec}\n\n{HEADING}\n- {output}\n");
   };
   if outputs.iter().any(|declared| declared == output) {
-    return Ok(spec.to_string());
+    return spec.to_string();
   }
   let mut lines = spec.lines().map(str::to_string).collect::<Vec<_>>();
   let heading =
@@ -42,5 +39,5 @@ pub fn with_output(spec: &str, output: &str) -> anyhow::Result<String> {
   if spec.ends_with('\n') {
     joined.push('\n');
   }
-  Ok(joined)
+  joined
 }

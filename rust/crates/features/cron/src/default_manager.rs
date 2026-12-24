@@ -76,13 +76,21 @@ pub(crate) async fn reconcile(tasks: &TaskRuntime) -> anyhow::Result<()> {
   };
   let snapshot = loader::load_snapshot(&tasks.features, &cfg)?;
   let non_builtin_sessions = sessions_bound_by_non_builtin_tasks(&tasks.features, &snapshot.tasks)?;
-  let old_by_task = auto_bind::old_sessions_by_task(&tasks.features)?;
+  // Listing the old sessions builds the task-tree index, and startup waits for this pass before the
+  // port opens. So only a binding lists them.
+  let mut old_by_task = None;
   for mut task in snapshot.tasks {
     if !is_builtin_task(&tasks.features, &task)? {
       continue;
     }
     match task.session_id.clone().filter(|id| !id.is_empty()) {
-      None => auto_bind::auto_bind(tasks, &mut task, Some(&manager_id), &cfg, &old_by_task).await?,
+      None => {
+        let old_by_task = match &mut old_by_task {
+          Some(listed) => listed,
+          unlisted => unlisted.insert(auto_bind::old_sessions_by_task(&tasks.features)?),
+        };
+        auto_bind::auto_bind(tasks, &mut task, Some(&manager_id), &cfg, old_by_task).await?
+      }
       Some(_) => {
         adopt(&tasks.features, &manager_id, &task, &non_builtin_sessions, tasks.dispatch.as_ref())
           .await?

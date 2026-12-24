@@ -18,6 +18,7 @@ use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
+const RECOVERY_GATE_ENV: &str = "CHARLIEBOT_TEST_TASK_RECOVERY_DELAY_MS";
 const RECOVERY_GATE_MS: &str = "30000";
 const BOOT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -130,7 +131,9 @@ fn start_server(
   gate_recovery: bool,
   cpus: Cpus,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
-  spawn_server(root, home, gate_recovery, cpus, None, DEFAULT_PATH, &real_repo_root())
+  let extra_env: &[(&'static str, &'static str)] =
+    if gate_recovery { &[(RECOVERY_GATE_ENV, RECOVERY_GATE_MS)] } else { &[] };
+  spawn_server(root, home, cpus, None, DEFAULT_PATH, &real_repo_root(), extra_env)
 }
 
 /// Starts the server with `listener` handed over on stdin, under `USE_INHERITED_LISTENER=1`.
@@ -139,17 +142,17 @@ fn start_server_on_handed_listener(
   home: &Path,
   listener: TcpListener,
 ) -> (ServerChild, Receiver<io::Result<String>>) {
-  spawn_server(root, home, false, Cpus::All, Some(listener), DEFAULT_PATH, &real_repo_root())
+  spawn_server(root, home, Cpus::All, Some(listener), DEFAULT_PATH, &real_repo_root(), &[])
 }
 
 fn spawn_server(
   root: &Path,
   home: &Path,
-  gate_recovery: bool,
   cpus: Cpus,
   handed: Option<TcpListener>,
   path: &str,
   repo_root: &Path,
+  extra_env: &[(&'static str, &'static str)],
 ) -> (ServerChild, Receiver<io::Result<String>>) {
   let mut command = Command::new(test_server_binary(root));
   command
@@ -169,8 +172,8 @@ fn spawn_server(
       command.stdin(Stdio::null());
     }
   }
-  if gate_recovery {
-    command.env("CHARLIEBOT_TEST_TASK_RECOVERY_DELAY_MS", RECOVERY_GATE_MS);
+  for (key, value) in extra_env {
+    command.env(key, value);
   }
   if let Cpus::One = cpus {
     pin_to_one_cpu(&mut command);
@@ -365,7 +368,9 @@ fn startup_seeds_the_missing_default_cron_files() {
     }),
     "the start seeds the memory-curator host file: {lines:?}"
   );
-  assert!(home.join("config.d/cron.d/memory-curator.yaml").is_file());
+  let curator = std::fs::read_to_string(home.join("config.d/cron.d/memory-curator.yaml"))
+    .expect("the seeded host file is read");
+  assert!(curator.contains("session_id:"), "the start binds the unbound built-in task: {curator}");
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
@@ -374,8 +379,17 @@ fn startup_seeds_the_missing_default_cron_files() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
 
   let (mut restarted, restarted_receiver) = start_server(temporary.path(), &home, false, Cpus::All);
-  let mut restarted_lines =
-    wait_for_event(&mut restarted, &restarted_receiver, "server_ready", Duration::from_secs(30));
+  // No request is sent: the index builds by itself at the scheduler's start stage, so its line can
+  // land on either side of server_ready.
+  let mut restarted_lines = wait_for_events(
+    &mut restarted,
+    &restarted_receiver,
+    &["server_ready", "task_tree_index_rebuilt"],
+    Duration::from_secs(30),
+  );
+  let builds =
+    restarted_lines.iter().filter(|line| is_event(line, "task_tree_index_rebuilt")).count();
+  assert_eq!(builds, 1, "startup builds the index once, beside the port open: {restarted_lines:?}");
   assert!(
     !restarted_lines.iter().any(|line| is_event(line, "cron_default_task_seeded")),
     "the restart finds all default files and seeds none: {restarted_lines:?}"
@@ -532,17 +546,24 @@ fn a_handed_listener_serves_the_configured_port_without_binding_it_again() {
 /// the 25-40 second boot the scan held.
 const IDLE_COMPACTION_START_LIMIT_MS: u64 = 100;
 
-/// The status line of the server's answer to a GET of `/` on `port`.
-fn first_status_line(port: u16) -> String {
+/// The status line of the server's answer to a GET of `path` on `port`.
+fn status_line_of(port: u16, path: &str) -> String {
   let mut stream =
     TcpStream::connect(("127.0.0.1", port)).expect("the server port accepts a connection");
-  stream.set_read_timeout(Some(Duration::from_secs(30))).expect("the read timeout is set");
+  stream.set_read_timeout(Some(Duration::from_secs(90))).expect("the read timeout is set");
   stream
-    .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    .write_all(
+      format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
     .expect("the request is sent");
   let mut line = String::new();
   BufReader::new(stream).read_line(&mut line).expect("the server answers the request");
   line.trim_end().to_string()
+}
+
+/// The status line of the server's answer to a GET of `/` on `port`.
+fn first_status_line(port: u16) -> String {
+  status_line_of(port, "/")
 }
 
 /// The idle-compaction startup service starts its scan in the background, so its start segment
@@ -582,6 +603,90 @@ fn the_idle_compaction_startup_does_not_delay_the_first_answered_request() {
     "the service start waits for its scan: {segment}"
   );
   assert!(!lines.iter().any(|line| is_event(line, "idle_compaction_startup_failed")), "{lines:?}");
+
+  send_signal(&server, Signal::SIGTERM);
+  let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  drain_logs(&receiver, &mut lines);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+  assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
+}
+
+/// The debug-only hold every index build takes, so the test sees the port open while a build runs.
+#[cfg(debug_assertions)]
+const INDEX_BUILD_DELAY_ENV: &str = "CHARLIEBOT_TEST_TREE_INDEX_BUILD_DELAY_MS";
+#[cfg(debug_assertions)]
+const INDEX_BUILD_DELAY_MS: &str = "30000";
+
+/// The index build starts at the scheduler's start stage on a thread of its own: on a restart the
+/// port opens without waiting for it, and the first request joins that same build.
+#[cfg(debug_assertions)]
+#[test]
+#[ignore = "integration"]
+fn the_index_build_runs_beside_the_port_open_and_the_first_request_joins_it() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let handed = TcpListener::bind("127.0.0.1:0").expect("a port to hand over");
+  let port = handed.local_addr().expect("the handed address").port();
+  let home = prepare_home(temporary.path(), port);
+  write_sessions(&home, 1);
+
+  // The first boot binds every built-in task, so the restart's reconcile lists no old sessions.
+  let (mut server, receiver) = spawn_server(
+    temporary.path(),
+    &home,
+    Cpus::All,
+    Some(handed),
+    DEFAULT_PATH,
+    &real_repo_root(),
+    &[],
+  );
+  let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(60));
+  send_signal(&server, Signal::SIGTERM);
+  let (status, _) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
+
+  let started = Instant::now();
+  let (mut server, receiver) = spawn_server(
+    temporary.path(),
+    &home,
+    Cpus::All,
+    None,
+    DEFAULT_PATH,
+    &real_repo_root(),
+    &[(INDEX_BUILD_DELAY_ENV, INDEX_BUILD_DELAY_MS)],
+  );
+  let ready_lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(30));
+  assert!(
+    started.elapsed() < Duration::from_secs(25),
+    "the port waited for the {INDEX_BUILD_DELAY_MS} ms build: {ready_lines:?}"
+  );
+  assert!(
+    !ready_lines.iter().any(|line| is_event(line, "task_tree_index_rebuilt")),
+    "the build still ran when the port opened: {ready_lines:?}"
+  );
+
+  let requested = Instant::now();
+  let status_line = status_line_of(port, "/api/sessions/tree");
+  let waited = requested.elapsed();
+  assert!(
+    status_line.starts_with("HTTP/1.1 200"),
+    "the first task-tree request is answered: {status_line:?}"
+  );
+  assert!(
+    waited > Duration::from_secs(5),
+    "the request answered without waiting for the held build: {waited:?}"
+  );
+
+  let mut lines =
+    wait_for_event(&mut server, &receiver, "task_tree_index_rebuilt", Duration::from_secs(30));
+  let builds: Vec<&String> =
+    lines.iter().filter(|line| is_event(line, "task_tree_index_rebuilt")).collect();
+  assert_eq!(builds.len(), 1, "the request joined the startup build: {builds:?}");
+  let waiters = field_of(builds[0], "waiters").and_then(|value| value.parse::<u64>().ok());
+  assert!(
+    waiters.is_some_and(|waiters| waiters >= 1),
+    "a caller waited on the startup build: {}",
+    builds[0]
+  );
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
@@ -864,7 +969,7 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   let path = format!("{}:{DEFAULT_PATH}", bin.display());
 
   let (mut server, receiver) =
-    spawn_server(temporary.path(), &home, false, Cpus::All, Some(listener), &path, &repo);
+    spawn_server(temporary.path(), &home, Cpus::All, Some(listener), &path, &repo, &[]);
   let mut lines = wait_for_event(&mut server, &receiver, "server_ready", Duration::from_secs(60));
   lines.extend(wait_for_event(
     &mut server,
@@ -902,7 +1007,7 @@ fn sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound() {
   assert!(signal::kill(run, None).is_ok(), "the live run's process {run} is alive after the stop");
 
   let (mut next, next_receiver) =
-    spawn_server(temporary.path(), &home, false, Cpus::All, None, &path, &repo);
+    spawn_server(temporary.path(), &home, Cpus::All, None, &path, &repo, &[]);
   let mut next_lines =
     wait_for_event(&mut next, &next_receiver, "task_recovery_resume", Duration::from_secs(90));
   // The next server's own cron firing may spawn an agent of its own; the test ends each one it

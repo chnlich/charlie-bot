@@ -8,35 +8,31 @@ use charliebot_store::Store;
 use charliebot_store::compact::CompactValue;
 use charliebot_tasks::cold_read;
 use charliebot_tasks::plan_close_gate;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::plan_paths;
-use crate::plan_verbs::{VerbError, close_plan, escaped, require_plan};
-use crate::plans::{self, PlanCloseMode};
+use crate::plans::{self, EscapedError, PlanCloseMode};
 
-/// The change of `close`: a `report` belongs to a `completed` close alone, and a covered plan closed as `completed`
-/// passes the plan-close gate before the closed mark lands.
-pub(crate) fn close_plan_gated(
+/// What `close` checks before it marks `plan`: a `report` belongs to a `completed` close alone, and a covered plan
+/// closed as `completed` passes the plan-close gate. The inner `Err` is the refusal the caller reads.
+pub(crate) fn check_close(
   store: &Store,
   session_id: &str,
-  plans: &mut [Value],
-  plan_id: &Value,
+  plan: &Value,
   close_as: PlanCloseMode,
   report: Option<&str>,
-) -> Result<Map<String, Value>, VerbError> {
+) -> Result<Result<(), String>, EscapedError> {
   if report.is_some() && close_as != PlanCloseMode::Completed {
-    return Err(VerbError::Refused(format!(
+    return Ok(Err(format!(
       "--report belongs to a completed close; plan {} closes as {} without it",
-      text_repr::value_str(plan_id),
+      text_repr::value_str(plan.get("id").unwrap_or(&Value::Null)),
       close_as.as_str()
     )));
   }
-  let index = require_plan(plans, plan_id)?;
-  let gated = close_as == PlanCloseMode::Completed && plan_close_gate::covered_open(&plans[index]);
-  if gated {
-    verify_plan_close(store, session_id, &plans[index], report)?;
+  if close_as != PlanCloseMode::Completed || !plan_close_gate::covered_open(plan) {
+    return Ok(Ok(()));
   }
-  close_plan(plans, plan_id, close_as)
+  verify_plan_close(store, session_id, plan, report)
 }
 
 /// The server half of the plan-close gate. The report file's digest must match a recorded `plan_close` check of the
@@ -47,10 +43,10 @@ fn verify_plan_close(
   session_id: &str,
   plan: &Value,
   report: Option<&str>,
-) -> Result<(), VerbError> {
+) -> Result<Result<(), String>, EscapedError> {
   let plan_id = plan.get("id").cloned().unwrap_or(Value::Null);
   let Some(report) = report else {
-    return Err(VerbError::Refused(format!(
+    return Ok(Err(format!(
       "closing plan {} as completed needs --report <file>: the delivery page or a text file with the delivery text",
       text_repr::value_str(&plan_id)
     )));
@@ -59,7 +55,7 @@ fn verify_plan_close(
   let (candidate, relative) =
     plan_paths::resolve_plan_file(&session_dir, &posix_path::normpath(report));
   if relative.is_none() {
-    return Err(VerbError::Refused(format!(
+    return Ok(Err(format!(
       "report {} resolves outside the session directory",
       text_repr::str_repr(report)
     )));
@@ -67,21 +63,21 @@ fn verify_plan_close(
   let bytes = match fs::read(&candidate) {
     Ok(bytes) => bytes,
     Err(error) if error.kind() == ErrorKind::NotFound => {
-      return Err(VerbError::Refused(format!(
+      return Ok(Err(format!(
         "report {} not found inside the session directory",
         text_repr::str_repr(report)
       )));
     }
-    Err(error) => return Err(escaped(plans::os_escape(&error, &candidate))),
+    Err(error) => return Err(plans::os_escape(&error, &candidate)),
   };
   if bytes.is_empty() {
-    return Err(VerbError::Refused(format!("report {} is empty", text_repr::str_repr(report))));
+    return Ok(Err(format!("report {} is empty", text_repr::str_repr(report))));
   }
   let digest = text_repr::sha256_bytes_hex(&bytes);
   let target = plan_close_gate::close_target(plan);
   let events = store
     .chat_facts_of_types_sync(session_id, &[event_types::COLD_READ_CHECK])
-    .map_err(|error| VerbError::Failed { kind: "RuntimeError", detail: error.to_string() })?;
+    .map_err(|error| EscapedError { kind: "RuntimeError", detail: error.to_string() })?;
   let mut position = 0usize;
   let mut allowed = false;
   for event in &events {
@@ -105,9 +101,9 @@ fn verify_plan_close(
     }
   }
   if allowed {
-    return Ok(());
+    return Ok(Ok(()));
   }
-  Err(VerbError::Refused(format!(
+  Ok(Err(format!(
     "closing plan {} as completed needs a plan_close record of report {} for the approved plan and version; \
      run `charliebot plan close --plan {} --as completed --report {}` so the delivery is compared first",
     text_repr::value_str(&plan_id),

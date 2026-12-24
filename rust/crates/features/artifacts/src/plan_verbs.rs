@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::artifact_check;
-use crate::plan_close_verify::close_plan_gated;
+use crate::plan_close_verify;
 use crate::plan_diff;
 use crate::plan_paths;
 use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode};
@@ -176,7 +176,11 @@ pub(crate) async fn close(
   let store = Arc::clone(&features.store);
   let session = session_id.to_string();
   let plan = mutate(features, locks, session_id, move |plans| {
-    close_plan_gated(&store, &session, plans, &changed, close_as, report.as_deref())
+    let plan = &plans[require_plan(plans, &changed)?];
+    plan_close_verify::check_close(&store, &session, plan, close_as, report.as_deref())
+      .map_err(escaped)?
+      .map_err(VerbError::Refused)?;
+    close_plan(plans, &changed, close_as)
   })
   .await?;
   broadcast(features, session_id, &plan_id).await?;
@@ -533,7 +537,7 @@ fn approve_plan(
 }
 
 /// The change of `close`: the named plan gains a closed mark that names its mode.
-pub(crate) fn close_plan(
+fn close_plan(
   plans: &mut [Value],
   plan_id: &Value,
   close_as: PlanCloseMode,
@@ -567,7 +571,7 @@ fn require_open_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbErro
 
 /// The index of the plan with this id. The scan stops at the first match, and a plan that is not a JSON object fails
 /// the scan before it.
-pub(crate) fn require_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbError> {
+fn require_plan(plans: &[Value], plan_id: &Value) -> Result<usize, VerbError> {
   let indexed_plans = plans.iter().enumerate();
   for (index, plan) in indexed_plans {
     if plan_map(plan)?.get("id") == Some(plan_id) {
@@ -741,7 +745,7 @@ fn type_error(detail: String) -> VerbError {
   VerbError::Failed { kind: "TypeError", detail }
 }
 
-pub(crate) fn escaped(error: EscapedError) -> VerbError {
+fn escaped(error: EscapedError) -> VerbError {
   VerbError::Failed { kind: error.kind, detail: error.detail }
 }
 

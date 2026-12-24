@@ -728,18 +728,23 @@ fn device_text(value: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
+  use std::fmt::Debug;
   use std::future::Future;
   use std::path::{Path, PathBuf};
   use std::sync::{Arc, Mutex};
 
-  use axum::body::to_bytes;
+  use axum::body::{Body, to_bytes};
   use charliebot_core::credentials::Credentials;
 
   use charliebot_core::test_support::EventSink;
+  use charliebot_services::RuntimeHooks;
 
   use futures_util::future::BoxFuture;
+  use tempfile::TempDir;
+  use tracing::field::{Field, Visit};
 
   use super::*;
+  use crate::recording::RecordingBackend;
   use crate::transcription::BackendEntry;
 
   const SESSION_ID: &str = "session-a";
@@ -748,7 +753,7 @@ mod tests {
   const FINAL_TEXT: &str = "synthetic remote words";
   const DEVICES_JSON: &str = r#"{"input_device": "Test Microphone", "capture_settings": {"echoCancellation": true, "noiseSuppression": false, "autoGainControl": true, "sampleRate": 16000}, "output_device": "Test Speakers", "communications_output_device": "Test Comms Headset", "device_error": null}"#;
 
-  type Event = serde_json::Map<String, Value>;
+  type Event = Map<String, Value>;
 
   #[derive(Default)]
   struct FakeState {
@@ -770,11 +775,7 @@ mod tests {
   }
 
   impl RecordingBackendFactory for FakeFactory {
-    fn build(
-      &self,
-      entry: &BackendEntry,
-      _credentials: &Credentials,
-    ) -> Box<dyn recording::RecordingBackend> {
+    fn build(&self, entry: &BackendEntry, _credentials: &Credentials) -> Box<dyn RecordingBackend> {
       Box::new(FakeBackend {
         id: entry.protocol.id.to_string(),
         state: Arc::clone(&self.state),
@@ -789,7 +790,7 @@ mod tests {
     sessions_dir: PathBuf,
   }
 
-  impl recording::RecordingBackend for FakeBackend {
+  impl RecordingBackend for FakeBackend {
     fn id(&self) -> &str {
       &self.id
     }
@@ -840,10 +841,10 @@ mod tests {
       credential: meta.model_api_key
 ";
 
-  fn synthetic_config(home: &tempfile::TempDir) -> (Arc<CharlieBotConfig>, Arc<Credentials>) {
+  fn synthetic_config(home: &TempDir) -> (Arc<CharlieBotConfig>, Arc<Credentials>) {
     std::fs::write(home.path().join("config.yaml"), SYNTHETIC_VOICE_CONFIG)
       .expect("write the synthetic config");
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.voice", crate::register)
       .expect("register the voice config section");
@@ -876,10 +877,10 @@ mod tests {
   }
 
   /// The feature context over an isolated home, the state the startup route and the list route read.
-  fn test_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn test_features() -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a temporary home is available");
     std::fs::write(home.path().join("config.yaml"), "").expect("write the synthetic config");
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.voice", crate::register)
       .expect("register the voice config section");
@@ -954,25 +955,25 @@ mod tests {
   struct FieldCapture<'a>(&'a mut Event);
 
   impl FieldCapture<'_> {
-    fn key(field: &tracing::field::Field) -> String {
+    fn key(field: &Field) -> String {
       if field.name() == "message" { "event".to_string() } else { field.name().to_string() }
     }
   }
 
-  impl tracing::field::Visit for FieldCapture<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+  impl Visit for FieldCapture<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
       self.0.insert(Self::key(field), Value::String(format!("{value:?}")));
     }
 
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+    fn record_str(&mut self, field: &Field, value: &str) {
       self.0.insert(Self::key(field), Value::String(value.to_string()));
     }
 
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+    fn record_u64(&mut self, field: &Field, value: u64) {
       self.0.insert(Self::key(field), Value::from(value));
     }
 
-    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+    fn record_f64(&mut self, field: &Field, value: f64) {
       self.0.insert(Self::key(field), Value::from(value));
     }
   }
@@ -1159,7 +1160,7 @@ mod tests {
     Request::builder()
       .method("POST")
       .header("Content-Type", "application/json")
-      .body(axum::body::Body::from(body.to_string()))
+      .body(Body::from(body.to_string()))
       .expect("build a synthetic startup request")
   }
 

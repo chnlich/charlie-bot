@@ -197,6 +197,7 @@ fn failed(kind: FailureKind, detail: String) -> ListingError {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::{File, Permissions};
   use std::time::{Duration, UNIX_EPOCH};
 
   use percent_encoding::percent_decode_str;
@@ -236,7 +237,7 @@ mod tests {
 
   fn set_mtime(path: &Path, seconds: u64, nanos: u32) {
     let time = UNIX_EPOCH + Duration::new(seconds, nanos);
-    fs::File::options()
+    File::options()
       .write(true)
       .open(path)
       .expect("the file opens")
@@ -383,9 +384,9 @@ mod tests {
     let dir = tempfile::tempdir().expect("a temp dir");
     let locked = dir.path().join("locked");
     fs::create_dir(&locked).expect("the dir creates");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("the mode sets");
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("the mode sets");
     let outcome = dir_listing_page(&locked, "/absolute_filepath/locked", || Ok(icons()));
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("the mode restores");
+    fs::set_permissions(&locked, Permissions::from_mode(0o755)).expect("the mode restores");
     assert!(matches!(outcome, Err(ListingError::PermissionDenied)));
   }
 }

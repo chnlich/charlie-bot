@@ -212,6 +212,7 @@ mod tests {
   use charliebot_core::event_types;
   use charliebot_core::run_token::{self, RunTokenClaims};
   use charliebot_core::text_repr::sha256_hex;
+  use charliebot_services::draft::OperatorPost;
   use charliebot_services::route_claims::RouteClaims;
   use charliebot_store::run_records::{RunKind, RunRecord};
   use tower::ServiceExt;
@@ -220,7 +221,7 @@ mod tests {
   use crate::test_support::{self, ACCESS_KEY, Reply, SyntheticPlatform};
   use charliebot_tasks::task_runtime::TaskRuntime;
 
-  fn service(tasks: &TaskRuntime) -> axum::Router {
+  fn service(tasks: &TaskRuntime) -> Router {
     routes(&tasks.features, &tasks.dispatch)
   }
 
@@ -678,9 +679,9 @@ mod tests {
 
   #[tokio::test]
   async fn a_held_agent_send_answers_200_with_its_posts_and_a_click_sends_it_once() {
-    let held = charliebot_services::draft::Held {
+    let held = Held {
       reason: "synthetic hold reason".to_string(),
-      posts: vec![charliebot_services::draft::OperatorPost {
+      posts: vec![OperatorPost {
         at: "2026-12-12T10:00:00Z".to_string(),
         url: "https://chat.example/archives/C1/p2".to_string(),
         text: "I will look into it".to_string(),

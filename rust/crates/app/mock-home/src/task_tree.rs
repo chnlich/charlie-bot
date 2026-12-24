@@ -64,6 +64,7 @@ use crate::replies;
 use crate::rng::Rng;
 use crate::session::{self, EventLog};
 use crate::text::{self, SyntheticText};
+use crate::thread_replies::ThreadReplyPass;
 use crate::voice_recordings::{self, Host};
 use crate::{DataVersion, Language, Shape};
 
@@ -1187,6 +1188,7 @@ pub(crate) fn write_home(
   fs::create_dir(staging.join(WORKTREES_DIR)).context("cannot create the worktree directory")?;
   let mut manifest_sessions = Vec::with_capacity(sessions);
   let mut plan_pass = PlanPass::new(language);
+  let mut thread_pass = ThreadReplyPass::new(data_version, language);
   let mut total = 0;
   let hosts: Vec<Host> = plan
     .sessions
@@ -1231,13 +1233,14 @@ pub(crate) fn write_home(
       staged: &session_dir,
       linked: &home.join(&id),
     })?;
+    let thread_bytes = thread_pass.add_to_node(&id, session.profile, &log_path)?;
     plan_pass.add_to_node(&PlanNode {
       id: &id,
       profile: session.profile,
       started_at: session.started_at,
       staged: &session_dir,
     })?;
-    let log_bytes = replies.live_bytes + card_bytes;
+    let log_bytes = replies.live_bytes + card_bytes + thread_bytes;
     let metadata = NodeMetadata {
       session: SessionMetadata {
         id: id.clone(),
@@ -1287,7 +1290,7 @@ pub(crate) fn write_home(
     session::set_session_times(&session_dir, session.modified_at)?;
     let last_message = (session.profile == TaskProfile::Manager).then_some(final_text);
     manifest_sessions.push(ManifestSession { id, event_log_bytes: log_bytes, last_message });
-    total += log.bytes + replies.added_bytes + card_bytes;
+    total += log.bytes + replies.added_bytes + card_bytes + thread_bytes;
   }
   let fixture = bubble_and_pending::write_session(data_version, staging)?;
   let fixture_id = fixture.as_ref().map(|fixture| fixture.id.clone());

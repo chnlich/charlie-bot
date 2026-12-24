@@ -1,11 +1,15 @@
 //! The tree scan a candidate passes through, and the age line a tree must cross. A tree's age is the newest
 //! modification time of any entry in it, so one changed file renews the whole tree.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::fs::Metadata;
 use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -77,8 +81,8 @@ impl TreeScan {
 thread_local! {
   /// The path a test armed to vanish: the listing or read that reaches it removes it before inspecting it, so the entry
   /// vanishes after the look, as git maintenance can make it.
-  pub(crate) static VANISH_WHEN_LISTED: std::cell::RefCell<Option<std::path::PathBuf>> =
-    const { std::cell::RefCell::new(None) };
+  pub(crate) static VANISH_WHEN_LISTED: RefCell<Option<PathBuf>> =
+    const { RefCell::new(None) };
 }
 
 /// Removes the entry at `path` when a test armed it, a directory with its contents, and disarms it with the removal.

@@ -4,6 +4,8 @@
 //! stops there, and the paths it has not reached are recorded as not run.
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The monotonic clock a deadline reads. The handler passes the system clock; a test passes its own.
@@ -59,20 +61,20 @@ impl Deadline {
 pub(crate) struct StepClock {
   start: Instant,
   step: Duration,
-  reads: std::sync::atomic::AtomicU32,
+  reads: AtomicU32,
 }
 
 #[cfg(test)]
 impl StepClock {
   pub(crate) fn new(step: Duration) -> Arc<Self> {
-    Arc::new(Self { start: Instant::now(), step, reads: std::sync::atomic::AtomicU32::new(0) })
+    Arc::new(Self { start: Instant::now(), step, reads: AtomicU32::new(0) })
   }
 }
 
 #[cfg(test)]
 impl Clock for StepClock {
   fn now(&self) -> Instant {
-    let reads = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let reads = self.reads.fetch_add(1, Ordering::SeqCst);
     self.start + self.step * reads
   }
 }

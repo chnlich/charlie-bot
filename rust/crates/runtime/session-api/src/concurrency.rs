@@ -31,7 +31,7 @@ use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{
   HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
 };
-use charliebot_store::request_probe;
+use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use serde_json::{Value, json};
@@ -125,6 +125,13 @@ struct LiveCountMemo {
 /// reads the identities that would move if any input changed. It then serves the count it already derived.
 static LIVE_COUNT_MEMO: LazyLock<Mutex<Option<LiveCountMemo>>> = LazyLock::new(|| Mutex::new(None));
 
+/// Run `held` while this thread holds the live-count memo's lock.
+#[cfg(test)]
+pub(crate) fn with_live_count_memo_locked_for_test(held: impl FnOnce()) {
+  let _memo = LIVE_COUNT_MEMO.lock().expect("the live count memo mutex is not poisoned");
+  held();
+}
+
 /// The number of sessions whose own row paints the spinner.
 ///
 /// The rows are the ones the sidebar lists. They are the active sessions no sequence owns, less the ones a sidebar
@@ -139,9 +146,12 @@ pub(crate) fn live_count(
   store: &Arc<Store>,
   registry: &Arc<RuntimeHooks>,
 ) -> StoreResult<LiveCount> {
-  let (_, generation) = store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active))?;
-  let archived = store.derived_archived_ids()?;
-  let roots = store.subtree_roots_shared()?;
+  let (_, generation) = timed(
+    |p| &mut p.metas_snapshot,
+    || store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)),
+  )?;
+  let archived = timed(|p| &mut p.archived_ids, || store.derived_archived_ids())?;
+  let roots = timed(|p| &mut p.subtree_roots, || store.subtree_roots_shared())?;
   let sidebar_generation = charliebot_store::sidebar_state::derived_generation();
   if let Some(count) =
     memoized_live_count(store, registry, generation, &archived, &roots, sidebar_generation)?
@@ -150,8 +160,10 @@ pub(crate) fn live_count(
     return Ok(count);
   }
   request_probe::note(|probe| probe.live_count_memo_hit = Some(false));
+  let listing = Lap::start(|p| &mut p.row_list);
   let mut listed = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
   listed.retain(|row| listed_in_a_tab(&roots, &row.id));
+  drop(listing);
   let derived = sidebar::resolve_sidebar_state(
     store,
     registry,
@@ -159,6 +171,7 @@ pub(crate) fn live_count(
     SidebarFields { running: true, trigger: false, plan: false, waiting: false },
     false,
   )?;
+  let counting = Lap::start(|p| &mut p.live_count_rows);
   let mut count = LiveCount::default();
   for row in &listed {
     let has_running_tasks = derived
@@ -175,22 +188,23 @@ pub(crate) fn live_count(
       TaskProfile::Worker => count.worker += 1,
     }
   }
+  drop(counting);
   // Resolving the overlays probes the sessions that moved, and one probe bumps the sidebar generation. A derivation
   // that moved one therefore stores nothing: its overlays were read under the older generation. The next poll
   // rebuilds them under the newer one and stores them.
   if charliebot_store::sidebar_state::derived_generation() == sidebar_generation {
-    *LIVE_COUNT_MEMO.lock().expect("the live count memo mutex is not poisoned") =
-      Some(LiveCountMemo {
-        store: Arc::downgrade(store),
-        registry: Arc::downgrade(registry),
-        generation,
-        archived,
-        sequence_roots: Arc::clone(&roots.sequence),
-        view_roots: Arc::clone(&roots.views),
-        sidebar_generation,
-        rows: listed,
-        count,
-      });
+    *timed(|p| &mut p.memo_lock_wait, || LIVE_COUNT_MEMO.lock())
+      .expect("the live count memo mutex is not poisoned") = Some(LiveCountMemo {
+      store: Arc::downgrade(store),
+      registry: Arc::downgrade(registry),
+      generation,
+      archived,
+      sequence_roots: Arc::clone(&roots.sequence),
+      view_roots: Arc::clone(&roots.views),
+      sidebar_generation,
+      rows: listed,
+      count,
+    });
   }
   Ok(count)
 }
@@ -204,7 +218,8 @@ fn memoized_live_count(
   roots: &SharedSubtreeRoots,
   sidebar_generation: u64,
 ) -> StoreResult<Option<LiveCount>> {
-  let memo = LIVE_COUNT_MEMO.lock().expect("the live count memo mutex is not poisoned");
+  let memo = timed(|p| &mut p.memo_lock_wait, || LIVE_COUNT_MEMO.lock())
+    .expect("the live count memo mutex is not poisoned");
   let Some(entry) = memo.as_ref().filter(|entry| {
     Weak::ptr_eq(&entry.store, &Arc::downgrade(store))
       && Weak::ptr_eq(&entry.registry, &Arc::downgrade(registry))

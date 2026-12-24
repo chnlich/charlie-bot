@@ -13,6 +13,7 @@ use charliebot_compat::compression::{
 use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_store::Store;
+use charliebot_store::request_probe::Lap;
 
 use crate::listing::page_rows::{
   LISTING_PROJECTION, PageRows, PageRowsMemo, PageRowsScope, RowSchema, page_json_text,
@@ -101,6 +102,7 @@ impl CompactListingMemo {
     let Some(coding) = ResponseEncoding::for_request(request.headers()).compressed() else {
       return json_bytes_response(Bytes::copy_from_slice(text.as_bytes()));
     };
+    let _compressing = Lap::start(|p| &mut p.body_compress);
     let (compressed, tag) = kept_listing_form(body_memo, &text, coding, |plain| match coding {
       CompressedEncoding::Gzip => gzip_memoized_body(plain),
       CompressedEncoding::Zstd => zstd_dynamic_body(plain),

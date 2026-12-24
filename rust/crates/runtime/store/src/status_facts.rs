@@ -14,7 +14,7 @@ use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
 use crate::fact_checkpoint::ArchiveMark;
 use crate::lock::lock;
-use crate::task_tree_state::{NodeFacts, NodeFactsKey};
+use crate::task_tree_state::{LatestClose, NodeFacts, NodeFactsKey};
 use crate::waiting_clicks::ClickRecord;
 use crate::{Store, StoreError, StoreResult};
 
@@ -30,6 +30,11 @@ impl Store {
   /// The full-fold task state without reading archive files during a status request.
   pub fn status_task_state(&self, session_id: &str) -> StoreResult<String> {
     Ok(self.status_facts(session_id)?.task()?.task_state.clone())
+  }
+
+  /// The newest close fact's time and actor, from the same facts as [`Self::status_task_state`].
+  pub fn status_latest_close(&self, session_id: &str) -> StoreResult<LatestClose> {
+    Ok(self.status_facts(session_id)?.task()?.latest_close())
   }
 
   /// The click records of the waiting items without folding archived history during a status request.

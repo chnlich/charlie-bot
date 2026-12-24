@@ -48,6 +48,7 @@ use crate::reply_verb::{self, HttpCalls, Outcome};
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
 };
+use crate::status::archived;
 use crate::status_holds;
 use crate::status_record::{
   GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD,
@@ -649,11 +650,15 @@ fn should_cold_read_now(now: &str, result: &Value) -> Result<bool, CliExit> {
   Ok(stored_now != Some(now))
 }
 
-/// The GET result as plain text, the session's Goal, Remaining, Now and Waiting on you, then the derived items the
+/// The GET result as plain text: the archived line when the session is archived, then the session's Goal, Remaining, Now and Waiting on you, then the derived items the
 /// server holds for the session in their own block, then one block per child with waiting items, then the Now of each
 /// open child.
 pub(crate) fn render_status(result: &Value) -> Result<String, CliExit> {
   let mut lines: Vec<String> = Vec::new();
+  // An older server's answer has no such field.
+  if let Some(archived) = result.get(archived::ARCHIVED_FIELD) {
+    lines.push(archived::line(archived)?);
+  }
   let status = field(result, event_types::WEB_STATUS)?;
   if status.is_null() {
     lines.push("No status yet".to_string());

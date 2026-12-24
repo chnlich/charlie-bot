@@ -5,15 +5,18 @@ use std::sync::Arc;
 
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::task_tree::{archived_with, descendant_ids_until};
-use crate::task_tree_state::{TaskState, TreeIndex, index_meta};
+use crate::task_tree_state::{TASK_ANCESTOR_HOP_LIMIT, TaskState, TreeIndex, index_meta};
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
-  /// The direct children and open descendants, in the task index's order, using exact sealed status facts.
+  /// The direct children and open descendants, in the task index's order, using exact sealed status facts. The third
+  /// value is the node whose task state archives `session_id`: itself when its own task is not open, else its nearest
+  /// ancestor whose task is not open, else None.
+  #[allow(clippy::type_complexity)]
   pub fn status_subtree(
     &self,
     session_id: &str,
-  ) -> StoreResult<(Vec<String>, Vec<SessionMetadata>)> {
+  ) -> StoreResult<(Vec<String>, Vec<SessionMetadata>, Option<SessionMetadata>)> {
     let (rows, _) = self.load_session_metas_snapshot_versioned(None)?;
     let metas: HashMap<String, Arc<SessionMetadata>> =
       rows.iter().map(|meta| (meta.id.clone(), Arc::clone(meta))).collect();
@@ -50,6 +53,16 @@ impl Store {
       task_states.insert(id.to_string(), state.clone());
       Ok(state)
     };
+    let mut closed = None;
+    let mut node = index.metas.get(session_id);
+    for _ in 0..TASK_ANCESTOR_HOP_LIMIT {
+      let Some(meta) = node else { break };
+      if state_of(&meta.id)? != "open" {
+        closed = Some(SessionMetadata::clone(meta));
+        break;
+      }
+      node = meta.task_parent_id.as_ref().and_then(|parent_id| index.metas.get(parent_id));
+    }
     let mut is_archived = |id: &str| archived_with(&index, id, &mut archive_memo, &mut state_of);
     let descendants = descendant_ids_until(&index, session_id, &mut is_archived, &mut never_stop)?
       .expect("the no-stop status subtree walk completes");
@@ -62,6 +75,6 @@ impl Store {
       }
       open.push(meta.clone());
     }
-    Ok((children, open))
+    Ok((children, open, closed))
   }
 }

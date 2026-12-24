@@ -2473,6 +2473,19 @@ async fn tree_row_computations_share_one_computation_at_a_time() {
 }
 
 #[tokio::test]
+async fn a_tree_page_does_not_wait_for_another_parents_computation() {
+  let home = tempfile::tempdir().unwrap();
+  let store = Arc::new(make_store(home.path()));
+  let root = create_node(&store, "apart-root", None, TaskProfile::Manager).await;
+  create_node(&store, "apart-child", Some(&root.id), TaskProfile::Manager).await;
+  let snapshot = store.task_tree_snapshot().unwrap();
+  let page = |parent: Option<&str>| store.task_tree_page(&snapshot, parent, true, None, 100);
+  store.with_tree_page_locked_for_test(None, || {
+    assert_eq!(page(Some(&root.id)).unwrap().rows.len(), 1);
+  });
+}
+
+#[tokio::test]
 async fn a_repeat_tree_page_serves_the_stored_rows_until_an_input_moves() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());

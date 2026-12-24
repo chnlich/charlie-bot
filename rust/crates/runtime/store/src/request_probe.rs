@@ -14,7 +14,7 @@ pub struct RequestProbe {
   pub tree_flight_wait: Option<Duration>,
   /// Reading marked sessions and applying them to the task-tree index.
   pub tree_patch_merge: Option<Duration>,
-  /// Waiting for `tree_rows_lock`.
+  /// Waiting for the page lock of the tree parent.
   pub tree_rows_lock_wait: Option<Duration>,
   /// Computing a tree page's rows.
   pub page_compute: Option<Duration>,

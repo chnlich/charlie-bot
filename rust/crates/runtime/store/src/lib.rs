@@ -123,6 +123,7 @@ mod tree_index_patch;
 mod tree_index_patch_state;
 mod tree_index_rebuild_log;
 mod tree_index_renew;
+mod tree_page_locks;
 pub mod trigger_files;
 mod unbuilt_checkpoint_log;
 mod undelivered;

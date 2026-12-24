@@ -471,10 +471,12 @@ async fn the_direct_check_returns_while_the_tree_rows_lock_is_held() {
   let store = Arc::clone(&home.features.store);
   let (acquired_send, acquired) = std::sync::mpsc::channel();
   let (release_send, release) = std::sync::mpsc::channel::<()>();
+  let parent = root.clone();
   let holder = std::thread::spawn(move || {
-    let _held = store.lock_tree_rows_for_test();
-    acquired_send.send(()).expect("the acquisition is reported");
-    let _ = release.recv();
+    store.with_tree_page_locked_for_test(Some(&parent), || {
+      acquired_send.send(()).expect("the acquisition is reported");
+      let _ = release.recv();
+    });
   });
   acquired.recv_timeout(Duration::from_secs(1)).expect("the holder takes the tree rows lock");
   let locks = home.features.store.tree_rows_lock_count();

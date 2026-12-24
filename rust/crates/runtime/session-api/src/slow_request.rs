@@ -168,9 +168,10 @@ mod tests {
     let (held, locked) = mpsc::channel();
     let store = Arc::clone(&handles.features.store);
     let holder = thread::spawn(move || {
-      let _rows = store.lock_tree_rows_for_test();
-      held.send(()).expect("the test waits for the lock");
-      thread::sleep(SLOW_REQUEST * 3 / 2);
+      store.with_tree_page_locked_for_test(None, || {
+        held.send(()).expect("the test waits for the lock");
+        thread::sleep(SLOW_REQUEST * 3 / 2);
+      });
     });
     locked.recv().expect("the holder takes the lock");
     get();

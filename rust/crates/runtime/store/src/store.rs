@@ -47,6 +47,7 @@ use crate::task_tree_state::{
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
+use crate::tree_page_locks::TreePageLocks;
 use crate::unbuilt_checkpoint_log::UnbuiltCheckpointLog;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::WriteFaults;
@@ -494,9 +495,8 @@ pub struct Store {
   /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
   pub(crate) foreign_runs: StdMutex<BTreeSet<(String, String)>>,
   pub(crate) task_tree_activity_calls: AtomicU64,
-  /// `tree_rows_lock`: one tree page's row computation runs at a time, so concurrent pages never walk the
-  /// same histories in parallel.
-  pub(crate) tree_rows_lock: StdMutex<()>,
+  /// One tree page row computation runs at a time per parent.
+  pub(crate) tree_page_locks: TreePageLocks,
   pub(crate) tree_rows_lock_acquisitions: AtomicU64,
   pub(crate) history_work: HistoryWorkCounters,
   /// Reads of a node's history, each a call that hands out the live event list, cached or not.
@@ -630,7 +630,7 @@ impl Store {
       held_run_lists: Default::default(),
       foreign_runs: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),
-      tree_rows_lock: StdMutex::new(()),
+      tree_page_locks: TreePageLocks::default(),
       tree_rows_lock_acquisitions: AtomicU64::new(0),
       history_work: HistoryWorkCounters::default(),
       #[cfg(test)]

@@ -1261,9 +1261,10 @@ impl Store {
   /// root holds thousands of sessions, the whole list costs about 5 microseconds per row. A 100-row page of 7,160 rows
   /// therefore paid for the 7,060 it truncated away.
   ///
-  /// The rows are computed under `tree_rows_lock`, which serializes page computations. A page whose stored identities
-  /// all still hold is served without that lock. A hit reads the store's history-change count alone. It reads the
-  /// identities only when a write moved that count.
+  /// The rows are computed under the parent's lock in `tree_page_locks`, which serializes that
+  /// parent's page computations. A page whose stored identities all still hold is served without
+  /// that lock. A hit reads the store's history-change count alone. It reads the identities only
+  /// when a write moved that count.
   pub fn task_tree_page(
     &self,
     snapshot: &TaskTreeSnapshot,
@@ -1288,7 +1289,8 @@ impl Store {
       return Ok(page);
     }
     let lock_wait = Lap::start(|probe| &mut probe.tree_rows_lock_wait);
-    let _computing = self.tree_rows_lock.lock().expect("tree rows lock is not poisoned");
+    let page_lock = self.tree_page_locks.of(parent_id);
+    let _computing = page_lock.lock().expect("tree page lock is not poisoned");
     drop(lock_wait);
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     // Another request may have filled the memo while this one waited for the computation lock.

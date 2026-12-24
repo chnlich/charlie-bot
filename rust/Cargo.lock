@@ -950,7 +950,6 @@ dependencies = [
  "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
- "charliebot-triggers",
  "chrono",
  "clap",
  "futures-util",

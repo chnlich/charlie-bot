@@ -12,8 +12,9 @@ const RELOAD_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'static', 'js',
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 // One page harness: the real release-reload.js and release-update.js over stubbed page globals. warmReleaseShell
-// answers from a queue the test settles, so a warm's timing is the test's to choose. The version the server last
-// reported is websocket.js's state; the stub mirrors its note/read pair.
+// answers from a queue the test settles, so a warm's timing is the test's to choose, and setTimeout records each
+// armed timer so the test fires the wait's limit itself. The version the server last reported is websocket.js's
+// state; the stub mirrors its note/read pair.
 function buildPage({sw = true, href = 'http://localhost:8000/?session=session-a'} = {}) {
   const warmCalls = [];
   const warmSettles = [];
@@ -24,6 +25,7 @@ function buildPage({sw = true, href = 'http://localhost:8000/?session=session-a'
   const elements = new Map();
   const fields = [];
   const frames = [];
+  const timers = [];
   let reportedVersion = null;
   const context = {
     STATIC_ASSET_VERSION: 'v1',
@@ -35,6 +37,14 @@ function buildPage({sw = true, href = 'http://localhost:8000/?session=session-a'
     location: {href, replace: (url) => replaced.push(url)},
     history: {replaceState: () => {}},
     navigator: sw ? {serviceWorker: {}} : {},
+    setTimeout: (fn, ms) => {
+      const timer = {fn, ms, cleared: false};
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => {
+      if (timer) timer.cleared = true;
+    },
     window: {addEventListener: () => {}},
     document: {
       getElementById: (id) => elements.get(id) ?? null,
@@ -71,7 +81,16 @@ function buildPage({sw = true, href = 'http://localhost:8000/?session=session-a'
     await settled();
     await settled();
   };
-  return {context, warmCalls, warmSettles, replaced, reloaded, drafts, elements, fields, frames, fireMismatch, settleWarm};
+  // Fires every armed timer once, as the page's clock would at each deadline; a cleared timer never fires.
+  const fireTimers = () => {
+    for (const timer of timers) {
+      if (timer.cleared) continue;
+      timer.cleared = true;
+      timer.fn();
+    }
+  };
+  return {context, warmCalls, warmSettles, replaced, reloaded, drafts, elements, fields, frames, timers, fireMismatch,
+    settleWarm, fireTimers};
 }
 
 function updateButton() {
@@ -99,11 +118,59 @@ test('a click while the warm runs prepares the button and switches by itself whe
   assert.equal(button.textContent, 'Preparing…');
   assert.deepEqual(page.replaced, [], 'no navigation before the shell is ready');
   assert.deepEqual(page.drafts, ['save'], 'the draft is saved at the click');
+  assert.equal(page.timers.length, 1, 'the wait arms its limit timer');
+  assert.equal(page.timers[0].ms, 30000);
 
   await page.settleWarm(0, {stored: true, version: 'v2'});
 
   assert.deepEqual(page.replaced, ['http://localhost:8000/?session=session-a&update=v2']);
   assert.deepEqual(page.drafts, ['save', 'save'], 'the draft is saved again at the switch');
+  assert.equal(page.timers[0].cleared, true, 'the answered wait clears its limit timer');
+
+  page.fireTimers();
+  assert.deepEqual(page.replaced, ['http://localhost:8000/?session=session-a&update=v2'],
+      'the cleared limit timer never fires');
+});
+
+test('a warm that never answers gives the button back at the limit and the next click reloads', async () => {
+  const page = buildPage();
+  page.fireMismatch('v2');
+  const button = updateButton();
+
+  page.context.releaseUpdateNow('update', button);
+  assert.equal(button.disabled, true);
+
+  page.fireTimers();
+
+  assert.equal(button.disabled, false, 'the button is Update now again once the wait runs out');
+  assert.equal(button.textContent, 'Update now');
+  assert.deepEqual(page.replaced, [], 'no navigation while the warm is unanswered');
+
+  page.context.releaseUpdateNow('update', button);
+
+  assert.deepEqual(page.reloaded, ['reload'], 'the click after the wait took today reload path');
+  assert.deepEqual(page.replaced, [], 'a still-warming prepare never navigates to the stored page');
+});
+
+test('a warm that lands after the wait does not switch by itself; a later click takes the stored page', async () => {
+  const page = buildPage();
+  page.fireMismatch('v2');
+  const button = updateButton();
+
+  page.context.releaseUpdateNow('update', button);
+  page.fireTimers();
+  assert.equal(button.disabled, false);
+
+  await page.settleWarm(0, {stored: true, version: 'v2'});
+
+  assert.deepEqual(page.replaced, [], 'the late warm never switches without a click');
+  assert.equal(button.disabled, false);
+
+  page.context.releaseUpdateNow('update', button);
+
+  assert.deepEqual(page.replaced, ['http://localhost:8000/?session=session-a&update=v2'],
+      'the click after the download took the stored page');
+  assert.deepEqual(page.reloaded, [], 'the stored page served the update, not the reload');
 });
 
 test('a click after the warm landed switches at once', async () => {

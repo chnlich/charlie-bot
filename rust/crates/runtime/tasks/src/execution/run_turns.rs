@@ -1,5 +1,6 @@
 //! Drives one manager turn or worker run to its terminal record, and prepares the worktree it works in.
 
+use super::blocked_report::ParentReportRead;
 use super::failover::*;
 use super::manager_continuation;
 use super::model::*;
@@ -33,7 +34,6 @@ use charliebot_core::git::remote_ref;
 use charliebot_core::text_repr;
 use charliebot_services::backend::LaunchRefused;
 use charliebot_services::sequence::QuotaFailure;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
   self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_NATIVE_SESSION_ID,
@@ -569,10 +569,13 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  pub(super) async fn inherit_worker_continuation(
+  /// Give a new worker run the checkout of the latest run, and make it continue a successful review that no blocked
+  /// report followed. `parent_reports` is the read made before the control lock, if one was made.
+  pub(super) async fn inherit_worker_continuation_after(
     &self,
     meta: &SessionMetadata,
     run: &mut RunRecord,
+    parent_reports: Option<&ParentReportRead>,
   ) -> StoreResult<()> {
     let Some(latest) = self.features.store.list_run_records_sync(&meta.id)?.last().cloned() else {
       return Ok(());
@@ -589,7 +592,7 @@ impl TaskExecutionAdapter {
     run.worktree_path = latest.worktree_path.clone();
     if latest.kind == RunKind::Review
       && facts.runs.terminal_outcome(&latest.id)? == Some(RunOutcomeKind::Success)
-      && !self.blocked_report_since_run(meta, &latest)?
+      && !self.read_parent_reports(meta, &latest, parent_reports)?.blocked
     {
       // A wake continues the latest review and reads the head that review reads (`continued_review`).
       let continued =
@@ -604,48 +607,14 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  /// Whether the parent received a blocked report from this worker at or after `run` started. A report that an earlier
-  /// run delivered describes that run, so it does not keep `run` from continuing the review that came before it.
-  /// A record without its time is not later than the run: a run without a start time has no start that a report can
-  /// be at or after, and a report without a timestamp is not counted. Each such record is logged once per check.
-  pub(super) fn blocked_report_since_run(
+  /// [`Self::inherit_worker_continuation_after`] with no earlier read of the parent's reports.
+  #[cfg(test)]
+  pub(super) async fn inherit_worker_continuation(
     &self,
     meta: &SessionMetadata,
-    run: &RunRecord,
-  ) -> StoreResult<bool> {
-    let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
-    let session_id = meta.id.as_str();
-    let Some(started_at) = run.started_at else {
-      tracing::warn!(target: "charliebot_tasks", session_id, run_id = %run.id, "blocked_report_check_run_without_start");
-      return Ok(false);
-    };
-    for event in self.features.store.load_all_facts_view_sync(parent_id)?.iter() {
-      if event.get("type").and_then(CompactValue::as_str) != Some(event_types::CHILD_REPORT)
-        || event.get(event_types::CHILD_SESSION_ID).and_then(CompactValue::as_str)
-          != Some(session_id)
-        || event.get("outcome").and_then(CompactValue::as_str) != Some("blocked")
-      {
-        continue;
-      }
-      let Some(timestamp) = event.get("timestamp").and_then(CompactValue::as_str) else {
-        let event_id = event.get("id").and_then(CompactValue::as_str).unwrap_or_default();
-        tracing::warn!(
-          target: "charliebot_tasks",
-          parent = parent_id,
-          session_id,
-          event_id,
-          "blocked_report_without_timestamp_not_counted"
-        );
-        continue;
-      };
-      let delivered_at = UtcDateTime::parse(timestamp).map_err(|error| {
-        StoreError::invalid(format!("child report timestamp {timestamp:?}: {error}"))
-      })?;
-      if delivered_at >= started_at {
-        return Ok(true);
-      }
-    }
-    Ok(false)
+    run: &mut RunRecord,
+  ) -> StoreResult<()> {
+    self.inherit_worker_continuation_after(meta, run, None).await
   }
 
   pub(super) fn run_continuation(

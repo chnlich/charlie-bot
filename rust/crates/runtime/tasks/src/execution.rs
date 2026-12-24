@@ -1,6 +1,7 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
 mod after_run;
+mod blocked_report;
 mod conditions_check_run;
 mod context;
 mod disk;
@@ -233,6 +234,12 @@ impl TaskExecutionAdapter {
     // manager's after its handoff is assembled. The epoch primes the live aggregator the announce after the lock feeds.
     let member_epoch = self.features.store.prime_aggregator(session_id).await?;
     lap("prime");
+    // A new worker run may continue a review, which the parent's reports decide. They are read before the lock.
+    let parent_reports = match launch_run_id {
+      None => self.read_parent_reports_before_lock(session_id).await?,
+      Some(_) => None,
+    };
+    lap("parent_reports");
     let run_id;
     {
       let lock_holder = self.features.store.control_lock_holder();
@@ -389,7 +396,9 @@ impl TaskExecutionAdapter {
             run
           } else {
             let mut run = worker_run_record(session_id, &run_id, &backend, model.as_deref());
-            self.inherit_worker_continuation(&meta, &mut run).await?;
+            self
+              .inherit_worker_continuation_after(&meta, &mut run, parent_reports.as_ref())
+              .await?;
             run
           };
           let task_spec = canonical_task_spec_text(meta.task.as_ref())?;

@@ -490,6 +490,8 @@ pub struct Store {
   pub(crate) history_fact_walks: AtomicU64,
   /// Archive files that those walks opened and read backward.
   pub(crate) history_fact_walk_archives: AtomicU64,
+  /// Archive bytes that those walks examined.
+  pub(crate) history_fact_walk_archive_bytes: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
   /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
@@ -631,6 +633,7 @@ impl Store {
       sealed_prompt_changes: StdMutex::new(HashMap::new()),
       history_fact_walks: AtomicU64::new(0),
       history_fact_walk_archives: AtomicU64::new(0),
+      history_fact_walk_archive_bytes: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
       foreign_runs: Default::default(),

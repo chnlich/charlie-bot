@@ -2390,6 +2390,11 @@ impl Store {
     self.history_fact_walk_archives.load(Ordering::Relaxed)
   }
 
+  /// Count the archive bytes those walks examined.
+  pub fn history_fact_walk_archive_byte_count(&self) -> u64 {
+    self.history_fact_walk_archive_bytes.load(Ordering::Relaxed)
+  }
+
   /// Count task-tree activity derivations that read passes started since the store opened.
   pub fn task_tree_activity_call_count(&self) -> u64 {
     self.task_tree_activity_calls.load(Ordering::Relaxed)

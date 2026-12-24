@@ -52,7 +52,7 @@ async fn a_file_reply_without_a_message_team_lands_in_the_thread_session() {
   let task = tokio::spawn(run_listener_loop_with_initial_backoff(
     Arc::clone(&home.handles),
     Arc::clone(&api.client),
-    ws_client::Settings::default(),
+    Settings::default(),
     Duration::ZERO,
   ));
   wait_until(|| slack_arrival_ids(&home, &session_id).contains(&LATER_TS.to_string())).await;

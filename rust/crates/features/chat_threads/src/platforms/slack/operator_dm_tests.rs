@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use crate::channel_harness::ChannelHome;
 use crate::listener::operator_dm_scenarios::{DmFixture, Posted, Sender, operator_dm_scenarios};
@@ -207,7 +208,7 @@ fn root_and_place(dm: &SlackDm) -> (String, bool) {
   (root, listener.is_some_and(|file| file.session_id == "s-dm"))
 }
 
-fn picture(dir: &tempfile::TempDir) -> PathBuf {
+fn picture(dir: &TempDir) -> PathBuf {
   let path = dir.path().join("shot.png");
   std::fs::write(&path, b"\x89PNG\r\n\x1a\nsynthetic picture").expect("the picture writes");
   path

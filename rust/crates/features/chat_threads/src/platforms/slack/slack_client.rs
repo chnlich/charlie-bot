@@ -700,6 +700,8 @@ async fn response_json(response: Response) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_compat::http_client::{self, Settings};
+
   use super::SlackClient;
   use crate::platforms::slack::test_support::FakeApi;
 
@@ -707,7 +709,7 @@ mod tests {
   async fn an_empty_user_token_reads_the_name_with_the_bot_token() {
     let api = FakeApi::start(&[]).await;
     api.set_user_display_name("U_DANA", "Dana Park");
-    let http = charliebot_compat::http_client::client(&charliebot_compat::http_client::Settings {
+    let http = http_client::client(&Settings {
       https_proxy: None,
       no_proxy: Some("127.0.0.1,localhost".to_string()),
       cert_file: None,

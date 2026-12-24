@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -463,7 +464,7 @@ fn register_fakechat(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 }
 
 /// The plan-registry reader the archive's plan blockers read: this stack holds no plan registry.
-fn no_plans(_session_dir: &std::path::Path) -> anyhow::Result<Option<Vec<Value>>> {
+fn no_plans(_session_dir: &Path) -> anyhow::Result<Option<Vec<Value>>> {
   Ok(None)
 }
 

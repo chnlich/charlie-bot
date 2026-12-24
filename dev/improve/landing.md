@@ -1,7 +1,7 @@
 # Improve round: landing protocol
 
 This file is the round protocol for the five improve directions; each direction prompt names its own scope, topic
-sources and evidence. Every direction except `code_style` reads `skills/writing-style/genres/code.md` before writing
+sources and evidence. Every direction except `code_style` reads skill writing-style, genre code, before writing
 code; `code_style` takes its rules from the pinned Google guide its direction file names.
 
 `main` takes no direct pushes: every change lands through a pull request, and CI is the full test run.

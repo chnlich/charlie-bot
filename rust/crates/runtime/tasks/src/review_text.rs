@@ -14,12 +14,16 @@ use charliebot_store::metadata::TaskSpec;
 use crate::delivery_mode::Delivery;
 use crate::land::MAX_FIX_ROUNDS;
 
+/// The commits-and-PRs genre file in the served tree. A review run has no Skill tool, so its instructions carry this
+/// file's text.
+pub const COMMITS_GENRE_FILE: &str = "skills/writing-style/genres/commits-and-prs.md";
+
 const ROLE_TEXT: &str = "## Code Review\n\
 You are reviewing another worker's code changes.\n\
 - The repository guide is the repository's `CLAUDE.md` or `AGENTS.md` file and its `.claude/rules/` files.\n\
 - The repository guide sets the rules for the repository's code, environment and tests.\n\
 - These instructions set the rules for the task lifecycle, git operations and delegation.\n\
-- Follow `~/.claude/skills/writing-style/genres/commits-and-prs.md` for commit messages and gated PR title/body.\n\
+- Follow the commits-and-PRs genre at the end of these instructions for commit messages and gated PR title/body.\n\
 - A difference between them follows the guide on the repository's code, environment and tests, and these \
 instructions on the task lifecycle, git operations and delegation.";
 
@@ -106,7 +110,7 @@ branch, `charliebot land` opens no PR and moves only that base. So a spec line t
 does not stop this step. When a spec item forbids the landing itself, end the run blocked and name that item. Never \
 push the base branch with `git` by hand. `charliebot land` takes a gated PR's title and body from the branch's single \
 commit. A branch of several commits lands with an explicit `--title` and `--body` or `--body-file`, both written by \
-`~/.claude/skills/writing-style/genres/commits-and-prs.md`. Act on its JSON state: `landed` and `landed-no-ci` complete \
+the commits-and-PRs genre in your instructions. Act on its JSON state: `landed` and `landed-no-ci` complete \
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
 each failure in `new_failures` names its check and run link. A failure that the diff causes is a blocking defect: repair it \
 as step 9 allows, then land again; with no fix round left, end the run blocked and name that failure. A failure that \
@@ -151,7 +155,8 @@ pub struct ReviewCommits {
 }
 
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
-pub fn review_rules_text() -> String {
+/// `commits_genre` is the text of `COMMITS_GENRE_FILE`.
+pub fn review_rules_text(commits_genre: &str) -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
   let commit_rule = format!("**Commit rule**: {COMMIT_RULE}");
   let stable_rules =
@@ -160,7 +165,7 @@ pub fn review_rules_text() -> String {
       .map(|body| format!("- {body}"))
       .collect::<Vec<_>>()
       .join("\n");
-  format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}")
+  format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}\n\n{}", commits_genre.trim_end())
 }
 
 /// The conditions check's contract: the comparison of a finished script-run task's listed test conditions with its
@@ -414,7 +419,7 @@ mod tests {
   fn rendered_review_prompt_never_stashes() {
     let rendered =
       review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land)
-        + &review_rules_text();
+        + &review_rules_text("genre");
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 

@@ -268,7 +268,7 @@ mod tests {
     assert_eq!(table_rows(&request), parser_accepts(), "{request}");
   }
 
-  const TEMPLATE: &str = include_str!("../../../../../skills/file-server/taste_check_spec.md");
+  const TEMPLATE: &str = include_str!("../../../../../prompts/taste_check.md");
 
   #[test]
   fn the_template_and_the_request_allow_the_verdicts_the_parser_accepts() {

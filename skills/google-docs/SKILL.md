@@ -15,7 +15,7 @@ what each write changed. A write in the user's name that reaches other people fo
 ## Configuration
 
 The shared Google credential configuration is defined once in the **google-oauth** skill:
-`skills/google-oauth/SKILL.md`. The `google` section can set `docs_default_folder_id` for the default account.
+skill google-oauth. The `google` section can set `docs_default_folder_id` for the default account.
 
 ## API
 

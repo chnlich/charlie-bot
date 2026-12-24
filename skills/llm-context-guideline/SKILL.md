@@ -21,7 +21,7 @@ curation run lands its reviewed proposal, and a session commits a change the use
 
 ## Phrasing for model context
 
-Text that enters model context follows `skills/writing-style/genres/model-text.md`.
+Text that enters model context follows skill writing-style, genre model-text.
 
 ## Admission test
 
@@ -100,7 +100,7 @@ Every entry carries `scope`, `topic`, `audience`, and `title` in its front matte
 
 State each fact once, in English and in timeless form, with code, paths, identifiers and commands verbatim; dates,
 session ids, commit hashes, quoted rulings, event history and attribution labels (`（用户定）`, `（用户裁定）`) stay out.
-Follow `skills/writing-style/genres/model-text.md`, and apply the admission test to each line and to the whole entry,
+Follow skill writing-style, genre model-text, and apply the admission test to each line and to the whole entry,
 which runs as long as its durable facts require. When a ruling's exceptions reveal its criterion, state the
 criterion; ask the user when none can be recovered. `charliebot memory proposal commit` enforces 120 display columns
 per line.

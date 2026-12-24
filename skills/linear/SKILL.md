@@ -53,7 +53,7 @@ archive state.
   Linear comments or long descriptions. A doc maps one-to-one with its issue: updates append to the same doc, the doc
   title matches the issue title, and the doc URL is linked in the issue description.
 - **Default Feishu doc sharing:** When creating the Feishu doc associated with a Linear issue, set its public permission
-  following the policy in the Feishu skill (skills/feishu/SKILL.md). Any Feishu permission change for that doc,
+  following the policy in skill feishu. Any Feishu permission change for that doc,
   including the default `tenant_readable` setup, needs explicit user approval before the permission write is sent.
 
 ## Content conventions

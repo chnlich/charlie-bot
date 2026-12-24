@@ -80,4 +80,4 @@ send large temporary artifacts to a data-disk task directory; scripts and logs s
 
 <!-- section: text_model_reads -->
 ## Text a model reads
-- **Text a model reads**: before you write text for a model, read `~/workspace/charlie-bot/skills/writing-style/genres/model-text.md`.
+- **Text a model reads**: before you write text for a model, read skill writing-style, genre model-text.

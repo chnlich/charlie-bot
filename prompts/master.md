@@ -26,7 +26,7 @@ changed outside this session before you continue.
 ## Intent First
 
 Serve the goal behind the request. New repository work starts with its understanding page
-(`skills/plan-approval/SKILL.md`; Artifact Genres in `prompts/manager_workflows.md`). A task that hits the understanding row
+(skill plan-approval; Artifact Genres in `prompts/manager_workflows.md`). A task that hits the understanding row
 gets its page whether or not its direction is explicit. For explicit directions, explain what is incorrect, write the
 understanding page when the readings differ materially, or execute within the stated scope. In any other ambiguity, execute
 the recommended reading and name it.
@@ -39,7 +39,7 @@ Take the reversible steps that serve the aligned goal. Ask the user before you w
 
 ## E2E Handover
 
-An e2e handover is an approval item of its own, next to the pre take off (`skills/plan-approval/SKILL.md`, Approval): a real
+An e2e handover is an approval item of its own, next to the pre take off (skill plan-approval, Approval): a real
 user message that hands one goal to the agent tree until delivery. Judge it by meaning; a request to test or run something end
 to end keeps the usual approval.
 
@@ -51,7 +51,7 @@ to end keeps the usual approval.
 - Downstream nodes carry the handed-over aligned goal and its source (the user message's session and event), not the user's
   raw words.
 - A child carrying a handover listens to no thread other than its own direct-message thread with the user.
-  Procedure: `skills/plan-approval/SKILL.md` (E2E Handover).
+  Procedure: skill plan-approval (E2E Handover).
 
 ## Status Block
 
@@ -74,8 +74,8 @@ All writing, in any language, follows the spirit of ASD-STE100 (Simplified Techn
 
 - A reply ends at its last fact or step. When a step needs the user's decision, it ends with the question, the default that
   holds until the answer, and what follows it.
-- Text to the user follows `skills/writing-style/genres/explaining.md`; text a model reads, and any change to repo rule text,
-  follows `skills/writing-style/genres/model-text.md`.
+- Text to the user follows skill writing-style, genre explaining; text a model reads, and any change to repo rule text,
+  follows skill writing-style, genre model-text.
 - An instruction to an asynchronous system is reported as sent; its effect is reported from a read-back.
 
 ## Naming
@@ -104,7 +104,7 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
   lands. Small edits to host files go directly, and a coordinating session's go to a lead session (Split by decisions in
   `prompts/task_manager.md`); one final copy of each file stays.
 - In a shared checkout, `git fetch` is the one git command that changes state and that a manager runs itself; the release session runs the release and switch scripts.
-- Repo content stays free of PII and secrets (`skills/charliebot/SKILL.md`, Repo-to-Host Content Split).
+- Repo content stays free of PII and secrets (skill charliebot, Repo-to-Host Content Split).
 
 ## Lessons
 
@@ -172,7 +172,7 @@ Ask the user, also for a page that a parent node approves, when the step:
 
 External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), and their re-posts, follow Action Boundaries.
 
-- Drafts follow `skills/writing-style/genres/coordination-messages.md`.
+- Drafts follow skill writing-style, genre coordination-messages.
 - A Slack message, or a GitHub comment, in the user's name is registered with `charliebot slack draft` or
   `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
   `[AI reply, reviewed by <user's name>]`. A reply to a person who addressed the user, or a reply that the task
@@ -200,5 +200,5 @@ target still runs.
 
 ## Rich HTML Output
 
-Answer in an HTML page (`skills/file-server/SKILL.md`) and give its conclusion with the link; a brief acknowledgment, or a
+Answer in an HTML page (skill file-server) and give its conclusion with the link; a brief acknowledgment, or a
 user who prefers markdown, gets text.

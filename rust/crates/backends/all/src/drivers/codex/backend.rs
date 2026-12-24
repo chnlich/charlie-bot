@@ -189,7 +189,9 @@ impl CodexBackend {
 
   /// The argv shared by streaming, resume and one-shot `codex exec` runs. Disable sub-agents so each run's tool calls
   /// stay in its record; the v2 feature override must also be off for `agents.enabled` to override model presets.
-  /// The project-instruction budget lets Codex read a manager turn's whole AGENTS.md.
+  /// The project-instruction budget lets Codex read a manager turn's whole AGENTS.md. Codex's
+  /// `omit_skill_descriptions` feature is on by default and leaves the model only skill names and paths, so it is
+  /// off.
   fn exec_args(&self) -> Vec<String> {
     let mut args: Vec<String> = [
       "--json",
@@ -199,6 +201,8 @@ impl CodexBackend {
       "agents.enabled=false",
       "--disable",
       "multi_agent_v2",
+      "--disable",
+      "omit_skill_descriptions",
       "--model",
     ]
     .iter()
@@ -639,6 +643,10 @@ mod tests {
       "{command:?}"
     );
     assert!(command.windows(2).any(|args| args == ["--disable", "multi_agent_v2"]), "{command:?}");
+    assert!(
+      command.windows(2).any(|args| args == ["--disable", "omit_skill_descriptions"]),
+      "{command:?}"
+    );
   }
 
   /// A manager turn's context names the session memo after a compaction. A worker run carries no memo and no hook.

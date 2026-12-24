@@ -29,8 +29,8 @@ This run continues earlier work in the same worktree; review its changes before 
 - Repo: `{{repo_path}}`
 
 <!-- section: workflow_steps -->
-Commit messages follow the commits-and-prs genre (~/.claude/skills/writing-style/genres/commits-and-prs.md). Comments
-you add or rewrite follow the code genre (~/.claude/skills/writing-style/genres/code.md).
+Commit messages follow skill writing-style, genre commits-and-prs. Comments
+you add or rewrite follow skill writing-style, genre code.
 Add a test only for behavior that would break silently and cost real damage (a core-flow contract, a data-safety or
 permission boundary, a parser against real input); extend an existing test before adding a new file; never assert the
 literal wording of prompts, docs or UI text.

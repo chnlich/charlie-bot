@@ -1,6 +1,6 @@
 # Usage Accounting
 
-Reference for usage audits, run records and transcript forensics. `skills/charliebot/SKILL.md` points here.
+Reference for usage audits, run records and transcript forensics. Skill charliebot points here.
 
 - Claude result-event usage is invocation-cumulative. Read live context from the last main-chain assistant usage. `modelUsage` may begin with a haiku submodel, and delegated thread cost is omitted.
 - The panel divides usage by the effective auto-compact ceiling: the option's `context_window` when set, or the forwarded host value (433K by default), not the model's raw context window. Validate a displayed ceiling against `compact_metadata.pre_tokens` on a `context_compacted` event in `chat_events.jsonl`, the observable ground truth for where auto-compact fires, and not against a literal. Events persisted before the counts moved into the payload carry a top-level `pre_tokens`.

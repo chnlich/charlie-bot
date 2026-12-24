@@ -1,6 +1,6 @@
 Memory curation review.
 
-Read `~/workspace/charlie-bot/skills/llm-context-guideline/SKILL.md` first; it owns the admission, labeling, entry-form and commit rules this step enforces.
+Read skill llm-context-guideline first; it owns the admission, labeling, entry-form and commit rules this step enforces.
 
 Your inputs: the selector's handoff sheet, delivered above under `## Result of the previous step (selector)`; the output of `charliebot memory proposal status`; and the uncommitted delta of the worktree its `worktree` line names (`git -C <worktree> status --porcelain` and `git -C <worktree> diff`, with untracked files read in place). The handoff sheet gives each staging file's disposition (`revise <entry path>`, `admit <entry path>`, or `reject: <reason>`), one block per entry with its three proof lines, and `Staging:` lines naming the files each entry consumed.
 

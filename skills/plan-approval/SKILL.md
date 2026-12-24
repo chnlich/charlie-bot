@@ -1,6 +1,6 @@
 ---
 name: plan-approval
-description: Sets who approves CharlieBot work and how, with the approver the body names. Use only when the CharlieBot master offers or starts new repository work, produces an understanding page, presenting a plan, receiving plan feedback, or preparing to delegate implementation.
+description: Sets who approves CharlieBot work and how, with the approver the body names. Use when starting or offering repository work, writing an understanding page or a plan, or preparing to delegate implementation, and on plan feedback, an approval, a take off or an e2e handover.
 user-invocable: false
 ---
 
@@ -51,7 +51,7 @@ the lead to write the page from.
   why something happened, settle the root cause first and state its evidence, each claim with its anchor, in one block
   between goal and deliverable.
 - Each option and acceptance criterion rests on a read of the code, config and earlier user decisions behind it, and
-  passes the proposal premises of `skills/file-server/source_check_spec.md`.
+  passes the proposal premises of `prompts/source_check.md`.
 - An answer on a divergence, in any wording, releases the line on the answered reading; an unmentioned divergence keeps
   its recommendation. A departure from the user's stated method follows the Design section of
   `prompts/manager_workflows.md`.
@@ -75,7 +75,7 @@ the lead to write the page from.
   read-only research for the plan.
 - Below the reading threshold the page is short and does not wait for its approver (the tracking-issue answer
   excepted). It is written before dispatch with no independent reader round before dispatch; the page is shared after
-  dispatch, once the checks of `skills/file-server/SKILL.md` pass. The line proceeds on the recommended reading, and
+  dispatch, once the checks of skill file-server pass. The line proceeds on the recommended reading, and
   its delivery names the reading taken at each divergence.
 - The plan registry, the verify round, and plan approval start with the plan that follows the page. The plan carries
   the understanding page's file path as a header meta chip; section 1 states the goal in its own words and explains
@@ -89,7 +89,7 @@ the lead to write the page from.
   reason.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task specs) is in the
   standing-reality form before presentation and passes the three prompt-admission checks in
-  `skills/writing-style/genres/model-text.md`. A plan whose task specs guide worker implementation checks its design
+  skill writing-style, genre model-text. A plan whose task specs guide worker implementation checks its design
   against the Coding Principles in `prompts/task_base.md`.
 - Render it per the USAGE note atop the BLOCK KIT comment in `prompts/plan_template.html`, register it with
   `charliebot plan present` (verbs per `charliebot plan --help`), and run the Cold-Read Gate of the file-server skill
@@ -133,7 +133,7 @@ the lead to write the page from.
 - Recheck every cited number and attach its result so the user can approve a step that already works.
 - Give the user a diagram or worked example and list the alternatives with their consequences in one read.
 - Under a Linear ticket, post one comment per plan lineage or direct change, following the Write language rule in
-  `skills/linear/SKILL.md`. The comment states the landed design, the resolved choices and the commit. Work without a
+  skill linear. The comment states the landed design, the resolved choices and the commit. Work without a
   ticket posts nothing, and the plan stage never creates a ticket. The write follows the master prompt's External
   System Writes rule.
 
@@ -172,7 +172,7 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   kind; the manager chooses these sessions, and the worker reads every user reply in them, and only there.
 - The verify spec also checks each wait, test and user question against the requirement it protects
   (`prompts/manager_workflows.md`, Design section), and each rule change against the three prompt-admission checks in
-  `skills/writing-style/genres/model-text.md`. A step that names no requirement, or a rule change that fails a check,
+  skill writing-style, genre model-text. A step that names no requirement, or a rule change that fails a check,
   is a finding; the line answers a finding on a wait or question by settling the choice and naming it.
 - The initial plan is revision one; versions between triggers share a revision. User feedback or a design change outside
   a findings fold starts a new revision; verify and cold-read folds stay in the current one.

@@ -15,7 +15,7 @@ below the reading threshold the page is short and does not wait.
 | explain | A mechanism, reason or meaning | `artifacts/explain_<slug>_v<n>.html` | A further question gets a new linked page |
 | waiting | A Waiting on you item whose decision needs its own page | `artifacts/waiting_<slug>.html` | The user's answer on the page settles the item |
 
-`skills/plan-approval/SKILL.md` holds the format of understanding pages and plans; a waiting page uses the
+Skill plan-approval holds the format of understanding pages and plans; a waiting page uses the
 blocks of the plan template; each other genre has its template in `prompts/`.
 
 ## Design
@@ -41,4 +41,4 @@ session settles its own questions with its approver.
 ## Improve Loop
 
 An improve loop iterates toward a target; a delegation serves one deliverable. Each loop runs in its own child session, steered
-by its goal file (`skills/improve-goal/SKILL.md`), and reports when it ends.
+by its goal file (skill improve-goal), and reports when it ends.

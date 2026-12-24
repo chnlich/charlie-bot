@@ -12,6 +12,7 @@ use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::{RepoRoot, event_types, paths, text_repr, timefmt};
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
+use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -23,8 +24,8 @@ use crate::fork_tag::{self, Kind};
 use crate::item_verdicts;
 use crate::line_answers::{self, EarlierAnswer};
 
-/// The check's rule file in the repository, which the composed task names by its served path.
-const SPEC_PATH: &str = "skills/file-server/taste_check_spec.md";
+/// The check's rule file among the prompt docs, which the composed task names by its served path.
+const SPEC_DOC: &str = "taste_check.md";
 
 /// Starts the taste-match check of `page` for the manager session `session_id`, listing the open decisions and settled
 /// lines that need a new verdict (see `listed_items`). Reuses a running check of this session that lists all of them.
@@ -52,7 +53,7 @@ pub fn spawn(
     return Ok(format!("taste check reused: session {}\n", check.child));
   }
   let earlier = line_answers::earlier_answers(source, home, session_id)?;
-  let spec_path = repo_root.served_path(SPEC_PATH);
+  let spec_path = repo_root.served_path(&prompt_doc_path(SPEC_DOC));
   std::fs::metadata(&spec_path)
     .with_context(|| format!("could not read {}", spec_path.display()))?;
   let description = compose_spec(&spec_path, page, &open, &settled, &earlier);
@@ -230,7 +231,7 @@ mod tests {
   #[test]
   fn the_spec_names_the_rule_file_and_carries_the_page_items_and_answers() {
     let page = Path::new("/synthetic/home/sessions/s1/plan_export_v1.html");
-    let spec_path = Path::new("/synthetic/repo/skills/file-server/taste_check_spec.md");
+    let spec_path = Path::new("/synthetic/repo/prompts/taste_check.md");
     let open = vec!["Which store?".to_owned(), "Which label?".to_owned()];
     let settled = vec!["Which cache? yes".to_owned()];
     let earlier = vec![EarlierAnswer {
@@ -369,7 +370,7 @@ mod listing_tests {
     );
 
     let description = compose_spec(
-      Path::new("/synthetic/repo/skills/file-server/taste_check_spec.md"),
+      Path::new("/synthetic/repo/prompts/taste_check.md"),
       &page,
       &["Which store?".to_owned()],
       &[],

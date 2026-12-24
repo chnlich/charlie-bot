@@ -1,6 +1,6 @@
 ---
 name: file-server
-description: Must invoke when presenting a file to the user. The CharlieBot server has a built-in file browser that serves any file on the host filesystem.
+description: Must invoke when writing or sharing an HTML page, or giving the user a file. The CharlieBot server has a built-in file browser that serves any file on the host filesystem.
 version: 1.1.0
 ---
 
@@ -155,8 +155,8 @@ sharing, plan registration and `web status set` enforce the assertions. The cold
 
 ### Source Check
 
-The Source Check judges the facts the user may rely on; the cold read judges readability. `source_check_spec.md` in this
-skill's directory is the task spec for the fact-check worker, and a plan page takes the verify round of the
+The Source Check judges the facts the user may rely on; the cold read judges readability. `prompts/source_check.md`
+is the task spec for the fact-check worker, and a plan page takes the verify round of the
 plan-approval skill in place of this check.
 
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
@@ -169,7 +169,7 @@ plan-approval skill in place of this check.
 ### Taste Check
 
 A page with an open decision or a settled line reaches the user after its taste-match check has run;
-`taste_check_spec.md` in this directory is the worker contract. On a check that is not assertions-only, a manager's
+`prompts/taste_check.md` is the worker contract. On a check that is not assertions-only, a manager's
 `artifact check` dispatches the taste-match check with the cold read — alone on a waiting page, whose cold read runs at
 `web status set`; a page whose cold read runs separately gets the same contract through a read-only verify delegation
 before delivery.

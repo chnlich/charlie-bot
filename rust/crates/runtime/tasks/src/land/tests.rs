@@ -13,7 +13,7 @@ use super::job_rerun::Reruns;
 use super::junit::{failing_tests, github_failing_tests_with};
 use super::main_verdict::{Failed, Finding, Reds, Verdict, classify};
 use super::review_gate_tests::git_in;
-use super::shared::{parse_commit_messages, pr_text_genre_path};
+use super::shared::{PR_TEXT_GENRE, parse_commit_messages};
 use super::watch_clock::{RateLimited, WatchClock};
 use super::*;
 use crate::github_api::{EtagCache, GhOutput};
@@ -52,7 +52,7 @@ fn several_commits_need_both_an_explicit_title_and_body() {
   let refusal = format!("{refusal:#}");
   assert!(refusal.contains("2 commits"), "{refusal}");
   assert!(refusal.contains("--title"), "{refusal}");
-  assert!(refusal.contains(&pr_text_genre_path()), "{refusal}");
+  assert!(refusal.contains(PR_TEXT_GENRE), "{refusal}");
   let title_only = LandOptions { title: Some("Routing".to_string()), ..LandOptions::default() };
   assert!(resolve_pr_text(&commits, &title_only).is_err());
   let body_only = LandOptions { body: Some("Why.".to_string()), ..LandOptions::default() };

@@ -64,6 +64,11 @@ jobs:
       - name: Check lead dispatch rules
         run: dev/check-static.sh check-lead-dispatch-rules
 
+      # The skill-path guard: rule text and code name a skill and hold no skill file path. The self-test proves on a
+      # synthetic tree that one added path of each kind fails. It needs git and node, so it runs before the installs.
+      - name: Check skill paths
+        run: dev/check-static.sh check-skill-paths
+
       # The coverage guard: every static step of this workflow must be a step of dev/check-static.sh, and a guard that
       # this file runs by path must be one that runs after the tests, which the landing cannot run before them. It reads
       # this file and needs git alone, so it runs before the installs.

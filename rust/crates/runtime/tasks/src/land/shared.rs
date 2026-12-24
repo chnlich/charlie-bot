@@ -379,13 +379,8 @@ pub(super) struct CommitMessage {
   pub(super) body: String,
 }
 
-/// The genre file path used when a branch holds several commits.
-pub(super) fn pr_text_genre_path() -> String {
-  format!(
-    "~/{}/skills/writing-style/genres/commits-and-prs.md",
-    charliebot_core::home::CLAUDE_CONFIG_DIR_NAME
-  )
-}
+/// The writing guide that the refusal names when a branch holds several commits.
+pub(super) const PR_TEXT_GENRE: &str = "skill writing-style, genre commits-and-prs";
 
 /// PR text after applying explicit values to the commit-derived defaults.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -441,7 +436,7 @@ pub(super) fn resolve_pr_text(
         "the branch has {} commits ahead of origin: a landing of several commits needs --title and --body \
          or --body-file, written by {}",
         commits.len(),
-        pr_text_genre_path()
+        PR_TEXT_GENRE
       ),
     };
   }

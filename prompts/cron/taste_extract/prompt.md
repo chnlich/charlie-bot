@@ -2,7 +2,7 @@
 
 This run turns the user's own choices into precedent rows in the taste table. The daily run and the backfill share this contract.
 
-Read `~/workspace/charlie-bot/skills/writing-style/genres/model-text.md` and `~/workspace/charlie-bot/skills/llm-context-guideline/SKILL.md` before you write a row or a memory change.
+Read skill writing-style, genre model-text, and skill llm-context-guideline, before you write a row or a memory change.
 
 ## Candidates
 

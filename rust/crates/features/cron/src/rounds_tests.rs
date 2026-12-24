@@ -130,7 +130,7 @@ fn every_repo_shipped_task_spec_passes_the_validator() {
     "dev/improve/ux.md",
     "prompts/cron/proactive_agent/prompt.md",
     "dev/cron/tenx_project/prompt.md",
-    "skills/file-server/source_check_spec.md",
+    "prompts/source_check.md",
   ] {
     assert!(checked.iter().any(|path| path == shipped), "{shipped} was not checked: {checked:?}");
   }

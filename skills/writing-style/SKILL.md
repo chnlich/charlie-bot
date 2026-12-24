@@ -1,9 +1,8 @@
 ---
 name: writing-style
-description: Genre style packs for code, READMEs, commits and PRs,
-  bug reports, article shares, coordination messages, text a model reads,
-  and explaining to the user. Load the matching genre file at its writing
-  moment. General prose rules live in the master prompt's Writing Style section.
+description: Genre style packs. Use before writing code comments, commits and PRs, bug reports,
+  messages to colleagues, text a model reads, an explanation for the user, a README or an article share,
+  and load the matching genre file.
 version: 2.4.0
 ---
 

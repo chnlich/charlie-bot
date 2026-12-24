@@ -1,6 +1,6 @@
 Memory curation, selector step.
 
-Read `~/workspace/charlie-bot/skills/llm-context-guideline/SKILL.md` first; it owns the admission test, the merge-first rule, the labeling, the entry form and the commit conventions this step applies.
+Read skill llm-context-guideline first; it owns the admission test, the merge-first rule, the labeling, the entry form and the commit conventions this step applies.
 
 1. Open the day's PR worktree with `charliebot memory proposal open`; on a refusal, end the step with the command's reason as the final message.
 2. Mine cross-session user messages into staging. Run `charliebot memory user-digest` and read its output in full — it caps at 120K characters, oldest lines dropped first: one `<YYYY-MM-DD> <session-short-id> [NEW] <text>` line per user message of the last 7 days, NEW marking the last 24 hours. A theme becomes a candidate when it appears in user messages of at least two distinct sessions, at least one supporting message carries NEW, and `charliebot memory query --index` shows no entry covering it. Stage each qualifying theme as one capture via `charliebot memory add --file <tmpfile>`: the first line `# <theme>` states the theme, and the body states the fact or preference to record plus its provenance (each supporting session short id, date, and one quoted line).

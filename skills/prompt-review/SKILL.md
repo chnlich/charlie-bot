@@ -13,7 +13,7 @@ the repository and on this host.
 Good instruction text gives the agent the goal, the limits, and the facts only
 we know. It is short, true today, and said once, and it trusts the agent with
 the method. The user's decisions and approval limits stay in force. The writing
-guide for the improved text is `skills/writing-style/genres/model-text.md`.
+guide for the improved text is skill writing-style, genre model-text.
 
 Before the new text goes live, an independent reader confirms that each user decision, limit and fact of the old text
 still stands somewhere.

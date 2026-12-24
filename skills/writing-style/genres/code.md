@@ -13,7 +13,7 @@ Code rules. Workers follow these when implementing; the master includes them as 
 - Take the minimal clean diff that solves the problem: no speculative abstractions or dead code.
 - Keep each piece of logic, rule or config in one place; a convention check points at the authoritative definition.
 - Phrase guidance as correct usage; reserve prohibition for hard invariants. For rule text a model reads, follow
-  `skills/writing-style/genres/model-text.md`.
+  skill writing-style, genre model-text.
 
 ## Style
 

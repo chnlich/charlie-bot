@@ -338,9 +338,14 @@ fn worker_kind_rule_segments(
       vec![base_source("rust/crates/runtime/tasks/src/review_text.rs:conditions_check_rules_text")],
     ));
   } else if kind == RunKind::Review.as_str() {
+    let genre =
+      read_prompt_source(repo, review_text::COMMITS_GENRE_FILE, "the commits-and-PRs genre")?;
     segments.push(segment(
-      review_text::review_rules_text(),
-      vec![base_source("rust/crates/runtime/tasks/src/review_text.rs:review_rules_text")],
+      review_text::review_rules_text(&genre),
+      vec![
+        base_source("rust/crates/runtime/tasks/src/review_text.rs:review_rules_text"),
+        base_source(review_text::COMMITS_GENRE_FILE),
+      ],
     ));
   } else if prompt_task_type(task) == TaskType::Verify {
     let contract = sections_text(repo, VERIFY_PROMPT_FILE, &["preamble", "scope"])?;

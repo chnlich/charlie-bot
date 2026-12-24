@@ -545,10 +545,9 @@ fn the_launch_leaves_no_skill_read_outside_the_round_skills_dir_in_the_worker_pr
     "the instructions name a skill file that a round may not read:\n{}",
     run.describe()
   );
-  let guide = "$IMPROVE_SKILLS_DIR/writing-style/genres/model-text.md";
   assert!(
-    instructions.contains(guide),
-    "the model-text guide did not map to {guide}:\n{instructions}"
+    instructions.contains("$IMPROVE_SKILLS_DIR/"),
+    "the instructions lead the round to no skills dir:\n{instructions}"
   );
 }
 

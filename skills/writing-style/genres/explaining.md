@@ -1,7 +1,7 @@
 # Explaining to the User
 
 Style for explaining a system, a diagnosis, or a change to the person who asked. The master prompt keeps the async
-read-back rule and the pointers. The page length and folding rules live in `skills/file-server/SKILL.md` (Page Opening,
+read-back rule and the pointers. The page length and folding rules live in skill file-server (Page Opening,
 Height and Folding).
 
 ## Vocabulary

@@ -291,7 +291,7 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
     hear(0.002, 10);
     await tick();
     messages = [...messages, assistant('result-text', 2), separator(3)];
-    clock.t += 1500;
+    hear(0.002, 15);
     await tick();
     await tick();
     assert.equal(results.length, 1);

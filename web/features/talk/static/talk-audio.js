@@ -222,24 +222,37 @@ function talkPlayback(audioContext) {
   };
 }
 
+// Reads the microphone on the page's main thread; blocks that fall while the thread is busy are lost. Answers the
+// capture's detach.
+function talkScriptCapture(context, source, onChunk) {
+  const processor = context.createScriptProcessor(4096, 1, 1);
+  processor.onaudioprocess = (event) => {
+    onChunk(new Float32Array(event.inputBuffer.getChannelData(0)), context.sampleRate);
+  };
+  source.connect(processor);
+  processor.connect(context.destination);
+  return () => {
+    processor.onaudioprocess = null;
+    processor.disconnect();
+  };
+}
+
 // The microphone with echo cancellation requested. `onChunk(samples, rate)` gets each block of samples the browser
-// captures. A browser that refuses the request makes `start` reject with the browser's error.
-function talkMic(mediaDevices, audioContextFactory) {
+// captures. A browser that refuses the request makes `start` reject with the browser's error. `prepare(context)`, when
+// given, answers the capture to use in place of talkScriptCapture, before the microphone opens.
+function talkMic(mediaDevices, audioContextFactory, prepare = null) {
   let stream = null;
   let context = null;
-  let processor = null;
+  let detach = null;
   // Counts stops. A start whose wait spans a stop is superseded: what it opens late is closed, never kept, so a later
   // start cannot overwrite a live stream that no stop would reach.
   let stops = 0;
   function stop() {
     stops += 1;
-    if (processor) {
-      processor.onaudioprocess = null;
-      processor.disconnect();
-    }
+    if (detach) detach();
     if (stream) for (const track of stream.getTracks()) track.stop();
     if (context) context.close();
-    processor = null;
+    detach = null;
     stream = null;
     context = null;
   }
@@ -261,6 +274,8 @@ function talkMic(mediaDevices, audioContextFactory) {
       };
       resume();
       try {
+        const attach = prepare ? await prepare(own) : talkScriptCapture;
+        if (startedAt !== stops) return;
         const opened = await mediaDevices.getUserMedia({
           audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
         });
@@ -271,13 +286,7 @@ function talkMic(mediaDevices, audioContextFactory) {
         stream = opened;
         resume();
         const source = context.createMediaStreamSource(stream);
-        const sampleRate = context.sampleRate;
-        processor = context.createScriptProcessor(4096, 1, 1);
-        processor.onaudioprocess = (event) => {
-          onChunk(new Float32Array(event.inputBuffer.getChannelData(0)), sampleRate);
-        };
-        source.connect(processor);
-        processor.connect(context.destination);
+        detach = attach(context, source, onChunk);
       } catch (error) {
         // A refused prompt leaves nothing running; a superseded start was already cleaned up by its stop.
         if (startedAt === stops) stop();

@@ -10,7 +10,7 @@
 // before the entry lands must leave that tab with the microphone off; and a post-ready tap and a ?talk=1 address
 // must behave as before. With a trial configured, one tap from an ordinary session must reach the trial's listening,
 // a pause inside a sentence must bring no sound from the front, and the front's own audio in the microphone must
-// start no utterance.
+// start no utterance. A busy main thread must lose no microphone audio and bring no sound from the front early.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary, as the other browser suites.
 // ---------------------------------------------------------------------------
@@ -560,6 +560,88 @@ test('a pause up to 1.2 s brings no sound from the front, and both halves reach 
       assert.ok(halves.every((seconds) => seconds > 0.4), `both halves reach the front: ${halves} s (${pause} s pause)`);
     });
   }
+});
+
+// The audio sent to the front as runs of one level, in order: [half, seconds], by the level of each 10 ms.
+const SENT_RUNS = `(() => {
+  const runs = [];
+  let last = null;
+  for (const frame of window.__fake.sent) {
+    const data = frame.realtimeInput?.audio?.data;
+    if (!data) continue;
+    const pcm = new Int16Array(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer);
+    for (let from = 0; from + 160 <= pcm.length; from += 160) {
+      const rms = Math.hypot(...pcm.subarray(from, from + 160)) / Math.sqrt(160) / 32768;
+      const half = rms > 0.27 ? 1 : rms > 0.1 ? 2 : null;
+      if (half && half === last) runs.at(-1)[1] += 0.01;
+      else if (half) runs.push([half, 0.01]);
+      last = half;
+    }
+  }
+  // A level read on a ramp between two levels makes a run of 10 ms or 20 ms.
+  return runs.filter(([, seconds]) => seconds > 0.025);
+})()`;
+
+// Holds the page's main thread for `ms`, from `afterMs` on.
+const blockMain = (afterMs, ms) => `setTimeout(() => {
+  const end = performance.now() + ${ms};
+  while (performance.now() < end);
+}, ${afterMs}); true`;
+
+// Both halves whole, once and in order, and no front audio before the words ended.
+async function assertHeardWhole(page, end, label) {
+  await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 20000);
+  assert.ok((await page.evaluate('window.__fake.playedAt'))[0] > end, `no front audio before the words ended (${label})`);
+  const runs = await page.evaluate(SENT_RUNS);
+  assert.deepEqual(runs.map(([half]) => half), [1, 2], `${label}: ${JSON.stringify(runs)}`);
+  assert.ok(runs.every(([, seconds]) => Math.abs(seconds - 0.6) < 0.06), `${label}: ${JSON.stringify(runs)}`);
+}
+
+// sayTwoHalves(0.8) starts its words 0.1 s after the call.
+for (const [where, afterMs] of [['inside the words', 300], ['inside the pause', 850]]) {
+  test(`a main thread busy for 1 s or 2 s ${where} loses no audio and brings no early answer`, async () => {
+    for (const ms of [1000, 2000]) {
+      await withTrialPage(SIZES[0], {}, async (page) => {
+        await tapSelector(page, '#btn-talk', false);
+        await assertTrialListening(page);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const end = await page.evaluate(sayTwoHalves(0.8));
+        await page.evaluate(blockMain(afterMs, ms));
+        await assertHeardWhole(page, end, `${ms} ms ${where}`);
+      });
+    }
+  });
+}
+
+test('a main thread busy right after the tap opened the microphone loses no audio', async () => {
+  for (const ms of [1000, 2000]) {
+    await withTrialPage(SIZES[0], {}, async (page) => {
+      // The person speaks and the page gets busy as soon as the microphone is open.
+      await page.evaluate(`(() => {
+        const open = navigator.mediaDevices.getUserMedia;
+        navigator.mediaDevices.getUserMedia = async (constraints) => {
+          const stream = await open(constraints);
+          window.__wordsEnd = ${sayTwoHalves(0.8)};
+          ${blockMain(0, ms)};
+          return stream;
+        };
+      })()`);
+      await tapSelector(page, '#btn-talk', false);
+      await assertTrialListening(page);
+      await assertHeardWhole(page, await page.evaluate('window.__wordsEnd'), `${ms} ms after the tap`);
+    });
+  }
+});
+
+test('a browser that refuses the capture worklet still talks', async () => {
+  await withTrialPage(SIZES[0], {}, async (page) => {
+    await page.evaluate(`AudioWorklet.prototype.addModule = async () => { throw new Error('refused'); }; true`);
+    await tapSelector(page, '#btn-talk', false);
+    await assertTrialListening(page);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await page.evaluate(sayTwoHalves(0));
+    await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 15000);
+  });
 });
 
 test('the front\'s own audio in the microphone at -20, -30 and -45 dB starts no utterance', async () => {

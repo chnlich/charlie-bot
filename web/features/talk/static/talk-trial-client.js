@@ -8,6 +8,10 @@ const TALK_TRIAL_POLL_MS = 1000;
 const TALK_TRIAL_HELD_FRAMES = 700;
 // The front's turn counts as over this long after its last audio or words when no turn end arrives.
 const TALK_TRIAL_TURN_QUIET_MS = 8000;
+// Microphone blocks older than this are not waited for any more: the microphone has stalled.
+const TALK_TRIAL_MIC_STALL_MS = 2500;
+// The front's audio spans are kept this long for blocks that arrive late, past the capture's largest backlog.
+const TALK_TRIAL_SPAN_KEEP_MS = 15000;
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text)}, ended(reason).
@@ -35,6 +39,8 @@ function createTalkTrialClient(deps, sessionId) {
   // holds from the start of the person's speech until the quiet after it has lasted until `releaseAt`.
   let answer = null;
   let releaseAt = 0;
+  // When the newest microphone block that was taken had been recorded.
+  let heardTo = -Infinity;
   // Whether any of the front's audio played since the person's last speech ended.
   let played = false;
   let modelBusy = false;
@@ -53,6 +59,9 @@ function createTalkTrialClient(deps, sessionId) {
   let cutOnce = null;
 
   const frontSpeaking = () => deps.now() < playEnd;
+  // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
+  // decision about quiet is made before they are in.
+  const heardUntil = (time) => heardTo >= time || (deps.now() >= time && deps.now() - heardTo > TALK_TRIAL_MIC_STALL_MS);
 
   function state(key, line) {
     deps.ui.showState(key, line);
@@ -120,7 +129,7 @@ function createTalkTrialClient(deps, sessionId) {
       at = to;
     }
     playEnd = at;
-    spans = spans.filter((span) => span.to > deps.now() - 2000);
+    spans = spans.filter((span) => span.to > deps.now() - TALK_TRIAL_SPAN_KEEP_MS);
     deps.playback.play(data);
   }
 
@@ -133,7 +142,7 @@ function createTalkTrialClient(deps, sessionId) {
 
   // Passes the held answer on once the person has been quiet long enough.
   function release() {
-    if (!answer || utterance || deps.now() < releaseAt) return;
+    if (!answer || utterance || !heardUntil(releaseAt)) return;
     const frames = answer;
     answer = null;
     frames.forEach(onEvent);
@@ -236,10 +245,12 @@ function createTalkTrialClient(deps, sessionId) {
     deps.sleep(Math.min(250 * 2 ** (attempt - 1), 8000)).then(connect);
   }
 
-  function onChunk(samples, rate) {
+  // `recordedAt` is absent from a capture that delivers each block as it is recorded.
+  function onChunk(samples, rate, recordedAt = deps.now()) {
     if (!running) return;
+    heardTo = recordedAt;
     const audio = talkResample(samples, rate, TALK_MIC_RATE);
-    const {event, lead, loudAt} = ears.feed(audio, deps.now());
+    const {event, lead, loudAt} = ears.feed(audio, recordedAt);
     if (event === 'start') {
       // The person speaks over the front: it stops now, without waiting for the service to say so.
       cutResult();
@@ -261,7 +272,7 @@ function createTalkTrialClient(deps, sessionId) {
     if (event === 'end') {
       send(talkTrialFrames.activityEnd());
       utterance = null;
-      lastWordsAt = deps.now();
+      lastWordsAt = recordedAt;
       // What arrived during the speech answered nothing the person still waits for.
       answer = [];
       releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
@@ -285,8 +296,9 @@ function createTalkTrialClient(deps, sessionId) {
     release();
     if (modelBusy && !frontSpeaking() && deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS) finishTurn();
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
-    if (!utterance && lastWordsAt !== null && deps.now() - lastWordsAt >= TALK_TRIAL_SEND_QUIET_MS) finishHeard();
-    outbox.tick(utterance ? null : lastWordsAt);
+    const quietSent = !utterance && lastWordsAt !== null && heardUntil(lastWordsAt + TALK_TRIAL_SEND_QUIET_MS);
+    if (quietSent) finishHeard();
+    outbox.tick(quietSent ? lastWordsAt : null);
     if (!polling && deps.now() - polledAt >= TALK_TRIAL_POLL_MS) {
       polledAt = deps.now();
       polling = true;
@@ -294,7 +306,8 @@ function createTalkTrialClient(deps, sessionId) {
     }
     if (telling?.ended && !frontSpeaking()) told();
     const result = replies.next();
-    const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking();
+    const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
+      && heardUntil(deps.now() - 300);
     if (result && quiet) {
       socket.send(talkTrialFrames.result(result.text));
       telling = {index: result.index, from: null, ended: false};

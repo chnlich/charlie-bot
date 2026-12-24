@@ -91,7 +91,7 @@
       fetchFn: (path, init) => fetch(path, init),
       openSocket: (url) => new WebSocket(url),
       relayUrl: (path) => talkRelayUrl(location.origin, path, localStorage.getItem(ACCESS_KEY_NAME)),
-      mic: talkMic(navigator.mediaDevices, () => new AudioContext()),
+      mic: talkMic(navigator.mediaDevices, () => new AudioContext(), talkTrialCapture),
       playback: talkPlayback(context),
       storage: localStorage,
       now: () => performance.now(),

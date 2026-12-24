@@ -310,10 +310,7 @@ async fn only_a_successful_second_miss_arms_one_check_outside_the_trigger_limit(
     for _ in 0..2 {
       assert_eq!(answer_on(&home, &after_block(&child), direct).await, CheckResult::Pass);
       let check = trigger_files::read_trigger(&path).unwrap();
-      assert_eq!(
-        (check.fire_at.into_inner() - check.created_at.into_inner()).whole_seconds(),
-        3600
-      );
+      assert_eq!((check.fire_at.into_inner() - check.created_at.into_inner()).whole_seconds(), 600);
       assert_eq!(path.parent().unwrap().read_dir().unwrap().count(), 1);
       for id in [&root, &child] {
         assert!(matches!(answer_on(&home, &web_turn(id), direct).await, CheckResult::Block(_)));

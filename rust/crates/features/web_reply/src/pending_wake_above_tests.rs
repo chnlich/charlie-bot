@@ -89,7 +89,7 @@ async fn a_stopped_child_wakes_its_idle_parent_once_after_its_turn_ends() {
   assert_eq!(triggers.parent().unwrap().read_dir().unwrap().count(), 1);
   let check = trigger_files::read_trigger(&triggers).unwrap();
   assert_eq!(check.status, TriggerStatus::Pending);
-  assert_eq!((check.fire_at.into_inner() - check.created_at.into_inner()).whole_seconds(), 3600);
+  assert_eq!((check.fire_at.into_inner() - check.created_at.into_inner()).whole_seconds(), 600);
 }
 
 #[tokio::test]

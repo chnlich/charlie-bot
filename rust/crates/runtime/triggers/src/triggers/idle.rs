@@ -35,7 +35,7 @@ impl TriggerManager {
       id: format!("{IDLE_CHECK_PREFIX}{}", fresh_uuid()),
       session_id: session.to_owned(),
       created_at,
-      fire_at: (created_at.into_inner() + Duration::hours(1)).into(),
+      fire_at: (created_at.into_inner() + Duration::minutes(10)).into(),
       message: "Continue improving toward the goal. Take the next useful step now.".into(),
       status: TriggerStatus::Pending,
       fired_at: None,

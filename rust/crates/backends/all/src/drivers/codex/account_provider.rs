@@ -1,63 +1,151 @@
-//! The Codex login as an account provider. A subscription option, or an unmarked option with plan data in its local
-//! rollouts, runs under one login, `main`.
+//! The Codex logins as an account provider. A subscription option, or an unmarked option with plan data in its login's
+//! rollouts, runs under its login: the `accounts.codex` entry it names, else `main`.
 //!
 //! The reading scans those files on the host and makes no request, and the provider starts no polling loop.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use charliebot_core::config::{BackendOption, PoolBilling};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
+use charliebot_core::home::CODEX_HOME_ENV;
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::account_usage::ALL_MODELS;
+use charliebot_services::account_usage::{
+  ALL_MODELS, AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
+};
+use charliebot_services::backend::Env;
 
+use crate::drivers::codex::logins::{self, Login};
+use crate::drivers::codex::rollout::CODEX_SESSIONS_DIR_NAME;
 use crate::drivers::codex::usage_quota;
-use crate::shared::accounts::{PlanReading, SingleLoginHooks};
 
-/// The Codex login's hooks, reading the rollouts the local Codex sessions keep.
-pub struct CodexLogin {
-  sessions_dir: PathBuf,
+/// The login file whose presence says an `accounts.codex` login is signed in. Only its existence is checked.
+const AUTH_FILE_NAME: &str = "auth.json";
+
+/// The account provider over the default home and the `accounts.codex` entries.
+pub struct CodexAccounts {
+  default_home: PathBuf,
 }
 
-impl CodexLogin {
-  pub fn new(sessions_dir: PathBuf) -> Self {
-    Self { sessions_dir }
+impl CodexAccounts {
+  pub fn new(default_home: PathBuf) -> Self {
+    Self { default_home }
   }
-}
 
-impl SingleLoginHooks for CodexLogin {
-  const PROVIDER_ID: &'static str = "codex";
-
-  /// An unmarked option uses the plan account when a local rollout proves that the plan is present.
-  fn draws_on_login(&self, option: &BackendOption, now: UtcDateTime) -> anyhow::Result<bool> {
+  /// Whether `option` runs under `login` at `now`. An unmarked option uses the plan account when a local rollout
+  /// of that login proves that the plan is present.
+  fn draws_on_login(
+    option: &BackendOption,
+    login: &Login,
+    now: UtcDateTime,
+  ) -> anyhow::Result<bool> {
     match option.billing {
       Some(PoolBilling::Subscription) => Ok(true),
       Some(PoolBilling::Payg) => Ok(false),
-      None => Ok(usage_quota::plan_windows(&self.sessions_dir, now)?.is_some()),
+      None => Ok(usage_quota::plan_windows(&sessions_of(&login.home), now)?.is_some()),
     }
   }
 
-  fn bucket_scope(
+  /// The login `option` runs on, refused when `label` names another one.
+  fn login_labeled(
     &self,
+    cfg: &CharlieBotConfig,
     option: &BackendOption,
-    now: UtcDateTime,
-  ) -> anyhow::Result<Option<String>> {
-    if !self.draws_on_login(option, now)? {
-      return Ok(None);
+    label: &str,
+  ) -> anyhow::Result<Login> {
+    let login = logins::option_login(cfg, option, &self.default_home)?;
+    if login.label != label {
+      anyhow::bail!("backend {:?} runs on the login {:?}; got {label:?}", option.id, login.label);
     }
-    Ok(Some(ALL_MODELS.to_string()))
+    Ok(login)
+  }
+}
+
+fn sessions_of(home: &Path) -> PathBuf {
+  home.join(CODEX_SESSIONS_DIR_NAME)
+}
+
+impl AccountProvider for CodexAccounts {
+  fn provider_id(&self) -> &'static str {
+    "codex"
   }
 
-  fn last_reading(
+  fn accounts_for_option(
     &self,
+    cfg: &CharlieBotConfig,
     option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    let login = logins::option_login(cfg, option, &self.default_home)?;
+    if !Self::draws_on_login(option, &login, UtcDateTime::now())? {
+      return Ok(Vec::new());
+    }
+    let config_dir = (!login.is_default()).then_some(login.home);
+    Ok(vec![ProviderAccount { label: login.label, config_dir }])
+  }
+
+  fn quota_buckets(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    let Some(label) = label else { return Ok(option_bucket(option)) };
+    let login = self.login_labeled(cfg, option, label)?;
+    if !Self::draws_on_login(option, &login, UtcDateTime::now())? {
+      return Ok(option_bucket(option));
+    }
+    Ok(vec![QuotaBucketKey::Account {
+      provider: self.provider_id().to_string(),
+      account: login.label,
+      scope: ALL_MODELS.to_string(),
+    }])
+  }
+
+  fn read_usage(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: &str,
     now: UtcDateTime,
-  ) -> anyhow::Result<Option<PlanReading>> {
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    let login = self.login_labeled(cfg, option, label)?;
     if option.billing == Some(PoolBilling::Payg) {
       return Ok(None);
     }
-    let Some((windows, sampled)) = usage_quota::plan_windows(&self.sessions_dir, now)? else {
-      return Ok(None);
+    // The default login is read only through its rollouts; a listed login is absent without its login file.
+    let credentials_present = login.is_default() || login.home.join(AUTH_FILE_NAME).is_file();
+    let plan = usage_quota::plan_windows(&sessions_of(&login.home), now)?;
+    let reading = match plan {
+      Some((windows, sampled)) => AccountUsageReading {
+        sampled_at: Some(sampled),
+        windows: quota_windows(&windows, sampled, now, |_| ALL_MODELS.to_string())?,
+        last_event_at: None,
+        credentials_present,
+        token_ttl_seconds: None,
+      },
+      None if login.is_default() => return Ok(None),
+      None => AccountUsageReading {
+        sampled_at: None,
+        windows: Vec::new(),
+        last_event_at: None,
+        credentials_present,
+        token_ttl_seconds: None,
+      },
     };
-    Ok(Some(PlanReading { windows, sampled, scope: ALL_MODELS.to_string() }))
+    Ok(Some(reading))
+  }
+
+  fn account_env(&self, cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
+    let login = logins::all(cfg, &self.default_home)
+      .into_iter()
+      .find(|login| login.label == label)
+      .ok_or_else(|| anyhow::anyhow!("account {label:?} is not in accounts.codex"))?;
+    if login.is_default() {
+      return Ok(Env::new());
+    }
+    let home = login.home.into_os_string().into_string().map_err(|home| {
+      anyhow::anyhow!("the Codex home of login {label:?} is not valid Unicode: {home:?}")
+    })?;
+    Ok(Env::from([(CODEX_HOME_ENV.to_string(), home)]))
   }
 }
 
@@ -72,11 +160,8 @@ mod tests {
 
   use super::*;
   use crate::drivers::codex::rollout::CODEX_SESSIONS_DIR_NAME;
-  use crate::shared::accounts::SingleLoginProvider;
   use crate::shared::test_support::at;
   use crate::shared::test_support::backend_option;
-  use charliebot_core::slot::QuotaBucketKey;
-  use charliebot_services::account_usage::{AccountProvider, ProviderAccount};
 
   fn option(id: &str, billing: Option<PoolBilling>) -> BackendOption {
     backend_option(id, "codex", "gpt-synthetic", billing)
@@ -115,7 +200,7 @@ mod tests {
 
   #[test]
   fn a_subscription_option_runs_under_main_and_unmarked_options_need_plan_data() {
-    let provider = SingleLoginProvider::new(CodexLogin::new(PathBuf::from("/synthetic/sessions")));
+    let provider = CodexAccounts::new(PathBuf::from("/synthetic/codex"));
     let cfg = cfg();
     assert_eq!(
       provider.accounts_for_option(&cfg, &option("sub", Some(PoolBilling::Subscription))).unwrap(),
@@ -151,7 +236,7 @@ mod tests {
         (52.0, WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z")),
       ),
     );
-    let provider = SingleLoginProvider::new(CodexLogin::new(sessions));
+    let provider = CodexAccounts::new(root.path().to_path_buf());
     let cfg = cfg();
     let unmarked = option("unset", None);
 
@@ -174,7 +259,7 @@ mod tests {
 
   #[test]
   fn the_login_draws_on_the_plan_pool_and_a_payg_option_on_its_own_bucket() {
-    let provider = SingleLoginProvider::new(CodexLogin::new(PathBuf::from("/synthetic/sessions")));
+    let provider = CodexAccounts::new(PathBuf::from("/synthetic/codex"));
     let cfg = cfg();
     let sub = option("sub", Some(PoolBilling::Subscription));
     assert_eq!(
@@ -203,7 +288,7 @@ mod tests {
         (52.0, WEEKLY_WINDOW_MINUTES, epoch("2026-10-25T12:00:00Z")),
       ),
     );
-    let provider = SingleLoginProvider::new(CodexLogin::new(sessions));
+    let provider = CodexAccounts::new(root.path().to_path_buf());
     let sub = option("sub", Some(PoolBilling::Subscription));
     let reading =
       provider.read_usage(&cfg(), &sub, "main", at("2026-10-18T12:00:00Z")).unwrap().unwrap();
@@ -230,7 +315,7 @@ mod tests {
         (52.0, 10080, epoch("2026-10-25T12:00:00Z")),
       ),
     );
-    let provider = SingleLoginProvider::new(CodexLogin::new(sessions));
+    let provider = CodexAccounts::new(root.path().to_path_buf());
     let now = at("2026-10-18T12:00:00Z");
     let payg = option("payg", Some(PoolBilling::Payg));
     assert_eq!(provider.read_usage(&cfg(), &payg, "main", now).unwrap(), None);
@@ -240,7 +325,7 @@ mod tests {
 
   #[test]
   fn codex_is_not_hot_relayable_and_takes_no_five_hour_reservation() {
-    let provider = SingleLoginProvider::new(CodexLogin::new(PathBuf::from("/synthetic/sessions")));
+    let provider = CodexAccounts::new(PathBuf::from("/synthetic/codex"));
     let sub = option("sub", Some(PoolBilling::Subscription));
     assert!(!provider.can_hot_relay(&sub, false));
     assert!(!provider.reserves_five_hour_headroom());

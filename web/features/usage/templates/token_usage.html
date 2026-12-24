@@ -357,7 +357,8 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       table &mdash; their per-run usage lives only in the thread event logs stored beside each session&rsquo;s
       threads. Gemini (<code>gemini.api_key</code> direct) has no local token log; any call made on another
       machine, or outside the Claude login directories listed under <code>accounts.claude</code> in <code>config.yaml</code>,
-      or the default <code>~/.codex</code> home, is not in this table either.</li>
+      or the Codex homes (<code>~/.codex</code> and those listed under <code>accounts.codex</code>), is not in this table
+      either.</li>
     <li><b>Retention:</b> each source&rsquo;s history is anchored at its first native record (the CLI&rsquo;s own
       log){% for src in ctx.usage_sources %}{% set ns = ctx.per_src[src].get('native_start', '') %} &mdash; {{ src }}
       from {{ ns if ns else '(no native records yet)' }}{% endfor %}. The left edge {{ window[0] }} is the

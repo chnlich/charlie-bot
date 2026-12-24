@@ -7840,6 +7840,7 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
     Path::new("/synthetic/home/.local/bin"),
     "gpt-5.5",
     &charliebot_backends::drivers::codex::CodexOptions::default(),
+    None,
     launch,
     SessionCgroupConfig::disabled(),
   )?;

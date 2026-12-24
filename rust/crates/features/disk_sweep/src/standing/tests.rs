@@ -57,6 +57,7 @@ fn inputs_at(home: &Path) -> Inputs {
     home: home.to_path_buf(),
     services,
     session_remove: None,
+    codex_homes: Vec::new(),
   }
 }
 
@@ -1997,6 +1998,22 @@ fn test_a_transcript_its_session_or_its_run_resumes_is_kept_and_an_unnamed_one_i
   ];
   kept_expected.sort();
   assert_eq!(kept_rows(&selections, ClassName::Transcripts), kept_expected);
+}
+
+#[test]
+fn test_a_listed_codex_homes_sessions_are_codex_transcripts() {
+  let (base, root) = temp_root();
+  let login = root.join("second-login");
+  let sessions = login.join("sessions");
+  let (_, _) = record_fixture(base.path(), &root);
+  let rollout = codex_rollout(&sessions, UNNAMED_ID, 10);
+  let config = transcripts_section(&[sessions]);
+  let home = base.path().join("home");
+
+  assert!(select(&config, inputs_at(&home)).is_err(), "an unlisted home has no known layout");
+  let listed = Inputs { codex_homes: vec![login], ..inputs_at(&home) };
+  let selections = select(&config, listed).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Transcripts), vec![rollout]);
 }
 
 #[test]

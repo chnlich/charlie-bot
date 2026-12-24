@@ -1,5 +1,6 @@
 //! The codex option fields of a `backends.options[]` entry.
 
+use charliebot_core::accounts::ACCOUNT_KEY;
 use charliebot_core::backend_types;
 use charliebot_core::config::{OptionField, OptionFieldDefault};
 use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
@@ -8,17 +9,23 @@ use serde_yaml::{Mapping, Value};
 const REASONING_EFFORT: &str = "model_reasoning_effort";
 const AUTO_COMPACT_LIMIT: &str = "model_auto_compact_token_limit";
 
-/// The `codex` option's type-specific fields in `CodexBackend`'s declaration order, each with the default an entry
-/// that omits it takes. `charliebot config get backends` renders them.
-pub const SCHEMA: &[OptionField] = &[
+/// Every key a `codex` option may carry.
+const FIELDS: &[OptionField] = &[
+  OptionField::field(ACCOUNT_KEY, OptionFieldDefault::Null),
   OptionField::field("model_reasoning_effort", OptionFieldDefault::Null),
   OptionField::field("model_auto_compact_token_limit", OptionFieldDefault::Null),
 ];
+
+/// The fields `charliebot config get backends` renders, in `CodexBackend`'s declaration order, each with the default
+/// an entry that omits it takes. `account` renders only where an entry sets it.
+pub const SCHEMA: &[OptionField] = FIELDS.split_at(1).1;
 
 /// The parsed codex fields. `None` is the option's absence: the effort then defaults to `xhigh` and no auto-compact
 /// limit is passed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodexOptions {
+  /// The `accounts.codex` label the option runs on; `None` runs on `~/.codex`.
+  pub account: Option<String>,
   pub model_reasoning_effort: Option<String>,
   pub model_auto_compact_token_limit: Option<i64>,
 }
@@ -28,11 +35,12 @@ pub struct CodexOptions {
 pub fn parse(fields: &Mapping) -> Result<CodexOptions, String> {
   option_model::validate_field_names(
     fields,
-    SCHEMA,
+    FIELDS,
     backend_types::CODEX,
     UnknownOptionFieldStyle::Unknown,
   )?;
   Ok(CodexOptions {
+    account: option_model::optional_text(fields, backend_types::CODEX, ACCOUNT_KEY)?,
     model_reasoning_effort: option_model::optional_text(
       fields,
       backend_types::CODEX,
@@ -71,6 +79,7 @@ mod tests {
     assert_eq!(
       options,
       CodexOptions {
+        account: None,
         model_reasoning_effort: Some("high".to_string()),
         model_auto_compact_token_limit: Some(200_000)
       }

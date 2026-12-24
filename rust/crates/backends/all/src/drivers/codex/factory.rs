@@ -8,7 +8,8 @@ use charliebot_agents::cli_base::{resolve_binary, user_local_bin};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 
 use super::backend::CodexBackend;
-use super::host::CodexHost;
+use super::host::{CodexHost, codex_home};
+use super::logins;
 use super::options;
 
 /// The factory of one codex backend per launch, with the codex binary resolved from the package's host.
@@ -32,6 +33,10 @@ impl BackendFactory for CodexFactory {
     let option = option.context("the codex backend type needs its backends.options entry")?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let fields = options::parse(&option.type_fields).map_err(anyhow::Error::msg)?;
+    let login_home = match &fields.account {
+      Some(_) => Some(logins::option_login(cfg, option, &codex_home(&self.host))?.home),
+      None => None,
+    };
     let local_bin = user_local_bin(&self.host.home);
     let codex_bin = resolve_binary("codex", &self.host.path, &local_bin)?;
     Ok(Box::new(CodexBackend::from_launch(
@@ -39,6 +44,7 @@ impl BackendFactory for CodexFactory {
       &local_bin,
       &model,
       &fields,
+      login_home,
       launch,
       SessionCgroupConfig::from_config(cfg),
     )?))

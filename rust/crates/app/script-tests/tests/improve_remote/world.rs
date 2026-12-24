@@ -532,6 +532,10 @@ if [[ ${1-} == switch-helper && ${2-} == home-helper && ${3-} == access-key ]]; 
   cat -- "$FAKE_LIVE_SAMPLE_KEY_FILE" >"$5"
   exit 0
 fi
+if [[ ${1-} == config && ${2-} == get && ${3-} == accounts ]]; then
+  cat -- "${FAKE_RESOLVE_ANSWER%/*}/accounts-answer.json"
+  exit 0
+fi
 if [[ ${1-} == config && ${2-} == get && ${3-} == disk_sweep ]]; then
   if [[ -r $FAKE_DISK_SWEEP_ANSWER ]]; then
     cat -- "$FAKE_DISK_SWEEP_ANSWER"
@@ -1345,6 +1349,17 @@ impl World {
       answer["claude_config_dir"] = account.display().to_string().into();
     }
     fs::write(&self.resolve_answer, answer.to_string()).expect("the resolve answer");
+  }
+
+  /// A codex review option on the `accounts.codex` login `label` whose home is `codex_home`, as the server resolves it.
+  pub fn write_codex_review_on_account(&self, label: &str, codex_home: &Path) {
+    let answer = serde_json::json!({"option": {
+      "id": SYNTHETIC_REVIEW_ID, "type": "codex", "model": REVIEW_MODEL, "account": label
+    }});
+    fs::write(&self.resolve_answer, answer.to_string()).expect("the resolve answer");
+    let accounts = serde_json::json!({"codex": [{"label": label, "config_dir": codex_home}]});
+    let file = self.resolve_answer.with_file_name("accounts-answer.json");
+    fs::write(file, accounts.to_string()).expect("the accounts answer");
   }
 
   /// Publish one member CLI version on the fake vendor, as the vendor publishes it. Codex: the package asset of its

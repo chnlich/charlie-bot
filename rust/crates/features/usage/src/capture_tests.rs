@@ -87,7 +87,7 @@ impl UsageSourceImpl for External {
     ))
   }
 
-  fn live_cli_sessions(&self) -> anyhow::Result<HashSet<String>> {
+  fn live_cli_sessions(&self, _config: &CharlieBotConfig) -> anyhow::Result<HashSet<String>> {
     bail!("fixture source does not declare live_cli_sessions");
   }
 }
@@ -167,7 +167,7 @@ impl UsageSourceImpl for CliStub {
     Ok((file_signature(&metadata), records))
   }
 
-  fn live_cli_sessions(&self) -> anyhow::Result<HashSet<String>> {
+  fn live_cli_sessions(&self, _config: &CharlieBotConfig) -> anyhow::Result<HashSet<String>> {
     if !self.codex {
       bail!("fixture source does not declare live_cli_sessions");
     }

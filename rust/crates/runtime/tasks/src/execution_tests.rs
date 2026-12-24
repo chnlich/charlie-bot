@@ -81,6 +81,8 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     assert!(!matches(held, "snapshot-hash", "other-backend", model, reloads));
     assert!(!matches(held, "snapshot-hash", backend, "other-model", reloads));
   }
+  // An option on another Codex login is another backend id with the same model, so its run does not resume the thread.
+  assert!(!matches(held, "snapshot-hash", "synthetic-backend-on-another-login", model, true));
   assert!(matches(held, "old-hash", backend, model, true));
   assert!(!matches(held, "old-hash", backend, model, false));
   assert!(native_continuation_matches(

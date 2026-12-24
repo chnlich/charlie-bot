@@ -732,7 +732,7 @@ impl TaskExecutionAdapter {
       .features
       .hooks
       .lifecycle_for(&option.backend_type)?
-      .holds_native_conversation(&cfg, native_id)
+      .holds_native_conversation(&cfg, option, native_id)
   }
 
   pub(super) async fn prepare_worktree(

@@ -96,7 +96,7 @@ pub async fn judge_landing(
   let metadata = review_reads::run_metadata(record)?;
   let backend = metadata.backend.context("the review run's metadata names no backend")?;
   let format = review_reads::declared_reads(registry, cfg, &backend)?;
-  let reads = review_reads::read_paths(format, record)?;
+  let reads = review_reads::read_paths_of(format, cfg, &backend, record)?;
   check_review_reads(record, &reads, dir, &named)?;
   Ok(contract.views)
 }

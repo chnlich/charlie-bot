@@ -27,7 +27,10 @@ pub use error::ConfigError;
 use server_port::SERVER_PORT_KEY;
 pub use server_port::update_server_port;
 
-use crate::accounts::{ACCOUNTS_SECTION_KEY, AccountsConfig, check_accounts, parse_accounts};
+use crate::accounts::{
+  ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, CodexAccount, check_accounts, parse_accounts,
+};
+use crate::backend_types;
 pub use crate::instance_zone::TIMEZONE_KEY;
 use crate::instance_zone::{self, LOCAL_ZONE};
 use crate::linear_config::{LINEAR_KEY, LinearConfig};
@@ -1113,6 +1116,16 @@ pub fn sessions_dir_in(home: &Path) -> PathBuf {
 }
 
 impl CharlieBotConfig {
+  /// The `accounts.codex` login that `option` runs on. `None` for an option of another type, one with no `account`,
+  /// and one whose label the list lacks (the config load refuses that).
+  pub fn codex_option_account(&self, option: &BackendOption) -> Option<&CodexAccount> {
+    if option.backend_type != backend_types::CODEX {
+      return None;
+    }
+    let label = option.type_fields.get(ACCOUNT_KEY)?.as_str()?;
+    self.accounts.codex.iter().find(|account| account.label == label)
+  }
+
   pub fn sessions_dir(&self) -> PathBuf {
     sessions_dir_in(&self.charliebot_home)
   }

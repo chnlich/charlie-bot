@@ -4,10 +4,10 @@
 //! The root is the rollout's first `session_meta` session id, which a whole fork tree shares. A forked copy of an
 //! event therefore lands on the original event's id and counts once.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
@@ -18,6 +18,7 @@ use charliebot_services::usage::{
 use memchr::{memmem, memrchr};
 use serde_json::{Map, Value};
 
+use super::logins;
 use super::rollout::{self, SESSION_META, TURN_CONTEXT, token_count_payload, walk_files};
 use super::text::{count_or_zero, is_truthy, object_or_empty, text_of};
 use super::usage_fields;
@@ -27,26 +28,27 @@ use crate::shared::quota::PanelAccount;
 /// The usage source's name: the ledger's source value and the usage page's card title.
 pub const USAGE_SOURCE: &str = "Codex";
 
-/// Codex has one account: its default home.
+/// The ledger account of the default home; a listed login's records take its label.
 const ACCOUNT: &str = "work (default)";
 
 /// The byte markers of the record types this reader parses. A line without one is never parsed.
 const MARKERS: [&[u8]; 3] = [b"\"session_meta\"", b"\"turn_context\"", b"\"token_count\""];
 
-/// The `Codex` usage source: the rollouts under one codex home, with its quota account.
+/// The `Codex` usage source: the rollouts under the default home and each `accounts.codex` home, with one quota
+/// account per login.
 pub struct CodexLogs {
   codex_home: PathBuf,
-  quota: Arc<dyn QuotaAccount>,
+  /// The quota account of each login seen so far, so an account keeps its state while it stays in the config.
+  quota: Mutex<HashMap<logins::Login, Arc<dyn QuotaAccount>>>,
 }
 
 impl CodexLogs {
   pub fn new(codex_home: PathBuf) -> Self {
-    let quota: Arc<dyn QuotaAccount> = Arc::new(PanelAccount(CodexQuotaAccount::new(&codex_home)));
-    Self { codex_home, quota }
+    Self { codex_home, quota: Mutex::new(HashMap::new()) }
   }
 
-  fn log_paths(&self) -> anyhow::Result<Vec<PathBuf>> {
-    let sessions = self.codex_home.join(super::rollout::CODEX_SESSIONS_DIR_NAME);
+  fn log_paths(home: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let sessions = home.join(super::rollout::CODEX_SESSIONS_DIR_NAME);
     if !sessions.is_dir() {
       return Ok(Vec::new());
     }
@@ -60,8 +62,13 @@ impl UsageSourceImpl for CodexLogs {
     UsageOps { logs: true, read: true, live_cli_sessions: true, quota_accounts: true }
   }
 
-  fn logs(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
-    Ok(self.log_paths()?.into_iter().map(|path| (path, ACCOUNT.to_string())).collect())
+  fn logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    let mut logs = Vec::new();
+    for login in logins::all(cfg, &self.codex_home) {
+      let account = if login.is_default() { ACCOUNT.to_string() } else { login.label };
+      logs.extend(Self::log_paths(&login.home)?.into_iter().map(|path| (path, account.clone())));
+    }
+    Ok(logs)
   }
 
   fn read(
@@ -70,15 +77,37 @@ impl UsageSourceImpl for CodexLogs {
     account: &str,
     _previous: Option<&str>,
   ) -> anyhow::Result<(String, Vec<UsageRecord>)> {
-    read_rollout(&self.codex_home, path, account)
+    // The home is the directory that holds the `sessions` tree the file sits in.
+    let home = path
+      .ancestors()
+      .find(|ancestor| ancestor.ends_with(super::rollout::CODEX_SESSIONS_DIR_NAME))
+      .and_then(Path::parent)
+      .unwrap_or(&self.codex_home);
+    read_rollout(home, path, account)
   }
 
-  fn live_cli_sessions(&self) -> anyhow::Result<HashSet<String>> {
-    self.log_paths()?.iter().map(|path| session_id(path, &self.codex_home)).collect()
+  fn live_cli_sessions(&self, cfg: &CharlieBotConfig) -> anyhow::Result<HashSet<String>> {
+    let mut sessions = HashSet::new();
+    for login in logins::all(cfg, &self.codex_home) {
+      for path in Self::log_paths(&login.home)? {
+        sessions.insert(session_id(&path, &login.home)?);
+      }
+    }
+    Ok(sessions)
   }
 
-  fn quota_accounts(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    Ok(vec![Arc::clone(&self.quota)])
+  fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
+    let mut known = self.quota.lock().expect("the codex quota accounts are not poisoned");
+    Ok(
+      logins::all(cfg, &self.codex_home)
+        .into_iter()
+        .map(|login| {
+          Arc::clone(known.entry(login).or_insert_with_key(|login| {
+            Arc::new(PanelAccount(CodexQuotaAccount::for_login(&login.label, &login.home)))
+          }))
+        })
+        .collect(),
+    )
   }
 }
 

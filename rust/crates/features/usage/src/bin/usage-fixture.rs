@@ -37,7 +37,7 @@ impl UsageSourceImpl for FixtureSource {
     bail!("fixture source has no log files: {}", path.display())
   }
 
-  fn live_cli_sessions(&self) -> anyhow::Result<HashSet<String>> {
+  fn live_cli_sessions(&self, _config: &CharlieBotConfig) -> anyhow::Result<HashSet<String>> {
     if !self.codex_rule {
       bail!("fixture source does not declare live_cli_sessions");
     }

@@ -40,9 +40,9 @@ enum Layout {
 impl Layout {
   /// The layout `root` holds. A Claude root sits under a Claude config directory: `.claude`, or an account directory
   /// such as `.claude-work` that the `~/.claude*` pattern reaches. A charlie-code or codex root is the `sessions`
-  /// directory of its own home directory: charlie-code's `.charlie-code`, or codex's `.codex`. Any other root has no
-  /// known layout, so a run that names it fails.
-  fn of(root: &Path) -> Result<Self> {
+  /// directory of its own home directory: charlie-code's `.charlie-code`, codex's `.codex` or one of `codex_homes`.
+  /// Any other root has no known layout, so a run that names it fails.
+  fn of(root: &Path, codex_homes: &[PathBuf]) -> Result<Self> {
     let names: Vec<&str> =
       root.components().filter_map(|component| component.as_os_str().to_str()).collect();
     if names.iter().any(|name| name.starts_with(CLAUDE_CONFIG_DIR_NAME)) {
@@ -53,7 +53,7 @@ impl Layout {
       if home == Some(CHARLIE_CODE_HOME_DIR_NAME) {
         return Ok(Self::CharlieCode);
       }
-      if home == Some(CODEX_HOME_DIR_NAME) {
+      if home == Some(CODEX_HOME_DIR_NAME) || codex_homes.iter().any(|dir| dir == parent) {
         return Ok(Self::Codex);
       }
     }
@@ -91,7 +91,7 @@ pub(super) fn select(
   let mut kept = Vec::new();
   for configured in keys::roots(class, settings)? {
     for root in matching_roots(&expanded(configured))? {
-      let layout = Layout::of(&root)?;
+      let layout = Layout::of(&root, &inputs.codex_homes)?;
       let real_root = paths::realpath(&root);
       for members in unit_members(layout, &root, &real_root, protected)?.into_values() {
         if deadline.expired() {

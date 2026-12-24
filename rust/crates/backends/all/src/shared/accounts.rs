@@ -1,7 +1,7 @@
 //! The account provider of a backend whose type has one login, `main`: the host's own login for that backend.
 //!
 //! A provider names its login's quota bucket and reads the login's usage windows. Those two parts differ per backend,
-//! so a backend supplies them as `SingleLoginHooks`; the account provider around them is the same for all four.
+//! so a backend supplies them as `SingleLoginHooks`; the account provider around them is the same for each.
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;

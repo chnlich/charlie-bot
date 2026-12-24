@@ -386,6 +386,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
   fn holds_native_conversation(
     &self,
     cfg: &CharlieBotConfig,
+    _option: &BackendOption,
     native_id: &str,
   ) -> anyhow::Result<bool> {
     // A pooled login holds the transcript a resumed session moves onto its option's login, so any login's copy keeps

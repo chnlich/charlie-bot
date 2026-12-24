@@ -9,15 +9,14 @@ use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, Usag
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
 use crate::drivers::codex::REVIEW_VIEWS;
-use crate::drivers::codex::account_provider::CodexLogin;
+use crate::drivers::codex::account_provider::CodexAccounts;
 use crate::drivers::codex::factory::CodexFactory;
 use crate::drivers::codex::host::{CodexHost, codex_home};
 use crate::drivers::codex::lifecycle::CodexLifecycle;
+use crate::drivers::codex::logins;
 use crate::drivers::codex::options;
 use crate::drivers::codex::resolver;
-use crate::drivers::codex::rollout;
 use crate::drivers::codex::usage_logs::{CodexLogs, USAGE_SOURCE};
-use crate::shared::accounts::SingleLoginProvider;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The package label the composition list registers this backend's package under.
@@ -31,7 +30,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Result<(), HookError> {
-  let sessions_dir = codex_home(host).join(rollout::CODEX_SESSIONS_DIR_NAME);
+  registry.config_check("check_codex_option_accounts", logins::check_option_accounts)?;
   let codex_home_dir = codex_home(host);
   register_type(
     registry,
@@ -49,9 +48,9 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
       option_model: |fields| options::parse(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(CodexFactory::new(host.clone())),
-      lifecycle: Some(Arc::new(CodexLifecycle::new(sessions_dir.clone()))),
+      lifecycle: Some(Arc::new(CodexLifecycle::new(codex_home(host)))),
       translate_fallback: false,
-      account_provider: Some(Arc::new(SingleLoginProvider::new(CodexLogin::new(sessions_dir)))),
+      account_provider: Some(Arc::new(CodexAccounts::new(codex_home(host)))),
       usage_resolver: Some(Arc::new(move |usage_host| {
         resolver::usage_resolver(codex_home_dir.clone(), usage_host)
       })),

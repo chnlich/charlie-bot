@@ -51,6 +51,7 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "rate limit",
   "usage limit",
   "budget has been exceeded",
+  "hit your spend cap",
   "reached free model rate limit",
   "quota reached",
 ];

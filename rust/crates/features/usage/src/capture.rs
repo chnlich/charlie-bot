@@ -420,7 +420,7 @@ fn thread_records(
       ids.insert(session);
     }
   }
-  if !admitted(verdict, source, &ids, live)? {
+  if !admitted(verdict, source, &ids, live, config)? {
     return Ok(Vec::new());
   }
   let model = thread_row_model(&metadata, config, registry, &backend)?;
@@ -549,7 +549,7 @@ fn run_record(
   let (in_fresh, cache_write, cache_read, output, kind, sessions) =
     if let Some((input, write, read, output)) = crate::acp_capture::run_counts(path, objects)? {
       let ids = run_session_ids(objects, metadata)?;
-      if !admitted(verdict, source, &ids, live)? {
+      if !admitted(verdict, source, &ids, live, config)? {
         return Ok(None);
       }
       let kind = if verdict == Verdict::Native { RecordKind::Native } else { RecordKind::Fallback };
@@ -588,7 +588,7 @@ fn run_record(
             return Ok(None);
           };
           let ids = run_session_ids(objects, metadata)?;
-          if !admitted(verdict, source, &ids, live)? {
+          if !admitted(verdict, source, &ids, live, config)? {
             return Ok(None);
           }
           (in_fresh, Count::Int(0), cache_read, output, RecordKind::Fallback, sorted_ids(&ids))
@@ -602,7 +602,7 @@ fn run_record(
           cache_write_1h =
             cache_write_1h_of_counts(usage, cache_write, &format!("{RUN_PREFIX}{id}"))?;
           let ids = run_session_ids(objects, metadata)?;
-          if !admitted(verdict, source, &ids, live)? {
+          if !admitted(verdict, source, &ids, live, config)? {
             return Ok(None);
           }
           (in_fresh, cache_write, cache_read, output, RecordKind::Fallback, sorted_ids(&ids))

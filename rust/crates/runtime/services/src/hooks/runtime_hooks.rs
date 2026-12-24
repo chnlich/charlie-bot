@@ -830,6 +830,7 @@ pub trait BackendLifecycle: Send + Sync {
   fn holds_native_conversation(
     &self,
     _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
     _native_id: &str,
   ) -> anyhow::Result<bool> {
     Ok(true)

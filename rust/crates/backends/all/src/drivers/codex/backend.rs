@@ -94,6 +94,8 @@ pub struct CodexBackend {
   model_reasoning_effort: String,
   model_auto_compact_token_limit: Option<i64>,
   user_local_bin: String,
+  /// The `CODEX_HOME` of the option's `accounts.codex` login; `None` leaves the child environment's own.
+  login_home: Option<PathBuf>,
   cgroup_session_id: Option<String>,
   cgroup_config: SessionCgroupConfig,
   extra_flags: Vec<String>,
@@ -113,6 +115,7 @@ impl CodexBackend {
     user_local_bin: &Path,
     model: &str,
     options: &CodexOptions,
+    login_home: Option<PathBuf>,
     launch: LaunchArgs,
     cgroup_config: SessionCgroupConfig,
   ) -> anyhow::Result<CliBackend<Self>> {
@@ -141,6 +144,7 @@ impl CodexBackend {
           .unwrap_or_else(|| "xhigh".to_string()),
         model_auto_compact_token_limit: options.model_auto_compact_token_limit,
         user_local_bin: user_local_bin.to_string_lossy().into_owned(),
+        login_home,
         cgroup_session_id: launch.cgroup_session_id,
         cgroup_config,
         extra_flags: launch.extra_flags,
@@ -247,9 +251,15 @@ impl CodexBackend {
     Ok(command)
   }
 
-  fn prepare_env(&self, mut env: Env) -> Env {
+  fn prepare_env(&self, mut env: Env) -> anyhow::Result<Env> {
     prepend_path_dir(&mut env, &self.user_local_bin);
-    env
+    if let Some(home) = &self.login_home {
+      let home = home
+        .to_str()
+        .with_context(|| format!("the Codex home {} is not valid Unicode", home.display()))?;
+      env.insert(CODEX_HOME_ENV.to_string(), home.to_string());
+    }
+    Ok(env)
   }
 
   /// Writes the Codex profile under the child environment's CODEX_HOME so `--profile` reads the full instructions.
@@ -306,7 +316,7 @@ impl CodexBackend {
     let framed = frame_system_prompt(system, prompt);
     // The one-shot runs codex with its shell tools, so it takes the runner's spawn check: `prepare_env` puts the
     // user's `~/.local/bin` first, where the personal gh lives.
-    let mut env = self.prepare_env(base_env.clone());
+    let mut env = self.prepare_env(base_env.clone())?;
     gh_wrapper::require_gh_wrapper(&mut env)?;
     // The one-shot starts in an empty directory, so codex reads no AGENTS.md of the caller's directory.
     let work_dir = one_shot_dir()?;
@@ -389,7 +399,7 @@ impl CliDriver for CodexBackend {
   }
 
   fn child_env(&self, env: Env) -> anyhow::Result<Env> {
-    let env = CodexBackend::prepare_env(self, env);
+    let env = CodexBackend::prepare_env(self, env)?;
     self.prepare_instructions_profile(&env)?;
     Ok(env)
   }
@@ -551,6 +561,7 @@ mod tests {
       local_bin,
       "gpt-5.5",
       &CodexOptions::default(),
+      None,
       launch,
       SessionCgroupConfig::disabled(),
     )
@@ -801,6 +812,7 @@ mod tests {
       Path::new("/synthetic/home/.local/bin"),
       "gpt-5.5",
       &CodexOptions::default(),
+      None,
       over_budget,
       SessionCgroupConfig::disabled(),
     ) {

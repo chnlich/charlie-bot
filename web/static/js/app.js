@@ -162,7 +162,6 @@ function initPage() {
     }
   });
 
-  resumeThinkingIfMidThought();
   ensureActiveSessionViewPolling();
 
   // SPA back/forward navigation

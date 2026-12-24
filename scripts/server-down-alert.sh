@@ -30,14 +30,16 @@
 # finds every reason to send takes a flock on the log directory for its two looks and its post.
 #
 # The message is one English direct message with the user's mention: that the server stopped
-# unexpectedly and is not running, the time of the stop in the host's zone (the exit line's time, else
-# the log's last write), and a paste-safe command that starts it, offered for the case the server is
-# still down — after a dead user manager the next login starts it through the boot unit. The command
-# creates the charliebot tmux session or a window in it and types the launcher into the pane it
-# made only, so it never types into a pane that already exists, and the pane's shell outlives the server
-# as scripts/switch-server.sh needs. It is no boot-unit start, which does nothing while the tmux session
-# exists. The post goes through `charliebot slack request --token bot` of the current release and also
-# goes out when config.yaml does not parse, since the post needs no config read.
+# unexpectedly and is not running, the time of the stop — the judged log's last write, which the
+# launcher's exit line is — shown in the zone the script runs in, with the zone's name, and a
+# paste-safe command that starts it, offered for the case the server is still down — after a dead
+# user manager the next login starts it through the boot unit. A `TZ=<zone>` before the script in
+# the crontab line chooses the zone shown. The command creates the charliebot tmux session or a
+# window in it and types the launcher into the pane it made only, so it never types into a pane
+# that already exists, and the pane's shell outlives the server as scripts/switch-server.sh needs.
+# It is no boot-unit start, which does nothing while the tmux session exists. The post goes
+# through `charliebot slack request --token bot` of the current release and also goes out when
+# config.yaml does not parse, since the post needs no config read.
 #
 # After a post that succeeds the script appends its mark line to the judged log, so one stop gets
 # one message; the next start writes a new log. A failed post writes no mark, so the next minute tries
@@ -151,16 +153,9 @@ down() {
   host_up
 }
 
-# stop_time LOG: the epoch of the stop — the exit line's time, else the log's last write.
+# stop_time LOG: the epoch of the stop — the log's last write, which the launcher's exit line is.
+# The exit line's time names no zone, so the write's instant is the stop's whatever zone each side runs in.
 stop_time() {
-  local line epoch
-  line="$(grep -a '^[0-9-]* [0-9:.]* launcher: server exited rc=' "$1" | tail -n 1)"
-  if [ -n "$line" ]; then
-    epoch="$(date -d "${line%% launcher:*}" +%s 2> /dev/null)" && {
-      printf '%s' "$epoch"
-      return
-    }
-  fi
   stat -c %Y "$1"
 }
 

@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, copy_file, write_executable};
-use chrono::{DateTime, Local};
+use chrono::DateTime;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
@@ -76,6 +76,7 @@ impl World {
       ("CHARLIEBOT_RELEASE_LOCK", sandbox.root().join("release.lock").display().to_string()),
       ("CHARLIEBOT_SERVER_DOWN_ALERT_GAP_S", "2".to_string()),
       ("CHARLIEBOT_SERVER_DOWN_ALERT_UPTIME_FILE", uptime.display().to_string()),
+      ("TZ", "UTC".to_string()),
     ] {
       env.insert(name.to_string(), value);
     }
@@ -111,11 +112,24 @@ impl World {
     fs::write(self.logs.join(name), format!("{head}{tail}")).expect("the server log");
   }
 
+  /// A server log whose last write is `written`: the instant a stop's time names.
+  fn server_log_at(&self, name: &str, tail: &str, written: SystemTime) {
+    self.server_log(name, tail);
+    fs::File::options()
+      .write(true)
+      .open(self.logs.join(name))
+      .expect("the server log")
+      .set_modified(written)
+      .expect("the log's last write");
+  }
+
   /// The stopped server's log `server_20260101_000000.log` with the launcher's exit line for `rc`.
+  /// The exit line's own time is not the stop's: the log's last write, four seconds on, is.
   fn stopped_log(&self, rc: u32) {
-    self.server_log(
+    self.server_log_at(
       "server_20260101_000000.log",
       &format!("2026-01-01 00:00:05.000 launcher: server exited rc={rc}\n"),
+      at("2026-01-01T00:00:09Z"),
     );
   }
 
@@ -196,6 +210,12 @@ impl Drop for Group {
   }
 }
 
+/// `text`'s instant as a `SystemTime`, for a log's last write.
+fn at(text: &str) -> SystemTime {
+  let epoch = DateTime::parse_from_rfc3339(text).expect("the fixture instant").timestamp();
+  SystemTime::UNIX_EPOCH + Duration::from_secs(epoch as u64)
+}
+
 fn lock_is_free(path: &Path, env: &Env) -> bool {
   let mut command = harness::command("flock", env);
   command.arg("-n").arg(path).arg("true");
@@ -242,7 +262,7 @@ fn a_stop_with_an_exit_line_or_none_gives_one_message() {
     let world = World::new();
     world.stopped_log(rc);
     world.run_ok();
-    assert_one_message(&world, "2026-01-01 00:00:05");
+    assert_one_message(&world, "2026-01-01 00:00:09");
   }
 
   // No exit line: the stop's time is the log's last write.
@@ -256,11 +276,31 @@ fn a_stop_with_an_exit_line_or_none_gives_one_message() {
     .as_secs();
   let stop = DateTime::from_timestamp(mtime as i64, 0)
     .expect("the mtime")
-    .with_timezone(&Local)
     .format("%Y-%m-%d %H:%M:%S")
     .to_string();
   world.run_ok();
   assert_one_message(&world, &stop);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_stop_time_is_the_true_instant_in_any_zone() {
+  // The launcher's exit line carries no zone: the launcher wrote "2026-01-01 16:13:13" in its pane's
+  // America/Los_Angeles, the true instant is 2026-01-02 00:13:13 UTC, and the log's last write names
+  // it. The zone the script runs in chooses only how the message shows the instant.
+  for (zone, shown) in
+    [("UTC", "2026-01-02 00:13:13 UTC"), ("America/Los_Angeles", "2026-01-01 16:13:13 PST")]
+  {
+    let mut world = World::new();
+    world.server_log_at(
+      "server_20260101_000000.log",
+      "2026-01-01 16:13:13.000 launcher: server exited rc=143\n",
+      at("2026-01-02T00:13:13Z"),
+    );
+    world.env.insert("TZ".to_string(), zone.to_string());
+    world.run_ok();
+    assert_one_message(&world, shown);
+  }
 }
 
 #[test]
@@ -391,17 +431,18 @@ fn a_refused_launch_log_is_not_the_judged_log() {
   world.stopped_log(143);
   world.refused_log("server_20260102_000000.log");
   world.run_ok();
-  assert_one_message(&world, "2026-01-01 00:00:05");
+  assert_one_message(&world, "2026-01-01 00:00:09");
   assert!(!world.posts().contains("2026-01-02"), "{}", world.posts());
 
   // A newest log that ends rc=3 without the refusal line is no refused launch: one message.
   let world = World::new();
-  world.server_log(
+  world.server_log_at(
     "server_20260101_000000.log",
     "2026-01-01 00:00:05.000 launcher: server exited rc=3\n",
+    at("2026-01-01T00:00:09Z"),
   );
   world.run_ok();
-  assert_one_message(&world, "2026-01-01 00:00:05");
+  assert_one_message(&world, "2026-01-01 00:00:09");
 }
 
 #[test]

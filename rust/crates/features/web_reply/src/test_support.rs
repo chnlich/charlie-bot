@@ -26,7 +26,7 @@ use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use charliebot_services::memory_hooks::{MemoryEntriesReader, MemoryEntryView};
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
-use charliebot_services::{FeatureContext, HookError, RuntimeHooks, test_home};
+use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::{ChatEvent, Store};
@@ -546,7 +546,7 @@ impl Home {
     if let Some(gate) = gate {
       registry.set_colleague_gate(gate).expect("the colleague gate installs once");
     }
-    let triggers = charliebot_services::Late::default();
+    let triggers = Late::default();
     registry
       .install_package("runtime.triggers", |hooks| charliebot_triggers::register(hooks, &triggers))
       .unwrap();

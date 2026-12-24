@@ -35,7 +35,7 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
   registry.config_section(config::section())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
-      owner: "discord",
+      owner: config::NAME,
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
       fields: [THREAD_SLOT.origin_field]
@@ -45,11 +45,11 @@ pub fn register(registry: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<
     },
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
-  registry.thread_origin_field("discord", THREAD_SLOT.origin_field)?;
+  registry.thread_origin_field(config::NAME, THREAD_SLOT.origin_field)?;
   registry.listener_platform(
-    "discord",
+    config::NAME,
     Arc::new(ChannelListenerHook::<DiscordDriver>::new(handles.clone())),
   )?;
   registry
-    .turn_contribution("discord", Arc::new(ChannelTurn::<DiscordDriver>::new(handles.clone())))
+    .turn_contribution(config::NAME, Arc::new(ChannelTurn::<DiscordDriver>::new(handles.clone())))
 }

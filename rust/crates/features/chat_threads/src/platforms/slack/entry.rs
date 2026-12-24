@@ -43,11 +43,11 @@ pub(crate) fn register_with_owner_dm(
   registry.service(Arc::new(ChannelService::<SlackDriver>::new(handles.clone())))?;
   let api_handles = handles.clone();
   registry.router(move |_| api::routes(&api_handles.get()), api::matches)?;
-  registry.draft_platform("slack", draft::platform_factory())?;
+  registry.draft_platform(config::NAME, draft::platform_factory())?;
   registry.config_section(config::section())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
-      owner: "slack",
+      owner: config::NAME,
       on: MetadataFile::Session,
       after: Some(SUCCESSOR_SESSION_ID),
       fields: [THREAD_SLOT.origin_field]
@@ -57,13 +57,13 @@ pub(crate) fn register_with_owner_dm(
     },
     |values| validate_thread_slot(values, &THREAD_SLOT),
   )?;
-  registry.thread_origin_field("slack", THREAD_SLOT.origin_field)?;
+  registry.thread_origin_field(config::NAME, THREAD_SLOT.origin_field)?;
   registry.listener_platform(
-    "slack",
+    config::NAME,
     Arc::new(ChannelListenerHook::<SlackDriver>::new(handles.clone())),
   )?;
   registry
-    .turn_contribution("slack", Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
+    .turn_contribution(config::NAME, Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)
 }

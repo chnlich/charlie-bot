@@ -71,7 +71,7 @@ pub fn auto_send_places(cfg: &CharlieBotConfig) -> Vec<Place> {
 }
 
 /// The name of the registered `slack:` config section, and of the `slack` section of `credentials.yaml`.
-pub(crate) const NAME: &str = "slack";
+pub(crate) const NAME: &str = charliebot_core::event_types::SLACK_PLATFORM_KEY;
 
 /// The `slack` credential field of the app-level token, which Socket Mode connects with.
 pub(crate) const APP_TOKEN_FIELD: &str = "app_token";

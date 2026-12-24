@@ -32,7 +32,7 @@ pub const FOLLOW_TRIGGER_PREFIX: &str = "discord-thread-follow";
 /// The Discord platform as the shared contract reads it.
 pub const DISCORD: ThreadPlatform = ThreadPlatform {
   mention_form: discord_mention,
-  name: "discord",
+  name: config::NAME,
   display_name: "Discord",
   reply_event_type: crate::platforms::discord::event_types::DISCORD_REPLY,
   ack_event_type: crate::platforms::discord::event_types::DISCORD_ACK,

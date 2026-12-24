@@ -30,6 +30,7 @@ use super::policy::{
 use super::posts;
 use super::row::{RowOf, asker_name, write_row};
 use super::unread;
+use crate::platforms::slack::config::NAME;
 
 /// The news a trigger's burst adds to the run, or None when the run leaves the burst alone. `known` is the session log as
 /// the run began; a record it holds is never lost, so a skip made on it is safe. What the run itself reads or writes is
@@ -260,7 +261,7 @@ async fn register_and_send(
       run.features,
       NewDraft {
         session_id: run.session.to_string(),
-        platform: "slack".to_string(),
+        platform: NAME.to_string(),
         target: json!({
           "channel": burst.channel,
           "thread": burst.last.thread_ts.map(|thread| thread.to_string()),

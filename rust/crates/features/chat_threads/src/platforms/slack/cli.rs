@@ -156,7 +156,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     SlackCommand::Reply(args) => reply(&args, host),
     SlackCommand::Ack(args) => ack(&args),
     SlackCommand::Listen(args) => {
-      listen::listen("slack", &args.link, args.move_place, args.session.as_deref())
+      listen::listen(slack_config::NAME, &args.link, args.move_place, args.session.as_deref())
     }
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
@@ -172,7 +172,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let answers = answers_of(args.answers.as_deref(), &body)?;
   cold_read_draft_card::register_draft(
     host,
-    "slack",
+    slack_config::NAME,
     target,
     body,
     args.replaces.as_deref(),
@@ -200,7 +200,8 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
 
 fn run_request(args: &RequestCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
-  let home_dir = home::charliebot_home_dir().map_err(|_| unavailable("slack", kind.key(), None))?;
+  let home_dir =
+    home::charliebot_home_dir().map_err(|_| unavailable(slack_config::NAME, kind.key(), None))?;
   run_request_at(&home_dir, args, headers::caller_session().is_some())
 }
 
@@ -212,10 +213,10 @@ pub(super) fn run_request_at(
 ) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token =
-    token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
+  let token = token::token(home_dir, kind)
+    .map_err(|_| unavailable(slack_config::NAME, kind.key(), Some(&path)))?;
   if token.trim().is_empty() {
-    return Err(unavailable("slack", kind.key(), Some(&path)));
+    return Err(unavailable(slack_config::NAME, kind.key(), Some(&path)));
   }
   let body = execute_request(home_dir, &args.request, kind, &token, from_session)?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
@@ -273,17 +274,18 @@ fn execute_request(
 
 fn run_download(args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
-  let home_dir = home::charliebot_home_dir().map_err(|_| unavailable("slack", kind.key(), None))?;
+  let home_dir =
+    home::charliebot_home_dir().map_err(|_| unavailable(slack_config::NAME, kind.key(), None))?;
   run_download_at(&home_dir, args)
 }
 
 fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token =
-    token::token(home_dir, kind).map_err(|_| unavailable("slack", kind.key(), Some(&path)))?;
+  let token = token::token(home_dir, kind)
+    .map_err(|_| unavailable(slack_config::NAME, kind.key(), Some(&path)))?;
   if token.trim().is_empty() {
-    return Err(unavailable("slack", kind.key(), Some(&path)));
+    return Err(unavailable(slack_config::NAME, kind.key(), Some(&path)));
   }
   token::admit_download(kind, &args.url)?;
   let bytes = download::download(&args.url, &args.output, kind, &token)?;

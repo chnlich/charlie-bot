@@ -23,7 +23,6 @@ pub(crate) const SEEK_PAGE_MAX: usize = 16_384;
 /// payloads, thinking and long bodies cannot change either answer, so `content` keeps its head only.
 const MESSAGE_FIELDS: &[&str] =
   &["role", event_types::EVENT_INDEX, RECEIVED_INDEX, "platform", "refused_send"];
-const PLATFORM_FIELDS: &[&str] = &["slack", "discord", "feishu"];
 /// `content` is cut here: the row tests read its first few dozen bytes (the error and legacy-line prefixes), and
 /// 512 leaves every prefix test whole while keeping assistant bodies out of the record.
 const CONTENT_KEEP_CHARS: usize = 512;
@@ -332,7 +331,7 @@ fn project_message(message: &Value) -> Value {
       out.insert((*field).to_string(), value.clone());
     }
   }
-  for platform in PLATFORM_FIELDS {
+  for platform in event_types::THREAD_PLATFORM_KEYS {
     match message.get(*platform) {
       Some(Value::Object(block)) => {
         let mut kept = Map::new();

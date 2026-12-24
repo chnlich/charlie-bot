@@ -19,6 +19,7 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Map, json};
 
 use crate::platforms::discord::api::{CHECK_PATH, READ_PATH, REPLY_CHECK_PATH, REPLY_PATH};
+use crate::platforms::discord::config::NAME;
 use crate::thread_reply_cli;
 
 #[derive(Parser)]
@@ -79,7 +80,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     DiscordCommand::Reply(args) => reply(&args, host),
     DiscordCommand::Read(args) => read(&args),
     DiscordCommand::Listen(args) => {
-      listen::listen("discord", &args.link, args.move_place, args.session.as_deref())
+      listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
     }
     DiscordCommand::Check => check(),
   }

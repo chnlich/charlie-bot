@@ -14,7 +14,7 @@ use charliebot_session_api::Handles;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::{colleague_admitted, notify_handler_failure};
-use crate::platforms::slack::config::SlackConfig;
+use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::listener_intake;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 pub use crate::platforms::slack::slack_client::SlackClient;
@@ -37,7 +37,7 @@ pub async fn handle_app_mention(
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let slack_config = config.section::<SlackConfig>("slack");
+  let slack_config = config.section::<SlackConfig>(NAME);
   let user = event.get(USER).and_then(Value::as_str);
   let Some(user) =
     user.filter(|_| event.get("type").and_then(Value::as_str) == Some("app_mention"))

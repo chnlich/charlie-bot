@@ -1079,6 +1079,7 @@ impl World {
       "evidence-copy.sh",
       "live-sample.sh",
       "live-sample-select.sh",
+      "live-sample-select.mjs",
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));
     }

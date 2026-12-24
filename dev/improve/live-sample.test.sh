@@ -141,7 +141,8 @@ run_select "$payload" "$root" ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_L
 check "no eligible session: status 0" [ "$RUN_STATUS" -eq 0 ]
 check "no eligible session: writes empty selection" bash -c '[[ -f $1 && ! -s $1 ]]' _ "$payload/live-sample-select.tsv"
 
-# The 60s bound applies inside the block-doubling loop and writes no selection file.
+# The bound applies inside the one-process scan and writes no selection file. A stub node that sleeps past the
+# bound puts the deadline inside the scan, where the shell version's slow tac did.
 big_select_root=$TMP_ROOT/big-select/sessions
 mkdir -p "$big_select_root/$ID_A/data"
 cat >"$big_select_root/$ID_A/metadata.json" <<'EOF'
@@ -151,26 +152,21 @@ printf '%s\n' '{"id":"h","type":"user","timestamp":"2026-12-12T10:00:00.000000+0
 for ((i = 0; i < 6000; i++)); do
   printf '%s\n' '{"id":"t","type":"run_finished","timestamp":"2026-12-12T11:00:00.000000+00:00","outcome":"success"}'
 done >>"$big_select_root/$ID_A/data/chat_events.jsonl"
-payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
-timeout_status=0
-timeout_err=$(bash -c 'source "$1"; live_sample_latest_human "$2" "$3" "$SECONDS"' _ \
-  "$MODULE" "$big_select_root/$ID_A/data/chat_events.jsonl" "$NOW_12" 2>&1 >/dev/null) || timeout_status=$?
-check "block-loop deadline: status 1" [ "$timeout_status" -eq 1 ]
-check "block-loop deadline: names bound" grep -q 'passed 60 seconds' <<<"$timeout_err"
 slow_bin=$TMP_ROOT/slow-bin
 mkdir -p "$slow_bin"
-cat >"$slow_bin/tac" <<'EOF'
+node_bin=$(command -v node)
+cat >"$slow_bin/node" <<EOF
 #!/usr/bin/env bash
 sleep 1
-exec /usr/bin/tac "$@"
+exec $node_bin "\$@"
 EOF
-chmod +x "$slow_bin/tac"
+chmod +x "$slow_bin/node"
 payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
 run_select "$payload" "$big_select_root" PATH="$slow_bin:$TMP_ROOT/bin:$PATH" \
   ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_12" LIVE_SAMPLE_SELECT_SECONDS=1
-check "selection deadline inside block loop: status 1" [ "$RUN_STATUS" -eq 1 ]
-check "selection deadline inside block loop: names bound" grep -q 'passed 1 seconds' <<<"$RUN_STDERR"
-check "selection deadline inside block loop: writes no file" [ ! -e "$payload/live-sample-select.tsv" ]
+check "selection deadline inside the scan: status 1" [ "$RUN_STATUS" -eq 1 ]
+check "selection deadline inside the scan: names bound" grep -q 'passed 1 seconds' <<<"$RUN_STDERR"
+check "selection deadline inside the scan: writes no file" [ ! -e "$payload/live-sample-select.tsv" ]
 
 # Switch-state and mismatch checks in live-sample.sh.
 launch_absent=$TMP_ROOT/launch-absent
@@ -314,23 +310,32 @@ run_select "$payload" "$broken" ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW
 check "unparseable metadata: status 1" [ "$RUN_STATUS" -eq 1 ]
 check "unparseable metadata: writes no file" [ ! -e "$payload/live-sample-select.tsv" ]
 
-# The backward scan finds a human message that lies beyond the first block, and stops at an older event.
-big=$TMP_ROOT/big-events.jsonl
-printf '%s\n' '{"id":"h","type":"user","timestamp":"2026-12-12T10:00:00.000000+00:00","content":"early"}' >"$big"
+# The backward scan finds a human message that lies beyond the first block, and stops at an event older than the
+# window. One root holds both event logs: session A qualifies through its early human message, and session B's
+# older human message ends its scan, so only A's row is written.
+scan_root=$TMP_ROOT/block-scan/sessions
+mkdir -p "$scan_root/$ID_A/data" "$scan_root/$ID_B/data"
+cat >"$scan_root/$ID_A/metadata.json" <<EOF
+{"id":"$ID_A","name":"scan A","status":"active","updated_at":"2026-12-12T11:45:00.000000Z"}
+EOF
+cat >"$scan_root/$ID_B/metadata.json" <<EOF
+{"id":"$ID_B","name":"scan B","status":"active","updated_at":"2026-12-12T11:45:00.000000Z"}
+EOF
+printf '%s\n' '{"id":"h","type":"user","timestamp":"2026-12-12T10:00:00.000000+00:00","content":"early"}' \
+  >"$scan_root/$ID_A/data/chat_events.jsonl"
 for ((i = 0; i < 6000; i++)); do
   printf '%s\n' '{"id":"t","type":"run_finished","timestamp":"2026-12-12T11:00:00.000000+00:00","outcome":"success"}'
-done >>"$big"
-old=$TMP_ROOT/old-events.jsonl
-printf '%s\n' '{"id":"h","type":"user","timestamp":"2026-12-11T11:00:00.000000+00:00","content":"older"}' >"$old"
+done >>"$scan_root/$ID_A/data/chat_events.jsonl"
+printf '%s\n' '{"id":"h","type":"user","timestamp":"2026-12-11T11:00:00.000000+00:00","content":"older"}' \
+  >"$scan_root/$ID_B/data/chat_events.jsonl"
 for ((i = 0; i < 6000; i++)); do
   printf '%s\n' '{"id":"t","type":"run_finished","timestamp":"2026-12-12T11:00:00.000000+00:00","outcome":"success"}'
-done >>"$old"
-CUTOFF=$(date -u -d 2026-12-11T12:00:00Z +%s)
-E_10=$(date -u -d 2026-12-12T10:00:00Z +%s)
-found=$(bash -c 'source "$1"; live_sample_latest_human "$2" "$3"' _ "$MODULE" "$big" "$CUTOFF")
-check "block scan: finds the human message across blocks" [ "$found" = "$E_10" ]
-older=$(bash -c 'source "$1"; live_sample_latest_human "$2" "$3"' _ "$MODULE" "$old" "$CUTOFF")
-check "block scan: stops at an event older than the window" [ -z "$older" ]
+done >>"$scan_root/$ID_B/data/chat_events.jsonl"
+payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
+run_select "$payload" "$scan_root" ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_12"
+expected=$(printf '%s\t%s' "$ID_A" "$PUBLIC_URL/?session=$ID_A")
+check "block scan: finds the human message across blocks, stops at an older event" \
+  [ "$(<"$payload/live-sample-select.tsv")" = "$expected" ]
 
 if (( failures > 0 )); then
   echo "live-sample tests: $failures failed" >&2

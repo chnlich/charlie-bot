@@ -4,10 +4,10 @@
 # the launch payload: rows of `<session id><TAB><page URL>`. With the switch off it reads nothing and writes nothing.
 #
 # Eligible: a session whose metadata.json has updated_at within the last 24 hours and whose data/chat_events.jsonl has a
-# human message in that window. A human message is an event of type user whose content is a string. The latest one is
-# found by a backward read of chat_events.jsonl (256 KiB first, the span doubling while no decision is found), which
-# stops at the first human message or at the first event older than the window. A directory without metadata.json is no
-# session and is skipped.
+# human message in that window. A human message is an event of type user whose content is a string. live-sample-select.mjs
+# reads every candidate in one process: it parses the records, then scans each chat_events.jsonl backward (256 KiB
+# first, the span doubling while no decision is found), which stops at the first human message or at the first event
+# older than the window. A directory without metadata.json is no session and is skipped.
 #
 # Order: by the latest human message, newest first. With N eligible sessions and H the UTC hour of the launch, the round
 # samples the positions H mod N and (H+1) mod N (one position when N is 1). Each selected session gives its session page,
@@ -39,10 +39,11 @@ live_sample_check_deadline() {
 
 # live_sample_select <payload directory> <sessions root>: write live-sample-select.tsv into the payload when the switch is
 # on (empty when no session is eligible so host3 distinguishes an enabled empty selection from a disabled launcher).
-# Returns 0 when it writes or when the switch is off.
+# Returns 0 when it writes or when the switch is off. live-sample-select.mjs does the candidate scan in one process and
+# exits 3 when the selection reaches its deadline; this function then prints the bound's reason.
 live_sample_select() {
-  local payload=$1 root=$2 status=0 now cutoff hour listing file updated dir id human deadline
-  local found='' public_url tsv='' html row pick n metas
+  local payload=$1 root=$2 status=0 now cutoff hour deadline select_dir node_deadline node_status=0
+  local found='' public_url tsv='' html row pick n
   local -a rows=() picks=()
   live_sample_enabled || status=$?
   if (( status == 1 )); then return 0; fi
@@ -52,28 +53,16 @@ live_sample_select() {
   cutoff=$(( now - LIVE_SAMPLE_WINDOW_SECONDS ))
   hour=$(( (now / 3600) % 24 ))
   live_sample_check_deadline "$deadline" || return 1
-  metas=$(find "$root" -mindepth 2 -maxdepth 2 -name metadata.json) \
-    || { printf 'live-sample-select: cannot read the session records under %s\n' "$root" >&2; return 1; }
+  select_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  node_deadline=$(( $(date +%s) + deadline - SECONDS ))
+  found=$(node "$select_dir/live-sample-select.mjs" "$root" "$cutoff" "$node_deadline" "$LIVE_SAMPLE_BLOCK_BYTES") \
+    || node_status=$?
+  if (( node_status == 3 )); then
+    printf 'live-sample-select: the selection passed %s seconds\n' "$LIVE_SAMPLE_SELECT_SECONDS" >&2
+    return 1
+  fi
+  if (( node_status != 0 )); then return 1; fi
   live_sample_check_deadline "$deadline" || return 1
-  listing=''
-  if [[ -n $metas ]]; then
-    listing=$(printf '%s\n' "$metas" | xargs -d '\n' jq -r '
-      if .updated_at == null then empty
-      else (input_filename) + "\t" + (.updated_at
-        | sub("(\\.[0-9]+)?(Z|\\+00:00)$"; "Z") | fromdateiso8601 | tostring)
-      end') \
-      || { printf 'live-sample-select: cannot parse the session records under %s\n' "$root" >&2; return 1; }
-  fi
-  if [[ -n $listing ]]; then
-    while IFS=$'\t' read -r file updated; do
-      live_sample_check_deadline "$deadline" || return 1
-      (( updated >= cutoff )) || continue
-      dir=${file%/metadata.json}
-      id=${dir##*/}
-      human=$(live_sample_latest_human "$dir/data/chat_events.jsonl" "$cutoff" "$deadline") || return 1
-      if [[ -n $human ]]; then found+="$human"$'\t'"$id"$'\n'; fi
-    done <<<"$listing"
-  fi
   if [[ -n $found ]]; then
     mapfile -t rows < <(printf '%s' "$found" | sort -t$'\t' -k1,1nr -k2,2)
   fi
@@ -98,58 +87,6 @@ live_sample_select() {
   done
   live_sample_check_deadline "$deadline" || return 1
   printf '%s' "$tsv" >"$payload/live-sample-select.tsv"
-}
-
-# live_sample_latest_human <chat_events.jsonl> <cutoff epoch> [deadline SECONDS]: print the epoch of the latest human
-# message when it is inside the window; print nothing when the scan meets an event older than the window first, or finds
-# no human message. The scan reads the file backward. Its first read is the last LIVE_SAMPLE_BLOCK_BYTES bytes; a read
-# with no decision doubles the span, so each read covers the one before it and the reads stay linear in the distance
-# scanned. When deadline is given, checks it before and after each block read inside the loop.
-live_sample_latest_human() {
-  local file=$1 cutoff=$2 deadline=${3:-} size span n verdict
-  [[ -r $file ]] || { printf 'live-sample-select: cannot read %s\n' "$file" >&2; return 1; }
-  size=$(stat -c %s -- "$file") \
-    || { printf 'live-sample-select: cannot stat %s\n' "$file" >&2; return 1; }
-  span=$LIVE_SAMPLE_BLOCK_BYTES
-  while (( size > 0 )); do
-    if [[ -n $deadline ]]; then live_sample_check_deadline "$deadline" || return 1; fi
-    n=$(( span < size ? span : size ))
-    verdict=$(live_sample_scan_tail "$file" "$n" "$size" "$cutoff") \
-      || { printf 'live-sample-select: cannot read %s\n' "$file" >&2; return 1; }
-    if [[ -n $deadline ]]; then live_sample_check_deadline "$deadline" || return 1; fi
-    case $verdict in
-      '') ;;
-      old) return 0 ;;
-      *)
-        printf '%s\n' "${verdict#human }"
-        return 0
-        ;;
-    esac
-    if (( n == size )); then return 0; fi
-    span=$(( span * 2 ))
-  done
-}
-
-# live_sample_scan_tail <file> <bytes> <file size> <cutoff epoch>: print the verdict of the newest decisive line among the
-# last <bytes> bytes: `human <epoch>` for a human message inside the window, `old` for the first event outside it, or
-# nothing. A span that starts inside a line drops that partial first line; the next, larger span reads it again. tac
-# gives the newest line first, and jq stops reading at the first decisive line, so the parse covers only the lines it
-# consumes. tac may stop on SIGPIPE when jq exits, so this function runs without pipefail and checks jq's status.
-live_sample_scan_tail() {
-  local file=$1 bytes=$2 size=$3 cutoff=$4 program
-  local -
-  set +o pipefail
-  program='
-    first(inputs | select(length > 0) | fromjson
-      | {t: (.timestamp | sub("(\\.[0-9]+)?(Z|\\+00:00)$"; "Z") | fromdateiso8601),
-         h: (.type == "user" and (.content | type) == "string")}
-      | select(.h or .t < $cutoff))
-    | if .t < $cutoff then "old" else "human \(.t)" end'
-  if (( bytes < size )); then
-    tail -c "$bytes" -- "$file" | tail -n +2 | tac | jq -Rn -r --argjson cutoff "$cutoff" "$program"
-  else
-    tail -c "$bytes" -- "$file" | tac | jq -Rn -r --argjson cutoff "$cutoff" "$program"
-  fi
 }
 
 # live_sample_latest_html <artifacts directory>: print the absolute path of the newest .html file by mtime; print nothing

@@ -12,6 +12,7 @@ use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{StoreError, StoreResult};
+use time::Duration;
 
 use super::model::TaskExecutionAdapter;
 
@@ -20,7 +21,7 @@ const USE_PRE_LOCK_REPORT_READ: bool = true;
 
 /// How far before the run's start a report's stamp must lie to end the walk: room for a clock that stepped back between
 /// two appends.
-const CLOCK_STEP_ALLOWANCE: time::Duration = time::Duration::minutes(10);
+const CLOCK_STEP_ALLOWANCE: Duration = Duration::minutes(10);
 
 /// What one read of the parent's reports found for one run of a worker.
 pub(super) struct ParentReportRead {

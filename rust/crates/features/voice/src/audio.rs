@@ -149,6 +149,8 @@ impl AudioQueue {
 
 #[cfg(test)]
 mod tests {
+  use std::time::Duration;
+
   use super::*;
 
   #[tokio::test(start_paused = true)]
@@ -158,7 +160,7 @@ mod tests {
     for index in 0..3 {
       assert!(queue.put(frame.clone()).await);
       if index < 2 {
-        tokio::time::advance(std::time::Duration::from_millis(128)).await;
+        tokio::time::advance(Duration::from_millis(128)).await;
       }
     }
     let recorded = [&frame[..], &frame[..2]].concat();

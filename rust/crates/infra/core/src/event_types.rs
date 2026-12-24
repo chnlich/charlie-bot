@@ -123,6 +123,10 @@ pub const NUDGE_OF: &str = "nudge_of";
 /// The key of a thread platform block that holds the id of the message that mentioned the bot. The platform package
 /// writes it, and the shared thread reader reads it.
 pub const MENTION_ID: &str = "mention_id";
+/// The key of a message's platform block that names the sender's role as the server decided it.
+pub const SENDER_ROLE: &str = "sender_role";
+/// The `sender_role` of the operator's own message.
+pub const OPERATOR_SENDER_ROLE: &str = "operator";
 pub const WEB_REPLY: &str = "web_reply";
 pub const WEB_REPLY_NOTICE: &str = "web_reply_notice";
 /// The role of a reply a chat thread received. Its `platform` names the platform and its `content` is the reply.

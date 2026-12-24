@@ -11,13 +11,16 @@ pub struct SessionText<'a> {
   pub text: &'a str,
 }
 
-/// The reply post: the session's text, and the reason a non-default language is kept.
+/// The reply post: the session's text, the reason a non-default language is kept, and whether the reach read answered
+/// `digest`.
 #[derive(Serialize)]
 pub struct ReplyRequest<'a> {
   pub session_id: &'a str,
   pub text: &'a str,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub keep_language: Option<&'a str>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub digest: bool,
 }
 
 /// One cold read's record: the read's name, the backend that answered, and either the text it judged with its answer

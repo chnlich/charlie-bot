@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli_requests::{ColdReadCheck, ReplyRequest, SessionText};
+use crate::reach::REACH_INPUT_FIELD;
 use crate::reply_holds::HELD_BACKEND;
 use crate::reply_probe::ReplyRead;
 use crate::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
@@ -40,10 +41,12 @@ pub(crate) enum Outcome {
 }
 
 /// Runs one submission of the reply `text`. `read` gives the model read of the turn that the unread answer describes;
-/// the server asks for it only in a round that a read must still fill.
+/// the server asks for it only in a round that a read must still fill. `digest_read` reads the reach input that the
+/// server answers with for a reply it judges, and runs only when the submission posts.
 pub(crate) fn run<C: ServerCalls>(
   calls: &C,
   read: &mut impl FnMut(&Value) -> Result<ReplyRead, CliExit>,
+  digest_read: &mut impl FnMut(&str) -> bool,
   session_id: &str,
   text: &str,
   keep_language: Option<&str>,
@@ -78,7 +81,10 @@ pub(crate) fn run<C: ServerCalls>(
       return Ok(Outcome::Held(findings));
     }
   }
-  Ok(Outcome::Posted(calls.post(REPLY_PATH, &ReplyRequest { session_id, text, keep_language })?))
+  let digest =
+    unread_result.get(REACH_INPUT_FIELD).and_then(Value::as_str).is_some_and(digest_read);
+  let request = ReplyRequest { session_id, text, keep_language, digest };
+  Ok(Outcome::Posted(calls.post(REPLY_PATH, &request)?))
 }
 
 /// Records a submission whose read gave no verdict as a round, and returns the error that the submission exits with. A
@@ -205,6 +211,10 @@ mod tests {
   use crate::route_paths::{COLD_READ_CHECK_PATH, REPLY_UNREAD_PATH};
   use crate::test_support::Home;
 
+  fn now_read(_: &str) -> bool {
+    false
+  }
+
   fn posted_replies(home: &Home, session_id: &str) -> Vec<Value> {
     home.events(session_id).into_iter().filter(|event| event["type"] == "web_reply").collect()
   }
@@ -228,7 +238,7 @@ mod tests {
       let calls = InProcess { home: &home, fail_on: None };
 
       for submission in 1..=2 {
-        let error = run(&calls, &mut read, &sid, text, None)
+        let error = run(&calls, &mut read, &mut now_read, &sid, text, None)
           .expect_err("a submission without a verdict fails");
         assert_eq!(error.code, 1, "submission {submission}");
         let message = error.body["error"].as_str().expect("the error names its reason");
@@ -237,8 +247,8 @@ mod tests {
       }
       assert!(posted_replies(&home, &sid).is_empty(), "no reply posts before the third submission");
 
-      let Outcome::Posted(receipt) =
-        run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+      let Outcome::Posted(receipt) = run(&calls, &mut read, &mut now_read, &sid, text, None)
+        .expect("the third submission posts")
       else {
         panic!("the third submission posts, it does not hold on a finding");
       };
@@ -278,7 +288,7 @@ mod tests {
       unreachable!("the check passed its limit before any read")
     };
 
-    let error = run(&calls, &mut read, "session", "The 2-node path is ready.", None)
+    let error = run(&calls, &mut read, &mut now_read, "session", "The 2-node path is ready.", None)
       .expect_err("a check past its limit fails the submission");
 
     assert_eq!(error.code, 1);
@@ -306,7 +316,7 @@ mod tests {
     };
     let calls = InProcess { home: &home, fail_on: Some(COLD_READ_CHECK_PATH) };
 
-    let error = run(&calls, &mut read, &sid, text, None)
+    let error = run(&calls, &mut read, &mut now_read, &sid, text, None)
       .expect_err("an unrecorded round fails the submission");
 
     assert_eq!(error.code, 1);
@@ -336,15 +346,15 @@ mod tests {
     let calls = InProcess { home: &home, fail_on: None };
 
     for submission in 1..=2 {
-      let Outcome::Held(held) =
-        run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
+      let Outcome::Held(held) = run(&calls, &mut read, &mut now_read, &sid, text, None)
+        .expect("a held submission is an outcome")
       else {
         panic!("submission {submission} holds on its finding");
       };
       assert_eq!(held, [finding.to_string()], "submission {submission}");
     }
     let Outcome::Posted(receipt) =
-      run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+      run(&calls, &mut read, &mut now_read, &sid, text, None).expect("the third submission posts")
     else {
       panic!("the third submission posts");
     };
@@ -367,8 +377,8 @@ mod tests {
       |_: &Value| -> Result<ReplyRead, CliExit> { panic!("a code finding holds without a read") };
 
     for submission in 1..=2 {
-      let Outcome::Held(held) =
-        run(&calls, &mut read, &sid, text, None).expect("a held submission is an outcome")
+      let Outcome::Held(held) = run(&calls, &mut read, &mut now_read, &sid, text, None)
+        .expect("a held submission is an outcome")
       else {
         panic!("submission {submission} holds on its code finding");
       };
@@ -379,7 +389,7 @@ mod tests {
       assert_eq!(rounds.len(), submission, "submission {submission} records its round once");
     }
     let Outcome::Posted(receipt) =
-      run(&calls, &mut read, &sid, text, None).expect("the third submission posts")
+      run(&calls, &mut read, &mut now_read, &sid, text, None).expect("the third submission posts")
     else {
       panic!("the third submission posts");
     };

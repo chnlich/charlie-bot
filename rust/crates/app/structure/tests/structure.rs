@@ -2055,9 +2055,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "sender_role",
-    owner: "features/chat_threads",
-    hint: "Use `charliebot_chat_threads::listener::sender_role::SENDER_ROLE`, the platform block's key for the \
-           sender's role.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::SENDER_ROLE`, the platform block's key for the sender's role.",
   },
   OwnerRow {
     name: "tenant_key",

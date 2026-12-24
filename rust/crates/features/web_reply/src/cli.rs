@@ -42,6 +42,7 @@ use crate::cold_read_record;
 use crate::now_claim;
 use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
+use crate::reach::{self, DIGEST_FIELD};
 use crate::remaining_rounds;
 use crate::reply_probe;
 use crate::reply_verb::{self, HttpCalls, Outcome};
@@ -72,6 +73,8 @@ enum WebCommand {
   /// That read also holds on any finding. A held reply posts nothing and exits 3.
   /// A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the third.
   /// Revise and resubmit. A reply posts by its third submission at the latest, also when its read gave no answer.
+  /// A reply that answers no user message and only reports progress is stored for the daily digest, without an
+  /// unread mark.
   Reply(ReplyArgs),
   /// Print this session's For-you layer as plain text
   Dialog(SessionArgs),
@@ -167,7 +170,10 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let text = reply_file_text(&args.file, &session_id)?;
   basis_reply_cli::check(&text)?;
   let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
-  match reply_verb::run(&HttpCalls, &mut read, &session_id, &text, args.keep_language.as_deref())? {
+  let mut digest_read = |input: &str| reach::read_digest(lazy_host, input);
+  let keep_language = args.keep_language.as_deref();
+  match reply_verb::run(&HttpCalls, &mut read, &mut digest_read, &session_id, &text, keep_language)?
+  {
     Outcome::Held(findings) => {
       for finding in &findings {
         println!("FAIL: {finding}");
@@ -188,6 +194,9 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
         println!("Posted with the findings above recorded.");
       }
       print!("{}", json_out::render(&readback, None));
+      if readback.get(DIGEST_FIELD).and_then(Value::as_bool) == Some(true) {
+        println!("Stored for the daily digest; this turn needs no further reply for it.");
+      }
       Ok(())
     }
   }

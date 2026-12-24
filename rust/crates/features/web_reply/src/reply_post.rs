@@ -15,6 +15,7 @@ use charliebot_services::FeatureContext;
 use serde_json::{Value, json};
 
 use crate::post_timing::PostTiming;
+use crate::reach::{self, DIGEST_FIELD};
 use crate::reply::{
   file_link_scan_context, language_check_holds, record_reply_check, refuse_dead_links,
   reply_sha256, require_manager_session, visible_reply_chars,
@@ -37,9 +38,7 @@ pub async fn post_web_reply(
   post_web_reply_with_identity(features, session_id, text, keep_language, None, None).await
 }
 
-/// Record a web reply for one caller request. The post runs as a task of its own, so it stores the reply even when the
-/// caller has disconnected. The caller waits at most `WEB_REPLY_SERVER_LIMIT`; past it, the caller gets a timeout
-/// error, and a retry of the same reply returns the stored receipt.
+#[cfg(test)]
 pub async fn post_web_reply_with_identity(
   features: &Arc<FeatureContext>,
   session_id: &str,
@@ -47,6 +46,22 @@ pub async fn post_web_reply_with_identity(
   keep_language: Option<&str>,
   request_id: Option<&str>,
   run_id: Option<&str>,
+) -> Result<Value, WebReplyError> {
+  post_web_reply_request(features, session_id, text, keep_language, request_id, run_id, false).await
+}
+
+/// Record a web reply for one caller request. The post runs as a task of its own, so it stores the reply even when the
+/// caller has disconnected. The caller waits at most `WEB_REPLY_SERVER_LIMIT`; past it, the caller gets a timeout
+/// error, and a retry of the same reply returns the stored receipt. `for_digest` carries the reach read's answer; the
+/// server stores the reply for the digest only while its records still allow the judgement.
+pub async fn post_web_reply_request(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  text: &str,
+  keep_language: Option<&str>,
+  request_id: Option<&str>,
+  run_id: Option<&str>,
+  for_digest: bool,
 ) -> Result<Value, WebReplyError> {
   let features = Arc::clone(features);
   let session_id = session_id.to_string();
@@ -56,31 +71,35 @@ pub async fn post_web_reply_with_identity(
   let run_id = run_id.map(str::to_string);
   run_bounded(async move {
     let mut timing = PostTiming::start(&session_id);
-    let result = post_phases(
-      &features,
-      &session_id,
-      &text,
-      keep_language.as_deref(),
-      request_id.as_deref(),
-      run_id.as_deref(),
-      &mut timing,
-    )
-    .await;
+    let caller = Caller {
+      keep_language: keep_language.as_deref(),
+      request_id: request_id.as_deref(),
+      run_id: run_id.as_deref(),
+      for_digest,
+    };
+    let result = post_phases(&features, &session_id, &text, caller, &mut timing).await;
     timing.finish(&result);
     result
   })
   .await
 }
 
+/// What the caller of one reply post sent beside the session and the text.
+struct Caller<'a> {
+  keep_language: Option<&'a str>,
+  request_id: Option<&'a str>,
+  run_id: Option<&'a str>,
+  for_digest: bool,
+}
+
 async fn post_phases(
   features: &FeatureContext,
   session_id: &str,
   text: &str,
-  keep_language: Option<&str>,
-  request_id: Option<&str>,
-  run_id: Option<&str>,
+  caller: Caller<'_>,
   timing: &mut PostTiming,
 ) -> Result<Value, WebReplyError> {
+  let Caller { keep_language, request_id, run_id, for_digest } = caller;
   require_manager_session(features, session_id).await?;
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
@@ -132,7 +151,13 @@ async fn post_phases(
     tracing::info!(session = %session_id, chars, "web_reply_held");
     return Err(reply_holds::hold_refusal(&wording));
   };
-  let event = reply_locked::reply_event(
+  // Checked after the snapshot, so a message or status that lands later refuses the append.
+  let for_digest = for_digest
+    && reach::applies(features, session_id).unwrap_or_else(|error| {
+      tracing::warn!(session = %session_id, error = %error, "web_reply_reach_check_failed");
+      false
+    });
+  let mut event = reply_locked::reply_event(
     session_id,
     text,
     chars,
@@ -141,6 +166,9 @@ async fn post_phases(
     request_id,
     run_id,
   );
+  if for_digest {
+    event[WEB_REPLY][DIGEST_FIELD] = json!(true);
+  }
   match reply_locked::check_and_append(
     features, session_id, text, request_id, event, &snapshot, timing,
   )
@@ -150,7 +178,9 @@ async fn post_phases(
       timing.replayed();
       Ok(web_reply_receipt(&existing))
     }
-    LockedOutcome::Posted => posted(features, session_id, chars, &findings, timing).await,
+    LockedOutcome::Posted => {
+      posted(features, session_id, chars, &findings, for_digest, timing).await
+    }
     LockedOutcome::Unreadable => {
       let existing =
         reply_locked::unreadable_replay(features, session_id, text, request_id).await?;
@@ -160,22 +190,28 @@ async fn post_phases(
   }
 }
 
-/// The receipt of a reply that the locked check appended: the session is marked unread, and the
-/// caller gets the count.
+/// The receipt of a reply that the locked check appended: the session is marked unread unless the
+/// reply is stored for the digest, and the caller gets the count.
 async fn posted(
   features: &FeatureContext,
   session_id: &str,
   chars: usize,
   findings: &[String],
+  for_digest: bool,
   timing: &mut PostTiming,
 ) -> Result<Value, WebReplyError> {
-  features.store.mark_unread(session_id).await?;
-  timing.lap("mark_unread");
+  if !for_digest {
+    features.store.mark_unread(session_id).await?;
+    timing.lap("mark_unread");
+  }
   let over_budget = is_over_budget(chars);
-  tracing::info!(session = %session_id, chars, over_budget, "web_reply_posted");
+  tracing::info!(session = %session_id, chars, over_budget, digest = for_digest, "web_reply_posted");
   let mut receipt = json!({"posted": true, "chars": chars, (OVER_BUDGET_FIELD): over_budget});
   if !findings.is_empty() {
     receipt["remaining_findings"] = json!(findings);
+  }
+  if for_digest {
+    receipt[DIGEST_FIELD] = json!(true);
   }
   Ok(receipt)
 }
@@ -193,6 +229,9 @@ fn web_reply_receipt(event: &Value) -> Value {
   });
   if let Some(findings) = reply.get("findings") {
     receipt["remaining_findings"] = findings.clone();
+  }
+  if let Some(digest) = reply.get(DIGEST_FIELD) {
+    receipt[DIGEST_FIELD] = digest.clone();
   }
   receipt
 }

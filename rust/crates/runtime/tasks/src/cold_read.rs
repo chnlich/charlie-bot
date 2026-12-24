@@ -52,6 +52,8 @@ const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
 /// The reply prompt pair under `prompts/cold_read.md`; a draft's cold read reads its system prompt and questions too.
 pub const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
 pub const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
+/// The section under `prompts/cold_read.md` that judges how a web reply reaches the user.
+const REPLY_REACH_SECTION: &str = "reply_reach_system_prompt";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
 pub const NOW_SYSTEM_SECTION: &str = "now_system_prompt";
 pub const NOW_QUESTIONS_SECTION: &str = "now_questions";
@@ -191,6 +193,17 @@ pub fn load_prompt_pair(
     sections[system_section].trim_end_matches('\n').to_string(),
     sections[questions_section].trim_end_matches('\n').to_string(),
   ))
+}
+
+/// The system prompt of the reach read of a web reply, read fresh from `prompts/cold_read.md`.
+pub fn load_reach_question(repo: &RepoRoot) -> anyhow::Result<String> {
+  let sections = spawner_prompt::load_marker_sections(
+    repo,
+    &prompt_path(),
+    &[REPLY_REACH_SECTION],
+    "cold-read",
+  )?;
+  Ok(sections[REPLY_REACH_SECTION].trim_end_matches('\n').to_string())
 }
 
 /// The system prompt and questions for the artifact-page check, read fresh from `prompts/cold_read.md`.
@@ -631,6 +644,13 @@ mod tests {
         .unwrap(),
       ("Now system".to_string(), "Now question".to_string())
     );
+  }
+
+  /// A missing reach section would leave every reply posting with an unread mark, with no error on any page.
+  #[test]
+  fn the_prompt_document_holds_the_reach_section() {
+    let repo = repo_root_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
+    assert!(!load_reach_question(&repo).expect("the reach section loads").is_empty());
   }
 
   /// The registry's rows in order, each with the refusal rule the plan fixes for it.

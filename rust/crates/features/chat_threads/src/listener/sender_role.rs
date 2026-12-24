@@ -7,8 +7,7 @@ use serde_json::Value;
 
 use crate::thread_base::ThreadPlatform;
 
-/// The key of a message's platform block that names the sender's role as the server decided it.
-pub const SENDER_ROLE: &str = "sender_role";
+pub use charliebot_core::event_types::SENDER_ROLE;
 
 /// The key of a platform block that names the bot's own display name on the platform. A block that carries it lets
 /// the turn read `@<name>` as the bot itself, not another member.
@@ -40,7 +39,7 @@ impl SenderRole {
   /// The value the platform block stores.
   pub fn as_str(self) -> &'static str {
     match self {
-      Self::Operator => "operator",
+      Self::Operator => charliebot_core::event_types::OPERATOR_SENDER_ROLE,
       Self::Other => "other",
       Self::Bot => "bot",
     }

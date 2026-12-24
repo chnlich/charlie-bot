@@ -65,13 +65,14 @@ pub async fn post_reply(
   });
   let run_id = claims.map(|claims| claims.run_id.as_str());
   answer(
-    reply_post::post_web_reply_with_identity(
+    reply_post::post_web_reply_request(
       &features,
       &model.session_id,
       &model.text,
       model.keep_language.as_deref(),
       request_id.as_deref(),
       run_id,
+      model.digest,
     )
     .await,
   )
@@ -296,14 +297,16 @@ fn session_id_param(query: &HashMap<String, String>) -> Result<String, Box<Respo
 
 choices!(RecordedName = cold_read::RECORDED_NAMES);
 
-/// The body of `POST /api/internal/web/reply`: the calling session's id, the reply text, and the optional reason for
-/// posting the text past the language check.
+/// The body of `POST /api/internal/web/reply`: the calling session's id, the reply text, the optional reason for
+/// posting the text past the language check, and whether the reach read answered `digest`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyBody {
   session_id: String,
   text: String,
   keep_language: Option<String>,
+  #[serde(default)]
+  digest: bool,
 }
 
 /// The body of `POST /api/internal/web/status` and `POST /api/internal/web/reply/unread`: the calling session's id and

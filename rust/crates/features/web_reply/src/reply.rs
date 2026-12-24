@@ -21,6 +21,7 @@ use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::cold_read_record::{self, CheckRecord};
+use crate::reach;
 use crate::reply_history;
 use crate::reply_holds;
 use crate::reply_probe_inputs;
@@ -216,18 +217,30 @@ pub async fn unread_reply(
   {
     return Ok(json!({ "unread": false, "remaining_findings": [] }));
   }
+  let reach_input = reach::input(features, &meta, text).unwrap_or_else(|error| {
+    tracing::warn!(session = %session_id, error = %error, "web_reply_reach_input_failed");
+    None
+  });
+  let with_reach = |mut answer: Value| {
+    if let Some(input) = &reach_input {
+      answer[reach::REACH_INPUT_FIELD] = json!(input);
+    }
+    answer
+  };
   let digest = reply_sha256(text);
   let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
   let round = match reply_rounds::round_of(&records) {
     Round::Post { findings } => {
-      return Ok(json!({ "unread": false, "remaining_findings": findings }));
+      return Ok(with_reach(json!({ "unread": false, "remaining_findings": findings })));
     }
     Round::Read { round } => round,
   };
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let wording = reply_holds::wording_of(features, text)?;
-  reply_probe_inputs::unread_answer(features, &meta, wording, round).map_err(WebReplyError::Failed)
+  reply_probe_inputs::unread_answer(features, &meta, wording, round)
+    .map(with_reach)
+    .map_err(WebReplyError::Failed)
 }
 
 /// Record one cold read of `text` with its findings.

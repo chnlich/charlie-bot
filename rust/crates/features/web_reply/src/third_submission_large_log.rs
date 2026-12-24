@@ -95,7 +95,7 @@ async fn third_submission_after_two_unanswered_reads(load: bool) {
   };
   for submission in 1..=3 {
     let started = Instant::now();
-    let outcome = run(&calls, &mut read, &sid, "the answer", None);
+    let outcome = run(&calls, &mut read, &mut |_| false, &sid, "the answer", None);
     if submission < 3 {
       assert!(outcome.is_err(), "submission {submission} counts a round and exits with an error");
     } else {

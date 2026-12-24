@@ -430,7 +430,10 @@ mod tests {
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
       .await
       .expect("the third submission");
-    assert_eq!(unread, json!({"unread": false, "remaining_findings": [first, code]}));
+    assert_eq!(
+      (&unread["unread"], &unread["remaining_findings"]),
+      (&json!(false), &json!([first, code]))
+    );
 
     let receipt =
       post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
@@ -683,7 +686,10 @@ mod tests {
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
       .await
       .expect("the third submission");
-    assert_eq!(unread, json!({"unread": false, "remaining_findings": findings}));
+    assert_eq!(
+      (&unread["unread"], &unread["remaining_findings"]),
+      (&json!(false), &json!(findings))
+    );
 
     post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
       .await

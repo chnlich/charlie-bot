@@ -112,6 +112,7 @@ mod tests {
   use charliebot_store::{CreateTask, TaskCaller};
   use futures_util::future::BoxFuture;
   use serde_json::{Map, Value, json};
+  use tempfile::TempDir;
 
   use super::*;
   use crate::listener::place::{split_key, str_field};
@@ -197,7 +198,7 @@ mod tests {
 
   /// A synthetic home with a task node for the session, so a run record can be launched over it.
   struct Home {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     features: Arc<FeatureContext>,
   }
 

@@ -45,6 +45,7 @@ mod tests {
 
   use charliebot_services::RuntimeHooks;
   use charliebot_services::test_home::features_over;
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -58,7 +59,7 @@ mod tests {
 
   /// The feature context over a synthetic home with `config` and `credentials`. The three platform config sections
   /// are registered, as each driver reads its own.
-  fn home_with(config: &str, credentials: &str) -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn home_with(config: &str, credentials: &str) -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     std::fs::write(home.path().join("credentials.yaml"), credentials).unwrap();

@@ -300,7 +300,7 @@ impl<'a> SlotSelector<'a> {
       .expect("the loader accepts only registered backend types");
     Ok(match registration.traits.review_image_reads {
       ReviewImageReads::None => false,
-      ReviewImageReads::ViewImage | ReviewImageReads::ReadTool { per_option: false } => true,
+      ReviewImageReads::ViewImage(_) | ReviewImageReads::ReadTool { per_option: false } => true,
       ReviewImageReads::ReadTool { per_option: true } => flag(
         &option.type_fields,
         &option.backend_type,

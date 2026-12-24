@@ -11,6 +11,7 @@ mod options;
 pub mod pricing;
 mod project_doc;
 pub mod resolver;
+mod review_views;
 mod rollout;
 #[cfg(test)]
 mod tests;
@@ -25,5 +26,6 @@ pub use backend::CodexBackend;
 pub use host::{CodexHost, codex_home};
 pub use options::CodexOptions;
 pub use resolver::{CodexSessionHost, CodexUsageResolver};
+pub use review_views::REVIEW_VIEWS;
 pub use translate::FILE_WRITE;
 pub use usage_logs::{USAGE_SOURCE, session_id};

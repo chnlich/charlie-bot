@@ -2,11 +2,14 @@
 //! `<codex home>/sessions/**/rollout-*.jsonl`.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use std::cmp::Reverse;
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_core::fsutil;
+use charliebot_core::{fsutil, timefmt};
 use memchr::memrchr;
 use serde_json::{Map, Value};
 
@@ -169,6 +172,27 @@ fn walk_error(error: walkdir::Error) -> io::Error {
 /// Whether `name` is a rollout file's name: `rollout-<started>-<thread id>.jsonl`.
 pub fn is_rollout_file(name: &str) -> bool {
   rollout_stem(name).is_some()
+}
+
+/// The newest rollout under `sessions` whose name ends with `thread_id`; `None` when no file does, and when
+/// `sessions` is missing.
+pub fn newest_rollout(sessions: &Path, thread_id: &str) -> anyhow::Result<Option<PathBuf>> {
+  if !sessions.exists() {
+    return Ok(None);
+  }
+  let suffix = format!("{thread_id}.jsonl");
+  let matches = walk_files(sessions, |name| is_rollout_file(name) && name.ends_with(&suffix))
+    .with_context(|| format!("listing rollouts under {}", sessions.display()))?;
+  let mut newest: Vec<(i128, PathBuf)> = matches
+    .into_iter()
+    .map(|path| {
+      let metadata =
+        fs::metadata(&path).with_context(|| format!("statting rollout {}", path.display()))?;
+      Ok((timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()), path))
+    })
+    .collect::<anyhow::Result<_>>()?;
+  newest.sort_by_key(|(mtime, _)| Reverse(*mtime));
+  Ok(newest.into_iter().next().map(|(_, path)| path))
 }
 
 /// The thread id a rollout file's name embeds: the last five dash-separated segments of its stem.

@@ -3,33 +3,24 @@
 //!
 //! A `ReadTool` run writes a raw event stream: each read is a `tool_use` named `Read` in its assistant events, and the
 //! `tool_result` of the same id in its user events. A `ViewImage` run records each view as an `ImageView` item in the
-//! Codex rollout of its thread, a file named for the thread id under the Codex home's `sessions` tree.
+//! Codex rollout of its thread, which the backend type's `ViewImageReader` reads.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{
-  CODEX_EVENT_MSG, IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT,
-  TOOL_USE, TOOL_USE_ID,
+  IS_ERROR, MESSAGE_CONTENT_POINTER, READ_TOOL, TOOL_INPUT_FILE_PATH, TOOL_RESULT, TOOL_USE,
+  TOOL_USE_ID,
 };
-use charliebot_core::home::{
-  CODEX_HOME_ENV, CODEX_ROLLOUT_PREFIX, CODEX_SESSIONS_DIR_NAME, codex_home_dir, process_home_dir,
-};
+use charliebot_core::home::{CODEX_HOME_ENV, codex_home_dir, process_home_dir};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
-use charliebot_services::usage::CODEX_THREAD_STARTED;
 use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use serde_json::Value;
-use url::Url;
 
-/// The payload type of a Codex rollout event that carries one completed item, and the item type that records an image
-/// view.
-const ITEM_COMPLETED: &str = "item_completed";
-const IMAGE_VIEW_ITEM: &str = "ImageView";
 /// Reads the metadata of the review run whose raw record is `record`, from the record's own run directory. Its `backend`
 /// names the backend that ran the review.
 pub fn run_metadata(record: &Path) -> anyhow::Result<RunRecord> {
@@ -69,23 +60,6 @@ pub fn declared_reads_for_round(
   declared_reads(registry, &cfg, backend)
 }
 
-/// The thread id that a Codex record names in its `thread.started` event. The event is written when the run starts, so the
-/// id is readable while the run is still running; the run's metadata gets its `native_session_id` only when it ends.
-fn record_thread_id(record: &Path) -> anyhow::Result<String> {
-  let text = fs::read_to_string(record)
-    .with_context(|| format!("cannot read the review record {}", record.display()))?;
-  for line in text.lines().filter(|line| !line.trim().is_empty()) {
-    let event: Value = serde_json::from_str(line)
-      .with_context(|| format!("a line of the review record {} is not JSON", record.display()))?;
-    if event.get("type").and_then(Value::as_str) == Some(CODEX_THREAD_STARTED) {
-      return event.get("thread_id").and_then(Value::as_str).map(str::to_string).with_context(
-        || format!("the thread.started event of {} names no thread_id", record.display()),
-      );
-    }
-  }
-  bail!("the review record {} holds no thread.started event", record.display())
-}
-
 /// The image paths that the review run in `record` read, as the record writes them. A `ViewImage` run reads the rollout
 /// under the Codex home of the thread that its record's `thread.started` event names.
 pub fn read_paths(format: ReviewImageReads, record: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -105,7 +79,7 @@ fn read_paths_in(
       )
     }
     ReviewImageReads::ReadTool { .. } => claude_read_paths(record),
-    ReviewImageReads::ViewImage => codex_view_paths(codex_home, &record_thread_id(record)?),
+    ReviewImageReads::ViewImage(views) => (views.0)(codex_home, record),
   }
 }
 
@@ -155,82 +129,13 @@ fn claude_read_paths(record: &Path) -> anyhow::Result<Vec<PathBuf>> {
   Ok(reads.into_iter().filter(|(id, _)| succeeded.contains(id)).map(|(_, path)| path).collect())
 }
 
-/// The images that the newest rollout of `thread_id` under `codex_home` records as viewed. A failed view writes no
-/// `ImageView` item, so every item is a successful read.
-fn codex_view_paths(codex_home: &Path, thread_id: &str) -> anyhow::Result<Vec<PathBuf>> {
-  let sessions = codex_home.join(CODEX_SESSIONS_DIR_NAME);
-  let suffix = format!("{thread_id}.jsonl");
-  let mut rollouts = Vec::new();
-  collect_rollouts(&sessions, &suffix, &mut rollouts)?;
-  let newest = rollouts
-    .into_iter()
-    .map(|path| Ok((modified(&path)?, path)))
-    .collect::<anyhow::Result<Vec<(SystemTime, PathBuf)>>>()?
-    .into_iter()
-    .max_by_key(|(time, _)| *time)
-    .with_context(|| {
-      format!("no Codex rollout of thread {thread_id} under {}", sessions.display())
-    })?
-    .1;
-  let text = fs::read_to_string(&newest)
-    .with_context(|| format!("cannot read the rollout {}", newest.display()))?;
-  let mut paths = Vec::new();
-  for line in text.lines().filter(|line| !line.trim().is_empty()) {
-    let event: Value = serde_json::from_str(line)
-      .with_context(|| format!("a line of the rollout {} is not JSON", newest.display()))?;
-    let payload = event.get("payload");
-    let is_view = event.get("type").and_then(Value::as_str) == Some(CODEX_EVENT_MSG)
-      && payload.and_then(|payload| payload.get("type")).and_then(Value::as_str)
-        == Some(ITEM_COMPLETED)
-      && payload.and_then(|payload| payload.pointer("/item/type")).and_then(Value::as_str)
-        == Some(IMAGE_VIEW_ITEM);
-    if !is_view {
-      continue;
-    }
-    let url = payload
-      .and_then(|payload| payload.pointer("/item/path"))
-      .and_then(Value::as_str)
-      .with_context(|| format!("an ImageView item of {} names no path", newest.display()))?;
-    let path = Url::parse(url)
-      .with_context(|| format!("an ImageView path of {} is not a URL: {url}", newest.display()))?
-      .to_file_path()
-      .map_err(|()| {
-        anyhow::anyhow!("an ImageView path of {} is not a file URL: {url}", newest.display())
-      })?;
-    paths.push(path);
-  }
-  Ok(paths)
-}
-
-/// Collects each file under `root` whose name is a rollout's and ends with `suffix`.
-fn collect_rollouts(root: &Path, suffix: &str, found: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-  if !root.is_dir() {
-    return Ok(());
-  }
-  for entry in fs::read_dir(root).with_context(|| format!("cannot list {}", root.display()))? {
-    let path = entry.with_context(|| format!("cannot list {}", root.display()))?.path();
-    if path.is_dir() {
-      collect_rollouts(&path, suffix, found)?;
-    } else if path
-      .file_name()
-      .and_then(|name| name.to_str())
-      .is_some_and(|name| name.starts_with(CODEX_ROLLOUT_PREFIX) && name.ends_with(suffix))
-    {
-      found.push(path);
-    }
-  }
-  Ok(())
-}
-
-fn modified(path: &Path) -> anyhow::Result<SystemTime> {
-  fs::metadata(path)
-    .and_then(|metadata| metadata.modified())
-    .with_context(|| format!("cannot stat {}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
   use std::fs;
+
+  use charliebot_backends::drivers::codex::REVIEW_VIEWS;
+  use charliebot_core::event_types::CODEX_EVENT_MSG;
+  use charliebot_services::usage::CODEX_THREAD_STARTED;
 
   use super::*;
   use crate::web_screenshots::check_review_reads;
@@ -249,7 +154,6 @@ mod tests {
   const CODEX_RUN_METADATA: &str =
     include_str!("../../tests/fixtures/review_reads/codex_run_metadata.json");
 
-  const CODEX_THREAD: &str = "01a26861-85cc-7290-bee1-b3237d236dac";
   const FAILED_VIEW_THREAD: &str = "review-failed-view-test-thread";
   const SYNTHETIC_THREAD: &str = "review-test-thread";
   /// The seven screenshots that the review of run 4777b481 was asked to read, by file name.
@@ -318,8 +222,8 @@ mod tests {
         serde_json::json!({
           "type": CODEX_EVENT_MSG,
           "payload": {
-            "type": ITEM_COMPLETED,
-            "item": {"type": IMAGE_VIEW_ITEM, "path": path.to_string()},
+            "type": "item_completed",
+            "item": {"type": "ImageView", "path": path.to_string()},
           }
         })
         .to_string()
@@ -355,7 +259,7 @@ mod tests {
     );
     let record = codex_record_with_thread(evidence.path(), SYNTHETIC_THREAD);
 
-    let reads = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let reads = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect("the rollout's views are read");
     assert_eq!(reads.len(), 8, "the seven named views and the demo");
 
@@ -377,7 +281,7 @@ mod tests {
       metadata.native_session_id, None,
       "the run has not ended, so its metadata names no session"
     );
-    let reads = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let reads = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect("the record names the rollout's thread");
 
     check_review_reads(&record, &reads, evidence.path(), &named())
@@ -392,7 +296,7 @@ mod tests {
     let home = codex_home_with_rollout(SYNTHETIC_THREAD, &codex_rollout(evidence.path(), &viewed));
     let record = codex_record_with_thread(evidence.path(), SYNTHETIC_THREAD);
 
-    let reads = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let reads = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect("the rollout is read");
     let refusal = check_review_reads(&record, &reads, evidence.path(), &named())
       .expect_err("one view is missing");
@@ -406,7 +310,7 @@ mod tests {
     let record = evidence.path().join("agent.raw.ndjson");
     fs::write(&record, "{\"type\":\"turn.started\"}\n").expect("the record is written");
 
-    let refusal = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let refusal = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect_err("the record names no thread");
     assert!(refusal.to_string().contains("holds no thread.started event"), "{refusal:#}");
   }
@@ -417,7 +321,7 @@ mod tests {
     let record = codex_record_with_thread(evidence.path(), SYNTHETIC_THREAD);
     let home = tempfile::tempdir().expect("temporary directory is available");
 
-    let refusal = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let refusal = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect_err("the record's rollout is missing")
       .to_string();
     assert!(refusal.contains("no Codex rollout of thread review-test-thread"), "{refusal}");
@@ -432,7 +336,7 @@ mod tests {
     );
     let record = codex_record_with_thread(evidence.path(), FAILED_VIEW_THREAD);
 
-    let reads = read_paths_in(ReviewImageReads::ViewImage, &record, home.path())
+    let reads = read_paths_in(ReviewImageReads::ViewImage(REVIEW_VIEWS), &record, home.path())
       .expect("the rollout is read");
     assert!(reads.is_empty(), "a failed view_image writes no ImageView item: {reads:?}");
 
@@ -464,8 +368,6 @@ mod tests {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = dir.path().join("agent.raw.ndjson");
     fs::write(&record, CODEX_RUN_RECORD).expect("the record is written");
-
-    assert_eq!(record_thread_id(&record).expect("the record names its thread"), CODEX_THREAD);
   }
 
   #[test]
@@ -522,7 +424,7 @@ mod tests {
           manual_compact: false,
           compact_hint: None,
           resume_reloads_instructions: true,
-          review_image_reads: ReviewImageReads::ViewImage,
+          review_image_reads: ReviewImageReads::ViewImage(REVIEW_VIEWS),
         },
         option_model: |_| Ok(()),
         factory: Arc::new(NoFactory),
@@ -533,6 +435,6 @@ mod tests {
     let home = tempfile::tempdir().expect("temporary directory is available");
     let format = declared_reads_for_round(&hooks, home.path(), "codex")
       .expect("type resolves without config.yaml");
-    assert_eq!(format, ReviewImageReads::ViewImage);
+    assert_eq!(format, ReviewImageReads::ViewImage(REVIEW_VIEWS));
   }
 }

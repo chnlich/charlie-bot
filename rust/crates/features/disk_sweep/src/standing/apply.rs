@@ -1,9 +1,9 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path (see `process_snapshot`), a
-//! path with a socket or named pipe, a path that changed after the scan, and a path that a guard of the session path removal
-//! hook refuses are kept. An unlinked uv cache file is
-//! removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
+//! path with a socket or named pipe, a path that changed after the scan, a tree that holds another user's directory (unless
+//! the sweep runs as root), and a path that a guard of the session path removal hook refuses are kept. An unlinked uv
+//! cache file is removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
 //! the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
 //! removal is gone, not failed. A failed guard read stops the run at that path, and the paths after it are not run.
 
@@ -35,13 +35,14 @@ use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
-/// process table, the run deadline, the profile home, and the hook that removes a `run_files` path.
+/// process table, the run deadline, the profile home, the effective uid of the sweep, and the hook that removes a `run_files` path.
 pub struct ApplyContext<'a> {
   pub now: DateTime<Utc>,
   pub protected: &'a [PathBuf],
   pub proc_root: &'a Path,
   pub deadline: &'a Deadline,
   pub home: &'a Path,
+  pub uid: u32,
   pub session_remove: Option<SessionPathRemovalFn>,
 }
 
@@ -133,6 +134,11 @@ fn remove(
     && !age::unchanged_longer_than(ctx.now, hours, scan.newest_nanos)
   {
     return Ok((PathResult::Kept("changed".to_string()), 0));
+  }
+  // Only a directory's owner may change its mode, and a removal can fail inside another user's directory, so such a
+  // tree is kept whole: nothing in it is deleted or changes mode. Root (uid 0) has neither limit.
+  if ctx.uid != 0 && scan.has_dir_not_owned_by(ctx.uid) {
+    return Ok((PathResult::Kept("other-owner".to_string()), 0));
   }
   // The uv cache lock is held from the link recheck through the delete, so no uv process links the file in between.
   let _uv_hold = match &item.candidate.uv_cache {

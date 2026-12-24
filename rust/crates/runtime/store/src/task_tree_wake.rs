@@ -59,8 +59,8 @@ impl Store {
   /// does not wait for it.
   #[cfg(any(test, feature = "write-faults"))]
   pub fn with_tree_page_locked_for_test(&self, parent_id: Option<&str>, held: impl FnOnce()) {
-    let page_lock = self.tree_page_locks.of(parent_id);
-    let _guard = page_lock.lock().expect("tree page lock is not poisoned");
+    let arrival = self.tree_page_locks.arrive(parent_id);
+    let _turn = arrival.wait();
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     held();
   }

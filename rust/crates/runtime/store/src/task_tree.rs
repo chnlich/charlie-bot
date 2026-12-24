@@ -24,6 +24,7 @@ use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::model_switch_events;
+use crate::tree_page_locks::PageShape;
 
 use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use crate::event_types::{FileIdentity, SharedChatEvent};
@@ -462,7 +463,7 @@ impl<'a> NodeReads<'a> {
     let activity = match self.store.memoized_activity(session_id, identity, session_gen) {
       Some(activity) => activity,
       None => {
-        let (activity, read_proc) = self.derive_activity(session_id, identity)?;
+        let (activity, read_proc) = self.derive_activity(session_id, identity, session_gen)?;
         self.proc_dependent |= read_proc;
         if !read_proc {
           self.store.memoize_activity(session_id, identity, session_gen, activity.clone());
@@ -481,9 +482,14 @@ impl<'a> NodeReads<'a> {
     &mut self,
     session_id: &str,
     identity: Option<FileIdentity>,
+    records_gen: u64,
   ) -> StoreResult<(TaskTreeActivity, bool)> {
-    let runs = self.store.list_run_records_sync(session_id)?;
-    let facts = if runs.iter().any(|run| run.ended_at.is_none()) {
+    // A record with ended_at is settled: the finish path writes ended_at only after the terminal fact lands.
+    let runs = self
+      .store
+      .unsettled_runs
+      .of(session_id, records_gen, || self.store.list_run_records_sync(session_id))?;
+    let facts = if !runs.is_empty() {
       self.store.run_facts_at(session_id, identity)?
     } else {
       Arc::new(RunFacts::default())
@@ -491,11 +497,7 @@ impl<'a> NodeReads<'a> {
     let mut boot = HostBoot::default();
     let mut running = false;
     let mut waiting = false;
-    for run in &runs {
-      // A record with ended_at is settled: the finish path writes ended_at only after the terminal fact lands.
-      if run.ended_at.is_some() {
-        continue;
-      }
+    for run in runs.iter() {
       // The activity's queued verdict reads the task-open gate below, never a withheld reason.
       match facts.display_state(run, &mut boot, || false)? {
         RunDisplayState::Running => running = true,
@@ -1262,7 +1264,7 @@ impl Store {
   /// therefore paid for the 7,060 it truncated away.
   ///
   /// The rows are computed under the parent's lock in `tree_page_locks`, which serializes that
-  /// parent's page computations. A page whose stored identities all still hold is served without
+  /// parent's page computations and hands a computation's rows to the requests that waited for it. A page whose stored identities all still hold is served without
   /// that lock. A hit reads the store's history-change count alone. It reads the identities only
   /// when a write moved that count.
   pub fn task_tree_page(
@@ -1289,8 +1291,8 @@ impl Store {
       return Ok(page);
     }
     let lock_wait = Lap::start(|probe| &mut probe.tree_rows_lock_wait);
-    let page_lock = self.tree_page_locks.of(parent_id);
-    let _computing = page_lock.lock().expect("tree page lock is not poisoned");
+    let arrival = self.tree_page_locks.arrive(parent_id);
+    let mut turn = arrival.wait();
     drop(lock_wait);
     self.tree_rows_lock_acquisitions.fetch_add(1, Ordering::Relaxed);
     // Another request may have filled the memo while this one waited for the computation lock.
@@ -1298,7 +1300,13 @@ impl Store {
       request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
       return Ok(page);
     }
+    let shape = PageShape { include_archived, after: after_key.clone(), limit };
+    if let Some((rows, has_more)) = turn.shared(&shape, build_id) {
+      request_probe::note(|probe| probe.tree_page_memo_hit = Some(true));
+      return Ok(TaskTreePage { rows, has_more });
+    }
     request_probe::note(|probe| probe.tree_page_memo_hit = Some(false));
+    let started = turn.start();
     let _compute = Lap::start(|probe| &mut probe.page_compute);
     #[cfg(test)]
     {
@@ -1336,12 +1344,13 @@ impl Store {
       rows.push(row);
     }
     request_probe::note(|probe| probe.sessions_visited = Some(reads.identities.len()));
+    let rows = Arc::new(rows);
+    turn.publish(shape, build_id, started, Arc::clone(&rows), has_more);
     // A run record written during the pass leaves the rows a mix of two verdicts. No memo entry names that page.
     if self.records_generation() == records_generation && !reads.proc_dependent {
       let (ids, identity_values): (Vec<String>, Vec<Option<FileIdentity>>) =
         reads.identities_read().into_iter().unzip();
       let paths = Arc::new(history_paths(&ids)?);
-      let rows = Arc::new(rows);
       *self.tree_page_memo.lock().expect("tree page memo mutex is not poisoned") =
         Some(CachedTreePage {
           build_id,
@@ -1357,9 +1366,8 @@ impl Store {
           rows: Arc::clone(&rows),
           has_more,
         });
-      return Ok(TaskTreePage { rows, has_more });
     }
-    Ok(TaskTreePage { rows: Arc::new(rows), has_more })
+    Ok(TaskTreePage { rows, has_more })
   }
 
   /// The child ids a page can return, in order: one more than `limit` names the row that proves `has_more`.

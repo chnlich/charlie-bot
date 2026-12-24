@@ -15,8 +15,8 @@ below the reading threshold the page is short and does not wait.
 | explain | A mechanism, reason or meaning | `artifacts/explain_<slug>_v<n>.html` | A further question gets a new linked page |
 | waiting | A Waiting on you item whose decision needs its own page | `artifacts/waiting_<slug>.html` | The user's answer on the page settles the item |
 
-`skills/plan-approval/SKILL.md` holds the format of understanding pages and plans; each other genre has its template in
-`prompts/`.
+`skills/plan-approval/SKILL.md` holds the format of understanding pages and plans; a waiting page uses the
+blocks of the plan template; each other genre has its template in `prompts/`.
 
 ## Design
 

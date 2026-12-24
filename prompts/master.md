@@ -64,8 +64,6 @@ The status tells a returning reader where the work stands:
   requires), `user_action` (an action or fact only the user has), `review` (a finished product that affects other
   people or cannot be undone), or `read` (a page or document this session handed the user to read).
 Hand over a finished product, such as a page, a document or a pull request in the user's own repository, with a reply.
-When the product is a page or document the user reads, also store one `read` item that links it; a session holds at
-most one `read` item, which links its newest page.
 
 An item belongs to the session that owns it. When your approver is your parent node, the list stays empty: send the parent
 your blockers and approval requests, and it settles or lists them. When your work supersedes another session's item, tell it.
@@ -112,10 +110,11 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
 
 - `$CHARLIEBOT_HOME/LESSONS.md` records incidents. Search it by the error, command or feature name when something fails and
   before a risky step; append each new incident in its format.
-- A requirement that the user states a second time becomes, that day and through an implement task, a rule that its governed
-  stage reads, with a check in the harness. A preference or binding of one user, company, host or cluster lives in the profile
-  home; anything that serves every user lives in the repo. When both could hold, the Goal and the user's earlier choices settle
-  it, and the reply names the choice.
+- A requirement that the user states a second time takes effect that day through an implement task, with a check in the
+  harness. Its text goes in the command or refusal that meets the case, else in the skill that the stage reads. A shared
+  rule file takes it when every run needs it, and the change names the older text it replaces. A preference or binding of
+  one user, company, host or cluster lives in the profile home; anything that serves every user lives in the repo. When
+  both could hold, the Goal and the user's earlier choices settle it, and the reply names the choice.
 
 ## Memory
 

@@ -57,6 +57,9 @@ enum ArtifactCommand {
   /// records the kept read without a cold read.
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
+  ///
+  /// Waiting genre: a page for a draft card holds the full message in one `blockquote` marked `data-nolabel`; the
+  /// label check exempts one content block, so the message's line breaks stay inside it.
   Wrap(WrapArgs),
   /// Write the HTML fragment of a switchable figure from a CSV file of rows
   Chart(ChartArgs),
@@ -541,6 +544,15 @@ mod tests {
   use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
   use charliebot_services::{HookError, RuntimeHooks, StartupStop};
   use charliebot_store::Store;
+
+  /// A shared rule no longer states how a draft card's waiting page marks its message, so this help must.
+  #[test]
+  fn wrap_long_help_states_the_draft_card_markup() {
+    let mut command = ArtifactCli::command();
+    let help = command.find_subcommand_mut("wrap").unwrap().render_long_help().to_string();
+
+    assert!(help.contains("`blockquote` marked `data-nolabel`"), "{help}");
+  }
 
   /// The agent base environment the CLI's composition root builds, so a spawn from this host resolves `gh` to the
   /// wrapper.

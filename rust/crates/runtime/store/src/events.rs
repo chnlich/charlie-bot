@@ -207,6 +207,8 @@ impl Store {
       let live_path = self.chat_events_path(session_id);
       let (value, mut examined) =
         visit_file_facts_between(&live_path, 0, live_end, types, &mut visit)?;
+      #[cfg(test)]
+      self.history_fact_walk_live_bytes.fetch_add(examined, Ordering::Relaxed);
       if value.is_some() {
         return Ok((value, examined));
       }

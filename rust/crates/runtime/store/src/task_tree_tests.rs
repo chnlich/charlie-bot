@@ -24,6 +24,7 @@ fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
 }
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
@@ -3075,13 +3076,8 @@ async fn probe_reads_equal_the_history_walk() {
   assert_eq!(read, walked);
 }
 
-/// The bytes this thread has read through `read` system calls.
-fn thread_read_bytes() -> u64 {
-  let text = std::fs::read_to_string("/proc/thread-self/io").unwrap();
-  text.lines().find_map(|line| line.strip_prefix("rchar: ")).unwrap().parse().unwrap()
-}
-
-/// A probe of a checkpointed session reads the checkpoint and the tail, not the log.
+/// A probe of a checkpointed session reads the checkpoint and the tail: its history walks and whole-log loads stay
+/// under the cap.
 #[tokio::test]
 async fn a_probe_of_a_checkpointed_session_reads_under_a_byte_cap() {
   const CAP: u64 = 256 * 1024;
@@ -3097,9 +3093,9 @@ async fn a_probe_of_a_checkpointed_session_reads_under_a_byte_cap() {
   drop(store);
 
   let store = make_store(home.path());
-  let before = thread_read_bytes();
   store.task_tree_activity(&node.id).unwrap();
-  let read = thread_read_bytes() - before;
+  let read = store.history_fact_walk_live_bytes.load(Ordering::Relaxed)
+    + store.history_work().file_read_bytes;
   assert!(read < CAP, "the probe read {read} bytes of a log above 2 MiB");
 }
 

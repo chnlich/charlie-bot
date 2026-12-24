@@ -1,6 +1,7 @@
 //! A Slack thread reply's pictures: they upload under the bot token, the text and the shared pictures land in the reply's
 //! thread, and a refused picture reaches Slack with no call at all.
 
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +45,7 @@ fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 /// A file that holds a PNG signature and is one byte over Slack's limit. The extra length is sparse, so it takes no disk.
 fn oversize_picture(dir: &Path) -> PathBuf {
   let path = write_file(dir, "oversize.png", PNG_BYTES);
-  std::fs::OpenOptions::new()
+  OpenOptions::new()
     .write(true)
     .open(&path)
     .and_then(|file| file.set_len(MAX_PICTURE_BYTES + 1))

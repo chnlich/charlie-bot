@@ -2,7 +2,7 @@
 //! instructions, and the line that opens each GitHub message in the turn prompt.
 
 use anyhow::{Result, anyhow};
-use charliebot_chat_threads::listener::sender_role::role_line;
+use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole, role_line};
 use charliebot_chat_threads::thread_entry::shared_reply_segment;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
@@ -84,7 +84,7 @@ impl TurnContribution for GithubTurn {
   fn agent_message_source(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {
     let block = input_event.get(NAME)?;
     let writer = one_line_text(input_event.get(event_types::FROM_SESSION_NAME)?.as_str()?);
-    let kind = if block.get("sender_role").is_some_and(|role| role == "bot") {
+    let kind = if block.get(SENDER_ROLE).is_some_and(|role| role == SenderRole::Bot.as_str()) {
       "GitHub bot message"
     } else {
       "GitHub message"

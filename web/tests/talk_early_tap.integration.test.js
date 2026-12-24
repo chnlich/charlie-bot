@@ -505,15 +505,31 @@ test('a blocked microphone shows the notice and the button', async () => {
   });
 });
 
-// The person says words for 0.6 s, stays quiet `pause` seconds and says 0.6 s more. Gives when the words really ended.
+// The person says words for 0.6 s, stays quiet `pause` seconds and says 0.6 s more, half as loud so that the audio the
+// front took tells the halves apart. Gives when the words really ended.
 const sayTwoHalves = (pause) => `(() => {
   const {micGain, micContext} = window.__fake;
   const at = micContext.currentTime + 0.1;
   micGain.setValueAtTime(0.5, at);
   micGain.setValueAtTime(0, at + 0.6);
-  micGain.setValueAtTime(0.5, at + 0.6 + ${pause});
+  micGain.setValueAtTime(0.25, at + 0.6 + ${pause});
   micGain.setValueAtTime(0, at + 1.2 + ${pause});
   return performance.now() + (1.3 + ${pause}) * 1000;
+})()`;
+// The seconds of each half in the audio sent to the front, by the level of each 10 ms: the tone's RMS is 0.35 in the
+// first half and 0.18 in the second.
+const SENT_HALVES = `(() => {
+  const seconds = [0, 0];
+  for (const frame of window.__fake.sent) {
+    const data = frame.realtimeInput?.audio?.data;
+    if (!data) continue;
+    const pcm = new Int16Array(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer);
+    for (let from = 0; from + 160 <= pcm.length; from += 160) {
+      const rms = Math.hypot(...pcm.subarray(from, from + 160)) / Math.sqrt(160) / 32768;
+      if (rms > 0.1) seconds[rms > 0.27 ? 0 : 1] += 0.01;
+    }
+  }
+  return seconds;
 })()`;
 const VOICE_LINES = `window.__fake.chat.flatMap((sent) => sent.body.content.split('\\n'))`;
 const SCREEN_LOG = `document.getElementById('talk-trial-log').textContent`;
@@ -533,8 +549,15 @@ test('a pause up to 1.2 s brings no sound from the front, and both halves reach 
       t.diagnostic(`pause ${pause} s: first sound ${Math.round(played[0] - end)} ms after the words ended, `
         + `the fake front answering ${delay} ms after the end mark`);
       await until(() => page.evaluate(`${VOICE_LINES}.length >= 2`), 'the lines', 15000);
-      assert.deepEqual(await page.evaluate(VOICE_LINES), ['User: part1 part2', 'Voice: answer2']);
-      assert.doesNotMatch(await page.evaluate(SCREEN_LOG), /answer1/);
+      // The page's end mark needs a quiet microphone chunk more than 0.4 s after the last loud one, so a slow machine
+      // can hear a 0.5 s pause as part of one utterance, which is right for the person too.
+      const utterances = await page.evaluate('window.__fake.front.utterances');
+      assert.ok(utterances === 2 || (pause === 0.5 && utterances === 1), `${utterances} utterances (${pause} s pause)`);
+      const parts = utterances === 2 ? 'part1 part2' : 'part1';
+      assert.deepEqual(await page.evaluate(VOICE_LINES), [`User: ${parts}`, `Voice: answer${utterances}`]);
+      if (utterances === 2) assert.doesNotMatch(await page.evaluate(SCREEN_LOG), /answer1/);
+      const halves = await page.evaluate(SENT_HALVES);
+      assert.ok(halves.every((seconds) => seconds > 0.4), `both halves reach the front: ${halves} s (${pause} s pause)`);
     });
   }
 });
@@ -546,7 +569,8 @@ test('the front\'s own audio in the microphone at -20, -30 and -45 dB starts no 
       await assertTrialListening(page);
       await page.evaluate(`window.__fake.front.echoDb = ${echoDb}; window.__fake.front.answerMs = 2000; true`);
       await new Promise((resolve) => setTimeout(resolve, 1500));
-      await page.evaluate(sayTwoHalves(0.2));
+      // No pause between the halves: a late chunk could turn even a short one into a second utterance.
+      await page.evaluate(sayTwoHalves(0));
       await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 15000);
       await new Promise((resolve) => setTimeout(resolve, 3000));
       assert.equal(await page.evaluate(

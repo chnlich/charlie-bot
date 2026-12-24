@@ -414,7 +414,7 @@ function inboundWriterHtml(msg, platform) {
     + '</span><span class="text-slate-500">&middot;</span>';
 }
 
-// The names behind the mention ids in a posted reply, keyed `<platform>:<user id>`. An inbound platform message pairs
+// The names behind the mention ids in posted replies and received messages, keyed `<platform>:<user id>`. An inbound platform message pairs
 // its writer's name (from_session_name) with the id its block holds, so the page learns a name from each one it loads.
 const mentionNames = new Map();
 
@@ -427,9 +427,15 @@ function noteMentionName(msg) {
   if (name && name !== id) mentionNames.set(platform + ':' + id, name);
 }
 
-// A reply's rendered HTML with each mention (`<@id>`, Discord's also `<@!id>`) shown as @name, or @someone for an id no
-// loaded message names. Only text is rewritten: tags keep their attributes, so data-raw and the copy keep the source,
-// and code blocks and code spans keep the mention as written.
+// Escaped text with each mention (`<@id>`, Discord's also `<@!id>`) shown as @name, or @someone for an id no loaded
+// message names.
+function mentionNamesEscaped(text, platform) {
+  return text.replace(/&lt;@!?(\w+)&gt;/g,
+    (mention, id) => '@' + escapeHtml(mentionNames.get(platform + ':' + id) ?? 'someone'));
+}
+
+// A reply's rendered HTML with its mentions named. Only text is rewritten: tags keep their attributes, so data-raw and
+// the copy keep the source, and code blocks and code spans keep the mention as written.
 function mentionNamesHtml(html, platform) {
   let codeDepth = 0;
   return html.split(/(<[^>]*>)/).map((part, index) => {
@@ -438,10 +444,15 @@ function mentionNamesHtml(html, platform) {
       if (code) codeDepth += code[1] ? -1 : 1;
       return part;
     }
-    if (codeDepth) return part;
-    return part.replace(/&lt;@!?(\w+)&gt;/g,
-      (mention, id) => '@' + escapeHtml(mentionNames.get(platform + ':' + id) ?? 'someone'));
+    return codeDepth ? part : mentionNamesEscaped(part, platform);
   }).join('');
+}
+
+// A received message's plain text, escaped, with its mentions named. The text is the platform's markdown source, so a
+// fenced block and a backtick span keep the mention as written.
+function mentionNamesText(content, platform) {
+  return escapeHtml(content).split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/)
+    .map((part, index) => index % 2 ? part : mentionNamesEscaped(part, platform)).join('');
 }
 
 function isRenderedMessage(msg) {
@@ -531,6 +542,7 @@ const CHAT_ONLY = {
   inboundWriterHtml,
   noteMentionName,
   mentionNamesHtml,
+  mentionNamesText,
   disclosureIcon,
   escapeJsSingleQuoted,
   messageIdentityAttrs,

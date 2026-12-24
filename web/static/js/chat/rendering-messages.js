@@ -5,7 +5,7 @@
   const {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, mentionNamesText, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration
@@ -454,7 +454,7 @@ function renderMessage(msg, sessionId) {
       + platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform)
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">'
-      + (summonPlatform === 'github' ? githubTextHtml(msg.content) : escapeHtml(msg.content))
+      + (summonPlatform === 'github' ? githubTextHtml(msg.content) : mentionNamesText(msg.content, summonPlatform))
       + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.

@@ -4,7 +4,7 @@ const test = require('node:test');
 const {loadChatRendering} = require('./chat_rendering_context_stub');
 const {loadRenderer} = require('./marked_renderer_harness');
 
-// A posted reply names the people its mentions point at, using the names the page's inbound platform messages carry.
+// Posted replies and received messages name the people their mentions point at, from the inbound messages the page holds.
 // The fixture ids and names are invented.
 
 // The real parser and renderer: mentions reach the page as marked's own escaped text.
@@ -52,4 +52,13 @@ test('a name that holds markup shows as text', async () => {
   const body = shown(reply(context, 'slack', '<@U0EXAMPLE02> done').html);
   assert.ok(!body.includes('<img'), body);
   assert.ok(body.includes('@&lt;img'), body);
+});
+
+test('a received message card names its mentions, and its code keeps them', async () => {
+  const context = await load();
+  const message = inbound('slack', 'U0EXAMPLE01', 'Dana Example');
+  message.content = '<@U0EXAMPLE01> ask <@U0EXAMPLE09>: `<@U0EXAMPLE01>`\n```\n<@U0EXAMPLE09>\n```';
+  const html = context.renderMessage(message, 's1');
+  assert.ok(html.includes('@Dana Example ask @someone: `&lt;@U0EXAMPLE01&gt;`'), html);
+  assert.ok(html.includes('```\n&lt;@U0EXAMPLE09&gt;\n```'), html);
 });

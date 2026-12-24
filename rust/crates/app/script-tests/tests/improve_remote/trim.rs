@@ -28,7 +28,7 @@ fn cache_root(world: &World) -> PathBuf {
 
 /// The runner's in-scope trim for a round of `TRIM_DIRECTION`, with the cache's sizes and the free space that the stubs
 /// report, as comma-separated lists of calls.
-fn run_trim(world: &World, launch_id: &str, cache_mib: &str, free_mib: &str) -> harness::Run {
+fn run_trim(world: &World, launch_id: &str, cache_mib: &str, free_mib: &str) -> Run {
   run_in_scope_for(
     world,
     launch_id,
@@ -39,7 +39,7 @@ fn run_trim(world: &World, launch_id: &str, cache_mib: &str, free_mib: &str) -> 
 }
 
 /// The runner's in-scope trim for a round of `TRIM_DIRECTION` with a 1 GiB own cache, and `extra` set over the stubs.
-fn run_trim_with(world: &World, launch_id: &str, extra: &[(&str, String)]) -> harness::Run {
+fn run_trim_with(world: &World, launch_id: &str, extra: &[(&str, String)]) -> Run {
   let mut stubs = vec![("FAKE_DU_MIB", "1000".to_string())];
   stubs.extend(extra.iter().map(|(name, value)| (*name, value.clone())));
   run_in_scope_for(world, launch_id, TRIM_DIRECTION, "claude", &stubs)
@@ -56,7 +56,7 @@ fn free_space_log(when: &str, free: u64, floor: u64) -> String {
 /// follow its measured value.
 fn trim_floor_mib() -> u64 {
   let script = harness::repo_root().join("dev/improve/target-cache.sh");
-  let output = std::process::Command::new("bash")
+  let output = Command::new("bash")
     .arg("-c")
     .arg("source \"$1\" && printf '%s' \"$TARGET_FREE_FLOOR_MIB\"")
     .arg("bash")
@@ -345,7 +345,7 @@ fn a_round_below_the_floor_takes_the_largest_idle_cache_first_and_its_incrementa
   // The trim goal of the script, read the way the floor is read. The largest cache's whole directory brings the free
   // space to the goal, so the removal stops there.
   let goal = {
-    let output = std::process::Command::new("bash")
+    let output = Command::new("bash")
       .arg("-c")
       .arg("source \"$1\" && printf '%s' \"$TARGET_TRIM_GOAL_MIB\"")
       .arg("bash")
@@ -476,14 +476,14 @@ fn a_round_trim_waits_for_the_target_cache_lock_before_it_reads_or_removes_anyth
   let lock = cache_root(&world).with_extension("lock");
   let launch_id = "20261127T090000Z-1-418";
   let floor = trim_floor_mib();
-  let mut holder = std::process::Command::new("flock")
+  let mut holder = Command::new("flock")
     .arg("-x")
     .arg(&lock)
     .args(["-c", "sleep 3"])
     .spawn()
     .expect("the lock holder starts");
   // Let the holder take the lock before the round's trim asks for it.
-  std::thread::sleep(std::time::Duration::from_millis(500));
+  std::thread::sleep(Duration::from_millis(500));
   let mut command = in_scope_command(
     &world,
     launch_id,
@@ -492,7 +492,7 @@ fn a_round_trim_waits_for_the_target_cache_lock_before_it_reads_or_removes_anyth
     &[("FAKE_DU_MIB", "1000".to_string()), ("FAKE_DF_MIB", (floor + floor / 4).to_string())],
   );
   let round = std::thread::spawn(move || harness::run(&mut command));
-  std::thread::sleep(std::time::Duration::from_secs(1));
+  std::thread::sleep(Duration::from_secs(1));
   assert!(
     !trim_log(&world, launch_id).exists(),
     "the trim read the cache while another trim held the lock"

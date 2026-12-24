@@ -404,6 +404,12 @@ pub const SERVER_READY_EVENT: &str = "server_ready";
 /// One startup segment's log event: the startup clock logs one per segment, and the recovery check's digest drops it
 /// as a timing-only line.
 pub const STARTUP_SEGMENT_EVENT: &str = "startup_segment";
+/// The log event of a task-tree recovery pass that ran to its end, with the milliseconds and reads of each phase. The
+/// recovery check's digest drops it as a timing-only line, and `scripts/release/startup-lab.sh` reads its fields.
+pub const TASK_TREE_RECOVERY_PHASES_EVENT: &str = "task_tree_recovery_phases";
+/// The log event of one run that recovery reattaches. The server switch's scripts under `scripts/switch/` wait for this
+/// line by name.
+pub const TASK_RECOVERY_RESUME_EVENT: &str = "task_recovery_resume";
 /// The log event a request handler writes when its error escapes: the internal-error response, the websocket gate's
 /// refusal and the SSE relay's failed step all log it.
 pub const REQUEST_EXCEPTION_EVENT: &str = "Exception in ASGI application";

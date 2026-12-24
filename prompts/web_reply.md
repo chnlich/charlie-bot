@@ -53,6 +53,9 @@ nothing, so act on its findings and submit again.
 - A `read` item is the exception: it names no decision. When the session hands the user a page or document to read — a
   file-server page, a Feishu or Lark document, or a Google document — store one `read` item that links it, at most one per
   session, which links the newest page.
+- In a session that listens to a Slack, Discord or Feishu thread, the turn that stores a new item, a `read` item included, also
+  posts one line for it in the item's thread, or else in the session's direct messages with the operator: what waits, the
+  operator mention, and the item's link (Delivery in `prompts/thread_reply_format.md`). A web reply does not replace that line.
 - Each decision item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
   checks first. For every draft card, Slack or GitHub, the item links a waiting page that holds the full message, a

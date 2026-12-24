@@ -9,6 +9,7 @@
 //! the body's substitutions; `Bodies::Script` also reads the body of a heredoc that a shell or `ssh` runs as a script.
 //! An unclosed quote, a `)` that opens nothing, and a `case` without its `esac` are errors.
 
+pub mod backtick;
 mod pipe;
 
 use std::mem;
@@ -44,6 +45,14 @@ pub enum Bodies {
 pub struct Redirect {
   pub operator: String,
   pub target: String,
+}
+
+/// A heredoc whose delimiter has no quoting and whose body holds an unescaped backtick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BacktickHeredoc {
+  pub delimiter: String,
+  /// Whether the opener is `<<-`.
+  pub strips_tabs: bool,
 }
 
 /// One simple command.
@@ -174,6 +183,8 @@ struct Reader {
   next_id: usize,
   /// Whether this text contains a `case` construct, which the kill guard treats as unparseable.
   saw_case: bool,
+  /// The first `BacktickHeredoc` read. It is kept here, not on a command, because a heredoc after `)` has none.
+  backtick_heredoc: Option<BacktickHeredoc>,
   operand: Operand,
   /// The `case` state of the list being read. A nested list keeps its own and restores this one when it ends.
   arms: Arms,
@@ -206,6 +217,7 @@ impl Reader {
       done: Vec::new(),
       next_id: 0,
       saw_case: false,
+      backtick_heredoc: None,
       operand: Operand::Word,
       arms: Arms::default(),
       scope: Vec::new(),
@@ -223,9 +235,11 @@ impl Reader {
     reader
   }
 
-  /// Keeps what a nested reader of a heredoc body read: its commands, its `case` flag and its scope ids.
+  /// Keeps what a nested reader of a heredoc body read: its commands, its `case` flag, its backtick heredoc and its
+  /// scope ids.
   fn absorb(&mut self, nested: Reader) {
     self.saw_case |= nested.saw_case;
+    self.backtick_heredoc = self.backtick_heredoc.take().or(nested.backtick_heredoc);
     self.next_scope_id = nested.next_scope_id;
     self.done.extend(nested.done);
   }
@@ -742,6 +756,7 @@ impl Reader {
         body.push_str(candidate);
         body.push('\n');
       }
+      self.note_backtick_heredoc(&heredoc, &body);
       let nested = if self.bodies == Bodies::Script && heredoc.runs_script {
         let mut script = self.nested(&body, body_line);
         script.read_list(None)?;

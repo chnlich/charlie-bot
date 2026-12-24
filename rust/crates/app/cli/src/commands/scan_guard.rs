@@ -16,7 +16,8 @@
 //! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes
 //! outside `/tmp` or its writing Git invocations. A registered plan version file that its session's `plans.json` binds
 //! is fixed, so a write that would overwrite it is refused too. A `git worktree add` whose target lies outside
-//! `paths.worktree_dir` is refused by `worktree_add`.
+//! `paths.worktree_dir` is refused by `worktree_add`. An unquoted heredoc whose body holds a backtick is refused by
+//! `heredoc_backtick`.
 //! The checkout rules, in `checkout_rules`, refuse a read-only `git` command in a shared checkout under
 //! `paths.workspace_dirs` that takes no `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`, a virtualenv pointed into such a
 //! checkout, and a push into a branch that a local worktree has checked out. A task worktree under `paths.worktree_dir`
@@ -27,6 +28,7 @@ mod checkouts;
 pub(crate) mod command;
 mod git_call;
 mod git_locks;
+mod heredoc_backtick;
 mod home_output;
 mod local_push;
 mod metadata_write;
@@ -187,6 +189,13 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
   run_guard(input, output, |event| {
     if let Some(reason) = home_output::refusal(event)? {
+      return Ok(Some(reason));
+    }
+    // Ahead of the store-write and shell rules: they refuse a body with an unpaired backtick as unreadable, which does
+    // not show the repair.
+    if let Some(command) = hook_io::bash_command(event)?
+      && let Some(reason) = heredoc_backtick::refusal(command)
+    {
       return Ok(Some(reason));
     }
     if let Some(reason) = metadata_write::refusal(event)? {
@@ -835,6 +844,13 @@ mod tests {
 
   fn home() -> String {
     std::env::var("HOME").expect("the test cases name the home through HOME")
+  }
+
+  #[test]
+  fn a_lone_backtick_in_a_heredoc_body_is_refused_with_the_quoted_form() {
+    let (result, output) = run_input(&hook_input("cat > f <<EOF\na ` b\nEOF\n"));
+    assert!(result.is_ok());
+    assert!(String::from_utf8(output).unwrap().contains("<<'EOF'"));
   }
 
   #[test]

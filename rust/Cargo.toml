@@ -55,6 +55,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+aho-corasick = "1"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws", "multipart"] }
 backon = "1"

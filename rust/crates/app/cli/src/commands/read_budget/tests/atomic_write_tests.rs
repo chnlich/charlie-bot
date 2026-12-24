@@ -1,6 +1,8 @@
 use std::io::Cursor;
 use std::path::Path;
 
+use charliebot_core::secret_mask::SecretMask;
+
 use super::super::{OUTPUT_LIMIT_CHARS, STATE_FILE_NAME, run};
 use super::{RunHome, bash_event, run_event};
 
@@ -18,6 +20,7 @@ fn a_failed_state_write_keeps_the_previous_state() {
       Path::new(&run_dir),
       false,
       false,
+      &SecretMask::default(),
       &mut output,
     );
     let error = result.expect_err("the state write must fail under the size limit");

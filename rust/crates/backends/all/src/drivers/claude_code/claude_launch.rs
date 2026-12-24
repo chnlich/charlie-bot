@@ -25,8 +25,9 @@ pub const SYNC_CLAUDE_AI_SKILLS_SETTINGS_KEY: &str = "syncClaudeAiSkills";
 pub const DISABLE_BUNDLED_SKILLS_SETTINGS_KEY: &str = "disableBundledSkills";
 pub const FAST_MODE_SETTINGS_KEY: &str = "fastMode";
 
-/// The PostToolUse hook event: the backend registers `charliebot read-budget` under it, and the CLI's answer names it.
-pub const POST_TOOL_USE_HOOK_EVENT: &str = "PostToolUse";
+/// The PostToolUse hook event: the backend registers `charliebot secret-mask` or `charliebot read-budget` under it, and
+/// the CLI's answer names it.
+pub use charliebot_core::hooks::POST_TOOL_USE_HOOK_EVENT;
 /// The PostToolUseFailure hook event: the backend registers `charliebot read-budget` under it too.
 pub const POST_TOOL_USE_FAILURE_HOOK_EVENT: &str = "PostToolUseFailure";
 /// The SessionStart hook event: the backend registers `charliebot compaction-context` under it, and the CLI's answer
@@ -133,6 +134,19 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
     .as_object_mut()
     .expect("Claude hook settings are an object")
     .insert(PRE_TOOL_USE_HOOK_EVENT.to_string(), json!(entries));
+}
+
+/// The secret-mask hook entry of a run without the read-budget hook, which masks inside itself: two hooks that both
+/// replace one output would race.
+fn add_secret_mask_hook(settings: &mut Map<String, Value>) {
+  let event_hooks =
+    settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
+  event_hooks.as_object_mut().expect("Claude hook settings are an object").insert(
+    POST_TOOL_USE_HOOK_EVENT.to_string(),
+    json!([{"matcher": "*", "hooks": [
+      {"type": "command", "command": charliebot_agents::foreground::SECRET_MASK_COMMAND}
+    ]}]),
+  );
 }
 
 /// The read-budget hook entry: one command that checks each tool result against the per-output limit.
@@ -265,6 +279,8 @@ fn headless_claude_settings_for(
     };
     let session_id = session_id.expect("manager_turn settings checked the session id above");
     add_read_budget_hooks(&mut settings, session_id, run_id, agent_tool, can_delegate);
+  } else {
+    add_secret_mask_hook(&mut settings);
   }
   Ok(settings)
 }

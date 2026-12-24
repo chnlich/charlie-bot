@@ -15,6 +15,7 @@
 //! exempt read's output bring no material (`material.rs`). A Bash command is judged as the agent wrote it: the
 //! foreground cap rewrites it into a call line before this hook reads it, and `foreground_call::judged_input` decodes
 //! that line first.
+//! A manager turn registers no `secret-mask` hook: this hook masks first and judges the masked output.
 //!
 //! The session's own rule files are the markdown files its `CLAUDE.md` names in backticks and the
 //! rule files those files name in backticks, transitively. A partial read of one of them is not exempt.
@@ -47,6 +48,7 @@ use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
+use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
 use charliebot_store::layout;
 use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
@@ -62,6 +64,7 @@ mod mixed_write;
 mod output_limit;
 use super::hook_io;
 use super::remaining_reminder;
+use super::secret_mask;
 use output_limit::{OUTPUT_LIMIT_CHARS, withhold_notice};
 
 /// The state file under the run directory, and the lock that serializes its read-modify-write.
@@ -202,7 +205,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
   let run_dir = layout::runs_dir(&config::sessions_dir_in(&home).join(&cli.session)).join(&cli.run);
   let mut output = std::io::stdout().lock();
-  run(&mut std::io::stdin().lock(), &run_dir, cli.agent_tool, cli.can_delegate, &mut output)
+  let mask = secret_mask::load_or_report("read-budget", &home);
+  run(&mut std::io::stdin().lock(), &run_dir, cli.agent_tool, cli.can_delegate, &mask, &mut output)
 }
 
 fn run<R: Read, W: Write>(
@@ -210,12 +214,14 @@ fn run<R: Read, W: Write>(
   run_dir: &Path,
   agent_tool: bool,
   can_delegate: bool,
+  mask: &SecretMask,
   output: &mut W,
 ) -> Result<(), CliExit> {
-  let event = hook_io::read_event(&mut *input).map_err(CliExit::usage)?;
+  let mut event = hook_io::read_event(&mut *input).map_err(CliExit::usage)?;
   if !run_dir.is_dir() {
     return Err(CliExit::usage(format!("run directory {} does not exist", run_dir.display())));
   }
+  let masked = secret_mask::mask_tool_response(mask, &mut event)?;
   let decision = match event_name(&event)? {
     claude_launch::POST_TOOL_USE_HOOK_EVENT | claude_launch::POST_TOOL_USE_FAILURE_HOOK_EVENT => {
       tool_result(&event, run_dir, agent_tool, can_delegate)?
@@ -224,6 +230,7 @@ fn run<R: Read, W: Write>(
     // compaction reset was dropped, and any other event, reads nothing.
     _ => None,
   };
+  let decision = secret_mask::carry_masked(decision, masked, &event);
   if let Some(decision) = decision {
     hook_io::write_decision(output, &decision).map_err(CliExit::usage)?;
   }
@@ -1012,6 +1019,7 @@ mod tests {
       &home.run_dir,
       agent_tool,
       can_delegate,
+      &SecretMask::default(),
       &mut output,
     );
     (result, output)
@@ -1381,7 +1389,7 @@ mod tests {
           "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}
         });
         let mut output = Vec::new();
-        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, false, &mut output)
+        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, false, &SecretMask::default(), &mut output)
           .unwrap();
         output
       }));
@@ -1419,17 +1427,29 @@ mod tests {
     ];
     for (event, run_dir, needle) in cases {
       let mut output = Vec::new();
-      let error =
-        run(&mut Cursor::new(event.to_string().into_bytes()), &run_dir, false, false, &mut output)
-          .unwrap_err();
+      let error = run(
+        &mut Cursor::new(event.to_string().into_bytes()),
+        &run_dir,
+        false,
+        false,
+        &SecretMask::default(),
+        &mut output,
+      )
+      .unwrap_err();
       assert_eq!(error.code, 2, "{needle}");
       assert!(error.body["error"].as_str().unwrap().contains(needle), "{error:?}");
       assert!(output.is_empty());
     }
     let mut output = Vec::new();
-    let error =
-      run(&mut Cursor::new(b"not json".to_vec()), &home.run_dir, false, false, &mut output)
-        .unwrap_err();
+    let error = run(
+      &mut Cursor::new(b"not json".to_vec()),
+      &home.run_dir,
+      false,
+      false,
+      &SecretMask::default(),
+      &mut output,
+    )
+    .unwrap_err();
     assert_eq!(error.code, 2);
     assert!(error.body["error"].as_str().unwrap().starts_with("invalid hook JSON:"));
   }

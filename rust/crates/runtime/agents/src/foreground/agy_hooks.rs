@@ -1,4 +1,4 @@
-//! The user-level agy hook file that carries the foreground cap. The agy backend ensures its entry before each launch:
+//! The user-level agy hook file that carries the foreground cap and the secret mask. The agy backend ensures its entry before each launch:
 //! the merge keeps every other key, and the file is replaced atomically.
 
 use std::fs;
@@ -7,11 +7,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
-use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
 use serde_json::{Map, Value, json};
 
-use super::HOOK_COMMAND;
+use super::{HOOK_COMMAND, SECRET_MASK_COMMAND};
 
 /// The name of the global agy hook entry that runs `HOOK_COMMAND`.
 pub const AGY_HOOK_KEY: &str = "charliebot-foreground-cap";
@@ -34,6 +34,10 @@ fn cap_entry() -> Value {
     (PRE_TOOL_USE_HOOK_EVENT): [{
       "matcher": AGY_SHELL_TOOL_MATCHER,
       "hooks": [{"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT_SECS}]
+    }],
+    (POST_TOOL_USE_HOOK_EVENT): [{
+      "matcher": "",
+      "hooks": [{"type": "command", "command": SECRET_MASK_COMMAND, "timeout": HOOK_TIMEOUT_SECS}]
     }]
   })
 }

@@ -79,6 +79,16 @@ impl Credentials {
       .map(CredentialValue::value_str)
   }
 
+  /// Every text value with its section and key.
+  pub fn text_entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+    self.sections.iter().flat_map(|(section, keys)| {
+      keys.iter().filter_map(move |(key, value)| match value {
+        CredentialValue::Text(text) => Some((section.as_str(), key.as_str(), text.as_str())),
+        _ => None,
+      })
+    })
+  }
+
   /// Every text value in the file, for a redaction that replaces each one wherever it appears. Flags and integers are
   /// not replaced, and an empty text is no value to replace.
   pub fn text_values(&self) -> impl Iterator<Item = &str> {

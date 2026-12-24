@@ -19,7 +19,9 @@ use charliebot_agents::foreground::{
 };
 use charliebot_cli_common::client::post;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::home;
 use charliebot_core::run_token::SESSION_ID_ENV;
+use charliebot_core::secret_mask::SecretMask;
 use charliebot_diag::GUARD_START_FAILURE_PATH;
 use clap::Parser;
 use serde_json::json;
@@ -107,7 +109,16 @@ pub fn call_main(args: &[OsString]) {
       refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}"))
     }
   };
+  let mask = home::charliebot_home_dir()
+    .map_err(|error| error.to_string())
+    .and_then(|home| SecretMask::load(&home).map_err(|error| error.to_string()))
+    .unwrap_or_else(|error| {
+      // The command still runs: a broken credentials file is often what the agent is there to repair.
+      eprintln!("foreground-call: {error}");
+      SecretMask::default()
+    });
   let spec = CallSpec {
+    mask,
     parent: call_parent_dir(session_cgroup),
     command,
     session_id,

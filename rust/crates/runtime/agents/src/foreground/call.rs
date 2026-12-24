@@ -18,10 +18,12 @@ use std::time::{Duration, Instant};
 use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
+use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::RUN_BINARY;
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::guard::{CgroupGuardHost, GuardHost};
+use super::masked_output::run_masked;
 
 /// The text that opens a launch refusal: the call entry or the hook refused a command before its shell ran it. A tool
 /// result that carries this text names a command that never ran.
@@ -67,6 +69,8 @@ pub struct CallSpec {
   pub stop_secs: u64,
   /// The charliebot executable the guard unit runs as `foreground-guard`.
   pub guard_exe: PathBuf,
+  /// The secret values masked out of the command's output.
+  pub mask: SecretMask,
 }
 
 /// Run the call and return the exit status the agent sees. A command that the deadline ended prints the deadline error
@@ -89,7 +93,7 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
       )),
     });
   }
-  let status = match run_in_call(&spec.command, &call_dir) {
+  let status = match run_in_call(&spec.command, &call_dir, &spec.mask) {
     Ok(status) => status,
     Err(error) => {
       finish_idle(&unit, &call_dir)?;
@@ -202,7 +206,7 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
 }
 
 /// Run `command` as `bash -c` with the child moved into the call cgroup before its exec.
-fn run_in_call(command: &str, call_dir: &Path) -> io::Result<ExitStatus> {
+fn run_in_call(command: &str, call_dir: &Path, mask: &SecretMask) -> io::Result<ExitStatus> {
   let procs = CString::new(call_dir.join(PROCS_FILE_NAME).as_os_str().as_bytes())
     .map_err(|error| io::Error::other(format!("call cgroup path has a NUL byte: {error}")))?;
   let mut child = Command::new("/bin/bash");
@@ -214,13 +218,14 @@ fn run_in_call(command: &str, call_dir: &Path) -> io::Result<ExitStatus> {
   }
   // The pre-exec move is the step that fails when the caller may not write the common ancestor of its cgroup and the
   // call's; the error names the call cgroup so the refusal says where the command could not go.
-  let mut child = child.spawn().map_err(|error| {
-    io::Error::new(
-      error.kind(),
-      format!("cannot start the command in call cgroup {}: {error}", call_dir.display()),
-    )
-  })?;
-  child.wait()
+  run_masked(child, mask, [libc::STDOUT_FILENO, libc::STDERR_FILENO], |child| {
+    child.spawn().map_err(|error| {
+      io::Error::new(
+        error.kind(),
+        format!("cannot start the command in call cgroup {}: {error}", call_dir.display()),
+      )
+    })
+  })
 }
 
 /// Write `0` to the calling process's `cgroup.procs`, which moves the caller into that cgroup.

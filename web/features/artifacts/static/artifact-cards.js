@@ -395,6 +395,7 @@ function collapseArtifactCard(card) {
   var absPath = card.dataset.artifactPath;
   card.innerHTML = buildCompactToolbarHtml(basename(absPath), absPath, ARTIFACT_EXPAND_CONTROL);
   delete card.dataset.artifactExpanded;
+  delete card.dataset.artifactReveal;
 }
 
 function expandArtifactCard(card) {
@@ -424,8 +425,13 @@ function expandArtifactCard(card) {
 function toggleHtmlArtifactEmbed(btn) {
   var card = btn.closest('.html-artifact');
   if (!card) return;
-  if (card.dataset.artifactExpanded === '1') collapseArtifactCard(card);
-  else expandArtifactCard(card);
+  if (card.dataset.artifactExpanded === '1') {
+    collapseArtifactCard(card);
+    return;
+  }
+  // The height listener keeps the card in the reader's view while its frame takes the page's height.
+  card.dataset.artifactReveal = '';
+  expandArtifactCard(card);
 }
 
 function openPlanFromCard(btn) {
@@ -831,16 +837,26 @@ function installHtmlArtifactListener() {
     var sel = '.html-artifact-frame[data-frame-id="' + CSS.escape(data.id) + '"]';
     var frame = document.querySelector(sel);
     if (!frame) return;
-    // Stop auto-fitting height once the user has manually resized the frame.
-    if (frame.dataset.manualHeight === '1') return;
+    var card = frame.closest('.html-artifact');
     var container = document.getElementById('messages');
+    // Where the list sat when it last showed this card, '' before the first height. A frame reports 0 or its
+    // default height before the page's own, so each height shows the card again until the reader scrolls.
+    var shownAt = card.dataset.artifactReveal;
+    var reveal = shownAt === '' || Number(shownAt) === container?.scrollTop;
+    if (!reveal) delete card.dataset.artifactReveal;
+    // Stop auto-fitting height once the user has manually resized the frame.
+    var manual = frame.dataset.manualHeight === '1';
+    if (manual && !reveal) return;
     // The same follow rule as the card insertion above: the engine's pin
     // intent when hosted, the geometry band when it is not.
     var engine = Chat.activeTurnEngineFor(container);
     var wasAtBottom = engine ? engine.pinnedIntent : (container ? shouldAutoScroll(container) : false);
     var cap = Math.floor(window.innerHeight * 0.8);
-    frame.style.height = Math.min(Number(data.height) + 2, cap) + 'px';
-    if (engine) restoreBottomPin(container, wasAtBottom, false);
+    if (!manual) frame.style.height = Math.min(Number(data.height) + 2, cap) + 'px';
+    if (engine && reveal) {
+      engine.showExpanded(card);
+      card.dataset.artifactReveal = String(container.scrollTop);
+    } else if (engine) restoreBottomPin(container, wasAtBottom, false);
     else if (wasAtBottom && container) container.scrollTop = container.scrollHeight;
   });
 }

@@ -9,7 +9,8 @@
 //!
 //! The local command is split into its simple commands. Each ssh call to a configured host hands its remote words and
 //! its stdin to the same check, one level down, so a wrapper, a `bash -c` text or a script on stdin is read as the
-//! remote shell reads it.
+//! remote shell reads it. An `export` or `unset` earlier in the same shell text changes the environment the commands
+//! after it run with, so a later interpreter sees the clear it made — and a later non-empty assignment overrides it.
 
 mod command;
 #[cfg(test)]
@@ -108,9 +109,30 @@ impl Guard<'_> {
     host: Option<&str>,
     inherited_env: &[(String, String)],
   ) -> Result<Option<Found>, String> {
-    for command in shell_lexer::commands(text)? {
-      if let Some(found) = self.check_command(&command, host, inherited_env)? {
+    self.check_lexed(shell_lexer::commands(text)?, host, inherited_env)
+  }
+
+  /// The first refused command in `commands`. `export` and `unset` at the text's own level update the environment the
+  /// commands after them run with; a command inside a substitution or subshell scope cannot change it.
+  fn check_lexed(
+    &self,
+    commands: Vec<Command>,
+    host: Option<&str>,
+    inherited_env: &[(String, String)],
+  ) -> Result<Option<Found>, String> {
+    let mut env = inherited_env.to_vec();
+    for (index, command) in commands.iter().enumerate() {
+      if let Some(found) = self.check_command(command, host, &env)? {
         return Ok(Some(found));
+      }
+      if command.scope.is_empty()
+        && !command.piped
+        && !commands[index + 1..]
+          .iter()
+          .find(|next| next.scope.is_empty())
+          .is_some_and(|next| next.piped)
+      {
+        env_export(command, &mut env)?;
       }
     }
     Ok(None)
@@ -122,26 +144,25 @@ impl Guard<'_> {
     host: Option<&str>,
     inherited_env: &[(String, String)],
   ) -> Result<Option<Found>, String> {
-    let invocation = words::unwrap(&command.words)?;
+    let invocation = words::unwrap_with_env(&command.words, inherited_env.to_vec())?;
     if invocation.argv.first().is_some_and(|name| base_name(name) == SSH_PROGRAM) {
       return self.check_ssh(&invocation.argv[1..], command.stdin.as_deref());
     }
-    let mut child_env = inherited_env.to_vec();
-    child_env.extend(invocation.env.iter().cloned());
+    let child_env = &invocation.env;
     if let Some(host) = host
-      && let Some(found) = self.check_gpu(&invocation, host, inherited_env)
+      && let Some(found) = self.check_gpu(&invocation, host)
     {
       return Ok(Some(found));
     }
     if let Some(text) = words::nested_text(&invocation.argv)
-      && let Some(found) = self.check_text_with_env(&text, host, &child_env)?
+      && let Some(found) = self.check_text_with_env(&text, host, child_env)?
     {
       return Ok(Some(found));
     }
     let runs_shell =
       invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name)));
     match command.stdin.as_deref() {
-      Some(script) if runs_shell => self.check_text_with_env(script, host, &child_env),
+      Some(script) if runs_shell => self.check_text_with_env(script, host, child_env),
       _ => Ok(None),
     }
   }
@@ -172,27 +193,19 @@ impl Guard<'_> {
         }
       }
     }
-    for command in remote_commands {
-      if let Some(found) = self.check_command(&command, Some(host), &[])? {
-        return Ok(Some(found));
-      }
-    }
-    match stdin.filter(|_| !stdin_attached) {
-      Some(script) => self.check_text(script, Some(host)),
-      None => Ok(None),
-    }
+    self.check_lexed(remote_commands, Some(host), &[]).and_then(|found| match found {
+      Some(found) => Ok(Some(found)),
+      None => match stdin.filter(|_| !stdin_attached) {
+        Some(script) => self.check_text(script, Some(host)),
+        None => Ok(None),
+      },
+    })
   }
 
   /// The GPU rules for one command on a configured host: a non-empty `CUDA_VISIBLE_DEVICES` assignment, and a GPU
   /// launcher in command position unless the same command clears the GPUs.
-  fn check_gpu(
-    &self,
-    invocation: &Invocation,
-    host: &str,
-    inherited_env: &[(String, String)],
-  ) -> Option<Found> {
-    let mut assignments = inherited_env.to_vec();
-    assignments.extend(invocation.env.iter().cloned());
+  fn check_gpu(&self, invocation: &Invocation, host: &str) -> Option<Found> {
+    let mut assignments = invocation.env.clone();
     assignments.extend(words::export_assignments(&invocation.argv));
     if let Some(trigger) = command::selected_gpus(&assignments) {
       return Some(Found { host: host.to_string(), trigger });
@@ -201,6 +214,50 @@ impl Guard<'_> {
       return None;
     }
     command::gpu_launch(&invocation.argv, self.launchers)
+      .or_else(|| command::direct_compute(invocation))
       .map(|trigger| Found { host: host.to_string(), trigger })
+  }
+}
+
+/// The environment a command leaves for the commands after it in the same shell. An export-family command
+/// (`export`, `declare`, ...) sets or overrides a name, `unset` removes one, and a bare assignment command sets only
+/// a name the shell already exports. Any other command leaves the environment as it was.
+fn env_export(command: &Command, env: &mut Vec<(String, String)>) -> Result<(), String> {
+  let invocation = words::unwrap(&command.words)?;
+  let argv = invocation.argv.as_slice();
+  match argv.first().map(|word| base_name(word)) {
+    Some("export" | "declare" | "typeset" | "local" | "readonly") => {
+      for (name, value) in words::export_assignments(argv) {
+        if argv[0] == "export"
+          || argv.iter().any(|arg| arg == "-x")
+          || env.iter().any(|(held, _)| held == &name)
+        {
+          set_env(env, name, value);
+        }
+      }
+    }
+    Some("unset") => {
+      for name in &argv[1..] {
+        if !name.starts_with('-') {
+          env.retain(|(held, _)| held != name);
+        }
+      }
+    }
+    _ if argv.is_empty() => {
+      for (name, value) in &invocation.env {
+        if let Some((_, held)) = env.iter_mut().find(|(held, _)| held == name) {
+          *held = value.clone();
+        }
+      }
+    }
+    _ => {}
+  }
+  Ok(())
+}
+
+fn set_env(env: &mut Vec<(String, String)>, name: String, value: String) {
+  match env.iter_mut().find(|(held, _)| *held == name) {
+    Some((_, held)) => *held = value,
+    None => env.push((name, value)),
   }
 }

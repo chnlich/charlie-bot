@@ -103,7 +103,13 @@ pub struct Invocation {
 /// Reads one simple command's words. Leading assignments and each wrapper's assignments make up its environment, and
 /// each wrapper is removed so that the command it runs is `argv[0]`.
 pub fn unwrap(words: &[String]) -> Result<Invocation, String> {
-  let mut env = Vec::new();
+  unwrap_with_env(words, Vec::new())
+}
+
+pub(super) fn unwrap_with_env(
+  words: &[String],
+  mut env: Vec<(String, String)>,
+) -> Result<Invocation, String> {
   let mut chdir = Vec::new();
   let mut stages = Vec::new();
   let mut rest = words.to_vec();
@@ -182,8 +188,16 @@ fn env_wrapper(
         index += 1;
         break;
       }
-      "-i" | "-0" | "-v" | "--ignore-environment" | "--null" | "--debug" => index += 1,
-      "-u" | "--unset" => index += 2,
+      "-i" | "--ignore-environment" | "-" => {
+        env.clear();
+        index += 1;
+      }
+      "-0" | "-v" | "--null" | "--debug" => index += 1,
+      "-u" | "--unset" => {
+        let name = args.get(index + 1).ok_or("env -u takes a name")?;
+        env.retain(|(key, _)| key != name);
+        index += 2;
+      }
       "-C" | "--chdir" => {
         chdir.push(args.get(index + 1).ok_or("env -C takes a directory")?.clone());
         index += 2;
@@ -196,12 +210,14 @@ fn env_wrapper(
         return Ok(split_string(&arg["--split-string=".len()..], &args[index + 1..]));
       }
       _ if arg.starts_with("-S") => return Ok(split_string(&arg[2..], &args[index + 1..])),
-      _ if arg.starts_with("--unset=") => index += 1,
+      _ if let Some(name) = arg.strip_prefix("--unset=").or_else(|| arg.strip_prefix("-u")) => {
+        env.retain(|(key, _)| key != name);
+        index += 1;
+      }
       _ if let Some(directory) = arg.strip_prefix("--chdir=") => {
         chdir.push(directory.to_string());
         index += 1;
       }
-      _ if arg.starts_with("-u") => index += 1,
       _ if let Some(directory) =
         arg.strip_prefix("-C").filter(|directory| !directory.is_empty()) =>
       {

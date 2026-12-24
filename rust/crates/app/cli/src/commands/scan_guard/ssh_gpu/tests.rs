@@ -128,8 +128,60 @@ fn nvidia_smi_and_the_queue_and_cpu_runs_pass() {
   );
   allowed("ssh gpu-node-01 'grep CUDA_VISIBLE_DEVICES=0 run.log'");
   allowed("ssh gpu-node-01 'echo CUDA_VISIBLE_DEVICES=0'");
-  allowed("ssh gpu-node-01 'python3 -c \"import json; print(1)\"'");
-  allowed("ssh gpu-node-01 'pytest tests/t.py -m \"not gpu\"'");
+}
+
+#[test]
+fn a_direct_interpreter_without_a_clear_is_refused() {
+  refused("ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=; env -i python3 check.py'");
+  refused("ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= env -u CUDA_VISIBLE_DEVICES pytest'");
+  allowed("ssh gpu-node-01 'env -i CUDA_VISIBLE_DEVICES= python3 check.py'");
+  for command in [
+    "ssh gpu-node-01 'python3 check.py'",
+    "ssh gpu-node-01 'python3 -c \"import json\"'",
+    "ssh gpu-node-01 '/venv/bin/python3.11 run.py'",
+    "ssh gpu-node-01 'uv run python check.py'",
+    "ssh gpu-node-01 'pytest tests/t.py'",
+    "ssh gpu-node-01 'pytest tests/t.py -m \"not gpu\"'",
+    "ssh gpu-node-01 'bash -c \"python3 check.py\"'",
+    "ssh gpu-node-01 'bash -s' <<'EOF'\npython3 check.py\nEOF\n",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; CUDA_VISIBLE_DEVICES=0 python3 check.py'",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; export CUDA_VISIBLE_DEVICES=0; python3 check.py'",
+    "ssh gpu-node-01 'env CUDA_VISIBLE_DEVICES=0 python3 check.py'",
+    "ssh gpu-node-01 'systemd-run --setenv=CUDA_VISIBLE_DEVICES=0 python3 check.py'",
+  ] {
+    refused(command);
+  }
+}
+
+#[test]
+fn a_direct_interpreter_with_a_clear_passes() {
+  for command in [
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=\"\" python3 check.py'",
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES= uv run python check.py'",
+    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=-1 pytest tests/t.py'",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; python3 check.py'",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=-1; pytest tests/t.py'",
+    "ssh gpu-node-01 'env CUDA_VISIBLE_DEVICES= python3 check.py'",
+    "ssh gpu-node-01 'systemd-run --setenv=CUDA_VISIBLE_DEVICES= python3 check.py'",
+    "ssh gpu-node-01 'bash -c \"CUDA_VISIBLE_DEVICES= python3 check.py\"'",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; bash -c \"python3 check.py\"'",
+    "ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; bash -s' <<'EOF'\npython3 check.py\nEOF\n",
+    "ssh other-host 'python3 check.py'",
+    "ssh gpu-node-01 'nvidia-smi'",
+    "ssh gpu-node-01 'job-queue submit --command \"CUDA_VISIBLE_DEVICES=0 python train.py\"'",
+    "python3 check.py",
+    "uv run python check.py",
+  ] {
+    allowed(command);
+  }
+}
+
+#[test]
+fn a_clear_in_a_substitution_does_not_leak_to_the_parent_shell() {
+  refused("ssh gpu-node-01 'declare CUDA_VISIBLE_DEVICES=; python3 check.py'");
+  refused("ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES= | cat; python3 check.py'");
+  refused("ssh gpu-node-01 'x=$(export CUDA_VISIBLE_DEVICES=\"\"); python3 check.py'");
+  allowed("ssh gpu-node-01 'export CUDA_VISIBLE_DEVICES=\"\"; x=$(python3 check.py)'");
 }
 
 #[test]

@@ -31,6 +31,7 @@ mod home_output;
 mod local_push;
 mod metadata_write;
 mod plan_write;
+mod remote_credentials;
 mod review_write;
 mod search_paths;
 mod shared_venv;
@@ -41,6 +42,7 @@ mod substitution;
 mod tmp_delete;
 mod tmp_env;
 mod verify_write;
+mod wildcard;
 mod words;
 mod worktree_add;
 
@@ -59,6 +61,7 @@ use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME, STDERR_LOG_NA
 use regex::{Captures, Regex};
 use search_paths::{find_operands_start, is_find_expression_start};
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, without_redirections};
+use wildcard::wildcard_matches;
 use words::{WRAPPERS, is_option_or_count, strip_quotes};
 
 use super::hook_io::{self, run_guard};
@@ -208,6 +211,9 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     let cwd = hook_io::required_cwd(event)?;
+    if let Some(reason) = remote_credentials::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
     if let Some(reason) = tmp_env::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
@@ -354,33 +360,6 @@ fn run_log_globs() -> Vec<String> {
     "*.log".to_string(),
     format!("*{COMPRESSED_SUFFIX}"),
   ]
-}
-
-/// Whether a shell wildcard pattern matches a whole name: `*` matches any run of characters and `?` one character.
-fn wildcard_matches(pattern: &str, name: &str) -> bool {
-  let (pattern, name) = (pattern.as_bytes(), name.as_bytes());
-  let (mut pattern_at, mut name_at) = (0, 0);
-  let mut last_star = None;
-  let mut star_name_at = 0;
-  while name_at < name.len() {
-    if pattern_at < pattern.len()
-      && (pattern[pattern_at] == b'?' || pattern[pattern_at] == name[name_at])
-    {
-      pattern_at += 1;
-      name_at += 1;
-    } else if pattern_at < pattern.len() && pattern[pattern_at] == b'*' {
-      last_star = Some(pattern_at);
-      star_name_at = name_at;
-      pattern_at += 1;
-    } else if let Some(star) = last_star {
-      pattern_at = star + 1;
-      star_name_at += 1;
-      name_at = star_name_at;
-    } else {
-      return false;
-    }
-  }
-  pattern[pattern_at..].iter().all(|&byte| byte == b'*')
 }
 
 /// A `find` command: the roots it starts from, its arguments up to a pipe, and its region up to the command separator.

@@ -77,6 +77,7 @@ fn check_command(command: &Command) -> Result<Option<String>, String> {
       stdin: command.stdin.clone(),
       heredoc_expansions: command.heredoc_expansions,
       scope: command.scope.clone(),
+      piped: command.piped,
       line: command.line,
     };
     if let Some(reason) = check_command(&tail)? {

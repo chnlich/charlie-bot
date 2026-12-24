@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-#[cfg(any(test, feature = "test-hooks"))]
 use std::time::Instant;
 
 use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
@@ -24,6 +23,7 @@ use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::model_switch_events;
+use crate::tree_index_rebuild_log::WalkTimes;
 use crate::tree_page_locks::PageShape;
 
 use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
@@ -2615,6 +2615,7 @@ pub(crate) fn read_tree_input(
 pub(crate) struct BuiltTreeIndex {
   pub(crate) index: TreeIndex,
   pub(crate) sessions_dir: Option<FileIdentity>,
+  pub(crate) times: WalkTimes,
 }
 
 pub(crate) fn build_tree_index_until(
@@ -2625,6 +2626,8 @@ pub(crate) fn build_tree_index_until(
     return Ok(None);
   }
   let sessions_dir = store.cfg.sessions_dir();
+  let mut times = WalkTimes::default();
+  let list_started = Instant::now();
   // The directory's identity is read before its names. A session that appears or leaves between the two moves the
   // identity past the one recorded here. So the next refresh walks the names instead of trusting this build's list.
   let sessions_dir_identity = FileIdentity::read(&sessions_dir)?;
@@ -2650,6 +2653,8 @@ pub(crate) fn build_tree_index_until(
     names.push(name);
   }
   names.sort();
+  times.list = list_started.elapsed();
+  let inputs_started = Instant::now();
   // The inputs are read before any session's content, never after it. A write that lands between the two moves an input
   // past the value recorded here. So the next refresh rebuilds instead of renewing an index of older content.
   let mut relative = Vec::with_capacity(96);
@@ -2666,6 +2671,8 @@ pub(crate) fn build_tree_index_until(
       inputs.push(read_tree_input(&dir, name, &mut relative)?);
     }
   }
+  times.inputs = inputs_started.elapsed();
+  let metadata_started = Instant::now();
   // `fresh_cached_metas_until` uses the same per-entry stat check the listing build uses and returns
   // shared metadata. The index owns Arcs, so cached metadata incurs no deep clone while building or
   // serving the index.
@@ -2685,6 +2692,7 @@ pub(crate) fn build_tree_index_until(
       metas.insert(name, Arc::new(meta));
     }
   }
+  times.metadata = metadata_started.elapsed();
   let mut children: HashMap<Option<String>, Vec<String>> = HashMap::new();
   for (session_id, meta) in &metas {
     if should_stop() {
@@ -2718,8 +2726,12 @@ pub(crate) fn build_tree_index_until(
     if should_stop() {
       return Ok(None);
     }
+    let state_started = Instant::now();
     let task_state = store.task_state_for_tree_index(&meta.id)?;
+    let archived_started = Instant::now();
     let archived = archived_of(store, &index, &meta.id, &mut memo)?;
+    times.task_state += archived_started - state_started;
+    times.archived += archived_started.elapsed();
     index.archive_by_id.insert(meta.id.clone(), archived);
     if meta.status != SessionStatus::Archived && archived {
       derived_archived_ids.push(meta.id.clone());
@@ -2735,7 +2747,7 @@ pub(crate) fn build_tree_index_until(
   }
   index.revision = revision_of(&index.structural_lines);
   index.derived_archived_ids = Arc::new(derived_archived_ids);
-  Ok(Some(BuiltTreeIndex { index, sessions_dir: sessions_dir_identity }))
+  Ok(Some(BuiltTreeIndex { index, sessions_dir: sessions_dir_identity, times }))
 }
 
 /// The live-log byte offset that a history identity covers: the walk of that history starts here.

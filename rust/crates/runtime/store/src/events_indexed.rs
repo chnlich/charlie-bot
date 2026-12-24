@@ -7,6 +7,7 @@
 //! with indices from another.
 
 use charliebot_core::off_worker::off_worker;
+use std::panic::Location;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,6 +34,7 @@ pub(crate) type IndexedChatEvents = Option<(Vec<(usize, ChatEvent)>, usize)>;
 
 impl Store {
   /// [`Self::load_chat_events_shared_sync`] with each event's global index, parallel to the returned list.
+  #[track_caller]
   pub(crate) fn load_chat_events_shared_indexed_sync(
     &self,
     session_id: &str,
@@ -44,6 +46,7 @@ impl Store {
 
   /// [`Self::load_chat_events_shared_sync`] with the index the log's next line takes, read under the same lock so the
   /// pair names one snapshot: `archive_offset` plus the live log's physical line count at that moment.
+  #[track_caller]
   pub fn load_chat_events_shared_with_extent_sync(
     &self,
     session_id: &str,
@@ -119,6 +122,7 @@ impl Store {
       .collect()
   }
 
+  #[track_caller]
   pub(crate) fn load_chat_events_shared_locked(
     &self,
     session_id: &str,
@@ -149,6 +153,7 @@ impl Store {
     Ok((events, indices))
   }
 
+  #[track_caller]
   pub(crate) fn load_chat_events_shared_locked_until(
     &self,
     session_id: &str,
@@ -184,11 +189,14 @@ impl Store {
 
   /// Read one live event file's parsed events with each event's physical line index and the file's line count,
   /// so the caller can stamp the events with their global indices.
+  #[track_caller]
   fn read_chat_events_file_indexed_until(
     &self,
     path: &Path,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<IndexedChatEvents> {
+    // Taken here: `#[track_caller]` does not reach into the closure below.
+    let caller = Location::caller();
     self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
     request_probe::note(|probe| probe.history_reads += 1);
     let started = Instant::now();
@@ -199,16 +207,16 @@ impl Store {
       }
       ndjson::read_file_compact_sized_until_indexed(path, should_stop)
     });
-    self.log_whole_log_load(path, started);
+    self.log_whole_log_load(path, started, caller);
     let (events, bytes) = read?;
     self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
     Ok(events)
   }
 
   /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size, wall time and the
-  /// parsed-log cache's totals as the load found them, so a slow boot names the log it waited on and the cache's growth
+  /// parsed-log cache's totals as the load found them and the code that asked for the load, so a slow boot names the log it waited on and the cache's growth
   /// shows against the server's memory. One line per large load. Grepping the event name counts them.
-  fn log_whole_log_load(&self, path: &Path, started: Instant) {
+  fn log_whole_log_load(&self, path: &Path, started: Instant, caller: &Location<'_>) {
     let bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
     if bytes >= WHOLE_LOG_LOGGED_BYTES {
       let (cached_sessions, cached_events) = self.events_cache_totals();
@@ -219,6 +227,7 @@ impl Store {
         elapsed_ms = started.elapsed().as_millis() as u64,
         cached_sessions,
         cached_events,
+        caller = %caller,
         "chat_events_file_read"
       );
     }

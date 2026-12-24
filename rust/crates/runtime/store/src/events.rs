@@ -122,6 +122,7 @@ impl Store {
   }
 
   /// Read the live event log, using the in-memory parsed-event cache after the first read.
+  #[track_caller]
   pub fn load_chat_events_sync(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
     let events = self.load_chat_events_shared_sync(session_id)?;
     self.history_work.owned_event_clones.fetch_add(events.len() as u64, Ordering::Relaxed);
@@ -129,6 +130,7 @@ impl Store {
   }
 
   /// Read the cached event list as an immutable shared snapshot.
+  #[track_caller]
   pub fn load_chat_events_shared_sync(
     &self,
     session_id: &str,
@@ -137,6 +139,7 @@ impl Store {
   }
 
   /// The cached live events and their cache generation, read under one lock so the pair is consistent.
+  #[track_caller]
   pub(crate) fn live_events_with_generation(
     &self,
     session_id: &str,
@@ -149,6 +152,7 @@ impl Store {
   }
 
   /// Load the live events for a recovery fold, checking cancellation between physical NDJSON lines.
+  #[track_caller]
   pub(crate) fn live_events_with_generation_until(
     &self,
     session_id: &str,
@@ -255,6 +259,7 @@ impl Store {
   }
 
   /// Read the live event cache from `covered` when its identity still matches, otherwise from the beginning.
+  #[track_caller]
   pub fn load_chat_events_delta_sync(
     &self,
     session_id: &str,
@@ -283,6 +288,7 @@ impl Store {
   ///
   /// Cached events are stored form — the cache keeps no read-time `event_index` stamp — so fact history
   /// never carries one, as the archive events never do.
+  #[track_caller]
   pub fn load_all_facts_shared_sync(
     &self,
     session_id: &str,
@@ -303,6 +309,7 @@ impl Store {
   ///
   /// Task paths that only scan history use this view so an archived prefix does not force a deep clone of every live
   /// JSON value. The fact history returns shared event dictionaries in both its cached and concatenated cases.
+  #[track_caller]
   pub fn load_all_facts_view_sync(&self, session_id: &str) -> StoreResult<ChatEventHistory> {
     self.history_work.event_history_views.fetch_add(1, Ordering::Relaxed);
     let cache_entry = self.events_cache_entry(session_id);
@@ -407,6 +414,7 @@ impl Store {
   /// Read all durable facts, archived segments first and the live log last, composed the way
   /// `task_sessions.fact_history` composes it. The archived events are the range read from 0 to the archive
   /// offset, and archive files beyond that count stay unread.
+  #[track_caller]
   pub fn load_all_facts(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
     let live = self.load_chat_events_sync(session_id)?;
     let archived_count = self.read_archive_offset(session_id)?;

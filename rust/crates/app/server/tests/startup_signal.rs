@@ -365,7 +365,9 @@ fn startup_seeds_the_missing_default_cron_files() {
     }),
     "the start seeds the memory-curator host file: {lines:?}"
   );
-  assert!(home.join("config.d/cron.d/memory-curator.yaml").is_file());
+  let curator = std::fs::read_to_string(home.join("config.d/cron.d/memory-curator.yaml"))
+    .expect("the seeded host file is read");
+  assert!(curator.contains("session_id:"), "the start binds the unbound built-in task: {curator}");
 
   send_signal(&server, Signal::SIGTERM);
   let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
@@ -374,8 +376,18 @@ fn startup_seeds_the_missing_default_cron_files() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
 
   let (mut restarted, restarted_receiver) = start_server(temporary.path(), &home, false, Cpus::All);
-  let mut restarted_lines =
-    wait_for_event(&mut restarted, &restarted_receiver, "server_ready", Duration::from_secs(30));
+  // No request is sent: the tree index builds by itself, and only once the server is ready.
+  let mut restarted_lines = wait_for_events(
+    &mut restarted,
+    &restarted_receiver,
+    &["server_ready", "task_tree_index_rebuilt"],
+    Duration::from_secs(30),
+  );
+  let position = |event: &str| restarted_lines.iter().position(|line| is_event(line, event));
+  assert!(
+    position("task_tree_index_rebuilt") > position("server_ready"),
+    "with every built-in task bound, no index build runs before ready: {restarted_lines:?}"
+  );
   assert!(
     !restarted_lines.iter().any(|line| is_event(line, "cron_default_task_seeded")),
     "the restart finds all default files and seeds none: {restarted_lines:?}"

@@ -466,9 +466,6 @@ async fn run(
     .ready_at
     .set(Instant::now())
     .expect("the ready clock is set once, at readiness");
-  // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
-  // after this line.
-  state.features.services.open_port();
   // The checkpoint files of superseded versions go once the port is open. The server that wrote them has stopped.
   charliebot_store::checkpoint_versions::spawn_remove_superseded(Arc::clone(&state.features.store))
     .expect("the superseded checkpoint cleanup thread starts");
@@ -484,6 +481,11 @@ async fn run(
     }
     None => tracing::info!(ready_in_ms, "{}", event_types::SERVER_READY_EVENT),
   }
+  // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
+  // after this line, so after `server_ready` in the log too.
+  state.features.services.open_port();
+  // The task-tree index builds now, so the first page that reads it does not start the walk.
+  state.features.store.spawn_tree_index_prewarm().expect("the tree index prewarm thread starts");
   // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind
   // logs no reading.
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);

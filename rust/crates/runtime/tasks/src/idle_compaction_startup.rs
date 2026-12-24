@@ -67,11 +67,16 @@ impl Service for IdleCompactionStartupService {
     Phase::Ready
   }
 
-  /// The scan runs in the background, so the start returns at once and the server binds and answers while it runs.
-  /// A failed scan leaves the timers unarmed until the sessions' next rounds; the server keeps starting.
+  /// The scan runs in the background once the port is open: its session list builds the task-tree index, which the
+  /// port does not wait for. A failed scan leaves the timers unarmed until the sessions' next rounds; the server keeps starting.
   fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     let runtime = self.runtime.get();
-    self.start_scan(async move { arm_startup_timers(&runtime).await })
+    self.start_scan(async move {
+      if !runtime.features.services.wait_port_open().await {
+        return Ok(());
+      }
+      arm_startup_timers(&runtime).await
+    })
   }
 
   /// Cancels the background scan when the server stops before it finishes.

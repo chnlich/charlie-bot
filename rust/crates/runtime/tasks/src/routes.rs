@@ -725,6 +725,18 @@ async fn delegate_bound_round(
   if let Some(refusal) = crate::force_push_grant::dispatch_refusal(&round_spec).map_err(internal)? {
     return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  let create_request = CreateTask {
+    request_id: round.request_id.clone(),
+    task_parent_id: Some(request.session_id.clone()),
+    profile: TaskProfile::Worker,
+    task: Some(round_spec),
+    name: None,
+    backend: round.session_backend.clone(),
+    group: None,
+    session_id: None,
+  };
+  let caller = caller_identity.task_caller();
+  let prepared = features.store.prepare_task_create(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
   if let Some(worker) =
     (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
@@ -733,21 +745,7 @@ async fn delegate_bound_round(
   }
   let child = features
     .store
-    .create_task_locked(
-      &guard,
-      CreateTask {
-        request_id: round.request_id.clone(),
-        task_parent_id: Some(request.session_id.clone()),
-        profile: TaskProfile::Worker,
-        task: Some(round_spec),
-        name: None,
-        backend: round.session_backend.clone(),
-        group: None,
-        session_id: None,
-      },
-      caller_identity.task_caller(),
-      Default::default(),
-    )
+    .create_prepared_task_locked(&guard, create_request, caller, Default::default(), prepared)
     .await?;
   let created_at = Instant::now();
   if round.session_backend.is_some() {
@@ -796,7 +794,7 @@ async fn delegate_bound_round(
   let task_spec_text = crate::execution::canonical_task_spec_text(Some(&round.task_spec))
     .map_err(|error| DelegateError::Internal(error.to_string()))?;
   features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
-  drop(guard);
+  guard.release().await?;
   let adapter = Arc::clone(&runtime.adapter);
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({
@@ -869,9 +867,12 @@ async fn delegate_task_tree(
     session_id: None,
   };
   features.store.runtime_gate(&create_request, &caller)?;
+  let prepared = features.store.prepare_task_create(&create_request, &caller)?;
   let guard = features.store.control_lock().await;
-  let child =
-    features.store.create_task_locked(&guard, create_request, caller, Default::default()).await?;
+  let child = features
+    .store
+    .create_prepared_task_locked(&guard, create_request, caller, Default::default(), prepared)
+    .await?;
   let created_at = Instant::now();
   let state = features.store.task_state(&child.id)?;
   // A reused request id replays its child only with the backend and spec the child was created with; a request that
@@ -969,7 +970,7 @@ async fn delegate_task_tree(
       .register_run_locked(&guard, &child.id, record, task_spec_text.as_deref())
       .await?;
   }
-  drop(guard);
+  guard.release().await?;
   let adapter = Arc::clone(&runtime.adapter);
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({

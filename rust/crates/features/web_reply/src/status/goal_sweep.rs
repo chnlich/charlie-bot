@@ -219,7 +219,8 @@ async fn clear_goal(
   features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
   features
     .store
-    .persist_and_broadcast(
+    .persist_and_broadcast_locked(
+      &guard,
       session_id,
       json!({
         "type": WEB_STATUS,
@@ -229,7 +230,7 @@ async fn clear_goal(
       }),
     )
     .await?;
-  drop(guard);
+  guard.release().await?;
   tracing::info!(session = %session_id, "goal_sweep_cleared");
   Ok(true)
 }

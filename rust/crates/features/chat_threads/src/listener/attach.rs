@@ -134,6 +134,9 @@ async fn release_listener(
   for event in &appended {
     features.store.announce_appended_event(session_id, event, epoch).await?;
   }
+  // The file goes only once the listener_moved record is durable: a rolled-back record would leave the
+  // withdrawn inputs pending with no listener left to move them again.
+  guard.wait_appends_durable(&features.store.chat_events_path(session_id)).await?;
   listener_files::remove_listener(&home_of(features)?, held.platform, held.key, guard)?;
   Ok(waiting.len())
 }
@@ -141,12 +144,12 @@ async fn release_listener(
 /// Append one listener `system` event to the session under the control guard, and announce it.
 async fn listener_event(
   store: &Store,
-  _guard: &ControlGuard,
+  guard: &ControlGuard,
   session_id: &str,
   epoch: u64,
   record: Value,
 ) -> Result<(), ThreadReplyError> {
-  let event = store.append_chat_event(session_id, record).await?;
+  let event = store.append_chat_event_locked(guard, session_id, record)?;
   store.announce_appended_event(session_id, &event, epoch).await?;
   Ok(())
 }
@@ -214,6 +217,7 @@ pub async fn attach(
   let guard = store.control_lock().await;
   let holder = listener_files::read_listener(&home, name, &place.key)?;
   if let Some(file) = holder.as_ref().filter(|file| file.session_id == session_id) {
+    guard.release().await?;
     return Ok(json!({
       "listener": file.attached(name, &place.key),
       "moved_from": null,
@@ -265,7 +269,7 @@ pub async fn attach(
       (None, Vec::new())
     }
   };
-  drop(guard);
+  guard.release().await?;
 
   if let Some(from) = &moved_from {
     listener_move::cancel_idle_wake(handles, from, name, platform.wake_prefix()).await?;
@@ -314,7 +318,7 @@ pub async fn remove(
   let withdrawn =
     release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
       .await?;
-  drop(guard);
+  guard.release().await?;
   let prefix = platform_named(features, name)?.wake_prefix();
   listener_move::cancel_idle_wake(handles, session_id, name, prefix).await?;
   mark_sidebar_dirty(session_id);

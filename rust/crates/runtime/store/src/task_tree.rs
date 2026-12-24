@@ -7,22 +7,20 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 #[cfg(any(test, feature = "test-hooks"))]
 use std::time::Instant;
 
 use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
-use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
+use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile};
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::{event_types, fsutil};
-use regex::Regex;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
-use crate::chat_events;
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::model_switch_events;
@@ -34,7 +32,7 @@ use crate::handed_page;
 use crate::layout;
 use crate::lifecycle_replay::{LIFECYCLE_STATE_TYPES, replays_lifecycle_fact};
 use crate::metadata::{
-  EventRef, HAS_RUNNING_TASKS, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD,
+  HAS_RUNNING_TASKS, PARENT_SESSION_ID, PENDING_TRIGGER_COUNT, PROMPT_RULES_FIELD,
   SUCCESSOR_SESSION_ID, SessionMetadata, SessionStatus, TASK_SCHEDULE_SLOTS, TASK_STATE,
   THINKING_SINCE, TaskApprover, TaskProfile, TaskSpec, UtcDateTime, WORK_STATE,
 };
@@ -44,6 +42,8 @@ use crate::request_probe::{self, Lap};
 use crate::run_facts::{CachedRunFacts, RunFacts};
 use crate::run_records::{HostBoot, RunDisplayState, RunOutcomeKind, RunRecord};
 use crate::task_reparent;
+#[cfg(test)]
+pub(crate) use crate::task_tree_create::is_markdown_heading;
 #[cfg(test)]
 pub(crate) use crate::task_tree_state::IdentityStage;
 pub(crate) use crate::task_tree_state::{
@@ -1620,8 +1620,12 @@ impl Store {
     caller: TaskCaller,
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
+    let prepared = self.prepare_task_create(&request, &caller)?;
     let guard = self.control_lock().await;
-    self.create_task_locked(&guard, request, caller, slot_values).await
+    let created =
+      self.create_prepared_task_locked(&guard, request, caller, slot_values, prepared).await;
+    guard.release().await?;
+    created
   }
 
   /// Create a task node while the caller holds the tree control lock. A caller that checks the tree before creating
@@ -1633,110 +1637,7 @@ impl Store {
     caller: TaskCaller,
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
-    if request.request_id.is_empty() {
-      return Err(StoreError::invalid(TASK_CREATE_REQUEST_ID_REQUIRED));
-    }
-    if !matches!(request.profile, TaskProfile::Manager | TaskProfile::Worker) {
-      return Err(StoreError::invalid("profile must be 'manager' or 'worker'"));
-    }
-    let task_id = request.session_id.clone().unwrap_or_else(|| {
-      control_events::stable_task_id(request.task_parent_id.as_deref(), &request.request_id)
-    });
-    self.require_control_guard(guard)?;
-
-    if let Some(existing) = self.read_metadata_fresh(&task_id)? {
-      if matches!(caller, TaskCaller::Agent { .. }) {
-        let replay = CreateTask {
-          request_id: request.request_id,
-          task_parent_id: request.task_parent_id,
-          profile: existing.profile,
-          task: existing.task.clone(),
-          name: request.name,
-          backend: request.backend,
-          group: request.group,
-          session_id: request.session_id,
-        };
-        self.runtime_gate(&replay, &caller)?;
-      }
-      return Ok(existing);
-    }
-    self.runtime_gate(&request, &caller)?;
-    if request.profile == TaskProfile::Worker
-      && !crate::task_goal::has_task_text(request.task.as_ref())
-    {
-      return Err(StoreError::invalid("a worker task requires non-empty task text"));
-    }
-
-    let parent_meta = match request.task_parent_id.as_deref() {
-      None => None,
-      Some(parent_id) => {
-        let parent = self
-          .read_metadata_fresh(parent_id)?
-          .ok_or_else(|| StoreError::not_found(format!("task {parent_id} not found")))?;
-        if parent.profile == TaskProfile::Worker {
-          return Err(StoreError::invalid(format!("parent task {parent_id} is not a manager")));
-        }
-        let parent_state = self.task_state(parent_id)?;
-        if parent_state != "open" {
-          return Err(StoreError::conflict(vec![format!(
-            "parent task {parent_id} is {parent_state}"
-          )]));
-        }
-        self.require_open_ancestry(parent_id)?;
-        Some(parent)
-      }
-    };
-
-    let mut metadata = SessionMetadata::new(task_id.clone(), "".to_string(), request.profile);
-    metadata.name = match request.name.as_deref().filter(|name| !name.is_empty()) {
-      Some(name) => name.to_string(),
-      None => match request.task.as_ref().and_then(|task| default_task_name(task, request.profile))
-      {
-        Some(name) => name,
-        None => self.next_session_name()?,
-      },
-    };
-    metadata.task_parent_id = request.task_parent_id.clone();
-    metadata.task = request.task.clone();
-    metadata.group = request.group.clone();
-    metadata.backend = request
-      .backend
-      .as_deref()
-      .filter(|backend| !backend.is_empty())
-      .or_else(|| {
-        parent_meta
-          .as_ref()
-          .map(|parent| parent.backend.as_str())
-          .filter(|backend| !backend.is_empty())
-      })
-      .map(str::to_string)
-      .or_else(|| self.new_session_backend())
-      .ok_or_else(|| StoreError::new("task create requires a configured backend"))?;
-    set_registered_slot_values(&self.slots, &mut metadata, slot_values)?;
-
-    let created_event_id = Uuid::new_v4().to_string();
-    let created_event = control_events::build_task_created_event(
-      caller_actor(&caller),
-      &task_id,
-      &request.request_id,
-      request.task_parent_id.as_deref(),
-      request.task.as_ref().map(task_spec_hash).transpose()?.as_deref(),
-      Some(&created_event_id),
-      None,
-    );
-    metadata.created_by_event =
-      Some(EventRef { session_id: task_id.clone(), event_id: Some(created_event_id) });
-
-    self.publish_task_node(&metadata, &created_event)?;
-    self.invalidate_metadata_cache_entry(&task_id);
-    self.invalidate_tree_index_session(&task_id);
-    let fresh = self
-      .read_metadata_fresh(&task_id)?
-      .ok_or_else(|| StoreError::new(format!("created task {task_id} is missing")))?;
-    // The creation fact is published by the rename above, which appends no control fact. The signal follows the
-    // publication and the index invalidation, so a receiver can read the node at once (`task_sessions.create_task`).
-    self.notify_task_tree_changed(&task_id).await;
-    Ok(fresh)
+    self.create_prepared_task_locked(guard, request, caller, slot_values, None).await
   }
 
   /// Change registered slot values while the caller holds the tree control lock.
@@ -1806,7 +1707,9 @@ impl Store {
     scope: PromptScope,
   ) -> StoreResult<()> {
     let guard = self.control_lock().await;
-    self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await
+    let ensured = self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await;
+    guard.release().await?;
+    ensured
   }
 
   /// Reconcile a prompt-change fact while the caller owns the control lock.
@@ -1886,8 +1789,28 @@ impl Store {
     if caller != TaskCaller::Operator {
       return Err(StoreError::forbidden("permanent delete requires operator credentials"));
     }
-    let _guard = self.control_lock().await;
+    // Warm the metadata set, every session's facts and the deleted session's run listing outside
+    // the lock — but only when the task exists: a missing id returns before the locked body reads
+    // any history, so warming it would fold every session for an error answer. The in-lock reads
+    // answer from the listings revision, the fact memos and the held listing while nothing they
+    // name has changed.
     let metas = self.fresh_session_metas()?;
+    let listings_revision = self.listings_revision.load(Ordering::Acquire);
+    let _run_lists = self.hold_session_run_lists(session_id);
+    if metas.contains_key(session_id) {
+      for warm_id in metas.keys() {
+        // Best-effort: a session whose facts cannot fold reports its error at the in-lock read, in
+        // the order the locked body meets it.
+        let _ = self.node_facts(warm_id);
+      }
+      self.list_run_records_sync(session_id)?;
+    }
+    let _guard = self.control_lock().await;
+    let metas = if self.listings_revision.load(Ordering::Acquire) == listings_revision {
+      metas
+    } else {
+      self.fresh_session_metas()?
+    };
     if !metas.contains_key(session_id) {
       return Err(StoreError::not_found(format!("task {session_id} not found")));
     }
@@ -2001,9 +1924,14 @@ impl Store {
         return Err(StoreError::forbidden("task metadata mutations require operator credentials"));
       }
     };
-    let guard = self.control_lock().await;
+    // Warm the task-index build and the session's live events outside the lock; the in-lock index
+    // read merges only the sessions marked since, and the prompt-change reads answer from the
+    // event cache.
     let (index, tree_index_fields_changed, prompt_change_requested) =
       self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
+    let _ = self.load_chat_events_shared_sync(session_id);
+    let guard = self.control_lock().await;
+    let index = if index.is_some() { Some(self.tree_index()?) } else { None };
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
       patch;
     let meta = self.load_task_meta(session_id).await?;
@@ -2158,9 +2086,11 @@ impl Store {
       self.apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref()).await?;
     }
     self.notify_task_tree_changed(session_id).await;
-    self
+    let fresh = self
       .read_metadata_fresh(session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+    guard.release().await?;
+    Ok(fresh)
   }
 
   /// Swap one prompt scope's reference and land its fact. An interrupted earlier edit (metadata ahead of its fact) is
@@ -2554,70 +2484,6 @@ impl Store {
     {
       cached.built_at = Instant::now() - TREE_INDEX_TTL - Duration::from_secs(1);
     }
-  }
-
-  fn publish_task_node(&self, meta: &SessionMetadata, event: &Value) -> StoreResult<()> {
-    let sessions_dir = self.cfg.sessions_dir();
-    fs::create_dir_all(&sessions_dir).map_err(|error| path_error(&sessions_dir, error))?;
-    let final_dir = sessions_dir.join(&meta.id);
-    let temp_dir = sessions_dir.join(staging_dir_name(&meta.id));
-    fs::create_dir(&temp_dir).map_err(|error| path_error(&temp_dir, error))?;
-    let operation = (|| {
-      let data_dir = temp_dir.join("data");
-      fs::create_dir(&data_dir).map_err(|error| path_error(&data_dir, error))?;
-      let events_path = layout::chat_events_path(&temp_dir);
-      #[cfg(any(test, feature = "write-faults"))]
-      self.fail_chat_append(&meta.id, event, &events_path)?;
-      chat_events::append_event(&events_path, event)?;
-      let metadata_path = temp_dir.join(METADATA_FILE_NAME);
-      fsutil::atomic_write_text(&metadata_path, &meta.to_json_string(&self.slots, true))
-        .map_err(|error| path_error(&metadata_path, error))?;
-      match fs::rename(&temp_dir, &final_dir) {
-        Ok(()) => Ok(()),
-        Err(rename_error) => {
-          if let Some(existing) = self.read_metadata_path(&final_dir.join(METADATA_FILE_NAME))? {
-            return if existing.id == meta.id {
-              Ok(())
-            } else {
-              Err(StoreError::new(format!(
-                "task create target {} contains another id",
-                final_dir.display()
-              )))
-            };
-          }
-          Err(path_error(&final_dir, rename_error))
-        }
-      }
-    })();
-    if temp_dir.exists() {
-      fs::remove_dir_all(&temp_dir).map_err(|error| path_error(&temp_dir, error))?;
-    }
-    operation
-  }
-
-  /// Name the next session from `sessions/.counter`. An unreadable or unparsable counter takes the
-  /// session-directory count, and the counter is rewritten after it.
-  fn next_session_name(&self) -> StoreResult<String> {
-    let sessions_dir = self.cfg.sessions_dir();
-    fs::create_dir_all(&sessions_dir).map_err(|error| path_error(&sessions_dir, error))?;
-    let counter = sessions_dir.join(".counter");
-    let number = match fs::read_to_string(&counter) {
-      Ok(value) => match value.trim().parse::<i64>() {
-        Ok(number) => number,
-        Err(error) => {
-          tracing::warn!(path = %counter.display(), %error, "session_counter_unparsable");
-          count_session_dirs(&sessions_dir)?
-        }
-      },
-      Err(error) if error.kind() == ErrorKind::NotFound => count_session_dirs(&sessions_dir)?,
-      Err(error) => {
-        tracing::warn!(path = %counter.display(), %error, "session_counter_unreadable");
-        count_session_dirs(&sessions_dir)?
-      }
-    };
-    fsutil::atomic_write_text(&counter, &(number + 1).to_string())
-      .map_err(|error| path_error(&counter, error))?;
-    Ok(format!("Session {number}"))
   }
 }
 
@@ -3690,74 +3556,12 @@ pub fn task_spec_hash(task: &TaskSpec) -> StoreResult<String> {
   Ok(sha256_hex(&serialized))
 }
 
-fn caller_actor(caller: &TaskCaller) -> &'static str {
+pub(crate) fn caller_actor(caller: &TaskCaller) -> &'static str {
   match caller {
     TaskCaller::Operator => ACTOR_USER,
     TaskCaller::System => ACTOR_SYSTEM,
     TaskCaller::Agent { .. } => ACTOR_AGENT,
   }
-}
-
-fn set_registered_slot_values(
-  slots: &[MetadataSlot],
-  meta: &mut SessionMetadata,
-  values: Map<String, Value>,
-) -> StoreResult<()> {
-  for (name, value) in values {
-    let matches = slots
-      .iter()
-      .filter(|slot| slot.on == MetadataFile::Session)
-      .flat_map(|slot| slot.fields.iter())
-      .filter(|field| field.name == name)
-      .count();
-    if matches == 0 {
-      return Err(StoreError::new(format!("no owner registered the key {name:?}")));
-    }
-    if matches > 1 {
-      return Err(StoreError::new(format!(
-        "metadata slot key {name:?} is registered more than once"
-      )));
-    }
-    meta.set_extra(name, value);
-  }
-  Ok(())
-}
-
-fn default_task_name(task: &TaskSpec, profile: TaskProfile) -> Option<String> {
-  let lines: Vec<&str> = task.goal.lines().filter(|line| !line.trim().is_empty()).collect();
-  let content = lines.iter().copied().find(|line| !is_markdown_heading(line));
-  let selected = content.or_else(|| lines.first().copied().map(strip_heading))?;
-  let selected = selected.trim();
-  if selected.is_empty() {
-    return Some(format!("New {} task", profile.as_str()));
-  }
-  Some(selected.chars().take(80).collect())
-}
-
-/// The heading rule: up to three leading whitespace characters, one to six marks, then whitespace or the line's end.
-/// Rust's regex `\s` is Unicode-aware, so a non-ASCII whitespace character counts too.
-static MARKDOWN_HEADING: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^\s{0,3}#{1,6}(\s|$)").expect("the markdown heading pattern compiles")
-});
-
-fn is_markdown_heading(line: &str) -> bool {
-  MARKDOWN_HEADING.is_match(line)
-}
-
-fn strip_heading(line: &str) -> &str {
-  let trimmed = line.trim_start();
-  trimmed.trim_start_matches('#').trim_start()
-}
-
-fn count_session_dirs(sessions_dir: &Path) -> StoreResult<i64> {
-  let mut count = 0;
-  for entry in fs::read_dir(sessions_dir).map_err(|error| path_error(sessions_dir, error))? {
-    // Path::is_dir follows symlinks. DirEntry::file_type would not.
-    if entry.map_err(|error| path_error(sessions_dir, error))?.path().is_dir() {
-      count += 1;
-    }
-  }
-  Ok(count)
 }
 
 /// The prefix and suffix of an unpublished create's staging directory, `.task-{task_id}-{pid}-{uuid}.tmp`.

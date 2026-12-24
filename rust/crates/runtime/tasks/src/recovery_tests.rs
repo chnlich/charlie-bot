@@ -2369,3 +2369,167 @@ async fn a_live_run_that_ends_before_the_launches_reports_once_and_launches_no_s
   );
   Ok(())
 }
+
+/// Remove the `run_finished` facts of `run_id` from the session's chat log and drop the folded
+/// caches: the state a rolled-back sync leaves, the record's end fields standing without their fact.
+fn strip_run_finished_facts(features: &Arc<FeatureContext>, session_id: &str, run_id: &str) {
+  let path = features.store.chat_events_path(session_id);
+  let text = std::fs::read_to_string(&path).expect("the chat log reads");
+  let kept = text
+    .lines()
+    .filter(|line| {
+      let Ok(event) = serde_json::from_str::<Value>(line) else { return true };
+      !(event.get("type").and_then(Value::as_str)
+        == Some(charliebot_core::event_types::RUN_FINISHED)
+        && event.get(charliebot_core::event_types::RUN_ID).and_then(Value::as_str) == Some(run_id))
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+  std::fs::write(&path, format!("{kept}\n")).expect("the stripped chat log writes");
+  features.store.evict_recovery_history(session_id);
+}
+
+/// A run whose record kept `ended_at` while its `run_finished` fact was lost — the state a rolled-back
+/// sync or a power loss leaves — has its finish recorded again by the replay: the fact is restored,
+/// the follow-up delivers once, and a second pass adds nothing.
+#[tokio::test]
+async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let adapter = Arc::clone(&tasks.adapter);
+  let parent = synthetic_node(
+    features,
+    "lost-finish-parent",
+    TaskProfile::Manager,
+    RunKind::ManagerTurn,
+    0,
+    false,
+  )
+  .await;
+  let child =
+    synthetic_worker_child(features, &parent, "lost-finish-child", TaskType::QuickEdit).await;
+  let run_id = "lost-finish-run";
+  {
+    let guard = features.store.control_lock().await;
+    let record = RunRecord {
+      session_id: child.clone(),
+      repo_path: Some("/synthetic/repo".to_string()),
+      ..run(run_id, RunKind::Work, Some("2026-10-18T10:00:00Z"))
+    };
+    features.store.register_run_locked(&guard, &child, record, None).await?;
+    features
+      .store
+      .record_finish_locked(
+        &guard,
+        &child,
+        run_id,
+        RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) },
+      )
+      .await?;
+    guard.release().await?;
+  }
+  strip_run_finished_facts(features, &child, run_id);
+  assert_eq!(
+    features.store.node_state(&child)?.runs.terminal_outcome(run_id)?,
+    None,
+    "the fact is gone"
+  );
+  let ended_at =
+    features.store.read_run_sync(&child, run_id)?.expect("the run record reads").ended_at;
+  assert!(ended_at.is_some(), "the record kept its end fields");
+  let records = features.store.list_run_records_sync(&child)?;
+
+  let mut counters = PassCounters::default();
+  replay_followups_with_records(features, &adapter, &child, &mut counters, &records, None, None)
+    .await?;
+  assert_eq!(counters.followups, 1, "the restored finish is followed up");
+  assert_eq!(
+    features.store.node_state(&child)?.runs.terminal_outcome(run_id)?,
+    Some(RunOutcomeKind::Success),
+    "the fact is restored"
+  );
+  assert_eq!(child_reports_of(features, &parent, &child)?, 1, "the follow-up delivers once");
+  assert_eq!(
+    features.store.read_run_sync(&child, run_id)?.expect("the run record reads").ended_at,
+    ended_at,
+    "the record's end time stays"
+  );
+
+  let mut again = PassCounters::default();
+  replay_followups_with_records(features, &adapter, &child, &mut again, &records, None, None)
+    .await?;
+  assert_eq!(child_reports_of(features, &parent, &child)?, 1, "no second delivery");
+  Ok(())
+}
+
+/// A manager turn whose `master_done` fact was lost keeps its event in the run directory: the replay
+/// writes the same event back, once, so the turn's boundary and receipts read as they did.
+#[tokio::test]
+async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
+  let (_home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let adapter = Arc::clone(&tasks.adapter);
+  let session_id = synthetic_node(
+    features,
+    "lost-done-node",
+    TaskProfile::Manager,
+    RunKind::ManagerTurn,
+    0,
+    false,
+  )
+  .await;
+  let run_id = "lost-done-run";
+  {
+    let guard = features.store.control_lock().await;
+    let record =
+      RunRecord { session_id: session_id.clone(), ..run(run_id, RunKind::ManagerTurn, None) };
+    features.store.register_run_locked(&guard, &session_id, record, None).await?;
+    features
+      .store
+      .record_finish_locked(&guard, &session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .await?;
+    guard.release().await?;
+  }
+  let done = json!({
+    "type": charliebot_core::event_types::MASTER_DONE,
+    "exit_code": 0,
+    "still_thinking": false,
+    charliebot_core::event_types::RUN_ID: run_id,
+  });
+  let done_path =
+    features.store.run_dir(&session_id, run_id).join(crate::prompts::DONE_EVENT_FILENAME);
+  std::fs::write(&done_path, serde_json::to_string(&done)?)?;
+  let records = features.store.list_run_records_sync(&session_id)?;
+
+  let mut counters = PassCounters::default();
+  replay_followups_with_records(
+    features,
+    &adapter,
+    &session_id,
+    &mut counters,
+    &records,
+    None,
+    None,
+  )
+  .await?;
+  let facts = features.store.run_turn_facts_sync(
+    &session_id,
+    run_id,
+    &[charliebot_core::event_types::MASTER_DONE],
+  )?;
+  assert_eq!(facts.len(), 1, "the kept event is written back");
+  let restored = facts[0].to_value();
+  assert_eq!(restored.get("exit_code").and_then(Value::as_i64), Some(0));
+  assert_eq!(restored.get("still_thinking").and_then(Value::as_bool), Some(false));
+
+  let mut again = PassCounters::default();
+  replay_followups_with_records(features, &adapter, &session_id, &mut again, &records, None, None)
+    .await?;
+  let facts = features.store.run_turn_facts_sync(
+    &session_id,
+    run_id,
+    &[charliebot_core::event_types::MASTER_DONE],
+  )?;
+  assert_eq!(facts.len(), 1, "a second pass writes nothing more");
+  Ok(())
+}

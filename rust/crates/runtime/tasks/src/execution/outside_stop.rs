@@ -124,6 +124,11 @@ impl TaskExecutionAdapter {
     // recorded before this lock is seen here, and a stop after it is refused while the continuation
     // is the running run. A retry that an operator registered before this lock is the run's one
     // retry, so the continuation starts none beside it.
+    let _run_lists = self.features.store.hold_session_run_lists(session_id);
+    // Warm the node fold and the run listing outside the lock; the in-lock reads answer from the
+    // warm caches.
+    let _ = self.features.store.node_state(session_id)?;
+    let _ = self.features.store.list_run_records_sync(session_id)?;
     let guard = self.features.store.control_lock().await;
     if self.features.store.run_stop_requested(session_id, &run.id)?
       || self.features.store.task_state(session_id)? != "open"
@@ -134,6 +139,7 @@ impl TaskExecutionAdapter {
         .iter()
         .any(|candidate| candidate.retry_of_run_id.as_deref() == Some(run.id.as_str()))
     {
+      guard.release().await?;
       return Ok(false);
     }
     // A sequence run's continuation carries the prompt its owner composed for the stopped run;
@@ -160,7 +166,7 @@ impl TaskExecutionAdapter {
       Some(run.input_event_ids.clone()),
     )
     .await?;
-    drop(guard);
+    guard.release().await?;
     tracing::warn!(
       target: "charliebot_tasks",
       session_id,

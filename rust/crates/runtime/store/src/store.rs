@@ -516,6 +516,10 @@ pub struct Store {
   #[cfg(test)]
   pub(crate) tree_index_metadata_reads: AtomicU64,
   pub(crate) control: ControlLock,
+  /// The deferred data syncs of appended log lines.
+  pub(crate) append_syncs: Arc<crate::append_sync::AppendSyncs>,
+  /// The [`crate::append_sync::AppendSyncs::failures`] count whose rollbacks the caches already dropped.
+  pub(crate) sync_failures_applied: StdMutex<u64>,
   pub(crate) records_generation: AtomicU64,
   /// Counts the live-history changes this store knows: every append and rewrite it writes, and every change a caller
   /// announces by clearing the parsed-events cache. The task-tree page memo stamps itself with this count, so a repeat
@@ -586,7 +590,8 @@ impl Store {
     validate_slots(&slots)?;
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
-    Ok(Self {
+    let append_syncs = Arc::new(crate::append_sync::AppendSyncs::default());
+    let store = Self {
       cfg,
       new_session_backend: StdMutex::new(new_session_backend),
       sessions_dir: OnceLock::new(),
@@ -647,7 +652,9 @@ impl Store {
       tree_rows_hook: StdMutex::new(None),
       #[cfg(test)]
       tree_index_metadata_reads: AtomicU64::new(0),
-      control: ControlLock::new(store_id),
+      control: ControlLock::new(store_id, Arc::clone(&append_syncs)),
+      append_syncs,
+      sync_failures_applied: StdMutex::new(0),
       records_generation: AtomicU64::new(0),
       history_changes: AtomicU64::new(0),
       control_event_ids: StdMutex::new(None),
@@ -666,7 +673,10 @@ impl Store {
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
       write_faults: Arc::default(),
-    })
+    };
+    #[cfg(any(test, feature = "write-faults"))]
+    store.append_syncs.set_faults(Arc::clone(&store.write_faults));
+    Ok(store)
   }
 
   /// The session directory for `session_id`.
@@ -714,6 +724,7 @@ impl Store {
     &self,
     session_id: &str,
   ) -> Arc<StdMutex<Option<CachedChatEvents>>> {
+    self.drop_caches_after_sync_failure();
     let entry = {
       let mut cache = self.events_cache.lock().expect("event cache mutex is not poisoned");
       Arc::clone(

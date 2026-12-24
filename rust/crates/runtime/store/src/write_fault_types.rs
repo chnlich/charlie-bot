@@ -1,5 +1,6 @@
 //! Fault-injection state used by the test-only write seam.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -16,14 +17,24 @@ pub enum Hit {
 
 /// The writes a fault matches.
 pub(crate) enum Target {
-  ChatAppend { event_type: String, session_ids: Vec<String> },
-  RunRecord { only_finished: bool },
+  ChatAppend {
+    event_type: String,
+    session_ids: Vec<String>,
+  },
+  RunRecord {
+    only_finished: bool,
+  },
+  /// The deferred data sync of appended lines at `path`.
+  Sync {
+    path: PathBuf,
+  },
 }
 
 /// One write, as the installed faults see it.
 pub(crate) enum Write<'a> {
   ChatAppend { session_id: &'a str, event_type: Option<&'a str> },
   RunRecord { finished: bool },
+  Sync { path: &'a Path },
 }
 
 impl Target {
@@ -36,6 +47,7 @@ impl Target {
       (Target::RunRecord { only_finished }, Write::RunRecord { finished }) => {
         *finished || !*only_finished
       }
+      (Target::Sync { path }, Write::Sync { path: synced }) => path == synced,
       _ => false,
     }
   }

@@ -90,6 +90,9 @@ impl Store {
     cutoff: UtcDateTime,
   ) -> StoreResult<Option<PathBuf>> {
     let live_path = self.chat_events_path(session_id);
+    // The cache lock already excludes new appends. Lines still waiting on their sync get their result first, so a
+    // failed sync's rollback lands before the raw read and no rollback can hit the file the rewrite replaces.
+    self.append_syncs.settle(&live_path);
     let previous_identity = FileIdentity::read(&live_path)?;
     let previous_archived = self.read_archive_offset(session_id)?;
     let previous_history = LiveHistory::under_cache_lock(cache, previous_identity);
@@ -158,6 +161,9 @@ impl Store {
     // The count moves after every attempt: a rewrite whose later step fails can still have replaced the log.
     self.note_history_change();
     rewritten?;
+    // The replaced file's length is the rollback baseline from here on: a later failed sync keeps the rewritten
+    // content instead of truncating it to the old file's durable length.
+    self.append_syncs.note_rewritten(&live_path, replacement.len() as u64);
     // The cached list still holds the log from before the rewrite, so it goes before the offset update.
     *cache = None;
     lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
@@ -234,6 +240,8 @@ mod tests {
   use crate::event_types::ChatEvent;
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::make_store;
+  use crate::write_faults::{Hit, inject_append_sync_fault};
+  use nix::errno::Errno;
 
   /// Writes a live log of two old events and one kept event, with no archive and no cached list.
   fn seed_recycle_fixture(store: &Store, session_id: &str) {
@@ -336,6 +344,48 @@ mod tests {
     clear_recycle_pause();
     let read = answer.lock().unwrap().take().expect("the status read answered");
     assert_eq!(read.unwrap(), "completed");
+  }
+
+  /// An append whose sync fails while a recycle runs rolls back before the recycle reads the log, so the
+  /// recycle archives and keeps only durable lines; the rewrite's new length is the rollback baseline, so the
+  /// rolled-back line leaves no trace: no lost kept line, no extra line, no NUL byte.
+  #[tokio::test]
+  async fn a_failed_sync_racing_a_recycle_loses_no_kept_line() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    let session_id = "recycle-sync-fault";
+    seed_recycle_fixture(&store, session_id);
+    let cutoff = UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap();
+    let live = store.chat_events_path(session_id);
+    let fault = inject_append_sync_fault(&store, &live, 1, Errno::EIO as i32);
+
+    // The append's line is written and its sync pending while the recycle settles the file.
+    let guard = store.control_lock().await;
+    store
+      .append_chat_event_locked(
+        &guard,
+        session_id,
+        json!({
+          "id": "unconfirmed", "type": "user", "content": "raced",
+          "timestamp": "2026-03-01T00:00:00+00:00"
+        }),
+      )
+      .unwrap();
+    let archive = store.archive_events_before(session_id, cutoff).await.unwrap();
+    assert!(archive.is_some(), "the recycle archives the two old events");
+    assert!(guard.release().await.is_err(), "the failed sync reaches the holder");
+
+    // The rolled-back line is gone everywhere; the kept line survived the rewrite byte for byte.
+    let raw = std::fs::read(&live).unwrap();
+    assert!(!raw.contains(&0), "the rewrite left no NUL byte: {raw:?}");
+    let text = String::from_utf8(raw).unwrap();
+    assert_eq!(text.lines().count(), 1, "only the kept line remains: {text}");
+    assert!(text.contains("kept"));
+    assert_eq!(
+      ids(&store.load_all_facts(session_id).unwrap()),
+      ["old-created", "old-closed", "kept"]
+    );
+    assert_eq!(fault.hits(), [Hit::Failed]);
   }
 
   /// A history stamp taken between the recycle's live-log rewrite and its `archive_offset` update is superseded when

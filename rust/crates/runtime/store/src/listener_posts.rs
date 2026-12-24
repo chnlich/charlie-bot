@@ -68,7 +68,7 @@ mod tests {
   #[tokio::test]
   async fn a_post_record_names_its_session_and_a_missing_one_names_none() {
     let home = tempfile::tempdir().expect("a scratch home");
-    let lock = crate::control::ControlLock::new(uuid::Uuid::nil());
+    let lock = crate::control::ControlLock::new(uuid::Uuid::nil(), Default::default());
     let guard = lock.lock().await;
     record_post(home.path(), "discord", "900000000000000100", "s-poster", &guard).expect("records");
     assert_eq!(

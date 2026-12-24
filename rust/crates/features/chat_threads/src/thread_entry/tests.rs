@@ -3535,6 +3535,50 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
 }
 
 #[tokio::test]
+async fn a_failed_sync_before_the_listener_move_keeps_the_file_and_the_retry_moves() {
+  let home = Home::new();
+  home.thread_session("s1", fake_origin("c1", "t1")).await;
+  home.plain_session("s2").await;
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
+  let messages = [fake_message("101", "one"), fake_message("102", "two")];
+  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
+    .await
+    .expect("the arrivals store");
+
+  // The move's facts — the listener_moved record and the copied inputs — lose their fsyncs, so the
+  // listener file must not change.
+  let from_fault = charliebot_store::write_faults::inject_append_sync_fault(
+    &home.features.store,
+    &home.features.store.chat_events_path("s1"),
+    1,
+    5,
+  );
+  let to_fault = charliebot_store::write_faults::inject_append_sync_fault(
+    &home.features.store,
+    &home.features.store.chat_events_path("s2"),
+    1,
+    5,
+  );
+  attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
+    .await
+    .expect_err("the failed sync refuses the move");
+  drop(from_fault);
+  drop(to_fault);
+
+  // The file still names the old session, and the rolled-back record left no listener_moved line.
+  assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s1".to_string()));
+  assert!(listener_events(&home, "s1").iter().all(|event| event["type"] != "listener_moved"));
+
+  let moved = attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
+    .await
+    .expect("the retry moves the place");
+  assert_eq!(moved["moved_from"], "s1");
+  assert_eq!(moved["moved_messages"], 2);
+  assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
+  assert_eq!(home.arrivals("s2", "c1-t1"), 2);
+}
+
+#[tokio::test]
 async fn a_session_that_attaches_a_second_place_keeps_the_first() {
   let home = Home::new();
   home.plain_session("s2").await;

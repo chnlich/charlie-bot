@@ -165,10 +165,12 @@ impl Dispatcher {
           sender
         }
       };
-      self
+      let out = self
         .sequence_completion
         .restore_chain_locked(&guard, session_id, request_id, actor, reason)
-        .await?
+        .await?;
+      guard.release().await?;
+      out
     };
     for (node_id, event, epoch) in announcements {
       self.store.announce_appended_event(&node_id, &event, epoch).await?;

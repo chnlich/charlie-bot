@@ -1,14 +1,18 @@
 use std::panic::Location;
+use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::off_worker::off_worker;
 use charliebot_core::timefmt::duration_millis;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::append_sync::{AppendSyncs, SyncTicket};
 use crate::lock::lock;
+use crate::{StoreError, StoreResult};
 
 /// A wait for the lock or a hold of it above this writes one `slow_control_lock` line.
 const SLOW_CONTROL_LOCK: Duration = Duration::from_secs(1);
@@ -23,6 +27,11 @@ pub struct ControlGuard {
   taken_at: &'static Location<'static>,
   wait: Duration,
   locked: Instant,
+  syncs: Arc<AppendSyncs>,
+  /// [`AppendSyncs::failures`] when the lock was taken: a later count means a line this holder may have read is gone.
+  failures_at_take: u64,
+  /// Set by `release`, which then owns the durability wait in `drop`'s place.
+  released: bool,
   /// `None` only while `drop` runs.
   guard: Option<OwnedMutexGuard<()>>,
 }
@@ -30,13 +39,67 @@ pub struct ControlGuard {
 /// The source position that took the lock, or `None` while the lock is free.
 type Holder = Arc<StdMutex<Option<&'static Location<'static>>>>;
 
+impl ControlGuard {
+  /// Release the control lock, then wait until every line appended before the release is on disk.
+  ///
+  /// The wait covers this holder's appends and those of earlier holders, whose facts this holder may have decided on,
+  /// and it runs after the lock is free. A success that follows this call rests on durable facts; a failed fsync
+  /// reaches the caller as an error. A guard dropped without `release` waits the same way in `drop`, which can only
+  /// log a failure.
+  pub async fn release(mut self) -> StoreResult<()> {
+    self.released = true;
+    let (syncs, failures_at_take) = (Arc::clone(&self.syncs), self.failures_at_take);
+    let barrier = syncs.barrier();
+    drop(self);
+    off_worker(|| wait_durable(&syncs, failures_at_take, &barrier))
+  }
+
+  /// Wait until every line appended to `path` so far is on disk, failing when an append sync rolled a file back
+  /// after this guard was taken. `release` runs the same wait once the lock is free; this one runs while the lock
+  /// is held, for state derived from a fact that must not be written ahead of the fact's durability.
+  pub async fn wait_appends_durable(&self, path: &Path) -> StoreResult<()> {
+    let tickets = self.syncs.pending_for(path).into_iter().collect::<Vec<_>>();
+    let (syncs, failures_at_take) = (Arc::clone(&self.syncs), self.failures_at_take);
+    off_worker(|| wait_durable(&syncs, failures_at_take, &tickets))
+  }
+}
+
+fn wait_durable(
+  syncs: &AppendSyncs,
+  failures_at_take: u64,
+  barrier: &[SyncTicket],
+) -> StoreResult<()> {
+  let mut failure = None;
+  for ticket in barrier {
+    if let Err(error) = ticket.wait() {
+      failure.get_or_insert(error.to_string());
+    }
+  }
+  if syncs.failures() != failures_at_take {
+    failure
+      .get_or_insert_with(|| "an append sync failed while the control lock was held".to_string());
+  }
+  failure.map_or(Ok(()), |message| Err(StoreError::new(message)))
+}
+
 impl Drop for ControlGuard {
   /// Clears the holder while the mutex is still held, so a clear never removes the next holder's position, then
-  /// releases the mutex before it writes the line, so no waiter waits on the log.
+  /// releases the mutex before it writes the line, so no waiter waits on the log. A guard that did not `release` waits
+  /// for durability here, after the lock is free.
   fn drop(&mut self) {
     let hold = self.locked.elapsed();
+    let barrier = if self.released { Vec::new() } else { self.syncs.barrier() };
     *lock(&self.holder, "control holder mutex") = None;
     drop(self.guard.take());
+    if !self.released
+      && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_at_take, &barrier))
+    {
+      tracing::error!(
+        target: STORE_LOG_TARGET,
+        location = format!("{}:{}", self.taken_at.file(), self.taken_at.line()),
+        "a control guard dropped without release: {error}"
+      );
+    }
     if self.wait > SLOW_CONTROL_LOCK || hold > SLOW_CONTROL_LOCK {
       tracing::warn!(
         target: STORE_LOG_TARGET,
@@ -50,14 +113,15 @@ impl Drop for ControlGuard {
 }
 
 pub(crate) struct ControlLock {
+  syncs: Arc<AppendSyncs>,
   store_id: Uuid,
   mutex: Arc<Mutex<()>>,
   holder: Holder,
 }
 
 impl ControlLock {
-  pub(crate) fn new(store_id: Uuid) -> Self {
-    Self { store_id, mutex: Arc::new(Mutex::new(())), holder: Holder::default() }
+  pub(crate) fn new(store_id: Uuid, syncs: Arc<AppendSyncs>) -> Self {
+    Self { store_id, mutex: Arc::new(Mutex::new(())), holder: Holder::default(), syncs }
   }
 
   #[track_caller]
@@ -65,13 +129,24 @@ impl ControlLock {
     let caller = Location::caller();
     let (store_id, mutex, holder) =
       (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
+    let syncs = Arc::clone(&self.syncs);
     async move {
       let queued = Instant::now();
       let guard = mutex.lock_owned().await;
       let locked = Instant::now();
       *lock(&holder, "control holder mutex") = Some(caller);
       let wait = locked - queued;
-      ControlGuard { store_id, holder, taken_at: caller, wait, locked, guard: Some(guard) }
+      ControlGuard {
+        store_id,
+        holder,
+        taken_at: caller,
+        wait,
+        locked,
+        failures_at_take: syncs.failures(),
+        syncs,
+        released: false,
+        guard: Some(guard),
+      }
     }
   }
 
@@ -98,7 +173,7 @@ mod tests {
 
   #[tokio::test]
   async fn the_holder_names_the_position_that_took_the_lock_until_the_guard_drops() {
-    let control = ControlLock::new(Uuid::nil());
+    let control = ControlLock::new(Uuid::nil(), Arc::default());
     assert_eq!(control.holder(), None);
     let (guard, line) = (control.lock().await, line!());
     assert_eq!(control.holder(), Some(format!("{}:{line}", file!())));
@@ -110,7 +185,7 @@ mod tests {
   async fn a_slow_wait_or_hold_logs_the_callers_position_and_a_fast_one_logs_nothing() {
     let events = RecordedEvents::default();
     let _capture = install_events(Arc::new(events.clone()));
-    let control = ControlLock::new(Uuid::nil());
+    let control = ControlLock::new(Uuid::nil(), Arc::default());
     let slow_lines = || {
       let mut lines = events.events();
       lines.retain(|line| line.get("message").is_some_and(|name| name == "slow_control_lock"));

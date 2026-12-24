@@ -1,0 +1,462 @@
+//! Deferred durability for appended log lines.
+//!
+//! An append writes its line without a data sync, so no caller holds a lock across an fsync. Each written line registers
+//! a [`SyncTicket`]; a per-file drain thread runs one fsync and answers every ticket that fsync covers. An fsync covers
+//! every write to the file made before it, so one sync confirms a whole batch, and a file's tickets answer in the order
+//! their lines were written.
+//!
+//! A failed fsync rolls the file back to its last durable length and fails every ticket of that file, so no later
+//! writer reads an unconfirmed line as a fact. [`AppendSyncs::failures`] counts those rollbacks: a lock holder that
+//! read a line before the rollback learns of it from the count, and the store drops its caches of the lines.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use charliebot_core::fsutil;
+use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::off_worker::off_worker;
+
+use crate::StoreResult;
+use crate::lock::lock;
+#[cfg(any(test, feature = "write-faults"))]
+use crate::write_fault_types::{Write, WriteFaults};
+
+/// The fsync outcome one drain shares with every ticket it covers.
+type SyncOutcome = Result<(), Arc<io::Error>>;
+
+/// One file's deferred appends, in write order.
+struct FileSync {
+  path: PathBuf,
+  /// Held over each write and its registration, and over a rollback, so a rollback never cuts a line that is not yet
+  /// registered and never splits one.
+  write: StdMutex<()>,
+  state: StdMutex<FileSyncState>,
+  failures: Arc<AtomicU64>,
+  #[cfg(any(test, feature = "write-faults"))]
+  faults: Option<Arc<WriteFaults>>,
+  #[cfg(test)]
+  flush_hook: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[derive(Default)]
+struct FileSyncState {
+  pending: VecDeque<Sender<SyncOutcome>>,
+  /// A drain thread is running and will answer `pending`.
+  draining: bool,
+  /// The file's length up to which every line is on disk, while `draining`.
+  durable_len: u64,
+  /// The times the file was replaced. A sync that began before a replacement measured the old file.
+  rewrites: u64,
+}
+
+/// The store's registry of files with deferred appends.
+#[derive(Default)]
+pub(crate) struct AppendSyncs {
+  files: StdMutex<HashMap<PathBuf, Arc<FileSync>>>,
+  failures: Arc<AtomicU64>,
+  #[cfg(any(test, feature = "write-faults"))]
+  faults: StdMutex<Option<Arc<WriteFaults>>>,
+}
+
+/// The durability wait of one appended line, or of every line pending when a barrier was taken.
+pub(crate) struct SyncTicket {
+  receiver: Receiver<SyncOutcome>,
+}
+
+impl AppendSyncs {
+  /// Run `write`, which appends one line to `path` without syncing it, and return its byte count with the ticket of
+  /// the line's durability.
+  pub(crate) fn append(
+    &self,
+    path: &Path,
+    write: impl FnOnce() -> StoreResult<usize>,
+  ) -> StoreResult<(usize, SyncTicket)> {
+    let file = {
+      let mut files = lock(&self.files, "append sync registry");
+      Arc::clone(files.entry(path.to_path_buf()).or_insert_with(|| {
+        Arc::new(FileSync {
+          path: path.to_path_buf(),
+          write: StdMutex::new(()),
+          state: StdMutex::new(FileSyncState::default()),
+          failures: Arc::clone(&self.failures),
+          #[cfg(any(test, feature = "write-faults"))]
+          faults: lock(&self.faults, "append sync faults").clone(),
+          #[cfg(test)]
+          flush_hook: StdMutex::new(None),
+        })
+      }))
+    };
+    let _write = lock(&file.write, "append sync write");
+    let before = file_len(path);
+    let bytes = write()?;
+    let (sender, receiver) = channel();
+    let spawn = {
+      let mut state = lock(&file.state, "append sync state");
+      state.pending.push_back(sender);
+      if state.draining {
+        false
+      } else {
+        // An idle file has no unconfirmed line before this one.
+        state.draining = true;
+        state.durable_len = before;
+        true
+      }
+    };
+    // A rollback takes the write lock itself.
+    drop(_write);
+    if spawn {
+      let drain = Arc::clone(&file);
+      if let Err(error) =
+        std::thread::Builder::new().name("append-sync".to_string()).spawn(move || drain.drain())
+      {
+        file.roll_back(
+          Vec::new(),
+          &io::Error::new(error.kind(), format!("no append sync thread: {error}")),
+        );
+      }
+    }
+    Ok((bytes, SyncTicket { receiver }))
+  }
+
+  /// Tickets that resolve once every line appended before this call is on disk.
+  pub(crate) fn barrier(&self) -> Vec<SyncTicket> {
+    let files = lock(&self.files, "append sync registry");
+    files.values().filter_map(file_barrier).collect()
+  }
+
+  /// The ticket that resolves once every line appended to `path` so far has a sync result, or none when the file
+  /// has no deferred appends pending. A caller that replaces the file waits on it first, so no rollback of the old
+  /// content can land on the new file.
+  pub(crate) fn pending_for(&self, path: &Path) -> Option<SyncTicket> {
+    let file = lock(&self.files, "append sync registry").get(path).cloned()?;
+    file_barrier(&file)
+  }
+
+  /// `path`'s file was replaced under its appends' exclusion: the new file's `len` bytes are the durable baseline a
+  /// later rollback keeps. Without this a rollback would truncate the rewritten file to the old file's length.
+  pub(crate) fn note_rewritten(&self, path: &Path, len: u64) {
+    let Some(file) = lock(&self.files, "append sync registry").get(path).cloned() else {
+      return;
+    };
+    let mut state = lock(&file.state, "append sync state");
+    state.durable_len = len;
+    state.rewrites += 1;
+  }
+
+  /// Run `hook` on the drain thread just before the next fsync of `path`, which has to have appended once.
+  #[cfg(test)]
+  fn before_next_flush(&self, path: &Path, hook: impl FnOnce() + Send + 'static) {
+    let file = Arc::clone(&lock(&self.files, "append sync registry")[path]);
+    *lock(&file.flush_hook, "append sync flush hook") = Some(Box::new(hook));
+  }
+
+  /// Wait until every line appended to `path` so far has a sync result. A failed sync's rollback has already run
+  /// when the wait returns, so the caller reads the file's durable content either way; its error is not reported
+  /// here because the rollback, not this wait, owns it.
+  pub(crate) fn settle(&self, path: &Path) {
+    let Some(ticket) = self.pending_for(path) else { return };
+    let _ = off_worker(|| ticket.wait());
+  }
+
+  /// The number of rollbacks a failed fsync has caused.
+  pub(crate) fn failures(&self) -> u64 {
+    self.failures.load(Ordering::Acquire)
+  }
+
+  /// Share the store's write-fault registry so an injected sync fault reaches the drain threads.
+  #[cfg(any(test, feature = "write-faults"))]
+  pub(crate) fn set_faults(&self, faults: Arc<WriteFaults>) {
+    *lock(&self.faults, "append sync faults") = Some(faults);
+  }
+}
+
+fn file_len(path: &Path) -> u64 {
+  std::fs::metadata(path).map_or(0, |metadata| metadata.len())
+}
+
+/// A ticket queued behind `file`'s pending appends, when its drain is still running.
+fn file_barrier(file: &Arc<FileSync>) -> Option<SyncTicket> {
+  let mut state = lock(&file.state, "append sync state");
+  state.draining.then(|| {
+    let (sender, receiver) = channel();
+    state.pending.push_back(sender);
+    SyncTicket { receiver }
+  })
+}
+
+impl FileSync {
+  /// One fsync of the file. It covers every line written before it, in or out of this registry.
+  fn flush(&self) -> io::Result<()> {
+    #[cfg(test)]
+    {
+      let hook = lock(&self.flush_hook, "append sync flush hook").take();
+      if let Some(hook) = hook {
+        hook();
+      }
+    }
+    #[cfg(any(test, feature = "write-faults"))]
+    if let Some(faults) = &self.faults
+      && let Some(errno) = faults.decide(&Write::Sync { path: &self.path })
+    {
+      return Err(io::Error::from_raw_os_error(errno));
+    }
+    fsutil::sync_data(&self.path)
+  }
+
+  /// The drain thread: fsync and answer each batch until none is pending, then exit. It runs on its own thread so the
+  /// wait works on every runtime, a single-threaded one and a synchronous `Drop` included.
+  fn drain(&self) {
+    loop {
+      let (batch, len, rewrites) = {
+        let _write = lock(&self.write, "append sync write");
+        let mut state = lock(&self.state, "append sync state");
+        if state.pending.is_empty() {
+          state.draining = false;
+          return;
+        }
+        (state.pending.drain(..).collect::<Vec<_>>(), file_len(&self.path), state.rewrites)
+      };
+      match self.flush() {
+        Ok(()) => {
+          let mut state = lock(&self.state, "append sync state");
+          if state.rewrites == rewrites {
+            state.durable_len = len;
+          }
+          drop(state);
+          for sender in batch {
+            let _ = sender.send(Ok(()));
+          }
+        }
+        Err(error) => {
+          self.roll_back(batch, &error);
+          return;
+        }
+      }
+    }
+  }
+
+  /// Truncate the file to its last durable length and fail `batch` and every later ticket. Each of their lines is past
+  /// that length.
+  fn roll_back(&self, mut batch: Vec<Sender<SyncOutcome>>, error: &io::Error) {
+    let _write = lock(&self.write, "append sync write");
+    let mut state = lock(&self.state, "append sync state");
+    let durable_len = state.durable_len;
+    let message = match fsutil::truncate_locked(&self.path, durable_len) {
+      Ok(()) => format!("append sync failed; file rolled back to its {durable_len} bytes: {error}"),
+      Err(truncate) => format!(
+        "append sync failed ({error}) and rollback to {durable_len} bytes also failed ({truncate})"
+      ),
+    };
+    tracing::error!(target: STORE_LOG_TARGET, path = %self.path.display(), "{message}");
+    let outcome = Err(Arc::new(io::Error::new(error.kind(), message)));
+    // Counted before any answer, so a woken waiter already sees the rollback.
+    self.failures.fetch_add(1, Ordering::Release);
+    batch.extend(state.pending.drain(..));
+    state.draining = false;
+    for sender in batch {
+      let _ = sender.send(outcome.clone());
+    }
+  }
+}
+
+impl SyncTicket {
+  /// Wait until an fsync covering this ticket completes. Blocks the calling thread; async callers run it inside
+  /// `off_worker`.
+  pub(crate) fn wait(&self) -> io::Result<()> {
+    match self.receiver.recv() {
+      Ok(Ok(())) => Ok(()),
+      Ok(Err(error)) => Err(io::Error::new(error.kind(), error.to_string())),
+      Err(_) => Err(io::Error::other("the append sync drain ended without an answer")),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::store::test_support::make_test_store;
+  use crate::write_fault_types::Hit;
+  use crate::write_faults::inject_append_sync_fault;
+  use nix::errno::Errno;
+  use serde_json::json;
+  use std::sync::Arc as StdArc;
+
+  fn os_error_text(errno: i32) -> String {
+    io::Error::from_raw_os_error(errno).to_string()
+  }
+
+  #[tokio::test]
+  async fn sync_fault_fails_the_waiter_and_the_next_append_writes_through() {
+    let (_home, store) = make_test_store();
+    let path = store.chat_events_path("worker");
+    let errno = Errno::ENOSPC as i32;
+    let fault = inject_append_sync_fault(&store, &path, 1, errno);
+    let error =
+      store.append_chat_event("worker", json!({"type": "user", "n": 1})).await.unwrap_err();
+    assert!(error.to_string().contains(&os_error_text(errno)), "{error}");
+
+    // The failed line is gone from the log and from the cache: no later writer reads it.
+    assert!(store.load_chat_events_sync("worker").unwrap().is_empty());
+    store.append_chat_event("worker", json!({"type": "user", "n": 2})).await.unwrap();
+    let events = store.load_chat_events_sync("worker").unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].get("n").and_then(|v| v.as_u64()), Some(2));
+    assert_eq!(fault.hits()[0], Hit::Failed);
+    assert!(fault.hits()[1..].iter().all(|hit| *hit == Hit::Written));
+  }
+
+  #[tokio::test]
+  async fn guarded_appends_share_one_release_and_stay_durable() {
+    let (_home, store) = make_test_store();
+    let guard = store.control_lock().await;
+    store.append_chat_event_locked(&guard, "worker", json!({"type": "user", "n": 1})).unwrap();
+    store.append_chat_event_locked(&guard, "worker", json!({"type": "user", "n": 2})).unwrap();
+    guard.release().await.unwrap();
+    let events = store.load_chat_events_sync("worker").unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].get("n").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(events[1].get("n").and_then(|v| v.as_u64()), Some(2));
+  }
+
+  #[tokio::test]
+  async fn release_reports_a_sync_failure_to_the_caller() {
+    let (_home, store) = make_test_store();
+    let path = store.chat_events_path("worker");
+    let errno = Errno::EIO as i32;
+    let _fault = inject_append_sync_fault(&store, &path, 1, errno);
+    let guard = store.control_lock().await;
+    store.append_chat_event_locked(&guard, "worker", json!({"type": "user"})).unwrap();
+    let error = guard.release().await.unwrap_err();
+    // The drain may answer before the release, so the error names the sync and not always the errno.
+    assert!(error.to_string().contains("append sync"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn a_holder_that_wrote_nothing_learns_of_another_writers_rollback() {
+    let (_home, store) = make_test_store();
+    let path = store.chat_events_path("worker");
+    let errno = Errno::EIO as i32;
+    let _fault = inject_append_sync_fault(&store, &path, 1, errno);
+    let guard = store.control_lock().await;
+    store.append_chat_event("worker", json!({"type": "user"})).await.unwrap_err();
+    assert!(guard.release().await.is_err());
+  }
+
+  #[tokio::test]
+  async fn a_deferred_callback_append_reports_its_sync_failure_at_release() {
+    let (_home, store) = make_test_store();
+    let path = store.chat_events_path("worker");
+    let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+    let guard = store.control_lock().await;
+    let append = store.append_chat_event("worker", json!({"type": "user"}));
+    store.defer_append_syncs(&guard, append).await.unwrap().unwrap();
+    assert!(guard.release().await.is_err());
+  }
+
+  /// A sync still running when the file is replaced measured the old file: it must not restore that length over the
+  /// replacement's baseline, or a later rollback would keep lines no sync confirmed.
+  #[test]
+  fn a_sync_that_outlives_a_rewrite_keeps_the_new_baseline() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("log");
+    let syncs = AppendSyncs::default();
+    let faults = StdArc::new(WriteFaults::default());
+    syncs.set_faults(StdArc::clone(&faults));
+    let append = |line: &[u8]| {
+      let write = || Ok(fsutil::append_line_unsynced(&path, line, 0o666).unwrap());
+      syncs.append(&path, write).unwrap().1
+    };
+    let (entered_tx, entered_rx) = channel();
+    let (resume_tx, resume_rx) = channel::<()>();
+    // The first append registers the file for the hook.
+    append(b"an old line that the rewrite drops\n").wait().unwrap();
+    syncs.before_next_flush(&path, move || {
+      entered_tx.send(()).unwrap();
+      resume_rx.recv().unwrap();
+    });
+    let slow = append(b"also dropped by the rewrite\n");
+    entered_rx.recv().unwrap();
+    std::fs::write(&path, b"kept\n").unwrap();
+    syncs.note_rewritten(&path, 5);
+    let unconfirmed = append(b"unconfirmed\n");
+    // The slow sync succeeds; the one after it, which covers the unconfirmed line, fails.
+    let target = crate::write_fault_types::Target::Sync { path: path.clone() };
+    syncs.before_next_flush(&path, move || {
+      std::mem::forget(faults.install(target, 1, Errno::EIO as i32));
+    });
+    resume_tx.send(()).unwrap();
+    assert!(slow.wait().is_ok());
+    assert!(unconfirmed.wait().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"kept\n");
+  }
+
+  /// A reader that arrives while another is still dropping the caches must not read the rolled-back line.
+  #[tokio::test]
+  async fn a_second_reader_never_sees_a_rolled_back_line() {
+    let (_home, store) = make_test_store();
+    let store = StdArc::new(store);
+    let held = (0..8).map(|n| format!("held-{n}")).collect::<Vec<_>>();
+    for id in &held {
+      store.load_chat_events_sync(id).unwrap();
+    }
+    store.append_chat_event("worker", json!({"type": "user", "n": 1})).await.unwrap();
+    assert_eq!(store.load_chat_events_sync("worker").unwrap().len(), 1);
+    let path = store.chat_events_path("worker");
+    let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+    store.append_chat_event("worker", json!({"type": "user", "n": 2})).await.unwrap_err();
+
+    // The first reader blocks part-way through the drop, on a cache lock the test holds.
+    let entries = {
+      let cache = lock(&store.events_cache, "event cache mutex");
+      held.iter().map(|id| StdArc::clone(&cache[id])).collect::<Vec<_>>()
+    };
+    let guards = entries.iter().map(|entry| lock(entry, "held cache")).collect::<Vec<_>>();
+    let read = |store: StdArc<crate::Store>| {
+      std::thread::spawn(move || store.load_chat_events_sync("worker").unwrap().len())
+    };
+    let first = read(StdArc::clone(&store));
+    // The first reader holds the applied-failures mutex for its whole cache drop, and the held entry
+    // guards keep it inside the drop; once it holds the mutex, the second reader parks on it.
+    while store.sync_failures_applied.try_lock().is_ok() {
+      std::thread::yield_now();
+    }
+    let second = read(StdArc::clone(&store));
+    drop(guards);
+    assert_eq!((first.join().unwrap(), second.join().unwrap()), (1, 1));
+  }
+
+  #[tokio::test]
+  async fn concurrent_writers_keep_every_acknowledged_line_in_order() {
+    let (_home, store) = make_test_store();
+    let store = StdArc::new(store);
+    let mut handles = Vec::new();
+    for writer in 0..4 {
+      let store = StdArc::clone(&store);
+      handles.push(tokio::spawn(async move {
+        for seq in 0..25 {
+          store
+            .append_chat_event("worker", json!({"type": "user", "writer": writer, "seq": seq}))
+            .await
+            .unwrap();
+        }
+      }));
+    }
+    for handle in handles {
+      handle.await.unwrap();
+    }
+    let events = store.load_chat_events_sync("worker").unwrap();
+    assert_eq!(events.len(), 100);
+    let mut next = [0u64; 4];
+    for event in &events {
+      let writer = event.get("writer").and_then(|v| v.as_u64()).unwrap() as usize;
+      let seq = event.get("seq").and_then(|v| v.as_u64()).unwrap();
+      assert_eq!(seq, next[writer]);
+      next[writer] += 1;
+    }
+    assert_eq!(next, [25; 4]);
+  }
+}

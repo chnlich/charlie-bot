@@ -5,23 +5,11 @@
 //! source only archives.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
-use std::path::Path;
 
-use charliebot_core::{event_types, fsutil, timefmt};
-use serde_json::json;
-use uuid::Uuid;
-
-use crate::control_events::{self, ACTOR_USER};
-use crate::history_copy::copy_reference_file;
-use crate::layout;
-use crate::metadata::{
-  EventRef, PARENT_SESSION_ID, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
-};
-use crate::sidebar_state;
+use crate::history_spawn::{HistorySpawnSpec, PreparedHistorySpawn};
+use crate::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use crate::{
-  ControlGuard, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreHookFuture, StoreResult, ndjson,
+  ControlGuard, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreHookFuture, StoreResult,
 };
 
 /// The opener of a clone's bootstrap prompt (`session_fork.FORK_BOOTSTRAP_OPENER`).
@@ -142,7 +130,10 @@ impl Store {
   }
 
   /// `TaskTreeManager.run_elone_replacement`: replace one manager source with its elone child under the control lock.
-  /// The steps run in order, and a failed step names the steps that completed in the log.
+  /// The steps run in order, and a failed step names the steps that completed in the log. The child's history copy
+  /// runs before the lock: appends only extend the source's log, so the staged `[0, end)` prefix stays valid, and a
+  /// recycle rewrite fails the copy the same way it did inside the lock. A source whose copied metadata changed
+  /// meanwhile is staged again inside the lock.
   async fn run_elone_replacement(
     &self,
     source: &SessionMetadata,
@@ -150,10 +141,21 @@ impl Store {
     backend: Option<&str>,
     callbacks: &EloneCallbacks<'_>,
   ) -> StoreResult<SessionMetadata> {
+    // The waiting inputs the copy leaves out are read before the lock; the move recomputes them under it.
+    let spec = HistorySpawnSpec {
+      parent_id: &source.id,
+      event_index: Some(event_index),
+      backend,
+      name_prefix: "E",
+    };
+    let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
+    let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
     let guard = self.control_lock().await;
+    let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
+    let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
+    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
     let mut completed = Vec::new();
-    let result =
-      self.replace_source(&guard, source, event_index, backend, callbacks, &mut completed).await;
+    let result = self.replace_source(&guard, source, prepared, callbacks, &mut completed).await;
     if let Err(error) = &result {
       tracing::warn!(
         source_id = %source.id,
@@ -162,6 +164,7 @@ impl Store {
         "elone_replacement_failed"
       );
     }
+    guard.release().await?;
     result
   }
 
@@ -169,8 +172,7 @@ impl Store {
     &self,
     guard: &ControlGuard,
     source: &SessionMetadata,
-    event_index: i64,
-    backend: Option<&str>,
+    prepared: PreparedHistorySpawn,
     callbacks: &EloneCallbacks<'_>,
     completed: &mut Vec<&'static str>,
   ) -> StoreResult<SessionMetadata> {
@@ -181,9 +183,7 @@ impl Store {
     completed.push("validated the source");
     self.redeliver_subtree_close_reports(guard, &source.id, callbacks.redelivery).await?;
     completed.push("redelivered the subtree's undelivered close reports");
-    let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
-    let new_meta =
-      self.spawn_with_history(&source.id, Some(event_index), backend, "E", &waiting).await?;
+    let new_meta = self.commit_history_spawn(prepared).await?;
     completed.push("published the new node");
     self.move_source_children(&source.id, &new_meta.id).await?;
     completed.push("moved the source's child tasks");
@@ -273,18 +273,25 @@ impl Store {
     backend: Option<&str>,
     places: &dyn ElonePlaces,
   ) -> StoreResult<SessionMetadata> {
-    let guard = self.control_lock().await;
+    let spec =
+      HistorySpawnSpec { parent_id, event_index: Some(event_index), backend, name_prefix: "E" };
     let waiting = places.waiting_place_inputs(parent_id)?;
-    let meta =
-      self.spawn_with_history(parent_id, Some(event_index), backend, "E", &waiting).await?;
+    let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
+    let guard = self.control_lock().await;
+    let fresh = self.read_metadata_fresh(parent_id)?.ok_or_else(session_not_found)?;
+    let waiting = places.waiting_place_inputs(parent_id)?;
+    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
+    let meta = self.commit_history_spawn(prepared).await?;
     places.move_places_locked(&guard, parent_id, &meta.id).await?;
     self.archive_source(parent_id, &meta.id).await?;
+    guard.release().await?;
     log_spawn("session_eloned", &meta, parent_id, Some(event_index));
     Ok(meta)
   }
 
   /// `SessionFork._spawn_with_history`: create a manager session whose chat log opens with the parent's raw event lines
   /// for `[0, end)` without the events `left_out` names, then the `clone_start` marker, then the child's creation fact.
+  /// The copy stages outside the control lock and `commit_history_spawn` publishes the node.
   async fn spawn_with_history(
     &self,
     parent_id: &str,
@@ -293,127 +300,9 @@ impl Store {
     name_prefix: &str,
     left_out: &HashSet<String>,
   ) -> StoreResult<SessionMetadata> {
-    let parent = self.get_session(parent_id).await?.ok_or_else(session_not_found)?;
-    let count = self.get_chat_event_count_sync(parent_id)?;
-    let end = match event_index {
-      None => count,
-      Some(index) => {
-        if index < 0 || index >= count as i64 {
-          return Err(StoreError::invalid(format!(
-            "event_index {index} out of range for parent session {parent_id} with {count} events"
-          )));
-        }
-        index as usize + 1
-      }
-    };
-
-    // A manager source's child keeps the source's tree position: elone replaces the node in place, and clone adds a
-    // sibling under the same parent. The task spec is a deep copy, so the two nodes never share one value.
-    let holds_position = parent.profile == TaskProfile::Manager;
-    let mut meta = SessionMetadata::new(
-      Uuid::new_v4().to_string(),
-      format!("{name_prefix}{}", parent.name),
-      TaskProfile::Manager,
-    );
-    meta.parent_session_id = Some(parent_id.to_string());
-    meta.backend =
-      backend.filter(|backend| !backend.is_empty()).unwrap_or(&parent.backend).to_string();
-    meta.group = parent.group.clone();
-    if holds_position {
-      meta.task_parent_id = parent.task_parent_id.clone();
-      meta.task = parent.task.clone();
-      meta.subtree_prompt_ref = parent.subtree_prompt_ref.clone();
-      meta.node_prompt_ref = parent.node_prompt_ref.clone();
-    }
-    let created_event_id = Uuid::new_v4().to_string();
-    let created_event = control_events::build_task_created_event(
-      ACTOR_USER,
-      &meta.id,
-      &format!("history-copy-{}", meta.id),
-      meta.task_parent_id.as_deref(),
-      None,
-      Some(&created_event_id),
-      None,
-    );
-    meta.created_by_event =
-      Some(EventRef { session_id: meta.id.clone(), event_id: Some(created_event_id) });
-    let session_dir = self.session_dir(&meta.id);
-    fs::create_dir_all(layout::data_dir(&session_dir))
-      .map_err(|error| crate::path_error(&session_dir, error))?;
-
-    let clone_event = json!({
-      "type": event_types::CLONE_START,
-      (PARENT_SESSION_ID): parent_id,
-      "parent_session_name": parent.name,
-      "timestamp": timefmt::utc_now_iso(),
-    });
-    // The child log is born whole: the prefix, the marker and the creation fact land through one atomic stream.
-    let tail =
-      format!("{}{}", ndjson::encode_line(&clone_event), ndjson::encode_line(&created_event));
-    self.write_history_file(&self.chat_events_path(&meta.id), parent_id, end, &tail, left_out)?;
-    {
-      let _session_guard = self.lock_for(&meta.id).await;
-      self.save_metadata_locked(&mut meta, false)?;
-    }
-    self.invalidate_tree_index_session(&meta.id);
-    self.runtime_hooks.copy_on_fork(&self.session_dir(parent_id), &session_dir)?;
-    // A contribution's copy lands after the metadata write, so a poll between the two re-probes the copied files.
-    sidebar_state::mark_sidebar_dirty(&meta.id);
-    self.broadcast_task_tree_changed(&meta.id).await?;
-    Ok(meta)
-  }
-
-  /// `SessionFork._write_history_file_sync`: write the parent's raw lines `[0, end)`, without the events whose ids
-  /// `left_out` holds, and then `tail` into `path`.
-  ///
-  /// The lines come from the archive files first, then the live log. The archive offset decides the split, and
-  /// both sides spend raw lines against the same budget. A corrupt line, or undecodable bytes in a file the copy reads,
-  /// fails the write and leaves no child log behind.
-  fn write_history_file(
-    &self,
-    path: &Path,
-    parent_id: &str,
-    end: usize,
-    tail: &str,
-    left_out: &HashSet<String>,
-  ) -> StoreResult<()> {
-    let archive_take = self.read_archive_offset(parent_id)?.min(end);
-    let live_take = end - archive_take;
-    let parent = path.parent().expect("a chat log path has a parent directory");
-    fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
-
-    fsutil::atomic_write_stream(path, |out: &mut BufWriter<File>| -> StoreResult<()> {
-      let mut raw_left = archive_take;
-      let mut archived = 0;
-      if raw_left > 0 {
-        for source in self.archive_paths(parent_id)?.iter() {
-          if raw_left == 0 {
-            break;
-          }
-          let (raw, appended) = copy_reference_file(out, source, raw_left, left_out)?;
-          raw_left -= raw;
-          archived += appended;
-        }
-      }
-      if archived != archive_take {
-        return Err(StoreError::invalid(format!(
-          "loaded {archived} archived parent events for requested range [0, {archive_take})"
-        )));
-      }
-
-      let live_path = self.chat_events_path(parent_id);
-      let mut live = 0;
-      if live_take > 0 && live_path.exists() {
-        live = copy_reference_file(out, &live_path, live_take, left_out)?.1;
-      }
-      if live != live_take {
-        return Err(StoreError::invalid(format!(
-          "loaded {live} live parent events for requested range [0, {live_take})"
-        )));
-      }
-      out.write_all(tail.as_bytes())?;
-      Ok(())
-    })
+    let spec = HistorySpawnSpec { parent_id, event_index, backend, name_prefix };
+    let prepared = self.prepare_history_spawn(&spec, left_out).await?;
+    self.commit_history_spawn(prepared).await
   }
 }
 
@@ -445,9 +334,10 @@ mod tests {
 
   use charliebot_core::event_types;
   use serde_json::{Map, Value, json};
+  use uuid::Uuid;
 
   use super::*;
-  use crate::control_events::archived_close_event;
+  use crate::control_events::{ACTOR_USER, archived_close_event};
   use crate::metadata::{TaskApprover, TaskSpec};
   use crate::task_tree::tests::{create_node, make_store, queued_run};
   use crate::{CreateTask, TaskCaller};
@@ -711,6 +601,35 @@ mod tests {
     let fresh_parent = store.read_metadata_fresh(&parent.id).unwrap().unwrap();
     assert_eq!(fresh_parent.successor_session_id.as_deref(), Some(child.id.as_str()));
     assert_eq!(fresh_parent.status, SessionStatus::Archived);
+  }
+
+  #[tokio::test]
+  async fn elone_restages_a_source_that_changed_before_the_control_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(make_store(home.path()));
+    let source = create_node(&store, "source", None, TaskProfile::Manager).await;
+    let dirs_before = session_dirs(&store).len();
+
+    let guard = store.control_lock().await;
+    let elone = tokio::spawn({
+      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      async move { elone(&store, &id).await }
+    });
+    // The staged child directory shows that the elone read the source and now waits for the lock.
+    while session_dirs(&store).len() == dirs_before {
+      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    {
+      let _session_guard = store.lock_for(&source.id).await;
+      let mut fresh = store.read_metadata_fresh(&source.id).unwrap().unwrap();
+      fresh.name = "renamed".to_string();
+      store.save_metadata_locked(&mut fresh, false).unwrap();
+    }
+    guard.release().await.unwrap();
+
+    let child = elone.await.unwrap().unwrap();
+    assert_eq!(child.name, "Erenamed");
+    assert_eq!(session_dirs(&store).len(), dirs_before + 1, "the stale staging is removed");
   }
 
   #[tokio::test]

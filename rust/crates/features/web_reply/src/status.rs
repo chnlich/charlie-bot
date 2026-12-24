@@ -1002,10 +1002,10 @@ pub async fn set_status(
   if goal_in_patch {
     // Keep a Goal write's event in the control-lock transaction so the startup sweep can distinguish a manager's
     // same-text Goal from the older seed copy before it clears the stored value.
-    features.store.persist_and_broadcast(session_id, event).await?;
-    drop(guard);
+    features.store.persist_and_broadcast_locked(&guard, session_id, event).await?;
+    guard.release().await?;
   } else {
-    drop(guard);
+    guard.release().await?;
     features.store.persist_and_broadcast(session_id, event).await?;
   }
   confirmation::notify_pages(features, session_id, false).await?;

@@ -52,12 +52,14 @@ pub(super) async fn check_and_append(
   snapshot: &PostSnapshot,
   timing: &mut PostTiming,
 ) -> Result<LockedOutcome, WebReplyError> {
-  let _guard = features.store.control_lock().await;
+  let guard = features.store.control_lock().await;
   timing.lap("lock");
   let Some(checked_version) =
     reply_history::unchanged_since(&features.store, session_id, &snapshot.version, request_id)?
   else {
-    return locked_replay(features, session_id, text, request_id, &snapshot.version);
+    let outcome = locked_replay(features, session_id, text, request_id, &snapshot.version)?;
+    guard.release().await?;
+    return Ok(outcome);
   };
   let current_run = reply_order::running_manager_run(&features.store, session_id)?;
   if current_run != snapshot.running_run {
@@ -66,8 +68,9 @@ pub(super) async fn check_and_append(
       "The running turn changed while checking the reply; retry the reply",
     ));
   }
-  let appended = live_append::append_and_announce_if_history_unchanged(
+  let appended = live_append::append_and_announce_if_history_unchanged_locked(
     &features.store,
+    &guard,
     session_id,
     event,
     &checked_version,
@@ -75,9 +78,12 @@ pub(super) async fn check_and_append(
   )
   .await?;
   if appended.is_none() {
-    return locked_replay(features, session_id, text, request_id, &checked_version);
+    let outcome = locked_replay(features, session_id, text, request_id, &checked_version)?;
+    guard.release().await?;
+    return Ok(outcome);
   }
   timing.lap("append");
+  guard.release().await?;
   Ok(LockedOutcome::Posted)
 }
 

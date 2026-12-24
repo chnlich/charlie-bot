@@ -71,6 +71,10 @@ pub async fn move_place_locked(
     read_points: place.file.read_points.clone(),
   };
   let home = handles.features.config.get().map_err(store_error)?.charliebot_home.clone();
+  // The file names the new session only once the facts the move wrote are durable: a rolled-back
+  // listener_moved record or input must not leave the place moved with its record or messages lost.
+  guard.wait_appends_durable(&store.chat_events_path(from)).await?;
+  guard.wait_appends_durable(&store.chat_events_path(place.to)).await?;
   listener_files::write_listener(&home, place.platform, place.key, &file, guard)?;
   let arrival = json!({
     "type": event_types::SYSTEM,

@@ -9,6 +9,7 @@ use anyhow::{Context, anyhow, bail};
 use charliebot_agents::runs::run_alive_probe;
 use charliebot_agents::transport::{identity, recovery as transport_recovery};
 use charliebot_core::config::BackendOption;
+use charliebot_core::event_types;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::ReattachHold;
@@ -17,6 +18,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType, UtcDate
 use charliebot_store::run_records::{
   RAW_LOG_NAME, RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text,
 };
+use serde_json::Value;
 use tokio::sync::oneshot::Receiver;
 
 use super::shared::{
@@ -132,6 +134,13 @@ pub(super) async fn replay_followups_with_records(
     {
       repair_end_metadata(adapter, session_id, run, outcome).await?;
     }
+    // `ended_at` without a terminal fact: the fact's sync rolled back after the record write. The
+    // run did finish, so its finish is recorded again and the follow-up below replays once.
+    let outcome = match outcome {
+      Some(kind) => Some(kind),
+      None if run.ended_at.is_some() => restore_lost_finish(features, session_id, run).await?,
+      None => None,
+    };
     if let Some(sequence) = &run.sequence_ref {
       match controller_for_sequence(features, &sequence.kind) {
         None => {
@@ -148,6 +157,7 @@ pub(super) async fn replay_followups_with_records(
                 RunOutcome::new(RunOutcomeKind::Interrupted),
               )
               .await?;
+            guard.release().await?;
           }
           if outcome.is_some() || run.pid.is_none() {
             tracing::warn!(
@@ -204,6 +214,11 @@ pub(super) async fn replay_followups_with_records(
         }
       }
       continue;
+    }
+    // A `master_done` lost to a rolled-back sync is written back from the copy the finish kept in
+    // the run directory, so the turn's boundary and receipts read as they did.
+    if meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn {
+      restore_master_done(features, session_id, run).await?;
     }
     if meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn {
       // The durable write landed and the crash came before after_run_finished: the owner-close
@@ -733,6 +748,64 @@ pub(super) async fn land_manager_resume_failure(
       "manager_resume_failure_landing_failed"
     );
   }
+}
+
+/// Record a run's finish again when its record carries `ended_at` but its terminal fact is gone: the
+/// fact's sync rolled back after the record write. The restored fact makes the run terminal, so the
+/// replay's follow-up below delivers once through the same stable ids.
+async fn restore_lost_finish(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  run: &RunRecord,
+) -> anyhow::Result<Option<RunOutcomeKind>> {
+  let store = &features.store;
+  let kind =
+    if run.exit_code == Some(0) { RunOutcomeKind::Success } else { RunOutcomeKind::Failed };
+  let mut outcome = RunOutcome::new(kind);
+  outcome.exit_code = run.exit_code;
+  outcome.ended_at = run.ended_at;
+  outcome.error = run.error.clone();
+  let guard = store.control_lock().await;
+  store.record_finish_locked(&guard, session_id, &run.id, outcome).await?;
+  guard.release().await?;
+  Ok(store.node_state(session_id)?.runs.terminal_outcome(&run.id)?)
+}
+
+/// Write a manager turn's `master_done` back when the fact is gone but the run finished: the finish
+/// recorder keeps the event in the run directory, so the restore appends that same event. The check
+/// repeats under the control lock, so a finish that lands the fact meanwhile is not written twice.
+async fn restore_master_done(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  run: &RunRecord,
+) -> anyhow::Result<()> {
+  let store = &features.store;
+  // The kept file is read first: a run without one has nothing to restore, and the fact lookup below
+  // walks the history.
+  let path = store.run_dir(session_id, &run.id).join(crate::prompts::DONE_EVENT_FILENAME);
+  let text = match std::fs::read_to_string(&path) {
+    Ok(text) => text,
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    Err(error) => {
+      return Err(anyhow!("reading the kept done event {}: {error}", path.display()));
+    }
+  };
+  let has_done = || -> anyhow::Result<bool> {
+    Ok(!store.run_turn_facts_sync(session_id, &run.id, &[event_types::MASTER_DONE])?.is_empty())
+  };
+  if has_done()? {
+    return Ok(());
+  }
+  let event: Value = serde_json::from_str(&text)
+    .map_err(|error| anyhow!("the kept done event {} does not parse: {error}", path.display()))?;
+  let guard = store.control_lock().await;
+  if has_done()? {
+    guard.release().await?;
+    return Ok(());
+  }
+  store.append_chat_event_locked(&guard, session_id, event)?;
+  guard.release().await?;
+  Ok(())
 }
 
 /// Land a terminal run's end metadata from its raw log (`repair_end_metadata`). The terminal fact

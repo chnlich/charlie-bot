@@ -441,6 +441,7 @@ impl TaskExecutionAdapter {
           scheduled = Some(key);
         }
       }
+      guard.release().await?;
     }
     if let Some((meta, intent)) = switch_intent {
       match self.record_turn_start_switch(&meta, &run_id, &intent).await {
@@ -661,15 +662,32 @@ impl TaskExecutionAdapter {
             )
             .await?;
 
+          // The turn's end event is kept beside the run's logs, so a `master_done` fact lost to a
+          // rolled-back sync can be restored verbatim on recovery.
+          let done_path =
+            features.store.run_dir(&session_id, &run_id).join(crate::prompts::DONE_EVENT_FILENAME);
+          charliebot_core::fsutil::atomic_write_text(
+            &done_path,
+            &serde_json::to_string(&done_event)?,
+          )
+          .map_err(|error| anyhow::anyhow!("keeping the turn's done event: {error}"))?;
+
+          // Fold the run facts outside the lock; the in-lock reads fold only what landed since.
+          let _ = features.store.node_state(&session_id);
           let guard = features.store.control_lock().await;
+          // A `master_done` this run already has — durable or still syncing — is not written twice: a
+          // retried finish after a rolled-back sync finds the fact gone and persists it again.
+          let recorded = features.store.run_turn_facts_sync(
+            &session_id,
+            &run_id,
+            &[event_types::MASTER_DONE],
+          )?;
           if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
-            let recorded = features.store.run_turn_facts_sync(
-              &session_id,
-              &run_id,
-              &[event_types::MASTER_DONE],
-            )?;
             if recorded.is_empty() {
-              persist_done(session_id.clone(), done_event).await?;
+              features
+                .store
+                .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
+                .await??;
             }
             tracing::info!(
               target: "charliebot_tasks",
@@ -677,7 +695,7 @@ impl TaskExecutionAdapter {
               run_id,
               "manager_finish_already_recorded"
             );
-            drop(guard);
+            guard.release().await?;
             return Ok(true);
           }
           let stop_requested = features.store.run_stop_requested(&session_id, &run_id)?;
@@ -692,12 +710,17 @@ impl TaskExecutionAdapter {
           outcome.exit_code = Some(exit_code);
           outcome.ended_at = ended_at;
           outcome.error = run_error_text;
-          persist_done(session_id.clone(), done_event).await?;
+          if recorded.is_empty() {
+            features
+              .store
+              .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
+              .await??;
+          }
           features
             .store
             .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())
             .await?;
-          drop(guard);
+          guard.release().await?;
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.

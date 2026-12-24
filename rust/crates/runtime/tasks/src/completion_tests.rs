@@ -1,11 +1,16 @@
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use super::{ArchiveAuthority, CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_services::sequence::{
+  QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
+};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
-use serde_json::{Map, json};
+use futures_util::future::BoxFuture;
+use serde_json::{Map, Value, json};
 
 use crate::test_fixtures;
 
@@ -281,6 +286,180 @@ async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
 
   drop(held);
   assert_eq!(archive.await.unwrap(), std::slice::from_ref(&task.id));
+}
+
+/// A sequence controller whose bound sessions' bindings record each archive duty, so a test sees whether the
+/// archive hook ran.
+#[derive(Clone, Default)]
+struct ArchiveSpy {
+  bound: Arc<Mutex<HashSet<String>>>,
+  archived: Arc<Mutex<Vec<String>>>,
+}
+
+struct SpyBinding {
+  session_id: String,
+  archived: Arc<Mutex<Vec<String>>>,
+}
+
+impl SequenceBinding for SpyBinding {
+  fn name(&self) -> &str {
+    "archive-spy"
+  }
+
+  fn backend_refusal(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _backend: &str,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(None)
+  }
+
+  fn on_wake<'a>(
+    &'a self,
+    _meta: &'a SessionMetadata,
+    _input_events: &'a [Value],
+  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
+    Box::pin(async { Ok(None) })
+  }
+
+  fn on_archive<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async move {
+      self.archived.lock().expect("the spy record is not poisoned").push(self.session_id.clone());
+      Ok(())
+    })
+  }
+}
+
+impl SequenceController for ArchiveSpy {
+  fn sequence_kind(&self) -> &'static str {
+    "archive-spy"
+  }
+
+  fn redrive<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
+  fn launch_context<'a>(
+    &'a self,
+    _meta: &'a SessionMetadata,
+    _run: &'a RunRecord,
+    _launch_text: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
+    Box::pin(async { Ok(None) })
+  }
+
+  fn after_run<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _run: &'a RunRecord,
+    _quota: Option<&'a QuotaFailure>,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
+  fn recover_run<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _run: &'a RunRecord,
+    _outcome: Option<&'a str>,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<bool>> {
+    Box::pin(async { Ok(false) })
+  }
+
+  fn reconcile_interrupted<'a>(
+    &'a self,
+    _tree: &'a dyn SequenceTree,
+  ) -> BoxFuture<'a, anyhow::Result<()>> {
+    Box::pin(async { Ok(()) })
+  }
+
+  fn binding(&self, session_id: &str) -> Option<Arc<dyn SequenceBinding>> {
+    if !self.bound.lock().expect("the spy bound set is not poisoned").contains(session_id) {
+      return None;
+    }
+    Some(Arc::new(SpyBinding {
+      session_id: session_id.to_string(),
+      archived: Arc::clone(&self.archived),
+    }))
+  }
+
+  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
+    false
+  }
+
+  fn listing_fields(
+    &self,
+    _session_ids: &[String],
+    _now: UtcDateTime,
+  ) -> HashMap<String, Map<String, Value>> {
+    HashMap::new()
+  }
+}
+
+/// An archive whose close fact loses its fsync runs no sequence archive hook, fails the caller and leaves the
+/// task open; the retry with the fault spent closes it and runs the hook.
+#[tokio::test]
+async fn an_archive_whose_close_fact_fsync_fails_runs_no_sequence_hook_and_retries() {
+  let home = tempfile::tempdir().unwrap();
+  let home_dir = home.path().join("home");
+  let spy = ArchiveSpy::default();
+  let features = test_fixtures::features_with(
+    &home_dir,
+    &home_dir,
+    &test_fixtures::claude_config(None),
+    |hooks| {
+      hooks.sequence_controller("archive-spy", Arc::new(spy.clone()))?;
+      charliebot_backends::drivers::claude_code::register(hooks).map(|_| ())
+    },
+  );
+  let tasks = crate::test_support::task_runtime_over(features);
+  let features = &tasks.features;
+  let node = test_fixtures::manager_session(
+    features,
+    "archive-spy-node",
+    "fable",
+    None,
+    "claude-archive-spy",
+  )
+  .await;
+  spy.bound.lock().expect("the spy bound set is not poisoned").insert(node.id.clone());
+  features
+    .store
+    .append_chat_event(&node.id, json!({"type": "user", "content": "sync"}))
+    .await
+    .unwrap();
+  let fault = charliebot_store::write_faults::inject_append_sync_fault(
+    &features.store,
+    &features.store.chat_events_path(&node.id),
+    1,
+    5,
+  );
+
+  let outcome = tasks
+    .completion
+    .archive_subtree(&node.id, Some("archive-spy"), "done", &[], &[], &ArchiveAuthority::Operator)
+    .await;
+  assert!(outcome.is_err(), "the failed close-fact sync fails the archive: {outcome:?}");
+  assert!(
+    spy.archived.lock().expect("the spy record is not poisoned").is_empty(),
+    "the sequence archive hook did not run"
+  );
+  assert_eq!(features.store.task_state(&node.id).unwrap(), "open");
+  drop(fault);
+
+  let archived = tasks
+    .completion
+    .archive_subtree(&node.id, Some("archive-spy"), "done", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .unwrap();
+  assert_eq!(archived, std::slice::from_ref(&node.id));
+  assert_eq!(*spy.archived.lock().expect("the spy record is not poisoned"), vec![node.id]);
 }
 
 #[tokio::test]

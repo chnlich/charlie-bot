@@ -2,6 +2,7 @@
 
 pub mod aggregator;
 mod aggregator_hold;
+mod append_sync;
 mod archive_cursor;
 mod archive_recycle;
 mod archive_write;
@@ -53,6 +54,7 @@ mod held_run_lists;
 mod history_change;
 mod history_copy;
 pub mod history_lookup;
+mod history_spawn;
 mod history_version;
 pub mod holder_counts;
 pub mod hooks;
@@ -111,6 +113,7 @@ pub mod task_node_absence;
 mod task_reparent;
 mod task_state_tail;
 mod task_tree;
+mod task_tree_create;
 mod task_tree_state;
 mod task_tree_wake;
 pub mod test_conditions;
@@ -176,5 +179,6 @@ pub use task_tree::{
   TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity,
   TaskTreePage, TaskTreeRow, TaskTreeSnapshot, is_staging_name, staging_dir_name, task_spec_hash,
 };
+pub use task_tree_create::StagedTaskNode;
 pub use tree_index_hold::hold_tree_index_age;
 pub use waiting_clicks::ClickRecord;

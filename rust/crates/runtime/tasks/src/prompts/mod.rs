@@ -52,6 +52,9 @@ pub const SNAPSHOT_FILENAME: &str = "prompt_snapshot.json";
 pub const LAUNCH_TEXT_FILENAME: &str = "launch_prompt.md";
 /// The handoff note file a manager run directory holds for a turn-start pool switch (`HANDOFF_NOTE_FILENAME`).
 pub const HANDOFF_NOTE_FILENAME: &str = "handoff_note.md";
+/// The file a manager run directory holds its turn's `master_done` event in, so a fact lost to a rolled-back
+/// sync can be restored verbatim (`DONE_EVENT_FILENAME`).
+pub const DONE_EVENT_FILENAME: &str = "master_done.json";
 /// The directory of prompt docs, in the checkout and in the profile home (`PROMPTS_DIR_NAME`).
 pub const PROMPTS_DIR_NAME: &str = "prompts";
 /// The shared manager rules doc under `prompts/` (`MASTER_PROMPT_FILE`).

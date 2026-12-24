@@ -263,6 +263,11 @@ pub fn append_event(path: &Path, event: &Value) -> StoreResult<usize> {
   ndjson::append(path, event)
 }
 
+/// [`append_event`] without the data sync; the caller owns durability through a deferred sync ticket.
+pub fn append_event_unsynced(path: &Path, event: &Value) -> StoreResult<usize> {
+  ndjson::append_unsynced(path, event)
+}
+
 /// The first value that `find` maps out of an event, walking the chat-events log at `path` in file order. The read
 /// stops at the line that matches. A missing file has no events, a blank or unparsable line is skipped, and a line
 /// that parses to something other than a JSON object fails the read.

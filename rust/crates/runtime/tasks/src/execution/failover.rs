@@ -237,9 +237,10 @@ impl TaskExecutionAdapter {
     let (report, report_created) = {
       let guard = self.features.store.control_lock().await;
       if self.features.store.task_state(session_id)? != "open" {
+        guard.release().await?;
         return Ok(());
       }
-      self
+      let out = self
         .dispatch
         .deliver_child_report_locked(
           &guard,
@@ -250,7 +251,9 @@ impl TaskExecutionAdapter {
           Some(result_refs),
           Some(parent_id),
         )
-        .await?
+        .await?;
+      guard.release().await?;
+      out
     };
     if report_created {
       self.features.store.announce_appended_event(parent_id, &report, parent_epoch).await?;

@@ -31,6 +31,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ChatEvent;
 use crate::compact::CompactValue;
+use crate::metadata::EventRef;
 
 use super::*;
 use crate::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};

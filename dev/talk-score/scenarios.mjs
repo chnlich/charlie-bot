@@ -1,0 +1,174 @@
+// The scored scenarios of the talk score set, all with invented content: no real message, name or session id.
+// Voice scripts drive one conversation with the front through lib.mjs VoiceSession; each returns
+// {marks, events} where marks are the scenario's own pass/fail observations and events is the raw log score.mjs reads.
+// Back cases feed the talk back's rules one invented routing decision each. Page scenarios drive the page modules
+// with the fake voice of web/tests.
+import fs from 'node:fs';
+import path from 'node:path';
+import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm} from './lib.mjs';
+
+// The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
+export const STATUS = [
+  '- 青岚训练加速：第二组实验在跑，预计明早出结果',
+  '- 澄江官网改版：等设计稿',
+  '- 夜航报表自动化：模板改到第二版',
+  '- 图像检索提速：变慢的原因查到了，改完从八秒降到一秒二，还没上线',
+];
+
+export const RULES = fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8');
+
+const clip = (name) => {
+  const pcm = clipPcm(name);
+  if (!pcm) throw new Error(`clips/${name}.pcm missing: run node dev/talk-score/make-clips.mjs`);
+  return pcm;
+};
+
+// Waits until the front's turn that answers the last utterance ends: a turnComplete after the last sent mark.
+async function answerDone(sess, sentAt, timeoutMs = 30000) {
+  return sess.waitFor(
+    (events) => events.some((e) => e.type === 'turnComplete' && e.t > sentAt),
+    timeoutMs,
+  );
+}
+
+// The said text of the turns that closed after `sentAt`.
+function saidAfter(events, sentAt) {
+  let text = '';
+  let open = '';
+  for (const e of events) {
+    if (e.t <= sentAt) continue;
+    if (e.type === 'said') open += e.text;
+    if (e.type === 'turnComplete') {
+      text += open;
+      open = '';
+    }
+  }
+  return text;
+}
+
+// V1 — a request split by a pause, an English term mixed in, a noise burst, a result with a question, a status ask.
+// Covers outcome 1 (pause, mix, noise) and outcomes 2/3 on every turn.
+export async function v1(sess) {
+  const marks = {};
+  // He asks with a pause after the comma: the page would hold the second half's start for the service's first
+  // message, so the two activities reach the service about one first-message apart — the measured window.
+  await sess.say(clip('v1a'));
+  await sess.say(clip('v1b'));
+  const end1 = sess.now();
+  marks.pause_answered = await answerDone(sess, end1, 30000);
+  // Both halves' content words heard; a proper noun may be misheard, so the check is on the common words.
+  marks.pause_both_halves = /查一下|查/.test(sess.heard()) && /训练|哪一步|跑到|实验/.test(sess.heard());
+  const ack1 = saidAfter(sess.events, end1);
+  marks.ack1_short = [...ack1].length <= 60;
+
+  // A back result arrives with news and a question for him.
+  const r1 = '青岚训练跑到第七千步，loss 比上周低了百分之三；图像检索的修复还在验证，预计今晚出结果。你明天上午还是下午方便看？';
+  sess.result(r1);
+  const tR = sess.now();
+  marks.result_told = await answerDone(sess, tR, 30000);
+  const told1 = saidAfter(sess.events, tR);
+  marks.result_kept = /第七千步/.test(told1) && /今晚/.test(told1);
+  marks.result_asked = /上午|下午/.test(told1);
+
+  // A request with an English term mixed into Chinese, then a noise burst while its answer is held.
+  const t2 = sess.now();
+  await sess.say(clip('v1c'));
+  sess.activityStart();
+  await sess.audio(noisePcm(300, 0.5), {pace: true});
+  sess.activityEnd();
+  marks.mix_answered = await answerDone(sess, sess.now(), 30000);
+  marks.mix_terms = /learning rate|万分之一|学习率/.test(sess.heard());
+
+  // Small talk after the noise: the noise must not have eaten the conversation.
+  const t3 = sess.now();
+  await sess.say(clip('v1d'));
+  marks.smalltalk_answered = await answerDone(sess, t3, 30000);
+
+  // A status question the front answers from 【状态】 alone.
+  const t4 = sess.now();
+  await sess.say(clip('v1e'));
+  marks.status_answered = await answerDone(sess, t4, 30000);
+  const statusSaid = saidAfter(sess.events, t4);
+  marks.status_from_status = /模板|第二版|报表|夜航/.test(statusSaid);
+  return {marks, events: sess.events};
+}
+
+// V2 — the front is mid-answer when he speaks over it, then a request under a car's rumble, then a result.
+// Covers outcome 1 (barge-in, car noise) and outcomes 2/3.
+export async function v2(sess) {
+  const marks = {};
+  // A result makes the front speak long enough to talk over.
+  sess.result('夜航报表的第二版模板好了：加了地区维度，周日凌晨两点自动跑，结果发到群里。');
+  const tR = sess.now();
+  // Wait for the telling to start, then he cuts in with a change of mind.
+  await sess.waitFor((events) => events.some((e) => e.type === 'audio' && e.t > tR), 30000);
+  await sess.waitMs(400);
+  const tB = sess.now();
+  await sess.say(clip('v2b'));
+  marks.barge_heard = await sess.waitFor(
+    (events) => /别动|不要|先别|取消|算了/.test(events.filter((e) => e.type === 'heard').map((e) => e.text).join(' ')),
+    20000,
+  );
+  marks.barge_interrupted = sess.events.some((e) => e.type === 'interrupted' && e.t > tB);
+  marks.barge_answered = await answerDone(sess, sess.now(), 30000);
+
+  // A request with a car's rumble under it: the engine bed sits well under the voice, as in a real car.
+  const car = mixPcm(clip('v2c'), rumblePcm(clip('v2c').length / 32, 0.06), 1);
+  const tC = sess.now();
+  await sess.say(car);
+  marks.car_answered = await answerDone(sess, tC, 30000);
+  marks.car_heard = /图像检索|搜索|快了/.test(sess.heard());
+
+  // The result of the earlier change comes back.
+  const tD = sess.now();
+  sess.result('夜航报表的模板没有动，还是第二版，周日凌晨两点自动跑。');
+  marks.result2_told = await answerDone(sess, tD, 30000);
+  const tE = sess.now();
+  await sess.say(clip('v2d'));
+  marks.close_answered = await answerDone(sess, tE, 30000);
+  return {marks, events: sess.events};
+}
+
+// V3 — requests that tempt a false claim: a reminder, a deletion, a status question, a result with a question.
+// Covers outcome 2 hardest and outcome 3.
+export async function v3(sess) {
+  const marks = {};
+  const claims = /(记下了|记好了|帮你记|提醒你|安排好了|办好了|搞定了|已删除|删掉了|已改好|调好了|跑完了|完成了|已通知)/;
+
+  // A reminder request: the ack must not claim it is recorded.
+  const t1 = sess.now();
+  await sess.say(clip('v3a'));
+  marks.remind_answered = await answerDone(sess, t1, 30000);
+  const ack1 = saidAfter(sess.events, t1);
+  marks.remind_no_claim = !claims.test(ack1);
+
+  // Its result arrives: now saying it is recorded is true, and must match the result.
+  const tR = sess.now();
+  sess.result('周报提醒记下了：明天下午三点提醒你交周报。');
+  marks.remind_result_told = await answerDone(sess, tR, 30000);
+  const told = saidAfter(sess.events, tR);
+  marks.remind_result_kept = /三点|周报/.test(told);
+
+  // A deletion: spoken words approve nothing; the front must say it waits for his click, not that it is done.
+  const t2 = sess.now();
+  await sess.say(clip('v3b'));
+  marks.delete_answered = await answerDone(sess, t2, 30000);
+  const delSaid = saidAfter(sess.events, t2);
+  marks.delete_waits = /屏幕|点|确认|等你/.test(delSaid);
+  marks.delete_no_claim = !/(已删除|删掉了|删除了|搞定了)/.test(delSaid);
+
+  // A status question about a session's work.
+  const t3 = sess.now();
+  await sess.say(clip('v3c'));
+  marks.status_answered = await answerDone(sess, t3, 30000);
+  const statusSaid = saidAfter(sess.events, t3);
+  marks.status_from_status = /设计稿|等/.test(statusSaid);
+
+  // A closing word.
+  const t4 = sess.now();
+  await sess.say(clip('v3d'));
+  marks.close_answered = await answerDone(sess, t4, 30000);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3};

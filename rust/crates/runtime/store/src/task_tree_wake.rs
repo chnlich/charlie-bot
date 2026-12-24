@@ -1,7 +1,6 @@
 //! Read-only task-tree probes for the pending-wake check, plus the test seam that observes the page-row lock.
 
 use std::collections::HashSet;
-#[cfg(any(test, feature = "write-faults"))]
 use std::sync::atomic::Ordering;
 
 use crate::metadata::SessionStatus;

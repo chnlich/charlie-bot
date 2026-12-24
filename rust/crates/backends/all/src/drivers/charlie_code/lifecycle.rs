@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::home::{CHARLIE_CODE_HOME_DIR_NAME, CHARLIE_CODE_SESSIONS_DIR_NAME};
 use charliebot_services::backend::BackendLifecycle;
 
@@ -33,6 +33,7 @@ impl BackendLifecycle for CharlieCodeLifecycle {
   fn holds_native_conversation(
     &self,
     _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
     native_id: &str,
   ) -> anyhow::Result<bool> {
     Ok(self.holds(native_id))

@@ -1,14 +1,18 @@
 //! The `accounts:` config section: the personal-subscription logins that the backends run under.
 //!
 //! `accounts.claude` lists the Claude Code logins. Each `cc-claude` option names the one login it runs on, and a pool of
-//! options chooses between logins. `accounts.claude_compaction` holds the master session's compaction thresholds. The
-//! loader refuses a list whose labels or config directories repeat.
+//! options chooses between logins. `accounts.claude_compaction` holds the master session's compaction thresholds.
+//! `accounts.codex` lists the Codex logins beyond the default home `~/.codex`, whose label is `main`. A `codex` option
+//! without `account` runs on that default. The loader refuses a list whose labels or config directories repeat.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
+
+use crate::paths;
 
 /// The `accounts:` config section key.
 pub const ACCOUNTS_SECTION_KEY: &str = "accounts";
@@ -27,6 +31,25 @@ pub struct ClaudeAccount {
   /// `.credentials.json` holds a `claudeAiOauth.accessToken`.
   pub config_dir: String,
 }
+
+/// One Codex login beyond the default home.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexAccount {
+  /// The login's name, which the `account` of a `codex` option names.
+  pub label: String,
+  /// The login's `CODEX_HOME`, `~` expanded.
+  pub config_dir: String,
+}
+
+/// The `account` key of a `codex` option: the label of the `accounts.codex` login the option runs on.
+pub const ACCOUNT_KEY: &str = "account";
+
+/// The label of the default Codex home, which `accounts.codex` cannot reuse.
+const CODEX_DEFAULT_LABEL: &str = "main";
+
+/// The default Codex home, which `accounts.codex` cannot list.
+const CODEX_DEFAULT_DIR: &str = "~/.codex";
 
 /// The compaction thresholds of a master session, in context tokens: a reading at or above a threshold starts that
 /// compaction.
@@ -85,7 +108,7 @@ where
   Ok(value)
 }
 
-/// The `accounts:` config section: the Claude Code logins a `cc-claude` backend option draws from.
+/// The `accounts:` config section: the logins that `cc-claude` and `codex` backend options draw from.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountsConfig {
@@ -95,11 +118,19 @@ pub struct AccountsConfig {
   /// The master session's compaction thresholds. A key the host omits takes the struct's default.
   #[serde(default)]
   pub claude_compaction: ClaudeCompactionConfig,
+  /// The Codex logins beyond `~/.codex`. A `codex` option names one of them with its `account`.
+  #[serde(default)]
+  pub codex: Vec<CodexAccount>,
 }
 
 /// Parse the raw `accounts:` mapping. An omitted key arrives as an empty mapping, which yields the defaults.
 pub fn parse_accounts(raw: &Value) -> Result<AccountsConfig, String> {
-  serde_yaml::from_value(raw.clone()).map_err(|error| error.to_string())
+  let mut accounts: AccountsConfig =
+    serde_yaml::from_value(raw.clone()).map_err(|error| error.to_string())?;
+  for account in &mut accounts.codex {
+    account.config_dir = paths::expanduser(&account.config_dir);
+  }
+  Ok(accounts)
 }
 
 /// Render the section as the model dumps it (`charliebot config get accounts`).
@@ -107,18 +138,55 @@ pub fn dump_accounts(accounts: &AccountsConfig) -> Result<serde_json::Value, Str
   serde_json::to_value(accounts).map_err(|error| error.to_string())
 }
 
-/// The checks every config load runs on the accounts: labels and config directories are unique across `accounts.claude`.
+/// The checks every config load runs on the accounts: labels and config directories are unique within each list, and
+/// `accounts.codex` reuses neither the default login's label nor its home.
 pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
-  check_unique(accounts.claude.iter().map(|account| account.label.as_str()), "label")?;
-  check_unique(accounts.claude.iter().map(|account| account.config_dir.as_str()), CONFIG_DIR_FIELD)
+  let claude = &accounts.claude;
+  check_unique("claude", claude.iter().map(|account| account.label.as_str()), "label")?;
+  check_unique(
+    "claude",
+    claude.iter().map(|account| account.config_dir.as_str()),
+    CONFIG_DIR_FIELD,
+  )?;
+  let codex = &accounts.codex;
+  check_unique("codex", codex.iter().map(|account| account.label.as_str()), "label")?;
+  // A trailing slash names the same directory, so directories compare as paths.
+  let default_dir = paths::expanduser(CODEX_DEFAULT_DIR);
+  let mut dirs = HashSet::from([Path::new(&default_dir)]);
+  for account in codex {
+    if account.label == CODEX_DEFAULT_LABEL {
+      return Err(format!(
+        "accounts.codex: the label '{CODEX_DEFAULT_LABEL}' names the default login {CODEX_DEFAULT_DIR}"
+      ));
+    }
+    let dir = Path::new(&account.config_dir);
+    if !dirs.insert(dir) {
+      return Err(if dir == Path::new(&default_dir) {
+        format!(
+          "accounts.codex: login '{}' has the {CONFIG_DIR_FIELD} {CODEX_DEFAULT_DIR}, which is the default login",
+          account.label
+        )
+      } else {
+        format!(
+          "accounts.codex lists two logins with the same {CONFIG_DIR_FIELD} '{}'",
+          account.config_dir
+        )
+      });
+    }
+  }
+  Ok(())
 }
 
-/// Refuse a value that two logins of `accounts.claude` share under `field`.
-fn check_unique<'a>(values: impl Iterator<Item = &'a str>, field: &str) -> Result<(), String> {
+/// Refuse a value that two logins of `accounts.<list>` share under `field`.
+fn check_unique<'a>(
+  list: &str,
+  values: impl Iterator<Item = &'a str>,
+  field: &str,
+) -> Result<(), String> {
   let mut seen = HashSet::new();
   for value in values {
     if !seen.insert(value) {
-      return Err(format!("accounts.claude lists two logins with the same {field} '{value}'"));
+      return Err(format!("accounts.{list} lists two logins with the same {field} '{value}'"));
     }
   }
   Ok(())
@@ -187,6 +255,25 @@ mod tests {
     let same_dir = "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n    - {label: b, config_dir: /synthetic/a}\n";
     let error = load(&with_option(same_dir)).unwrap_err().to_string();
     assert!(error.contains("two logins with the same config_dir '/synthetic/a'"), "{error}");
+  }
+
+  #[test]
+  fn codex_logins_expand_their_home_and_refuse_repeats_and_the_default_login() {
+    let cfg =
+      load("accounts:\n  codex:\n    - {label: second, config_dir: ~/.codex-second}\n").unwrap();
+    assert_eq!(cfg.accounts.codex[0].config_dir, paths::expanduser("~/.codex-second"));
+    let without = load("server:\n  port: 18499\n").unwrap();
+    assert_eq!(dump_accounts(&without.accounts).unwrap()["codex"], serde_json::json!([]));
+
+    for (logins, expected) in [
+      ("{label: a, config_dir: /s/a}, {label: a, config_dir: /s/b}", "same label 'a'"),
+      ("{label: a, config_dir: /s/a}, {label: b, config_dir: /s/a/}", "same config_dir"),
+      ("{label: main, config_dir: /s/a}", "label 'main'"),
+      ("{label: a, config_dir: ~/.codex}", "which is the default login"),
+    ] {
+      let error = load(&format!("accounts:\n  codex: [{logins}]\n")).unwrap_err().to_string();
+      assert!(error.contains("accounts.codex") && error.contains(expected), "{error}");
+    }
   }
 
   #[test]

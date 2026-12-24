@@ -1,29 +1,30 @@
 //! The codex lifecycle: a resumed thread continues from its rollout file under the codex sessions directory, so the
 //! conversation is held on this host while such a file exists.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::BackendLifecycle;
 
-use crate::drivers::codex::rollout;
+use crate::drivers::codex::{logins, rollout};
 
-/// The codex lifecycle over the sessions directory that holds the rollout files.
+/// The codex lifecycle over the homes that hold the rollout files.
 pub struct CodexLifecycle {
-  sessions_dir: PathBuf,
+  default_home: PathBuf,
 }
 
 impl CodexLifecycle {
-  pub fn new(sessions_dir: PathBuf) -> Self {
-    Self { sessions_dir }
+  pub fn new(default_home: PathBuf) -> Self {
+    Self { default_home }
   }
 
-  /// Whether a rollout file of thread `native_id` exists under the sessions directory.
-  pub fn holds(&self, native_id: &str) -> anyhow::Result<bool> {
-    if !self.sessions_dir.is_dir() {
+  /// Whether a rollout file of thread `native_id` exists under the sessions directory of `home`.
+  pub fn holds(home: &Path, native_id: &str) -> anyhow::Result<bool> {
+    let sessions_dir = home.join(rollout::CODEX_SESSIONS_DIR_NAME);
+    if !sessions_dir.is_dir() {
       return Ok(false);
     }
-    let rollouts = rollout::walk_files(&self.sessions_dir, |name| {
+    let rollouts = rollout::walk_files(&sessions_dir, |name| {
       rollout::rollout_thread_id(name).as_deref() == Some(native_id)
     })?;
     Ok(!rollouts.is_empty())
@@ -33,10 +34,11 @@ impl CodexLifecycle {
 impl BackendLifecycle for CodexLifecycle {
   fn holds_native_conversation(
     &self,
-    _cfg: &CharlieBotConfig,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
     native_id: &str,
   ) -> anyhow::Result<bool> {
-    self.holds(native_id)
+    Self::holds(&logins::option_login(cfg, option, &self.default_home)?.home, native_id)
   }
 }
 
@@ -54,16 +56,15 @@ mod tests {
     let sessions = home.path().join("sessions");
     let day = sessions.join("2026").join("12").join("01");
     fs::create_dir_all(&day).unwrap();
-    let lifecycle = CodexLifecycle::new(sessions);
-    assert!(!lifecycle.holds(THREAD).unwrap());
+    assert!(!CodexLifecycle::holds(home.path(), THREAD).unwrap());
     fs::write(day.join(format!("rollout-2026-12-01T10-00-00-{THREAD}.jsonl")), b"{}\n").unwrap();
-    assert!(lifecycle.holds(THREAD).unwrap());
-    assert!(!lifecycle.holds("0190a1b2-c3d4-7e5f-8a9b-000000000000").unwrap());
+    assert!(CodexLifecycle::holds(home.path(), THREAD).unwrap());
+    assert!(!CodexLifecycle::holds(home.path(), "0190a1b2-c3d4-7e5f-8a9b-000000000000").unwrap());
   }
 
   #[test]
   fn a_missing_sessions_directory_holds_no_thread() {
     let home = tempfile::tempdir().unwrap();
-    assert!(!CodexLifecycle::new(home.path().join("sessions")).holds(THREAD).unwrap());
+    assert!(!CodexLifecycle::holds(home.path(), THREAD).unwrap());
   }
 }

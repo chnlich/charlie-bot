@@ -316,7 +316,7 @@ pub trait UsageSourceImpl: Send + Sync {
   }
 
   /// The CLI session ids whose own logs still exist. A source that declares it is read under the Codex rule.
-  fn live_cli_sessions(&self) -> anyhow::Result<HashSet<String>> {
+  fn live_cli_sessions(&self, _cfg: &CharlieBotConfig) -> anyhow::Result<HashSet<String>> {
     undeclared("live_cli_sessions")
   }
 

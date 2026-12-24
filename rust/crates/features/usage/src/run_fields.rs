@@ -152,11 +152,12 @@ pub(crate) fn admitted(
   source: &UsageSource,
   ids: &HashSet<String>,
   live: &mut LiveSessions,
+  config: &CharlieBotConfig,
 ) -> anyhow::Result<bool> {
   match verdict {
     Verdict::Native => Ok(true),
     Verdict::Fallback => Ok(!ids.is_empty()),
-    Verdict::CodexRule => Ok(!ids.is_empty() && !live.excludes(source, ids)?),
+    Verdict::CodexRule => Ok(!ids.is_empty() && !live.excludes(source, ids, config)?),
   }
 }
 
@@ -166,7 +167,12 @@ pub(crate) struct LiveSessions {
 }
 
 impl LiveSessions {
-  fn excludes(&mut self, source: &UsageSource, ids: &HashSet<String>) -> anyhow::Result<bool> {
+  fn excludes(
+    &mut self,
+    source: &UsageSource,
+    ids: &HashSet<String>,
+    config: &CharlieBotConfig,
+  ) -> anyhow::Result<bool> {
     if !self.by_source.contains_key(source.name) {
       let implementation = source.implementation.as_ref().ok_or_else(|| {
         anyhow!("usage source {} declares live_cli_sessions without an implementation", source.name)
@@ -174,7 +180,7 @@ impl LiveSessions {
       if !implementation.ops().live_cli_sessions {
         bail!("usage source {} does not declare live_cli_sessions", source.name);
       }
-      self.by_source.insert(source.name, implementation.live_cli_sessions()?);
+      self.by_source.insert(source.name, implementation.live_cli_sessions(config)?);
     }
     let live = self.by_source.get(source.name).expect("the source was inserted above");
     Ok(ids.iter().any(|session| live.contains(session)))

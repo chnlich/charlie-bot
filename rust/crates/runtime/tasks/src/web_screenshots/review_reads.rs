@@ -66,6 +66,20 @@ pub fn read_paths(format: ReviewImageReads, record: &Path) -> anyhow::Result<Vec
   read_paths_in(format, record, &codex_home()?)
 }
 
+/// `read_paths` for a review run of the backend option `backend`: an option on an `accounts.codex` login kept its
+/// rollout under that login's home.
+pub(super) fn read_paths_of(
+  format: ReviewImageReads,
+  cfg: &CharlieBotConfig,
+  backend: &str,
+  record: &Path,
+) -> anyhow::Result<Vec<PathBuf>> {
+  match cfg.get_backend_option(backend).and_then(|option| cfg.codex_option_account(option)) {
+    Some(login) => read_paths_in(format, record, Path::new(&login.config_dir)),
+    None => read_paths(format, record),
+  }
+}
+
 /// `read_paths` with the Codex home given: a `ViewImage` run's rollouts are read under `codex_home`.
 fn read_paths_in(
   format: ReviewImageReads,

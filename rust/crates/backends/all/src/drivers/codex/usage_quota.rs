@@ -53,15 +53,23 @@ pub struct CodexQuotaAccount {
 }
 
 struct Inner {
+  label: String,
   sessions_dir: PathBuf,
   last_error: Mutex<String>,
   spend_cache: Mutex<SpendMemo>,
 }
 
 impl CodexQuotaAccount {
+  /// The panel account of the default login.
   pub fn new(codex_home: &Path) -> Self {
+    Self::for_login(DEFAULT_ACCOUNT_LABEL, codex_home)
+  }
+
+  /// The panel account of the login `label` whose home is `codex_home`.
+  pub fn for_login(label: &str, codex_home: &Path) -> Self {
     Self {
       inner: Arc::new(Inner {
+        label: label.to_string(),
         sessions_dir: codex_home.join(rollout::CODEX_SESSIONS_DIR_NAME),
         last_error: Mutex::new("no sessions found".to_string()),
         spend_cache: Mutex::new(SpendMemo::new(SPEND_CACHE_LIMIT)),
@@ -73,6 +81,10 @@ impl CodexQuotaAccount {
 impl QuotaRound for CodexQuotaAccount {
   const PROVIDER: &'static str = PROVIDER;
   const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
+
+  fn label(&self) -> &str {
+    &self.inner.label
+  }
 
   fn last_error(&self) -> String {
     self.inner.last_error.lock().expect("the codex quota error is not poisoned").clone()
@@ -106,6 +118,7 @@ impl Inner {
   /// One reading: the usage from the newest plan-pool event, and the spend, which is best effort.
   async fn fetch(self: Arc<Self>) -> anyhow::Result<Option<Map<String, Value>>> {
     let now = OffsetDateTime::now_utc();
+    let label = self.label.clone();
     let sessions_dir = self.sessions_dir.clone();
     let paths = tokio::task::spawn_blocking(move || list_rollout_files(&sessions_dir))
       .await
@@ -121,7 +134,7 @@ impl Inner {
       Err(error) => {
         tracing::error!(
           target: AGENTS_LOG_TARGET,
-          account = DEFAULT_ACCOUNT_LABEL,
+          account = %label,
           error = %error,
           "ext_usage_codex_usage_error"
         );
@@ -133,7 +146,7 @@ impl Inner {
       Ok(Err(error)) => {
         tracing::error!(
           target: AGENTS_LOG_TARGET,
-          account = DEFAULT_ACCOUNT_LABEL,
+          account = %label,
           error = %format!("{error:#}"),
           "ext_usage_codex_usage_error"
         );
@@ -148,7 +161,7 @@ impl Inner {
       Ok(Err(error)) => {
         tracing::error!(
           target: AGENTS_LOG_TARGET,
-          account = DEFAULT_ACCOUNT_LABEL,
+          account = %label,
           error = %format!("{error:#}"),
           "ext_usage_codex_spend_failed"
         );
@@ -157,7 +170,7 @@ impl Inner {
       Err(error) => {
         tracing::error!(
           target: AGENTS_LOG_TARGET,
-          account = DEFAULT_ACCOUNT_LABEL,
+          account = %label,
           error = %error,
           "ext_usage_codex_spend_failed"
         );
@@ -187,7 +200,7 @@ impl Inner {
         return Ok(None);
       }
     };
-    Ok(Some(transform_response(&event, &utc_now_iso(), DEFAULT_ACCOUNT_LABEL)?))
+    Ok(Some(transform_response(&event, &utc_now_iso(), &self.label)?))
   }
 
   /// The 24-hour and 7-day spend across the rollouts modified in the last seven days.
@@ -446,8 +459,8 @@ fn codex_windows(rate_limits: &Map<String, Value>, account: &str) -> anyhow::Res
   Ok(windows.into_iter().map(|(_, window)| window).collect())
 }
 
-/// The credits reading to emit, or `None` when its shape is not recognized. `unlimited` must be a boolean. A balance
-/// that parses as a number is included.
+/// The credits reading to emit, or `None` for an account with no credits (`has_credits` false and no balance) and for
+/// a shape that is not recognized. `unlimited` must be a boolean. A balance that parses as a number is included.
 fn codex_credits(raw: &Value, account: &str) -> Option<Map<String, Value>> {
   let Some(credits) = raw.as_object() else {
     warn_unknown_limit_shape(account, "credits", "credits is not an object");
@@ -457,6 +470,11 @@ fn codex_credits(raw: &Value, account: &str) -> Option<Map<String, Value>> {
     warn_unknown_limit_shape(account, "credits", "unlimited is not a bool");
     return None;
   };
+  let has_none = credits.get("has_credits") == Some(&Value::Bool(false))
+    && credits.get("balance").is_none_or(Value::is_null);
+  if has_none && !unlimited {
+    return None;
+  }
   let mut emitted = Map::new();
   emitted.insert("unlimited".to_string(), Value::Bool(unlimited));
   match float_value(credits.get("balance")) {
@@ -709,8 +727,21 @@ impl SpendMemo {
   }
 }
 
+/// The `rate_limits` a self-serve business login reported: one weekly window and no credits.
+#[cfg(test)]
+pub(super) fn weekly_only_rate_limits() -> Value {
+  json!({"limit_id": "codex", "limit_name": null,
+    "primary": {"used_percent": 0.0, "window_minutes": 10080, "resets_at": 1798754297},
+    "secondary": null,
+    "credits": {"has_credits": false, "unlimited": false, "balance": null},
+    "individual_limit": null, "spend_control_reached": null,
+    "plan_type": "self_serve_business_prolite", "rate_limit_reached_type": null})
+}
+
 #[cfg(test)]
 mod tests {
+  use charliebot_core::test_support::LogCapture;
+
   use super::*;
 
   #[test]
@@ -725,6 +756,35 @@ mod tests {
     let model_pool = json!({"payload": {"rate_limits": {"limit_id": "o3", "limit_name": "o3"}}});
     assert!(is_plan_pool_event(plan.as_object().unwrap()).unwrap());
     assert!(!is_plan_pool_event(model_pool.as_object().unwrap()).unwrap());
+  }
+
+  /// The panel entry of the weekly-only event and the lines logged while it was read. A warning is logged once per
+  /// account, so each test reads under an account of its own.
+  fn read_weekly_only(account: &str) -> (Map<String, Value>, String) {
+    let event = json!({"timestamp": "2026-12-24T21:58:00Z", "type": "event_msg",
+      "payload": {"type": "token_count", "rate_limits": weekly_only_rate_limits()}});
+    let log = LogCapture::default();
+    let guard = log.install();
+    let usage =
+      transform_response(event.as_object().unwrap(), "2026-12-24T21:58:00Z", account).unwrap();
+    drop(guard);
+    (usage, log.text())
+  }
+
+  #[test]
+  fn a_weekly_window_with_a_null_secondary_is_read_without_a_warning() {
+    let (usage, log) = read_weekly_only("weekly-only");
+    let windows = usage[PANEL_WINDOWS].as_array().unwrap();
+    assert_eq!(windows.len(), 1, "{windows:?}");
+    assert_eq!(windows[0][PANEL_WINDOW_MINUTES], json!(10080));
+    assert!(!log.contains("secondary"), "{log}");
+  }
+
+  #[test]
+  fn an_account_with_no_credits_carries_no_credits_field_and_no_warning() {
+    let (usage, log) = read_weekly_only("no-credits");
+    assert_eq!(usage.get("credits"), None);
+    assert!(!log.contains(UNKNOWN_LIMIT_SHAPE_EVENT), "{log}");
   }
 
   #[test]

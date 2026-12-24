@@ -44,6 +44,8 @@ pub struct SweepRoots {
   /// The `disk_sweep:` section: its standing classes, `task_worktrees`, and its `reference_command`, which runs once
   /// per scan.
   pub disk_sweep: DiskSweepConfig,
+  /// The `accounts.codex` homes, for the `transcripts` classes.
+  pub codex_homes: Vec<PathBuf>,
 }
 
 impl SweepRoots {
@@ -56,6 +58,12 @@ impl SweepRoots {
       charliebot_home: cfg.charliebot_home.clone(),
       host_services: standing::host_services(),
       disk_sweep: cfg.section::<DiskSweepConfig>(config::NAME).clone(),
+      codex_homes: cfg
+        .accounts
+        .codex
+        .iter()
+        .map(|login| PathBuf::from(&login.config_dir))
+        .collect(),
     }
   }
 }
@@ -432,6 +440,7 @@ fn scan(
     home: roots.charliebot_home.clone(),
     services: roots.host_services.clone(),
     session_remove,
+    codex_homes: roots.codex_homes.clone(),
   };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
   let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };

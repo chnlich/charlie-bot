@@ -13,7 +13,7 @@ The codex backend package: the backend type, its usage resolver, and its usage s
 
 ## Quota reading
 
-Codex keeps its existing rollout source: the newest plan-pool event from the recent scan set. Its Auto member reading
+Each login, `~/.codex` (`main`) and each `accounts.codex` entry, reads its own rollouts: the newest plan-pool event from the recent scan set. Its Auto member reading
 uses the shared quota-window rule also used by Devin, OpenCode Go and Antigravity. Each live window contributes its
 own reset to the near-exhaustion decision; a window whose reset passed does not exhaust the member. The weekly reset
 comes from the seven-day window.

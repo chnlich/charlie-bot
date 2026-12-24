@@ -869,6 +869,7 @@ mod tests {
   fn quota_error_patterns_match_case_insensitively() {
     for text in [
       "You've hit your usage limit. Upgrade to Pro.",
+      "You hit your spend cap set by the owner of your workspace. Ask an owner to increase your spend cap to continue.",
       "Budget has been exceeded! Current cost: 12.3, Max budget: 10",
       "Disk quota exceeded",
       "rate limit reached for this key",

@@ -34,6 +34,7 @@ fn fixture(base: &Path) -> SweepRoots {
       etc_dir: base.join("etc"),
       crontab_command: "echo 'no crontab for test' >&2; exit 1".to_string(),
     },
+    codex_homes: Vec::new(),
     disk_sweep: DiskSweepConfig {
       classes: [(
         ClassName::TaskWorktrees,

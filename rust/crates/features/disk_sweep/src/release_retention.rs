@@ -55,6 +55,7 @@ pub fn select_for_release(request: &RetentionRequest<'_>) -> Result<ReleaseSelec
     home: request.home.clone(),
     services: request.services.clone(),
     session_remove: None,
+    codex_homes: Vec::new(),
   };
   let selection = select(&config, inputs, &deadline)?;
   if selection.expired {

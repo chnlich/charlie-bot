@@ -31,6 +31,10 @@ pub trait CodexSessionHost: Send + Sync {
   fn auto_compact_limit(&self, backend_id: &str) -> anyhow::Result<Option<i64>>;
   /// The chat-events file of `session_id`.
   fn chat_events_path(&self, session_id: &str) -> PathBuf;
+  /// The homes of the `accounts.codex` logins, whose rollouts the resolver reads beside the default home's.
+  fn extra_codex_homes(&self) -> anyhow::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
+  }
 }
 
 /// The config and store retained by one usage resolver.
@@ -59,6 +63,11 @@ impl CodexSessionHost for UsageHost {
 
   fn chat_events_path(&self, session_id: &str) -> PathBuf {
     self.store.chat_events_path(session_id)
+  }
+
+  fn extra_codex_homes(&self) -> anyhow::Result<Vec<PathBuf>> {
+    let config = self.config.get().context("loading config.yaml for the codex logins")?;
+    Ok(config.accounts.codex.iter().map(|account| PathBuf::from(&account.config_dir)).collect())
   }
 }
 
@@ -166,7 +175,8 @@ impl CodexUsageResolver {
     Ok(usage)
   }
 
-  /// The newest rollout whose name ends with the thread id, under the codex home's `sessions` tree.
+  /// The newest rollout whose name ends with the thread id, under the `sessions` tree of the login home that holds
+  /// the thread. A thread id lives in one home.
   fn rollout_path(&self, thread_id: &str) -> anyhow::Result<Option<PathBuf>> {
     if let Some(cached) = self
       .rollout_paths
@@ -177,8 +187,19 @@ impl CodexUsageResolver {
     {
       return Ok(Some(cached.clone()));
     }
-    let sessions = self.codex_home.join(rollout::CODEX_SESSIONS_DIR_NAME);
-    let Some(path) = rollout::newest_rollout(&sessions, thread_id)? else {
+    let mut homes = vec![self.codex_home.clone()];
+    homes.extend(self.host.extra_codex_homes()?);
+    let mut found = None;
+    for home in homes {
+      let sessions = home.join(rollout::CODEX_SESSIONS_DIR_NAME);
+      if sessions.is_dir()
+        && let Some(path) = rollout::newest_rollout(&sessions, thread_id)?
+      {
+        found = Some(path);
+        break;
+      }
+    }
+    let Some(path) = found else {
       return Ok(None);
     };
     self

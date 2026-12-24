@@ -19,12 +19,12 @@
 #   - the agent binary's `--version` output, which names the member CLI version that the round runs on the host;
 #   - the review backend that `backends.calls.improve_review` selects, as `charliebot backend resolve` answers it,
 #     and its login: a gateway option's api_key in $CHARLIEBOT_HOME/credentials.yaml, a subscription account's access
-#     token, or a codex login in ~/.codex/auth.json;
+#     token, or a codex login in the auth.json of the round's CODEX_HOME (~/.codex without one);
 #   - the first member of the `backends.calls.probe` target that names an api_base, as
 #     `charliebot release-helper endpoint-option` answers it: the round's serve trial reads that answer, because the
 #     improve host runs no server;
 #   - the member's login: the gateway token in the environment, or a subscription member's access token in
-#     $CLAUDE_CONFIG_DIR/.credentials.json, or a codex member's login in ~/.codex/auth.json;
+#     $CLAUDE_CONFIG_DIR/.credentials.json, or a codex member's login in that same auth.json;
 #   - the leak pattern file $CHARLIEBOT_HOME/skills_leak_patterns.local.txt;
 #   - the in-flight files list, which dev/improve/inflight-files.sh prints here, and the local-only directory beside it,
 #     which holds the objects that origin lacks of each local-only commit the list names;
@@ -490,8 +490,10 @@ fi
 # sends its access token, which the host's round uses for its own life only: this section reads it once here, and checks
 # its life before the first ssh call. A login with less life than IMPROVE_TOKEN_MIN_SECONDS exits 8 and sends nothing.
 if [[ $kind == codex ]]; then
-  read_codex_login "$HOME_DIR/.codex/auth.json"
-  check_token_life "$codex_seconds_left" "$HOME_DIR/.codex/auth.json" 8 codex
+  # The server sets CODEX_HOME for an option on an `accounts.codex` login; without it codex runs on ~/.codex.
+  member_login=${CODEX_HOME:-$HOME_DIR/.codex}/auth.json
+  read_codex_login "$member_login"
+  check_token_life "$codex_seconds_left" "$member_login" 8 codex
   member_record="IMPROVE_CODEX_AUTH=$codex_record"
 elif [[ -n $member_token ]]; then
   member_record="ANTHROPIC_AUTH_TOKEN=$member_token"
@@ -536,8 +538,16 @@ case $review_type in
     ;;
   codex)
     review_kind=codex
-    read_codex_login "$HOME_DIR/.codex/auth.json"
-    check_token_life "$codex_seconds_left" "$HOME_DIR/.codex/auth.json" 7 'review codex'
+    review_login=$HOME_DIR/.codex/auth.json
+    review_account=$(jq -r '.option.account // empty' <<<"$review_answer")
+    if [[ -n $review_account ]]; then
+      review_home=$(charliebot config get accounts 2>/dev/null \
+        | jq -er --arg label "$review_account" '.codex[] | select(.label == $label) | .config_dir') \
+        || fail 7 "accounts.codex names no login '$review_account' for the review backend $review_id"
+      review_login=$review_home/auth.json
+    fi
+    read_codex_login "$review_login"
+    check_token_life "$codex_seconds_left" "$review_login" 7 'review codex'
     review_record="REVIEW_CODEX_AUTH=$codex_record"
     ;;
   *)

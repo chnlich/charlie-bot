@@ -1557,6 +1557,47 @@ fn a_codex_member_runs_under_its_round_codex_home_with_the_forwarded_login() {
   );
 }
 
+/// An option on an `accounts.codex` login runs the launcher under that login's CODEX_HOME: its login is forwarded, not
+/// the one in ~/.codex.
+#[test]
+#[ignore = "integration"]
+fn a_codex_member_on_a_second_login_forwards_that_login() {
+  let world = World::new();
+  world.write_codex_login(world::now_seconds() + 100 * 3600);
+  let exp = world::now_seconds() + 200 * 3600;
+  let second = world.local_home.join(".codex-second");
+  fs::create_dir_all(&second).expect("the second Codex home");
+  fs::write(second.join("auth.json"), world::codex_login_json(exp)).expect("the second login");
+  let mut env = world.host_login_env();
+  env.insert("CODEX_HOME".to_string(), second.display().to_string());
+  let run = harness::run(&mut world.launcher_command_for(&env, &world.codex_arguments()));
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let found = fs::read_to_string(&world.codex_auth).expect("the login the fake codex found");
+  let mut expected: Value =
+    serde_json::from_str(&world::codex_login_json(exp)).expect("the fixture login is JSON");
+  expected["tokens"]["refresh_token"] = json!("");
+  let forwarded: Value = serde_json::from_str(&found).expect("the forwarded login is JSON");
+  assert!(forwarded == expected, "the round did not receive the second login");
+}
+
+/// A codex review option that names an account reads that login, not ~/.codex: a short-lived second login stops the
+/// launch with its file, although the default login has plenty of life.
+#[test]
+#[ignore = "integration"]
+fn a_codex_review_on_a_second_login_reads_that_login() {
+  let world = World::new();
+  world.write_codex_login(world::now_seconds() + 200 * 3600);
+  let second = world.local_home.join(".codex-second");
+  fs::create_dir_all(&second).expect("the second Codex home");
+  fs::write(second.join("auth.json"), world::codex_login_json(world::now_seconds() + 60))
+    .expect("the second login");
+  world.write_codex_review_on_account("second", &second);
+  let run = harness::run(&mut world.launcher_command_for(&world.env(), &world.agent_arguments()));
+  assert_eq!(run.code, 7, "{}", run.describe());
+  let file = second.join("auth.json").display().to_string();
+  assert!(run.describe().contains(&file), "{}", run.describe());
+}
+
 /// The stub improve-sandbox of the focused export checks: it records the digest of the member's gateway token and the
 /// digest of every variable the scope holds, so the assertion holds no value. It also records the CODEX_HOME it runs
 /// with, the login file under it with that file's mode, and the TMPDIR the scope exports. It runs the browser check's

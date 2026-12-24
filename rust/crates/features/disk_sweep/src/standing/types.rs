@@ -22,6 +22,8 @@ pub struct Inputs {
   pub home: PathBuf,
   pub services: HostServices,
   pub session_remove: Option<SessionPathRemovalFn>,
+  /// The `accounts.codex` homes, whose `sessions` directories are codex transcript roots beside `.codex`.
+  pub codex_homes: Vec<PathBuf>,
 }
 
 /// The places of the host's services that the reference guard reads: the user's home, the system's configuration

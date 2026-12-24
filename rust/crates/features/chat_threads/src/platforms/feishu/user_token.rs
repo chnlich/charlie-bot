@@ -256,9 +256,11 @@ pub(crate) fn exchange_code(home: &Path, code: &str, endpoints: &Endpoints) -> R
 
 #[cfg(test)]
 mod tests {
+  use std::fs::Permissions;
   use std::os::unix::fs::PermissionsExt;
 
   use charliebot_cli_common::test_support::LoopbackServer;
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -276,11 +278,11 @@ mod tests {
     "linear:\n  api_key: l\n",
   );
 
-  fn credentials_home(text: &str) -> tempfile::TempDir {
+  fn credentials_home(text: &str) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(config::CREDENTIALS_FILENAME);
     std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
     home
   }
 

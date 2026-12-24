@@ -66,6 +66,7 @@ impl Backoff {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tokio::time::Instant;
 
   #[test]
   fn the_retry_delay_doubles_from_the_first_delay_to_its_cap() {
@@ -81,12 +82,12 @@ mod tests {
   #[tokio::test(start_paused = true)]
   async fn a_reset_returns_the_wait_to_the_first_delay() {
     let mut backoff = Backoff::new(Duration::from_secs(1));
-    let start = tokio::time::Instant::now();
+    let start = Instant::now();
     backoff.wait().await;
     backoff.wait().await;
     assert_eq!(start.elapsed(), Duration::from_secs(3), "the waits run 1 s then 2 s");
     backoff.reset();
-    let before = tokio::time::Instant::now();
+    let before = Instant::now();
     backoff.wait().await;
     assert_eq!(before.elapsed(), Duration::from_secs(1), "a reset wait is the first delay again");
   }

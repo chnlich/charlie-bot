@@ -24,7 +24,9 @@ const ARTIFACT_ABS = SESSION_DIR + '/artifacts/report.html';
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const FRAGMENT_NODE = 11;
-const MARKER_CLASS = 'file-link-missing';
+// The class a link in message text takes when marked, and the class of an artifact card's toolbar marker.
+const MARKER_CLASS = 'file-link-broken';
+const CARD_MARKER_CLASS = 'file-link-missing';
 
 class FakeNode {
   constructor(nodeType) {
@@ -118,7 +120,16 @@ class FakeElement extends FakeNode {
 
   get classList() {
     const classes = String(this.className).split(/\s+/);
-    return {contains: (name) => classes.indexOf(name) !== -1};
+    return {
+      contains: (name) => classes.indexOf(name) !== -1,
+      add: (name) => {
+        this.className = (this.className + ' ' + name).trim();
+      },
+    };
+  }
+
+  hasAttribute(name) {
+    return this.attributes.has(name);
   }
 
   setAttribute(name, value) {
@@ -202,7 +213,7 @@ function anchor(href, label) {
 
 function inlineCode(text) {
   const node = element('code');
-  node.textContent = text;
+  node.appendChild(new FakeText(text));
   return node;
 }
 
@@ -333,6 +344,7 @@ module.exports = {
   ARTIFACT_ABS,
   ELEMENT_NODE,
   TEXT_NODE,
+  CARD_MARKER_CLASS,
   MARKER_CLASS,
   FakeText,
   anchor,

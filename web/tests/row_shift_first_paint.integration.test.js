@@ -85,7 +85,7 @@ function forYouRows() {
 // The file-server prefix of a file-link probe, the page's marker count, and a wait for three animation frames: the
 // sampler records each frame before the wait ends.
 const FILE_SERVER_PATH = '/absolute_filepath/';
-const MARKER_COUNT = "document.querySelectorAll('.file-link-missing').length";
+const MARKER_COUNT = "document.querySelectorAll('.file-link-missing, .file-link-broken').length";
 const THREE_FRAMES = 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() =>'
   + ' requestAnimationFrame(r))))';
 // The session's artifact links by row index, and the file of each. The session directory (window.SESSIONS_ROOT is /tmp
@@ -123,6 +123,19 @@ function storeFor(sessionId, rows, profile, linked) {
 }
 const STORE = storeFor(SESSION_ID, FIXTURE.rows, null, true);
 const FOR_YOU_STORE = storeFor(FOR_YOU_SESSION_ID, forYouRows(), 'manager', false);
+
+// The wrapping session: each row holds a markdown link and a plain path to missing files, after filler text whose length
+// grows by row. The lengths step across a line's width, so some link ends where any added width would wrap it.
+const WRAP_SESSION_ID = 'row-shift-wrapping-links';
+const WRAP_STEP_CHARS = 6;
+// A user row shows its text as written and is not marked.
+const WRAP_LINKS = FIXTURE.rows.filter((row) => row.role !== 'user').length * 2;
+const WRAP_STORE = storeFor(WRAP_SESSION_ID, FIXTURE.rows, null, false);
+WRAP_STORE.messages.forEach((message, j) => {
+  const text = (offset) => FILLER.join(' ').repeat(3).slice(0, j * WRAP_STEP_CHARS * 2 + offset).trim();
+  message.content = `${text(60)} [report](/absolute_filepath/tmp/wrap/link_${j}.txt)\n\n`
+    + `${text(60 + WRAP_STEP_CHARS)} /absolute_filepath/tmp/wrap/path_${j}.txt`;
+});
 
 // The artifacts feature's page scripts, as the server renders them: Jinja comments are dropped, and each include
 // resolves from web/templates, then from the feature's templates. The chat page fixture carries none of them.
@@ -326,7 +339,8 @@ function stallPlansPanel() {
 // the held module releases in that gap, so the resize is the sample REPLAY_LEAD_FRAMES after the first row (the failing
 // open's order). growRow: the resize also grows the last row that lies whole inside the list.
 async function openPage(chrome, base, chatSessionId, {holdModule = false, resize = true, act = null,
-  sampleMs = SAMPLE_MS, stallPanel = false, gate = null, arrivalWithResize = false, growRow = false} = {}) {
+  sampleMs = SAMPLE_MS, stallPanel = false, gate = null, markers = LINK_FILES.size,
+  arrivalWithResize = false, growRow = false, size = SIZE} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -335,7 +349,7 @@ async function openPage(chrome, base, chatSessionId, {holdModule = false, resize
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Emulation.setDeviceMetricsOverride',
-      {width: SIZE.width, height: SIZE.height, deviceScaleFactor: 1, mobile: SIZE.touch});
+      {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.touch});
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
     await page.send('Page.addScriptToEvaluateOnNewDocument',
       {source: `(${recordRowsPerFrame.toString()})(${sampleMs}, ${arrivalWithResize ? REPLAY_LEAD_FRAMES : 'null'});`});
@@ -352,7 +366,7 @@ async function openPage(chrome, base, chatSessionId, {holdModule = false, resize
       assert.equal(await page.evaluate(MARKER_COUNT), 0, 'the first row paints before any marker arrives');
       gate.holding = false;
       gate.held.splice(0).forEach((respond) => respond());
-      await until(() => page.evaluate(`${MARKER_COUNT} === ${LINK_FILES.size}`), 'the late markers to arrive',
+      await until(() => page.evaluate(`${MARKER_COUNT} === ${markers}`), 'the late markers to arrive',
         SAMPLE_MS + 30000);
       await page.evaluate(THREE_FRAMES);
     }
@@ -368,7 +382,7 @@ async function openPage(chrome, base, chatSessionId, {holdModule = false, resize
           SAMPLE_MS + 30000);
       }
       await page.send('Emulation.setDeviceMetricsOverride',
-        {width: SIZE.width, height: SIZE.height - RESIZE_PX, deviceScaleFactor: 1, mobile: SIZE.touch});
+        {width: size.width, height: size.height - RESIZE_PX, deviceScaleFactor: 1, mobile: size.touch});
       if (arrivalWithResize) releaseArtifactCards();
       if (growRow) await page.evaluate(`(${growVisibleRow})()`);
       if (arrivalWithResize) await page.evaluate('window.resumeSampling()');
@@ -547,14 +561,16 @@ async function listen(store) {
 
 let everything = null;
 let forYou = null;
+let wrapping = null;
 
 before(async () => {
   everything = await listen(STORE);
   forYou = await listen(FOR_YOU_STORE);
+  wrapping = await listen(WRAP_STORE);
 });
 
 after(() => {
-  for (const {server} of [everything, forYou]) {
+  for (const {server} of [everything, forYou, wrapping]) {
     server.closeAllConnections();
     server.close();
   }
@@ -635,6 +651,24 @@ test('a file-link marker that arrives after the first row paints does not move t
     }
     assert.equal(failures.length, 0, failures.join('\n\n'));
   });
+
+// A mark on a link in wrapping text takes no width: no row moves or changes height when the marks arrive.
+for (const size of [{width: 411, height: 830, touch: true}, {width: 954, height: 730, touch: true}]) {
+  test(`marks on wrapping links and paths move no line (${size.width}x${size.height})`, async () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
+    const chrome = await launchChrome(profileDir, '1280,900');
+    try {
+      const samples = await openPage(chrome, wrapping.base, WRAP_SESSION_ID,
+        {gate: wrapping.gate, markers: WRAP_LINKS, resize: false, size});
+      const {first, steps} = viewportSteps(samples);
+      assert.ok(first >= 0, 'a row rendered');
+      assert.equal(steps.length, 0, viewportMoveFailure(1, samples, first, steps));
+    } finally {
+      await stopChrome(chrome);
+      fs.rmSync(profileDir, {recursive: true, force: true});
+    }
+  });
+}
 
 // The forced order: the artifact-cards module arrives after the first-row frame. A row that a late card moves fails it.
 // The open does not resize: a resize ends the viewport check at its frame, which is where the late cards land.

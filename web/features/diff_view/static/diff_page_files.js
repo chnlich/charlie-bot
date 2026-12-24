@@ -330,11 +330,15 @@
 
     const pathEl = document.createElement('span');
     pathEl.title = file.path;
-    pathEl.className = 'flex flex-1 min-w-0 font-mono text-sm whitespace-nowrap max-sm:contents';
+    pathEl.className = 'diff-file-path flex flex-1 min-w-0 font-mono text-sm whitespace-nowrap max-sm:contents';
     const slash = file.path.lastIndexOf('/');
     if (slash >= 0) {
       const dir = document.createElement('span');
-      dir.textContent = file.path.slice(0, slash + 1);
+      // A <wbr> after each slash, so a directory that wraps breaks between its folders.
+      file.path.slice(0, slash + 1).match(/[^/]*\//g).forEach((part, i) => {
+        if (i > 0) dir.append(document.createElement('wbr'));
+        dir.append(document.createTextNode(part));
+      });
       dir.className = 'diff-file-dir min-w-0 truncate text-slate-500';
       pathEl.append(dir);
     }

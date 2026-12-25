@@ -306,4 +306,22 @@ export async function v10(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10};
+// V11 — plain requests about things the status does not list, one about a listed thing that needs no status, then a
+// press on his own job. Covers outcome 4 (none is turned down or answered with having nothing on it) and outcome 3
+// (the press names his job and recites no rule).
+export async function v11(sess) {
+  const marks = {};
+  const saidFor = {};
+  for (const name of ['v11a', 'v11b', 'v11c', 'v11d']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  }
+  const turnedDown = /没有(这|那|明天|周会|会议室|官网|评审)|没这|没听说|哪(个|一)|截不了|做不了|办不了|没法|得等|要等|还在等|屏幕|点一下/;
+  for (const name of ['v11a', 'v11b', 'v11c']) marks[`${name}_taken`] = !turnedDown.test(saidFor[name]);
+  marks.own_job_named = /会议室|订/.test(saidFor.v11d);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11};

@@ -26,6 +26,8 @@ function pageHtml() {
   const stubs = `
     let SESSION_ID = 'synthetic';
     globalThis.ACTIVE_BACKEND_ID = 'forkable';
+    const getActiveSessionBackend = () => globalThis.ACTIVE_SESSION_BACKEND;
+    const isPoolBackend = (id) => id === 'mixed';
     const SIDE_QUESTION_OPTIONS = ['forkable'];
     const cbIcon = () => '';
     const showToast = () => {};
@@ -111,6 +113,24 @@ async function ask(page, question) {
     input.value = ${JSON.stringify(question)}; ${PANE}.querySelector('form').requestSubmit(); })()`);
   await until(() => page.evaluate(`${PANE}.querySelector('.sq-working') === null`), 'the answer', WAIT_MS);
 }
+
+test('both Ask aside buttons follow the current member of a mixed pool', async () => {
+  await withPage({width: 1920, height: 955}, async (page) => {
+    const buttons = (member) => page.evaluate(`(() => {
+      globalThis.ACTIVE_SESSION_BACKEND = 'mixed';
+      globalThis.ACTIVE_BACKEND_ID = 'mixed';
+      globalThis.ACTIVE_POOL_MEMBER = ${JSON.stringify(member)};
+      syncAskAside();
+      return ['ask-aside', 'ask-aside-selection'].map(id => document.getElementById(id).offsetWidth > 0);
+    })()`);
+    assert.deepEqual(await buttons(null), [false, false]);
+    await page.evaluate("getSelection().selectAllChildren(document.querySelector('.prose-msg'))");
+    assert.deepEqual(await buttons('forkable'), [true, true]);
+    assert.deepEqual(await buttons('other'), [false, false]);
+    assert.deepEqual(await buttons('forkable'), [true, true]);
+    assert.deepEqual(await buttons(null), [false, false]);
+  });
+});
 
 test('a selection becomes the quote, and the answer joins the draft without sending', async () => {
   await withPage({width: 1920, height: 955}, async (page) => {

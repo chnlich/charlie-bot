@@ -22,12 +22,15 @@
   // A manager session shows the Status view's button (for-you.js), and the current option is one whose backend forks.
   function available() {
     const status = document.querySelector('[data-chat-view-option="status"]');
+    const backend = getActiveSessionBackend() || globalThis.ACTIVE_BACKEND_ID;
+    const option = isPoolBackend(backend) ? globalThis.ACTIVE_POOL_MEMBER : globalThis.ACTIVE_BACKEND_ID;
     return Boolean(SESSION_ID) && Boolean(status) && !status.classList.contains('hidden')
-      && SIDE_QUESTION_OPTIONS.includes(globalThis.ACTIVE_BACKEND_ID);
+      && SIDE_QUESTION_OPTIONS.includes(option);
   }
 
   function sync() {
     const shown = available();
+    if (shown && rowButton.classList.contains('hidden')) placeSelectionButton();
     rowButton.classList.toggle('hidden', !shown);
     if (!shown) selectionButton.classList.add('hidden');
   }

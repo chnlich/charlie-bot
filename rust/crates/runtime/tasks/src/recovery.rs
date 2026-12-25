@@ -347,6 +347,8 @@ struct FullPassSession {
 enum WalkEntry {
   /// No node: the directory, its metadata file or its metadata is missing.
   Absent,
+  /// The check failed on this session's own files.
+  Failed { session_id: String, error: anyhow::Error },
   /// The boot marker or its skip proof skips the node's pass.
   Skipped { session_id: String, newest_backend: Option<String>, source: Option<SkipProofSource> },
   /// The node takes its full pass; the keep reason is absent when no marker was read.
@@ -445,11 +447,16 @@ pub(crate) async fn walk_task_tree(
   features.store.begin_boot_lifecycle_pass(skip_proof.lifecycle_rows());
   let _run_lists = features.store.hold_all_run_lists();
   // The skip checks only read, and no node pass has run yet, so the checks run in parallel and
-  // their verdicts are applied in the walk's order: the first failing session in that order fails
-  // the walk.
+  // their verdicts are applied in the walk's order. A check reads one session's files, so its
+  // error fails that session alone.
   let check_features = Arc::clone(features);
   let (_, entries) = blocking_batch(session_dirs, None, &stop, move |session_dir| {
-    examine_session_dir(&check_features, session_dir, marker.as_ref(), &skip_proof)
+    examine_session_dir(&check_features, session_dir, marker.as_ref(), &skip_proof).unwrap_or_else(
+      |error| WalkEntry::Failed {
+        session_id: session_dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        error,
+      },
+    )
   })
   .await?;
   let Some(entries) = entries else {
@@ -457,8 +464,12 @@ pub(crate) async fn walk_task_tree(
   };
   let mut candidates: Vec<FullPassSession> = Vec::new();
   for entry in entries {
-    match entry? {
+    match entry {
       WalkEntry::Absent => {}
+      WalkEntry::Failed { session_id, error } => {
+        counters.nodes += 1;
+        record_pass_failure(adapter, &session_id, error, &mut failed_sessions)?;
+      }
       WalkEntry::Skipped { session_id, newest_backend, source } => {
         counters.nodes += 1;
         if let Some(backend) = newest_backend.as_deref() {

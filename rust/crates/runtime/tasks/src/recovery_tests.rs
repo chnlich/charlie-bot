@@ -2645,3 +2645,24 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
   assert_eq!(facts.len(), 1, "a second pass writes nothing more");
   Ok(())
 }
+
+#[tokio::test]
+async fn a_failed_skip_check_fails_only_its_own_session() -> anyhow::Result<()> {
+  let (home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  let broken =
+    synthetic_node(features, "a-broken", TaskProfile::Manager, RunKind::ManagerTurn, 0, false)
+      .await;
+  let healthy =
+    synthetic_node(features, "b-healthy", TaskProfile::Manager, RunKind::ManagerTurn, 0, false)
+      .await;
+  std::fs::write(features.store.session_dir(&broken).join("metadata.json"), "not json")?;
+  features.store.invalidate_cache(&broken);
+
+  let counters = reconcile_task_tree(features, &tasks.adapter).await?;
+
+  assert_eq!((counters.nodes, counters.full), (2, 1), "{healthy} takes its pass");
+  let marker = read_boot_recovery_marker(home.path())?.expect("the pass completes");
+  assert_eq!(marker.failed_sessions, BTreeSet::from([broken]));
+  Ok(())
+}

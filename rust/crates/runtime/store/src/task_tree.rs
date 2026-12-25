@@ -2414,6 +2414,15 @@ impl Store {
     }))
   }
 
+  /// The metadata the tree index holds for one session. The index leaves out a session whose metadata does not read, as
+  /// the session listing does: an error here would fail every other session's read of the tree.
+  pub(crate) fn tree_index_metadata(&self, session_id: &str) -> Option<SessionMetadata> {
+    self.read_metadata_fresh(session_id).unwrap_or_else(|error| {
+      tracing::warn!(session_id, error = %error, "session_load_failed");
+      None
+    })
+  }
+
   /// The task index, shared: every reader within one build's lifetime reads the same index, as `_get_index` hands out.
   pub(crate) fn tree_index(&self) -> StoreResult<Arc<TreeIndex>> {
     let mut never_stop = || false;
@@ -2605,7 +2614,7 @@ pub(crate) fn build_tree_index_until(
     }
     if let Some(meta) = cached.remove(&name) {
       metas.insert(name, meta);
-    } else if let Some(meta) = store.read_metadata_fresh(&name)? {
+    } else if let Some(meta) = store.tree_index_metadata(&name) {
       #[cfg(test)]
       store.tree_index_metadata_reads.fetch_add(1, Ordering::Relaxed);
       metas.insert(name, Arc::new(meta));

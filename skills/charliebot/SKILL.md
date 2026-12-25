@@ -295,13 +295,17 @@ locally.
 
 ## Cron Tasks
 
-One job per file, `$CHARLIEBOT_HOME/config.d/cron.d/<name>.yaml`, hot-reloaded. A broken file fails that job alone. Read
-the directory again before you edit it, since other sessions change it.
+One job per file, `$CHARLIEBOT_HOME/config.d/cron.d/<name>.yaml`, hot-reloaded. A broken file fails that job alone,
+and a restarted server does not start until it is repaired. A file that stops loading is posted once, as an error, to
+the session it names (else to `CharlieBot Manager`), which turns unread. Read the directory again before you edit it,
+since other sessions change it.
 
 - Manage tasks with your run token through `/api/cron/tasks` (`POST`, `PUT /{name}`, `DELETE /{name}`, `POST
   /{name}/run`). The access key is the user's credential. `handler`, `steps` and `improve_host` are edited in the file.
   An error answer names its reason.
-- A new task first fires on its next occurrence after one full tick. Default tasks follow `timezone` in
+- A new task first fires on its next occurrence after one full tick. From that tick on, an occurrence that passes while
+  the server is away runs once at the next start, as does one that passes while the task is switched off, when it is
+  switched on again. Default tasks follow `timezone` in
   `config.yaml` (the host zone if unset). For example, `project-wake` runs daily at 09:00 in the instance zone.
   A task file with `timezone: local` always follows the host zone.
 - A fire is skipped while earlier work of the task runs, while the host awaits login approval, or while the bound
@@ -312,6 +316,9 @@ the directory again before you edit it, since other sessions change it.
 - `mode: master` sends the prompt to the bound session. Any other `prompt_file` task sends its name, and the session
   decides whether and when to run it with `charliebot delegate --bound-task <name>`. `steps` run in order, each after
   the previous exits 0, and report once. `handler` posts its result.
+- A handler's last-run status reads `running` while it runs. A run cut off by a crash of the server or host is marked
+  `failed` at the next start, with an error in the bound session, and is not run again. An orderly stop puts a scheduled
+  run back, so the next start runs it once. A `steps` fire that finds no free model is marked `failed`.
 - The bound session's backend runs the task, except a `steps` entry that names its own `backend`; both steps of a
   `distinct_backend_from` pair name one. Set the session's with `POST /api/sessions/{id}/backend`.
 - Slack auto-reply: `handler: slack_auto_reply`, `cron: "* * * * *"`, a bound `session_id`, no `mode`. `enabled` is its

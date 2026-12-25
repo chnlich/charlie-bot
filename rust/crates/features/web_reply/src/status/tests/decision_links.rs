@@ -44,8 +44,6 @@ async fn a_status_set_refuses_a_pull_request_or_a_session_link_and_stores_nothin
 #[tokio::test]
 async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre() {
   let home = Home::new();
-  let sid = home.manager("session", None).await;
-  let mut items = Vec::new();
   for name in [
     "waiting_release.html",
     "plan_01_v1.html",
@@ -53,18 +51,18 @@ async fn a_status_set_stores_items_that_link_a_decision_page_of_each_genre() {
     "debug_cache_v1.html",
     "sitrep_wave_v1.html",
   ] {
+    let sid = home.manager(name, None).await;
     let page = session_artifact(&home, &sid, name);
     let item = linked_item(&format!("Decide with {name}"), &file_link(&page));
     record_ask(&home, &sid, &item, "The page holds the decision.\nKIND: takeoff\nCODES: none")
       .await;
-    items.push(item);
+
+    let response = set_status(&home.features, &sid, &json!({"waiting": [item]}).to_string())
+      .await
+      .expect("the decision page stores");
+
+    assert_eq!(response["waiting"].as_array().expect("the stored list").len(), 1, "{name}");
   }
-
-  let response = set_status(&home.features, &sid, &json!({"waiting": items}).to_string())
-    .await
-    .expect("the decision pages store");
-
-  assert_eq!(response["waiting"].as_array().expect("the stored list").len(), 5);
 }
 
 #[tokio::test]

@@ -3,6 +3,11 @@
 //! registry from `features/artifacts`. Two links are the action itself and stay as they are: a login row and a sudo
 //! request on the `/host-auth` page. A draft card link is refused: the item links a waiting page that carries the card. A `read` item is exempt: its link is the page or document the session
 //! handed the user, which `waiting_kind::refuse_bad_read_links` checks instead.
+//!
+//! The decision items of one session also link at most `MAX_QUESTION_PAGES` pages, so the user answers on one page
+//! rather than on one page per question. A set that adds a decision item past that is refused.
+
+use std::collections::HashSet;
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
@@ -18,6 +23,13 @@ use crate::waiting_kind;
 /// The genres whose page decides a Waiting on you item, by file-name prefix. An `explain` page decides nothing.
 const DECISION_GENRES: [Genre; 5] =
   [Genre::Waiting, Genre::Plan, Genre::Understanding, Genre::Debug, Genre::Sitrep];
+/// The most pages a session's decision items link while a set adds one.
+const MAX_QUESTION_PAGES: usize = 2;
+/// What to do about a refused pile of question pages, complete for an agent that has not read the rule.
+const PAGE_TO_MERGE: &str = "Write one waiting page (`charliebot artifact wrap --genre waiting`) that holds every \
+  open question once. Before you write it, read the pull request, ticket, folder or job behind each question again, and \
+  state on the page when you read it. Drop each question that the new facts or the user's earlier choices settle. Name \
+  on the page the pages it replaces. Then store the items with that page as their link.";
 /// The session route that a draft card names: `/?session=<id>#draft-<id>`.
 const DRAFT_FRAGMENT_PREFIX: &str = "draft-";
 /// The page that each refused item needs, named once after the refused items.
@@ -54,6 +66,35 @@ pub(crate) fn refuse_non_decision_links(
     format!(
       "Waiting on you items must link their own decision page; nothing was stored:\n{}\n{PAGE_TO_ADD}",
       refusals.join("\n")
+    ),
+  ))
+}
+
+/// Refuse decision items that link more than `MAX_QUESTION_PAGES` different pages. A page is its host file, whatever
+/// the fragment; the action links on `/host-auth` are no page. The caller passes decision items only, after
+/// `refuse_non_decision_links`, and only for a set that adds one.
+pub(crate) fn refuse_scattered_questions(items: &[WaitingItem]) -> Result<(), WebReplyError> {
+  let mut pages = HashSet::new();
+  let mut open = Vec::new();
+  for item in items {
+    let link = item.link.as_deref();
+    if login_wait::login_target_name(link).is_some() || login_wait::sudo_target_id(link).is_some() {
+      continue;
+    }
+    if let Some(page) = file_urls::host_file(link).map_err(anyhow::Error::msg)? {
+      pages.insert(page);
+      open.push(format!("- {:?} {}", item.text, link.unwrap_or_default()));
+    }
+  }
+  if pages.len() <= MAX_QUESTION_PAGES {
+    return Ok(());
+  }
+  Err(WebReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!(
+      "The open questions would be spread over {} pages; nothing was stored:\n{}\n{PAGE_TO_MERGE}",
+      pages.len(),
+      open.join("\n")
     ),
   ))
 }

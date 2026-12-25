@@ -586,6 +586,25 @@ async fn task_index_archive_activity_and_successor_reads_follow_durable_state() 
   assert_eq!(event["origin_session_id"].as_str(), Some(root.id.as_str()));
 }
 
+/// A session whose parent metadata is gone cannot answer its own ancestry read, but the index
+/// still builds for every other tree: the orphan counts as open and its own chain read fails.
+#[tokio::test]
+async fn a_missing_parent_metadata_still_lets_the_index_build() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let parent = create_node(&store, "gone-parent", None, TaskProfile::Manager).await;
+  let child = create_node(&store, "dangling-child", Some(&parent.id), TaskProfile::Worker).await;
+  std::fs::remove_file(store.metadata_path(&parent.id)).unwrap();
+  store.invalidate_cache(&parent.id);
+  store.invalidate_tree_index();
+
+  let index = store.tree_index().unwrap();
+  assert!(index.metas.contains_key(&child.id), "the orphan's own metadata still indexes");
+  assert!(!index.metas.contains_key(&parent.id));
+  assert!(!store.archived_of(&child.id).unwrap(), "a missing ancestor lends no archive state");
+  assert!(store.ancestor_ids(&child.id).is_err(), "the broken chain still fails its own read");
+}
+
 #[tokio::test]
 async fn tree_index_reuses_cached_metadata_and_shares_its_snapshot() {
   let home = tempfile::tempdir().unwrap();

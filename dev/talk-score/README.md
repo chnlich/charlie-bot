@@ -102,8 +102,10 @@ digit, or under 60% coverage, and as partial on scattered single-character mishe
 The service can drop everything after a short opener (`v3d`, 「行，那就按你说的办」 heard as 「行。」). It needs an earlier
 turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
 200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
-kept it 20/20. Sent with no earlier turn it was whole 60/60. The page keeps such a pause inside one activity (it ends
-speech after 400 ms of quiet, counted in whole microphone blocks), so he meets this loss too.
+kept it 20/20. Sent with no earlier turn it was whole 60/60. The page therefore cuts a pause inside one activity to 200 ms (`talk-trial-pause.js`). In one session after a status
+question, the clip as recorded (pause about 330 ms) was whole 17/22; with its quiet cut to 200 ms 22/22, to 100 ms
+12/12. The page cuts by microphone block, so the pause it sends for this clip is 160-250 ms at 16 of 17 block
+alignments and 315 ms at one; that one, sent to the service, was whole 4/4.
 
 ## The back cases
 

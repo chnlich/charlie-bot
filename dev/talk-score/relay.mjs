@@ -21,7 +21,7 @@ if (!BASE || !authValue) throw new Error('relay.mjs needs CHARLIEBOT_SERVE_URL a
 const AUTH = {[authName]: authValue};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
 // One conversation's turns. `gap` is the quiet after a clip before the next one starts, in ms; without it the next

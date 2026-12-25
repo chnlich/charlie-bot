@@ -24,7 +24,7 @@ const ONLY = takeFlag('--only', null);
 const OUT = takeFlag('--out', path.join(HERE, 'out'));
 fs.mkdirSync(OUT, {recursive: true});
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js',
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js',
   'talk-trial-outbox.js', 'talk-trial-replies.js', 'talk-trial-client.js'];
 
 function load() {

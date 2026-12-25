@@ -247,6 +247,7 @@ const ON_DEMAND_EXCLUDED = Object.freeze({
   '/static/features/talk/talk-address.js': 'talk tab: the talk itself runs on the live service',
   '/static/features/talk/talk-trial.css': 'talk tab: the trial talk runs on the server and its live relay',
   '/static/features/talk/talk-trial-capture.js': 'talk tab: the trial talk runs on the server and its live relay',
+  '/static/features/talk/talk-trial-pause.js': 'talk tab: the trial talk runs on the server and its live relay',
   '/static/features/talk/talk-trial-ears.js': 'talk tab: the trial talk runs on the server and its live relay',
   '/static/features/talk/talk-trial-frames.js': 'talk tab: the trial talk runs on the server and its live relay',
   '/static/features/talk/talk-trial-outbox.js': 'talk tab: the trial talk runs on the server and its live relay',

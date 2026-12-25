@@ -251,6 +251,33 @@ fn a_failed_condition_on_the_new_version_exits_4() {
   }
 }
 
+/// A `slow_request` line as the server writes it for `path`.
+fn slow_line(path: &str, total_ms: u32) -> String {
+  format!(
+    "2026-01-01 00:00:00.000Z [warning] session-api/src/slow_request.rs:77 slow_request                   \
+     path={path} query='compact=1' total_ms={total_ms} blocking_queue_ms=0\n"
+  )
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_slow_list_whose_caller_hung_up_is_timed_from_its_slow_request_line() {
+  // The stub's own list line says 5 ms.
+  let (code, last, _) = stops(&[("server_lines", &slow_line("/api/sessions/", 34205))], &[]);
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains("34205 ms, over 20 s"), "{last}");
+  // A fast list line and another route's slow line leave the check passing.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  let lines = slow_line("/api/sessions/", 1200) + &slow_line("/api/sessions/tree", 34205);
+  world.set("server_lines", &lines);
+  let follower = world.start("f", &[]);
+  follower.says("session list 1200 ms");
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+}
+
 #[ignore = "integration"]
 #[test]
 fn no_server_before_a_switch_exits_4_and_starts_none() {
@@ -363,11 +390,17 @@ fn a_dry_run_names_the_target_and_installs_nothing() {
   let main = || shared_world::git(&world.env, &runtime, &["rev-parse", "origin/main"]);
   let before = main();
   let follower = world.start("f", &["--dry-run"]);
-  follower.says(&target);
+  follower.says(&format!("would install {target}"));
+  assert!(!follower.output().contains("command not found"), "{}", follower.output());
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(main(), before);
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB".to_string(), "999999".to_string());
+  let follower = world.start("low-disk", &["--dry-run"]);
+  follower.says("would wait: free disk");
+  assert!(!follower.output().contains("command not found"), "{}", follower.output());
   assert_eq!(follower.end().0, 0);
   assert!(world.calls("release").is_empty());
   assert!(!world.releases.join(&target).exists());
-  assert_eq!(main(), before);
 }
 
 #[ignore = "integration"]

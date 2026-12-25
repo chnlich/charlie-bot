@@ -41,7 +41,8 @@ domain conventions belong with their project or domain, in its skill or its doma
 - Name the project work, the reader and the delivery path that the entry changes. A cluster or host fact enters only
   when it binds every project there; session-wide rules go in resident topics. When a natural home is blocked, fix the
   obstruction.
-- Trim the entry before presenting it; name the home of a fact that trimming moves out.
+- Trim the entry before presenting it; name the home of a fact that trimming moves out, quoting the line there that
+  states it or listing the edit that is still missing.
 
 An admit or revise answers three proof questions, each heading one proof line in the PR page and its commit body; a
 question that finds no answer rejects the candidate:
@@ -75,10 +76,10 @@ b. **Title-honesty**: the title honestly describes the entry's whole content aft
 ## The skills boundary
 
 The store holds decision knowledge: facts, rules, and conventions that change what the reader does next. Step-by-step
-operating procedures (command sequences, recipes, and their reference files) live in the owning skill. Reject
-procedure-shaped candidates and name the owning skill in the PR page. Live state under active investigation stays with
-its owning system. One home per item: when a rule is admitted to the store, the store entry replaces the skill's copy of
-it.
+operating procedures (command sequences, recipes, and their reference files) live in the owning skill. A
+procedure-shaped candidate is rejected once its owning skill states it, with that line quoted; until then it stays in
+staging with the missing edit listed. Live state under active investigation stays with its owning system. One home per
+item: when a rule is admitted to the store, the store entry replaces the skill's copy of it.
 
 ## Labeling: the three axes plus title
 

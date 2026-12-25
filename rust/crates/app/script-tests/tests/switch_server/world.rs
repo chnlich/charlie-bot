@@ -747,15 +747,14 @@ exit 0
     env.insert("NEW_LOG".to_string(), launch_log.display().to_string());
     env.insert("NEW_OFFSET".to_string(), "0".to_string());
     env.insert("WORK".to_string(), work.display().to_string());
-    // The driver stands in for the preflight, whose line check A keys the record by; the switch's own log receives the
-    // driver's output from its first line, as run_detached arranges.
+    // Capture the real stop's pass line in the record that the next switch reads.
     let script = r#"
 source "$1" rust "$2"
 exec >> "$LOG" 2>&1
 REPO_ROOT="$CLONE"
 OLD_IMPL="rust $OLD_SHA"
+PANE='%1'
 PANE_PID=""
-log "preflight passed: $OLD_IMPL -> $WANT; clone at $OLD_SHA; pane %1; port $PORT"
 sleep 300 &
 LISTENER_PID=$!
 listener_pids() { echo "$LISTENER_PID"; }
@@ -1220,7 +1219,7 @@ switch_forward
   }
 
   /// The switch's preflight like [`World::stubbed_preflight_with`], with the switch's own `flags` on its command line.
-  fn stubbed_preflight_flags(
+  pub fn stubbed_preflight_flags(
     &self,
     running_impl: &str,
     mode: &str,

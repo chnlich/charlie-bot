@@ -2296,6 +2296,10 @@ fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_t
   let run = world.switch_forward_with_gap_run("run-gap", &gap_record, &launch);
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
+  let log = world.switch_logs_text();
+  let passed = log.find("switch: preflight passed: ").expect("the pass line");
+  let stop = log.find("stopping the old server").expect("the stop");
+  assert!(passed < stop, "{log}");
   let runs =
     fs::read_to_string(world.logs.join("switch_test.runs")).expect("the switch's runs file");
   let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();

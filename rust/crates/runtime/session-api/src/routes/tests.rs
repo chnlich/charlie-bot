@@ -11,6 +11,7 @@ use charliebot_services::route_claims::RouteClaims;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
+use futures_util::FutureExt;
 
 use super::*;
 
@@ -67,6 +68,35 @@ async fn active_list_rebuilds_one_metadata_corpus_per_call() {
     features.store.load_session_metas_snapshot_versioned(Some(SessionStatus::Active)).unwrap();
 
   assert_eq!(after_generation, before_generation + 1);
+}
+
+#[tokio::test]
+async fn only_an_answered_full_list_records_that_the_session_list_was_answered() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  crate::test_support::create_node(&features.store, "signal-route", None, TaskProfile::Manager)
+    .await;
+  let answered = || features.services.session_list_answered().now_or_never() == Some(true);
+  let list = |uri: &'static str| {
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    list_active(State(Arc::clone(&features)), request)
+  };
+
+  // The failed list comes first: a later one would answer from the rows an earlier request kept.
+  let sessions = features.store.config().sessions_dir();
+  let aside = sessions.with_extension("aside");
+  std::fs::rename(&sessions, &aside).unwrap();
+  std::fs::write(&sessions, "").unwrap();
+  assert_eq!(list("/api/sessions/").await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+  assert!(!answered(), "a failed list answered nothing");
+  std::fs::remove_file(&sessions).unwrap();
+  std::fs::rename(&aside, &sessions).unwrap();
+
+  assert_eq!(list("/api/sessions/?ids=signal-route").await.status(), StatusCode::OK);
+  assert!(!answered(), "a row refresh is not the whole list");
+
+  assert_eq!(list("/api/sessions/?compact=1").await.status(), StatusCode::OK);
+  assert!(answered());
 }
 
 /// The Workspace route keeps its row array by default and answers `compact=1` with the page's column object.

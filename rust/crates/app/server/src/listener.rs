@@ -19,6 +19,8 @@ use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::unistd::dup2_stdin;
 use tokio::net::TcpListener;
 
+use crate::connection_drain::accept_new_connections;
+
 /// The pending connections the kernel queues for this server.
 const LISTEN_BACKLOG: i32 = 1024;
 
@@ -76,6 +78,9 @@ fn inherited(address: SocketAddr) -> Result<TcpListener, String> {
     File::open("/dev/null").map_err(|error| format!("/dev/null cannot be opened: {error}"))?;
   dup2_stdin(&null).map_err(|error| format!("stdin cannot be released: {error}"))?;
   let listener = StdTcpListener::from(owned);
+  // A server that stopped beside this socket left its steering program on their port.
+  accept_new_connections(listener.as_fd())
+    .map_err(|error| format!("the handed listener cannot take connections: {error}"))?;
   let served =
     listener.local_addr().map_err(|error| format!("stdin is not a listening socket: {error}"))?;
   if served.ip() != address.ip() || (address.port() != 0 && served.port() != address.port()) {

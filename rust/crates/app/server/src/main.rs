@@ -28,6 +28,7 @@ mod auth;
 mod buildinfo;
 mod composition;
 mod connection;
+mod connection_drain;
 mod cookies;
 mod driver_handover;
 mod etag;
@@ -87,6 +88,7 @@ use tokio::sync::oneshot::Receiver;
 
 use crate::buildinfo::BuildInfo;
 use crate::connection::ConnectionInfo;
+use crate::connection_drain::DrainingListener;
 use crate::home_fence::{FenceError, HomeWriterFence};
 use crate::state::AppState;
 use crate::state::StaticMount;
@@ -505,14 +507,11 @@ async fn run(
   let service =
     ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
-  let mut server = tokio::spawn(async move {
-    axum::serve(listener, service)
-      .with_graceful_shutdown(async move {
-        // A dropped sender also stops the server.
-        let _ = stop_receiver.await;
-      })
-      .await
-  });
+  let (listener, drained) = DrainingListener::new(listener, stop_receiver);
+  let mut server =
+    tokio::spawn(
+      async move { axum::serve(listener, service).with_graceful_shutdown(drained).await },
+    );
   let request = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   // The receiver lives until the server task ends; a send to an ended server has nothing to stop.
   let _ = stop_sender.send(());

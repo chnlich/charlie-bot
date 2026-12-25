@@ -43,6 +43,7 @@ futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
+libc.workspace = true
 nix.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true

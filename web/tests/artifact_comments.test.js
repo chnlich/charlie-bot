@@ -1900,7 +1900,14 @@ function postsOf(calls) {
 // decides when each retry runs.
 function manualTimers() {
   const timers = [];
-  return {timers, setTimeout: (callback) => { timers.push(callback); return timers.length; }};
+  return {
+    timers,
+    setTimeout: (callback) => { timers.push(callback); return callback; },
+    clearTimeout: (callback) => {
+      const at = timers.indexOf(callback);
+      if (at !== -1) timers.splice(at, 1);
+    },
+  };
 }
 
 test('two picks and a comment share one tray and one Send, and that Send posts one message to the comment target',
@@ -2035,6 +2042,7 @@ test('a 503 holds the tray on Sending through the retry, then the entries leave 
       serverSessionId: 'owner',
       fetch,
       setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
     });
     const [fork] = forksOf(body);
     clickElement(pickButton(fork, 'keep'));
@@ -2082,6 +2090,7 @@ test('a 500 shows the error at once, posts once, and lets Send run again', async
     serverSessionId: 'owner',
     fetch,
     setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
   });
   clickElement(pickButton(forksOf(body)[0], 'keep'));
   clickElement(traySend(body));
@@ -2164,6 +2173,7 @@ test('the not-a-question pick toggles, stays mutually exclusive with option pick
       serverSessionId: 'owner',
       fetch: pickFetchStub(calls),
       setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
       sessionStorage: storage,
     });
     const [fork] = forksOf(body);
@@ -2189,6 +2199,7 @@ test('the not-a-question pick toggles, stays mutually exclusive with option pick
       serverSessionId: 'owner',
       fetch: pickFetchStub(calls),
       setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
       sessionStorage: storage,
     });
     const reloadedNaq = findChildByClass(forksOf(reloaded.body)[0], '__cbc-picks').children.find(
@@ -2229,6 +2240,7 @@ test('a send to an archived primary session posts to it and the tray reports the
       serverSessionId: 'owner',
       fetch,
       setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
     });
     clickElement(pickButton(forksOf(body)[0], 'keep'));
     await flushPromises(3);

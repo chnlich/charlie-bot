@@ -97,10 +97,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
 // the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
-// page, which the page asks for as it loads.
+// page, which the page asks for as it loads. With `holdAnswers`, each of those reads waits in that array for the test to
+// call it with a status.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
   sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
-  stored = {}) {
+  stored = {}, holdAnswers = null) {
   const template = fs.readFileSync(sourcePath, 'utf8');
   const tags = `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>\n` +
     `<script>${iconTableScript()}</script>\n` +
@@ -160,8 +161,13 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/artifacts/page-answers') {
-      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
-      res.end(JSON.stringify({answers: stored}));
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      const answer = (status) => {
+        res.statusCode = status;
+        res.end(JSON.stringify({answers: stored}));
+      };
+      if (holdAnswers) holdAnswers.push(answer);
+      else answer(200);
       return;
     }
     // The tray names its target session; a name the server does not answer would fall back to the page owner.
@@ -235,9 +241,11 @@ async function withPlanPage(check, {
   sessionDetail,
   postControl,
   stored,
+  holdAnswers,
 } = {}) {
   const sent = [];
-  const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl, stored);
+  const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl, stored,
+    holdAnswers);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
@@ -427,6 +435,35 @@ test('a page opened again shows the stored answer, and another pick is a visible
     assert.deepEqual(sentNotesOf(after).slice(0, 2), ['', '']);
     assert.equal(after.dimmed, true);
   }, {stored: {[`Q${fork.n}`]: fork.options[0].text}});
+});
+
+const TRAY_LINE = '(() => { const line = document.querySelector(".__cbc-tray-status");' +
+  ' return line.style.display === "none" ? null :' +
+  ' [line.textContent, line.classList.contains("__cbc-tray-status-error")]; })()';
+const LOOKUP_LINE = ['Looking up the answers you sent earlier...', false];
+
+test('the tray says that the earlier answers are being looked up until they arrive', async () => {
+  const fork = forkFixture();
+  const held = [];
+  await withPlanPage(async (page) => {
+    await sleep(SEND_WAIT_MS);
+    const waiting = await page.evaluate(TRAY_LINE);
+    await saveProofScreenshot(page);
+    assert.deepEqual(waiting, LOOKUP_LINE);
+    held[0](200);
+    await until(async () => (await page.evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
+    assert.notDeepEqual(await page.evaluate(TRAY_LINE), LOOKUP_LINE);
+  }, {stored: {[`Q${fork.n}`]: fork.options[0].text}, holdAnswers: held});
+});
+
+test('a failed lookup of the earlier answers replaces its line with the error', async () => {
+  const held = [];
+  await withPlanPage(async (page) => {
+    await until(async () => (await page.evaluate(TRAY_LINE))?.[0] === LOOKUP_LINE[0], 'the lookup line');
+    held[0](500);
+    await until(async () => (await page.evaluate(TRAY_LINE))[1], 'the error line');
+    assert.match((await page.evaluate(TRAY_LINE))[0], /500/);
+  }, {holdAnswers: held});
 });
 
 test('a stored answer whose option text the page no longer offers leaves its question open', async () => {

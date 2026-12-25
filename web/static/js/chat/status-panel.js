@@ -5,7 +5,7 @@
 // takes the message list's place in the Chat column while Status is selected in
 // the view toggle. The selection and the panel's visibility belong to
 // chat/for-you.js's applyChatView. This file renders the panel's content and
-// the waiting count on the toggle option's badge; the shown session's sidebar
+// the waiting count (or the first read's sign) on the toggle option's badge; the shown session's sidebar
 // mark follows those done boxes through Sidebar.reportWaitingCheckState. A worker
 // session shows neither the option nor the badge. A manager session is one that
 // Chat.ForYou.isManagerSession (for-you.js) accepts, bound to a chat thread or not.
@@ -31,6 +31,8 @@
   // A read answered within this wait draws no loading text, so a quick read does not flicker.
   const LOADING_NOTE_MS = 400;
   const RETRY_MS = 3000;
+  const LOADING_TEXT = 'Loading the status...';
+  const READ_FAILED_TEXT = 'Could not read the status.';
   const pendingDone = new Map();
   const itemNotices = new Map();
   const headerNotices = new Map();
@@ -675,9 +677,9 @@
   function statusPanelBody(el) {
     StatusShortcuts.observe(panelSessionId, panelStatus, panelDescendants);
     if (panelReadFailed) {
-      el.appendChild(noteRow('read-failed', 'Could not read the status.', ' Trying again in a few seconds.'));
+      el.appendChild(noteRow('read-failed', READ_FAILED_TEXT, ' Trying again in a few seconds.'));
     } else if (!panelAnswered && panelLoadingDue) {
-      el.appendChild(noteRow('loading', 'Loading the status...', ''));
+      el.appendChild(noteRow('loading', LOADING_TEXT, ''));
     }
     if (!panelStatus) {
       if (panelAnswered) {
@@ -748,15 +750,30 @@
 
   // The toggle option's waiting count holds this session's own stored Waiting on you items whose done box does not read
   // checked (itemChecked, the rule the box and the sidebar mark follow). A child session's waiting items show in the
-  // Status view's child rows. Hidden at 0 and when the page shows no manager session.
+  // Status view's child rows. Hidden at 0 and when the page shows no manager session. Until the first good read the
+  // count is unknown, so its place shows that read's sign instead (firstReadSign).
   function renderWaitingBadge() {
     const badge = document.getElementById(BADGE_ID);
     if (!badge) return;
     const count = panelSessionId && panelStatus
       ? panelStatus.waiting.filter((item) => !itemChecked(panelSessionId, item.item_id, item.answered)).length
       : 0;
-    badge.textContent = count ? String(count) : '';
-    badge.classList.toggle('hidden', !count);
+    const sign = firstReadSign();
+    badge.textContent = sign ? sign.mark : count ? String(count) : '';
+    badge.classList.toggle('hidden', !sign && !count);
+    // The mark says nothing aloud by itself. As an image it takes a name, which the button's own name includes.
+    for (const [name, value] of [['role', 'img'], ['aria-label', sign?.text], ['title', sign?.text]]) {
+      if (sign) badge.setAttribute(name, value);
+      else badge.removeAttribute(name);
+    }
+  }
+
+  // The sign of a first read that failed, or that still runs after LOADING_NOTE_MS. Null once a read succeeded, on the
+  // offline page and when the page shows no manager session.
+  function firstReadSign() {
+    if (!panelSessionId || panelAnswered || pageIsOffline()) return null;
+    if (panelReadFailed) return {mark: '!', text: READ_FAILED_TEXT};
+    return panelLoadingDue ? {mark: '\u2026', text: LOADING_TEXT} : null;
   }
 
   // A response for a session the page no longer shows, or one overtaken by a

@@ -1221,6 +1221,62 @@ test('an unread status shows the loading note after a short wait, and states not
   assert.deepEqual(viewKinds(rig.panel), ['goal', 'none'], 'the server answered that there is no status');
 });
 
+// What the Status option shows beside its word, and the name it gives that mark.
+function badgeState(rig) {
+  return rig.badge.classList.contains('hidden')
+    ? null : [rig.badge.textContent, rig.badge.getAttribute('aria-label'), rig.badge.getAttribute('title')];
+}
+
+// Holds each status read until the returned function is called.
+function holdStatusReads(rig) {
+  const held = [];
+  const realFetch = rig.context.fetch;
+  rig.context.fetch = async (url, options) => {
+    if (url.startsWith('/api/internal/web/status')) await new Promise((resolve) => held.push(resolve));
+    return realFetch(url, options);
+  };
+  return async () => {
+    held.splice(0).forEach((resolve) => resolve());
+    await settled();
+  };
+}
+
+const LOADING_BADGE = ['\u2026', 'Loading the status...', 'Loading the status...'];
+const FAILED_BADGE = ['!', 'Could not read the status.', 'Could not read the status.'];
+const COUNT_BADGE = ['2', null, null];
+
+test('the badge marks a slow first read, and the answer puts the count back', async () => {
+  const rig = panelRig();
+  const release = holdStatusReads(rig);
+  await openSession(rig, {web_status: STATUS});
+  assert.equal(badgeState(rig), null, 'a quick read draws no sign');
+  rig.statusTimers.advance(400);
+  assert.deepEqual(badgeState(rig), LOADING_BADGE);
+  rig.context.navigator.onLine = false;
+  switchLayout(rig, 'desktop');
+  assert.equal(badgeState(rig), null, 'the offline page shows no sign');
+  rig.context.navigator.onLine = true;
+  rig.context.openSessionStatusPanel({id: 'session-w', profile: 'worker'});
+  await release();
+  assert.equal(badgeState(rig), null, 'an answer for the session shown before changes nothing');
+  await openSession(rig, {web_status: STATUS});
+  rig.statusTimers.advance(400);
+  await release();
+  assert.deepEqual(badgeState(rig), COUNT_BADGE);
+});
+
+test('the badge marks a failed first read until a good one, and keeps the count after it', async () => {
+  const rig = panelRig();
+  rig.statusGetErrors.push(new Error('down'));
+  await openSession(rig, {web_status: STATUS});
+  assert.deepEqual(badgeState(rig), FAILED_BADGE);
+  await rig.context.refreshSessionStatusPanel();
+  assert.deepEqual(badgeState(rig), COUNT_BADGE);
+  rig.statusGetErrors.push(new Error('down'));
+  await rig.context.refreshSessionStatusPanel();
+  assert.deepEqual(badgeState(rig), COUNT_BADGE);
+});
+
 test('a failed first read says so and is repeated by one timer until it succeeds', async () => {
   const rig = panelRig();
   rig.statusGetErrors.push(new Error('down'), new Error('down'));

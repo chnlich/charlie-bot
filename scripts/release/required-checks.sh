@@ -2,8 +2,8 @@
 # load.
 #
 #   required_checks_gate REPO_SLUG COMMIT
-#     0  every required check has a run on COMMIT that passed (success, skipped or neutral, the set the landing verdict
-#        counts as green), and no run of a required check failed;
+#     0  every required check has a run on COMMIT that passed (success, neutral or a skip outside the integration
+#        aggregates), and no run of a required check failed;
 #     1  a required check has a run that failed, was cancelled, timed out or was not run (its run URL is printed; a
 #        check with no passing run once every workflow run of COMMIT completed names the commit's checks page), or
 #        the checks are still running after RELEASE_CHECK_WAIT_SECS;
@@ -74,6 +74,8 @@ judge_check_runs() {
     NF == 5 && ($1 in required) {
       if (cancelled[$5]) next
       if ($3 == "cancelled" && event_of[$5] == "pull_request") next
+      # A PR or binary-only dispatch skips both integration checks even when no push has tested this commit.
+      if ($3 == "skipped" && ($1 == "rust-integration" || $1 == "node-integration")) next
       if ($2 != "completed") {
         pending = 1
       } else if ($3 == "success" || $3 == "skipped" || $3 == "neutral") {

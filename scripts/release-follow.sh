@@ -96,9 +96,9 @@
 # task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock. The last output line says what
 # happened, with the commit and the log path.
 #
-# GitHub requests: two `gh run list` calls per pass, at most 120 an hour at the default 60 s poll, plus the reads
-# release_checks makes for a commit whose workflow runs are green — normally just the newest — and the ones
-# release.sh makes for a release.
+# GitHub requests: one `gh run list` call per pass, at most 60 an hour at the default 60 s poll, plus the reads
+# release_checks makes for a commit whose ci.yml run is green — normally just the newest — and the ones release.sh
+# makes for a release.
 #
 # Environment: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_RELEASE_LOG_DIR as
 # scripts/home-paths.sh names them. CHARLIEBOT_REPO_ROOT is the runtime clone; unset, it is the working directory of
@@ -278,18 +278,17 @@ find_runtime() {
 
 # ---- the target ----------------------------------------------------------------------------------------------------
 
-# green_commits: the commits of main whose CI and Integration both succeeded, one per line.
+# green_commits: the commits of main whose ci.yml run succeeded, one per line. That run holds every job of a push.
+# A commit from before the workflows merged had its integration jobs in a run of its own; required_checks_gate asks
+# for each of their names on the commit, so it refuses a red or missing one and release_checks passes over a pending one.
 green_commits() {
-  local ci integration
+  local ci
   ci=$(cd "$RUNTIME" && gh run list --workflow ci.yml --branch main --limit 100 \
     --json headSha,status,conclusion,event,createdAt) || return 1
-  integration=$(cd "$RUNTIME" && gh run list --workflow integration.yml --branch main --limit 100 \
-    --json headSha,status,conclusion,event,createdAt) || return 1
-  jq -rn --argjson ci "$ci" --argjson integration "$integration" '
-    def green: map(select((.event == "push" or .event == "workflow_dispatch") and .conclusion != "cancelled"))
-      | group_by(.headSha)
-      | map(sort_by(.createdAt) | last | select(.status == "completed" and .conclusion == "success") | .headSha);
-    ($integration | green) as $i | ($ci | green)[] | select(. as $c | $i | index($c))'
+  jq -r <<< "$ci" '
+    map(select((.event == "push" or .event == "workflow_dispatch") and .conclusion != "cancelled"))
+    | group_by(.headSha)
+    | map(sort_by(.createdAt) | last | select(.status == "completed" and .conclusion == "success") | .headSha)[]'
 }
 
 # A pending release gate sleeps before reading again. End only this subshell at that point so the

@@ -851,8 +851,8 @@ inside a writable sandbox keeps the trees in its scratch; Chrome keeps its own t
 
 ## Tests
 
-The relay tests are integration tests because they start the relay as a child process. The Integration workflow runs
-them when a change touches this directory. To reproduce them through the remote runner:
+The relay tests are integration tests because they start the relay as a child process. ci.yml's node-integration jobs
+run them when a change touches this directory. To reproduce them through the remote runner:
 
 ```sh
 REMOTE_RUN_BUILD_HOST="$BENCH_HOST" ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh \
@@ -865,10 +865,10 @@ Each file runs in the CI job named here. A new file goes into one of these lists
 | Files | Runs in |
 |---|---|
 | `aa`, `before-store`, `byte-records`, `chrome`, `document-record`, `foryou-shots`, `proxy`, `reply-text`, `report`, `scenario-map`, `search`, `segments`, `turn-end-notice` (`.test.mjs`) | `ci.yml`, Test step: no browser, within the 0.15 s unit gate |
-| `foryou`, `tabs` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser": no browser, over the gate |
-| `open`, `scenarios` (`.test.mjs`) | `integration.yml`, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
-| `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `integration.yml`, selected by `dev/integration-paths.toml` |
-| `step-gate` (`.test.mjs`) | `integration.yml`, step "Run poor-network suites without a browser" |
+| `foryou`, `tabs` (`.test.mjs`) | `ci.yml`, node-integration-support job, step "Run poor-network suites without a browser": no browser, over the gate |
+| `open`, `scenarios` (`.test.mjs`) | `ci.yml`, node-integration-support job, step "Run poor-network browser suites", with `POOR_NETWORK_CHROME` set |
+| `chrome.integration`, `front.integration`, `harness-identity.integration`, `lock.integration`, `proxy.integration` (`.integration.test.mjs`) | `ci.yml`, selected by `dev/integration-paths.toml` |
+| `step-gate` (`.test.mjs`) | `ci.yml`, node-integration-support job, step "Run poor-network suites without a browser" |
 
 They check the relay's tunnel transfer time at the link, its stop on SIGTERM, and its refusal of a target without a
 port; a blackout drops a connection attempt without answering it at the restore, keeps an established tunnel's bytes for

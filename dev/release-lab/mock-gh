@@ -14,11 +14,8 @@ case "${1:-} ${2:-}" in
   'auth status') exit 0 ;;
   'repo view') printf 'release-lab/release-lab\n'; exit 0 ;;
   'run list')
-    # The lab's build stands in for CI and has no Integration run, so the Integration query finds none. The ci.yml
-    # answer is the run list's --jq output in the shape the flow ref asks for.
-    case " $* " in
-      *" integration.yml "*) exit 0 ;;
-    esac
+    # The lab build stands in for the single CI run. Older flow refs also query the former workflow.
+    case " $* " in *" integration.yml "*) exit 0 ;; esac
     case " $* " in
       *" databaseId,event,headSha,status,conclusion "*) printf '%s\tcompleted\tsuccess\n' "$run_id" ;;
       *) printf '%s\n' "$run_id" ;;

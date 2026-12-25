@@ -320,7 +320,7 @@ exit 0
     git(&self.env, &self.work, &["rev-parse", "HEAD"])
   }
 
-  /// Records a finished run of both workflows on `commit`.
+  /// Records a finished ci.yml run on `commit`.
   pub fn checks(&mut self, commit: &str, conclusion: &str) {
     let number = self.runs.len();
     self.runs.push(json!({"databaseId": 1000 + number, "headSha": commit, "status": "completed",
@@ -341,9 +341,7 @@ exit 0
   }
 
   fn write_runs(&self) {
-    for workflow in ["ci.yml", "integration.yml"] {
-      self.set(workflow, &Value::from(self.runs.clone()).to_string());
-    }
+    self.set("ci.yml", &Value::from(self.runs.clone()).to_string());
     // gh run list --commit answers the commit's newest-first push and manual runs as id, status, conclusion.
     let mut by_commit: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for run in self.runs.iter().rev() {

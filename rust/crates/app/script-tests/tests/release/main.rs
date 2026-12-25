@@ -756,10 +756,12 @@ fn test_a_failure_row_of_a_cancelled_push_run_leaves_the_check_missing() {
     .map(|name| synthetic_check_in_suite(name, "success", 2))
     .collect();
   checks.push(synthetic_check_in_suite("rust-integration", "failure", 1));
+  checks.push(synthetic_check_in_suite("rust-integration", "skipped", 3));
   behavior.check_runs = vec![check_runs_json(checks)];
   behavior.workflow_runs = workflow_runs_json(&[
     (1, "push", "completed", Some("cancelled")),
     (2, "push", "completed", Some("success")),
+    (3, "workflow_dispatch", "completed", Some("success")),
   ]);
   world.write_gh(&behavior);
 
@@ -2792,7 +2794,7 @@ fn test_trial_default_temp_root_separates_users_and_commits() {
 
 /// A temp root whose Chrome socket path is past the limit refuses the run with exit 2, names the socket and its byte
 /// count, and writes nothing under the TMPDIR. The run starts the preflight script, which takes about 0.1 s alone
-/// on a rust-test runner, so the test is an integration test: the Integration job runs it on main pushes.
+/// on a rust-test runner, so the test is an integration test: the rust-integration job runs it on main pushes.
 #[test]
 #[ignore = "integration"]
 fn test_trial_preflight_refuses_a_long_tmpdir_and_names_the_chrome_socket() {

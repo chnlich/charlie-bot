@@ -33,6 +33,8 @@ none of them.
 - `relay.sh` + `relay.mjs` — the talk in one piece on a build host: a trial server's relay, the page's own modules and the
   real front. It scores the lines the back would read, numbers by value (clips `n1`-`n5` and `v1c`), and when they were
   sent. Each of its conversations is a voice conversation.
+- `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
+  several volumes. These are transcription calls, counted apart from the voice conversations.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
   `judge` call class (the same model family the talk back session runs), with `prompts/talk_session.md`, an
   invented goal and the probe frame as the system prompt.
@@ -102,10 +104,11 @@ digit, or under 60% coverage, and as partial on scattered single-character mishe
 The service can drop everything after a short opener (`v3d`, 「行，那就按你说的办」 heard as 「行。」). It needs an earlier
 turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
 200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
-kept it 20/20. Sent with no earlier turn it was whole 60/60. The page therefore cuts a pause inside one activity to 200 ms (`talk-trial-pause.js`). In one session after a status
-question, the clip as recorded (pause about 330 ms) was whole 17/22; with its quiet cut to 200 ms 22/22, to 100 ms
-12/12. The page cuts by microphone block, so the pause it sends for this clip is 160-250 ms at 16 of 17 block
-alignments and 315 ms at one; that one, sent to the service, was whole 4/4.
+kept it 20/20. Sent with no earlier turn it was whole 60/60. The page therefore drops the middle of a longer pause inside
+one activity and keeps 100 ms after the last word and 100 ms before the next (`talk-trial-pause.js`). In one session after a In one session after a status
+question, the clip as recorded (pause about 330 ms) was whole 17/22 and with its quiet cut to 200 ms 22/22.
+`pause.mjs` sends each clip with a pause through the page's own cut and as recorded, at volumes 1, 0.3 and 0.15 of the
+clip: over seven clips, five runs each, no number or name differed.
 
 Only near-silence (below 0.005 RMS) is cut. With a level that followed the room's noise, a car's rumble (the set's
 `rumblePcm` at 0.06 and 0.18) made soft syllables count as quiet: over the 21 clips that rule cut most, three sends

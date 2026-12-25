@@ -216,21 +216,26 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   assert.ok(events.at(-1).lead.length >= 4, 'the audio from before the decision goes first');
 });
 
-test('a pause inside the speech goes out cut to 0.2 s, and the quiet around the speech whole', () => {
+test('a long pause inside the speech loses only its middle, and the quiet around the speech goes out whole', () => {
   const pause = load().createTalkTrialPause();
-  // The seconds sent for `blocks` blocks of 100 ms.
+  // The samples sent for `blocks` blocks of 100 ms.
   const sent = (level, blocks) => {
-    let samples = 0;
-    for (let i = 0; i < blocks; i++) for (const part of pause.take(chunk(level))) samples += part.length;
-    return samples / 16000;
+    const out = [];
+    for (let i = 0; i < blocks; i++) for (const part of pause.take(chunk(level))) out.push(...part);
+    return out;
   };
-  assert.equal(sent(0.001, 3), 0.3, 'before the first word');
-  assert.equal(sent(0.3, 2), 0.2);
-  assert.equal(sent(0.001, 4), 0.2, 'the pause');
-  assert.equal(sent(0.3, 1), 0.1, 'the dropped quiet stays dropped');
-  assert.equal(sent(0.001, 4), 0.2);
-  assert.equal(pause.end().length, 2, 'the quiet after the last word');
-  assert.equal(sent(0.3, 1) + sent(0.01, 6), 0.7, 'a soft stretch over a loud room is not cut');
+  // The seconds of them.
+  const seconds = (level, blocks) => sent(level, blocks).length / 16000;
+  assert.equal(seconds(0.001, 3), 0.3, 'before the first word');
+  assert.equal(seconds(0.3, 2), 0.2);
+  assert.equal(seconds(0.001, 1), 0.1, 'the quiet right after a word goes out at once');
+  assert.equal(seconds(0.002, 2) + seconds(0.003, 1), 0, 'later quiet waits');
+  const resumed = sent(0.3, 1);
+  assert.equal(resumed.length / 16000, 0.2, '100 ms before the next word, and its block');
+  assert.ok(Math.abs(Math.abs(resumed[0]) - 0.003) < 1e-6, 'the quiet kept is the one next to the word');
+  assert.equal(seconds(0.001, 4), 0.1);
+  assert.equal(pause.end().length, 3, 'the quiet after the last word');
+  assert.equal(seconds(0.3, 1) + seconds(0.01, 6), 0.7, 'a soft stretch over a loud room is not cut');
 });
 
 test('a relay that a newer page took is not opened again', async () => {

@@ -692,6 +692,11 @@ impl Script {
   pub(super) fn handing_over() -> Script {
     Script { cites: None, ..Self::PUBLIC_ANSWER }
   }
+
+  /// A message the classifier marks sensitive: the classifier alone decides it, with no reply.
+  pub(super) fn sensitive() -> Script {
+    Script { kind: "sensitive", ..Self::PUBLIC_ANSWER }
+  }
 }
 
 pub(super) fn responder(script: Script) -> Arc<Responder> {
@@ -1153,7 +1158,7 @@ async fn a_writer_answer_with_no_reply_is_handed_to_the_operator_unchecked() {
 
 #[tokio::test]
 async fn a_sensitive_message_gets_a_decision_without_reply_text() {
-  let script = Script { kind: "sensitive", ..Script::answering(true) };
+  let script = Script::sensitive();
   let (decision, calls) = decide_burst(&["What is my colleague's salary?"], script).await;
 
   assert!(matches!(decision.kind, Kind::Sensitive));

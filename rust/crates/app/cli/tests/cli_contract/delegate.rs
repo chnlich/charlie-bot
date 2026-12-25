@@ -547,6 +547,41 @@ fn test_a_picture_finding_with_needs_images_dispatches() {
 
 #[test]
 #[ignore = "integration"]
+fn test_a_verify_spec_naming_a_page_with_pictures_dispatches_with_the_flag_and_no_read() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({"status": 400, "body": {"detail": "cannot read images"}})]);
+  configure_reader(&sandbox, stub.port, "blind");
+  sandbox.write("home/page.html", "<img src=a.png>");
+  let page = sandbox.home().join("page.html");
+  let entry = format!("## Source Files\n- {}\n", path_text(&page));
+  sandbox
+    .write("home/spec.md", &script_spec("- (none)").replace("## Source Files\n- (none)\n", &entry));
+  let spec = sandbox.home().join("spec.md");
+
+  let finished = run(&mut sandbox.charliebot(&[
+    "delegate",
+    "--session",
+    "s1",
+    "--task-spec-file",
+    path_text(&spec),
+    "--keep-worktree",
+    "0",
+    "--task-type",
+    "verify",
+  ]));
+
+  // The first request is the dispatch itself: no read round goes ahead of it.
+  assert_eq!(stub.routes()[0], "POST /api/internal/delegate", "{}", finished.stderr);
+  assert_eq!(stub.sent()[0].body["needs_images"], true);
+  assert!(
+    finished.stderr.contains(&format!("because {}", path_text(&page))),
+    "{}",
+    finished.stderr
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findings() {
   let sandbox = Sandbox::new();
   let finding = "the page timeout is 60 seconds";

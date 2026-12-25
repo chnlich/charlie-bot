@@ -110,6 +110,7 @@ pub mod review;
 mod review_overlap;
 mod review_supersession;
 pub mod review_text;
+pub mod review_verdict;
 pub mod routes;
 mod run_error;
 pub mod run_support;

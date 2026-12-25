@@ -16,6 +16,7 @@ use crate::handoff::HandoffSource;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, recovered_end_waits_in_store};
 use crate::page_read;
 use crate::review_supersession::review_superseded;
+use crate::review_verdict;
 use crate::spawner_backends;
 use crate::spawner_prompt;
 use crate::work_landing::WorkLanding;
@@ -834,7 +835,7 @@ impl TaskExecutionAdapter {
     }
     // A review of a task without a repository has no landing to decide with: its declared stop refuses the work. The
     // report goes out whatever the task waits for, as a work run's does.
-    if work_run.repo_path.as_deref().is_none_or(str::is_empty) {
+    if review_verdict::has_no_repository(&work_run) {
       let run_dir = self.features.store.run_dir(session_id, &run.id);
       if let Some(verdict) = crate::worker_blocker::read_report(&run_dir)? {
         let head = format!("review run {} refused work run {}", run.id, work_run.id);

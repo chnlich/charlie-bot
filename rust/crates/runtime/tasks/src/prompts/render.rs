@@ -10,6 +10,7 @@ use charliebot_store::metadata::TaskType;
 
 use crate::delivery_mode::Delivery;
 use crate::review_text::{self, ReviewCommits};
+use crate::review_verdict;
 use crate::spawner_prompt::{self, Tokens};
 
 /// The session-info line with the session's name filled in.
@@ -145,11 +146,13 @@ pub fn repo_less_review_task_context(
 This task changed host paths directly; it has no repository, so there is no diff to read and\n\
 nothing to merge or push. Review the CURRENT state of the paths the work report lists. The Commit rule does not\n\
 apply here: repair each blocking defect by editing the named path in place, and report every other finding.\n\
-When a blocking defect stays after your repairs, begin your final report with `BLOCKED: <defect>`. Use that first\n\
-line in no other case.\n\n\
+Your final report states exactly one verdict. When a blocking defect stays after your repairs, begin the report with\n\
+`{}`. Otherwise the report holds the line `{}`.\n\n\
 ### Task spec (acceptance tests included)\n{spec_text}{later}\n\n\
 ### Work report (every created, modified and deleted path, and each acceptance test's result)\n{report}\n\n\
 {}",
+    review_verdict::blocked_form(),
+    review_verdict::CLEAN_LINE,
     review_text::review_log_pointer(worker_log_path)
   )
 }

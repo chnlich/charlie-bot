@@ -11,7 +11,9 @@ use crate::archive_scanner::SessionArchiveScanner;
 use crate::expected_outputs_turn;
 use crate::idle_compaction_startup::IdleCompactionStartupService;
 use crate::task_runtime::TaskRuntime;
-use crate::{delegate_origin, git, memo_size, recovery, routes, session_archive, ssh_gpu_guard};
+use crate::{
+  delegate_origin, git, memo_size, recovery, review_verdict, routes, session_archive, ssh_gpu_guard,
+};
 
 /// The held-run reader over the task runtime: each held run's `held_reason`, read at the call.
 struct HeldRuns(Late<TaskRuntime>);
@@ -39,6 +41,7 @@ pub fn register(hooks: &mut RuntimeHooks, runtime: &Late<TaskRuntime>) -> Result
   hooks.worktree_removal(git::remove_worktree_hook)?;
   expected_outputs_turn::register(hooks)?;
   memo_size::register(hooks)?;
+  review_verdict::register(hooks)?;
   session_archive::register(hooks)?;
   hooks.service(Arc::new(SessionArchiveScanner::new(runtime.clone())))?;
   hooks.service(Arc::new(IdleCompactionStartupService::new(runtime.clone())))?;

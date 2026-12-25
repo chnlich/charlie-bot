@@ -30,6 +30,8 @@
   a { color:var(--acc) }
   summary { cursor:pointer; color:var(--mut); font-size:13px }
   .correct { margin-top:8px }
+  .unknown { margin:8px 0 0; font-size:13px }
+  .row:not(.maybe-sent) .if-maybe, .row.maybe-sent .if-unsent { display:none }
   .result { margin:8px 0 0; font-size:13px }
   .result.bad, #status.bad { color:var(--red) }
   #status { margin:12px 0 0; font-size:13px }
@@ -45,9 +47,11 @@
   <p id="status" role="alert" hidden></p>
 
   {% macro row(item, group) %}
-  <div class="row" data-channel="{{ item.channel }}" data-ts="{{ item.ts }}" data-thread="{{ item.target_thread or '' }}">
+  <div class="row{% if item.send and item.may_be_out %} maybe-sent{% endif %}" data-channel="{{ item.channel }}"
+    data-ts="{{ item.ts }}" data-thread="{{ item.target_thread or '' }}">
     <b>{{ item.asker }}</b> · {{ item.place }} · {{ item.time }}
-    {% if item.tag %}<span class="st {{ item.tag.class }}">{{ item.tag.label }}</span>{% endif %}
+    {% if item.tag %}<span class="st {{ item.tag.class }}{% if item.send %} if-unsent{% endif %}">{{ item.tag.label }}</span>{% endif %}
+    {% if item.send %}<span class="st amb if-maybe">May have been sent</span>{% endif %}
     {% if item.handled %}<span class="st mut">Done</span>{% endif %}
     <p class="q">{{ item.text }}</p>
     {% if item.draft %}<div class="a">{{ item.draft.body }}</div>{% endif %}
@@ -55,9 +59,14 @@
     <span class="mut">{% for url in item.sources %}{% if item.sources|length == 1 %}Source{% else %}Source {{ loop.index }}{% endif %}:
       <a href="{{ url }}" target="_blank" rel="noopener">{{ url }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</span>
     {% endif %}
+    {% if item.send %}<p class="unknown amb if-maybe">Slack did not answer. Check the conversation before you send again.</p>{% endif %}
     <div class="act">
       {% if group == 'needs' %}<a class="btn pri" href="{{ item.slack_link }}" target="_blank" rel="noopener">Answer in Slack</a>{% endif %}
-      {% if item.send %}<button class="pri" data-action="send" data-send-path="{{ item.draft.send_path }}">Send</button>{% endif %}
+      {% if item.send %}
+      <a class="btn pri if-maybe" href="{{ item.slack_link }}" target="_blank" rel="noopener">Open in Slack</a>
+      <button class="pri if-unsent" data-action="send" data-send-path="{{ item.draft.send_path }}">Send</button>
+      <button class="if-maybe" data-action="send" data-send-path="{{ item.draft.send_path }}">Send again</button>
+      {% endif %}
       {% if item.draft %}<button data-action="toggle-correct">Correct</button>{% endif %}
       {% if not item.handled %}<button data-action="done">Done</button>{% endif %}
     </div>
@@ -67,6 +76,8 @@
       <div class="act"><button class="pri" data-action="correct">Send correction</button>
         <span class="mut">Goes to the same Slack conversation in your name.</span></div>
       <p class="result" role="status"></p>
+      <p class="unknown amb correct-unknown" role="alert" hidden>Slack did not answer. Check the conversation before you send again.
+        <a href="{{ item.slack_link }}" target="_blank" rel="noopener">Open in Slack</a></p>
     </div>
     {% endif %}
   </div>
@@ -126,16 +137,36 @@
   const status = document.getElementById('status');
   const remembered = document.getElementById('remembered');
 
-  // A route's answer as JSON. A refused call throws with the route's detail.
-  async function call(url, payload) {
+  async function post(url, payload) {
     // The draft send route refuses an operator's request that does not declare JSON, with or without a body.
     const options = { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } };
     if (payload !== undefined) options.body = JSON.stringify(payload);
     const response = await fetch(url, options);
     const text = await response.text();
-    const data = text ? JSON.parse(text) : {};
+    return { response, data: text ? JSON.parse(text) : {} };
+  }
+
+  // A route's answer as JSON. A refused call throws with the route's detail.
+  async function call(url, payload) {
+    const { response, data } = await post(url, payload);
     if (!response.ok) throw new Error(data.detail || response.statusText);
     return data;
+  }
+
+  // Sends a draft: true when it went out, false when the result is unknown, so that Slack may hold the message. A
+  // refusal throws. A server error is unknown unless it says that Slack refused the post, because the server can fail
+  // after Slack took the message.
+  async function send(url) {
+    let answer;
+    try {
+      answer = await post(url);
+    } catch {
+      return false;
+    }
+    const { response, data } = answer;
+    if (response.ok) return true;
+    if (data.outcome === 'unknown' || (response.status >= 500 && data.outcome !== 'rejected')) return false;
+    throw new Error(data.detail || response.statusText);
   }
 
   function setStatus(message) {
@@ -182,6 +213,7 @@
       setResult(row, 'Write the sentence to send first.', true);
       return;
     }
+    const unknown = row.querySelector('.correct-unknown');
     button.disabled = true;
     try {
       setResult(row, 'Posting the sentence to Slack…', false);
@@ -191,7 +223,15 @@
         target: targetOf(row),
         body: sentence,
       });
-      await call(paths.sendTemplate.replace('{draft_id}', draft.draft_id));
+      if (!await send(paths.sendTemplate.replace('{draft_id}', draft.draft_id))) {
+        // The warning stays until a send succeeds: a later refusal says nothing about this post.
+        setResult(row, '', false);
+        unknown.hidden = false;
+        button.textContent = 'Send again';
+        return;
+      }
+      unknown.hidden = true;
+      button.textContent = 'Send correction';
       area.value = '';
       setResult(row, 'Posted. Checking whether a rule comes out of it…', false);
       const outcome = await call(paths.rules, { sentence: sentence });
@@ -228,8 +268,14 @@
           location.reload();
           break;
         case 'send':
-          await call(button.dataset.sendPath);
-          location.reload();
+          // A second click during the send could post the message twice.
+          button.disabled = true;
+          try {
+            if (await send(button.dataset.sendPath)) location.reload();
+            else row.classList.add('maybe-sent');
+          } finally {
+            button.disabled = false;
+          }
           break;
         case 'correct':
           await correct(row, button);

@@ -47,7 +47,8 @@ function loadPage(sentence, handlers) {
   const panel = makeElement({ className: 'correct' });
   const row = makeElement({ className: 'row', dataset: { channel: 'D1', ts: '1000.1', thread: '1000.0' } });
   const button = makeElement({ dataset: { action: 'correct' } });
-  const parts = { textarea: area, '.result': result, '.correct': panel };
+  const unknown = makeElement({ className: 'correct-unknown', hidden: true });
+  const parts = { textarea: area, '.result': result, '.correct': panel, '.correct-unknown': unknown };
   row.querySelector = (selector) => parts[selector];
   button.closest = (selector) => {
     if (selector === 'button[data-action]') return button;

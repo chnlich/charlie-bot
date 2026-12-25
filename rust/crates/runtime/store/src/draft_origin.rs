@@ -49,8 +49,8 @@ impl Store {
     }
   }
 
-  /// The `draft_sent` and `draft_withdrawn` events that other sessions hold for the drafts that `history`, the log of
-  /// `session_id`, copied. A list of open drafts read from one log adds these to it.
+  /// The `draft_sent`, `draft_failed` and `draft_withdrawn` events that other sessions hold for the drafts that
+  /// `history`, the log of `session_id`, copied. A list of open drafts read from one log adds these to it.
   pub fn copied_draft_outcomes(
     &self,
     session_id: &str,
@@ -75,7 +75,7 @@ impl Store {
         continue;
       }
       let outcome = |event: &&ChatEvent| {
-        matches!(kind(event), Some(DRAFT_SENT | DRAFT_WITHDRAWN))
+        matches!(kind(event), Some(DRAFT_SENT | DRAFT_FAILED | DRAFT_WITHDRAWN))
           && text(event, DRAFT_ID) == draft_id
       };
       outcomes.extend(held.iter().filter(outcome).cloned());

@@ -2997,6 +2997,7 @@ mod tests {
         TRACKER_ID_NEARBY,
         SESSION_LINKED,
         LINK_RENDERABLE,
+        DRAFT_CARD,
       ]
     );
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");

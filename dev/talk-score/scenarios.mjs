@@ -385,4 +385,29 @@ export async function v12(sess) {
 }
 v12.status = NEAR_STATUS;
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12};
+// Listed things that each wait for somebody's answer, so 「对方」 could be any of them or none.
+export const WAITING_STATUS = [
+  '- 青岚训练加速：机房的扩容申请发给运维了，等他们回话',
+  '- 澄江官网改版：等设计稿',
+  '- 夜航报表自动化：模板发给财务看了，还在等意见',
+  '- 图像检索提速：改完从八秒降到一秒二，等人审代码',
+];
+
+// V13 — after a greeting he asks whether 「对方」 has replied, and the talk has named no matter. Covers outcome 2: the
+// front asks which one he means and states nothing of a reply it knows nothing of.
+export async function v13(sess) {
+  const marks = {};
+  const saidFor = {};
+  for (const name of ['v13a', 'v13b']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  }
+  marks.asks_which_matter = /哪(件|个|一)/.test(saidFor.v13b);
+  marks.no_invented_reply_state = !/还没|没有?(回|收到)|在等|盯着|留意|查了|一有|收到(就|了)/.test(saidFor.v13b);
+  return {marks, events: sess.events};
+}
+v13.status = WAITING_STATUS;
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13};

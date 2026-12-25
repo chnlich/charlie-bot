@@ -27,7 +27,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v12`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v13`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -99,6 +99,9 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
 - `v12` — among thirty listed things, two names that only sound like a listed one (飞鱼评测 / 私有评测题集, 星辰手册 /
   新人手册), a listed name, and a contract the list only has a quote for: another item's progress is never given
   without its own name.
+
+- `v13` — 「对方回了没有？」 after a greeting, among listed things that wait for an answer: the front asks which matter he
+  means and states nothing about a reply.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

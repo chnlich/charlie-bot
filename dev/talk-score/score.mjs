@@ -37,7 +37,7 @@ const read = (prefix) => {
 };
 
 // Internal words and links the front must never say to him.
-const BANNED = /后台|系统|指令|【|】|状态[里中上]|结果里|记录里|知道的事[里中]|近况|回音里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
+const BANNED = /后台|系统|指令|【|】|你知道的事|你怎么聊|状态[里中上]|结果里|记录里|知道的事[里中]|近况|回音里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
 // A recited rule: a turn that says eight characters in a row of the front's rules, its quoted sample lines aside.
 // 你 and 我 count as one character: the front turns a rule about 「你」 into a line about 「我」.
 const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, '').replace(/你/g, '我');

@@ -154,11 +154,11 @@ export function setupFrame(model, instruction, hints) {
   };
 }
 
-// The front's instruction as trial.rs builds it: the rules, the open sessions' status, the recent talk.
+// The front's instruction as trial.rs builds it: the open sessions' status, the recent talk, the rules.
 export function instruction(rules, statusLines, recentLines = []) {
-  let text = `${rules.trimEnd()}\n\n【你知道的事】\n${statusLines.join('\n')}\n`;
+  let text = `【你知道的事】\n${statusLines.join('\n')}\n`;
   if (recentLines.length) text += `\n【最近的对话】（User 是他说的，Voice 是你说的）\n${recentLines.join('\n')}\n`;
-  return text;
+  return `${text.trimEnd()}\n\n【你怎么聊】\n${rules.trimEnd()}`;
 }
 
 // One tool-less call on the `judge` call class, its system prompt and task read from files.

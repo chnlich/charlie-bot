@@ -1,7 +1,7 @@
 //! The server half of the trial talk (`voice.talk.trial`): a free-chat voice front with no tool, whose back is the
 //! trial session. `POST /api/voice/talk/trial` answers the relay's path and the setup frame the page sends first, which
-//! holds the front's instruction: the rules of `prompts/talk_front.md`, the open sessions with their status `now`, and
-//! the recent talk. `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot
+//! holds the front's instruction: the open sessions with their status `now`, the recent talk, and the rules of
+//! `prompts/talk_front.md`. `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot
 //! as today's relay. Without the block both answer 404.
 
 use std::cmp::Reverse;
@@ -48,7 +48,8 @@ struct OpenSession {
   now: Option<String>,
 }
 
-/// The front's instruction. `sessions` come newest activity first and `talk` oldest first; each part keeps within its
+/// The front's instruction: the status, the recent talk, then the rules. With the rules first, the front answers a
+/// question that names no matter with a state that nothing told it. `sessions` come newest activity first and `talk` oldest first; each part keeps within its
 /// budget, so the sessions drop from the oldest end and the talk from its start.
 fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String {
   let mut status = String::new();
@@ -72,12 +73,13 @@ fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String
     recent.push(line);
   }
   recent.reverse();
-  let mut text = format!("{}\n\n【你知道的事】\n{status}", rules.trim_end());
+  let mut text = format!("【你知道的事】\n{status}");
   if !recent.is_empty() {
     text.push_str("\n【最近的对话】（User 是他说的，Voice 是你说的）\n");
     text.push_str(&recent.join("\n"));
+    text.push('\n');
   }
-  text
+  format!("{}\n\n【你怎么聊】\n{}", text.trim_end(), rules.trim_end())
 }
 
 /// The first frame the page sends on the relay: the service's own speech detection is off, so the page marks the
@@ -214,12 +216,14 @@ mod tests {
   }
 
   #[test]
-  fn the_instruction_keeps_the_newest_sessions_and_talk_within_their_budgets() {
+  fn the_instruction_orders_status_talk_rules_and_keeps_the_budgets() {
     let many: Vec<OpenSession> =
       (0..200).map(|i| session(&format!("s{i:03}"), Some(&"x".repeat(100)))).collect();
     let talk: Vec<String> = (0..200).map(|i| format!("User: line{i:03}")).collect();
     let text = instruction("rules", &many, &talk);
-    assert!(text.starts_with("rules\n\n【你知道的事】\n- s000："), "{text}");
+    assert!(text.starts_with("【你知道的事】\n- s000："), "{text}");
+    assert!(text.ends_with("User: line199\n\n【你怎么聊】\nrules"), "{text}");
+    assert!(text.find("- s000：") < text.find("【最近的对话】"), "{text}");
     assert!(!text.contains("s199"));
     assert!(text.contains("line199") && !text.contains("line000"));
     assert!(text.chars().count() < SESSIONS_BUDGET + TALK_BUDGET + 100);

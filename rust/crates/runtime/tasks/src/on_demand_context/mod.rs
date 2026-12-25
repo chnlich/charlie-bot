@@ -140,7 +140,9 @@ fn scan(features: &FeatureContext) -> anyhow::Result<Catalog> {
     charlie_bot: &features.services.repo_root,
     charliebot_home: &cfg.charliebot_home,
   };
-  catalog::scan(&roots, &memory)
+  let mut catalog = catalog::scan(&roots, &memory)?;
+  matcher::remove_operator_name(&mut catalog, cfg.ui.user_name.as_deref());
+  Ok(catalog)
 }
 
 /// The signal text of a turn: the turn's own text, then the session's Goal, name, repository and web Goal, and the same
@@ -238,6 +240,10 @@ fn opened(item: &Item, read: &ToolRead) -> bool {
   match read {
     ToolRead::File(path) => item.path.as_deref() == Some(path.as_path()),
     ToolRead::Skill(name) => item.skill.as_deref() == Some(name.as_str()),
-    ToolRead::MemoryTopic(topic) => item.topic.as_deref() == Some(topic.as_str()),
+    // A query names a topic, or one entry as `<topic>/<slug>`.
+    ToolRead::MemoryTopic(value) => {
+      item.topic.as_deref() == Some(value.as_str())
+        || item.key.strip_prefix("memory:") == Some(value.as_str())
+    }
   }
 }

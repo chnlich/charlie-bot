@@ -1,6 +1,7 @@
 //! The one parser of the tool uses in a session's chat events. It reads the `Skill`, `Read` and `Bash` tool uses of an
 //! assistant event, and it resolves the reads that the on-demand context engine matches: a `Skill` call names a skill,
-//! a `Read` call or a `Bash` file read names a file, and a `charliebot memory query --topic <t>` call names a topic.
+//! a `Read` call or a `Bash` file read names a file, and a `charliebot memory query --topic <t>` call names a topic or one
+//! `<topic>/<slug>` entry.
 //! The compaction context reads its `SKILL.md` filter from [`tool_uses`] too, so no second scanner exists.
 
 use std::fs;
@@ -33,7 +34,7 @@ pub enum ToolRead {
   Skill(String),
   /// A read of an existing file, with the canonical path.
   File(PathBuf),
-  /// A `charliebot memory query --topic <topic>` call that is not index-only.
+  /// A `charliebot memory query --topic <value>` call that is not index-only. The value is a topic or `<topic>/<slug>`.
   MemoryTopic(String),
 }
 

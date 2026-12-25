@@ -1,5 +1,5 @@
-//! The review that a moved head queues. A repo review's landing records `review-needed` when the head holds a change that
-//! the review did not read (`land/review_rebase.rs`). The server then queues a new independent review of that head: it
+//! The review that a moved head queues. `review-needed` is recorded, by a repo review's landing or by the end of a review
+//! that delivered nothing, when the head holds a change that the review did not read (`land/review_rebase.rs`). The server then queues a new independent review of that head: it
 //! records the head as its review start, so the landing accepts the head once that review is clean. That review starts
 //! fresh: it carries no earlier review's conversation, and its prompt names the head (`queued_moved_head`). The landing's
 //! fix-round limit bounds the chain of such reviews, so this module keeps no count of its own. A review that ends with

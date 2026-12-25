@@ -13,16 +13,25 @@
 //! server then queues a new independent review of that head (`execution::review_spawn`). A moved head that would open
 //! a round past `MAX_FIX_ROUNDS` lands as usual instead: the limit bounds the reviews a chain queues, not the commit
 //! the last review leaves, and the landing says that it was not reviewed (`notice`).
+//!
+//! A review that ends without a landing call can leave such a head too. The end of its run applies the same check
+//! (`record_head_left_by_review`) and records `review-needed`; past `MAX_FIX_ROUNDS` it records nothing.
 
 use std::path::Path;
 
 use anyhow::Context as _;
+use charliebot_core::git::remote_ref;
+use charliebot_store::run_records::RunRecord;
 
 use super::merge_check;
-use super::record::{LandingRecord, MAX_FIX_ROUNDS, STATE_REVIEW_NEEDED, chain_after, opens_round};
+use super::record::{
+  LandingRecord, MAX_FIX_ROUNDS, STATE_REVIEW_NEEDED, STATE_WAITING, chain_after,
+  names_landed_commit, opens_round, read_landing_record, write_landing_record,
+};
 use super::shared::{GIT_READ_TIMEOUT, TaskLanding};
 use crate::git;
 use crate::landing_caller::ReviewStart;
+use crate::{review_text, work_branch};
 
 /// What the review-start check decides for a landing head.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,9 +72,27 @@ pub(crate) async fn check_review_head(
     let unreviewed = unreviewed_notice(&ctx.worktree, reviewed, head, base_ref).await?;
     return Ok(ReviewCheck::Lands { approval: None, unreviewed: Some(unreviewed) });
   };
-  Ok(ReviewCheck::Moved(Box::new(LandingRecord {
+  let error = format!(
+    "the task branch head is {head}, and its change differs from the change that the review of {} read, so nothing was \
+     landed. The server queues a new independent review of this head: leave the branch where it is and end the run.",
+    review.sha
+  );
+  let repo = ctx.repo.clone();
+  Ok(ReviewCheck::Moved(Box::new(review_needed(repo, published, head, prev, moved, error))))
+}
+
+/// The `review-needed` record of the moved head `head`.
+fn review_needed(
+  repo: String,
+  published: &str,
+  head: &str,
+  prev: Option<&LandingRecord>,
+  moved: MovedHead,
+  error: String,
+) -> LandingRecord {
+  LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
-    repo: ctx.repo.clone(),
+    repo,
     base: published.to_string(),
     sha: head.to_string(),
     pr_url: None,
@@ -80,13 +107,82 @@ pub(crate) async fn check_review_head(
     approved_sha: prev.and_then(|record| record.approved_sha.clone()),
     new_failures: None,
     screenshot_check: None,
-    error: Some(format!(
-      "the task branch head is {head}, and its change differs from the change that the review of {} read, so nothing \
-       was landed. The server queues a new independent review of this head: leave the branch where it is and end the \
-       run.",
-      review.sha
-    )),
-  })))
+    error: Some(error),
+  }
+}
+
+/// The end check of a repo review run that delivered nothing: when the run left the task branch of `work_run` at a change
+/// that neither its start nor the chain's approved change holds, and no review is pending for that head, writes the
+/// `review-needed` record that names it. Returns whether the record was written. It writes none once the chain's fix
+/// rounds are used up, so the caller reports the run as blocked.
+pub(crate) async fn record_head_left_by_review(
+  work_run: &RunRecord,
+  run: &RunRecord,
+  session_dir: &Path,
+) -> anyhow::Result<bool> {
+  let (Some(repo_path), Some(branch), Some(base), Some(worktree), Some(start)) = (
+    work_run.repo_path.as_deref(),
+    work_run.branch_name.as_deref(),
+    work_run.base_branch.as_deref(),
+    work_run.worktree_path.as_deref().map(Path::new).filter(|path| path.is_dir()),
+    run.review_start_sha.as_deref(),
+  ) else {
+    return Ok(false);
+  };
+  if run.work_commits == Some(0) {
+    return Ok(false);
+  }
+  let repo_path = Path::new(repo_path);
+  let Some(head) = git::git_rev_parse(repo_path, branch).await else {
+    return Ok(false);
+  };
+  if head == start {
+    return Ok(false);
+  }
+  let prev = read_landing_record(session_dir)?;
+  if prev.as_ref().is_some_and(|record| {
+    record.state == STATE_WAITING
+      || names_landed_commit(record)
+      || (record.state == STATE_REVIEW_NEEDED && record.sha == head)
+      || record.fix_rounds >= MAX_FIX_ROUNDS
+  }) {
+    return Ok(false);
+  }
+  let target = review_text::review_landing_target(base);
+  if work_branch::delivered_commit_count(repo_path, branch, &target).await? == 0 {
+    return Ok(false);
+  }
+  let published = review_text::review_published_branch(base);
+  let remote = remote_ref(published);
+  let base_ref = match git::git_rev_parse(worktree, &remote).await {
+    Some(_) => remote.as_str(),
+    None => published,
+  };
+  let approved = prev.as_ref().and_then(|record| record.approved_sha.as_deref());
+  for reviewed in [Some(start), approved].into_iter().flatten() {
+    if reviewed == head || rebase_keeps_changes(worktree, reviewed, &head, base_ref).await? {
+      return Ok(false);
+    }
+  }
+  let Some(moved) = moved_head(prev.as_ref(), &head)? else {
+    return Ok(false);
+  };
+  let repo = match &prev {
+    Some(record) => record.repo.clone(),
+    // An origin that names no `owner/name` leaves the repository path as the record's name.
+    None => git::origin_repo_info(repo_path)
+      .await
+      .map_or_else(|_| repo_path.display().to_string(), |(repo, _)| repo),
+  };
+  let error = format!(
+    "review run {} left the task branch head at {head}, and its change differs from the change that the review of \
+     {start} read, and the run delivered nothing. The server queues a new independent review of this head.",
+    run.id
+  );
+  let record = review_needed(repo, published, &head, prev.as_ref(), moved, error);
+  write_landing_record(session_dir, &record)?;
+  tracing::info!(target: "charliebot_tasks", run_id = %run.id, %head, "review_left_unreviewed_head");
+  Ok(true)
 }
 
 /// The fix rounds and the chain's prior write that a moved head's `review-needed` record carries.

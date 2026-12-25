@@ -30,6 +30,9 @@ An understanding page lists the divergences of a request that admits several rea
 `prompts/master.md` (improve rounds follow their direction file). The page exists whenever the trigger holds, whatever
 the work's size.
 
+Before settling the design, walk through the result from start to finish as the operator and as each person who
+sees or uses what the work produces. Address each difficulty in the design or put it to the approver.
+
 The judgment, conclusions and text of an understanding page or a plan are the line lead's own, never a worker's:
 large-material reading goes to read-only workers, which return their conclusions in small material for
 the lead to write the page from.

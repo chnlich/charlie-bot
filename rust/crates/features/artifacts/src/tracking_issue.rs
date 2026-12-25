@@ -36,7 +36,7 @@ fn fail(detail: impl Into<String>) -> AssertionOutcome {
 }
 
 /// Whether `element` sits inside a `details` fold.
-fn inside_fold(nodes: &[Element], element: usize) -> bool {
+pub(crate) fn inside_fold(nodes: &[Element], element: usize) -> bool {
   let mut ancestor = nodes[element].parent;
   while let Some(index) = ancestor {
     if nodes[index].tag == "details" {

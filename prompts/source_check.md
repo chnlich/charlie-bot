@@ -16,6 +16,9 @@ The declared terms are every factual claim the page or draft hand-over message s
 Verify each claim against its evidence and cited source location, recompute each derived number
 from its cited source, and read each current system value back from the system that holds it.
 
+On an understanding page, walk through the result from start to finish as each named user. Report every user and
+every difficulty the table misses, including anyone who would see or use a result described as having no users.
+
 Check each premise of every proposed option and acceptance criterion:
 - no existing path, or a lighter one, already serves its need;
 - the case it handles occurs in the current system;

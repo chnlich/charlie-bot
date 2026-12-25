@@ -632,6 +632,7 @@ async fn reviewer_prefers_a_member_the_worker_node_has_not_used() -> anyhow::Res
       worker_model: Some("fake-model"),
       tried_backends: &[],
       used_backends: &used,
+      earlier_review_models: &[],
     },
   )?;
   assert!(matches!(
@@ -670,6 +671,7 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
       worker_model: Some("fake-model"),
       tried_backends: &[],
       used_backends: &used,
+      earlier_review_models: &[],
     },
   )?;
   assert!(matches!(
@@ -687,6 +689,7 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
       worker_model: Some("fake-model"),
       tried_backends: &tried,
       used_backends: &HashSet::from(["fake".to_string(), "fake2".to_string()]),
+      earlier_review_models: &[],
     },
   )?;
   let review::ReviewerBackendDecision::Unavailable { reason } = unavailable else {
@@ -719,6 +722,7 @@ async fn check_without_used_members_keeps_the_session_backend_fallback() -> anyh
       worker_model: Some("fake-model"),
       tried_backends: &tried,
       used_backends: &HashSet::new(),
+      earlier_review_models: &[],
     },
   )?;
   assert_eq!(
@@ -747,6 +751,7 @@ async fn an_empty_review_pool_uses_the_writer_once() -> anyhow::Result<()> {
       worker_model: Some("fake-model"),
       tried_backends: &[],
       used_backends: &HashSet::new(),
+      earlier_review_models: &[],
     },
   )?
   else {
@@ -761,6 +766,7 @@ async fn an_empty_review_pool_uses_the_writer_once() -> anyhow::Result<()> {
       worker_model: Some("fake-model"),
       tried_backends: &first.2,
       used_backends: &HashSet::from(["fake".to_string()]),
+      earlier_review_models: &[],
     },
   )?
   else {
@@ -794,6 +800,7 @@ async fn exhausted_route_falls_back_to_the_worker_backend() -> anyhow::Result<()
       worker_model: Some("fake-model"),
       tried_backends: &[],
       used_backends: &HashSet::from(["fake2".to_string()]),
+      earlier_review_models: &[],
     },
   )?;
   assert!(matches!(
@@ -829,6 +836,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
       worker_model: Some("fake2-model"),
       tried_backends: &[],
       used_backends: &used,
+      earlier_review_models: &[],
     },
   )?;
   let pool = review::select_reviewer_backend(
@@ -840,6 +848,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
       worker_model: Some("fake2-model"),
       tried_backends: &[],
       used_backends: &used,
+      earlier_review_models: &[],
     },
   )?;
   let mut direct_cfg = cfg.clone();
@@ -854,6 +863,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
       worker_model: Some("fake2-model"),
       tried_backends: &[],
       used_backends: &used,
+      earlier_review_models: &[],
     },
   )?;
 
@@ -4237,6 +4247,7 @@ fn select_review(
       worker_model: Some("worker-model"),
       tried_backends: tried,
       used_backends: &HashSet::new(),
+      earlier_review_models: &[],
     },
   )
 }

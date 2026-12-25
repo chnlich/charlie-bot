@@ -156,8 +156,23 @@ impl TaskExecutionAdapter {
     );
     let tried_backends = existing.iter().filter_map(|run| run.backend.clone()).collect::<Vec<_>>();
     let used_backends = runs.iter().filter_map(|run| run.backend.clone()).collect::<HashSet<_>>();
+    // A moved head's review follows an earlier round of the change; the reviews that read this head are attempts of
+    // this round. A first review and its retries have no moved head.
+    let earlier_review_models = moved_head.map_or_else(Vec::new, |head| {
+      existing
+        .iter()
+        .filter(|review_run| review_run.review_start_sha.as_deref() != Some(head))
+        .map(|review_run| review_run.model.clone().unwrap_or_default())
+        .collect()
+    });
     let (backend, model, _tried) = match self
-      .select_reviewer(session_id, work_run, &tried_backends, &used_backends)
+      .select_reviewer(
+        session_id,
+        work_run,
+        &tried_backends,
+        &used_backends,
+        &earlier_review_models,
+      )
       .await?
     {
       ReviewerBackendDecision::Selected(selection) => selection,
@@ -303,6 +318,7 @@ impl TaskExecutionAdapter {
     work_run: &RunRecord,
     tried_backends: &[String],
     used_backends: &HashSet<String>,
+    earlier_review_models: &[String],
   ) -> anyhow::Result<ReviewerBackendDecision> {
     let cfg = self.features.config.get()?;
     let selector = self.pool.selector(&cfg);
@@ -322,6 +338,7 @@ impl TaskExecutionAdapter {
         worker_model: work_run.model.as_deref(),
         tried_backends,
         used_backends,
+        earlier_review_models,
       },
     )
   }

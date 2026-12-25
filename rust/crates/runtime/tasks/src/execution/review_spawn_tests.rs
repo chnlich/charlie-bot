@@ -4,19 +4,25 @@
 
 use std::sync::Arc;
 
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
 use charliebot_store::layout;
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, write_trigger};
 use serde_json::json;
 
 use super::UtcDateTime;
-use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, write_landing_record};
+use crate::land::review_rebase::{ReviewCheck, check_review_head};
+use crate::land::{
+  LandingRecord, MAX_FIX_ROUNDS, STATE_APPROVED_NOT_LANDED, STATE_REVIEW_NEEDED, TaskLanding,
+  read_landing_record, write_landing_record,
+};
+use crate::landing_caller::ReviewStart;
 use crate::later_run::EndSource;
 use crate::prompts::PromptSnapshot;
 use crate::test_fixtures;
@@ -281,6 +287,16 @@ async fn fixture(request_id: &str) -> Fixture {
 /// The fixture over a Claude login when `with_login` is set. Without one the backends are not account-backed, so a
 /// quota failure of one of them is recorded on the pool.
 async fn fixture_with_login(request_id: &str, with_login: bool) -> Fixture {
+  fixture_over(request_id, with_login, "/synthetic/repo", None).await
+}
+
+/// The fixture whose work run records `repo_path` and, when given, `worktree`.
+async fn fixture_over(
+  request_id: &str,
+  with_login: bool,
+  repo_path: &str,
+  worktree: Option<&str>,
+) -> Fixture {
   let home = tempfile::tempdir().expect("temporary directory is available");
   let login = home.path().join("login");
   test_fixtures::write_login(&login);
@@ -311,7 +327,8 @@ async fn fixture_with_login(request_id: &str, with_login: bool) -> Fixture {
   .await;
   let work = RunRecord {
     kind: RunKind::Work,
-    repo_path: Some("/synthetic/repo".to_string()),
+    repo_path: Some(repo_path.to_string()),
+    worktree_path: worktree.map(str::to_string),
     base_branch: Some("main".to_string()),
     branch_name: Some("task".to_string()),
     started_at: Some(UtcDateTime::parse("2026-12-17T10:00:00Z").unwrap()),
@@ -1161,4 +1178,244 @@ async fn a_replayed_failed_review_with_a_succeeded_sibling_sends_nothing() {
     fixture.child_reports().is_empty(),
     "the sibling's success carries the replayed failure's outcome"
   );
+}
+
+/// A repository whose `origin` holds `main`, with the branch `task` one commit past it in its own worktree.
+struct Repo {
+  root: tempfile::TempDir,
+}
+
+impl Repo {
+  fn create() -> Self {
+    let repo = Repo { root: tempfile::tempdir().unwrap() };
+    git(repo.root.path(), &["init", "-q", "-b", "main", "repo"]);
+    for (key, value) in [("user.name", "synthetic"), ("user.email", "synthetic@example.invalid")] {
+      git(&repo.path(), &["config", key, value]);
+    }
+    commit_file(&repo.path(), "base.txt", "base");
+    git(repo.root.path(), &["clone", "-q", "--bare", "repo", "origin.git"]);
+    let origin = format!("file://{}", repo.root.path().join("origin.git").display());
+    git(&repo.path(), &["remote", "add", "origin", &origin]);
+    git(&repo.path(), &["fetch", "-q", "origin"]);
+    let worktree = repo.worktree().display().to_string();
+    git(&repo.path(), &["worktree", "add", "-q", "-b", "task", &worktree]);
+    commit_file(&repo.worktree(), "work.txt", "work");
+    repo
+  }
+
+  fn path(&self) -> std::path::PathBuf {
+    self.root.path().join("repo")
+  }
+
+  fn worktree(&self) -> std::path::PathBuf {
+    self.root.path().join("worktree")
+  }
+
+  fn head(&self) -> String {
+    git(&self.worktree(), &["rev-parse", "HEAD"])
+  }
+
+  async fn fixture(&self, request_id: &str) -> Fixture {
+    let (path, worktree) = (self.path(), self.worktree());
+    fixture_over(request_id, true, path.to_str().unwrap(), worktree.to_str()).await
+  }
+}
+
+fn git(cwd: &std::path::Path, args: &[&str]) -> String {
+  let output = std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+fn commit_file(cwd: &std::path::Path, name: &str, text: &str) {
+  std::fs::write(cwd.join(name), text).unwrap();
+  git(cwd, &["add", name]);
+  git(cwd, &["commit", "-q", "-m", text]);
+}
+
+/// Ends review `run`, which changed the branch as the caller did before this call, with a blocked verdict and no
+/// landing call, and runs its follow-up.
+async fn end_blocked_review(fixture: &Fixture, meta: &SessionMetadata, run: &RunRecord) {
+  fixture.finish_review(&run.id, "success", HEAD_VERDICT).await;
+  fixture
+    .adapter()
+    .after_review_run(meta, run, "success", None, Vec::new(), false, EndSource::Observed)
+    .await
+    .unwrap();
+}
+
+/// The fixture's session as a task whose spec declares branch delivery.
+fn branch_delivery_meta(fixture: &Fixture, repo: &Repo) -> SessionMetadata {
+  let mut meta = fixture.meta.clone();
+  meta.task = Some(TaskSpec {
+    goal: "## Goal\nsynthetic\n\n## Delivery\n- branch\n".to_string(),
+    repo_path: Some(repo.path().display().to_string()),
+    task_type: Some(TaskType::Implement),
+    ..TaskSpec::default()
+  });
+  meta
+}
+
+fn landing(fixture: &Fixture) -> Option<LandingRecord> {
+  read_landing_record(&fixture.session_dir()).unwrap()
+}
+
+/// The landing record names `head` as unreviewed, the parent holds no report, and one new review reads `head` on a
+/// backend other than the one of `run`.
+fn assert_head_queued(fixture: &Fixture, run: &RunRecord, head: &str) {
+  let record = landing(fixture).expect("the end of the review writes a record");
+  assert_eq!((record.state.as_str(), record.sha.as_str()), (STATE_REVIEW_NEEDED, head));
+  let error = record.error.unwrap();
+  let start = run.review_start_sha.as_deref().unwrap();
+  assert!(error.contains(head) && error.contains(start), "both commits are named: {error}");
+  assert!(fixture.report_summaries().is_empty(), "no blocked report");
+  let queued = fixture.reviews_reading(head);
+  assert_eq!(queued.len(), 1, "one review reads the new head");
+  assert_ne!(queued[0].backend, run.backend);
+}
+
+/// The first review of the work run, started on `start` and still running.
+async fn running_first_review(fixture: &Fixture, start: &str) -> RunRecord {
+  let first_id = first_review_run_id(&fixture.meta.id, WORK_RUN);
+  fixture.register_review(&first_id, "reviewer-a", Some(start), None).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_delivery_review_that_moves_the_head_and_ends_blocked_queues_a_review() {
+  let repo = Repo::create();
+  let fixture = repo.fixture("left-head-branch").await;
+  let run = running_first_review(&fixture, &repo.head()).await;
+  commit_file(&repo.worktree(), "fix.txt", "fix");
+
+  end_blocked_review(&fixture, &branch_delivery_meta(&fixture, &repo), &run).await;
+
+  assert_head_queued(&fixture, &run, &repo.head());
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_review_that_adds_or_rewrites_a_commit_and_ends_blocked_queues_a_review() {
+  for (request_id, rewrite) in [("left-head-added", false), ("left-head-amended", true)] {
+    let repo = Repo::create();
+    let fixture = repo.fixture(request_id).await;
+    let run = running_first_review(&fixture, &repo.head()).await;
+    if rewrite {
+      std::fs::write(repo.worktree().join("work.txt"), "amended").unwrap();
+      git(&repo.worktree(), &["commit", "-q", "-a", "--amend", "--no-edit"]);
+    } else {
+      commit_file(&repo.worktree(), "fix.txt", "fix");
+    }
+
+    end_blocked_review(&fixture, &fixture.meta, &run).await;
+
+    assert_head_queued(&fixture, &run, &repo.head());
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_earlier_approval_neither_delivers_nor_lands_the_head_a_review_moved() {
+  let repo = Repo::create();
+  let fixture = repo.fixture("left-head-approved").await;
+  let approved = repo.head();
+  fixture.write_landing(STATE_APPROVED_NOT_LANDED, &approved);
+  let mut record = landing(&fixture).unwrap();
+  record.approved_sha = Some(approved.clone());
+  write_landing_record(&fixture.session_dir(), &record).unwrap();
+  let run = running_first_review(&fixture, &approved).await;
+  commit_file(&repo.worktree(), "fix.txt", "fix");
+  let head = repo.head();
+
+  end_blocked_review(&fixture, &branch_delivery_meta(&fixture, &repo), &run).await;
+
+  assert_head_queued(&fixture, &run, &head);
+  let mut work = fixture.work.clone();
+  work.worktree_path = Some(repo.worktree().display().to_string());
+  let (delivered, reason) =
+    crate::branch_delivery::approved_branch(&work, &fixture.session_dir()).await.unwrap();
+  assert!(delivered.is_none(), "{reason}");
+  let ctx = TaskLanding::for_work(&work, &fixture.session_dir(), &SessionCgroupConfig::disabled())
+    .await
+    .unwrap();
+  let old = ReviewStart { run_id: run.id.clone(), sha: approved };
+  let prev = landing(&fixture);
+  let check =
+    check_review_head(&ctx, "main", Some(&old), &head, prev.as_ref(), "origin/main").await.unwrap();
+  assert!(matches!(check, ReviewCheck::Moved(_)), "the old review cannot land the head: {check:?}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_review_that_leaves_its_change_as_it_was_and_ends_blocked_is_reported() {
+  for (request_id, rebase) in [("left-head-same", false), ("left-head-rebased", true)] {
+    let repo = Repo::create();
+    let fixture = repo.fixture(request_id).await;
+    let run = running_first_review(&fixture, &repo.head()).await;
+    if rebase {
+      commit_file(&repo.path(), "other.txt", "other");
+      git(&repo.root.path().join("origin.git"), &["fetch", "-q", "../repo", "main:main"]);
+      git(&repo.path(), &["fetch", "-q", "origin"]);
+      git(&repo.worktree(), &["rebase", "-q", "origin/main"]);
+      assert_ne!(Some(repo.head()), run.review_start_sha);
+    }
+
+    end_blocked_review(&fixture, &fixture.meta, &run).await;
+
+    assert_eq!(landing(&fixture), None);
+    assert_eq!(fixture.report_summaries().len(), 1);
+    assert_eq!(fixture.reviews().len(), 1);
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_review_that_moves_the_head_again_queues_the_next_until_the_fix_rounds_end() {
+  for (request_id, fix_rounds) in [("left-head-chain", 1), ("left-head-capped", MAX_FIX_ROUNDS)] {
+    let repo = Repo::create();
+    let fixture = repo.fixture(request_id).await;
+    running_first_review(&fixture, &repo.head()).await;
+    commit_file(&repo.worktree(), "fix.txt", "fix");
+    let second_head = repo.head();
+    fixture.write_landing(STATE_REVIEW_NEEDED, &second_head);
+    let mut record = landing(&fixture).unwrap();
+    record.fix_rounds = fix_rounds;
+    write_landing_record(&fixture.session_dir(), &record).unwrap();
+    let first_id = first_review_run_id(&fixture.meta.id, WORK_RUN);
+    fixture.record_outcome(&first_id, "success").await;
+    let run =
+      fixture.register_review(&fixture.review_id(2), "reviewer-b", Some(&second_head), None).await;
+    commit_file(&repo.worktree(), "again.txt", "again");
+
+    end_blocked_review(&fixture, &fixture.meta, &run).await;
+
+    if fix_rounds < MAX_FIX_ROUNDS {
+      assert_head_queued(&fixture, &run, &repo.head());
+    } else {
+      assert_eq!(landing(&fixture), Some(record), "no record past the last round");
+      assert_eq!(fixture.report_summaries().len(), 1);
+      assert!(fixture.reviews_reading(&repo.head()).is_empty());
+    }
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unapproved_head_left_by_review_gets_a_review_even_after_an_error() {
+  for outcome in ["failed", "interrupted", "success"] {
+    let repo = Repo::create();
+    let fixture = repo.fixture(outcome).await;
+    let run = running_first_review(&fixture, &repo.head()).await;
+    commit_file(&repo.worktree(), "fix.txt", "fix");
+    if outcome == "success" {
+      fixture.write_landing(crate::land::STATE_LANDING_ERROR, &repo.head());
+    }
+    fixture.finish_review(&run.id, outcome, HEAD_VERDICT).await;
+    fixture
+      .adapter()
+      .after_review_run(&fixture.meta, &run, outcome, None, Vec::new(), false, EndSource::Observed)
+      .await
+      .unwrap();
+    assert_head_queued(&fixture, &run, &repo.head());
+  }
 }

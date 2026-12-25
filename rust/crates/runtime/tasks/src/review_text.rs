@@ -142,7 +142,8 @@ nothing to the base branch. After a clean verdict, first run each repository lan
 this review, such as a repository-owned merge script, and then run `charliebot land`. When the spec names no such \
 step, leave the base branch untouched and never merge into it. Never push the base branch with `git` by hand. When a \
 named landing step fails, or your verdict is not clean and you cannot repair the defect, do not run `charliebot land`; \
-end the run blocked and name the failure or defect.";
+end the run blocked and name the failure or defect. When `charliebot land` returns `review-needed`, as it can after \
+you repaired a defect, end the run and name that state: the server queues a new independent review of the moved head.";
 
 /// The rule that the overlap block states after its list of open pull requests and base commits (`overlap_context`).
 pub const REVIEW_OVERLAP_RULE: &str =

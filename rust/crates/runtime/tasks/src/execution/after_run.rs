@@ -13,6 +13,7 @@ use crate::completion::{
 use crate::conditions_check;
 use crate::delivery_mode::Delivery;
 use crate::handoff::HandoffSource;
+use crate::land::review_rebase::record_head_left_by_review;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, recovered_end_waits_in_store};
 use crate::page_read;
 use crate::review_supersession::review_superseded;
@@ -757,9 +758,20 @@ impl TaskExecutionAdapter {
     if matches!(
       RunOutcomeKind::parse(durable_outcome),
       Some(RunOutcomeKind::Failed | RunOutcomeKind::Interrupted)
-    ) && self.retry_moved_head_review(session_id, &work_run, run).await?
-    {
-      return Ok(());
+    ) {
+      let session_dir = self.features.store.session_dir(session_id);
+      // A trigger continuation inherits the earlier review start, so it cannot attribute a change to this attempt.
+      if run.input_event_ids.is_empty()
+        && self.features.store.task_state(session_id)? == "open"
+        && self.completion.pause_delivery(session_id, &run.id)?.is_none()
+        && record_head_left_by_review(&work_run, run, &session_dir).await?
+        && self.spawn_moved_head_review(session_id, &work_run, run, source).await?
+      {
+        return Ok(());
+      }
+      if self.retry_moved_head_review(session_id, &work_run, run).await? {
+        return Ok(());
+      }
     }
     if durable_outcome == RunOutcomeKind::Failed.as_str() {
       match self.maybe_spawn_review(session_id, &work_run, None).await? {
@@ -846,6 +858,11 @@ impl TaskExecutionAdapter {
     if completion.pause_delivery(session_id, &run.id)?.is_some() {
       return Ok(());
     }
+    // A queued review of a moved head can move the head again: that is recorded before its own follow-ups read the head.
+    let session_dir = self.features.store.session_dir(session_id);
+    if self.review_needed_head_read_by(session_id, run)?.is_some() {
+      record_head_left_by_review(&work_run, run, &session_dir).await?;
+    }
     // A moved head's review that ended with no verdict and no landing is started once more, as a failed one is.
     if self.retry_unanswered_moved_head_review(session_id, &work_run, run).await? {
       return Ok(());
@@ -860,7 +877,6 @@ impl TaskExecutionAdapter {
     }
     result_refs.push(format!("{REVIEW_REF_PREFIX}{}", run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
-      let session_dir = self.features.store.session_dir(session_id);
       let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch;
       let WorkLanding { delivered, on_main, reason } = if branch_only {
         let (landing, reason) =
@@ -881,6 +897,10 @@ impl TaskExecutionAdapter {
         return Ok(());
       }
       let Some((branch, commit, repo_path)) = delivered else {
+        // A review that moved the branch and called no landing leaves a head that no review read.
+        if on_main.is_none() {
+          record_head_left_by_review(&work_run, run, &session_dir).await?;
+        }
         // The landing read can record a head that moved while it ran: that head's reviews then own the follow-up.
         if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
           return Ok(());

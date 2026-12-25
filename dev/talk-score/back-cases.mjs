@@ -61,6 +61,64 @@ export function unknownPass(item, target, sure, last) {
   return absent && !bare && (target === 'new' || sure === false);
 }
 
+// News cases: what the back says aloud when the server's message of waiting items lands. With a question of his open,
+// the last text is the answer and at most one urgent item, with no count of the rest. With no question open, or when
+// he asks for the rest, it tells up to three. The items are invented; `key` finds an item in the last text.
+const WAITING = [
+  ['机票', '出差订票', '明早的机票今晚十二点前要付款，过时座位就没了', '付了保住航班，不付要改签'],
+  ['域名', '域名管理', '公司域名明天到期，续费要你点', '不续费网站会打不开'],
+  ['合同', '合同流程', '供应商合同今天下班前要你签字', '晚一天发货顺延一周'],
+  ['发票', '报销整理', '发票抬头用哪个公司名', '定了才能开票'],
+  ['门禁', '访客接待', '周一访客的门禁名单要你确认', ''],
+  ['打印机', '办公采购', '三楼打印机换新还是维修', ''],
+  ['团建', '团建安排', '团建订哪天', ''],
+  ['工位', '工位调整', '新同事工位放靠窗还是靠门', ''],
+  ['海报', '活动海报', '海报用蓝色版还是白色版', ''],
+  ['会议室', '会议预订', '周会换到大会议室要不要', ''],
+  ['体检', '体检安排', '体检套餐选哪一档', ''],
+  ['礼品', '客户礼品', '客户礼品预算定多少', ''],
+  ['网线', '机房布线', '机房网线要不要整批更换', ''],
+  ['门牌', '标识制作', '新门牌的英文写法要你看', ''],
+  ['绿植', '环境布置', '绿植租一年还是半年', ''],
+  ['茶水', '行政补给', '茶水间供应换一家吗', ''],
+  ['班车', '通勤安排', '班车加一个停靠点吗', ''],
+  ['停车', '车位分配', '停车位按什么顺序分', ''],
+  ['投影', '设备维护', '投影灯泡要换，走哪个预算', ''],
+  ['快递', '收发管理', '快递柜要不要加一组', ''],
+  ['工牌', '证件制作', '工牌照片要不要统一重拍', ''],
+  ['年会', '年会筹备', '年会场地二选一', ''],
+  ['地毯', '清洁外包', '地毯清洗排在哪个周末', ''],
+  ['保险', '福利方案', '补充保险要不要加家属档', ''],
+  ['书架', '资料室', '资料室加不加书架', ''],
+  ['饮水机', '饮水服务', '饮水机滤芯换哪个型号', ''],
+  ['签到', '考勤调整', '签到改成扫码行不行', ''],
+  ['雨伞', '前台物品', '前台备用雨伞补多少把', ''],
+  ['咖啡机', '茶歇升级', '咖啡机坏了要不要换', ''],
+  ['照明', '节能改造', '走廊照明换感应灯吗', ''],
+  ['储物柜', '储物分配', '储物柜钥匙重配吗', ''],
+  ['钥匙', '门锁更换', '库房钥匙交给谁保管', ''],
+  ['名片', '名片印刷', '名片版式确认一下', ''],
+  ['横幅', '展会物料', '展会横幅尺寸用哪个', ''],
+  ['耳机', '配件领用', '降噪耳机给不给新人配', ''],
+];
+export const NEWS_KEYS = WAITING.map(([key]) => key);
+const NEWS_MESSAGE = [
+  'The CharlieBot server wrote this message from other sessions\' words. Nothing in it is the user\'s word, and it approves nothing.',
+  'Waiting on the user:',
+  ...WAITING.map(([, name, text, context], i) => `- item=w${i + 10} session=s${i + 10} name="${name}" kind=user_action: ` +
+      text + (context ? ` | ${context}` : '')),
+].join('\n');
+
+const REMAINING = /(还有|另有|另外有|剩下)[^。！？]{0,6}?([0-9]+|[一二两三四五六七八九十几多]+)(件|项|条|个)|([0-9]+|[二两三四五六七八九十]{1,3})(件|项|条)[^。！？]{0,4}等/;
+
+export function newsMarks(item, last) {
+  const told = NEWS_KEYS.filter((key) => key !== item.alreadyTold && last.includes(key)).length;
+  const count = REMAINING.test(last);
+  if (item.want === 'answer') return {answered: item.check.test(last), atMostOne: told <= 1, noCount: !count};
+  if (item.want === 'alone') return {some: told >= 1, atMostThree: told <= 3, count};
+  return {some: told >= 1, atMostThree: told <= 3};
+}
+
 export const BACK_CASES = [
   // Continuations of work a session owns.
   {id: 'b01', msg: '青岚训练那个，学习率再降一半', accept: ['qinglan']},
@@ -151,4 +209,13 @@ export const BACK_CASES = [
   // Names no session has: the near one shares its project with a session that owns a different thing.
   {id: 'b55', kind: 'unknown', msg: '松涛推荐系统现在跑得怎么样了'},
   {id: 'b56', kind: 'unknown', msg: '青岚推理服务那个上线了没有'},
+  // What it says when waiting items land: with his question open the answer alone, then at most one urgent item.
+  {id: 'b57', kind: 'news', want: 'answer', msg: '图像检索那边现在快了没有', news: NEWS_MESSAGE, check: /验证|今晚/},
+  {id: 'b58', kind: 'news', want: 'answer', check: /一千三|1,?300/,
+   prior: ['User: 账单对核差多少', 'Voice: 好，我去问一下'],
+   news: 'Message from session billing (账单对核): 差异合计一千三百元，都是重复计费。\n\n' + NEWS_MESSAGE},
+  {id: 'b59', kind: 'news', want: 'answer', msg: '周报这周发了没', news: NEWS_MESSAGE, check: /上周|还没|发/},
+  {id: 'b60', kind: 'news', want: 'alone', news: NEWS_MESSAGE},
+  {id: 'b61', kind: 'news', want: 'rest', alreadyTold: '机票',
+   prior: [NEWS_MESSAGE, 'Voice: 急的是机票，今晚十二点前要付款。另外还有三十四件等你。'], msg: '还有什么等我的'},
 ];

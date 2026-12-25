@@ -27,14 +27,16 @@
 # once. The repeat's line is the run's record, so an infra error after the repeat fails the gate, and `summary`
 # names it.
 #
-# Inputs: inputs.json in this directory; the pages under $CHARLIEBOT_HOME/sessions (default ~/.charliebot).
+# Inputs: $CHARLIEBOT_HOME/opening-coldread/inputs.json, which names one host's pages and so stays out of the
+# repository; the pages under $CHARLIEBOT_HOME/sessions (default ~/.charliebot).
 # Results and the local copies live in ~/scripts/20261209_opening_coldread/ on this host.
 set -euo pipefail
 
 REPO=$(git rev-parse --show-toplevel)
 HERE="$REPO/dev/opening-coldread"
-INPUTS="$HERE/inputs.json"
 CH=${CHARLIEBOT_HOME:-$HOME/.charliebot}
+INPUTS="$CH/opening-coldread/inputs.json"
+[ -f "$INPUTS" ] || { echo "run.sh: no inputs file at $INPUTS" >&2; exit 1; }
 # The reader's name, which the scratch config sets as ui.user_name. It lives in a host-local file outside the repo, so the
 # repo holds no personal name; the pinned pages carry the real name, and the check reads them with it.
 READER_NAME_FILE="$CH/opening_coldread_reader_name"

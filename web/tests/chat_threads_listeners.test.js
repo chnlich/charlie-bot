@@ -113,8 +113,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 const SLACK_CHANNEL_LISTENER = {platform: 'slack', place: 'T1-C1', label: 'Slack #synthetic-training-alerts',
   scope: 'channel'};
-const SLACK_THREAD_LISTENER = {platform: 'slack', place: 'T1-C1-1796031704.834899',
-  label: 'Slack #synthetic-training-alerts thread 1796031704.834899', scope: 'thread'};
+const SLACK_THREAD_LISTENER = {platform: 'slack', place: 'T1-C1-1700000000.000100',
+  label: 'Slack #synthetic-training-alerts thread 1700000000.000100', scope: 'thread'};
 const DISCORD_LISTENER = {platform: 'discord', place: 'G1-P1', label: 'Discord #synthetic-ops', scope: 'channel'};
 const THREE_LISTENERS = [SLACK_CHANNEL_LISTENER, SLACK_THREAD_LISTENER, DISCORD_LISTENER];
 const PULL_LISTENER = {platform: 'github', place: 'acme.widgets.7', label: 'GitHub acme/widgets#7',
@@ -163,11 +163,11 @@ test('the link preview names the platform and scope of each link form, and says 
   const {context} = buildContext();
   const parse = (raw) => plain(context.parseListenerLinkClient(raw));
   assert.deepEqual(parse('  '), {kind: 'idle'});
-  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK'),
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0SYNTHETIC'),
     {kind: 'ok', platform: 'slack', scope: 'channel'});
-  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK/p1796031704834899'),
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0SYNTHETIC/p1700000000000100'),
     {kind: 'ok', platform: 'slack', scope: 'thread'});
-  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK?thread_ts=1796031704.834899'),
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0SYNTHETIC?thread_ts=1700000000.000100'),
     {kind: 'ok', platform: 'slack', scope: 'thread'});
   assert.deepEqual(parse('https://discord.com/channels/111/222/333'),
     {kind: 'ok', platform: 'discord', scope: 'channel'});
@@ -179,8 +179,8 @@ test('the link preview names the platform and scope of each link form, and says 
     {kind: 'ok', platform: 'feishu', scope: 'channel'});
   assert.deepEqual(parse('https://larkoffice.com:8443/messenger/oc_abc123/om_def456'),
     {kind: 'ok', platform: 'feishu', scope: 'thread'});
-  assert.deepEqual(parse('https://example.com/archives/C0BAGK46DKK'), {kind: 'err'});
-  assert.deepEqual(parse('https://ws.slack.com/archives/C0BAGK46DKK/p17960317'), {kind: 'err'});
+  assert.deepEqual(parse('https://example.com/archives/C0SYNTHETIC'), {kind: 'err'});
+  assert.deepEqual(parse('https://ws.slack.com/archives/C0SYNTHETIC/p17960317'), {kind: 'err'});
   assert.deepEqual(parse('https://example.feishu.cn/messenger/'), {kind: 'err'});
   assert.deepEqual(parse('https://notfeishu.cn/messenger/oc_abc123'), {kind: 'err'});
 });
@@ -220,7 +220,7 @@ test('a thread listener\'s pill names one thread before the channel name, withou
   const pill = headerHtml(registrations);
   assert.equal(visibleText(pill), 'Slack 1 thread in #synthetic-training-alerts');
   assert.match(pill, /<span class="lp-scope">1 thread in<\/span><span class="lp-label">#synthetic-training-alerts<\/span><\/button>$/);
-  assert.match(pill, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1796031704\.834899 · Listening \(click to edit\)"/,
+  assert.match(pill, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1700000000\.000100 · Listening \(click to edit\)"/,
     'the full label, thread id included, stays in the title');
 });
 
@@ -338,7 +338,7 @@ test('the displayed header pill opens the dialog for that session with its place
   context.openDisplayedListenerDialog();
   assert.equal(elements.get('listener-modal-session').textContent, 'Displayed session');
   const cards = elements.get('listener-current').innerHTML;
-  assert.match(cards, /thread 1796031704\.834899</);
+  assert.match(cards, /thread 1700000000\.000100</);
   assert.match(cards, /Archived: listener paused until reopened/);
   assert.equal(elements.get('listener-modal').classList.contains('hidden'), false);
 });
@@ -377,7 +377,7 @@ test('the sidebar row draws its scope words before the name on one line, and an 
   const archived = note({listeners: [SLACK_THREAD_LISTENER], status: 'archived'}, 'archived');
   assert.match(archived, /class="listener-note paused"/);
   assert.match(archived, /<span class="ln-pause"><svg[^>]*data-icon="listener-paused"/);
-  assert.match(archived, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1796031704\.834899 · Archived: listener paused until reopened"/);
+  assert.match(archived, /title="Only new messages of this one thread reach the session\. Slack #synthetic-training-alerts thread 1700000000\.000100 · Archived: listener paused until reopened"/);
   assert.equal(visibleText(archived), '1 thread in #synthetic-training-alerts',
     'the archived row shows the scope words and the name, with the icon and no paused text');
 });

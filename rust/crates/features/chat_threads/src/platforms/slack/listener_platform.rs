@@ -110,25 +110,25 @@ mod tests {
   #[test]
   fn a_channel_link_names_the_channel_and_a_message_link_names_its_thread() {
     assert_eq!(
-      parse_link("https://ws.slack.com/archives/C0BAGK46DKK"),
-      Some(("C0BAGK46DKK".to_string(), None))
+      parse_link("https://ws.slack.com/archives/C0SYNTHETIC"),
+      Some(("C0SYNTHETIC".to_string(), None))
     );
     assert_eq!(
-      parse_link("https://ws.slack.com/archives/C0BAGK46DKK/p1796031704834899"),
-      Some(("C0BAGK46DKK".to_string(), Some("1796031704.834899".to_string())))
+      parse_link("https://ws.slack.com/archives/C0SYNTHETIC/p1700000000000100"),
+      Some(("C0SYNTHETIC".to_string(), Some("1700000000.000100".to_string())))
     );
     assert_eq!(
       parse_link(
-        "https://ws.slack.com/archives/C0BAGK46DKK/p1796032627215389?thread_ts=1796031704.834899&cid=C0BAGK46DKK"
+        "https://ws.slack.com/archives/C0SYNTHETIC/p1700000900000200?thread_ts=1700000000.000100&cid=C0SYNTHETIC"
       ),
-      Some(("C0BAGK46DKK".to_string(), Some("1796031704.834899".to_string())))
+      Some(("C0SYNTHETIC".to_string(), Some("1700000000.000100".to_string())))
     );
   }
 
   #[test]
   fn a_link_that_is_not_a_slack_archive_names_no_place() {
-    assert_eq!(parse_link("https://example.com/archives/C0BAGK46DKK"), None);
-    assert_eq!(parse_link("https://ws.slack.com/messages/C0BAGK46DKK"), None);
-    assert_eq!(parse_link("https://ws.slack.com/archives/C0BAGK46DKK/p17960317"), None);
+    assert_eq!(parse_link("https://example.com/archives/C0SYNTHETIC"), None);
+    assert_eq!(parse_link("https://ws.slack.com/messages/C0SYNTHETIC"), None);
+    assert_eq!(parse_link("https://ws.slack.com/archives/C0SYNTHETIC/p17960317"), None);
   }
 }

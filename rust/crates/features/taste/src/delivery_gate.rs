@@ -951,9 +951,9 @@ mod tests {
     assert_eq!(gate(&home, &page), None);
   }
 
-  /// The taste row `id` decided 10-19 in UTC: the date the fixture pages' glosses carry.
-  fn decided_10_19(id: &str) -> Row {
-    Row { decided_at: "2026-10-19T22:43:38Z".to_owned(), ..active_row(id) }
+  /// The taste row `id` decided 3-14 in UTC: the date the fixture pages' glosses carry.
+  fn decided_3_14(id: &str) -> Row {
+    Row { decided_at: "2026-03-14T12:00:00Z".to_owned(), ..active_row(id) }
   }
 
   /// Writes a fixture page as it is, with no open decision.
@@ -970,7 +970,7 @@ mod tests {
   fn a_page_with_a_bare_taste_id_is_refused_by_the_page_check_and_by_a_reply_link() {
     let home = Home::new();
     let _release = running_release_started_now();
-    home.rows(&[decided_10_19("T978")]);
+    home.rows(&[decided_3_14("T201")]);
     let page = fixture_page(
       &home,
       "plan_bare_v1.html",
@@ -978,17 +978,17 @@ mod tests {
     );
 
     let reason = gate(&home, &page).expect("the bare id page is refused");
-    assert!(reason.contains("shorthand-glossed: T978 has no gloss"), "{reason}");
+    assert!(reason.contains("shorthand-glossed: T201 has no gloss"), "{reason}");
 
     let text = format!("Please read [the plan]({}).", page.display());
     let linked = check_text(&registry(), None, home.path(), SESSION, &text).expect("the gate runs");
-    assert!(linked.expect("the reply is refused").contains("shorthand-glossed: T978"));
+    assert!(linked.expect("the reply is refused").contains("shorthand-glossed: T201"));
   }
 
   #[test]
   fn a_bare_id_only_in_a_demo_block_and_a_glossed_page_pass_the_page_check() {
     let home = Home::new();
-    home.rows(&[decided_10_19("T978")]);
+    home.rows(&[decided_3_14("T201")]);
     let demo = fixture_page(
       &home,
       "plan_demo_v1.html",

@@ -412,11 +412,11 @@ fn a_memory_title_keeps_the_tool_and_cluster_identifiers_that_its_entry_owns() {
   let catalog = tree.catalog(&[memory_view(
     "access-topic",
     "access-notes",
-    "Enroll with Okta, Tailscale and DCP; fpt-k8s and SLURM",
+    "Enroll with Okta, Tailscale and DCP; lab-k8s and SLURM",
     "Body.",
   )]);
   let access = ["memory:access-topic/access-notes"];
-  for signal in ["enroll with okta", "tailscale", "dcp", "fpt-k8s", "slurm"] {
+  for signal in ["enroll with okta", "tailscale", "dcp", "lab-k8s", "slurm"] {
     assert_eq!(matched_keys(&catalog, signal), access, "signal: {signal}");
   }
 }

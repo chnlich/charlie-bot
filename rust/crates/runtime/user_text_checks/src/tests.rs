@@ -364,7 +364,7 @@ fn bare_commit_hash_in_reply_is_flagged() {
 #[test]
 fn rule_defined_agent_terms_in_reply_are_flagged() {
   let (home, checks) = loaded_checks("");
-  let text = "合入后我把提交和 xinjiang 读回要求交给主线安装。";
+  let text = "合入后我把提交和 lab-b 读回要求交给主线安装。";
   let v = violations(&checks, &home, text);
   assert_eq!(count_named(&v, VOCABULARY_RULE_TERM), 2); // "读回" and "主线"
   let snippets: Vec<_> =

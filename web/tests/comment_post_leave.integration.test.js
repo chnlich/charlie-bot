@@ -196,39 +196,46 @@ async function withRetryingChat(check) {
   });
 }
 
-const composerState = (page) => page.evaluate(`(async () => {
-  await navigator.locks.query();
-  return [document.querySelector('#msg-input').value, localStorage.getItem(DRAFT_KEY),
-    localStorage.getItem('charliebot-pending-send-' + SESSION_ID)];
-})()`);
+const composerState = (page) => page.evaluate(`[
+  document.querySelector('#msg-input').value, localStorage.getItem(DRAFT_KEY),
+  localStorage.getItem('charliebot-pending-send-' + SESSION_ID),
+]`);
 
 test('another tab leaves a retrying chat message out of the draft', () => withRetryingChat(
-  async ({open}) => {
+  async ({open, sender, close}) => {
     const reader = await open();
     const [input, draft, pending] = await composerState(reader);
     await saveProofScreenshot(reader);
     assert.equal(input, '');
     assert.equal(draft, null);
     assert.equal(JSON.parse(pending)[0].content, 'sending');
+
+    await close(sender);
+    await until(async () => (await composerState(reader))[0] === 'sending', 'the sender lock to release');
+    assert.deepEqual(await composerState(reader), ['sending', 'sending', null]);
   }));
 
 test('a closed chat tab leaves its undelivered text for the next open', () => withRetryingChat(
   async ({sender, open, close}) => {
     await close(sender);
     const reader = await open();
+    await until(async () => !(await composerState(reader))[2], 'pending send recovery');
     assert.deepEqual(await composerState(reader), ['sending', 'sending', null]);
   }));
 
 test('receipt keeps later typing and clears the pending message across tabs', () => withRetryingChat(
-  async ({sender, control, open}) => {
+  async ({sender, control, open, close}) => {
     const reader = await open();
-    await composerState(reader);
+    const owner = await sender.evaluate('senderTabLock');
     await sender.evaluate(`document.querySelector('#msg-input').value = 'next'; saveDraftNow()`);
     control.mode = 'answer';
     await until(() => posted.length === 1, 'the retry to arrive');
     await until(async () => !(await composerState(sender))[2], 'the receipt');
-    await saveProofScreenshot(reader);
     assert.deepEqual(await composerState(sender), ['next', 'next', null]);
+    await close(sender);
+    // Queue behind the reader's recovery so even a late, erroneous put-back reaches the assertion.
+    await reader.evaluate(`navigator.locks.request(${JSON.stringify(owner)}, () => {})`);
+    await saveProofScreenshot(reader);
     assert.deepEqual(await composerState(reader), ['', 'next', null]);
     assert.equal(posted.length, 1);
   }));

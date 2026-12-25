@@ -124,9 +124,13 @@ async function recoverPendingSends(sessionId) {
   const candidates = readPendingSends(sessionId).filter((entry) => !inFlightSendBubbles.has(entry.request_id));
   if (!candidates.length) return;
 
-  const recover = await recoverableSendIds(candidates);
+  const recover = await recoverableSendIds(sessionId, candidates, (ids) => returnPendingSends(sessionId, ids));
+  returnPendingSends(sessionId, recover);
+}
+
+function returnPendingSends(sessionId, recover) {
   if (!recover.size || composerTargetSession().id !== sessionId) return;
-  // A receipt or another render can consume a record while the browser answers the lock query.
+  // A receipt or another render can consume a record while the browser checks or waits for a lock.
   const current = readPendingSends(sessionId);
   const returned = current.filter((entry) => recover.has(entry.request_id));
   if (!returned.length) return;

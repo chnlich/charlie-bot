@@ -103,16 +103,27 @@ function sendLockName(requestId) {
   return 'charliebot-send-' + requestId;
 }
 
+const SENDER_TAB_PREFIX = 'charliebot-sender-tab-';
+let senderTabLock;
+
 function holdSendLock(requestId) {
   if (!globalThis.navigator?.locks) return;
+  // A successful POST releases its send lock before another tab necessarily sees the storage update.
+  // Only the browser releases this lock, when the sender document goes away.
+  if (!senderTabLock) {
+    senderTabLock = SENDER_TAB_PREFIX + crypto.randomUUID();
+    navigator.locks.request(senderTabLock, () => new Promise(() => {})).catch(console.error);
+  }
   let release;
   const done = new Promise((resolve) => { release = resolve; });
   navigator.locks.request(sendLockName(requestId), () => done).catch(console.error);
   return release;
 }
 
+const waitingForSender = new Map();
+
 // An unanswered ownership check leaves the text in the store for a later render.
-async function recoverableSendIds(entries) {
+async function recoverableSendIds(sessionId, entries, onRelease) {
   if (!globalThis.navigator?.locks) return new Set();
   let locks;
   try {
@@ -121,8 +132,28 @@ async function recoverableSendIds(entries) {
     console.error(error);
     return new Set();
   }
-  const active = new Set([...locks.held, ...locks.pending].map((lock) => lock.name));
-  return new Set(entries.map((entry) => entry.request_id).filter((id) => !active.has(sendLockName(id))));
+  const active = new Map([...locks.pending, ...locks.held].map((lock) => [lock.name, lock.clientId]));
+  const tabs = new Map(locks.held.filter((lock) => lock.name.startsWith(SENDER_TAB_PREFIX))
+    .map((lock) => [lock.clientId, lock.name]));
+  const available = new Set();
+  for (const {request_id: id} of entries) {
+    const name = sendLockName(id);
+    if (!active.has(name)) {
+      available.add(id);
+      continue;
+    }
+    // Wait once per sender and session so its records return together in click order.
+    const owner = tabs.get(active.get(name)) || name;
+    const key = owner + ':' + sessionId;
+    if (!waitingForSender.has(key)) {
+      const ids = new Set();
+      waitingForSender.set(key, ids);
+      navigator.locks.request(owner, () => onRelease(ids)).catch(console.error)
+        .finally(() => waitingForSender.delete(key));
+    }
+    waitingForSender.get(key).add(id);
+  }
+  return available;
 }
 
 function recordPendingSend(sessionId, requestId, content) {

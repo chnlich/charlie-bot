@@ -24,9 +24,18 @@ const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html')
 const SESSION_NAME = 'Chat page under test';
 const BACKEND_ID = 'claude-opus-4.6';
 
-// The page's session render counter, installed before the page's scripts run.
-const COUNT_SESSION_RENDERED = 'window.sessionRendered = 0;'
-  + " document.addEventListener('charliebot:session-rendered', () => { window.sessionRendered += 1; });";
+// Recovery resumes in the lock query's promise handlers. The next browser task runs after those handlers.
+const TRACK_SESSION_RENDER = `
+  window.sessionRendered = 0;
+  window.lockQueries = [];
+  const queryLocks = navigator.locks.query.bind(navigator.locks);
+  navigator.locks.query = () => {
+    const query = queryLocks();
+    window.lockQueries.push(query);
+    return query;
+  };
+  document.addEventListener('charliebot:session-rendered', () => { window.sessionRendered += 1; });
+`;
 
 // A session's history as the server holds it: the user messages it took, in arrival order. The profile is the
 // session's profile in its bootstrap: 'manager' and 'worker' open in For you, and null opens in Everything. The plan
@@ -237,7 +246,7 @@ function answerChatRequest(req, res, store) {
 }
 
 // Opens the chat page of the store's session at `base` in a new tab of the browser at `cdp`, and waits for its
-// session render. The tab's viewport is the desktop size the sending fixtures use.
+// session render and pending-send reconciliation. The tab's viewport is the desktop size the sending fixtures use.
 async function openChatPage(cdp, base, sessionId) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
@@ -247,9 +256,10 @@ async function openChatPage(cdp, base, sessionId) {
   await page.send('Runtime.enable');
   await page.send('Emulation.setDeviceMetricsOverride',
     {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: COUNT_SESSION_RENDERED});
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: TRACK_SESSION_RENDER});
   await page.send('Page.navigate', {url: `${base}/?session=${encodeURIComponent(sessionId)}`});
   await until(() => page.evaluate('window.sessionRendered >= 1'), 'the chat page to render its session');
+  await page.evaluate('Promise.all(window.lockQueries).then(() => undefined)');
   return {page, targetId};
 }
 

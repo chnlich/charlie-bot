@@ -135,7 +135,7 @@ remote_run_report_skipped() {
 # Ends a run that no listed host can take, with the reason $1, whether it needs room ($2, 1 or 0) and the executable file
 # it needs ($3, empty for none). With failover on, the stop names every skipped host. A pinned run (failover off) never
 # moves to another host itself: moving one run of a base/head pair would split the pair. So each other listed host is
-# checked the way a run checks it, read-only, and each that can take the run is named with the variable that pins to it;
+# checked the way a run checks it, its cleaning included, and each that can take the run is named with the variable that pins to it;
 # the run then exits 87 without the end-the-run text. A login on the pinned host ends the run with 86 and no other host
 # is checked. A bench run (REMOTE_RUN_BENCH_LOCK) is pinned to REMOTE_RUN_FIRST_HOST by its bench lock, so it names no
 # other host and no other host is checked for it: its stop names the skipped hosts, as a run with failover on does.
@@ -291,23 +291,12 @@ remote_run_command_needs_room() {
   return 1
 }
 
-# The make-room mode of a host: the first listed host removes build directories to make room, and the other hosts only
-# report their free space.
-remote_run_room_mode() {
-  if [[ "$1" == "$REMOTE_RUN_FIRST_HOST" ]]; then
-    printf 'delete'
-  else
-    printf 'read-only'
-  fi
-}
-
-# Asks host $1 to make room for the floor $2 GiB, in its mode, for this run's tree. Returns 0 when the host has the
+# Asks host $1 to make room for the floor $2 GiB for this run's tree. Returns 0 when the host has the
 # floor. Otherwise records the host as skipped with its reason and returns 1: a Tailscale login link with its own stop
 # status, any other shortfall with 87.
 remote_run_room_step() {
-  local host=$1 floor=$2 mode status=0
-  mode=$(remote_run_room_mode "$host")
-  remote_run_make_room "$host" "$mode" "$floor" "$REMOTE_RUN_TREE_NAME" "$REMOTE_RUN_COMMAND_ROOM_BUDGET_SECS" \
+  local host=$1 floor=$2 status=0
+  remote_run_make_room "$host" delete "$floor" "$REMOTE_RUN_TREE_NAME" "$REMOTE_RUN_COMMAND_ROOM_BUDGET_SECS" \
     unbounded || status=$?
   if (( status == 0 )); then
     return 0
@@ -315,7 +304,7 @@ remote_run_room_step() {
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
     remote_run_skip_host "$host" "$status"
   else
-    remote_run_record_skip "$host" "$(remote_run_room_reason "$mode" "$floor")" 87
+    remote_run_record_skip "$host" "$(remote_run_room_reason "$floor")" 87
   fi
   return 1
 }
@@ -370,9 +359,8 @@ remote_run_user_manager_step() {
 # command with cargo takes the first that has the memory, else the first that answered. Otherwise every listed host
 # answers the probe. A command without cargo needs no room, so no host gets a room check for it: it goes to the host
 # where its tree was used last, else to the first listed host that answered. Any other run needs room: the answering
-# hosts are tried in order, the host where its tree was used last first, else the first listed host. The first listed
-# host removes build directories to make room; the other hosts only report their free space. The first host with the
-# floor free takes the run. A host short of memory is tried only after every other (see the top of this file). When no
+# hosts are tried in order, the host where its tree was used last first, else the first listed host. Each tried host
+# removes its own build directories to make room, and the first host with room takes the run. A host short of memory is tried only after every other (see the top of this file). When no
 # host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise; a pinned
 # run's 87 names each other listed host that can take it, and a bench run's names none (remote_run_refuse).
 # A command that takes a build slot tries the hosts with a free slot, or an unknown count, before the hosts whose slots

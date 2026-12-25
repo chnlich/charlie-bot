@@ -47,8 +47,8 @@
 # activity lock, and a claim takes the activity lock without waiting. The hourly sweep's waits on the owner lock end at
 # its call's budget; a command's waits do not.
 #
-# The --make-room mode removes the build directories of the caller's least recently used trees (see @ROOM_TARGETS in
-# remote-exec.room.pl); its code is that file, which this program loads and which is synced beside it.
+# The --make-room mode removes the build directories of the caller's finished and least recently used trees (see
+# @ROOM_TARGETS in remote-exec.room.pl); its code is that file, which this program loads and which is synced beside it.
 
 use strict;
 use warnings;
@@ -69,7 +69,7 @@ my $TERM_PHASE_SECONDS = 2.0;
 my $SLOT_POLL_SECONDS = 0.5;
 my $OWNER_LOCK_POLL_SECONDS = 0.2;
 my $SLOT_WARN_AFTER_SECONDS = 5.0;
-my $SLOT_COUNT = 4;
+our $SLOT_COUNT = 4;
 # The exit status of a run that reached its memory limit: that of a SIGKILL.
 my $MEMORY_LIMIT_STATUS = 137;
 # The oom_score_adj of every process a command run starts: above this account's service manager (100), so a host that
@@ -711,6 +711,8 @@ sub sweep_build_tree {
       my (undef, $bytes) = tree_metrics($tree);
       return "would-remove-gone:$bytes";
     }
+    my $bench_lock = lock_bench(time()) or return 'kept-bench';
+    my $removal_lock = room_removal_lock($base, LOCK_EX);
     remove_tree_and_record($name, $tree, $owner_path);
     return 'removed-gone';
   }
@@ -722,6 +724,8 @@ sub sweep_build_tree {
   return "kept-in-use:$process->{pid}:$process->{kind}" if defined $process;
   my (undef, $bytes) = tree_metrics($tree);
   return "would-remove-age:$bytes" if $dry_run;
+  my $bench_lock = lock_bench(time()) or return 'kept-bench';
+  my $removal_lock = room_removal_lock($base, LOCK_EX);
   remove_tree_and_record($name, $tree, $owner_path);
   return "removed-age:$bytes";
 }
@@ -1140,6 +1144,7 @@ sub main {
     install_signal_handlers();
     $base = resolve_base();
     load_module('sweep');
+    load_module('room');
     if ($mode eq '--sweep-state') {
       sweep_state();
     } elsif ($mode eq '--sweep-list') {

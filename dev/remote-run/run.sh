@@ -17,15 +17,14 @@
 # last, when that host answers, else the first listed host that answers. A command that takes a build slot leaves a host
 # whose slots are all held for one with a free slot, except in a pinned or bench run. A command that needs the user
 # service manager (module-checks.sh) takes only a host that does not put it in a PID namespace. A command with cargo
-# needs room: a host can take the build when its free space reaches remote_run.min_free_gib GiB after its build
-# directories are removed (build-dirs.sh). A command with cargo also wants 25,000 MiB of MemAvailable: a host below it
-# is passed over while another has both (build-hosts.sh). A command without cargo needs none and gets no room check. The
-# first listed host is the only one that removes build directories. A host that shows a Tailscale login link is skipped
-# at once.
+# needs room: a host can take the build when, after removing its own build directories, its free space reaches
+# remote_run.min_free_gib GiB plus the growth of running builds (build-dirs.sh). A command with cargo also wants 25,000 MiB of MemAvailable: a host below it
+# is passed over while another has both (build-hosts.sh). A command without cargo needs none and gets no room check. A
+# host that shows a Tailscale login link is skipped at once.
 # --pick-host prints the build host that a gate run pins (remote_run_pick_host): the first listed host, in order, that
 # answers, has the executable file PATH when one is given (a path the host's shell expands, such as ~/.local/bin/x),
 # and can take a build by the same rule, or REMOTE_RUN_BUILD_HOST when it is set. It runs no command, no sweep and no
-# sync; a short first listed host is cleaned as for a run that needs room.
+# sync; a short tried host is cleaned as for a run that needs room.
 # Exit 2 is this script's own refusal: an argument, configuration or module check, or a sync check. 86 is the exit
 # when no listed host can take the build and one asked for a Tailscale login, and also when a login link stops the sync,
 # the command or the copy-back after the host was chosen; 87 is the exit when none can take it otherwise. A pinned run's
@@ -48,9 +47,9 @@ usage: $0 <command> [args...]
 
 Syncs the current tree to a listed build host, runs <command> there, and copies the results back. A command with
 cargo in one of its words needs room: a host can take the build when its free space reaches
-remote_run.min_free_gib (default 100) GiB. The first listed host removes build directories, least recently used
-first, to reach that floor; the other hosts only report their free space. The host where the run's tree was used
-last is tried first, then the listed hosts in order. A command with cargo also wants 25,000 MiB of MemAvailable: a host
+remote_run.min_free_gib (default 100) GiB plus 120 GiB for the growth of running builds. A tried host removes its own
+build directories, least recently used first, to reach that level. The host where the run's tree was used last is tried
+first, then the listed hosts in order. A command with cargo also wants 25,000 MiB of MemAvailable: a host
 below it is passed over, with nothing removed there, for one that has both the memory and the disk floor. When none has
 both, the disk rule alone chooses, so memory never ends a run. A pinned or bench run stays and reports low memory. A
 command without cargo needs no room: it goes to the host where
@@ -65,18 +64,19 @@ host whose runs are not put in a PID namespace.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
 leaves the sweep to the hourly handler. The pin is REMOTE_RUN_BUILD_HOST=<listed host> with ENABLE_BUILD_HOST_FAILOVER=0:
 the command then goes to that host alone, and a refusal there names the other listed host that can take it. Without
-the failover switch off, REMOTE_RUN_BUILD_HOST alone only chooses the host that removes build directories.
+the failover switch off, REMOTE_RUN_BUILD_HOST alone only puts that host first in the order.
 The sweep removes a tree whose local directory is gone, a tree whose task is closed, and a tree unused for longer
 than the retention age. Immediate removal keeps a tree with an untracked or uncommitted file that exists nowhere
 else in its local directory; a gone directory cannot supply a matching copy. The retention age is 3 days unless
 REMOTE_RUN_TREE_RETENTION_DAYS sets it. A tree in use or locked is kept, and an aged tree with uncommitted changes
-is kept. After the sweep, the first listed host removes build directories until it reaches the floor, for --sweep,
---dry-run, and a command that needs room; a command without cargo removes none in that step.
---dry-run reports the trees the sweep would remove and the build directories the first listed host would remove, and
-deletes nothing. --sweep runs the sweep alone and prints how many trees it removed and kept. --pick-host prints the
+is kept. After its trees, each listed host removes the build directories of the finished trees (closed task or gone local
+directory) and then the least recently used ones until it has room, for --sweep, --dry-run, and a command that needs
+room; a command without cargo removes none in that step.
+--dry-run reports the trees the sweep would remove and the build directories each host would remove, and deletes
+nothing. --sweep runs the sweep alone and prints how many trees it removed and kept. --pick-host prints the
 build host that a gate run pins: the first listed host, in order, that answers, has the executable file PATH when one
-is given, and can take a build (memory included, as above), or the host that REMOTE_RUN_BUILD_HOST names. It runs no other step, but a short first
-listed host is cleaned as for a run that needs room.
+is given, and can take a build (memory included, as above), or the host that REMOTE_RUN_BUILD_HOST names. It runs no other
+step, but a short tried host is cleaned as for a run that needs room.
 
 Exit codes: the command's own code, unchanged once a build host has answered, 255 included, and kept when the
 copy-back of its changes fails (a login link that stops the copy-back gives 86 instead); 2 for this script's own
@@ -240,14 +240,9 @@ if (( dry_run || sweep_only || hourly_tree_sweep == 0 )); then
   remote_run_sweep_hosts "$dry_run" "$tree_retention_days" "$sync_root" "$tree_name" "$sweep_make_room" \
     || sweep_status=$?
 fi
-# A dry run whose sweep skipped a host, or failed, ends with that status, as --sweep does; otherwise it lists the build
-# directories that the first listed host would remove.
+# A dry run ends here, with the sweep's status, as --sweep does.
 if (( dry_run )); then
-  if (( ${#REMOTE_RUN_SKIPPED[@]} > 0 || sweep_status != 0 )); then
-    remote_run_exit_after_sweep "$sweep_status"
-  fi
-  remote_run_dry_run_listing
-  exit 0
+  remote_run_exit_after_sweep "$sweep_status"
 fi
 if (( sweep_only )); then
   sweep_cut_short=no

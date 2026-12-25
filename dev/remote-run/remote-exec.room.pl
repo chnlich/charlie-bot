@@ -1,15 +1,15 @@
-# Makes room on this build host for one build: removes the build directories of the least recently used trees that the
-# same caller host owns (see @ROOM_TARGETS), until the free space reaches the floor.
+# Makes room on this build host: removes the build directories (see @ROOM_TARGETS) of the trees that the same caller host
+# owns. First those of the finished trees that stdin names, one per line, whatever the free space; then those of the least
+# recently used trees, until the free space reaches the floor plus the growth of the builds that may run.
 #
 # remote-exec.pl loads this file after its own helpers are defined, so the functions here call its tree, owner and lock
 # helpers. Each removal is decided under the owner lock, just before it runs, by the same checks as a sweep: the owner
 # record is current and names the caller, the tree is not the build's own, its last use is older than
 # ROOM_RECENT_SECONDS, its activity lock is free, no process uses the tree, and the directory is a build directory that
-# room_is_build_dir admits.
+# room_is_build_dir admits. A removal also holds the host's bench lock, so no timed bench step runs beside it.
 #
-# Modes: delete removes; dry-run prints what delete would remove and removes nothing; read-only only reports the free
-# space, for a host whose build directories this run does not remove. Delete and read-only write an enough or short row
-# to the log, and dry-run writes none.
+# Modes: delete removes; dry-run prints what delete would remove and removes nothing. Delete writes an enough or short
+# row to the log, and dry-run writes none.
 #
 # A delete-mode request that names its own tree holds a lock keyed by that tree's name for its whole pass, so two
 # requests for one tree never clean at once on this host. A request that waited for the lock reads the free space only
@@ -23,13 +23,22 @@ use File::Path qw(remove_tree);
 use POSIX qw(strftime);
 
 my $ROOM_RECENT_SECONDS = 600;
+# The KiB that one running build may add to the disk. Over the 9,657 room checks that the second build host logged from
+# 2026-12-15 to 2026-12-25 with builds running, the free space fell by at most 28 GiB per running build in 90% of them
+# and 40 GiB in 95%; with all four slots held it fell by 82 GiB at 90% and 108 GiB at 95%. The reserve covers every
+# slot, because builds that start together each check before any of them holds one.
+my $ROOM_BUILD_GROWTH_KIB = 30 * 1048576;
+# The longest that one request waits for a bench to release the bench lock.
+my $ROOM_BENCH_WAIT_SECONDS = 120;
+# The build slots of a host, set by remote-exec.pl.
+our $SLOT_COUNT;
 # The build directories a removal may take, each relative to its tree: rust/target and web/target, and target, the
 # build directory of a cargo workspace at the tree's root. %ROOM_TARGET_MARKER names the file that a directory must hold
 # to be removed. Cargo writes CACHEDIR.TAG into the target directory it creates, and a repository may keep its sources
 # in a directory named target, so the root target needs the marker.
 my @ROOM_TARGETS = ('rust/target', 'web/target', 'target');
 my %ROOM_TARGET_MARKER = ('target' => 'CACHEDIR.TAG');
-my %ROOM_MODES = map { $_ => 1 } ('delete', 'dry-run', 'read-only');
+my %ROOM_MODES = map { $_ => 1 } ('delete', 'dry-run');
 
 # The free KiB of the file system that holds $path, from df.
 sub room_free_kib {
@@ -71,20 +80,52 @@ sub room_remove_dir {
 # %ROOM_TARGET_MARKER names a marker for $target, a directory that holds that marker as a regular file, not a symlink.
 sub room_is_build_dir {
   my ($tree, $target) = @_;
-  my $path = "$tree/$target";
-  return 0 unless -d $path && !-l $path;
+  return 0 if -l $tree;
+  my $path = $tree;
+  for my $component (split m{/}, $target) {
+    $path .= "/$component";
+    return 0 if -l $path;
+  }
+  return 0 unless -d $path;
   my $marker = $ROOM_TARGET_MARKER{$target};
   return 1 unless defined $marker;
   my $marker_path = "$path/$marker";
   return -f $marker_path && !-l $marker_path ? 1 : 0;
 }
 
+# The host's bench lock, taken for one removal of a build directory or a tree: the file that dev/poor-network/lock.sh names, under this account's home
+# from its passwd entry, or BENCH_LOCK_FILE. Waits until $deadline (epoch seconds) and returns undef when a bench still
+# holds it then.
+sub lock_bench {
+  my ($deadline) = @_;
+  my $path = $ENV{BENCH_LOCK_FILE} || (getpwuid($<))[7] . '/pn-runs/.bench.lock';
+  my $dir = $path =~ s{/[^/]*\z}{}r;
+  mkdir $dir or -d $dir or fail(2, "cannot create the bench lock directory $dir: $!");
+  sysopen my $handle, $path, O_RDWR | O_CREAT, 0666 or fail(2, "cannot open the bench lock $path: $!");
+  until (flock $handle, LOCK_EX | LOCK_NB) {
+    return undef if time() >= $deadline;
+    select undef, undef, undef, 0.2;
+  }
+  return $handle;
+}
+
+# The lock that a cleaner holds beside the bench lock for one removal, so that another cleaner can tell its removal from
+# a bench step. $mode is LOCK_EX for a removal, which then holds the returned handle, or LOCK_SH for the question, which
+# gets undef when a removal holds it.
+sub room_removal_lock {
+  my ($base_dir, $mode) = @_;
+  my $path = "$base_dir/cleaner-removal.lock";
+  sysopen my $handle, $path, O_RDWR | O_CREAT, 0600 or fail(2, "cannot open the removal lock $path: $!");
+  return $handle if flock $handle, $mode | ($mode == LOCK_SH ? LOCK_NB : 0);
+  return undef;
+}
+
 # The current owner records of the caller host, each with its tree's name and last use, least recently used first, as an
-# array reference. A tree without a last-use record is left out, and make_room skips a tree without a build directory.
+# array reference, the trees that %$finished names before the others. A tree without a last-use record is left out, and make_room skips a tree without a build directory.
 # The records are read under the owner lock, so a claim's write is never seen half done. The result is undef when the
 # lock stayed held to $deadline (epoch seconds, or undef for no bound).
 sub room_candidates {
-  my ($base_dir, $caller_host, $own_name, $deadline) = @_;
+  my ($base_dir, $caller_host, $own_name, $finished, $deadline) = @_;
   my $owners = "$base_dir/tree-owners";
   return [] unless -d $owners;
   my $lock = lock_tree_owners($deadline);
@@ -99,9 +140,10 @@ sub room_candidates {
     next unless $format eq 'current' && $recorded_host eq $caller_host;
     my $last_use = read_last_use($owner);
     next unless defined $last_use;
-    push @candidates, { name => $owner, last_use => $last_use };
+    push @candidates, { name => $owner, last_use => $last_use, finished => $finished->{$owner} ? 1 : 0 };
   }
-  return [sort { $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} } @candidates];
+  return [sort { $b->{finished} <=> $a->{finished} || $a->{last_use} <=> $b->{last_use} || $a->{name} cmp $b->{name} }
+    @candidates];
 }
 
 # The lock that serializes the cleaning passes of delete-mode requests for one own tree on this host. Its file is
@@ -121,8 +163,9 @@ sub lock_make_room {
 }
 
 # Makes room on this host. Prints each dry-run removal on stdout and each removal on stderr, then one summary line on
-# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1> lock=<0|1>.
-# Floor 0 is always enough. The budget is in seconds from the call. The first removal is always made, so a sweep whose
+# stdout: make-room: <enough|short> free_kib=N removed=N in_use=N recent=N cut=<0|1> lock=<0|1> reserve_kib=N bench=<0|1> freed_kib=N.
+# The level to reach is the floor plus reserve_kib, the growth of the builds that may run. Floor 0 is always enough and
+# reserves nothing. bench is 1 when a bench held the bench lock past the wait, which ends the removals. The budget is in seconds from the call. The first removal is always made, so a sweep whose
 # trees used up their share still makes room; once the budget ends after that removal, no further build directory is
 # taken, and cut is 1. The owner_wait argument is budget or unbounded: budget ends each wait for the tree owner lock at
 # the budget's deadline, and lock is 1 when the lock stayed held to it, which also makes cut 1. unbounded waits for the
@@ -131,7 +174,7 @@ sub make_room {
   my ($base_dir, $caller_host, $floor_kib, $own_arg, $mode, $budget_seconds, $owner_wait) = @_;
   fail(2, "invalid caller host: $caller_host") unless $caller_host =~ /\A[A-Za-z0-9._-]+\z/;
   fail(2, 'the free-space floor must be a whole number of KiB: ' . $floor_kib) unless $floor_kib =~ /\A[0-9]+\z/;
-  fail(2, "make-room mode must be delete, dry-run or read-only: $mode") unless $ROOM_MODES{$mode};
+  fail(2, "make-room mode must be delete or dry-run: $mode") unless $ROOM_MODES{$mode};
   fail(2, "the make-room budget must be a whole number of seconds: $budget_seconds")
     unless $budget_seconds =~ /\A[0-9]+\z/;
   fail(2, "the owner lock wait must be budget or unbounded: $owner_wait")
@@ -140,20 +183,44 @@ sub make_room {
   my $owner_deadline = $owner_wait eq 'budget' ? $deadline : undef;
   my $cut = 0;
   my $lock_held = 0;
+  my $bench_held = 0;
+  my $bench_deadline = time() + $ROOM_BENCH_WAIT_SECONDS;
+  $bench_deadline = $deadline if $deadline < $bench_deadline;
+  my $reserve_kib = $floor_kib ? $SLOT_COUNT * $ROOM_BUILD_GROWTH_KIB : 0;
+  my $level_kib = $floor_kib + $reserve_kib;
+  my %finished = map { $_ => 1 } grep { length } map { my $line = $_; chomp $line; $line } <STDIN>;
   my $own_name = $own_arg eq '-' ? undef : $own_arg;
   # The room lock comes before the first free-space read: a same-tree request that waited for it reads the space only
   # once the holder's pass ended, so it never decides from a reading taken before its wait.
   my $room_lock = $mode eq 'delete' && defined $own_name ? lock_make_room($base_dir, $own_name) : undef;
   my $free = room_free_kib($base_dir);
-  my %count = (removed => 0, in_use => 0, recent => 0);
-  my $found = $mode eq 'read-only' ? [] : room_candidates($base_dir, $caller_host, $own_name, $owner_deadline);
+  my %count = (removed => 0, in_use => 0, recent => 0, freed_kib => 0);
+  my $found = room_candidates($base_dir, $caller_host, $own_name, \%finished, $owner_deadline);
   $lock_held = 1 unless defined $found;
   my @candidates = $lock_held ? () : @$found;
   for my $candidate (@candidates) {
-    last if $free >= $floor_kib;
+    last if !$candidate->{finished} && $free >= $level_kib;
     if ($count{removed} && time() >= $deadline) {
       $cut = 1;
       last;
+    }
+    my ($bench_lock, $removal_lock);
+    if ($mode eq 'delete') {
+      $bench_lock = lock_bench($bench_deadline);
+      # Another cleaner's removal is no bench: wait for it as long as for the owner lock.
+      while (!$bench_lock && !room_removal_lock($base_dir, LOCK_SH)
+        && (!defined $owner_deadline || time() < $owner_deadline)) {
+        $bench_lock = lock_bench(time() + 1);
+      }
+      if (!$bench_lock) {
+        if (room_removal_lock($base_dir, LOCK_SH)) {
+          $bench_held = 1;
+        } else {
+          $cut = 1;
+        }
+        last;
+      }
+      $removal_lock = room_removal_lock($base_dir, LOCK_EX);
     }
     my $lock = lock_tree_owners($owner_deadline);
     if (!defined $lock) {
@@ -171,7 +238,7 @@ sub make_room {
     next unless @targets;
     my $last_use = read_last_use($name);
     next unless defined $last_use;
-    if (now_seconds() - $last_use < $ROOM_RECENT_SECONDS) {
+    if (now_seconds() - $last_use <= $ROOM_RECENT_SECONDS) {
       $count{recent}++;
       next;
     }
@@ -185,7 +252,7 @@ sub make_room {
       next;
     }
     for my $target (@targets) {
-      last if $free >= $floor_kib;
+      last if !$candidate->{finished} && $free >= $level_kib;
       if ($count{removed} && time() >= $deadline) {
         $cut = 1;
         last;
@@ -203,13 +270,14 @@ sub make_room {
         room_log_row($base_dir, 'delete', $row, $bytes, $free);
       }
       $count{removed}++;
+      $count{freed_kib} += int($bytes / 1024);
     }
   }
   $cut = 1 if $lock_held;
-  my $outcome = $free >= $floor_kib ? 'enough' : 'short';
+  my $outcome = $free >= $level_kib ? 'enough' : 'short';
   room_log_row($base_dir, $outcome, $own_name // '-', undef, $free) unless $mode eq 'dry-run';
   print "make-room: $outcome free_kib=$free removed=$count{removed} in_use=$count{in_use} "
-    . "recent=$count{recent} cut=$cut lock=$lock_held\n";
+    . "recent=$count{recent} cut=$cut lock=$lock_held reserve_kib=$reserve_kib bench=$bench_held freed_kib=$count{freed_kib}\n";
 }
 
 1;

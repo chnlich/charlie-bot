@@ -371,7 +371,13 @@ fn run_env(sandbox: &Sandbox, config: &str) -> Env {
   env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
   env.insert("FAKE_SSH_LOG".to_string(), sandbox.root().join("ssh.log").display().to_string());
   env.insert("FAKE_PROBE_ROOT".to_string(), sandbox.root().join("probe").display().to_string());
+  env.insert("BENCH_LOCK_FILE".to_string(), bench_lock_file(sandbox).display().to_string());
   env
+}
+
+/// The scratch bench lock of a test, so no run touches the host's own.
+fn bench_lock_file(sandbox: &Sandbox) -> PathBuf {
+  sandbox.root().join("bench.lock")
 }
 
 /// Installs the claude binary in `host`'s probe home, the file its shell finds as `~/.local/bin/claude`.
@@ -451,10 +457,14 @@ fn build_env(sandbox: &Sandbox, config: &str) -> Env {
   env
 }
 
-/// Sets the free space that `host`'s df shows to `shown_kib`, with `builds` build directories counted as used on it. The
-/// fake df subtracts those from the raw free space, so the raw space is the shown space plus what they take.
+/// The KiB that a room check reserves above the floor for the builds that may run: 30 GiB for each of the four slots.
+const GROWTH_KIB: u64 = 120 * GIB_KIB;
+
+/// Sets the free space that `host`'s df shows to `shown_kib` above the growth reserve, with `builds` build directories
+/// counted as used on it. The fake df subtracts those from the raw free space, so the raw space is that plus what they
+/// take.
 fn set_shown_free(sandbox: &Sandbox, host: &str, shown_kib: u64, builds: u64) {
-  set_free_kib(sandbox, host, shown_kib + builds * TARGET_KIB);
+  set_free_kib(sandbox, host, GROWTH_KIB + shown_kib + builds * TARGET_KIB);
 }
 
 /// Makes a build tree of the caller host `host-a` named `name` on `host`, with a local root that exists and a last use of
@@ -539,14 +549,14 @@ fn rerun_names_host(run: &Run, host: &str) {
   );
 }
 
-/// Asserts that the calls naming `host` in the ssh log only read it: its connectivity check, the remote-exec sync that a
-/// make-room request follows, or a make-room request in read-only mode. A pinned refusal probes the other listed host so.
-fn only_read_only_calls_reach(log: &str, host: &str) {
+/// Asserts that the calls naming `host` in the ssh log only check it: its connectivity check, the remote-exec sync that a
+/// make-room request follows, or a make-room request. A pinned refusal checks the other listed host so, and runs nothing.
+fn only_room_checks_reach(log: &str, host: &str) {
   for line in log.lines().filter(|line| line.contains(host)) {
     let check = line.ends_with(&format!(" {host} true"));
     let sync = line.starts_with("rsync ") && line.contains("remote-exec");
-    let read_only = line.contains("--make-room") && line.contains(" \"read-only\"");
-    assert!(check || sync || read_only, "a pinned refusal changed {host}: {line}");
+    let room = line.contains("--make-room");
+    assert!(check || sync || room, "a pinned refusal ran a command on {host}: {line}");
   }
 }
 
@@ -819,7 +829,7 @@ fn a_build_host_below_the_free_floor_is_skipped_for_the_next_listed_host() {
   let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB"),
+    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB + 120 GiB"),
     "{}",
     run.describe()
   );
@@ -872,14 +882,14 @@ fn every_build_host_below_the_free_floor_gives_87_and_names_each_host() {
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 45 GiB < floor 100 GiB, no build directory left to remove"
+      "skipped build host build-a: free 45 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 45 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -887,7 +897,7 @@ fn every_build_host_below_the_free_floor_gives_87_and_names_each_host() {
   assert!(
     run
       .stderr
-      .contains("no listed build host can take this build: build-a: free 45 GiB < floor 100 GiB"),
+      .contains("no listed build host can take this build: build-a: free 45 GiB < floor 100 GiB + 120 GiB for running builds"),
     "{}",
     run.describe()
   );
@@ -924,7 +934,7 @@ fn the_least_recently_used_build_directories_go_first_and_removal_stops_at_the_f
   );
   assert!(run.stderr.contains("deleted tree-a/rust/target"), "{}", run.describe());
   assert!(
-    run.stderr.contains("using build host build-a (free 125 GiB, floor 100 GiB)"),
+    run.stderr.contains("using build host build-a (free 245 GiB, floor 100 GiB)"),
     "{}",
     run.describe()
   );
@@ -958,7 +968,7 @@ fn a_first_host_with_room_removes_no_build_directory() {
     run.describe()
   );
   assert!(
-    run.stderr.contains("using build host build-a (free 1024 GiB, floor 100 GiB)"),
+    run.stderr.contains("using build host build-a (free 1144 GiB, floor 100 GiB)"),
     "{}",
     run.describe()
   );
@@ -1001,7 +1011,7 @@ fn the_own_recent_and_locked_build_directories_stay_and_the_run_moves_to_the_nex
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 45 GiB < floor 100 GiB, no build directory left to remove (1 in use, 1 used in the last 10 minutes)"
+      "skipped build host build-a: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove (1 in use, 1 used in the last 10 minutes)"
     ),
     "{}",
     run.describe()
@@ -1041,7 +1051,7 @@ fn a_build_directory_in_use_by_a_process_of_each_kind_stays() {
   }
   assert!(
     run.stderr.contains(
-      "build-a: free 45 GiB < floor 100 GiB, no build directory left to remove (4 in use)"
+      "build-a: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove (4 in use)"
     ),
     "{}",
     run.describe()
@@ -1076,28 +1086,157 @@ fn the_dry_run_lists_the_build_directories_a_removal_would_delete_and_removes_no
 
 #[test]
 #[ignore = "integration"]
-fn the_second_listed_host_keeps_its_build_directories_when_it_is_short() {
+fn a_build_that_goes_to_the_second_host_makes_room_there() {
   let sandbox = Sandbox::new();
   let project = project(&sandbox);
   let env = build_env(&sandbox, TWO_HOSTS);
   let now = now_epoch();
-  let kept = install_caller_tree(&sandbox, "build-b", "tree-b", now - 30 * 3600);
+  let removable = install_caller_tree(&sandbox, "build-b", "tree-b", now - 30 * 3600);
   set_shown_free(&sandbox, "build-a", 45 * GIB_KIB, 0);
-  set_shown_free(&sandbox, "build-b", 45 * GIB_KIB, 1);
+  set_free_kib(&sandbox, "build-b", 240 * GIB_KIB);
   let run = run_runner(&env, &project, &["cargo", "build"]);
-  assert_eq!(run.code, 87, "{}", run.describe());
-  assert!(kept.exists(), "the second listed host removed a build directory: {}", run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!removable.exists(), "the second host kept its build directory: {}", run.describe());
+  assert!(run.stderr.contains("using build host build-b"), "{}", run.describe());
+  assert!(build_log(&sandbox, "build-b").contains("\tdelete\ttree-b/rust/target\t"));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_host_just_above_the_floor_is_cleaned_for_the_growth_of_running_builds() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, CONFIG);
+  let now = now_epoch();
+  let removable = install_caller_tree(&sandbox, "build-host", "tree-a", now - 30 * 3600);
+  let recent = install_caller_tree(&sandbox, "build-host", "tree-b", now - 60);
+  set_free_kib(&sandbox, "build-host", 270 * GIB_KIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!removable.exists(), "nothing was removed below the growth reserve: {}", run.describe());
+  assert!(recent.exists(), "a build directory used just now was removed: {}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_held_bench_lock_keeps_every_build_directory() {
+  let sandbox = Sandbox::new();
+  let base = sandbox.dir("remote-home").join("scripts/remote-run");
+  fs::create_dir_all(base.join("tree-owners")).expect("the owner records");
+  fs::set_permissions(&base, Permissions::from_mode(0o700)).expect("make the remote base private");
+  let root = sandbox.dir("local-root");
+  let target = install_room_tree(&base, "tree-a", &root, now_epoch() - 30 * 3600);
+  let env = room_env(&sandbox, &sandbox.root().join("remote-home"), 45, 1, &empty_hook(&sandbox));
+  let lock = File::create(bench_lock_file(&sandbox)).expect("the bench lock");
+  lock.lock().expect("hold the bench lock");
+  let mut command = Command::new("perl");
+  command.arg(remote_exec_pl()).args([
+    "--make-room",
+    "host-a",
+    "104857600",
+    "-",
+    "delete",
+    "1",
+    "budget",
+  ]);
+  command.env_clear().envs(&env).stdin(Stdio::null());
+  let output = command.output().expect("run the make-room call");
+  let text = String::from_utf8_lossy(&output.stdout);
+  assert!(target.exists(), "a removal ran beside a bench step: {text}");
+  assert!(text.contains(" bench=1"), "{text}");
+}
+
+/// Another cleaner's removal holds the bench lock too, and it is no bench: a request that meets it past its wait is cut
+/// short and names no bench. The test holds both locks as a removing cleaner does.
+#[test]
+#[ignore = "integration"]
+fn a_cleaner_that_meets_another_removal_reports_no_bench() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  let target =
+    install_room_tree(&base, "alpha", &sandbox.dir("local-alpha"), now_epoch() - 30 * 3600);
+  let env = room_env(&sandbox, &home, 1, 1, &empty_hook(&sandbox));
+  let bench = File::create(bench_lock_file(&sandbox)).expect("the bench lock");
+  bench.lock().expect("hold the bench lock");
+  let removal = File::create(base.join("cleaner-removal.lock")).expect("the removal lock");
+  removal.lock().expect("hold the removal lock");
+
+  let mut command = Command::new("perl");
+  command.arg(remote_exec_pl()).args([
+    "--make-room",
+    "host-a",
+    "104857600",
+    "-",
+    "delete",
+    "2",
+    "budget",
+  ]);
+  command.env_clear().envs(&env).stdin(Stdio::null());
+  let output = command.output().expect("run the make-room call");
+  let text = String::from_utf8_lossy(&output.stdout);
+  assert!(target.exists(), "a removal ran beside another one: {text}");
+  assert!(text.contains(" cut=1 ") && text.contains(" bench=0 "), "{text}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_sweep_cleans_each_host_and_takes_the_build_output_of_a_finished_tree_it_keeps() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli_with_closed_roots(&sandbox);
+  let project = project(&sandbox);
+  let base = install_fake_build_home(&sandbox);
+  let now = now_epoch();
+  let closed = sandbox.dir("closed-worktree");
+  let open = sandbox.dir("open-worktree");
+  let mut targets = Vec::new();
+  for (name, root, host, last_use) in [
+    ("finished", &closed, "host-a", now - 3600),
+    ("just-used", &closed, "host-a", now - 60),
+    ("open-old", &open, "host-a", now - 30 * 3600),
+    ("foreign", &closed, "host-z", now - 30 * 3600),
+  ] {
+    let tree = install_build_tree(&base, name, root, last_use);
+    make_git_repo(&tree);
+    fs::write(tree.join("only-here.txt"), "kept\n").expect("the untracked file");
+    fs::write(base.join("tree-owners").join(name), owner_record(host, root)).expect("the record");
+    fs::create_dir_all(tree.join("rust/target")).expect("the build directory");
+    targets.push(tree.join("rust/target"));
+  }
+  let closed_roots = write_closed_roots(&sandbox, &[&closed]);
+  let env = closed_roots_env(&sandbox, &closed_roots);
+
+  let dry = run_runner(&env, &project, &["--dry-run"]);
+  assert!(dry.stdout.contains("would-delete finished/rust/target"), "{}", dry.describe());
+  assert!(targets[0].exists(), "a dry run removed: {}", dry.describe());
+
+  let lock = File::create(bench_lock_file(&sandbox)).expect("the bench lock");
+  lock.lock().expect("hold the bench lock");
+  let gone = install_build_tree(&base, "gone", &sandbox.root().join("no-such-root"), now - 3600);
+  make_git_repo(&gone);
+  // A short budget also ends the cleaning request's wait for the bench lock.
+  let mut held_env = env.clone();
+  held_env.insert("REMOTE_RUN_SWEEP_BUDGET_SECS".to_string(), "8".to_string());
+  let held = run_runner(&held_env, &project, &["--sweep"]);
   assert!(
-    run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
-    ),
-    "{}",
+    gone.exists() && targets[0].exists(),
+    "a removal ran beside a bench step: {}",
+    held.describe()
+  );
+  drop(lock);
+
+  let run = run_runner(&env, &project, &["--sweep"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!gone.exists(), "the gone tree stayed: {}", run.describe());
+  assert!(!targets[0].exists(), "the closed task kept its build output: {}", run.describe());
+  assert!(
+    targets[0].parent().and_then(Path::parent).expect("the tree").join("only-here.txt").exists(),
+    "the file that exists nowhere else was removed: {}",
     run.describe()
   );
-  assert!(
-    !build_log(&sandbox, "build-b").contains("\tdelete\t"),
-    "the second listed host logged a removal"
-  );
+  assert!(targets[1..].iter().all(|target| target.exists()), "{}", run.describe());
 }
 
 #[test]
@@ -1119,13 +1258,13 @@ fn a_tree_on_the_second_host_moves_to_the_first_when_the_second_cannot_make_room
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
   );
   assert!(
-    run.stderr.contains("using build host build-a (free 125 GiB, floor 100 GiB)"),
+    run.stderr.contains("using build host build-a (free 245 GiB, floor 100 GiB)"),
     "{}",
     run.describe()
   );
@@ -1183,7 +1322,7 @@ fn a_login_on_the_first_host_with_the_second_short_gives_86_and_the_link_page() 
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 45 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1240,7 +1379,7 @@ fn host3_short_after_cleaning_and_host0_login_gives_86() {
   assert_eq!(run.code, 86, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+      "skipped build host build-a: free 205 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1287,14 +1426,14 @@ fn host3_short_after_cleaning_and_host0_short_gives_87() {
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+      "skipped build host build-a: free 205 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1317,7 +1456,7 @@ fn host0_with_room_builds_on_host0_and_removes_nothing() {
   let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
-    run.stderr.contains("using build host build-b (free 1024 GiB, floor 100 GiB)"),
+    run.stderr.contains("using build host build-b (free 1144 GiB, floor 100 GiB)"),
     "{}",
     run.describe()
   );
@@ -1343,7 +1482,7 @@ fn host0_short_and_host3_login_gives_86() {
   assert_eq!(run.code, 86, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1377,7 +1516,7 @@ fn host0_short_and_host3_unreachable_gives_87() {
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1401,14 +1540,14 @@ fn host0_short_and_host3_short_after_cleaning_gives_87() {
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+      "skipped build host build-a: free 205 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
   );
   assert!(
     run.stderr.contains(
-      "skipped build host build-b: free 45 GiB < floor 100 GiB, build directories are not removed on this host"
+      "skipped build host build-b: free 165 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1448,7 +1587,7 @@ fn pinned_host3_short_after_cleaning_gives_87_and_names_host0_for_the_rerun() {
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
     run.stderr.contains(
-      "skipped build host build-a: free 85 GiB < floor 100 GiB, no build directory left to remove"
+      "skipped build host build-a: free 205 GiB < floor 100 GiB + 120 GiB for running builds, no build directory left to remove"
     ),
     "{}",
     run.describe()
@@ -1457,7 +1596,7 @@ fn pinned_host3_short_after_cleaning_gives_87_and_names_host0_for_the_rerun() {
   stop_text_is_not_printed(&run);
   host_auth_page_is_not_printed(&run);
   assert!(!removable.exists(), "host3 was not cleaned before the stop: {}", run.describe());
-  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
+  only_room_checks_reach(&ssh_log(&sandbox), "build-b");
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
@@ -1500,7 +1639,7 @@ fn pinned_host3_unreachable_gives_87_and_names_host0_for_the_rerun() {
   rerun_names_host(&run, "build-b");
   stop_text_is_not_printed(&run);
   host_auth_page_is_not_printed(&run);
-  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
+  only_room_checks_reach(&ssh_log(&sandbox), "build-b");
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
@@ -1516,7 +1655,7 @@ fn pinned_host3_and_host0_short_gives_87_with_the_stop_text_and_no_rerun() {
   let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 87, "{}", run.describe());
   assert!(
-    run.stderr.contains("skipped build host build-b: free 45 GiB < floor 100 GiB"),
+    run.stderr.contains("skipped build host build-b: free 45 GiB < floor 100 GiB + 120 GiB"),
     "{}",
     run.describe()
   );
@@ -1561,7 +1700,7 @@ fn a_refusal_of_a_host0_pin_names_host3_for_the_rerun() {
   assert_eq!(run.code, 87, "{}", run.describe());
   rerun_names_host(&run, "build-a");
   stop_text_is_not_printed(&run);
-  only_read_only_calls_reach(&ssh_log(&sandbox), "build-a");
+  only_room_checks_reach(&ssh_log(&sandbox), "build-a");
   assert!(!exec_other_than_room(&ssh_log(&sandbox)), "a command ran with no room");
 }
 
@@ -1690,11 +1829,15 @@ fn room_env(sandbox: &Sandbox, home: &Path, free_gib: u64, builds: u64, hook: &P
   let mut env = sandbox.env();
   env.insert("HOME".to_string(), home.display().to_string());
   env.insert("REMOTE_RUN_REMOTE_BASE".to_string(), "scripts/remote-run".to_string());
-  env.insert("FAKE_DF_KIB".to_string(), (free_gib * GIB_KIB + builds * TARGET_KIB).to_string());
+  env.insert(
+    "FAKE_DF_KIB".to_string(),
+    (GROWTH_KIB + free_gib * GIB_KIB + builds * TARGET_KIB).to_string(),
+  );
   env.insert("FAKE_TARGET_KIB".to_string(), TARGET_KIB.to_string());
   env.insert("FAKE_DF_HOOK".to_string(), hook.display().to_string());
   env.insert("FAKE_DF_HOOK_AT".to_string(), "2".to_string());
   env.insert("FAKE_DF_COUNT".to_string(), sandbox.root().join("df-count").display().to_string());
+  env.insert("BENCH_LOCK_FILE".to_string(), bench_lock_file(sandbox).display().to_string());
   env
 }
 
@@ -1723,7 +1866,7 @@ fn spawn_make_room_for(env: &Env, own: &str, mode: &str) -> Child {
   ]);
   command.env_clear();
   command.envs(env);
-  command.stdout(Stdio::piped()).stderr(Stdio::piped());
+  command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
   command.spawn().expect("start the make-room call")
 }
 
@@ -1999,14 +2142,14 @@ fn the_cleaner_keeps_a_tree_of_another_host_a_recordless_tree_and_a_legacy_tree(
   let hook = sandbox.root().join("no-hook.sh");
   fs::write(&hook, "").expect("write the empty hook");
   // Four build directories hold 160 GiB, so 45 GiB free shows with all four counted as used. Removing the one
-  // removable tree leaves 85 GiB, still short of the 100 GiB floor.
+  // removable tree leaves 85 GiB above the reserve, still short of the 100 GiB floor.
   let env = room_env(&sandbox, &home, 45, 4, &hook);
   let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
   let stdout = String::from_utf8_lossy(&run.stdout);
   let stderr = String::from_utf8_lossy(&run.stderr);
   assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
   assert!(
-    stdout.contains("make-room: short free_kib=89128960 removed=1 in_use=0 recent=0"),
+    stdout.contains("make-room: short free_kib=214958080 removed=1 in_use=0 recent=0"),
     "{stdout}\n{stderr}"
   );
   assert!(!removable.exists(), "the removable tree kept its build directory: {stdout}");
@@ -2172,6 +2315,28 @@ fn a_root_target_whose_cachedir_tag_is_a_symlink_is_kept() {
   assert!(!log.contains("\tdelete\t"), "{log}");
 }
 
+#[test]
+#[ignore = "integration"]
+fn cleaning_skips_a_symlinked_tree_or_build_directory_parent() {
+  let sandbox = Sandbox::new();
+  let home = sandbox.root().join("build-home");
+  let base = install_fake_build_home(&sandbox);
+  for name in ["linked-tree", "linked-rust"] {
+    let target = install_room_tree(&base, name, &sandbox.dir(name), now_epoch() - 3600);
+    let parent = target.parent().unwrap();
+    let link = if name == "linked-tree" { parent.parent().unwrap() } else { parent };
+    let elsewhere = sandbox.root().join(format!("outside-{name}"));
+    fs::rename(link, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(elsewhere, link).unwrap();
+  }
+  let env = room_env(&sandbox, &home, 45, 0, &empty_hook(&sandbox));
+  let run = spawn_make_room(&env).wait_with_output().unwrap();
+  assert!(run.status.success(), "{run:?}");
+  for name in ["linked-tree", "linked-rust"] {
+    assert!(base.join("trees").join(name).join("rust/target/debug/artifact").exists(), "{run:?}");
+  }
+}
+
 /// A root `target` that is a symlink names a directory elsewhere. The clean keeps the link and the directory it names.
 #[test]
 #[ignore = "integration"]
@@ -2267,14 +2432,15 @@ fn nothing_is_removed_at_the_floor_with_a_root_target() {
     now_epoch() - 30 * 3600,
     true,
   );
-  // The one build directory counted as used leaves exactly the floor free.
+  // The one build directory counted as used leaves exactly the floor and the growth reserve free.
   let env = room_env(&sandbox, &home, 100, 1, &empty_hook(&sandbox));
   let run = spawn_make_room(&env).wait_with_output().expect("wait for the make-room call");
   let stdout = String::from_utf8_lossy(&run.stdout);
   let stderr = String::from_utf8_lossy(&run.stderr);
   assert_eq!(run.status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
   assert!(
-    stdout.contains(&format!("make-room: enough free_kib={} removed=0", 100 * GIB_KIB)),
+    stdout
+      .contains(&format!("make-room: enough free_kib={} removed=0", GROWTH_KIB + 100 * GIB_KIB)),
     "{stdout}\n{stderr}"
   );
   assert!(target.exists(), "the clean removed a root target at the floor: {stdout}\n{stderr}");
@@ -5637,6 +5803,30 @@ fn a_build_leaves_a_host_with_every_slot_held_for_one_with_a_free_slot() {
 
 #[test]
 #[ignore = "integration"]
+fn a_move_off_full_slots_cleans_the_next_host_or_waits_on_the_first() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let _first = hold_slots(&probe_base(&sandbox, "build-a"), 4);
+  let _next = hold_slots(&probe_base(&sandbox, "build-b"), 0);
+  let old = install_caller_tree(&sandbox, "build-b", "tree-old", now_epoch() - 30 * 3600);
+  set_shown_free(&sandbox, "build-b", 90 * GIB_KIB, 1);
+
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("moved this run to build host build-b"), "{}", run.describe());
+  assert!(!old.exists(), "{}", run.describe());
+
+  // With nothing old enough to remove, the run waits on the first host.
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a (free"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn cargo_fmt_starts_while_every_build_slot_is_held() {
   let sandbox = Sandbox::new();
   install_remote_state(&sandbox);
@@ -6259,7 +6449,7 @@ fn pick_host_takes_the_second_host_when_the_first_is_short() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(run.stdout, "build-b\n", "{}", run.describe());
   assert!(
-    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB"),
+    run.stderr.contains("skipped build host build-a: free 45 GiB < floor 100 GiB + 120 GiB"),
     "{}",
     run.describe()
   );
@@ -6297,9 +6487,15 @@ fn pick_host_names_each_short_host_with_its_free_space_and_exits_87() {
   assert_eq!(run.code, 87, "{}", run.describe());
   assert_eq!(run.stdout, "", "{}", run.describe());
   assert!(run.stderr.contains("no listed build host can take this build"), "{}", run.describe());
-  assert!(run.stderr.contains("build-a: free 45 GiB < floor 100 GiB"), "{}", run.describe());
   assert!(
-    run.stderr.contains("build-b: free 45 GiB < floor 100 GiB, build directories are not removed"),
+    run.stderr.contains("build-a: free 45 GiB < floor 100 GiB + 120 GiB"),
+    "{}",
+    run.describe()
+  );
+  assert!(
+    run.stderr.contains(
+      "build-b: free 45 GiB < floor 100 GiB + 120 GiB for running builds, no build directory"
+    ),
     "{}",
     run.describe()
   );
@@ -6322,7 +6518,7 @@ fn pick_host_with_failover_off_names_the_other_host_for_the_rerun() {
   assert_eq!(run.stdout, "", "{}", run.describe());
   rerun_names_host(&run, "build-b");
   stop_text_is_not_printed(&run);
-  only_read_only_calls_reach(&ssh_log(&sandbox), "build-b");
+  only_room_checks_reach(&ssh_log(&sandbox), "build-b");
 }
 
 #[test]

@@ -3,17 +3,17 @@
 # runs without a real wait.
 #
 # Sourced by run.sh before sweep.sh. The sweep's budget runs from its start to its budget end. The closed task roots
-# are read first. The listing and the batch take their shares of the time after that read ends, and each host's room
-# takes its part of the time that is left when its turn comes.
+# are read first. Each host then takes its part of the time that is left, its listing and batch take their shares of that
+# part, and its room takes its part of what is left after them.
 
-# sweep_share_end <read end> <budget end> <percent>: the second at which the given percent of the time after the read
-# ends. A read that ends at or after the budget end leaves no time, so the share ends with the read.
+# sweep_share_end <start> <end> <percent>: the second at which the given percent of the time from start to end has
+# passed. A span that ends at or before its start leaves no time, so the share ends at the start.
 sweep_share_end() {
-  local read_end=$1 budget_end=$2 percent=$3 span=0
-  if (( budget_end > read_end )); then
-    span=$(( budget_end - read_end ))
+  local start=$1 end=$2 percent=$3 span=0
+  if (( end > start )); then
+    span=$(( end - start ))
   fi
-  printf '%s\n' $(( read_end + span * percent / 100 ))
+  printf '%s\n' $(( start + span * percent / 100 ))
 }
 
 # sweep_room_share <budget end> <now> <hosts still to do>: the seconds of room that one host gets. The time left until

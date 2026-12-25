@@ -94,6 +94,33 @@ fn a_run_that_needs_the_user_manager_stops_when_every_host_is_namespaced() {
 
 #[test]
 #[ignore = "integration"]
+fn the_only_host_that_can_take_a_user_manager_run_cleans_itself_for_it() {
+  let sandbox = Sandbox::new();
+  let (project, mut env) = fixture(&sandbox, "build-a");
+  env.insert("FAKE_TARGET_KIB".to_string(), TARGET_KIB.to_string());
+  sandbox.stub("df", FAKE_DF);
+  let old = install_caller_tree(&sandbox, "build-b", "tree-old", now_epoch() - 30 * 3600);
+  set_shown_free(&sandbox, "build-b", 90 * GIB_KIB, 1);
+
+  let run = run_runner(&env, &project, IGNORED_RUN);
+
+  used_host(&run, "build-b");
+  assert!(!old.exists(), "{}", run.describe());
+
+  // With nothing old enough to remove, the stop names each host's reason and what was cleaned.
+  set_free_kib(&sandbox, "build-b", LOW_KIB);
+  let run = run_runner(&env, &project, IGNORED_RUN);
+  assert_eq!(run.code, 87, "{}", run.describe());
+  assert!(run.stderr.contains(&format!("build-a: {NAMESPACE_REASON}")), "{}", run.describe());
+  assert!(
+    run.stderr.contains("no build directory left to remove, cleaned 0 GiB in 0 build directories"),
+    "{}",
+    run.describe()
+  );
+}
+
+#[test]
+#[ignore = "integration"]
 fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_others() {
   let sandbox = Sandbox::new();
   let (project, _) = fixture(&sandbox, "");

@@ -9,15 +9,17 @@
 # bash.
 #
 # The sweep has a time budget, REMOTE_RUN_SWEEP_BUDGET_SECS, counted from its start (run.sh sets it). The closed task
-# roots are read first, within REMOTE_RUN_CLOSED_READ_LIMIT_SECS and never past the budget (closed-trees.sh). The
-# listing may use REMOTE_RUN_SWEEP_LIST_PERCENT of the time after that read ends and the batch may use
-# REMOTE_RUN_SWEEP_TREE_PERCENT of it, both inside the same budget. A call stops before the tree after the one that
-# passed its share, and always handles its first tree. Each host's room runs after its trees, also when they failed or
-# were cut short. It gets an equal part of the budget that is left: the time left divided by the hosts still to do,
-# this one included, so a slow host leaves each later host its part. The trees a call reached have their owner records
-# touched, so the next sweep, which reads the owner records oldest first, reaches the trees this one did not. A wait for
-# the tree owner lock, in a batch or in a room, ends at the budget of its call too: a tree whose wait reaches it is not
-# reached, the call stops there, and the sweep names the host on stderr once and in its result line.
+# roots are read first, within REMOTE_RUN_CLOSED_READ_LIMIT_SECS and never past the budget (closed-trees.sh). Each host
+# then gets an equal part of the budget that is left: the time left divided by the hosts still to do, this one included,
+# so a slow host leaves each later host its part. The listing may use REMOTE_RUN_SWEEP_LIST_PERCENT of the host's part
+# and the batch REMOTE_RUN_SWEEP_TREE_PERCENT of it. A call stops before the tree after the one that passed its share,
+# and always handles its first tree. Each host's room runs after its trees, also when they failed or were cut short, and
+# gets the same part of what is then left. It removes the build directories of the finished trees (a closed task or a
+# gone local root), also of a tree that is kept for its uncommitted entries or that the tree part did not reach. The
+# trees a call reached have their owner records touched, so the next sweep, which reads the owner records oldest first,
+# reaches the trees this one did not. A wait for the tree owner lock, in a batch or in a room, ends at the budget of its
+# call too: a tree whose wait reaches it is not reached, the call stops there, and the sweep names the host on stderr once
+# and in its result line.
 #
 # The rules that select a tree are the ones the sweep has always had: sweep-plan.pl applies the run-side part, and
 # remote-exec.pl's sweep_build_tree applies the build host part with the activity lock, the in-use check and the checks
@@ -35,19 +37,22 @@ REMOTE_RUN_SWEEP_ROOM_CUT=0
 REMOTE_RUN_SWEEP_LOCK_HOST=''
 # The first failure of a tree part, which run.sh exits with after the room of every host.
 REMOTE_RUN_SWEEP_STATUS=0
-# The clock at the sweep's start, at the end of the closed roots read, and at the budget's end.
+# The clock at the sweep's start, at the start and end of the current host's part, and at the budget's end.
 REMOTE_RUN_SWEEP_STARTED=0
-REMOTE_RUN_SWEEP_READ_ENDED=0
+REMOTE_RUN_SWEEP_HOST_STARTED=0
+REMOTE_RUN_SWEEP_HOST_END=0
 REMOTE_RUN_SWEEP_BUDGET_END=0
 REMOTE_RUN_SWEEP_LEFT=0
+# The finished trees of the current host, one name per line: a closed task or a gone local root.
+REMOTE_RUN_SWEEP_FINISHED=''
 # The trees a dry run selects on the hosts, and their allocated bytes.
 dry_run_selected_count=0
 dry_run_selected_bytes=0
 
 # remote_run_sweep_hosts <dry run 0|1> <retention days> <sync root, or empty> <tree name, or empty> <make room 0|1>
 #
-# Sweeps the trees of every candidate build host (build-hosts.sh) in order, then makes room on each swept host when
-# make room is 1 and this is not a dry run. The closed task roots are read once for the run, before any removal: a
+# Sweeps the trees of every candidate build host (build-hosts.sh) in order, and makes room on each swept host when
+# make room is 1; a dry run lists what that room would remove. The closed task roots are read once for the run, before any removal: a
 # failed read stops the run with its status, and a read cut at its limit leaves the closed roots unknown
 # (closed-trees.sh). A host whose check fails is skipped and named. A host whose tree part fails keeps its failure in
 # REMOTE_RUN_SWEEP_STATUS and still gets its room, so the room of a slow or failing sweep is made. A host that asks for
@@ -65,12 +70,15 @@ remote_run_sweep_hosts() {
   REMOTE_RUN_SWEEP_STARTED=$(date +%s)
   REMOTE_RUN_SWEEP_BUDGET_END=$(( REMOTE_RUN_SWEEP_STARTED + REMOTE_RUN_SWEEP_BUDGET_SECS ))
   remote_run_read_closed_roots || remote_run_exit_step "$?"
-  REMOTE_RUN_SWEEP_READ_ENDED=$(date +%s)
   remote_run_candidate_hosts
   for (( index = 0; index < ${#REMOTE_RUN_CANDIDATES[@]}; index++ )); do
     host=${REMOTE_RUN_CANDIDATES[index]}
     hosts_left=$(( ${#REMOTE_RUN_CANDIDATES[@]} - index ))
     REMOTE_RUN_HOST=$host
+    REMOTE_RUN_SWEEP_FINISHED=''
+    REMOTE_RUN_SWEEP_HOST_STARTED=$(date +%s)
+    REMOTE_RUN_SWEEP_HOST_END=$(( REMOTE_RUN_SWEEP_HOST_STARTED \
+      + $(sweep_room_share "$REMOTE_RUN_SWEEP_BUDGET_END" "$REMOTE_RUN_SWEEP_HOST_STARTED" "$hosts_left") ))
     printf 'remote-run: sweeping build host %s\n' "$host" >&2
     status=0
     remote_run_check_host || status=$?
@@ -89,31 +97,37 @@ remote_run_sweep_hosts() {
     if (( status != 0 && REMOTE_RUN_SWEEP_STATUS == 0 )); then
       REMOTE_RUN_SWEEP_STATUS=$status
     fi
-    if (( dry_run == 0 && make_room == 1 && REMOTE_RUN_MIN_FREE_GIB > 0 )); then
-      remote_run_sweep_make_room "$host" "$tree_name" "$hosts_left"
+    if (( make_room == 1 && REMOTE_RUN_MIN_FREE_GIB > 0 )); then
+      remote_run_sweep_make_room "$host" "$tree_name" "$hosts_left" "$dry_run"
     fi
   done
   return "$REMOTE_RUN_SWEEP_STATUS"
 }
 
-# remote_run_sweep_make_room <host> <tree name, or empty> <hosts still to do, this one included>
+# remote_run_sweep_make_room <host> <tree name, or empty> <hosts still to do, this one included> <dry run 0|1>
 #
-# Makes room on one host with its part of the budget that is left (sweep_room_share). The first listed host removes
-# build directories; the others only measure. A Tailscale approval skips the host. The room's floor state and its cut
-# are kept for the result line. Its owner lock waits end at the part's end.
+# Makes room on one host with its part of the budget that is left (sweep_room_share): the finished trees' build
+# directories go, then the least recently used ones up to the floor. A dry run prints them instead. A Tailscale approval
+# skips the host. The room's floor state and its cut are kept for the result line. Its owner lock waits end at the part's
+# end.
 remote_run_sweep_make_room() {
-  local host=$1 tree_name=$2 hosts_left=$3 mode=read-only status=0 floor_state='floor not reached'
-  if [[ "$host" == "$REMOTE_RUN_FIRST_HOST" ]]; then
-    mode=delete
+  local host=$1 tree_name=$2 hosts_left=$3 dry_run=$4 mode=delete status=0 floor_state='floor not reached'
+  local finished
+  if (( dry_run )); then
+    mode=dry-run
   fi
   REMOTE_RUN_SWEEP_LEFT=$(sweep_room_share "$REMOTE_RUN_SWEEP_BUDGET_END" "$(date +%s)" "$hosts_left")
+  finished=$(mktemp) || remote_run_fail 'sweep: cannot make the list of finished trees'
+  printf '%s' "$REMOTE_RUN_SWEEP_FINISHED" > "$finished"
   remote_run_make_room "$host" "$mode" "$REMOTE_RUN_MIN_FREE_GIB" "${tree_name:--}" "$REMOTE_RUN_SWEEP_LEFT" budget \
-    || status=$?
+    "$finished" || status=$?
+  rm -f -- "$finished"
   if (( status == REMOTE_RUN_TAILSCALE_STATUS )); then
     remote_run_skip_host "$host" "$status"
     return 0
   fi
-  if [[ "$mode" != delete ]]; then
+  if (( dry_run )); then
+    printf 'dry-run: build directories of build host %s:\n%s\n' "$host" "$REMOTE_RUN_OUTPUT"
     return 0
   fi
   if (( REMOTE_RUN_ROOM_LOCK_HELD == 1 )); then
@@ -123,8 +137,11 @@ remote_run_sweep_make_room() {
     floor_state='floor reached'
   fi
   local free_gib=$(( REMOTE_RUN_ROOM_FREE_KIB / 1048576 ))
-  REMOTE_RUN_SWEEP_ROOM="removed $REMOTE_RUN_ROOM_REMOVED build directories, free $free_gib GiB on $host, $floor_state"
-  REMOTE_RUN_SWEEP_ROOM_CUT=$REMOTE_RUN_ROOM_CUT
+  REMOTE_RUN_SWEEP_ROOM+="${REMOTE_RUN_SWEEP_ROOM:+; }removed $REMOTE_RUN_ROOM_REMOVED build directories, "
+  REMOTE_RUN_SWEEP_ROOM+="free $free_gib GiB on $host, $floor_state"
+  if (( REMOTE_RUN_ROOM_CUT )); then
+    REMOTE_RUN_SWEEP_ROOM_CUT=1
+  fi
 }
 
 # remote_run_sweep_lock_stop <host>: a call's wait for the tree owner lock stayed held to its budget on $host. The first
@@ -139,12 +156,12 @@ remote_run_sweep_lock_stop() {
     "$host" >&2
 }
 
-# Sets REMOTE_RUN_SWEEP_LEFT to the seconds left until the share of the time after the closed roots read that $1 percent
-# gives (sweep_share_end), inside the budget. A share that has ended leaves 0.
+# Sets REMOTE_RUN_SWEEP_LEFT to the seconds left until the share of the current host's part that $1 percent gives
+# (sweep_share_end). A share that has ended leaves 0.
 remote_run_sweep_left() {
   local percent=$1 now end
   now=$(date +%s)
-  end=$(sweep_share_end "$REMOTE_RUN_SWEEP_READ_ENDED" "$REMOTE_RUN_SWEEP_BUDGET_END" "$percent")
+  end=$(sweep_share_end "$REMOTE_RUN_SWEEP_HOST_STARTED" "$REMOTE_RUN_SWEEP_HOST_END" "$percent")
   if (( end > now )); then
     REMOTE_RUN_SWEEP_LEFT=$(( end - now ))
   else
@@ -290,6 +307,10 @@ remote_run_report_sweep_outcome() {
       printf 'sweep: kept build host tree %s because process %s uses it\n' "$name" "$process" >&2
       remote_run_sweep_count kept
       ;;
+    kept-bench)
+      printf 'sweep: kept build host tree %s because a bench holds the bench lock\n' "$name" >&2
+      remote_run_sweep_count kept
+      ;;
     kept-changed)
       printf 'sweep: kept build host tree %s because its untracked or uncommitted entries changed after the safety '\
 'check\n' "$name" >&2
@@ -355,6 +376,9 @@ remote_run_sweep_decide() {
     fi
     plan_root[$name]=$root
     plan_record[$name]=$record
+    if [[ "$action" == sweep && "$record" == 1 && ( "$state" == gone || "$reason" == closed ) ]]; then
+      REMOTE_RUN_SWEEP_FINISHED+="$name"$'\n'
+    fi
     if [[ "$action" == sweep && "$listing" == 1 ]]; then
       printf '%s\t%s\n' "$state" "$name" >> "$tmp/list-input"
     fi

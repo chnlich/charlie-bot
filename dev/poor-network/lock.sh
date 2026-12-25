@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # The host's bench lock orders each bench step against the improve sides: a poor-network step, the remote-wake bench's
 # container run and each improve trial side that holds the lock hold this one file while they measure. The run lock
-# below excludes another poor-network run. This file is the only place that names either file and calls flock on it.
+# below excludes another poor-network run. No other file but the cleaner below names either file or calls flock on it.
 #
 # The holders of the bench lock are the poor-network bench (bench.mjs, which takes the lock for one step at a time), the
 # remote-wake bench's container run (dev/remote-wake/lock.sh) and each improve trial side that holds the lock
-# (dev/improve/trial-side.sh).
+# (dev/improve/trial-side.sh). The build host's cleaner (dev/remote-run/remote-exec.room.pl) takes it too, for each
+# build directory or tree it removes; it is synced without this file, so it names the lock file a second time.
 #
 # A holder that owns its descriptor (bench.mjs) takes the lock with bench_lock_fd_take and releases it with
 # bench_lock_fd_release. It finds the waiters with bench_lock_waiter_pids and the holder with bench_lock_hold_pid. A

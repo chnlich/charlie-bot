@@ -158,6 +158,33 @@ impl Store {
     Ok(kept.into_values().collect())
   }
 
+  /// The seeded row's state and archive digest, when the row recorded no archive and the live log still has the row's
+  /// size and mtime. It reads nothing from disk: a rotation replaces the live log, so an archive cannot appear while
+  /// the live log keeps both. The tree index's inputs rest on the same rule. Without this answer every node of a boot
+  /// costs a lookup of an archive directory that almost none has, and that lookup reads the node's `data` directory.
+  pub(crate) fn unarchived_boot_verdict(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+  ) -> Option<(TaskState, String)> {
+    let live = identity?;
+    let mut guard = lock(&self.boot_lifecycle, "boot lifecycle pass mutex");
+    let pass = guard.as_mut()?;
+    let row = pass.seeded.get(session_id)?;
+    let print = HistoryPrint::parse(&row.fingerprint)?;
+    if print.live != Some(LivePrint { size: live.size, mtime_ns: live.mtime_ns })
+      || print.archives != sha256_hex("")
+    {
+      return None;
+    }
+    let row = row.clone();
+    let state = row.state.clone();
+    pass.looked_up.insert(session_id.to_string());
+    pass.carried.insert(session_id.to_string(), row);
+    pass.counts.served += 1;
+    Some((state, print.archives))
+  }
+
   /// The lifecycle state of the history at `identity`. Inside a pass, the seeded row answers when
   /// its fingerprint still matches; a row whose live log only grew is answered from the appended
   /// bytes; any other case walks the history. Outside a pass this is the walk.

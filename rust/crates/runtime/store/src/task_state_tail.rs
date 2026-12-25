@@ -37,6 +37,10 @@ impl Store {
     session_id: &str,
     identity: Option<FileIdentity>,
   ) -> StoreResult<TaskState> {
+    if let Some((state, archive_digest)) = self.unarchived_boot_verdict(session_id, identity) {
+      self.cache_task_state_tail(session_id, identity, Some(archive_digest), &state);
+      return Ok(state);
+    }
     if !incremental_tail_enabled() {
       let state = self.lifecycle_state_for_boot(session_id, identity)?;
       self.cache_task_state_tail(session_id, identity, None, &state);

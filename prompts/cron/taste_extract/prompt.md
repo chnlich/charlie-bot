@@ -90,6 +90,26 @@ Wake the recipient with each notice. Use `--no-wake` only if the notice names a 
 
 Include the number of repeated requirements found in the run's completion report.
 
+## Rules that contradict the user
+
+The daily run alone compares the user's own words in its window with the standing rule files as `origin/main` holds them: `prompts/master.md`, `prompts/task_base.md`, `prompts/task_manager.md`, `prompts/manager_workflows.md`, `prompts/web_reply.md`, `prompts/thread_reply_format.md`, and the `SKILL.md` of skill plan-approval and of skill file-server. When the config sets no `backends.calls.judge`, the run makes no comparison and its report leaves the comparison out.
+
+One `charliebot backend run --call judge --one-shot <system-file> --task-file <task-file>` call makes the comparison. Its task file holds each rule file whole with its path, then each candidate except the plan notes as a message: an id from its `session_id` and `event_id`, its `timestamp`, the end of its `previous_web_reply` and its `text`. Its system prompt is:
+
+> You compare what a user wrote to his agents in one day with the standing rule text that those agents read. You report contradictions exactly, with verbatim quotes, and you report nothing when there is none.
+
+Its task file ends with this request:
+
+> Find each place where a rule sentence, followed as written, makes an agent do what the user in one of these messages refuses, or keeps it from doing what the user asks for as a standing way of working.
+> - A message that corrects one piece of work, asks for new work or reports a program error counts only when a rule sentence is what led the agent there.
+> - A rule that already says what the user wants does not count, even when an agent broke it.
+> - Leave out a pair when the user's words fit the rule's own exception.
+> Answer in JSON only: {"found": [{"message": "<id>", "user_words": "<verbatim>", "file": "<path>", "rule_sentence": "<verbatim>", "why": "<one sentence>", "sure": "high" or "low"}]}
+
+The run keeps a hit when both quotes are verbatim, `origin/main` still holds the sentence, and no later message of the user takes the words back. It reports each kept hit with the user's words, their `session_id` and `event_id`, the file, the sentence and the edit that would end the contradiction, and names the running fix when one covers it. The report also states the number of hits, or the error when the call fails.
+
+The bound manager routes each hit that day as it routes a Monday pattern: it lands a reversible edit through `--task-type implement`, and it presents a gated one to the user.
+
 ## Patterns on Mondays
 
 When the daily run falls on a Monday, the run proposes patterns: a sentence that states one direction the user chose in one kind of situation, covering at least three active rows that choose that direction.

@@ -1203,6 +1203,65 @@ test('a session with no status names what the Status view reports, with the chil
     'the empty row states what the view reports and what fills it');
 });
 
+test('an unread status shows the loading note after a short wait, and states nothing about the status', async () => {
+  const rig = panelRig();
+  let answer = null;
+  const realFetch = rig.context.fetch;
+  rig.context.fetch = async (url, options) => {
+    await new Promise((resolve) => { answer = resolve; });
+    return realFetch(url, options);
+  };
+  await openSession(rig, {web_status: null});
+  selectStatus(rig);
+  assert.deepEqual(viewKinds(rig.panel), [], 'a quick read draws no loading text');
+  rig.statusTimers.advance(400);
+  assert.deepEqual(viewKinds(rig.panel), ['loading']);
+  answer();
+  await settled();
+  assert.deepEqual(viewKinds(rig.panel), ['goal', 'none'], 'the server answered that there is no status');
+});
+
+test('a failed first read says so and is repeated by one timer until it succeeds', async () => {
+  const rig = panelRig();
+  rig.statusGetErrors.push(new Error('down'), new Error('down'));
+  await openSession(rig, {web_status: STATUS});
+  selectStatus(rig);
+  assert.deepEqual(viewKinds(rig.panel), ['read-failed']);
+  rig.context.refreshSessionStatusPanel();
+  await settled();
+  const gets = rig.statusGets.length;
+  rig.statusTimers.advance(3000);
+  await settled();
+  assert.equal(rig.statusGets.length, gets + 1, 'two failures leave one retry timer');
+  assert.deepEqual(viewKinds(rig.panel), ['goal', 'now', 'waiting']);
+  rig.statusTimers.advance(60000);
+  await settled();
+  assert.equal(rig.statusGets.length, gets + 1, 'the retries stop after a successful read');
+});
+
+test('a failed read keeps the status read before and is repeated when the socket connects', async () => {
+  const rig = panelRig();
+  await openSession(rig, {web_status: STATUS});
+  selectStatus(rig);
+  rig.statusGetErrors.push(new Error('down'));
+  await rig.context.refreshSessionStatusPanel();
+  assert.deepEqual(viewKinds(rig.panel), ['read-failed', 'goal', 'now', 'waiting']);
+  rig.fireDocument('charliebot:client-socket-open');
+  await settled();
+  assert.deepEqual(viewKinds(rig.panel), ['goal', 'now', 'waiting']);
+});
+
+test('showing another session ends the retries of the failed read', async () => {
+  const rig = panelRig();
+  rig.statusGetErrors.push(new Error('down'));
+  await openSession(rig, {web_status: STATUS});
+  rig.context.openSessionStatusPanel({id: 'session-w', profile: 'worker'});
+  const gets = rig.statusGets.length;
+  rig.statusTimers.advance(60000);
+  await settled();
+  assert.equal(rig.statusGets.length, gets);
+});
+
 // The Goal row of a manager that stores no Goal reads the muted not-written label, with a status or without one,
 // in the browser's language.
 test('a manager with no stored Goal shows the not-written label in the Goal row', async () => {

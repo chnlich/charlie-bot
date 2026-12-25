@@ -41,6 +41,8 @@ impl Store {
     let cache = lock(&cache_entry, "session event cache mutex");
     let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
     let offset = self.read_archive_offset(session_id)?;
+    // The archive scan below needs no lock, as in [`Store::load_all_facts_view_sync`].
+    drop(cache);
     let mut remaining = offset;
     let mut archived = Vec::new();
     if remaining > 0 {

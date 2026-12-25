@@ -13,41 +13,18 @@ let _extUsageRows = [];
 let _extUsageQuota = null;
 
 // ---------------------------------------------------------------------------
-// Collapse state: one in-memory boolean, evaluated once on DOMContentLoaded.
-// localStorage["ext_usage_strip_collapsed_v1"] holds "1" (collapsed) or "0"
-// (expanded). A missing or invalid value folds the strip to its summary line
-// and is never written back — only a user toggle writes. Any storage failure
-// silently degrades to the in-memory boolean (same guard shape as the
-// sessionStorage draft handling in the artifact-comments scripts).
+// Collapse state: one in-memory boolean that starts folded on every page load.
+// A user toggle flips it for the rest of that page's life — the readings'
+// refreshes keep the choice — and nothing is stored, so the next page load
+// starts folded again whatever an older version left in the browser.
 // ---------------------------------------------------------------------------
-const EXT_USAGE_COLLAPSED_KEY = 'ext_usage_strip_collapsed_v1';
-let _extUsageCollapsed = false;
+let _extUsageCollapsed = true;
 
-function _readCollapsedPreference() {
-  try {
-    const raw = localStorage.getItem(EXT_USAGE_COLLAPSED_KEY);
-    if (raw === '1') return true;
-    if (raw === '0') return false;
-  } catch (e) {
-    // storage refused the read — treat as no recorded preference
-  }
-  return null;
-}
-
-function _writeCollapsedPreference(collapsed) {
-  try {
-    localStorage.setItem(EXT_USAGE_COLLAPSED_KEY, collapsed ? '1' : '0');
-  } catch (e) {
-    // storage refused the write — the in-memory boolean still applies
-  }
-}
-
-// A user toggle updates the in-memory boolean immediately and persists it
-// (guarded). It then reapplies the collapsed class and chip glyph without
-// rebuilding any rows: the strip's children never change on a toggle.
+// A user toggle updates the in-memory boolean and reapplies the collapsed
+// class and chip glyph without rebuilding any rows: the strip's children never
+// change on a toggle.
 function _setExtUsageCollapsed(collapsed) {
   _extUsageCollapsed = collapsed;
-  _writeCollapsedPreference(collapsed);
   const strip = document.getElementById('ext-usage-strip');
   if (strip) _syncExtUsageChrome(strip);
 }
@@ -818,12 +795,6 @@ function _readInitialPayload() {
 }
 
 function startExtUsage() {
-  // Evaluate the collapsed default exactly once: a recorded preference wins.
-  // A missing or invalid one folds the strip to its summary line at every
-  // width. The default is never written back to storage.
-  const stored = _readCollapsedPreference();
-  _extUsageCollapsed = stored !== null ? stored : true;
-
   const chip = document.getElementById('ext-usage-toggle');
   if (chip) {
     chip.addEventListener('click', () => _setExtUsageCollapsed(!_extUsageCollapsed));

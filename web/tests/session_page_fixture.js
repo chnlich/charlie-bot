@@ -268,14 +268,16 @@ async function startFixtureServer({usage = {providers: {}}, bound = false, ssr =
 }
 
 // A page at one viewport, loaded at `url`. The metrics are set before the navigation, so the page lays out at them.
-// A touch page takes touch input and the phone viewport, as the screenshot check's touch sizes do.
-async function openPage(cdp, url, {width, height, touch = false}) {
+// A touch page takes touch input and the phone viewport, as the screenshot check's touch sizes do. `initScript` runs
+// in the page before any of its own scripts, as a returning browser's stored state would already be there.
+async function openPage(cdp, url, {width, height, touch = false, initScript = null}) {
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const page = new Page(cdp, sessionId, targetId);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
+  if (initScript !== null) await page.send('Page.addScriptToEvaluateOnNewDocument', {source: initScript});
   await page.send('Emulation.setDeviceMetricsOverride',
     {width, height, deviceScaleFactor: 1, mobile: touch || width < 500});
   if (touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});

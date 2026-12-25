@@ -6,7 +6,6 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
   makeStorage,
-  makeThrowingStorage,
   loadExtUsageScript,
   _walk,
   _byAttr,
@@ -730,24 +729,26 @@ test('scoped and plan-wide weekly bars share the threshold colour function', () 
 // up. Assert that directly, so the narrow-screen coupling covers the scoped
 // bar too, not just the plan-wide one it happens to share a row with.
 // ---------------------------------------------------------------------------
-// Quota-strip collapse. The storage key literal is deliberately duplicated
-// here — the key name is the persistence contract and a silent rename must
-// fail these tests. In the fake DOM there is no CSS engine, so "visibility"
-// is asserted as the class contract the two collapse rules implement. The
-// rules' presence in usage.css is pinned separately.
+// Quota-strip collapse. The strip starts folded on every page load and keeps
+// the choice in memory only: a click opens it for the rest of that page's
+// life, the readings' refreshes keep it, and the next page load starts folded
+// again — localStorage is never touched, so a value an older version stored is
+// ignored, not migrated or cleaned up. COLLAPSE_STORAGE_KEY names that legacy
+// value for the fixture below. In the fake DOM there is no CSS engine, so
+// "visibility" is asserted as the class contract the two collapse rules
+// implement. The rules' presence in usage.css is pinned separately.
 // ---------------------------------------------------------------------------
 const COLLAPSE_STORAGE_KEY = 'ext_usage_strip_collapsed_v1';
-test('collapsed default is the summary row at every width, a stored choice wins, never written back', () => {
+test('every page load starts folded, whatever an older version stored', () => {
   const cases = [
-    { name: 'missing key, mobile', initial: {}, isMobile: true, want: true },
-    { name: 'missing key, desktop', initial: {}, isMobile: false, want: true },
-    { name: 'missing key, no platform', initial: {}, isMobile: undefined, want: true },
-    { name: 'invalid value, mobile', initial: { [COLLAPSE_STORAGE_KEY]: 'definitely-not-a-flag' }, isMobile: true, want: true },
-    { name: 'invalid value, desktop', initial: { [COLLAPSE_STORAGE_KEY]: 'definitely-not-a-flag' },
-      isMobile: false, want: true },
-    { name: 'stored collapsed beats desktop', initial: { [COLLAPSE_STORAGE_KEY]: '1' }, isMobile: false, want: true },
-    { name: 'stored expanded beats desktop', initial: { [COLLAPSE_STORAGE_KEY]: '0' }, isMobile: false, want: false },
-    { name: 'stored expanded beats mobile', initial: { [COLLAPSE_STORAGE_KEY]: '0' }, isMobile: true, want: false },
+    { name: 'no stored value, mobile', initial: {}, isMobile: true },
+    { name: 'no stored value, desktop', initial: {}, isMobile: false },
+    { name: 'no stored value, no platform', initial: {}, isMobile: undefined },
+    { name: 'stored expanded, mobile', initial: { [COLLAPSE_STORAGE_KEY]: '0' }, isMobile: true },
+    { name: 'stored expanded, desktop', initial: { [COLLAPSE_STORAGE_KEY]: '0' }, isMobile: false },
+    { name: 'stored collapsed, desktop', initial: { [COLLAPSE_STORAGE_KEY]: '1' }, isMobile: false },
+    { name: 'stored garbage, desktop', initial: { [COLLAPSE_STORAGE_KEY]: 'definitely-not-a-flag' },
+      isMobile: false },
   ];
   for (const c of cases) {
     const storage = makeStorage(c.initial);
@@ -756,27 +757,53 @@ test('collapsed default is the summary row at every width, a stored choice wins,
     const harness = loadExtUsageScript(options);
     harness.fireDOMContentLoaded();
 
-    assert.equal(harness.isCollapsed(), c.want, c.name + ': collapsed boolean');
-    assert.equal(storage.calls.set, 0, c.name + ': evaluating the default performs no writes');
-    assert.equal(storage.getItem(COLLAPSE_STORAGE_KEY), c.initial[COLLAPSE_STORAGE_KEY] ?? null,
-        c.name + ': an absent or invalid preference is never written back');
-
+    assert.equal(harness.isCollapsed(), true, c.name + ': the strip starts folded');
+    assert.equal(storage.calls.get, 0, c.name + ': the module never reads storage');
+    assert.equal(storage.calls.set, 0, c.name + ': the module never writes storage');
     assert.equal(harness.chip.classList.contains('hidden'), true,
         c.name + ': chip starts hidden with the strip');
-    _click(harness.chip);
-    assert.equal(harness.isCollapsed(), !c.want, c.name + ': explicit toggle flips the boolean');
-    assert.equal(storage.getItem(COLLAPSE_STORAGE_KEY), (!c.want) ? '1' : '0',
-        c.name + ': explicit toggle writes the new value');
+
+    assert.equal(_click(harness.chip), 1, c.name + ': the chip opens the strip');
+    assert.equal(harness.isCollapsed(), false, c.name + ': one click expands');
+    assert.equal(storage.calls.set, 0, c.name + ': the toggle writes nothing');
   }
 });
 
+test('the open state lasts for the page\'s life: refreshes keep it, the next load folds it, storage stays empty', () => {
+  const storage = makeStorage({ [COLLAPSE_STORAGE_KEY]: '0' });
+  const harness = loadExtUsageScript({ storage, platform: { isMobile: false } });
+  const { context, chip } = harness;
+  harness.fireDOMContentLoaded();
+
+  assert.equal(harness.isCollapsed(), true, 'a stored "0" does not reopen the strip');
+  const payload = { providers: { 'claude:main': _claudePayload(), 'codex:main': _codexPayload() } };
+  context.renderExtUsage(payload);
+
+  assert.equal(_click(chip), 1);
+  assert.equal(harness.isCollapsed(), false, 'the click opens the strip');
+  context.renderExtUsage(payload);
+  assert.equal(harness.isCollapsed(), false, 'a repaint of the readings keeps it open');
+  context._refreshResetTimers();
+  assert.equal(harness.isCollapsed(), false, 'the countdown refresh keeps it open');
+
+  assert.equal(storage.calls.get, 0, 'the module never reads storage');
+  assert.equal(storage.calls.set, 0, 'the module never writes storage');
+
+  // The same browser loads the page again: the stored "0" an older version
+  // left is still all localStorage holds, and the strip starts folded.
+  const nextLoad = loadExtUsageScript({ storage, platform: { isMobile: false } });
+  nextLoad.fireDOMContentLoaded();
+  assert.equal(nextLoad.isCollapsed(), true, 'the next page load starts folded again');
+  assert.equal(storage.calls.set, 0, 'still nothing written');
+});
+
 test('a module that lands after the document starts the strip without a page event', () => {
-  const storage = makeStorage({ [COLLAPSE_STORAGE_KEY]: '1' });
+  const storage = makeStorage({ [COLLAPSE_STORAGE_KEY]: '0' });
   const harness = loadExtUsageScript({ readyState: 'complete', storage });
 
-  assert.equal(harness.isCollapsed(), true, 'the stored choice applies as the module lands');
-  assert.equal(storage.calls.get, 1, 'the module reads the stored choice once');
-  assert.equal(storage.calls.set, 0, 'evaluating the default performs no writes');
+  assert.equal(harness.isCollapsed(), true, 'the strip starts folded without waiting for a page event');
+  assert.equal(storage.calls.get, 0, 'the module never reads storage');
+  assert.equal(storage.calls.set, 0, 'the module never writes storage');
 });
 
 test('repeated renders are structurally identical and click handlers never accumulate', () => {
@@ -824,24 +851,6 @@ test('repeated renders are structurally identical and click handlers never accum
   rowsBefore.forEach((row, i) => {
     assert.ok(strip.children[i] === row, 'toggle keeps row element identity (child ' + i + ')');
   });
-});
-
-test('a refusing localStorage degrades to the in-memory boolean', () => {
-  const harness = loadExtUsageScript({ storage: makeThrowingStorage(), platform: { isMobile: true } });
-  const { context, strip, chip } = harness;
-
-  assert.doesNotThrow(() => harness.fireDOMContentLoaded(), 'bootstrap survives a throwing storage');
-  assert.equal(harness.isCollapsed(), true, 'the default survives the failed read');
-
-  context.renderExtUsage({ providers: { 'claude:main': _claudePayload() } });
-  assert.equal(strip.children.length, 2, 'rendering is unaffected by storage failures');
-
-  const collapsedBefore = harness.isCollapsed();
-  assert.doesNotThrow(() => _click(chip), 'toggle survives a throwing storage');
-  assert.equal(harness.isCollapsed(), !collapsedBefore, 'toggle still flips the in-memory boolean');
-  assert.equal(strip.classList.contains('collapsed'), !collapsedBefore, 'strip class still follows');
-  assert.ok(chip.innerHTML.includes(ICON_TABLE[!collapsedBefore ? 'disclosure' : 'disclosure-open'].shapes),
-    'chip glyph still follows');
 });
 
 test('renderExtUsage marks a pool account that needs a new login with its directory', () => {

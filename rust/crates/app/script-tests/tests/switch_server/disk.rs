@@ -7,8 +7,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::drain_line;
 use super::world::{self, World};
+use super::{drain_line, resume_line};
 
 /// A sampler that answers each sample from `rates`, in order, and repeats the last value.
 fn sequence_sampler(world: &World, rates: &[u64]) -> String {
@@ -340,4 +340,105 @@ fn test_last_disk_refusal_omits_the_pass_line() {
   assert_eq!(run.code, 1, "{}", world.report(&run));
   assert!(run.stdout.contains("disk check failed before the stop"), "{}", world.report(&run));
   assert!(!run.stdout.contains("switch: preflight passed: "), "{}", world.report(&run));
+}
+
+// ---- the reading after the second read of the live runs -----------------------------------------------------------
+
+/// Stubs for a disk whose pressure turns high during the second read: `disk_read_rate_mb` answers a quiet rate and
+/// runs `in_wait` for every sample taken after that read. The exit trap logs whether the old server still runs.
+fn pressure_after_the_read(in_wait: &str) -> String {
+  format!(
+    r#"set_pressure() {{ printf 'some avg60=%s\n' "$1" > "$PROC_ROOT/pressure/io"; }}
+eval "$(declare -f record_live_runs | sed '1s/^record_live_runs/real_record_live_runs/')"
+READS=0
+record_live_runs() {{
+  real_record_live_runs || return 1
+  READS=$((READS + 1))
+  [ "$READS" != 1 ] || set_pressure 30
+}}
+disk_read_rate_mb() {{
+  if [ "$READS" -ge 1 ]; then
+    {in_wait}
+  fi
+  echo 3
+}}
+trap 'kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' EXIT
+"#
+  )
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pressure_after_the_second_read_waits_and_reads_the_runs_again() {
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  write_io_pressure(&world, 10);
+  // The run starts during the second wait.
+  world.disk_stub = pressure_after_the_read(
+    r#"mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"; set_pressure 10"#,
+  );
+  let launch = format!("{}\n{}\n", resume_line("run-first"), resume_line("run-gap"));
+
+  let run = world.switch_forward_with_disk_run("run-gap", &gap_record, &launch);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let log = world.switch_logs_text();
+  let held = log.find("io pressure some avg60 30 after the live runs were read").expect("the hold");
+  let added = log.find("re-scan added live run run-gap").expect("the second read");
+  let stop = log.find("stopping the old server").expect("the stop");
+  assert!(held < added && added < stop, "{log}");
+  let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the runs file");
+  let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
+  assert_eq!(recorded, ["run-first", "run-gap"], "{log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pressure_that_stays_high_after_the_second_read_refuses_at_the_shared_bound() {
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  write_io_pressure(&world, 10);
+  world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "1".to_string());
+  world.disk_stub = pressure_after_the_read(":");
+
+  let run = world.switch_forward_with_disk_run("run-gap", &gap_record, "");
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  let log_path = world.logs.join("switch_test.log");
+  let log = fs::read_to_string(&log_path).expect("the switch's log");
+  assert!(log.contains("the root disk stayed busy for 1s"), "{log}");
+  assert!(log.contains("old server alive"), "{log}");
+  assert!(!log.contains("stopping the old server"), "{log}");
+  assert!(!log.contains("listener handoff"), "{log}");
+  assert!(!log.contains("switch: preflight passed: "), "{log}");
+  // The follower's own reading of the log.
+  let follower =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts/release-follow.sh");
+  let read = world.disk_command(&format!(
+    "eval \"$(sed -n '/^disk_refused()/,/^}}/p' {})\" && SWITCH_LOG={} disk_refused",
+    world::quote(&follower),
+    world::quote(&log_path),
+  ));
+  assert_eq!(read.code, 0, "{}\n{log}", read.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_switch_back_does_not_wait_for_high_pressure() {
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  write_io_pressure(&world, 90);
+  world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
+  let launch = format!("{}\n", resume_line("run-first"));
+
+  let run = world.switch_forward_with_disk_run("run-gap", &gap_record, &launch);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let log = world.switch_logs_text();
+  assert!(log.contains("stopping the old server"), "{log}");
+  assert!(!log.contains("waits for the root disk"), "{log}");
+  assert!(!log.contains("waiting for the root disk"), "{log}");
 }

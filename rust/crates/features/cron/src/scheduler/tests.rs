@@ -1456,16 +1456,17 @@ async fn assert_repo_fire_prepares_a_worktree() {
     format!("worktree add -b {branch_name} {} origin/main", requested_worktree.display()),
   ];
   // Delivery archives the worktree's files, then removes it after the terminal fact, so the snapshot may stop at any
-  // call of that cleanup.
-  let cleanup_calls = [
-    "ls-files -z --others --exclude-standard".to_string(),
-    "ls-files -z --others --ignored --exclude-standard".to_string(),
-    format!("worktree remove --force {worktree_path}"),
-    "worktree prune".to_string(),
-  ];
+  // call of that cleanup. The archive's reads are left out of the comparison; every other call is a write.
+  let cleanup_writes =
+    [format!("worktree remove --force {worktree_path}"), "worktree prune".to_string()];
   let calls = git.calls();
   assert!(calls.starts_with(&launch_calls), "{calls:?}");
-  assert!(cleanup_calls.starts_with(&calls[launch_calls.len()..]), "{calls:?}");
+  let writes: Vec<String> = calls[launch_calls.len()..]
+    .iter()
+    .filter(|call| !call.starts_with("ls-files ") && !call.starts_with("diff "))
+    .cloned()
+    .collect();
+  assert!(cleanup_writes.starts_with(&writes), "{calls:?}");
 }
 
 /// Test ①: a fire on a pool runs on the member the pool selects for the child, not the member the bound session

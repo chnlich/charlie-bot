@@ -756,7 +756,7 @@ pub static GIT_PROGRAM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_
 
 /// A `git` stand-in for the repo-backed cron tests. A `/bin/sh` script records each call's argv. It answers the
 /// calls `prepare_worktree` makes for origin's `main`, plus the delivery cleanup that archives the worktree's files
-/// (none of them untracked) and removes the worktree. Every other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
+/// (no untracked file and no tracked change) and removes the worktree. Every other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
 /// spawns through the script.
 pub struct FakeGit {
   dir: TempDir,
@@ -802,7 +802,8 @@ case "$*" in
     echo '{tip}' ;;
   "worktree add -b "*)
     mkdir -p "$5" ;;
-  "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard")
+  "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard" | \
+  "ls-files -z --stage" | "diff --binary HEAD")
     : ;;
   "worktree remove --force "*)
     rm -rf "$4" ;;

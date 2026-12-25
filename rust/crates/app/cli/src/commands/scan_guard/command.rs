@@ -135,6 +135,9 @@ pub(super) fn unwrap_with_env(
   }
 }
 
+/// The `charliebot` subcommand that runs a command under the heavy-scan lock.
+pub(super) const SCAN_RUN: &str = "scan-run";
+
 /// The words left after a wrapper and its options, or `None` when `name` is not a wrapper.
 fn unwrap_wrapper(
   name: &str,
@@ -169,6 +172,10 @@ fn unwrap_wrapper(
       from(skip_options(&args[1..], UV_RUN_ARG_OPTIONS), 0)
     }
     "env" => return env_wrapper(args, env, chdir).map(Some),
+    // Every rule reads the command that `scan-run` runs.
+    "charliebot" if args.first().is_some_and(|word| word == SCAN_RUN) => {
+      from(skip_options(&args[1..], &[]), 0)
+    }
     name if name == RUN_BINARY => return systemd_run(args, env).map(Some),
     _ => return Ok(None),
   };
@@ -542,6 +549,16 @@ mod tests {
       [("CUDA_VISIBLE_DEVICES".to_string(), "0,1".to_string())]
     );
     assert!(export_assignments(&words("grep CUDA_VISIBLE_DEVICES=0 run.log")).is_empty());
+  }
+
+  #[test]
+  fn scan_run_is_a_wrapper_so_every_rule_reads_the_command_it_runs() {
+    let invocation = unwrap(&words("/usr/bin/charliebot scan-run -- git status")).unwrap();
+    assert_eq!(invocation.argv, words("git status"));
+    assert_eq!(
+      unwrap(&words("charliebot usage scan")).unwrap().argv,
+      words("charliebot usage scan")
+    );
   }
 
   #[test]

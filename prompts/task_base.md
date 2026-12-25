@@ -37,7 +37,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
   finishes within 15 minutes (60 seconds for a readback after an action such as a push). For longer waits on work or a
   time, register a trigger (`charliebot session trigger --help`). Its wake continues the conversation. On a
   `keep_improving` line, use the wait for other work. Otherwise end the turn.
-- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. Start each search in a named directory with a depth limit, and keep the session store's run logs out of it. Where the backend runs the `charliebot scan-guard` hook, it refuses the unbounded forms and names the bounded one.
+- **Lookups stay bounded**: a lookup across the session store or the filesystem returns within seconds. Start each search in a named directory with a depth limit, and keep the session store's run logs out of it. Where the backend runs the `charliebot scan-guard` hook, it refuses the unbounded forms and names the bounded one. A scan of every session, the home directory or `/` runs as `charliebot scan-run -- <command>`, one at a time on a host.
 
 ## Local Scratch
 - Small disposable files (scratch files, logs, test temporary directories) go in `/tmp`.

@@ -12,6 +12,7 @@ use std::thread::Builder;
 use std::time::{Duration, Instant};
 
 use charliebot_core::memo::BoundedMemo;
+use charliebot_core::parallel_walk;
 use charliebot_core::timefmt;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
@@ -53,12 +54,7 @@ const SIDEBAR_SWEEP_MIN_INTERVAL: Duration = Duration::from_secs(10);
 /// the corpus size divided by this slice, times the interval, to be rechecked again.
 const SIDEBAR_SWEEP_SLICE: usize = 1024;
 
-/// How many threads one large sidebar read splits its per-session probes across.
-///
-/// A process's first sidebar read has no stored state, so it probes every active session: each probe reads that
-/// session's trigger, metadata and run files. On the 7,160-session mock home the first listing read spends about 760 ms
-/// of CPU on that walk. A probe reads one session's files and shares nothing with another, so the walk splits across
-/// threads. The self-heal sweep already runs the same probes on its own thread beside the request threads.
+/// Medium batches split into eight groups below the shared walk's parallel threshold.
 const SIDEBAR_PROBE_THREADS: usize = 8;
 
 /// The fewest sessions worth splitting.
@@ -557,22 +553,21 @@ fn sweep_corpus_key(sessions: &[Arc<SessionMetadata>]) -> (usize, u64) {
   (sessions.len(), hasher.finish())
 }
 
-/// The results of `work` over `items`, in `items`' order, split across [`SIDEBAR_PROBE_THREADS`] when the set is
-/// large enough to pay for them.
-///
-/// Every item's work reads its own session's files and touches the shared memos only through their locks. So one
-/// worker's result never depends on another's, and the order of the results is the order of the input.
+/// Keep input order so each probe's result stays paired with its session and signature.
 fn spread_across_threads<T, R, F>(items: &[T], work: F) -> Vec<R>
 where
   T: Sync,
   R: Send,
   F: Fn(&T) -> R + Sync,
 {
-  let threads = SIDEBAR_PROBE_THREADS.min(items.len());
-  if threads <= 1 || items.len() < SIDEBAR_PROBE_SPLIT_MIN {
+  // Long run histories can cluster in one group. Let idle workers claim the next row.
+  if items.len() >= parallel_walk::MIN_ITEMS {
+    return parallel_walk::map(items, work);
+  }
+  if items.len() < SIDEBAR_PROBE_SPLIT_MIN {
     return items.iter().map(work).collect();
   }
-  let chunk = items.len().div_ceil(threads);
+  let chunk = items.len().div_ceil(SIDEBAR_PROBE_THREADS);
   std::thread::scope(|scope| {
     let handles: Vec<_> = items
       .chunks(chunk)

@@ -19,9 +19,9 @@ pub(crate) struct WalkTimes {
   pub(crate) inputs: Duration,
   /// The metadata cache's stat of each entry, and the metadata files it did not hold.
   pub(crate) metadata: Duration,
-  /// Each session's task state: the stats of its live log and archives.
+  /// Wall time for parallel state reads, including any log tails missing from recovery.
   pub(crate) task_state: Duration,
-  /// Each session's archived verdict, which reads its ancestors' states.
+  /// Archive inheritance and structural lines computed from the states in memory.
   pub(crate) archived: Duration,
 }
 
@@ -48,7 +48,7 @@ impl RebuildTimer {
 
   /// Logs the finished walk over `sessions` sessions, with the callers that waited on the flight
   /// during it. It runs on the thread that started the timer, so `thread_wait_ms` is the walk's
-  /// time off the CPU: disk, lock and run queue.
+  /// leader time off the CPU, including time spent waiting for the parallel reads.
   pub(crate) fn finish(self, flight: &TreeIndexFlight, sessions: usize, times: &WalkTimes) {
     let waiters = flight.callers_waited() - self.waited_before;
     let elapsed = self.started.elapsed();

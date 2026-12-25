@@ -36,7 +36,7 @@ impl Store {
   /// built by one leader, and every other miss waits for it and then reads the cache again.
   pub(crate) fn tree_index_until(
     &self,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     loop {
       if should_stop() {
@@ -105,7 +105,7 @@ impl Store {
     &self,
     leader: LeaderGuard,
     generation: u64,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     #[cfg(test)]
     leader.run_test_hook()?;
@@ -119,7 +119,7 @@ impl Store {
     &self,
     generation: u64,
     built: Option<Arc<TreeIndex>>,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     let Some(built) = built else {
       return Ok(None);
@@ -144,7 +144,7 @@ impl Store {
   fn publish_built_index(
     &self,
     generation: u64,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     let expected = self.cached_tree_index_at(generation);
     self.walk_and_publish_index(generation, expected, should_stop)
@@ -154,7 +154,7 @@ impl Store {
     &self,
     generation: u64,
     expected: Option<Arc<TreeIndex>>,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     let timer = RebuildTimer::start(&self.tree_index_flight);
     let Some(built) = build_tree_index_until(self, should_stop)? else {

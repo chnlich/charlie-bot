@@ -1227,7 +1227,7 @@ impl Store {
   pub fn descendant_ids_until(
     &self,
     session_id: &str,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Vec<String>>> {
     let Some(index) = self.tree_index_until(should_stop)? else {
       return Ok(None);
@@ -2628,7 +2628,7 @@ pub(crate) struct BuiltTreeIndex {
 
 pub(crate) fn build_tree_index_until(
   store: &Store,
-  should_stop: &mut impl FnMut() -> bool,
+  should_stop: &mut (impl FnMut() -> bool + Send),
 ) -> StoreResult<Option<BuiltTreeIndex>> {
   if should_stop() {
     return Ok(None);
@@ -2732,24 +2732,30 @@ pub(crate) fn build_tree_index_until(
     inputs,
     structural_lines: HashMap::new(),
   };
+  let states_started = Instant::now();
+  let ids = index.metas.values().map(|meta| meta.id.as_str()).collect();
+  let Some(states) = crate::tree_index_states::read_until(store, ids, should_stop)? else {
+    return Ok(None);
+  };
+  times.task_state = states_started.elapsed();
+
+  // Resolve each ancestor once, using the same state that goes into its structural line.
+  let archived_started = Instant::now();
   let mut memo = HashMap::new();
   let mut derived_archived_ids = Vec::new();
   for meta in index.metas.values() {
     if should_stop() {
       return Ok(None);
     }
-    let state_started = Instant::now();
-    let task_state = store.task_state_for_tree_index(&meta.id)?;
-    let archived_started = Instant::now();
-    let archived = archived_of(store, &index, &meta.id, &mut memo)?;
-    times.task_state += archived_started - state_started;
-    times.archived += archived_started.elapsed();
+    let task_state = &states[meta.id.as_str()];
+    let archived = archived_with(&index, &meta.id, &mut memo, &mut |id| Ok(states[id].clone()))?;
     index.archive_by_id.insert(meta.id.clone(), archived);
     if meta.status != SessionStatus::Archived && archived {
       derived_archived_ids.push(meta.id.clone());
     }
-    index.structural_lines.insert(meta.id.clone(), structural_line(meta, &task_state, archived));
+    index.structural_lines.insert(meta.id.clone(), structural_line(meta, task_state, archived));
   }
+  times.archived = archived_started.elapsed();
   if should_stop() {
     return Ok(None);
   }

@@ -35,6 +35,7 @@ use crate::fire_timing::{
 use crate::firing::{firing_ref, round_request_id};
 use crate::occurrence;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
+use crate::scheduler::broken_files::BrokenFiles;
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
 use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
@@ -52,7 +53,7 @@ pub struct CronScheduler {
   pub(crate) features: Arc<FeatureContext>,
   pub(crate) tasks: Arc<TaskRuntime>,
   fire_runs: FireRuns,
-  broken_files: broken_files::BrokenFiles,
+  broken_files: BrokenFiles,
 }
 
 impl CronScheduler {
@@ -61,7 +62,7 @@ impl CronScheduler {
       features: Arc::clone(&tasks.features),
       tasks,
       fire_runs,
-      broken_files: broken_files::BrokenFiles::default(),
+      broken_files: BrokenFiles::default(),
     }
   }
 

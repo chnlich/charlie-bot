@@ -121,6 +121,7 @@ impl RuntimeHooks {
       user_dm: HookTable::new("user dm"),
       owner_dm: HookTable::new("owner dm"),
       worktree_removals: HookTable::new("worktree removal"),
+      run_files_retentions: HookTable::new("run files retention"),
       session_path_removals: HookTable::new("session path removal"),
       default_lifecycle: Arc::new(DefaultLifecycle),
       pre_recovery_steps: HookTable::new("pre-recovery step"),

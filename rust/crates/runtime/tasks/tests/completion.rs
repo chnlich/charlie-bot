@@ -1097,6 +1097,71 @@ async fn implement_completion_requires_review_and_landing_evidence() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn the_close_report_names_the_saved_patch_or_the_kept_working_copy() {
+  let h = CompletionHarness::new();
+  let temp = tempfile::tempdir().unwrap();
+  let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  for case in ["edited", "nested", "clean"] {
+    let copy = temp.path().join(case);
+    synthetic_git_repo(&copy);
+    match case {
+      "edited" => fs::write(copy.join("result.txt"), "uncommitted edit\n").unwrap(),
+      "nested" => {
+        synthetic_git_repo(&copy.join("clone"));
+      }
+      _ => {}
+    }
+    let spec = TaskSpec {
+      goal: task_spec_markdown("synthetic edit"),
+      repo_path: None,
+      base_branch: None,
+      task_type: None,
+      keep_worktree: false,
+      cold_read: None,
+      approver: TaskApprover::User,
+      improve_host: None,
+      needs_images: false,
+      force_push_branch: None,
+    };
+    let task = h.create_with_task(case, Some(&manager.id), TaskProfile::Worker, case, spec).await;
+    let mut work = new_run(&task.id, "work-run");
+    work.repo_path = Some(copy.to_string_lossy().into_owned());
+    work.worktree_path = work.repo_path.clone();
+    h.register_record(work).await;
+    let work_dir = h.base.store.run_dir(&task.id, "work-run");
+    fs::create_dir_all(&work_dir).unwrap();
+    fs::write(work_dir.join("report.md"), "Synthetic work completed.").unwrap();
+    h.finish(&task.id, "work-run", RunOutcomeKind::Success).await;
+    h.completion
+      .evaluate_automatic_completion(&task.id, "work-run", None, None, None, None)
+      .await
+      .unwrap();
+
+    let report = h
+      .base
+      .store
+      .load_all_facts(&manager.id)
+      .unwrap()
+      .into_iter()
+      .find(|event| {
+        event["type"] == event_types::CHILD_REPORT && event["child_session_id"] == task.id.as_str()
+      })
+      .unwrap();
+    let summary = report["summary"].as_str().unwrap();
+    let patch = h.base.store.run_dir(&task.id, "work-run").join("worktree_archive/tracked.patch");
+    let names_patch = summary.contains(&patch.display().to_string());
+    let names_copy = summary.contains(&format!("not removed: {}", copy.display()));
+    assert_eq!(
+      (names_patch, names_copy),
+      (case == "edited", case == "nested"),
+      "{case}: {summary}"
+    );
+    assert_eq!(patch.is_file(), case == "edited", "{case}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn worker_automatic_close_with_noop_landing_ref_stays_open() {
   let h = CompletionHarness::new();
   let temp = tempfile::tempdir().unwrap();

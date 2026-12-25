@@ -6,9 +6,9 @@ use super::contracts::{
   CompactionRunFn, DiffRootFn, EmitFn, EventRenderer, ForkAssertionsFn, HomeCard, HookError,
   HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused, LaunchWatch,
   ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
-  PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
-  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork, StatusHoldsFn,
-  SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest,
+  PlanRegistryFn, ReadingLimitsFn, RuleSegment, RunFilesRetentionFn, ScheduledBinding,
+  ScheduledRoundStart, ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork,
+  StatusHoldsFn, SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest,
   WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
@@ -233,6 +233,8 @@ pub struct RuntimeHooks {
   pub(crate) owner_dm: HookTable<OwnerDmFn>,
   /// The one worktree remover, which `runtime.tasks` registers.
   pub(crate) worktree_removals: HookTable<WorktreeRemovalFn>,
+  /// The one reader of the run files' retention, which `features/disk_sweep` registers.
+  pub(crate) run_files_retentions: HookTable<RunFilesRetentionFn>,
   /// The one session-path remover, which the session runtime registers when it exists.
   pub(crate) session_path_removals: HookTable<SessionPathRemovalFn>,
   /// The lifecycle of a backend type that registered none: one process per run.

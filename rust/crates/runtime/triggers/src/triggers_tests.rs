@@ -2754,6 +2754,30 @@ async fn fire_time_backstop_cancels_an_archived_target() {
 }
 
 #[tokio::test]
+async fn an_agent_archives_a_task_that_holds_only_a_trigger_and_the_trigger_never_fires() {
+  // An agent's archive reads the plan registry, which the shared fixture hooks register.
+  let home = tempfile::tempdir().expect("temporary home");
+  let mut hooks = RuntimeHooks::new();
+  charliebot_tasks::test_support::plan_registry::register(&mut hooks).expect("plan registry");
+  let features = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+  add_task_node(&features, SESSION_ID).await;
+  let manager = manager_over(&features);
+  let trigger = pending_trigger("synthetic-held-trigger", SESSION_ID, near_future(0), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save trigger");
+  let completion = Arc::clone(&tasks_over(&features).completion);
+  let authority = ArchiveAuthority::Agent { caller_task_id: "synthetic-parent".to_string() };
+  completion
+    .archive_subtree(SESSION_ID, Some("synthetic-archive"), "done", &[], &[], &authority)
+    .await
+    .expect("a pending trigger does not refuse an agent's archive");
+  assert_eq!(features.store.task_state(SESSION_ID).expect("task state"), "archived");
+  manager.wait_and_fire(trigger.clone(), false).await.expect("dormant trigger retires");
+  let fresh = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read cancelled trigger");
+  assert_eq!(fresh.status, TriggerStatus::Cancelled);
+  assert!(scheduled_inputs(&features).is_empty());
+}
+
+#[tokio::test]
 #[ignore = "integration"]
 async fn dormancy_watchdog_carries_its_reason_to_the_cancel_record() {
   let (_home, features) = feature_context();

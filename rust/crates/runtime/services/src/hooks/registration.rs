@@ -5,7 +5,7 @@ use super::contracts::{
   AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn,
   ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim,
   PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment,
-  ServeTransport, SessionPathRemovalFn, StatusHoldsFn, TemplateGlobalScope,
+  RunFilesRetentionFn, ServeTransport, SessionPathRemovalFn, StatusHoldsFn, TemplateGlobalScope,
   UsageResolverConstructor, WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
@@ -519,6 +519,16 @@ impl RuntimeHooks {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no worktree remover"))
+  }
+
+  /// The registration of the run files' retention reader (`features/disk_sweep`).
+  pub fn run_files_retention(&mut self, days: RunFilesRetentionFn) -> Result<(), HookError> {
+    self.run_files_retentions.insert_single("run_files_retention", days)
+  }
+
+  /// The days a closed session's run files last under `config`, or `None` while nothing removes them.
+  pub fn run_files_retention_days(&self, config: &CharlieBotConfig) -> Option<u64> {
+    self.run_files_retentions.values().next().and_then(|days| days(config))
   }
 
   /// The registration of the session-path remover (the usage package, through the server's registration list).

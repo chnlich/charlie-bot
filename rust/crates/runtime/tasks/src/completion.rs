@@ -32,6 +32,7 @@ use crate::initiator_notice;
 use crate::midturn_delivery;
 use crate::plan_close_gate;
 use crate::report_runs;
+use crate::unsaved_work;
 use crate::worker_processes;
 use crate::{
   archive_gate, listener_hold,
@@ -1155,8 +1156,12 @@ impl TaskCompletion {
       return Ok(None);
     }
     // The close fact holds the summary with its model lines, so a redelivered report reads no run log again.
-    let summary =
+    let mut summary =
       report_runs::close_summary(self.store(), session_id, evidence, outcome == "completed").await;
+    if outcome == "completed" {
+      summary =
+        unsaved_work::with_unsaved_work(&self.features, &meta, &evidence.run_ids, summary).await;
+    }
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(None);
     }
@@ -1967,7 +1972,13 @@ impl TaskCompletion {
       None => None,
     };
     let reported = outcome != SequenceCloseOutcome::Cancelled;
-    let summary = report_runs::close_summary(self.store(), session_id, evidence, reported).await;
+    let mut summary =
+      report_runs::close_summary(self.store(), session_id, evidence, reported).await;
+    if completing {
+      summary =
+        unsaved_work::with_unsaved_work(&self.features, &pre_meta, &evidence.run_ids, summary)
+          .await;
+    }
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
       if let Some(replay) = self.replay_close_request(session_id, request_id)? {

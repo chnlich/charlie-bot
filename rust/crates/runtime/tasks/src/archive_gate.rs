@@ -30,11 +30,7 @@ pub fn unfinished_work_blockers(
     if pending_count > 0 {
       blockers.push(format!("task {session_id} has a pending trigger"));
     }
-    let pending = dispatcher.pending_inputs(session_id)?;
-    if !pending.is_empty() {
-      blockers.push(dispatch::unprocessed_input_blocker(&pending));
-    }
-    blockers.extend(store.run_blockers(session_id)?.into_iter().map(|blocker| blocker.reason));
+    blockers.extend(input_and_run_blockers(store, dispatcher, session_id)?);
   }
   if subtree.len() > 1 {
     let descendants = subtree.iter().skip(1);
@@ -44,6 +40,21 @@ pub fn unfinished_work_blockers(
       }
     }
   }
+  Ok(blockers)
+}
+
+/// One session's queued input and running runs.
+fn input_and_run_blockers(
+  store: &Store,
+  dispatcher: &Dispatcher,
+  session_id: &str,
+) -> StoreResult<Vec<String>> {
+  let mut blockers = Vec::new();
+  let pending = dispatcher.pending_inputs(session_id)?;
+  if !pending.is_empty() {
+    blockers.push(dispatch::unprocessed_input_blocker(&pending));
+  }
+  blockers.extend(store.run_blockers(session_id)?.into_iter().map(|blocker| blocker.reason));
   Ok(blockers)
 }
 
@@ -160,9 +171,10 @@ pub async fn commit_gate(
 }
 
 /// The blockers of one archive commit, by who asks for it. The idle close takes the TTL commit gate, which reads
-/// `ttl_minutes`. An archive by another agent (`by_agent`) holds on the unfinished work of each open session of the
-/// subtree, so a close drops no waiting message; an open descendant alone does not hold it, since the close takes it
-/// along. The user's archive has no blockers here.
+/// `ttl_minutes`. An archive by another agent (`by_agent`) holds on the queued input and running runs of each open
+/// session of the subtree, so a close drops no waiting message. A pending trigger does not hold it, since the parent
+/// cannot cancel a child's trigger and the closed session's trigger never fires; nor does an open descendant, which the
+/// close takes along. The user's archive has no blockers here.
 pub async fn commit_gate_for(
   store: &Store,
   dispatcher: &Arc<Dispatcher>,
@@ -180,7 +192,7 @@ pub async fn commit_gate_for(
       if store.task_state(session_id)? != "open" {
         continue;
       }
-      let own = unfinished_work_blockers(store, dispatcher, std::slice::from_ref(session_id))?;
+      let own = input_and_run_blockers(store, dispatcher, session_id)?;
       blockers.extend(own.into_iter().map(|blocker| format!("{session_id}: {blocker}")));
     }
   }

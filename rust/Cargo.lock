@@ -1376,6 +1376,7 @@ dependencies = [
  "ignore",
  "jieba-rs",
  "libc",
+ "memchr",
  "nix",
  "regex",
  "reqwest 0.13.5",

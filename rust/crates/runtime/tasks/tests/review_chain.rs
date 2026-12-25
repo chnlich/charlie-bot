@@ -76,6 +76,27 @@ fn result_script(summary: &str) -> String {
   format!("printf '%s\\n' '{}'", serde_json::to_string(&event).expect("JSON event serializes"))
 }
 
+/// `result_script` after one call of the configured model, a model notice, and one call of the substitute.
+fn substituted_script(configured: &str, summary: &str) -> String {
+  let call = |model: &str, id: &str| json!({"type": "assistant", "message": {"model": model, "id": id, "content": []}});
+  let notice = json!({
+    "type": event_types::MODEL_FALLBACK_NOTICE,
+    event_types::CONFIGURED_MODEL: configured,
+    event_types::SERVED_MODELS: ["substitute-model"],
+  });
+  let events = [call(configured, "m1"), notice, call("substitute-model", "m2")];
+  let prints: Vec<String> =
+    events.iter().map(|event| format!("printf '%s\\n' '{event}'; ")).collect();
+  format!("{}{}", prints.concat(), result_script(summary))
+}
+
+/// The model line of a run that ran `substituted_script`.
+fn substituted_line(configured: &str) -> String {
+  format!(
+    "Model: substitute-model answered 1 of 2 calls (50%) in place of {configured} in the work run."
+  )
+}
+
 /// A script that answers its first call with `first` and each later call with `later`, counting its calls in
 /// `control_dir`.
 fn counted_result_script(control_dir: &Path, first: &str, later: &str) -> String {
@@ -1425,7 +1446,10 @@ async fn repo_less_implement_delivers_after_review_passes() -> anyhow::Result<()
 #[ignore = "integration"]
 async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow::Result<()> {
   let stack = Stack::start_with(
-    vec![script_option("fake", &result_script("implemented")), script_option("fake2", "exit 1")],
+    vec![
+      script_option("fake", &substituted_script("fake-model", "implemented")),
+      script_option("fake2", "exit 1"),
+    ],
     vec!["fake".to_string(), "fake2".to_string()],
   )
   .await?;
@@ -1460,6 +1484,7 @@ async fn repo_less_implement_review_failure_takes_the_failure_report() -> anyhow
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("blocked report has a summary")?;
+  assert!(summary.starts_with(&substituted_line("fake-model")), "{summary}");
   assert!(summary.contains("failed and no reviewer backend is selectable"), "{summary}");
   assert!(summary.contains("- fake2: failed reviewer"), "{summary}");
   assert!(summary.contains("- fake: writer backend; quota_error"), "{summary}");
@@ -4540,11 +4565,20 @@ async fn wait_for_conditions_check(
 #[ignore = "integration"]
 async fn a_listed_condition_that_mismatches_completes_the_script_run_with_the_check_ref()
 -> anyhow::Result<()> {
-  let (reports, check_id, stack) = script_run_checked_against(
-    LISTED_SPEC,
-    "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &substituted_script("fake-model", "scripts ran")),
+      script_option(
+        "fake2",
+        &result_script(
+          "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
+        ),
+      ),
+    ],
+    vec!["fake2".to_string()],
   )
   .await?;
+  let (reports, check_id) = script_run_checked_on(&stack, LISTED_SPEC).await?;
   let worker_id = reports[0]["child_session_id"].as_str().context("the report names its child")?;
   wait_for_task_state(&stack, worker_id, "completed").await?;
   let closes = stack
@@ -4556,7 +4590,8 @@ async fn a_listed_condition_that_mismatches_completes_the_script_run_with_the_ch
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "completed");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
-  assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
+  let lead = format!("CONDITIONS: mismatch\n{}\n", substituted_line("fake-model"));
+  assert!(summary.starts_with(&lead), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
   let refs = reports[0]["result_refs"].as_array().context("the report has refs")?;
   assert!(refs.contains(&json!("run:run-work")), "{refs:?}");

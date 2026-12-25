@@ -9,6 +9,7 @@ use crate::completion_evidence::RUN_REF_PREFIX;
 use crate::handoff::HandoffSource;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, success_report_held};
 use crate::master_run;
+use crate::model_share;
 use crate::refused_turn;
 use crate::spawner_backends;
 use anyhow::anyhow;
@@ -233,6 +234,14 @@ impl TaskExecutionAdapter {
       Some(summary) => summary.to_string(),
       None => self.worker_failure_summary(session_id, run).await?,
     };
+    let summary = model_share::with_model_lines(
+      &self.features.store,
+      session_id,
+      &summary,
+      result_refs,
+      deciding_run,
+    )
+    .await;
     let parent_epoch = self.features.store.prime_aggregator(parent_id).await?;
     let (report, report_created) = {
       let guard = self.features.store.control_lock().await;

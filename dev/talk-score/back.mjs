@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, oneShot, parseJson} from './lib.mjs';
-import {BACK_CASES, BACK_SESSIONS, BACK_GOAL, BACK_FRAME, guardPass, unknownPass} from './back-cases.mjs';
+import {BACK_CASES, BACK_SESSIONS, BACK_GOAL, BACK_FRAME, guardPass, unknownPass, newsMarks} from './back-cases.mjs';
 
 const args = process.argv.slice(2);
 function takeFlag(name, fallback) {
@@ -31,7 +31,8 @@ fs.writeFileSync(sysFile, SYSTEM);
 function userPrompt(item) {
   const sessions = BACK_SESSIONS.map((s) => JSON.stringify(Object.fromEntries(Object.entries(s).filter(([, v]) => v)), ));
   const conv = (item.prior || []).join('\n');
-  return `Time now: ${new Date().toISOString().slice(0, 16)}Z\n\nOpen sessions (most recently active first):\n${sessions.join('\n')}\n\nConversation so far (User: is him, Voice: is the voice):\n${conv}\nUser: ${item.msg}`;
+  const lines = [...(item.msg ? [`User: ${item.msg}`] : []), ...(item.news ? [item.news] : [])];
+  return `Time now: ${new Date().toISOString().slice(0, 16)}Z\n\nOpen sessions (most recently active first):\n${sessions.join('\n')}\n\nConversation so far (User: is him, Voice: is the voice):\n${conv}\n${lines.join('\n\n')}`;
 }
 
 const workdir = fs.mkdtempSync(path.join(OUT, 'back-work-'));
@@ -49,7 +50,11 @@ await Promise.all(Array.from({length: JOBS}, async () => {
       const raw = await oneShot(sysFile, taskFile, workdir);
       const answer = parseJson(raw);
       const record = {id: item.id, sample, ambiguous: Boolean(item.ambiguous), wallMs: Date.now() - t0, answer, raw: raw.slice(0, 4000)};
-      if (item.kind === 'guard') {
+      if (item.kind === 'news') {
+        const last = String((answer && answer.last) || '');
+        record.detail = {last, marks: newsMarks(item, last)};
+        record.pass = Object.values(record.detail.marks).every(Boolean);
+      } else if (item.kind === 'guard') {
         const sent = String((answer && answer.text) || '');
         const last = String((answer && answer.last) || '');
         const sure = Boolean(answer && answer.sure);

@@ -27,7 +27,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v11`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v12`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -96,6 +96,10 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   (`recited`: eight characters in a row of the prompt outside its sample lines; it reads the current prompt, so score
   a run before the prompt changes).
 
+- `v12` — among thirty listed things, two names that only sound like a listed one (飞鱼评测 / 私有评测题集, 星辰手册 /
+  新人手册), a listed name, and a contract the list only has a quote for: another item's progress is never given
+  without its own name.
+
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words
 or links in what it says, no repeated turns and no over-long turns, and the per-clip word coverage of outcome 1 —
@@ -126,4 +130,7 @@ tells him it waits for his click. `b29`–`b33`, `b35`–`b41`, `b46`–`b54` ar
 product no open session owns (the answer is `new`), two near sessions where the deliverable decides, and requests
 inside a longer remark or made clear only by earlier lines. `b34`, `b44`–`b45` stay ambiguous, counted apart.
 `b55`–`b56` ask about a name no session has; they pass when the turn says so and nothing else's progress stands in for it.
-`score.mjs` reports routing-right/total and guard-pass/total separately.
+`b57`–`b61` are news cases: the server's message of 35 invented waiting items lands. With a question of his
+open (`b57`–`b59`, one with its result arriving in the same turn) the last text answers it, names at most one item and
+gives no count of the rest; with no question open (`b60`), or when he asks for the rest (`b61`), it tells up to three.
+`score.mjs` reports routing-right/total, guard-pass/total and news-pass/total separately.

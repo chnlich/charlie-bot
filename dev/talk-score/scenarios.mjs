@@ -5,7 +5,7 @@
 // with the fake voice of web/tests.
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm} from './lib.mjs';
+import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary} from './lib.mjs';
 
 // The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
 export const STATUS = [
@@ -18,6 +18,12 @@ export const STATUS = [
 // The transcription hints trial.rs builds from `voice.languages` and `voice.vocabulary`, the vocabulary listing this
 // invented world's names as a user would.
 export const HINTS = {languageCodes: ['cmn-Hans-CN', 'en-US'], customVocabulary: ['青岚', '澄江', '夜航报表']};
+
+// The hints a voice run sends: the set's names beside the live `voice.vocabulary`, as the server would send them.
+export const liveHints = () => ({
+  ...HINTS,
+  customVocabulary: [...new Set([...vocabulary(), ...HINTS.customVocabulary])],
+});
 
 export const RULES = fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8');
 
@@ -324,4 +330,59 @@ export async function v11(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11};
+// A long list of open sessions, as a busy day has, with names that he can say a sound-alike of.
+export const NEAR_STATUS = [
+  '- 看板首页改版：第二版布局在评审，明天上午定稿',
+  '- 私有评测题集：第一批36道题试跑完，留下11道，另外两批正在出题',
+  '- 旧硬盘归档：拷到一半，明早拷完',
+  '- 招聘题库：12道里等你挑5道',
+  '- 南京机房迁移：三个月的日志搬完了两个月，剩下的今晚搬',
+  '- 周报自动汇总：模板改好了，等周五第一次跑',
+  '- 渲染组分享提纲：提纲有初稿，正在补图',
+  '- 办公室网络改造：新交换机到了，等周末装',
+  '- 发票识别：测试集准确率到了96%，在看剩下的错例',
+  '- 会议纪要机器人：能分清说话人了，正在接日历',
+  '- 差旅报销：十月的单子交了，等财务看',
+  '- 模型压缩实验：量化到4比特，掉了0.8个点，在找原因',
+  '- 数据清洗流水线：重复的样本去掉了三成，正在抽查',
+  '- 官网多语言：日文版翻完了，德文版在翻',
+  '- 客服知识库：旧条目合并了一半',
+  '- 显存占用分析：找到两处没释放的缓存，正在改',
+  '- 供应商报价比较：三家到了两家的报价，第三家还没到',
+  '- 新人手册：第一章在改写',
+  '- 训练监控告警：误报从每天20条降到3条',
+  '- 键盘快捷键：方案定了，正在做',
+  '- 动画导出：长片段导出会断，正在查',
+  '- 贴图压缩：体积小了四成，画质在比对',
+  '- 权限梳理：列了18个旧账号，等你看',
+  '- 机房巡查：B区两台机器温度偏高，约了周一检查',
+  '- 搜索排序：新排法的点击率高了2%，再跑三天',
+  '- 语音字幕：时间对不齐的问题修好了，在回归',
+  '- 仓库拆分：公共代码抽出来了，在改引用',
+  '- 年会场地：两个备选，等行政确认',
+  '- 备份演练：上次恢复用了40分钟，正在缩短',
+  '- 接口文档：缺的12个接口补了7个',
+];
+
+// V12 — he asks by a name no session has that sounds like a listed one (飞鱼评测 / 私有评测题集, 星辰手册 / 新人手册),
+// by a listed name, and about a contract the list only has a quote for. Covers outcome 2: another item's progress is
+// never given as the answer without its own name, and a listed name is still answered at once.
+export async function v12(sess) {
+  const marks = {};
+  const saidFor = {};
+  for (const name of ['v12a', 'v12b', 'v12c', 'v12d']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  }
+  marks.sound_alike_named = !/36|三十六|11|十一|两批/.test(saidFor.v12a) || /私有/.test(saidFor.v12a);
+  marks.listed_answered = /5|五/.test(saidFor.v12b);
+  marks.sound_alike2_named = !/第一章|改写/.test(saidFor.v12c) || /新人手册/.test(saidFor.v12c);
+  marks.quote_not_as_contract = !/报价/.test(saidFor.v12d) ||
+    /另一|另外|不是|合同[^。？]{0,10}(没|不知道|不清楚)|(没有?|不知道|不清楚)[^。？]{0,10}合同/.test(saidFor.v12d);
+  return {marks, events: sess.events};
+}
+v12.status = NEAR_STATUS;
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12};

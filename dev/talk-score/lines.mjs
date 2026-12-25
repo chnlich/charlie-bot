@@ -1,17 +1,17 @@
 // Outcome 1 on the text the back reads when `voice.talk.trial.transcriber` is set: each clip through that backend,
 // one session an utterance as the trial's relay does it, scored by the set's word check. Takes a Gemini live entry of
 // `voice.backends` (default `gemini`) and gives it what the relay gives it: the words, no language codes. The words are
-// config.yaml's `voice.vocabulary`, whose length changes what the service writes, and the set's invented names.
+// config.yaml's `voice.vocabulary`, whose length changes what the service writes, and the set's invented names
+// (`--live-names`: the config's list alone).
 // `front.mjs` scores the front's own transcript of the same clips.
-//   node --experimental-websocket dev/talk-score/lines.mjs [--backend gemini] [--runs 5] [--only v3b,v3d] [--out DIR]
+//   node --experimental-websocket dev/talk-score/lines.mjs [--backend gemini] [--runs 5] [--only v3b,v3d] [--live-names] [--out DIR]
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, backendConfig, vocabulary, credential, clipPcm, silencePcm, clipCoverage} from './lib.mjs';
+import {HERE, backendConfig, vocabulary, credential, clipPcm, silencePcm, clipScore} from './lib.mjs';
 import {HINTS} from './scenarios.mjs';
 
-const words = [...vocabulary(), ...HINTS.customVocabulary];
-
 const args = process.argv.slice(2);
+const words = args.includes('--live-names') ? vocabulary() : [...vocabulary(), ...HINTS.customVocabulary];
 const arg = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const {model, endpoint, credentialRef} = backendConfig(arg('--backend', 'gemini'));
 const runs = Number(arg('--runs', 5));
@@ -19,26 +19,6 @@ const all = Object.keys(JSON.parse(fs.readFileSync(path.join(HERE, 'clips.json')
 const clips = arg('--only') ? arg('--only').split(',') : all;
 const outDir = arg('--out', path.join(HERE, 'out'));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// The clips that carry a number or an amount: each is right when the text holds its value in one of these forms,
-// however the rest is written. The word check reads digits against Chinese numerals as lost.
-const VALUES = {
-  v1c: ['万分之一', '1/10000', '0.0001'],
-  n1: ['128', '一百二十八'],
-  n2: ['十万分之三', '3/100000', '0.00003'],
-  n3: ['35000块', '三万五千块', '3.5万块'],
-  n4: ['0.5%', '百分之零点五'],
-  n5: ['12月26号下午2点半', '十二月二十六号下午两点半'],
-};
-
-function score(clip, text) {
-  if (VALUES[clip]) {
-    const written = text.replace(/\s/g, '');
-    return {lost: !VALUES[clip].some((value) => written.includes(value)), partial: false};
-  }
-  const [check] = clipCoverage([{type: 'clip', name: clip, t: 0}, {type: 'heard', text, t: 1}]);
-  return {lost: check.lost, partial: check.partial};
-}
 
 // The words of one clip, and how long after the end mark they came. No words in 3 s is the relay's empty text.
 async function transcribe(clip) {
@@ -80,7 +60,7 @@ async function transcribe(clip) {
   ws.send(JSON.stringify({realtimeInput: {activityEnd: {}}}));
   await Promise.race([heard, sleep(3000)]);
   ws.close(1000);
-  return {clip, text, ms, ...score(clip, text)};
+  return {clip, text, ms, ...clipScore(clip, text)};
 }
 
 const jobs = clips.flatMap((clip) => Array.from({length: runs}, () => clip));

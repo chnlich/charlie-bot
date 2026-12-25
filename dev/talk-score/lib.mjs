@@ -484,3 +484,24 @@ export class VoiceSession {
     this.ended = true;
   }
 }
+
+// The clips that carry a number or an amount: each is right when the text holds its value in one of these forms,
+// however the rest is written. The word check reads digits against Chinese numerals as lost.
+const VALUES = {
+  v1c: ['万分之一', '1/10000', '0.0001'],
+  n1: ['128', '一百二十八'],
+  n2: ['十万分之三', '3/100000', '0.00003'],
+  n3: ['35000块', '三万五千块', '3.5万块'],
+  n4: ['0.5%', '百分之零点五'],
+  n5: ['12月26号下午2点半', '十二月二十六号下午两点半'],
+};
+
+// Whether `text` lost or partly lost the words of `clip`.
+export function clipScore(clip, text) {
+  if (VALUES[clip]) {
+    const written = text.replace(/\s/g, '');
+    return {lost: !VALUES[clip].some((value) => written.includes(value)), partial: false};
+  }
+  const [check] = clipCoverage([{type: 'clip', name: clip, t: 0}, {type: 'heard', text, t: 1}]);
+  return {lost: check.lost, partial: check.partial};
+}

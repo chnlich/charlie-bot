@@ -98,7 +98,8 @@ function buildSessionActionElements() {
 }
 
 function makeSession(id, name, overrides = {}) {
-  return makeSessionMeta(id, {name, ...overrides});
+  // Viewed just now, so the quiet fold leaves these rows to the group limit.
+  return makeSessionMeta(id, {name, last_viewed_at: new Date().toISOString(), ...overrides});
 }
 
 // The grouped-sidebar fixture: a session-list nav element wired into the

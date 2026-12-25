@@ -259,6 +259,25 @@ async fn mark_unread_notifies_once_when_the_flag_flips() {
 }
 
 #[tokio::test]
+async fn a_view_stores_its_time_and_leaves_activity_time_and_unread_alone() {
+  let (_home, store) = make_test_store();
+  write_test_session(&store, "synthetic");
+  store.mark_unread("synthetic").await.unwrap();
+  let before = store.get_session("synthetic").await.unwrap().unwrap();
+  assert_eq!(before.last_viewed_at, None);
+
+  let viewed = store.record_viewed("synthetic").await.unwrap().unwrap();
+  assert!(viewed.last_viewed_at.is_some());
+  assert_eq!(viewed.updated_at, before.updated_at);
+  assert!(viewed.has_unread, "a view does not clear unread content");
+
+  let reopened = open_test_store(_home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
+  let meta = reopened.get_session("synthetic").await.unwrap().unwrap();
+  assert_eq!(meta.last_viewed_at, viewed.last_viewed_at);
+  assert!(store.record_viewed("missing").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn mark_read_seen_stores_the_position_and_broadcasts_only_the_flag_flip() {
   let (_home, store) = make_test_store();
   write_test_session(&store, "synthetic");

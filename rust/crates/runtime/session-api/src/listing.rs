@@ -821,7 +821,7 @@ pub(crate) fn search_columns_text(
       .as_object_mut()
       .expect("a listing row is an object")
       .retain(|field, _| SEARCH_FIELDS.contains(&field.as_str()) || field == TASK_STATE);
-    compact_page_fields(&mut value, row.meta.updated_at);
+    compact_page_fields(&mut value, &row.meta);
     texts.push(Arc::new(PageRowText::of(value)));
   }
   let mut columns = SEARCH_FIELDS.to_vec();

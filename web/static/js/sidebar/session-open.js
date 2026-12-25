@@ -310,6 +310,7 @@ function landSwitch(sessionId, fromSessionId, gen, switchStartedAt, screen, user
   const dotShown = ownUnread(sessionId);
   if (userStarted) recordUnreadFact(sessionId, false);
   refreshSessionIndicator(sessionId);
+  Sidebar.noteSessionOpened?.(sessionId, userStarted);
   beginCatchUp({
     sessionId,
     storedPosition: screen.data.event_count,

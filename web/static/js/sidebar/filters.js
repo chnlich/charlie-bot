@@ -195,6 +195,7 @@ function keepCurrentUnread(row, requestSeq) {
 
 function paintListing({rows, listing, stored}, filter, options = {}) {
   if (stored) document.dispatchEvent(new CustomEvent('charliebot:stored-list'));
+  Sidebar.noteQuietListingRefresh?.();
   renderSessionList(rows, filter, listing ? {...options, listing} : options);
 }
 
@@ -389,6 +390,7 @@ function restoreSidebarFromUrl() {
     if (INITIAL_LOAD_ERRORS.length) {
       renderSidebarLoadErrors(INITIAL_LOAD_ERRORS);
     } else {
+      Sidebar.noteQuietListingRefresh?.();
       renderSessionList(initialSessions, 'all', {listing: pageScreen()});
       // The Workspace badges load on their own so the first paint never waits
       // for them; the repaint discards itself when the view has moved on. A
@@ -672,6 +674,8 @@ async function toggleSessionStar(id, currentlyStarred) {
   try {
     const res = await fetch(`/api/sessions/${id}/${endpoint}`, { method: 'POST' });
     if (!res.ok) throw new Error(await refusalDetail(res, 'Star failed'));
+    // The quiet fold reads the stored row's star, so a landed toggle feeds it.
+    Sidebar.noteSessionStarred?.(id, !currentlyStarred);
     // If viewing starred filter and we just unstarred, remove from list
     if (currentFilter === 'starred' && currentlyStarred) {
       switchSidebarFilter(currentFilter);

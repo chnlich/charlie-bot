@@ -62,6 +62,7 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
     .route(api::SESSIONS_GROUPS_RENAME_PATH, post_only(rename_group))
     .route(api::SESSIONS_GROUPS_DELETE_PATH, post_only(delete_group))
     .route(api::SESSION_READ_PATH, post_only(mark_session_read))
+    .route(api::SESSION_VIEW_PATH, post_only(record_session_view))
     .route(api::SESSION_STAR_PATH, post_only(star_session))
     .route(api::SESSION_UNSTAR_PATH, post_only(unstar_session))
     .route(api::SESSION_GROUP_PATH, post_only(set_session_group))
@@ -160,6 +161,19 @@ async fn mark_session_read(
       ),
       Err(error) => task_http_error(error),
     },
+    Ok(None) => session_not_found(),
+    Err(error) => task_http_error(error),
+  }
+}
+
+/// The page reports the user opened the session, or left one that stayed open: the sidebar's quiet fold reads
+/// the stamp as its "last view" input. The write touches `last_viewed_at` alone.
+async fn record_session_view(
+  State(features): State<Arc<FeatureContext>>,
+  AxumPath(session_id): AxumPath<String>,
+) -> Response {
+  match features.store.record_viewed(&session_id).await {
+    Ok(Some(_)) => responses::fast_json(StatusCode::OK, &json!({"session_id": session_id})),
     Ok(None) => session_not_found(),
     Err(error) => task_http_error(error),
   }

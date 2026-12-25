@@ -283,12 +283,14 @@ function recordUnreadFact(sessionId, hasUnread) {
   stampFactSeq('unread', sessionId);
   if (hasUnread && sessionId === SESSION_ID) oweDisplayedRead(sessionId, null);
   if (!hasUnread) dropOwedReadFor(sessionId);
+  Sidebar.queueQuietRecheck?.();
 }
 
 // The waiting fact: the session stores at least one Waiting on you item that is not marked done.
 function recordWaitingFact(sessionId, hasWaiting) {
   sessionWaiting[sessionId] = !!hasWaiting;
   stampFactSeq('waiting', sessionId);
+  Sidebar.queueQuietRecheck?.();
 }
 
 // The activity fact: the row's own state (idle | thinking | worker_only | waiting). Only the fact writers below set it.
@@ -538,6 +540,11 @@ function effectiveIndicatorState(sid) {
 // subtree mark is the subtree's. One row's own unread outranks its subtree's.
 function ownUnread(sid) {
   return !!sessionUnread[sid];
+}
+
+// The same split for the waiting mark: the row's own Waiting on you fact.
+function ownWaiting(sid) {
+  return !!sessionWaiting[sid];
 }
 
 function paintSessionIndicator(sid) {
@@ -794,6 +801,7 @@ const API = {
   refreshTreeIndicators,
   effectiveIndicatorState,
   ownUnread,
+  ownWaiting,
   subtreeUnread,
   markSessionRead,
   setSessionPendingTriggerIndicator,

@@ -622,18 +622,52 @@ async fn a_page_row_omits_the_falsy_fields_and_keeps_the_rest() {
   );
 }
 
+/// The full listing and the first screen both carry a viewed row's view time, which the sidebar's quiet fold reads.
+#[tokio::test]
+async fn the_full_and_first_screen_listings_carry_a_rows_view_time() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  crate::test_support::create_node(&features.store, "viewed-row", None, TaskProfile::Manager).await;
+  let page = active_page_rows(&features.store, &features.hooks).unwrap();
+  let id = page.rows[0].id.clone();
+  let viewed = features.store.record_viewed(&id).await.unwrap().unwrap();
+  let minute = viewed.last_viewed_at.unwrap().into_inner().unix_timestamp().div_euclid(60);
+  let page = active_page_rows(&features.store, &features.hooks).unwrap();
+
+  for scope in [PageRowsScope::EveryRow, PageRowsScope::FirstScreen { active: None }] {
+    let text = page_json_text(
+      &features.store,
+      &page,
+      None,
+      scope,
+      &PageRowsMemo::default(),
+      PAGE_PROJECTION,
+      RowSchema::Page,
+      None,
+    )
+    .unwrap();
+    assert_eq!(page_rows_of(text.as_str())[0]["last_viewed_at"], json!(minute));
+  }
+}
+
 /// The page's own form of a row's time and defaults.
 #[test]
 fn a_page_row_time_is_epoch_minutes_and_an_idle_work_state_stays_out() {
   let updated_at = UtcDateTime::parse("2026-03-19T23:54:31Z").unwrap();
+  let mut meta = SessionMetadata::new("synthetic", "row", TaskProfile::Manager);
+  meta.updated_at = updated_at;
+  meta.created_at = updated_at;
   let mut row = json!({"id": "synthetic", "status": "active", "work_state": "idle"});
 
-  compact_page_fields(&mut row, updated_at);
+  compact_page_fields(&mut row, &meta);
 
-  assert_eq!(row, json!({"id": "synthetic", "updated_at": 29_566_074_i64}));
+  assert_eq!(
+    row,
+    json!({"id": "synthetic", "updated_at": 29_566_074_i64, "created_at": 29_566_074_i64})
+  );
 
   let mut moving = json!({"id": "synthetic", "status": "active", "work_state": "waiting"});
-  compact_page_fields(&mut moving, updated_at);
+  compact_page_fields(&mut moving, &meta);
   assert_eq!(
     moving["work_state"],
     json!("waiting"),

@@ -53,6 +53,7 @@ function loadFullListing(key) {
       if (currentFilter !== 'all' || groupsState.searchListPainted) return;
       const sessions = Sidebar.expandSessionColumns(payload);
       applyListingFacts(sessions, requestSeq);
+      Sidebar.noteQuietListingRefresh?.();
       renderSessionList(sessions, 'all',
         {workspaceBadges: groupsState.lastGroupedRenderArgs ? groupsState.lastGroupedRenderArgs.workspaceBadges : ''});
     })
@@ -74,6 +75,22 @@ function paintWorkspaceBadges(workspaceBadges) {
   if (!groupsState.lastGroupedRenderArgs || groupsState.lastGroupedRenderArgs.filter !== 'all') return;
   renderSessionList(groupsState.lastGroupedRenderArgs.sessions, 'all', {workspaceBadges, listing: groupsState.lastGroupedRenderArgs.listing});
 }
+
+// The quiet fold loads first and takes its inputs here (quiet-fold.js).
+Sidebar.bindQuietFold?.({
+  ownUnread: (sid) => Sidebar.ownUnread(sid),
+  ownWaiting: (sid) => Sidebar.ownWaiting(sid),
+  buildSessionTree: (sessions) => buildSessionTree(sessions),
+  paintedList: () => {
+    const args = groupsState.lastGroupedRenderArgs;
+    const onScreen = args && args.filter === 'all' && currentFilter === 'all' && !groupsState.searchListPainted;
+    return onScreen ? args : null;
+  },
+  repaint: () => {
+    const args = groupsState.lastGroupedRenderArgs;
+    renderSessionList(args.sessions, 'all', {workspaceBadges: args.workspaceBadges, listing: args.listing});
+  },
+});
 
 // The repaint draws the last paint only where the search box agrees with it: a search paint into a non-empty box, any
 // other paint into an empty one. The search note paints over a Workspace paint, so a repaint during the note draws
@@ -122,6 +139,11 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
   const {roots, childrenOf, parentOf} = buildSessionTree(sessions);
   recordTreeShape(childrenOf, parentOf, isTreeNodeExpanded);
   revealActiveSessionOnce(parentOf);
+  // The Workspace's quiet fold: managers untouched for a day hide behind a
+  // Show N quiet line. Other views paint every row.
+  const quietIds = filter === 'all' && typeof Sidebar.quietFoldIds === 'function'
+    ? Sidebar.quietFoldIds(sessions, childrenOf, parentOf)
+    : null;
   // The active session's root controls visibility for its whole subtree.
   let activeRootId = SESSION_ID;
   while (activeRootId && parentOf.has(activeRootId)) activeRootId = parentOf.get(activeRootId);
@@ -147,13 +169,22 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
     // preview's floor the height fits fewer rows than the floor paints (a closed phone drawer reports
     // no height at all). The floor keeps its rows, and the open row joins them still.
     const previewRoots =
-      groupSessions.filter((root) => !groupPreviewLimitExemptions.some((predicate) => predicate(root)));
+      groupSessions.filter((root) => !groupPreviewLimitExemptions.some((predicate) => predicate(root))
+        && !(quietIds && quietIds.has(root.id)));
     const openRootRank = previewRoots.findIndex((root) => root.id === activeRootId);
     const previewRows = openRootRank >= previewLimit && previewLimit > GROUP_SESSION_PREVIEW_MIN
       ? previewLimit - 1
       : previewLimit;
     let previewRank = 0;
-    const groupRows = groupSessions.map((s) => {
+    const groupRows = [];
+    const quietRows = [];
+    for (const s of groupSessions) {
+      // A quiet root takes no rank in the preview: it folds behind the quiet
+      // line, or behind Show all when the group already shows one.
+      if (quietIds && quietIds.has(s.id)) {
+        quietRows.push(s);
+        continue;
+      }
       // An exempt root always shows and takes no rank, so the limit counts
       // only the other roots. Those past it are the extra rows.
       const exempt = groupPreviewLimitExemptions.some((predicate) => predicate(s));
@@ -161,11 +192,11 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
       if (!exempt) previewRank += 1;
       // The open session's root never hides, since a hidden root hides its subtree.
       const isHideable = !exempt && !inPreview && s.id !== activeRootId;
-      return {
+      groupRows.push({
         session: s,
         options: groupLimitItemOptions(key, isHideable, isLimitExpanded),
-      };
-    });
+      });
+    }
 
     // The open session's row is never hidden by the limit. A row past the
     // preview would otherwise render after the toggle, so the control that
@@ -196,6 +227,19 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
         ${cbIcon('settings', 12, 'block')}
       </button>` : '';
 
+    // A partial listing whose rows all fit the preview has no hidden row to stand the toggle at. The toggle
+    // stands after the rows it fetches, and the click loads the full listing. A page that carries rows past the
+    // preview already placed it in front of them. The counts keep every row, quiet ones included.
+    const groupRowCount = countTreeRows(groupSessions, childrenOf);
+    const groupCount = listing && listing.counts && Object.prototype.hasOwnProperty.call(listing.counts, key)
+      ? listing.counts[key]
+      : groupRowCount;
+    const fetchesMore = groupCount > groupRowCount;
+    // A group that shows a Show all line takes its quiet roots behind that
+    // line, with no second one; the rest fold behind Show N quiet.
+    const showAllLine = groupRows.some((row) => row.options.extraClass)
+      || !!(listing && listing.partial && fetchesMore);
+
     // The limit toggle sits in front of the first row it hides. Expanding then
     // leaves Show less where the reader clicked it, not below every extra row.
     let limitTogglePlaced = false;
@@ -209,17 +253,10 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
         session,
         filter,
         {...rowOptions, staticTime: !!options.staticTime, groupHeader: key},
-        childrenOf
+        childrenOf,
+        quietIds
       );
-    }).join('');
-    // A partial listing whose rows all fit the preview has no hidden row to stand the toggle at. The toggle
-    // stands after the rows it fetches, and the click loads the full listing. A page that carries rows past the
-    // preview already placed it in front of them.
-    const groupRowCount = countTreeRows(groupSessions, childrenOf);
-    const groupCount = listing && listing.counts && Object.prototype.hasOwnProperty.call(listing.counts, key)
-      ? listing.counts[key]
-      : groupRowCount;
-    const fetchesMore = groupCount > groupRowCount;
+    }).join('') + quietSectionHtml(key, quietRows, filter, options, childrenOf, quietIds, showAllLine, isLimitExpanded);
 
     // The header row sits on slate-850. The count is 12 px text there, so it takes slate-400 (6.3:1).
     // slate-500 holds 3.4:1, under the 4.5:1 floor. The chevron and the hover actions are icons, which
@@ -246,6 +283,20 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
   if (typeof Sidebar.refreshTreeIndicators === 'function') Sidebar.refreshTreeIndicators();
   updateRelativeTimes();
 }
+// A group's quiet roots after its visible rows: behind the Show all line when
+// the group shows one — they take its hide and reveal with its extras — else
+// behind their own Show N quiet line.
+function quietSectionHtml(key, quietRows, filter, options, childrenOf, quietIds, showAllLine, isLimitExpanded) {
+  if (!quietRows.length) return '';
+  const paint = (extra) => quietRows.map(s => renderSessionTree(s, filter,
+    {...extra, staticTime: !!options.staticTime, groupHeader: key}, childrenOf, quietIds)).join('');
+  if (showAllLine) return paint(groupLimitItemOptions(key, true, isLimitExpanded));
+  const scope = 'g:' + key;
+  const expanded = Sidebar.isQuietFoldExpanded(scope);
+  return Sidebar.renderQuietFoldToggle(scope, quietRows.length, expanded)
+    + paint(Sidebar.quietFoldItemOptions(scope));
+}
+
 // The row's one line: the date, the model label, then the row's notes (the listener's note). styles.css states the
 // order in which they give way on a short line. The time item's title is the full date and clock. The line sits on
 // slate-850, where slate-500 holds about 3.4:1; slate-400 is still quieter than the name and holds about 6.3:1. The
@@ -375,7 +426,7 @@ function renderWorkerClosedIcon(s) {
 // Every row rendered here receives treeChildCount, 0 for a leaf. Its presence
 // is the one marker that tells a row renderer a tree row from a flat one.
 // The flat paints (search results) pass none.
-function renderSessionTree(s, filter, options, childrenOf) {
+function renderSessionTree(s, filter, options, childrenOf, quietIds = null) {
   const children = childrenOf.get(s.id) || [];
   const treeNonWorkerChildCount = children.filter(child => child.profile !== 'worker').length;
   const row = renderSessionItem(s, filter, {
@@ -387,9 +438,23 @@ function renderSessionTree(s, filter, options, childrenOf) {
   const wrapClass = ['tree-subtree', options.extraClass || ''].filter(Boolean).join(' ');
   const wrapAttrs = options.extraAttrs ? ' ' + options.extraAttrs : '';
   const hiddenClass = treeExpandedNodes.has(s.id) ? '' : ' hidden';
+  // Quiet children fold behind their own Show N quiet line after the visible
+  // ones; the counts above already hold every child.
+  const visibleChildren = quietIds ? children.filter(c => !quietIds.has(c.id)) : children;
+  const quietChildren = quietIds ? children.filter(c => quietIds.has(c.id)) : [];
+  const childItems = visibleChildren.map(c => renderSessionTree(
+    c, filter, {groupHeader: options.groupHeader}, childrenOf, quietIds)).join('');
+  let quietItems = '';
+  if (quietChildren.length) {
+    const scope = 'n:' + s.id;
+    const expanded = Sidebar.isQuietFoldExpanded(scope);
+    quietItems = Sidebar.renderQuietFoldToggle(scope, quietChildren.length, expanded)
+      + quietChildren.map(c => renderSessionTree(c, filter,
+        {...Sidebar.quietFoldItemOptions(scope), groupHeader: options.groupHeader}, childrenOf, quietIds)).join('');
+  }
   return `${row}<div class="${wrapClass}"${wrapAttrs}>
     <div class="tree-children ml-4 pl-1.5 mt-0.5 border-l border-slate-600${hiddenClass}" data-tree-children="${s.id}">
-      ${children.map(c => renderSessionTree(c, filter, {groupHeader: options.groupHeader}, childrenOf)).join('')}
+      ${childItems}${quietItems}
     </div>
   </div>`;
 }

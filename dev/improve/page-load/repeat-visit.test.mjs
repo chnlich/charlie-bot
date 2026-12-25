@@ -59,9 +59,12 @@ test('the chat page settles in the cold, warm and repeat-visit classes, in the m
 
   const { pages } = JSON.parse(fs.readFileSync(path.join(outDir, `pageloads-${LABEL}.json`), 'utf8'));
   const chat = pages.chat;
+  const paints = JSON.parse(fs.readFileSync(path.join(outDir, `newest-message-${LABEL}.json`), 'utf8'));
   const classes = [['cold', SAMPLES.cold], ['warm', SAMPLES.warm], ['repeat', SAMPLES.repeat]];
   for (const [kind, count] of classes) {
     const { reps } = chat[kind];
+    assert.equal(paints[kind].samples.length, count);
+    assert.ok(paints[kind].samples.every((ms) => Number.isFinite(ms) && ms > 0));
     assert.equal(reps.length, count, `the ${kind} class has ${reps.length} samples, not ${count}`);
     for (const rep of reps) {
       assert.ok(Number.isFinite(rep.interval_ms) && rep.interval_ms > 0, `the ${kind} interval is ${rep.interval_ms}`);

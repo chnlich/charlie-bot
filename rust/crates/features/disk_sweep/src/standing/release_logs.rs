@@ -1,15 +1,20 @@
 //! The `release_logs` class: the entries of its log roots, such as `$CHARLIEBOT_HOME/logs/release`. A log is named
 //! `<release>-<stamp>`, and its release is the name before the last `-`. The class keeps the logs of the `current`
 //! release and of its rollback, and the `keep_newest` newest entries of each root whatever their age. The rollback is
-//! the release just older than `current` in the newest-first order of the release root. The class reads the release
+//! the release just older than `current` in the newest-first order of the installed releases in the release root. The class reads the release
 //! root and never changes it: release builds belong to the release program.
 //!
 //! Any other log whose tree has been unchanged past the age line is a candidate.
+//!
+//! The profile home holds its own log root, so a protected path that is the home itself does not refuse a log there.
+//! Every other protected path still refuses an entry it overlaps.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use charliebot_core::home::release_logs_dir;
 use charliebot_core::paths;
 
 use super::age::{self, TreeScan};
@@ -19,8 +24,13 @@ use super::roots::{Child, Vanished, children_of, expanded};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
+use crate::realpath_memo::RealpathMemo;
 
 const CLASS: ClassName = ClassName::ReleaseLogs;
+
+/// The binary that an installed release holds. The release program removes it from an old version whose text files it
+/// keeps, so a release directory without it is no release.
+const SERVER_BINARY: &str = "charliebot-server";
 
 /// The candidates of the class: each log of each root that is not kept by rank or by release, and is unchanged past
 /// the age line.
@@ -41,7 +51,8 @@ pub(super) fn select(
       continue;
     };
     let real_root = paths::realpath(&root);
-    let Some(logs) = logs_newest_first(children, &real_root, protected, deadline)? else {
+    let Some(logs) = logs_newest_first(children, &real_root, protected, &inputs.home, deadline)?
+    else {
       return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
     };
     let ranked_logs = logs.into_iter().enumerate();
@@ -76,6 +87,21 @@ struct Log {
   scan: TreeScan,
 }
 
+/// The entry check of a release log, used by the selection and by the delete stage. For the log root of the profile
+/// home `home`, the home's own path is left out of the protected paths the entry is checked against.
+pub(super) fn check_entry(
+  real_root: &Path,
+  entry: &Path,
+  protected: &[PathBuf],
+  home: &Path,
+  parents: Option<&RealpathMemo>,
+) -> Result<PathBuf> {
+  let real_home = paths::realpath(&expanded(home));
+  let is_home_logs = real_root == paths::realpath(&release_logs_dir(&real_home));
+  let applying = protected.iter().filter(|path| !(is_home_logs && **path == real_home));
+  guards::check_entry(real_root, entry, applying, parents)
+}
+
 /// The entries of a log root, newest first by their trees' newest change. Each entry's guards run first, so an entry
 /// that resolves outside the root fails the run. A symbolic link is not a log and is left out. `None` when the deadline
 /// passed before the last entry.
@@ -83,6 +109,7 @@ fn logs_newest_first(
   children: Vec<Child>,
   real_root: &Path,
   protected: &[PathBuf],
+  home: &Path,
   deadline: &Deadline,
 ) -> Result<Option<Vec<Log>>> {
   let mut logs = Vec::new();
@@ -90,7 +117,7 @@ fn logs_newest_first(
     if deadline.expired() {
       return Ok(None);
     }
-    let own = guards::check_entry(real_root, &child.path, protected, None)?;
+    let own = check_entry(real_root, &child.path, protected, home, None)?;
     if child.metadata.file_type().is_symlink() {
       continue;
     }
@@ -125,7 +152,7 @@ fn current_and_rollback(releases: &Path) -> Result<(String, Option<String>)> {
     .with_context(|| format!("release root {} is missing", releases.display()))?;
   let mut by_newest = Vec::new();
   for child in children {
-    if !child.metadata.is_dir() {
+    if !child.metadata.is_dir() || !holds_server_binary(&child.path)? {
       continue;
     }
     by_newest.push((age::mtime_nanos(&child.metadata), release_name(&child.path)?));
@@ -141,6 +168,19 @@ fn current_and_rollback(releases: &Path) -> Result<(String, Option<String>)> {
     }
   };
   Ok((current, rollback))
+}
+
+/// Whether the release directory `dir`, which the listing named, is an installed release.
+fn holds_server_binary(dir: &Path) -> Result<bool> {
+  let binary = dir.join(SERVER_BINARY);
+  match fs::symlink_metadata(&binary) {
+    Ok(metadata) => Ok(metadata.is_file()),
+    Err(error) if error.kind() == ErrorKind::NotFound => {
+      observed::require(dir)?;
+      Ok(false)
+    }
+    Err(error) => Err(error).with_context(|| format!("inspecting {}", binary.display())),
+  }
 }
 
 /// The name of a release directory.

@@ -1083,7 +1083,11 @@ fn server_log_retention_keeps_the_window_and_the_newest_passing_switch_record() 
   for (name, line, days) in [
     ("switch_20261001_000000", "switch: preflight passed: an older record\n", 30),
     ("switch_20261005_000000", "switch: preflight passed: the prior switch\n", 20),
-    ("switch_20261006_000000", "switch: preflight refused\n", 15),
+    (
+      "switch_20261006_000000",
+      "switch: preflight passed: x\nswitch: preflight failed: disk check failed before the stop\n",
+      15,
+    ),
     ("switch_20261007_000000", "switch: preflight refused\n", 13),
   ] {
     write_aged(&logs.join(format!("{name}.log")), line, days);

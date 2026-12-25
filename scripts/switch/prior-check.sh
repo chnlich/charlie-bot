@@ -3,7 +3,8 @@
 # APPROVE_UNACCOUNTED_RUNS) and calls its helper, home_helper, own_failure, log and fail.
 #
 # Check A (the prior switch accounted for every run): the prior switch is the newest switch record under
-# CHARLIEBOT_LOG_DIR whose preflight passed, the switch that last moved the server. Each run in its
+# CHARLIEBOT_LOG_DIR whose preflight passed, the switch that last moved the server; a record that the disk check before
+# the stop then refused moved nothing and is skipped. Each run in its
 # `.runs` file must be reattached on a server that started after the stop: a task_recovery_resume record for
 # it in that server's log, which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the
 # two apply one rule: a refusal, an error or a quota end after the resume does not un-account a reattached run, whatever
@@ -28,11 +29,13 @@
 # `--approve-unaccounted-runs` is the only override: pass it once the user approves the restart over the named runs.
 
 # prior_switch_log: the newest switch record under LOG_DIR whose preflight passed, the record of the switch that
-# last moved the server. A refused switch moves nothing, so its record is skipped. Prints the record's path.
+# last moved the server. A refused switch moves nothing, so its record is skipped, also when the disk check before the
+# stop refused it after its preflight passed. Prints the record's path.
 prior_switch_log() {
   local log
   while IFS= read -r log; do
-    if grep -Fq "switch: preflight passed: " "$log"; then
+    if grep -Fq "switch: preflight passed: " "$log" \
+      && ! grep -Fq "switch: preflight failed: disk check failed before the stop" "$log"; then
       echo "$log"
       return 0
     fi

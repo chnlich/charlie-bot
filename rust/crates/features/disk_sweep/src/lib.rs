@@ -9,7 +9,6 @@ mod mention_index;
 mod process;
 mod realpath_memo;
 mod references;
-pub mod release_retention;
 pub mod standing;
 pub mod sweep;
 

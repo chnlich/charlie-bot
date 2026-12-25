@@ -1,5 +1,5 @@
 //! The switch's disk preflight (scripts/switch-server.sh) waits a bounded time for a quiet root disk. Its error
-//! names the heaviest readers. Per-session read records cover the reads around a switch.
+//! names the heaviest readers.
 //!
 //! The tests inject the disk-rate sampler by replacing `disk_read_rate_mb`. They read their cgroup and process
 //! accounting from the world's fake cgroup and proc roots, so no test depends on the live disk.
@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use super::drain_line;
 use super::world::{self, World};
 
 /// A sampler that answers each sample from `rates`, in order, and repeats the last value.
@@ -15,6 +16,7 @@ fn sequence_sampler(world: &World, rates: &[u64]) -> String {
   let values = rates.iter().map(|rate| rate.to_string()).collect::<Vec<_>>().join(" ");
   format!(
     r#"disk_read_rate_mb() {{
+  [ "$OLD_STOPPED" = 0 ] || return 1
   local n=0
   [ -f {counter} ] && n=$(cat {counter})
   n=$((n + 1))
@@ -157,28 +159,6 @@ fn test_session_rbytes_table_names_a_missing_io_stat_and_reads_proc_instead() {
   assert!(!run.stdout.contains("charliebot-sess-bbbb\tio.stat\t0"), "{}", run.describe());
 }
 
-#[test]
-#[ignore = "integration"]
-fn test_switch_records_session_reads_before_the_stop_and_after_the_new_server_is_ready() {
-  let mut world = World::new();
-  world.write_session_cgroup("charliebot-sess-cccc", 4096);
-  let pid = world.spawn_live();
-
-  let run = world.switch_forward(pid, "", ":");
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let logged = world.report(&run);
-  let before =
-    "session reads before the old server stops: charliebot-sess-cccc 4096 bytes from io.stat";
-  let after =
-    "session reads after the new server is ready: charliebot-sess-cccc 4096 bytes from io.stat";
-  assert!(logged.contains(before), "{logged}");
-  assert!(logged.contains(after), "{logged}");
-  let stopped = logged.find("old server stopped").unwrap_or_else(|| panic!("{logged}"));
-  assert!(logged.find(before).expect("the before record") < stopped, "{logged}");
-  assert!(stopped < logged.find(after).expect("the after record"), "{logged}");
-}
-
 /// A sampler's exit code reaches the preflight: a sampler that cannot read the disk fails it instead of waiting.
 #[test]
 #[ignore = "integration"]
@@ -286,4 +266,59 @@ fn test_session_rbytes_table_fails_when_the_cgroup_root_is_missing() {
     missing.display()
   );
   assert!(run.stdout.contains(&row), "{}", run.describe());
+}
+
+// ---- the last sample before the old server stops ------------------------------------------------------------------
+
+/// The fake io-pressure file the pre-stop sample reads, under the world's proc root.
+fn write_io_pressure(world: &World, some_avg60: u32) {
+  let dir = world.proc.join("pressure");
+  fs::create_dir_all(&dir).expect("the pressure directory");
+  let text = format!(
+    "some avg10=0.00 avg60={some_avg60}.00 avg300=0.00 total=0\n\
+     full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+  );
+  fs::write(dir.join("io"), text).expect("the fake pressure.io");
+}
+
+/// The first sample passes. The second must hold the stop until the third sample clears.
+#[test]
+#[ignore = "integration"]
+fn test_busy_disk_after_preflight_holds_the_stop() {
+  let mut world = World::new();
+  world.seed_live_run("run-rate", Some("claude-opus"));
+  world.record_outcome("run-rate", "success");
+  world.disk_stub = sequence_sampler(&world, &[3, 100, 5]);
+  world.disk_stub.push_str("wait_for_quiet_disk || exit 9\n");
+  let run = world.switch_forward(world.live[0].id(), &drain_line("run-rate"), ":");
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(fs::read_to_string(world.root().join("disk-samples")).unwrap().trim(), "3");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_pressure_at_the_limit_after_a_quiet_sample_leaves_the_server_running() {
+  let mut world = World::new();
+  world.seed_live_run("run-pressure", Some("claude-opus"));
+  write_io_pressure(&world, 25);
+  world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "0".to_string());
+  world.disk_stub = sequence_sampler(&world, &[3]);
+  world.disk_stub.push_str("wait_for_quiet_disk || exit 9\n");
+  let run = world.switch_forward(world.live[0].id(), &drain_line("run-pressure"), ":");
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(world.live[0].try_wait().unwrap().is_none(), "{}", world.report(&run));
+  assert!(world.systemctl_records().is_empty());
+  assert_eq!(fs::read_to_string(world.root().join("disk-samples")).unwrap().trim(), "3");
+
+  // The refused switch stopped nothing, so check A still reads the switch before it: its own record lists live runs
+  // that no new server reattached.
+  let logs = world.root().join("refused-logs");
+  fs::create_dir_all(&logs).expect("the log directory");
+  let passed = "switch: preflight passed: fixture\n";
+  let moved = logs.join("switch_20260101_000000.log");
+  fs::write(&moved, passed).expect("the earlier switch record");
+  let refused = format!("{passed}{}", run.stdout);
+  fs::write(logs.join("switch_20260102_000000.log"), refused).expect("the refused switch record");
+  let prior = world.disk_command(&format!("LOG_DIR='{}'; prior_switch_log", logs.display()));
+  assert_eq!(prior.stdout.trim(), moved.display().to_string(), "{}", prior.describe());
 }

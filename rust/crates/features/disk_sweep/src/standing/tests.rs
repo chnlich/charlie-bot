@@ -24,10 +24,6 @@ use super::{
 };
 use crate::config::{ClassName, DiskSweepConfig};
 use crate::process::{Unreadable, UnreadableProcesses};
-use crate::release_retention::{
-  RELEASE_LOG_KEEP_NEWEST, RELEASE_LOG_RETENTION_DAYS, RetentionRequest, apply_for_release,
-  select_for_release,
-};
 
 fn fixed_now() -> DateTime<Utc> {
   DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)
@@ -596,6 +592,50 @@ fn test_a_clone_whose_git_dir_is_gone_when_checked_is_kept() {
   assert!(!super::rebuildable::clean_clone(&repo).unwrap());
 }
 
+/// An installed release directory: the class counts only one that holds the server binary.
+fn make_release(release: &Path) {
+  fs::create_dir_all(release).unwrap();
+  fs::write(release.join("charliebot-server"), "server\n").unwrap();
+}
+
+#[test]
+fn test_release_logs_are_removed_under_a_protected_profile_home_and_kept_under_other_protection() {
+  let (base, root) = temp_root();
+  let home = root.join("home");
+  fs::create_dir_all(home.join("sessions")).unwrap();
+  let logs = charliebot_core::home::release_logs_dir(&home);
+  let releases = root.join("releases");
+  make_release(&releases.join("sha-current"));
+  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
+  for name in ["new-1", "new-2", "new-3", "new-4", "new-5"] {
+    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(1));
+  }
+  set_tree_mtime(&make_tree(&logs.join("aged-stamp")), days_before_now(8));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let config_with = |protected: &Path| {
+    let mut config: DiskSweepConfig =
+      serde_json::from_value(json!({"protected": [protected.to_str().unwrap()]})).unwrap();
+    config.include_release_logs(&home, logs.clone(), releases.clone());
+    config
+  };
+
+  for protected in [logs.clone(), logs.join("new-1"), root.clone()] {
+    assert!(config_with(&protected).classes.is_empty(), "{}", protected.display());
+  }
+
+  let config = config_with(&home);
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ReleaseLogs), vec![logs.join("aged-stamp")]);
+  let protected = super::protected_paths(&config).unwrap();
+  let deadline = never_expires();
+  let context = ApplyContext { home: &home, ..context(&protected, &proc_root, &deadline) };
+  let outcome = apply(&selections, &context);
+  assert_eq!(outcome.stopped, None);
+  assert!(!logs.join("aged-stamp").exists());
+  assert!(logs.join("new-1").is_dir());
+}
+
 #[test]
 fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases() {
   let (base, logs) = temp_root();
@@ -605,9 +645,12 @@ fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases(
     [("sha-current", 2), ("sha-rollback", 5), ("sha-older", 9), ("sha-oldest", 20)]
   {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
+  // A version reduced to its text files sits between `sha-current` and `sha-rollback`, and is no rollback.
+  fs::create_dir_all(releases.join("sha-reduced/prompts")).unwrap();
+  set_mtime(&releases.join("sha-reduced"), days_before_now(3));
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
   // Newest first by tree time: the first five are kept by rank, then the rollback, the oldest, the current and the
   // stale log. The rollback and current logs are kept by their release even past the fifth rank.
@@ -637,6 +680,13 @@ fn test_release_logs_keep_the_newest_five_and_the_current_and_rollback_releases(
     candidate_paths(&selections, ClassName::ReleaseLogs),
     vec![logs.join("sha-oldest-stamp"), logs.join("stale-stamp")]
   );
+
+  let mut defaults = DiskSweepConfig::default();
+  defaults.include_release_logs(Path::new(EMPTY_HOME), logs.clone(), releases);
+  assert_eq!(
+    candidate_paths(&select(&defaults, fixed_inputs()).unwrap(), ClassName::ReleaseLogs),
+    candidate_paths(&selections, ClassName::ReleaseLogs)
+  );
 }
 
 #[test]
@@ -665,7 +715,7 @@ fn test_a_release_that_vanishes_after_the_listing_fails_the_run_and_moves_no_rol
   let releases = base.path().join("releases");
   for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
@@ -691,7 +741,7 @@ fn test_a_current_release_that_vanishes_before_the_listing_fails_the_run_and_mov
   let releases = base.path().join("releases");
   for (name, days) in [("sha-current", 2), ("sha-rollback", 5), ("sha-oldest", 20)] {
     let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
+    make_release(&release);
     set_mtime(&release, days_before_now(days));
   }
   symlink(releases.join("sha-current"), releases.join("current")).unwrap();
@@ -734,285 +784,6 @@ fn test_a_release_log_that_links_outside_its_root_is_left_out_and_its_target_sta
   let selections = select(&config, fixed_inputs()).unwrap();
   assert!(candidate_paths(&selections, ClassName::ReleaseLogs).is_empty());
   assert!(outside.is_dir());
-}
-
-#[test]
-fn release_retention_reuses_the_class_selector_and_keeps_recent_current_and_rollback_logs() {
-  let (base, logs) = temp_root();
-  let home = base.path().join("home");
-  let releases = charliebot_core::release_start::releases_dir_for("", &home);
-  let proc_root = base.path().join("proc");
-  fs::create_dir_all(home.join("sessions")).unwrap();
-  fs::create_dir_all(&proc_root).unwrap();
-  for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
-    let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
-    set_mtime(&release, days_before_now(days));
-  }
-  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
-  for (name, days) in [
-    ("new-1", 1),
-    ("new-2", 1),
-    ("new-3", 1),
-    ("new-4", 2),
-    ("new-5", 3),
-    ("sha-young-stamp", RELEASE_LOG_RETENTION_DAYS as i64 - 1),
-    ("sha-old-stamp", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
-    ("sha-current-stamp", 45),
-    ("sha-rollback-stamp", 50),
-  ] {
-    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(days));
-  }
-  let services = inputs_at(&home).services;
-  let request = RetentionRequest {
-    log_root: logs.clone(),
-    releases_dir: releases,
-    home,
-    services,
-    protected: Vec::new(),
-    now: fixed_now(),
-    proc_root: &proc_root,
-  };
-
-  assert_eq!(RELEASE_LOG_RETENTION_DAYS, 7);
-  assert_eq!(RELEASE_LOG_KEEP_NEWEST, 5);
-  let selections = select_for_release(&request).unwrap().classes;
-  assert_eq!(
-    candidate_paths(&selections, ClassName::ReleaseLogs),
-    vec![logs.join("sha-old-stamp")]
-  );
-  let outcome = apply_for_release(&selections, &request).unwrap();
-  assert_eq!(
-    outcome_results(&outcome.outcomes),
-    vec![(logs.join("sha-old-stamp"), PathResult::Deleted)]
-  );
-  assert!(!logs.join("sha-old-stamp").exists(), "the aged log is removed");
-  for kept in ["new-1", "sha-young-stamp", "sha-current-stamp", "sha-rollback-stamp"] {
-    assert!(logs.join(kept).is_dir(), "{kept} stays");
-  }
-}
-
-struct ReleaseRetentionFixture {
-  _base: TempDir,
-  home: PathBuf,
-  logs: PathBuf,
-  releases: PathBuf,
-  proc_root: PathBuf,
-}
-
-impl ReleaseRetentionFixture {
-  fn request(&self, log_root: PathBuf, protected: Vec<PathBuf>) -> RetentionRequest<'_> {
-    RetentionRequest {
-      log_root,
-      releases_dir: self.releases.clone(),
-      home: self.home.clone(),
-      services: inputs_at(&self.home).services,
-      protected,
-      now: fixed_now(),
-      proc_root: &self.proc_root,
-    }
-  }
-}
-
-fn release_retention_fixture() -> ReleaseRetentionFixture {
-  let base = tempdir().unwrap();
-  let home = base.path().join("home");
-  let logs = charliebot_core::home::release_logs_dir(&home);
-  let releases = charliebot_core::release_start::releases_dir_for("", &home);
-  let proc_root = base.path().join("proc");
-  fs::create_dir_all(home.join("sessions")).unwrap();
-  fs::create_dir_all(&proc_root).unwrap();
-  for (name, days) in [("sha-current", 45), ("sha-rollback", 50)] {
-    let release = releases.join(name);
-    fs::create_dir_all(&release).unwrap();
-    set_mtime(&release, days_before_now(days));
-  }
-  symlink(releases.join("sha-current"), releases.join("current")).unwrap();
-  for (name, days) in [
-    ("new-1", 1),
-    ("new-2", 2),
-    ("new-3", 3),
-    ("new-4", 4),
-    ("new-5", 5),
-    ("expired-1", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
-    ("expired-2", RELEASE_LOG_RETENTION_DAYS as i64 + 2),
-    ("sha-current-stamp", 45),
-    ("sha-rollback-stamp", 50),
-  ] {
-    set_tree_mtime(&make_tree(&logs.join(name)), days_before_now(days));
-  }
-  ReleaseRetentionFixture { _base: base, home, logs, releases, proc_root }
-}
-
-#[test]
-fn release_retention_allows_protected_home_for_canonical_logs_in_select_and_apply() {
-  let fixture = release_retention_fixture();
-  let request = fixture.request(fixture.logs.clone(), vec![fixture.home.clone()]);
-
-  let selections = select_for_release(&request).unwrap().classes;
-  let mut candidates = candidate_paths(&selections, ClassName::ReleaseLogs);
-  candidates.sort();
-  assert_eq!(candidates, vec![fixture.logs.join("expired-1"), fixture.logs.join("expired-2")]);
-
-  let outcome = apply_for_release(&selections, &request).unwrap();
-  assert_eq!(outcome.stopped, None);
-  assert_eq!(outcome.outcomes.len(), 2);
-  for expired in ["expired-1", "expired-2"] {
-    assert!(!fixture.logs.join(expired).exists(), "{expired} is deleted");
-    assert!(outcome.outcomes.iter().any(|result| {
-      result.path == fixture.logs.join(expired) && result.result == PathResult::Deleted
-    }));
-  }
-  for kept in
-    ["new-1", "new-2", "new-3", "new-4", "new-5", "sha-current-stamp", "sha-rollback-stamp"]
-  {
-    assert!(fixture.logs.join(kept).is_dir(), "{kept} stays");
-  }
-}
-
-#[test]
-fn release_retention_keeps_explicit_log_paths_protected_in_select_and_apply() {
-  let fixture = release_retention_fixture();
-  let unprotected = fixture.request(fixture.logs.clone(), Vec::new());
-  let selections = select_for_release(&unprotected).unwrap().classes;
-  let protected_paths =
-    [fixture.home.join("logs"), fixture.logs.clone(), fixture.logs.join("expired-1")];
-
-  for protected in protected_paths {
-    let request = fixture.request(fixture.logs.clone(), vec![protected]);
-    let error = select_for_release(&request).unwrap_err();
-    assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
-
-    let outcome = apply_for_release(&selections, &request).unwrap();
-    assert!(
-      outcome
-        .stopped
-        .as_deref()
-        .is_some_and(|reason| reason.contains("overlaps the protected path")),
-      "{:?}",
-      outcome.stopped
-    );
-  }
-}
-
-#[test]
-fn release_retention_keeps_home_protected_for_noncanonical_log_roots() {
-  let fixture = release_retention_fixture();
-  let log_root = fixture.home.join("sessions");
-  for (name, days) in [
-    ("new-1", 1),
-    ("new-2", 2),
-    ("new-3", 3),
-    ("new-4", 4),
-    ("new-5", 5),
-    ("expired-1", RELEASE_LOG_RETENTION_DAYS as i64 + 1),
-  ] {
-    set_tree_mtime(&make_tree(&log_root.join(name)), days_before_now(days));
-  }
-
-  let unprotected = fixture.request(log_root.clone(), Vec::new());
-  let selections = select_for_release(&unprotected).unwrap().classes;
-  assert_eq!(
-    candidate_paths(&selections, ClassName::ReleaseLogs),
-    vec![log_root.join("expired-1")]
-  );
-
-  let request = fixture.request(log_root, vec![fixture.home.clone()]);
-  let error = select_for_release(&request).unwrap_err();
-  assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
-
-  let outcome = apply_for_release(&selections, &request).unwrap();
-  assert!(
-    outcome.stopped.as_deref().is_some_and(|reason| reason.contains("overlaps the protected path")),
-    "{:?}",
-    outcome.stopped
-  );
-}
-
-#[test]
-fn release_retention_removes_expired_logs_past_the_real_process_table() {
-  let fixture = release_retention_fixture();
-  // This process holds one expired log open, so the real process table names it as in use.
-  let held_log = fixture.logs.join("expired-1");
-  let _open = File::open(held_log.join("inner").join("file")).unwrap();
-  let request = RetentionRequest {
-    proc_root: Path::new("/proc"),
-    ..fixture.request(fixture.logs.clone(), Vec::new())
-  };
-
-  let selection = select_for_release(&request).unwrap();
-  assert_eq!(
-    candidate_paths(&selection.classes, ClassName::ReleaseLogs),
-    vec![fixture.logs.join("expired-2")]
-  );
-  let in_use: Vec<PathBuf> = selection
-    .classes
-    .iter()
-    .flat_map(|class| class.in_use.iter().map(|candidate| candidate.path.clone()))
-    .collect();
-  assert_eq!(in_use, vec![held_log.clone()]);
-
-  let outcome = apply_for_release(&selection.classes, &request).unwrap();
-  assert_eq!(outcome.stopped, None);
-  assert_eq!(
-    outcome_results(&outcome.outcomes),
-    vec![(fixture.logs.join("expired-2"), PathResult::Deleted)]
-  );
-  assert!(!fixture.logs.join("expired-2").exists(), "the unheld expired log is removed");
-  assert!(held_log.is_dir(), "the expired log a live process holds stays");
-  for kept in
-    ["new-1", "new-2", "new-3", "new-4", "new-5", "sha-current-stamp", "sha-rollback-stamp"]
-  {
-    assert!(fixture.logs.join(kept).is_dir(), "{kept} stays");
-  }
-}
-
-#[test]
-fn release_retention_allows_a_withheld_process_and_removes_the_unheld_expired_logs() {
-  assert_ne!(current_uid(), 0, "a denied fd table needs a non-root test user");
-  let fixture = release_retention_fixture();
-  let held_log = fixture.logs.join("expired-1");
-  let _restore = withheld_process(&fixture.proc_root, "4242", &held_log);
-  let request = fixture.request(fixture.logs.clone(), Vec::new());
-
-  let selection = select_for_release(&request).unwrap();
-  let withheld = Unreadable::Withheld { comm: "sleep".to_string(), errno: "EACCES" };
-  assert_eq!(selection.unreadable, UnreadableProcesses::from([(4242, withheld)]));
-  assert_eq!(
-    candidate_paths(&selection.classes, ClassName::ReleaseLogs),
-    vec![fixture.logs.join("expired-2")]
-  );
-
-  let outcome = apply_for_release(&selection.classes, &request).unwrap();
-  assert_eq!(outcome.stopped, None);
-  assert_eq!(outcome.unreadable, selection.unreadable);
-  assert_eq!(
-    outcome_results(&outcome.outcomes),
-    vec![(fixture.logs.join("expired-2"), PathResult::Deleted)]
-  );
-  assert!(!fixture.logs.join("expired-2").exists(), "the unheld expired log is removed");
-  assert!(held_log.is_dir(), "the log the withheld process names stays");
-}
-
-#[test]
-fn release_retention_stops_on_a_process_table_read_error_and_removes_nothing() {
-  let fixture = release_retention_fixture();
-  let selection = select_for_release(&fixture.request(fixture.logs.clone(), Vec::new())).unwrap();
-  let missing_proc = fixture._base.path().join("no-such-proc");
-  let request = RetentionRequest {
-    proc_root: &missing_proc,
-    ..fixture.request(fixture.logs.clone(), Vec::new())
-  };
-
-  let error = select_for_release(&request).unwrap_err();
-  assert!(format!("{error:#}").contains("reading process root"), "{error:#}");
-
-  let outcome = apply_for_release(&selection.classes, &request).unwrap();
-  assert!(outcome.stopped.is_some(), "a process table that cannot be read stops the run");
-  assert!(outcome.outcomes.iter().all(|result| result.result == PathResult::NotRun));
-  for expired in ["expired-1", "expired-2"] {
-    assert!(fixture.logs.join(expired).is_dir(), "{expired} stays");
-  }
 }
 
 /// Runs git in `dir` under a fixed identity, and fails the test when git fails. Auto maintenance and auto gc are off:

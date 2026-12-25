@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Output, Stdio};
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow, bail};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
 use charliebot_core::proc_identity::{PID_START_FIELD, is_same_process};
@@ -83,46 +84,31 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
   let source_sha = running_impl.strip_prefix("rust ").unwrap_or(&running_impl);
   let sessions = config::sessions_dir_in(&home);
   let mut registrations = Registrations::default();
-  // The builds are read before the home is listed. A build's read spawns a git per backend file, 10 to 20 s on the
-  // switch host. The session list is taken when the walk starts, so a session that a run creates during such a read is
-  // not in the list. Nothing slow runs after the walk starts.
+  // The builds are read before the home is listed. The session list is taken when the walk starts, so a session that a
+  // run creates during a slow step before it is not in the list.
   registrations.warm(&repo, source_sha).map_err(failed)?;
   registrations.warm(&repo, &target_sha).map_err(failed)?;
-  for session in sorted_directories(&sessions).map_err(failed)? {
-    let runs = layout::runs_dir(&session);
-    for run_dir in sorted_directories(&runs).map_err(failed)? {
-      let metadata = run_dir.join(RUN_METADATA_NAME);
-      if !metadata.is_file() {
-        continue;
-      }
-      let run = read_run_metadata(&metadata)
-        .map_err(|error| failed(metadata_read_failure(&metadata, error)))?;
-      if matches!(run.get(ENDED_AT_FIELD), Some(value) if !value.is_null()) {
-        continue;
-      }
-      let Some((pid, pid_start, backend)) = live_run(&run, boot).map_err(failed)? else {
-        continue;
-      };
-      let id = text_field(&run, "id")?;
-      let session_id = text_field(&run, "session_id")?;
-      let display = text_repr::value_str(&backend);
-      println!("live\t{session_id}\t{id}\t{display}\t{pid}\t{pid_start}");
-      let Some(backend_type) = backend.as_str().and_then(|backend| types.get(backend)) else {
+  for run in unended_runs(&sessions, boot).map_err(failed)? {
+    let (pid, pid_start, backend) = (run.pid, run.pid_start, run.backend);
+    let id = text_field(&run.record, "id")?;
+    let session_id = text_field(&run.record, "session_id")?;
+    let display = text_repr::value_str(&backend);
+    println!("live\t{session_id}\t{id}\t{display}\t{pid}\t{pid_start}");
+    let Some(backend_type) = backend.as_str().and_then(|backend| types.get(backend)) else {
+      println!(
+        "block\tbackend {} of run {id} (pid {pid}) is not in backends.options; restart re-attachment is unknown",
+        value_repr(&backend)
+      );
+      continue;
+    };
+    for (label, sha) in [("running build", source_sha), ("target build", target_sha.as_str())] {
+      let (state, detail) = registrations.lookup(&repo, sha, backend_type).map_err(failed)?;
+      if state != ReattachState::Enabled {
         println!(
-          "block\tbackend {} of run {id} (pid {pid}) is not in backends.options; restart re-attachment is unknown",
-          value_repr(&backend)
+          "block\t{display} run {id} (type {backend_type}, pid {pid}) cannot be re-attached after a restart: {label} \
+           {sha} marks restart_reattach = {} ({detail})",
+          state.text()
         );
-        continue;
-      };
-      for (label, sha) in [("running build", source_sha), ("target build", target_sha.as_str())] {
-        let (state, detail) = registrations.lookup(&repo, sha, backend_type).map_err(failed)?;
-        if state != ReattachState::Enabled {
-          println!(
-            "block\t{display} run {id} (type {backend_type}, pid {pid}) cannot be re-attached after a restart: {label} \
-             {sha} marks restart_reattach = {} ({detail})",
-            state.text()
-          );
-        }
       }
     }
   }
@@ -226,6 +212,77 @@ fn live_run(run: &Value, boot: i64) -> Result<Option<(u32, String, Value)>> {
     return Ok(None);
   }
   Ok(Some((pid, pid_start.to_string(), run.get("backend").cloned().unwrap_or(Value::Null))))
+}
+
+/// A live run's record and recorded identity.
+struct LiveRun {
+  record: Value,
+  pid: u32,
+  pid_start: String,
+  backend: Value,
+}
+
+/// The threads that read the run records. The reads wait on the disk, so there are more of them than cores.
+const SCAN_THREADS: usize = 32;
+/// The sessions one thread takes at a time. Sessions hold very different numbers of runs, so the work is split finely.
+const SCAN_BATCH: usize = 64;
+
+/// The live runs under `sessions`, in session and run order. A switch walks more than 100k records, one at a time for
+/// 25 s with a warm page cache and minutes on a busy disk, so the sessions are read side by side.
+fn unended_runs(sessions: &Path, boot: i64) -> Result<Vec<LiveRun>> {
+  let sessions = sorted_directories(sessions)?;
+  let next = AtomicUsize::new(0);
+  let mut batches: Vec<(usize, Result<Vec<LiveRun>>)> = std::thread::scope(|scope| {
+    let workers: Vec<_> = (0..SCAN_THREADS)
+      .map(|_| {
+        scope.spawn(|| {
+          let mut done = Vec::new();
+          loop {
+            let batch = next.fetch_add(1, Ordering::Relaxed);
+            let start = batch * SCAN_BATCH;
+            if start >= sessions.len() {
+              return done;
+            }
+            let end = sessions.len().min(start + SCAN_BATCH);
+            done.push((batch, live_runs_of(&sessions[start..end], boot)));
+          }
+        })
+      })
+      .collect();
+    workers
+      .into_iter()
+      .flat_map(|worker| worker.join().expect("a scan thread does not panic"))
+      .collect()
+  });
+  batches.sort_by_key(|(batch, _)| *batch);
+  let mut runs = Vec::new();
+  for (_, batch) in batches {
+    runs.extend(batch?);
+  }
+  Ok(runs)
+}
+
+/// The live runs of `sessions`, in order.
+fn live_runs_of(sessions: &[PathBuf], boot: i64) -> Result<Vec<LiveRun>> {
+  let mut live = Vec::new();
+  for session in sessions {
+    for run_dir in sorted_directories(&layout::runs_dir(session))? {
+      let metadata = run_dir.join(RUN_METADATA_NAME);
+      if !metadata.is_file() {
+        continue;
+      }
+      let record = read_run_metadata(&metadata)
+        .map_err(|error| anyhow!(metadata_read_failure(&metadata, error)))?;
+      if matches!(record.get(ENDED_AT_FIELD), Some(value) if !value.is_null()) {
+        continue;
+      }
+      let Some((pid, pid_start, backend)) = live_run(&record, boot)? else {
+        continue;
+      };
+      live.push(LiveRun { record, pid, pid_start, backend });
+    }
+  }
+  Ok(live)
 }
 
 /// One run record's required text field.
@@ -391,18 +448,45 @@ fn driver_backends(prefix: &str, all_files: &[String]) -> Vec<BackendFiles> {
     .collect()
 }
 
-/// The text of each other source of a backend in build `sha`, then of the shared names file. A file the build lacks is
-/// skipped: an older build has no shared names file, and its registrations spell their names directly.
-fn read_sources(repo: &Path, sha: &str, paths: &[String]) -> Result<Vec<String>> {
-  let mut texts = Vec::new();
-  let source_paths = paths.iter().map(String::as_str).chain(std::iter::once(SHARED_NAMES_FILE));
-  for path in source_paths {
-    let shown = git(repo, &["show", &format!("{sha}:{path}")])?;
-    if shown.status.success() {
-      texts.push(String::from_utf8_lossy(&shown.stdout).into_owned());
-    }
+/// The text of each of `paths` in build `sha`, read through one `git cat-file --batch`: a git per file took 10 to 20 s
+/// for the two builds of a switch. A path the build lacks is absent from the map.
+fn read_blobs(repo: &Path, sha: &str, paths: &[&str]) -> Result<HashMap<String, String>> {
+  let mut child = charliebot_core::git::command_in(repo)
+    .args(["cat-file", "--batch"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .context("run git cat-file --batch")?;
+  let requests: String = paths.iter().map(|path| format!("{sha}:{path}\n")).collect();
+  let mut stdin = child.stdin.take().expect("stdin is piped");
+  // The requests are written while the output is drained, so neither pipe can block the other.
+  let writer = std::thread::spawn(move || stdin.write_all(requests.as_bytes()));
+  let output = child.wait_with_output().context("run git cat-file --batch")?;
+  writer.join().expect("the writer does not panic").context("write to git cat-file --batch")?;
+  if !output.status.success() {
+    bail!("git cat-file --batch failed: {}", String::from_utf8_lossy(&output.stderr).trim());
   }
-  Ok(texts)
+  let mut rest = &output.stdout[..];
+  let mut blobs = HashMap::new();
+  for path in paths {
+    let end =
+      rest.iter().position(|byte| *byte == b'\n').context("git cat-file output ends early")?;
+    let header = String::from_utf8_lossy(&rest[..end]).into_owned();
+    rest = &rest[end + 1..];
+    if header.ends_with(" missing") {
+      continue;
+    }
+    let size: usize = header
+      .rsplit(' ')
+      .next()
+      .and_then(|size| size.parse().ok())
+      .with_context(|| format!("git cat-file answered {header:?}"))?;
+    let body = rest.get(..size).context("git cat-file output ends early")?;
+    blobs.insert((*path).to_string(), String::from_utf8_lossy(body).into_owned());
+    rest = rest.get(size + 1..).context("git cat-file output ends early")?;
+  }
+  Ok(blobs)
 }
 
 /// Every backend type registration in build `sha`, read without checking out or changing its source tree. A type
@@ -413,35 +497,38 @@ fn read_build_registrations(repo: &Path, sha: &str) -> Result<Result<BuildRegist
   if let Some(error) = error {
     return Ok(Err(error));
   }
+  let paths: Vec<&str> = backends
+    .iter()
+    .flat_map(|backend| backend.registrations.iter().chain(&backend.siblings))
+    .map(String::as_str)
+    .chain(std::iter::once(SHARED_NAMES_FILE))
+    .collect();
+  let blobs = read_blobs(repo, sha, &paths)?;
   let mut registrations: BuildRegistrations = HashMap::new();
-  for backend in backends {
+  for backend in &backends {
     let mut resolved = 0;
     for file in &backend.registrations {
-      let shown = git(repo, &["show", &format!("{sha}:{file}")])?;
-      if !shown.status.success() {
-        let stderr = String::from_utf8_lossy(&shown.stderr);
-        return Ok(Err(format!("cannot read {file} from build {sha}: {}", stderr.trim())));
-      }
-      let source = String::from_utf8_lossy(&shown.stdout);
-      // The other sources are read on the first registration whose name is a const, not a quoted literal.
-      let mut others: Option<Vec<String>> = None;
-      for capture in REGISTRATION.captures_iter(&source) {
+      let Some(source) = blobs.get(file) else {
+        return Ok(Err(format!("cannot read {file} from build {sha}")));
+      };
+      // A const name is looked up in the registration's own file, then in the backend's other files and the shared
+      // names file.
+      let mut sources: Vec<&str> = vec![source];
+      sources.extend(
+        backend
+          .registrations
+          .iter()
+          .filter(|path| *path != file)
+          .chain(&backend.siblings)
+          .map(String::as_str)
+          .chain(std::iter::once(SHARED_NAMES_FILE))
+          .filter_map(|path| blobs.get(path).map(String::as_str)),
+      );
+      for capture in REGISTRATION.captures_iter(source) {
         let name = &capture["name"];
         let declared = if name.starts_with('"') {
           declared_name(name, &[])
         } else {
-          if others.is_none() {
-            let paths: Vec<String> = backend
-              .registrations
-              .iter()
-              .filter(|path| *path != file)
-              .chain(&backend.siblings)
-              .cloned()
-              .collect();
-            others = Some(read_sources(repo, sha, &paths)?);
-          }
-          let mut sources: Vec<&str> = vec![&*source];
-          sources.extend(others.iter().flatten().map(String::as_str));
           declared_name(name, &sources)
         };
         let Some(declared) = declared else {

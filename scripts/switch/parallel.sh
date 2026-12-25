@@ -1,0 +1,93 @@
+# The disk gate and the prewarm run beside the preflight's checks. A switch that ends early stops them.
+GATE_PID=""
+PREWARM_PID=""
+PREWARM_OUT=""
+stop_background() {
+  [ -z "$GATE_PID" ] || kill "$GATE_PID" 2> /dev/null
+  if [ -n "$PREWARM_PID" ]; then
+    kill "$PREWARM_PID" 2> /dev/null
+    rm -f "$PREWARM_OUT"
+  fi
+  GATE_PID=""
+  PREWARM_PID=""
+}
+
+# prewarm_start: the target starts to build the live home's current-version fact checkpoints while the old server still
+# serves, so the new boot reads only each log's tail. The preflight starts it, so the build runs beside the checks.
+prewarm_start() {
+  [ -z "$PREWARM_PID" ] || return 0
+  helper_binary
+  PREWARM_OUT="$(mktemp)" || die "cannot make a file for the prewarm's output"
+  timeout "$PREWARM_WAIT_S" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" > "$PREWARM_OUT" 2>&1 &
+  PREWARM_PID=$!
+}
+
+# prewarm_checkpoints: waits for the prewarm before the old server stops, and starts it when nothing has. A timeout or
+# failure changes only the boot's time.
+prewarm_checkpoints() {
+  prewarm_start
+  local out rc=0
+  wait "$PREWARM_PID" || rc=$?
+  out="$(<"$PREWARM_OUT")"
+  rm -f "$PREWARM_OUT"
+  PREWARM_PID=""
+  case "$rc" in
+    0) log "prewarm checkpoints: $out" ;;
+    124) log "prewarm checkpoints: no finish within ${PREWARM_WAIT_S}s; the switch goes on" ;;
+    *) log "prewarm checkpoints: exit $rc, the switch goes on: $out" ;;
+  esac
+}
+
+start_background_checks() {
+  # The prewarm and the disk gate need no other check's result, so they start here and run beside the checks below.
+  # The gate's verdict is read before `preflight passed`.
+  prewarm_start
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    lab_mark gate_start
+    wait_for_quiet_disk &
+    GATE_PID=$!
+  fi
+}
+
+check_release_configs() {
+  # Each release checks its own config and source tree before the old server stops. The two checks run side by side.
+  # A back run's old release is the one it stops only to fail over, so the serving release's check of the home is the
+  # forward switch's check, not the back run's: the forward switch restored the backup this run reads.
+  local checks target_pid old_pid="" target_rc=0 old_rc=0 refusal
+  checks="$(mktemp -d)" || fail "cannot make a temporary directory for the config checks"
+  helper config-check "$REPO_ROOT" "$TARGET_SHA" "$TARGET_HOME" "$RELEASE_DIR/charliebot-server" \
+    > "$checks/target" &
+  target_pid=$!
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    helper config-check "$REPO_ROOT" "$OLD_SHA" "$HOME_DIR" "$RELEASES_DIR/$PREV_CURRENT/charliebot-server" \
+      > "$checks/old" &
+    old_pid=$!
+  fi
+  wait "$target_pid" || target_rc=$?
+  [ -z "$old_pid" ] || wait "$old_pid" || old_rc=$?
+  if [ "$target_rc" -ne 0 ]; then
+    refusal="$(<"$checks/target")"
+    rm -rf "$checks"
+    fail "--check-config of $TARGET_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+  fi
+  log "config check: rust $TARGET_SHA accepts $HOME_DIR"
+  if [ -n "$old_pid" ]; then
+    if [ "$old_rc" -ne 0 ]; then
+      refusal="$(<"$checks/old")"
+      rm -rf "$checks"
+      fail "$OLD_IMPL --check-config of $OLD_SHA rejects the home $HOME_DIR: ${refusal//$'\n'/; }"
+    fi
+    log "config check: $OLD_IMPL accepts $HOME_DIR at $OLD_SHA"
+  fi
+  rm -rf "$checks"
+}
+
+wait_for_disk_gate() {
+  if [ -n "$GATE_PID" ]; then
+    wait "$GATE_PID" \
+      || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
+        "the heaviest readers are the lines above"
+    GATE_PID=""
+    lab_mark gate_end
+  fi
+}

@@ -50,6 +50,12 @@ pub struct SweepRoots {
 
 impl SweepRoots {
   pub fn from_config(cfg: &CharlieBotConfig) -> Self {
+    let mut disk_sweep = cfg.section::<DiskSweepConfig>(config::NAME).clone();
+    disk_sweep.include_release_logs(
+      &cfg.charliebot_home,
+      charliebot_core::home::release_logs_dir(&cfg.charliebot_home),
+      charliebot_core::release_start::releases_dir(),
+    );
     Self {
       worktree_root: PathBuf::from(&cfg.paths.worktree_dir),
       sessions_root: cfg.sessions_dir(),
@@ -57,7 +63,7 @@ impl SweepRoots {
       records_dir: records::dir_in(&cfg.charliebot_home),
       charliebot_home: cfg.charliebot_home.clone(),
       host_services: standing::host_services(),
-      disk_sweep: cfg.section::<DiskSweepConfig>(config::NAME).clone(),
+      disk_sweep,
       codex_homes: cfg
         .accounts
         .codex

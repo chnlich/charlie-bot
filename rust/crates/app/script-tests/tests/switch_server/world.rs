@@ -154,6 +154,7 @@ pub struct World {
   /// The files the disk preflight reads instead of the live disk and cgroup tree.
   pub cgroups: PathBuf,
   pub proc: PathBuf,
+  pub disk_stub: String,
   /// Processes the test started: the live runs' processes, the release and the improve loop's controller.
   pub live: Vec<Child>,
   /// Keeps one stored copy of each fake binary while this world links them.
@@ -238,6 +239,9 @@ impl World {
     copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
     copy_repo_file("scripts/switch/pane-lookup.sh", &scripts.join("switch/pane-lookup.sh"));
+    copy_repo_file("scripts/switch/disk.sh", &scripts.join("switch/disk.sh"));
+    copy_repo_file("scripts/switch/parallel.sh", &scripts.join("switch/parallel.sh"));
+    copy_repo_file("scripts/switch/finish.sh", &scripts.join("switch/finish.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
     copy_repo_file("scripts/switch/server-state.sh", &scripts.join("switch/server-state.sh"));
@@ -462,6 +466,7 @@ exit 0
       _port_reservation: reservation,
       cgroups,
       proc,
+      disk_stub: String::new(),
       live: Vec::new(),
       _binaries: binaries,
     };
@@ -764,7 +769,7 @@ serving() { :; }
 probe_turn() { :; }
 delegation_check() { :; }
 live_capture_stage() { :; }
-record_session_reads() {
+prewarm_checkpoints() {
   if [ "$GAP_START" = during_rescan ]; then
     touch "$GAP_TRIGGER"
   else
@@ -881,10 +886,12 @@ probe_turn() { :; }
 delegation_check() { $DELEGATION; }
 sync_skills() { :; }
 LIVE_STUB
+DISK_STUB
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
 "#
-    .replace("LIVE_STUB", live_stub);
+    .replace("LIVE_STUB", live_stub)
+    .replace("DISK_STUB", &self.disk_stub);
     let mut command = harness::command("bash", &env);
     command
       .args(["-c", &script, "bash"])

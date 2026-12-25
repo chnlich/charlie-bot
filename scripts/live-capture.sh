@@ -22,6 +22,11 @@
 # every commit with a View line passed, and 2 on a usage error. It exits 1 when it cannot start, such as a missing
 # release or config. A capture that fails leaves no PNG; a failed commit's passing sizes stay on disk as captures only.
 #
+# A restart during the stage: a later switch holds no lock against this stage, so it can restart the server under it.
+# The stage runs again, against the server that then answers, each resolve, capture and judge call during which the
+# server was replaced, and waits up to CHARLIEBOT_SWITCH_READY_WAIT_S (15 min) for it to answer. Each stage writes to its
+# own STAGE_DIR, so two stages share no file.
+#
 # The judge belongs to a live run. A stage whose run has ended (CHARLIEBOT_RUN_TOKEN names that run, and the live server
 # refuses the token) still captures each View at each size, but judges nothing and records no `not-visible` verdict.
 # It writes PENDING_FILE in STAGE_DIR: the command that a live run runs to finish the stage. The waking run runs
@@ -65,6 +70,8 @@ FAILURES=()
 FAILED_SHORTS=""
 # 1 once the run that started the stage has ended: the judge then waits for a live run (PENDING_FILE).
 JUDGE_PENDING=0
+# 1 when the server answered as the capture calls began; empty otherwise.
+SERVER_AT_START=""
 
 # fail_commit SHORT REASON: the commit fails with REASON. Its other captures and verdicts stay in place.
 fail_commit() {
@@ -75,6 +82,54 @@ fail_commit() {
 # commit_failed SHORT: whether a step has failed for the commit.
 commit_failed() {
   [[ " $FAILED_SHORTS " == *" $1 "* ]]
+}
+
+# server_instance: what tells one server from the next: the launch log it writes and the processes on the port.
+server_instance() {
+  printf '%s %s' "$(readlink "$LOG_DIR/server-latest.log" 2> /dev/null)" \
+    "$(ss -Hltnp "sport = :$PORT" 2> /dev/null | grep -o 'pid=[0-9]*' | sort -u | tr '\n' ' ')"
+}
+
+server_answers() {
+  curl -sf -m 5 -o /dev/null -H @<(printf 'Authorization: Bearer %s\n' "$KEY") \
+    "http://127.0.0.1:$PORT/api/internal/version"
+}
+
+# wait_for_server: returns once the server answers, or at the bound, where the call that follows reports the failure.
+wait_for_server() {
+  local end=$((SECONDS + ${CHARLIEBOT_SWITCH_READY_WAIT_S:-900}))
+  [ -n "$SERVER_AT_START" ] || return 0
+  until server_answers || [ "$SECONDS" -ge "$end" ]; do
+    sleep 1
+  done
+}
+
+# across_restarts OUT COMMAND...: runs COMMAND with its output in OUT, and runs it again when the server was replaced
+# while it ran, or COMMAND failed with the server no longer answering. It returns COMMAND's status; the third run stands.
+# A stage whose server did not answer at its start (SERVER_AT_START empty) runs COMMAND once.
+across_restarts() {
+  local out=$1 attempt before rc
+  shift
+  for attempt in 1 2 3; do
+    before="$(server_instance)"
+    "$@" > "$out" 2>&1
+    rc=$?
+    [ "$attempt" -lt 3 ] && [ -n "$SERVER_AT_START" ] || break
+    [ "$(server_instance)" != "$before" ] || { [ "$rc" -ne 0 ] && ! server_answers; } || break
+    log "the server restarted during a call; running it again"
+    wait_for_server
+  done
+  return "$rc"
+}
+
+resolve_view() {
+  env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_HOME="$HOME_DIR" "$BIN" screenshots resolve "$1"
+}
+
+# shoot VIEW WIDTH HEIGHT PATH: one PNG; only the errors reach the caller.
+shoot() {
+  env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_ACCESS_KEY="$KEY" node "$SCRIPT_DIR/live-shot.mjs" \
+    "http://127.0.0.1:$PORT" "$@" > /dev/null
 }
 
 # commit_view_lines SHA: each non-empty View trailer of commit SHA as written and trimmed, one per line:
@@ -130,8 +185,8 @@ capture_commit() {
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     view=${line#*: }
-    if ! resolved="$(env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_HOME="$HOME_DIR" \
-      "$BIN" screenshots resolve "$line" 2>&1)"; then
+    if ! across_restarts "$dir/call.out" resolve_view "$line"; then
+      resolved="$(<"$dir/call.out")"
       resolved="${resolved//$'\n'/ }"
       log "live screenshot: commit $short: $resolved"
       fail_commit "$short" "$resolved"
@@ -145,16 +200,17 @@ capture_commit() {
       height=${size#*x}
       path="$dir/$(view_slug "$view")-${width}x${height}.png"
       rm -f "$path"
-      if err="$(env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_ACCESS_KEY="$KEY" node "$SCRIPT_DIR/live-shot.mjs" \
-        "http://127.0.0.1:$PORT" "$view" "$width" "$height" "$path" 2>&1 > /dev/null)"; then
+      if across_restarts "$dir/call.out" shoot "$view" "$width" "$height" "$path"; then
         log "live screenshot: $path commit $short view $view size $width×$height"
       else
+        err="$(<"$dir/call.out")"
         err="${err//$'\n'/ }"
         log "live screenshot: commit $short view $view size $width×$height: ${err:-exit status non-zero}"
         fail_commit "$short" "view $view size $width×$height: ${err:-exit status non-zero}"
       fi
     done
   done <<< "$lines"
+  rm -f "$dir/call.out"
 }
 
 # write_live_view_task PROMPT SHA SHORT DIR VIEWS SIZES: write `task.md` inside DIR for the `judge` call, carrying the
@@ -274,6 +330,13 @@ record_not_visible() {
   fail_commit "$short" "view $view not-visible: $reason"
 }
 
+# run_judge DIR: one judge call on DIR's task.md, from DIR, with the home's access key in place of a run token.
+run_judge() {
+  (cd "$1" && unset CHARLIEBOT_RUN_TOKEN \
+    && CHARLIEBOT_HOME="$HOME_DIR" "$BIN" backend run --call judge \
+      --task-file "$1/task.md" > "$1/answer.txt" 2> "$1/judge.stderr")
+}
+
 # judge_commit SHA SHORT LINES: each `View (not-found):` line of the commit is recorded `not-visible`. The `judge`
 # backend then checks the commit's `View:` screenshots, with the caller's run token unset so the home's access key
 # authenticates the run; a commit with no `View:` line is not judged. A judge failure or a verdict that fails the commit
@@ -295,9 +358,7 @@ judge_commit() {
     fail_commit "$short" "cannot write its task file in $dir"
     return
   fi
-  if ! (cd "$dir" && unset CHARLIEBOT_RUN_TOKEN \
-    && CHARLIEBOT_HOME="$HOME_DIR" "$BIN" backend run --call judge \
-    --task-file "$dir/task.md" > "$dir/answer.txt" 2> "$dir/judge.stderr"); then
+  if ! across_restarts /dev/null run_judge "$dir"; then
     err="$(cat "$dir/judge.stderr" "$dir/answer.txt" 2> /dev/null | tr '\n' ' ' \
       | sed 's/[[:space:]]\+/ /g; s/[[:space:]]*$//')"
     log "live view check: commit $short: judge failed: ${err:-exit status non-zero}"
@@ -390,10 +451,13 @@ rm -rf "$KEY_DIR"
 PROMPT="$(git -C "$REPO_ROOT" show "$NEW_SHA:prompts/live_view_check.md")" \
   || die "cannot read $NEW_SHA:prompts/live_view_check.md"
 
+SERVER_AT_START=""
+if server_answers; then SERVER_AT_START=1; fi
 for sha in "${COMMITS[@]}"; do
   view_lines="$(commit_view_lines "$sha")" || die "cannot read View trailers from $sha"
   capture_commit "$(git -C "$REPO_ROOT" rev-parse --short "$sha")" "$view_lines"
 done
+wait_for_server
 if run_ended; then
   log "live view check: the live server refuses the run token, so its run has ended; the judge waits for a live run"
   write_pending_judge

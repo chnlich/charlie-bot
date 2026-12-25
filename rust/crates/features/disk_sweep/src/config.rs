@@ -2,17 +2,18 @@
 //! the run deadline, and the command that names the paths active work still holds.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use charliebot_core::config::{ConfigSection, SectionModel};
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::paths;
 use charliebot_core::paths::PYVENV_CFG_NAME;
 use serde::{Deserialize, Serialize};
 
 /// The name of the registered `disk_sweep:` config section.
 pub const NAME: &str = "disk_sweep";
 
-/// The `disk_sweep:` section. Unset, the sweep runs no class and no external reference check.
+/// The `disk_sweep:` section. Installed releases get log retention even with no section.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskSweepConfig {
@@ -21,7 +22,7 @@ pub struct DiskSweepConfig {
   /// anything.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reference_command: Option<String>,
-  /// The classes, keyed by class name. A class that is not listed does not run.
+  /// The classes, keyed by class name. Only release_logs has an implicit entry.
   #[serde(default)]
   pub classes: BTreeMap<ClassName, ClassConfig>,
   /// Paths that no standing class may select, contain or sit under. Required once `classes` names a class: a run
@@ -35,6 +36,44 @@ pub struct DiskSweepConfig {
 }
 
 impl DiskSweepConfig {
+  /// Use the daily sweep for installed releases. An explicit class, including a disabled one, wins. A protected path
+  /// that covers the logs or lies among them keeps them, so the implicit class stays out rather than fail the sweep of
+  /// the other classes; the profile home itself does not count (`standing::release_logs`).
+  pub(crate) fn include_release_logs(&mut self, home: &Path, logs: PathBuf, releases: PathBuf) {
+    let real =
+      |path: &Path| paths::realpath(Path::new(&paths::expanduser(&path.to_string_lossy())));
+    let (real_home, real_logs) = (real(home), real(&logs));
+    let logs_protected = self.protected.iter().flatten().map(|path| real(path)).any(|path| {
+      path != real_home && (real_logs.starts_with(&path) || path.starts_with(&real_logs))
+    });
+    if self.classes.contains_key(&ClassName::ReleaseLogs)
+      || !logs.is_dir()
+      || logs.is_symlink()
+      || !releases.join("current").is_dir()
+      || logs_protected
+    {
+      return;
+    }
+    if self.classes.is_empty() {
+      self.protected.get_or_insert_with(Vec::new);
+      self.run_deadline_seconds.get_or_insert(600);
+    }
+    self.classes.insert(
+      ClassName::ReleaseLogs,
+      ClassConfig {
+        enabled: true,
+        roots: Some(vec![logs]),
+        unchanged_hours: Some(7 * 24),
+        keep_newest: Some(5),
+        releases_dir: Some(releases),
+        days: None,
+        uv_cache: None,
+        chrome_cache: None,
+        markers: None,
+      },
+    );
+  }
+
   /// Whether the `task_worktrees` class is configured and on. Host config that does not name it leaves linked worktrees
   /// alone, so the sweep never reads their run records.
   pub fn task_worktrees_enabled(&self) -> bool {

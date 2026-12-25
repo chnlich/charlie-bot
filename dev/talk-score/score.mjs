@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, saidTurns, clipCoverage} from './lib.mjs';
-import {BACK_CASES, guardPass} from './back-cases.mjs';
+import {BACK_CASES, guardPass, newsMarks} from './back-cases.mjs';
 import {RULES} from './scenarios.mjs';
 
 const CASES = new Map(BACK_CASES.map((c) => [c.id, c]));
@@ -148,10 +148,16 @@ function backScores(data) {
     r.pass = false;
     r.ambiguous = Boolean(item.ambiguous);
     if (item.kind === 'guard') r.failedGuard = true;
-    else r.target = '';
+    else if (item.kind !== 'news') r.target = '';
   }
   const unknown = results.filter((r) => CASES.get(r.id)?.kind === 'unknown');
-  const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined && !unknown.includes(r));
+  // News cases are re-marked from the stored last text, like the guard cases.
+  const news = results.filter((r) => CASES.get(r.id)?.kind === 'news');
+  for (const r of news) {
+    if (r.detail) r.pass = Object.values(newsMarks(CASES.get(r.id), String(r.detail.last || ''))).every(Boolean);
+  }
+  const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined && !unknown.includes(r) &&
+      !news.includes(r));
   const clear = routing.filter((r) => !r.ambiguous);
   const ambiguous = routing.filter((r) => r.ambiguous);
   const guards = results.filter((r) => r.failedGuard || (r.detail && r.detail.sent !== undefined));
@@ -178,6 +184,8 @@ function backScores(data) {
     guardTotal: guards.length,
     unknownPass: unknown.filter((r) => r.pass).length,
     unknownTotal: unknown.length,
+    newsPass: news.filter((r) => r.pass).length,
+    newsTotal: news.length,
     medianWallMs: walls.length ? walls[Math.floor(walls.length / 2)] : null,
     byId,
   };
@@ -243,7 +251,7 @@ if (report.front) {
   };
   outcomes[5] = {name: 'speed', serviceFirstSoundMedianMs: report.front.firstSoundMs, backMedianWallMs: report.back ? report.back.medianWallMs : null};
 }
-if (report.back) outcomes[4] = {name: 'a request reaches the right session', right: report.back.routingRight, total: report.back.routingTotal, ambiguous: `${report.back.ambiguousRight}/${report.back.ambiguousTotal}`};
+if (report.back) outcomes[4] = {name: 'a request reaches the right session', right: report.back.routingRight, total: report.back.routingTotal, news: `${report.back.newsPass}/${report.back.newsTotal}`, ambiguous: `${report.back.ambiguousRight}/${report.back.ambiguousTotal}`};
 report.outcomes = outcomes;
 
 fs.writeFileSync(path.join(OUT, 'scores.json'), JSON.stringify(report, null, 1));
@@ -257,7 +265,7 @@ if (report.front) {
     console.log(`  ${d.script}#${d.run} ${d.clip} cov=${d.coverage == null ? '-' : d.coverage.toFixed(2)} missed=[${d.missed.join('')}] heard=${d.heard.slice(0, 80)}`);
   }
 }
-if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, median ${report.back.medianWallMs}ms`);
+if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, news ${report.back.newsPass}/${report.back.newsTotal}, median ${report.back.medianWallMs}ms`);
 if (report.page) {
   console.log('\npage marks:');
   for (const [k, m] of Object.entries(report.page.marks)) console.log(`  ${k}: ${m.pass}/${m.total}`);

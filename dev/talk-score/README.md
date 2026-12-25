@@ -94,6 +94,12 @@ every token of each clip's text matched in order against the transcript of its o
 included; an utterance counts as lost words on a run of two or more absent tokens, an absent latin word or
 digit, or under 60% coverage, and as partial on scattered single-character mishearings.
 
+The service can drop everything after a short opener (`v3d`, 「行，那就按你说的办」 heard as 「行。」). It needs an earlier
+turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
+200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
+kept it 20/20. Sent with no earlier turn it was whole 60/60. The page keeps such a pause inside one activity (it ends
+speech after 400 ms of quiet, counted in whole microphone blocks), so he meets this loss too.
+
 ## The back cases
 
 `b01`–`b25` are routing decisions with an `accept` list of right targets (a session key or `new`); `b26`–`b28` and

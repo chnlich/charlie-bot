@@ -5540,6 +5540,41 @@ fn a_cargo_command_without_slots_is_refused() {
   assert!(run.stderr.contains("build slot is missing"), "{}", run.describe());
 }
 
+/// A `node ... --cargo-build` command compiles through cargo under node (pre-land-legs.mjs): it takes a build slot
+/// and gets sccache like cargo itself, while a plain node command takes neither.
+#[test]
+#[ignore = "integration"]
+fn a_node_command_with_cargo_build_takes_a_slot_and_sccache() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let base = sandbox.root().join("scripts/remote-run");
+  std::fs::create_dir_all(base.join("node/bin")).expect("the node directory");
+  harness::write_executable(
+    &base.join("node/bin/node"),
+    "#!/usr/bin/env bash\nprintf 'wrapper=%s jobs=%s\\n' \"${RUSTC_WRAPPER:-none}\" \"${CARGO_BUILD_JOBS:-none}\"\n",
+  );
+  let mut env = remote_exec_env(&sandbox);
+  env.remove("RUSTC_WRAPPER");
+  env.remove("CARGO_BUILD_JOBS");
+
+  let marked =
+    run_remote_exec(&env, &payload(".", "", &["node", "legs.mjs", "request", "--cargo-build"]));
+  assert_eq!(marked.code, 0, "{}", marked.describe());
+  assert!(
+    marked.stdout.contains(&format!("wrapper={}/bin/sccache jobs=4", base.display())),
+    "{}",
+    marked.describe()
+  );
+  let slot_log = fs::read_to_string(base.join("slot-waits.log")).expect("the slot wait log");
+  assert!(slot_log.contains("node legs.mjs request"), "{slot_log}");
+
+  let plain = run_remote_exec(&env, &payload(".", "", &["node", "legs.mjs", "request"]));
+  assert_eq!(plain.code, 0, "{}", plain.describe());
+  assert!(plain.stdout.contains("wrapper=none jobs=none"), "{}", plain.describe());
+  let slot_log = fs::read_to_string(base.join("slot-waits.log")).expect("the slot wait log");
+  assert_eq!(slot_log.lines().count(), 1, "a plain node command took a slot: {slot_log}");
+}
+
 /// `dev/poor-network/lock.sh` at `e9ba1d6535^`, the commit before the run-wide lock. It is the file verbatim from git
 /// history: the bench host's synced tree carries no history to read it from.
 const POOR_NETWORK_LOCK_BEFORE_RUN_LOCK: &str =

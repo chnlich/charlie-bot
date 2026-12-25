@@ -655,8 +655,8 @@ fn not_visible_captures_print_their_record_and_the_program_goes_on() {
   world.set(
     "capture_lines",
     "live capture stage: commit deadbeef failed: view /?session=s1 not-visible: the session in /?session=s1 \
-     is not on the live server, so no live capture shows the change; confirm it from the screenshots its landing \
-     names\n\
+     is not on the live server, so no live capture shows the change; the session that wrote it looks at the live \
+     page or names its browser test\n\
      live capture stage: 1 of 1 View commit(s) failed; the others keep their captures in /x\n",
   );
   let follower = world.start("f", &[]);

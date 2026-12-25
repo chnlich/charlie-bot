@@ -122,7 +122,6 @@ function raiseMismatch(peerVersion) {
 // strip: the mark's word is the element a preparing swap rewrites (release-update.js updateButtonLabel), and its
 // data-update-label value is the word the restore writes back.
 const NOTICE_BUTTON = `document.getElementById('release-update-mark')`;
-const NOTICE_WORD = `(${NOTICE_BUTTON}).querySelector('[data-update-label]')`;
 // The mark is ready again: enabled, its word back to "Update".
 const NOTICE_READY = `(() => { const b = ${NOTICE_BUTTON}; return b !== null && !b.disabled`
   + ` && b.querySelector('[data-update-label]').textContent === 'Update'; })()`;

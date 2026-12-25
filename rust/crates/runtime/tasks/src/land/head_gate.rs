@@ -30,13 +30,12 @@ use super::job_rerun::{self, Reruns};
 use super::main_verdict::{self, ConcludedMain, Failed, Finding, Reds, Watch};
 use super::queue_round::{Lane, Round, stopped_record};
 use super::record::{
-  LandingRecord, NewFailure, QueueEnd, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
-  STATE_LANDING_ERROR, STATE_WAITING, errored, with_checks, write_queued_record,
+  LandingRecord, NewFailure, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT,
+  STATE_LANDING_ERROR, STATE_WAITING, errored, with_checks,
 };
 use super::replaced::{self, Settle};
 use super::shared::{LandRemote, TaskLanding, fetch_base, remote_main_tip};
 use super::watch_clock::{self, QueueExpired, RateLimited, WatchClock};
-use crate::land_queue::{QueueOrder, order_at_front, order_now};
 use crate::review_text;
 
 /// What the gate found for a head.
@@ -411,17 +410,16 @@ pub(super) async fn await_base<R: LandRemote>(
   }
 }
 
-/// The queue order of a queued landing's head, read after its gate. A gate that stops the head returns the record that
-/// ends the queued command instead: that record replaces `waiting`.
-pub(crate) async fn queue_order<R: LandRemote>(
+/// The gate of a queued landing's head. `Ok` carries whether the head repairs a failure of main, which puts it at the
+/// front of the queue; an ungated head passes at once. `Err` is the record that ends the queued command and replaces
+/// `waiting`.
+pub(super) async fn judge_queued<R: LandRemote>(
   lane: &Lane<'_>,
   round: &Round,
-  start_sha: &str,
   remote: &R,
-) -> anyhow::Result<Result<QueueOrder, QueueEnd>> {
-  // The head is judged before it enters the queue: the wait holds no entry and no turn, so other landings proceed.
+) -> anyhow::Result<Result<bool, LandingRecord>> {
   if !lane.gated {
-    return Ok(Ok(order_now()?));
+    return Ok(Ok(false));
   }
   let ctx = lane.ctx;
   let since = round.head_pushed_at.as_deref().context("the round names no push time")?;
@@ -429,13 +427,11 @@ pub(crate) async fn queue_order<R: LandRemote>(
   let gate = match await_head(remote, ctx, &round.sha, watch).await {
     Ok(gate) => gate,
     Err(error) => {
-      let record = errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error);
-      return Ok(Err(gate_stop(ctx, start_sha, record)?));
+      return Ok(Err(errored(stopped_record(lane, round, STATE_LANDING_ERROR), &error)));
     }
   };
-  let record = match gate {
-    HeadGate::Clear { repairs: false } => return Ok(Ok(order_now()?)),
-    HeadGate::Clear { repairs: true } => return Ok(Ok(order_at_front())),
+  Ok(Err(match gate {
+    HeadGate::Clear { repairs } => return Ok(Ok(repairs)),
     HeadGate::Refused { runs, new, base } => {
       let record = with_checks(stopped_record(lane, round, STATE_WAITING), STATE_CI_FAILED, &runs);
       LandingRecord { new_failures: Some(new), base_before: Some(base), ..record }
@@ -443,8 +439,7 @@ pub(crate) async fn queue_order<R: LandRemote>(
     HeadGate::Unsettled { runs, not_started, named } => {
       unsettled(lane, round, &runs, not_started, named)
     }
-  };
-  Ok(Err(gate_stop(ctx, start_sha, record)?))
+  }))
 }
 
 /// The record of a queued head whose gate did not settle within its bound: its state names the check that never started
@@ -459,18 +454,6 @@ fn unsettled(
   let state = if not_started { STATE_CI_NOT_STARTED } else { STATE_CI_TIMEOUT };
   let record = with_checks(stopped_record(lane, round, STATE_WAITING), state, runs);
   LandingRecord { error: Some(named), ..record }
-}
-
-/// Ends a queued command that the gate stopped before the queue: its record replaces `waiting` and names the cause.
-fn gate_stop(
-  ctx: &TaskLanding,
-  start_sha: &str,
-  record: LandingRecord,
-) -> anyhow::Result<QueueEnd> {
-  if !write_queued_record(&ctx.session_dir, start_sha, &record)? {
-    return Ok(QueueEnd::Superseded);
-  }
-  Ok(QueueEnd::Record(Box::new(record)))
 }
 
 /// The gate's result for a pull request that the CLI queues: the same judgment as a queued landing gives its head.

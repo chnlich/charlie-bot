@@ -454,9 +454,6 @@ fn pre_land_script(repo: &Path, body: &str) {
   );
 }
 
-/// A pre-land check that passes unless the tree holds `probe.txt`, which stands for a module cycle the head adds.
-const PRE_LAND_MARKER: &str = "if [ -e probe.txt ]; then\n  echo 'pre-land check failed: no_crate_has_a_module_cycle'\n  exit 1\nfi\nexit 0";
-
 /// The sha of origin's main, read from origin.
 fn origin_main(repo: &Path) -> String {
   let output = Command::new("git")
@@ -473,31 +470,147 @@ fn origin_main(repo: &Path) -> String {
     .to_string()
 }
 
-/// The first call of a landing runs the base's pre-land check on the head before any push. A failing check refuses the
-/// call, names the failed test, and leaves origin's main where it was.
+const SESSION_PRE_LAND_CALL: &str = "00000000-0000-4000-8000-000000000031";
+
+/// A call answers while the base's pre-land check is still held open, and the queued command then runs it on a head the
+/// CI gate does not hold: a passing check lands the head; a failing one leaves origin's main, records the failed check,
+/// and ends the one command whose exit wakes the session.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failing_pre_land_check_refuses_the_first_call_before_any_push() {
-  let root = tempfile::tempdir().expect("temporary directory is available");
-  let repo = synthetic_repo(root.path(), "main");
-  pre_land_script(&repo, PRE_LAND_MARKER);
-  git_ok(&repo, &["push", "-q", "origin", "main"]);
-  let main_before = origin_main(&repo);
-  git_ok(&repo, &["switch", "-q", "-c", "feature"]);
-  commit(&repo, "probe.txt", "a module cycle\n");
-  fetch_main(&repo).await;
-  // The session's files sit outside the worktree, so the worktree holds no uncommitted change.
-  let mut ctx = landing_ctx(&repo, "feature");
-  ctx.session_dir = root.path().join("session");
-  fs::create_dir_all(&ctx.session_dir).expect("the session directory is created");
-  let home = root.path().join("home");
-  fs::create_dir_all(&home).expect("the home is created");
-  let error = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
-    .await
-    .expect_err("the failing check refuses the call");
-  let text = format!("{error:#}");
-  assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
-  assert_eq!(origin_main(&repo), main_before, "the refused call pushed nothing");
+async fn the_call_runs_no_check_and_the_queued_command_lands_only_a_passing_head() {
+  for passes in [true, false] {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = synthetic_queue_repo(root.path(), "main");
+    let origin_url = format!("file://{}", root.path().join("origin.git").display());
+    git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+    let gate = root.path().join("gate");
+    let verdict = if passes {
+      "exit 0"
+    } else {
+      "echo 'pre-land check failed: no_crate_has_a_module_cycle'\nexit 1"
+    };
+    pre_land_script(
+      &repo,
+      &format!(
+        "until [ -e {} ]; do read -r -t 0.05 <> <(:) || true; done\n{verdict}",
+        gate.display()
+      ),
+    );
+    git_ok(&repo, &["push", "-q", "origin", "main"]);
+    let main_before = origin_main(&repo);
+    let work = task_clone(root.path(), "task");
+    git_ok(&repo, &["fetch", "-q", "origin", "task"]);
+    let home = root.path().join("home");
+    fs::create_dir_all(&home).expect("the home is created");
+    write_task_session(&home, SESSION_PRE_LAND_CALL, &repo, &work, "task");
+    let mut ctx = TaskLanding::load(&home, SESSION_PRE_LAND_CALL, &test_config(&home))
+      .await
+      .expect("the task session loads");
+    let (owner, program_log) = stub_owner(&home, &work, SESSION_PRE_LAND_CALL);
+    ctx.queue_program = owner.program.clone();
+
+    let registry = RuntimeHooks::new();
+    let options = LandOptions::default();
+    let call = land_in(&ctx, &registry, &home, &options);
+    let waiting = tokio::time::timeout(Duration::from_secs(60), call)
+      .await
+      .expect("the call does not wait for the check")
+      .expect("the landing is armed");
+    assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+    assert_eq!(origin_main(&repo), main_before, "no write before the check passed");
+
+    fs::write(&gate, "").expect("the gate opens");
+    let outside = task_clone(root.path(), "outside");
+    let remote = QueueRemote::new(&outside);
+    let record = land_scripted(&home, &ctx, &waiting.sha, &remote).await;
+    if passes {
+      assert_eq!(record.state, STATE_LANDED_NO_CI, "{record:?}");
+      assert_eq!(origin_main(&repo), waiting.sha);
+    } else {
+      assert_eq!(record.state, STATE_CI_FAILED, "{record:?}");
+      let failed: Vec<String> =
+        record.new_failures.iter().flatten().map(|failure| failure.check.clone()).collect();
+      assert_eq!(failed, ["pre-land check failed: no_crate_has_a_module_cycle"]);
+      assert_eq!(origin_main(&repo), main_before, "the failed check left the base");
+    }
+    let log = fs::read_to_string(&program_log).expect("the stub recorded its calls");
+    assert_eq!(log.lines().filter(|line| line.contains("--cmd")).count(), 1, "{log}");
+  }
+}
+
+const SESSION_PRE_LAND_BESIDE: &str = "00000000-0000-4000-8000-000000000032";
+
+/// What ends the queued command of `the_first_failed_check_ends_the_landing_without_the_other` first.
+#[derive(Clone, Copy, PartialEq)]
+enum FirstEnd {
+  Script,
+  Checks,
+  NewerCall,
+}
+
+/// The pre-land check and the wait for the pull request checks run at once, and the first that fails ends the landing:
+/// a failing script does not wait for checks that still run, and a failed check stops a script that still runs, with
+/// every process it started. A newer call that replaces the landing stops a running script the same way.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_first_failed_check_ends_the_landing_without_the_other() {
+  for case in [FirstEnd::Script, FirstEnd::Checks, FirstEnd::NewerCall] {
+    let script_fails = case == FirstEnd::Script;
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = gated_repo(root.path(), "main");
+    let pid_file = root.path().join("pid");
+    let script = if script_fails {
+      "exit 1".to_string()
+    } else {
+      format!("sleep 600 &\necho $! > {0}.new\nmv {0}.new {0}\nwait", pid_file.display())
+    };
+    pre_land_script(&repo, &script);
+    git_ok(&repo, &["push", "-q", "origin", "main"]);
+    let (home, _work, sha) =
+      queued_task_in(repo, root.path(), SESSION_PRE_LAND_BESIDE, |_| {}).await;
+    let ctx = TaskLanding::load(&home, SESSION_PRE_LAND_BESIDE, &test_config(&home))
+      .await
+      .expect("the task session loads");
+    let outside = task_clone(root.path(), "outside");
+    let mut remote = QueueRemote::new(&outside);
+    // Main's runs have concluded green, and the head's are still running.
+    remote.script(&origin_main(&outside), vec![synthetic_runs(&[])]);
+    remote.ci_pending = true;
+    let registry = RuntimeHooks::new();
+    let mut run = Box::pin(queued_landing(&ctx, &registry, &home, &sha, &remote, CADENCE));
+    if !script_fails {
+      let started = async {
+        while !pid_file.exists() {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      };
+      tokio::select! {
+        _ = &mut run => panic!("the landing ended while its check and its CI ran"),
+        _ = started => {}
+      }
+      if case == FirstEnd::Checks {
+        let failed = synthetic_run("rust-test", "pull_request", Some("failure"));
+        remote.script(&sha, vec![synthetic_runs(&[failed])]);
+      } else {
+        write_landing_record(&ctx.session_dir, &queue_record(1, &origin_main(&outside)))
+          .expect("the newer call's record is written");
+      }
+    }
+    let end = tokio::time::timeout(Duration::from_secs(60), run)
+      .await
+      .expect("the landing does not wait for the other check");
+    if case == FirstEnd::NewerCall {
+      assert!(matches!(end.expect("the replaced command ends"), QueueEnd::Superseded));
+    } else {
+      let record = landed_record(end, "the queued landing");
+      assert_eq!(record.state, STATE_CI_FAILED, "{record:?}");
+    }
+    if !script_fails {
+      let pid = fs::read_to_string(&pid_file).expect("the script recorded its child");
+      let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+      assert!(stat.is_empty() || stat.contains(") Z "), "the check's child still runs: {stat}");
+    }
+  }
 }
 
 /// With `github.direct_land_repos` present and the repository unlisted, a stored spec without `## Delivery` is refused
@@ -2666,8 +2779,7 @@ async fn queued_task_in(
 
 /// A queued landing takes its turn and publishes its commit rebased onto the main that moved while it waited,
 /// although `change` alters the session's worktree first. The holder keeps the turn until the change and the move
-/// are made. The rebased write pushes no task branch and runs no pre-land check again: the first call ran that
-/// check on the same patch, and a rewritten head's PR is left for `close_task_prs`, never marked ready.
+/// are made. The rebased write pushes no task branch and runs the pre-land check once, on the queued head, and a rewritten head's PR is left for `close_task_prs`, never marked ready.
 async fn queued_landing_publishes_past_a_session_worktree_change(
   session_id: &str,
   change: impl FnOnce(&Path),
@@ -2738,7 +2850,7 @@ async fn queued_landing_publishes_past_a_session_worktree_change(
     remote.ready_prs()
   );
   let check_runs = fs::read_to_string(&pre_land_runs).unwrap_or_default();
-  assert!(check_runs.is_empty(), "the queued write ran the pre-land check again: {check_runs:?}");
+  assert_eq!(check_runs, "run\n", "the check runs on the queued head alone");
   let reads_at_write = remote
     .closed_prs()
     .into_iter()
@@ -3316,11 +3428,11 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
 
 const SESSION_PRE_LAND_PASS: &str = "00000000-0000-4000-8000-000000000030";
 
-/// The queued write runs no pre-land check: the first call ran it on the same patch, so a check that records each
-/// run stays silent while the head lands. The written head keeps its queued sha, so its PR is marked ready.
+/// A record that names no queue entry, as the release before this check's move wrote it, runs the check once before the
+/// write. The written head keeps its queued sha, so its PR is marked ready.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_write_runs_no_pre_land_check() {
+async fn a_queued_landing_runs_the_pre_land_check_once() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = gated_repo(root.path(), "main");
   let origin_url = format!("file://{}", root.path().join("origin.git").display());
@@ -3346,10 +3458,7 @@ async fn a_queued_write_runs_no_pre_land_check() {
   let record = land_scripted(&home, &ctx, &sha, &remote).await;
   assert_eq!(record.state, STATE_LANDED, "the head lands: {record:?}");
   assert_eq!(main_tip(&work).await, sha, "the head is main's tip");
-  assert!(
-    fs::read_to_string(&check_runs).unwrap_or_default().is_empty(),
-    "the queued write ran the pre-land check again"
-  );
+  assert_eq!(fs::read_to_string(&check_runs).unwrap_or_default(), "run\n");
   assert_eq!(
     remote.ready_prs().len(),
     1,
@@ -7570,14 +7679,12 @@ async fn a_commit_that_takes_back_a_rewritten_write_still_lands() {
   assert_eq!(changed.expect("the diff reads"), "D\ttask.txt");
 }
 
-/// The View trailer amend rewrites the message alone: a staged file stays staged, and the pre-land check refuses it.
+/// The View trailer amend rewrites the message alone: a staged file stays staged and out of the head commit.
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_view_trailer_amend_leaves_a_staged_file_for_the_pre_land_check() {
+async fn the_view_trailer_amend_leaves_a_staged_file_out_of_the_head() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = synthetic_repo(root.path(), "main");
-  fs::create_dir(repo.join("dev")).expect("the directory is created");
-  commit(&repo, pre_land::PRE_LAND_CHECK, "exit 0\n");
   git_ok(&repo, &["switch", "-q", "-c", "task"]);
   commit(&repo, "task.txt", "task\n");
   fs::write(repo.join("tracked.txt"), "staged\n").expect("the file is written");
@@ -7588,8 +7695,9 @@ async fn the_view_trailer_amend_leaves_a_staged_file_for_the_pre_land_check() {
   let staged =
     git_async(&repo, &["diff", "--cached", "--name-only"]).await.expect("the index reads");
   assert_eq!(staged, "tracked.txt");
-  let refused = pre_land::check(&repo, "main").await.expect_err("the worktree is dirty");
-  assert!(format!("{refused:#}").contains("tracked.txt"), "{refused:#}");
+  let committed =
+    git_async(&repo, &["diff", "--name-only", "main", "HEAD"]).await.expect("the head reads");
+  assert_eq!(committed, "task.txt");
 }
 
 #[tokio::test]

@@ -211,7 +211,7 @@ fn log_tail(path: &Path) -> String {
 }
 
 /// The session's run lock, or `None` when another run still holds it at `deadline`. Dropping the file releases it.
-async fn lock(path: &Path, deadline: Instant) -> anyhow::Result<Option<File>> {
+pub(super) async fn lock(path: &Path, deadline: Instant) -> anyhow::Result<Option<File>> {
   let file = OpenOptions::new()
     .create(true)
     .truncate(false)

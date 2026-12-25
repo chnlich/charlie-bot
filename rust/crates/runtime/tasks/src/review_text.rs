@@ -114,7 +114,8 @@ the commits-and-PRs genre in your instructions. Act on its JSON state: `landed` 
 the delivery; `waiting` ends the run, and the wake the command registered carries the landing result. On `ci-failed`, \
 each failure in `new_failures` names its check and run link. A failure that the diff causes is a blocking defect: repair it \
 as step 9 allows, then land again; with no fix round left, end the run blocked and name that failure. A failure that \
-looks unrelated to the diff: rerun the failed job, then land again. On `ci-not-started` or `ci-timeout`, a check did not start, did not \
+looks unrelated to the diff: rerun the failed job, then land again. A `pre-land check failed` failure has no run \
+link; `error` quotes its output. On `ci-not-started` or `ci-timeout`, a check did not start, did not \
 finish, or ended with no verdict (skipped, or cancelled again after the landing's own rerun): end the run blocked \
 and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \

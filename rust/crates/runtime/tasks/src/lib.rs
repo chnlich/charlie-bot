@@ -106,6 +106,7 @@ mod report_excerpt;
 mod report_runs;
 mod resume_refusal;
 mod resumed_inputs;
+pub mod retired_branches;
 pub mod review;
 mod review_overlap;
 mod review_supersession;

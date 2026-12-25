@@ -45,6 +45,20 @@ async fn configured(repo: &Path, key: &str) -> Result<Vec<String>, String> {
   }
 }
 
+/// The GitHub `owner/repo` of each URL that `repo`'s `origin` pushes to, `None` for a URL that is not on github.com.
+pub(crate) async fn origin_names(repo: &Path) -> Result<Vec<Option<String>>, String> {
+  let mut urls = configured(repo, "pushurl").await?;
+  if urls.is_empty() {
+    urls = configured(repo, "url").await?;
+  }
+  Ok(
+    urls
+      .iter()
+      .map(|url| repo_from_remote_url(url).filter(|_| remote_url_is_github(url)))
+      .collect(),
+  )
+}
+
 /// The name of `repo` when `granted` withholds direct landing from it, `None` when it may land. The name is the
 /// origin's `owner/repo`, or the repository path where the origin is not on GitHub: an origin URL can hold a
 /// credential, so no message quotes it.
@@ -52,14 +66,7 @@ pub async fn withheld(granted: Option<&[String]>, repo: &Path) -> Result<Option<
   let Some(granted) = granted else {
     return Ok(None);
   };
-  let mut urls = configured(repo, "pushurl").await?;
-  if urls.is_empty() {
-    urls = configured(repo, "url").await?;
-  }
-  let names: Vec<Option<String>> = urls
-    .iter()
-    .map(|url| repo_from_remote_url(url).filter(|_| remote_url_is_github(url)))
-    .collect();
+  let names = origin_names(repo).await?;
   let listed = |name: &Option<String>| {
     name.as_ref().is_some_and(|name| granted.iter().any(|entry| entry.eq_ignore_ascii_case(name)))
   };

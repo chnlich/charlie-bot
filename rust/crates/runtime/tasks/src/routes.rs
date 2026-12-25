@@ -441,6 +441,15 @@ async fn run_delegation(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let mut task_spec = delegate_task_spec(&request);
+  if let Err(refusal) = crate::retired_branches::check(
+    &cfg.github.retired_branches,
+    task_spec.repo_path.as_deref(),
+    task_spec.base_branch.as_deref(),
+  )
+  .await
+  {
+    return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+  }
   if let Err(refusal) = crate::direct_landing::apply_at_dispatch(
     cfg.github.direct_land_repos.as_deref(),
     &mut task_spec.goal,
@@ -750,6 +759,13 @@ async fn delegate_bound_round(
     }
   };
   let cfg = features.config.get().map_err(|error| DelegateError::Internal(error.to_string()))?;
+  crate::retired_branches::check(
+    &cfg.github.retired_branches,
+    round.task_spec.repo_path.as_deref(),
+    round.task_spec.base_branch.as_deref(),
+  )
+  .await
+  .map_err(|refusal| DelegateError::Refused(StatusCode::BAD_REQUEST, refusal))?;
   crate::direct_landing::apply_at_dispatch(
     cfg.github.direct_land_repos.as_deref(),
     &mut round.task_spec.goal,

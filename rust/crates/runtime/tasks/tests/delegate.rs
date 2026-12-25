@@ -593,6 +593,54 @@ async fn direct_landing_grant_decides_the_stored_delivery() -> anyhow::Result<()
   Ok(())
 }
 
+/// A retired base branch is refused in each of its spellings and creates no child; its replacement is admitted, and so
+/// is the same name in a repository that `github.retired_branches` does not list.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_retired_base_branch_is_refused_at_dispatch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  // The configured URL names GitHub; the rewrite keeps every fetch on the synthetic origin.
+  let github = "https://github.com/acme/widget.git";
+  synthetic_git(&repo, &["config", "remote.origin.url", github])?;
+  synthetic_git(&repo, &["config", &format!("url.{}.insteadOf", origin.display()), github])?;
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/old/main"])?;
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/new/main"])?;
+  let scripts = Scripts::new(vec![result_script("done"); 2]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let retire = |repository: &str| {
+    let mut cfg = (*stack.cfg).clone();
+    let branches = [("old/main".to_string(), "new/main".to_string())].into();
+    cfg.github.retired_branches = [(repository.to_string(), branches)].into();
+    stack.replace_config(cfg)
+  };
+  let body = |base: &str| {
+    let mut body = delegate_body(&manager.id, &repo, "quick-edit");
+    body["description"] = json!(task_spec_markdown(&format!("## Goal\n\nwork on {base}")));
+    body["base_branch"] = json!(base);
+    body
+  };
+
+  retire("Acme/Widget")?;
+  for base in ["old/main", "origin/old/main", "refs/heads/old/main"] {
+    let (status, response) = post_delegate(&router, body(base)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert!(text(&response, "detail")?.contains("new/main"), "{response}");
+  }
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  let (status, response) = post_delegate(&router, body("new/main")).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  settle_runs(&stack, &text(&response, "session_id")?).await?;
+  retire("acme/other")?;
+  let (status, response) = post_delegate(&router, body("old/main")).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  settle_runs(&stack, &text(&response, "session_id")?).await?;
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()>

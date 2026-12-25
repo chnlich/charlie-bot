@@ -22,8 +22,10 @@ use serde_yaml::{Mapping, Value};
 
 mod direct_land_repos;
 mod error;
+mod retired_branches;
 mod server_port;
 pub use error::ConfigError;
+pub use retired_branches::RetiredBranches;
 use server_port::SERVER_PORT_KEY;
 pub use server_port::update_server_port;
 
@@ -1013,6 +1015,15 @@ pub struct GithubConfig {
     deserialize_with = "direct_land_repos::deserialize"
   )]
   pub direct_land_repos: Option<Vec<String>>,
+  /// Per `<owner>/<repo>` GitHub repository, each retired branch and the branch that replaces it. Dispatch refuses a
+  /// retired base branch. A release that predates the field refuses it as an unknown key, so add it only after the
+  /// server runs a release that reads it.
+  #[serde(
+    default,
+    skip_serializing_if = "BTreeMap::is_empty",
+    deserialize_with = "retired_branches::deserialize"
+  )]
+  pub retired_branches: RetiredBranches,
 }
 
 /// One `host_auth.browser_logins` entry: a login that the host-auth page starts with one click. The model lives in

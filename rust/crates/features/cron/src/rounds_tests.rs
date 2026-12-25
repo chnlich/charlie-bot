@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use charliebot_core::config::GithubConfig;
 use charliebot_core::event_types;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
@@ -16,7 +17,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
-use charliebot_tasks::test_support::recovery_support::init_repo_with_origin;
+use charliebot_tasks::test_support::recovery_support::{init_repo_with_origin, synthetic_git};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 
@@ -28,7 +29,7 @@ use crate::scheduler::CronScheduler;
 use crate::test_support::{
   GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task,
   auto_session, bound_delegate, bound_round_leaf, feature_context,
-  feature_context_with_auto_login_hosts, feature_context_with_direct_land_repos,
+  feature_context_with_auto_login_hosts, feature_context_with_github,
   feature_context_with_login_hosts, feature_context_with_repo_root, install_execution,
   keyed_manager, manager, post_bound_delegation, repo_root, set_host_login, write_prompted_task,
   write_task,
@@ -680,7 +681,10 @@ async fn a_bound_delegation_stores_the_force_push_grant_and_a_repo_less_round_re
 #[ignore = "integration"]
 async fn a_bound_delegation_refuses_a_grant_on_an_unlisted_repositorys_default_branch() {
   let _git_lock = GIT_PROGRAM_LOCK.lock().await;
-  let (_home, tasks) = feature_context_with_direct_land_repos(Vec::new());
+  let (_home, tasks) = feature_context_with_github(GithubConfig {
+    direct_land_repos: Some(Vec::new()),
+    ..GithubConfig::default()
+  });
   let features = Arc::clone(&tasks.features);
   install_execution(&tasks).await;
   let node = manager(&features, "synthetic-default-node").await.unwrap();
@@ -710,6 +714,52 @@ async fn a_bound_delegation_refuses_a_grant_on_an_unlisted_repositorys_default_b
   let (status, body) = post_bound_delegation(&tasks, granted).await;
   assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
   assert!(body["detail"].as_str().unwrap().contains("github.direct_land_repos"), "{body}");
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty());
+}
+
+/// A round starts on origin's default branch; where the config retires that branch, the round is refused before any
+/// worker is created.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_bound_delegation_refuses_a_retired_default_branch() {
+  let _git_lock = GIT_PROGRAM_LOCK.lock().await;
+  let (_home, tasks) = feature_context_with_github(GithubConfig {
+    retired_branches: [("acme/widget".into(), [("main".into(), "new/main".into())].into())].into(),
+    ..GithubConfig::default()
+  });
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-retired-node").await.unwrap();
+  let home = features.config.get().unwrap().charliebot_home.clone();
+  let (repo, origin) = init_repo_with_origin(&home).unwrap();
+  // The configured URL names GitHub; the rewrite keeps every fetch on the synthetic origin.
+  let github = "https://github.com/acme/widget.git";
+  synthetic_git(&repo, &["config", "remote.origin.url", github]).unwrap();
+  synthetic_git(&repo, &["config", &format!("url.{}.insteadOf", origin.display()), github])
+    .unwrap();
+  let prompt = home.join("synthetic-retired-prompt.md");
+  std::fs::write(&prompt, "Run the scheduled sync.\n\n## Expected Outputs\n- (none)").unwrap();
+  write_task(
+    &home,
+    "synthetic-retired",
+    &json!({
+      "cron": "* * * * *",
+      "enabled": true,
+      "timezone": "UTC",
+      "session_id": node.id,
+      "repo": repo.display().to_string(),
+      "prompt_file": prompt.display().to_string()
+    }),
+  );
+
+  let request = json!({
+    "session_id": node.id,
+    "description": "",
+    (charliebot_tasks::routes::DELEGATE_BOUND_TASK_FIELD): "synthetic-retired",
+  });
+  let (status, body) = post_bound_delegation(&tasks, request).await;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+  assert!(body["detail"].as_str().unwrap().contains("new/main"), "{body}");
   assert!(features.store.child_ids(&node.id).unwrap().is_empty());
 }
 

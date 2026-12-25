@@ -47,10 +47,27 @@ pub(crate) struct ToolResult {
   pub done: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+  None,
+  Trigger,
+  Outward,
+}
+
+impl Action {
+  pub fn is_outward(self, trigger_wake: bool) -> bool {
+    match self {
+      Self::None => false,
+      Self::Trigger => !trigger_wake,
+      Self::Outward => true,
+    }
+  }
+}
+
 #[derive(Clone)]
 pub(crate) struct ToolUse {
   pub classes: Vec<ToolClass>,
-  pub outward_action: bool,
+  pub action: Action,
   pub result: Option<ToolResult>,
 }
 
@@ -73,6 +90,7 @@ pub(crate) struct RunLogSummary {
   pub launch_prompt_chars: Option<usize>,
   pub prompt_snapshot_chars: Option<f64>,
   pub user_wake: bool,
+  pub trigger_wake: bool,
 }
 
 pub(crate) fn scan_runs(runs: &[&RunMeta]) -> anyhow::Result<Vec<RunLogSummary>> {
@@ -164,10 +182,10 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
     .map(|bytes| serde_json::from_slice::<Value>(bytes).context("parsing prompt_snapshot.json"))
     .transpose()?
     .and_then(|value| value.get(CHAR_COUNT_FIELD).and_then(Value::as_f64));
-  let user_wake = launch_prompt
-    .as_deref()
-    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-    .is_some_and(|text| user_wake_regex().is_match(text));
+  let launch =
+    launch_prompt.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()).unwrap_or_default();
+  let user_wake = user_wake_regex().is_match(launch);
+  let trigger_wake = only_triggers(launch, run.input_count);
   Ok(RunLogSummary {
     run_id: run.id.clone(),
     calls,
@@ -176,6 +194,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
     launch_prompt_chars: launch_prompt.map(|bytes| String::from_utf8_lossy(&bytes).chars().count()),
     prompt_snapshot_chars,
     user_wake,
+    trigger_wake,
   })
 }
 
@@ -370,8 +389,14 @@ fn codex_command(logged: &str) -> String {
 
 fn tool_use(name: &str, input: &str, result: Option<ToolResult>) -> ToolUse {
   let classes = classify_tool(name, input);
-  let outward_action = is_outward_action(name, input, &classes);
-  ToolUse { classes, outward_action, result }
+  let action = if name == SHELL_TOOL {
+    shell_action(input, &classes)
+  } else if is_outward_action(name, input, &classes) {
+    Action::Outward
+  } else {
+    Action::None
+  };
+  ToolUse { classes, action, result }
 }
 
 fn result_summary(content: &Value, is_error: bool) -> ToolResult {
@@ -437,9 +462,6 @@ fn classify_tool(name: &str, input: &str) -> Vec<ToolClass> {
 }
 
 fn is_outward_action(name: &str, input: &str, classes: &[ToolClass]) -> bool {
-  if name == SHELL_TOOL {
-    return shell_outward_action(input, classes);
-  }
   if name == READ_TOOL || classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
     return false;
   }
@@ -451,19 +473,29 @@ fn is_outward_action(name: &str, input: &str, classes: &[ToolClass]) -> bool {
 
 /// A shell line is an outward action when any of its segments acts: an acting command counts
 /// whatever read commands surround it. A line made only of help invocations did nothing.
-fn shell_outward_action(input: &str, classes: &[ToolClass]) -> bool {
+fn shell_action(input: &str, classes: &[ToolClass]) -> Action {
   let code = executed_code(input);
   if shell_only_help(&code) {
-    return false;
+    return Action::None;
   }
-  if shell_command_acts(&code) {
-    return true;
+  let mut trigger = false;
+  for segment in shell_segments(&code).map(str::trim) {
+    if segment.is_empty() || help_regex().is_match(segment) {
+      continue;
+    }
+    if acting_command_regex().is_match(segment) || reply_regex().is_match(segment) {
+      return Action::Outward;
+    }
+    trigger |= session_trigger_regex().is_match(segment) && trigger_write_regex().is_match(segment);
+  }
+  if trigger {
+    return Action::Trigger;
   }
   if classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
-    return false;
+    return Action::None;
   }
   if read_only_command_regex().is_match(input) || read_command_regex().is_match(input) {
-    return false;
+    return Action::None;
   }
   if classes.iter().any(|class| {
     matches!(
@@ -471,9 +503,9 @@ fn shell_outward_action(input: &str, classes: &[ToolClass]) -> bool {
       ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling | ToolClass::StatusSet
     )
   }) {
-    return false;
+    return Action::None;
   }
-  true
+  Action::Outward
 }
 
 /// The segments of a shell line: what stands between `|`, `&`, `;` and newlines.
@@ -494,20 +526,6 @@ fn shell_only_help(input: &str) -> bool {
     }
   }
   saw_segment
-}
-
-/// Whether any segment of the line runs a command that acts outside the session.
-fn shell_command_acts(input: &str) -> bool {
-  shell_segments(input).any(|segment| {
-    let segment = segment.trim();
-    !segment.is_empty() && !help_regex().is_match(segment) && segment_acts(segment)
-  })
-}
-
-fn segment_acts(segment: &str) -> bool {
-  acting_command_regex().is_match(segment)
-    || reply_regex().is_match(segment)
-    || (session_trigger_regex().is_match(segment) && trigger_write_regex().is_match(segment))
 }
 
 fn selected_input(value: &Value) -> String {
@@ -537,6 +555,12 @@ fn optional_read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
+}
+
+// User input can be unlabelled, and a context reset can precede the first event.
+fn only_triggers(launch: &str, input_count: usize) -> bool {
+  input_count > 0
+    && launch.lines().filter(|line| line.starts_with("[Scheduled trigger] ")).count() == input_count
 }
 
 fn user_wake_regex() -> &'static Regex {
@@ -590,7 +614,7 @@ fn help_regex() -> &'static Regex {
     .get_or_init(|| Regex::new(r"(?:^|\s)(?:--help|-h)\b").expect("the help expression is valid"))
 }
 
-/// The commands whose run acts outside the session: charliebot writes, `git push`, `gh` and
+/// The commands whose run acts outside the session: charliebot writes, Git commits and pushes, `gh` and
 /// `kubectl` writes, and job submission or cancellation. Reads of the same tools stay out.
 fn acting_command_regex() -> &'static Regex {
   static REGEX: OnceLock<Regex> = OnceLock::new();
@@ -605,9 +629,10 @@ fn acting_command_regex() -> &'static Regex {
       r"|\bcharliebot\s+plan\s+(?:present|amend|approve|close)\b",
       r"|\bcharliebot\s+memory\s+(?:add|proposal\s+(?:commit|land))\b",
       r"|\bcharliebot\s+(?:publish|land)\b",
-      r"|\bgit\s+(?:-{1,2}[\w-]+(?:=\S+|\s+\S+)?\s+)*push\b",
+      r"|\bgit\s+(?:-{1,2}[\w-]+(?:=\S+|\s+\S+)?\s+)*(?:push|commit)\b",
       r"|\bgh\s+pr\s+(?:create|merge|comment|close|edit|review|ready|lock|reopen)\b",
       r"|\bgh\s+issue\s+(?:create|edit|close|comment|delete|lock|pin|transfer|reopen|develop)\b",
+      r"|\bgh\s+(?:run\s+(?:rerun|cancel|delete)|workflow\s+(?:run|enable|disable))\b",
       r"|(?:^|[\s(`{])(?:sbatch|scancel|srun|salloc)(?:$|[\s)<>])",
       r"|\bscontrol\s+(?:update|create|delete|requeue|suspend|resume|reboot)\b",
       r"|\bkubectl\s+(?:-{1,2}[\w-]+(?:=\S+|\s+[^-\s]\S*)?\s+)*(?:apply|create|delete|edit|patch|replace|scale|label|annotate|drain|cordon|uncordon|exec|cp|run|expose|set|taint|autoscale|attach|port-forward|proxy|rollout\s+(?:restart|pause|resume|undo))\b",
@@ -681,6 +706,7 @@ mod tests {
       id: "run".to_string(),
       session_id: "session".to_string(),
       kind: Default::default(),
+      input_count: 1,
       started_at: None,
       ended_at: None,
       exit_code: None,
@@ -751,7 +777,7 @@ mod tests {
 
   #[test]
   fn an_acting_command_counts_despite_the_reads_around_it() {
-    let outward = |input: &str| tool_use(SHELL_TOOL, input, None).outward_action;
+    let outward = |input: &str| tool_use(SHELL_TOOL, input, None).action != Action::None;
     for input in [
       "charliebot delegate --task-spec-file x.md 2>&1 | tail -c 300",
       "git push origin b && git log -1",
@@ -798,9 +824,46 @@ mod tests {
   }
 
   #[test]
+  fn trigger_writes_only_stay_internal_on_scheduled_wakes() {
+    let alarm = "[Scheduled trigger] fired";
+    assert!(only_triggers(&format!("[Context reset]\n\n{alarm}\n\n{alarm}"), 2));
+    assert!(!only_triggers("", 0));
+    for command in
+      ["charliebot session trigger --max-wait 60", "charliebot session trigger cancel t"]
+    {
+      let action = tool_use(SHELL_TOOL, command, None).action;
+      assert!(!action.is_outward(only_triggers(alarm, 1)));
+      for other in [
+        "user text",
+        "[User message] hi",
+        "[Message from session a] hi",
+        "[Report from task b] done",
+      ] {
+        assert!(action.is_outward(only_triggers(other, 1)));
+        assert!(action.is_outward(only_triggers(&format!("{alarm}\n\n{other}"), 2)));
+        assert!(action.is_outward(only_triggers(&format!("{other}\n\n{alarm}"), 2)));
+      }
+      for act in [
+        "charliebot delegate",
+        "charliebot session send",
+        "charliebot web reply",
+        "git -C repo commit",
+        "sbatch job.sh",
+        "git push",
+        "gh run rerun --job 1",
+        "gh workflow run ci.yml",
+      ] {
+        for line in [format!("{command} && {act}"), format!("{act}; {command}")] {
+          assert!(tool_use(SHELL_TOOL, &line, None).action.is_outward(true), "{line}");
+        }
+      }
+    }
+  }
+
+  #[test]
   fn a_memo_edit_is_not_an_outward_action() {
-    assert!(!tool_use(EDIT_TOOL, "/sessions/s/memo.md", None).outward_action);
-    assert!(tool_use(EDIT_TOOL, "/repo/src/main.rs", None).outward_action);
+    assert_eq!(tool_use(EDIT_TOOL, "/sessions/s/memo.md", None).action, Action::None);
+    assert_eq!(tool_use(EDIT_TOOL, "/repo/src/main.rs", None).action, Action::Outward);
   }
 
   #[test]
@@ -819,7 +882,7 @@ mod tests {
     );
     fs::write(dir.path().join(RAW_LOG_NAME), log).expect("log written");
     let calls = scan_run(&run_in(dir.path())).expect("the run is scanned").calls;
-    assert!(calls[0].tools[0].outward_action);
+    assert_eq!(calls[0].tools[0].action, Action::Outward);
     assert_eq!(calls[1].tools[0].classes, [ToolClass::Sleep]);
     let result = calls[0].tools[0].result.as_ref().expect("the command has a result");
     assert_eq!((result.chars, result.is_error), (4, true));

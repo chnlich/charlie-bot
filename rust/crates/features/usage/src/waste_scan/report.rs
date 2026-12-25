@@ -198,6 +198,11 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     .context("scan snapshot has no totals.gemini block")?;
   lines.extend(gemini::markdown_lines(&gemini));
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
+  lines.push(
+    "F excludes E costs. Setting or cancelling a trigger counts as an outward action \
+     unless only scheduled triggers started the turn."
+      .to_string(),
+  );
   for (id, pattern) in patterns {
     let cost = number(&pattern["list_usd"]);
     if cost == 0.0 && integer(&pattern["count"]) == 0 {

@@ -292,9 +292,13 @@ pub(crate) fn analyze(
       }
     }
     rates.get_mut("G").expect("G rate exists").add_ratio(&day, retries as f64, 1.0);
-    let outward_action =
-      run_calls.iter().any(|call| call.tools.iter().any(|tool| tool.outward_action));
-    let user_wake = log_by_id.get(run.id.as_str()).is_some_and(|log| log.user_wake);
+    let log = log_by_id.get(run.id.as_str());
+    let trigger_wake = log.is_some_and(|log| log.trigger_wake);
+    let outward_action = run_calls
+      .iter()
+      .flat_map(|call| &call.tools)
+      .any(|tool| tool.action.is_outward(trigger_wake));
+    let user_wake = log.is_some_and(|log| log.user_wake);
     let no_action = no_action_turn(user_wake, outward_action);
     rates.get_mut("F").expect("F rate exists").add_ratio(
       &day,
@@ -753,6 +757,7 @@ fn daily_call_counts(calls: &[UsageCall], dates: &[String]) -> BTreeMap<String, 
 
 #[cfg(test)]
 mod tests {
+  use super::super::run_logs::Action;
   use super::*;
 
   #[test]
@@ -775,8 +780,8 @@ mod tests {
   #[test]
   fn h_detects_polling_tools_and_ignores_reads() {
     let polling =
-      ToolUse { classes: vec![ToolClass::QueuePolling], outward_action: false, result: None };
-    let reading = ToolUse { classes: vec![ToolClass::Read], outward_action: false, result: None };
+      ToolUse { classes: vec![ToolClass::QueuePolling], action: Action::None, result: None };
+    let reading = ToolUse { classes: vec![ToolClass::Read], action: Action::None, result: None };
     assert!(is_polling_call(&[polling]));
     assert!(!is_polling_call(&[reading]));
   }
@@ -873,7 +878,7 @@ mod tests {
     assert!(!retry_run(None));
     let failed = ToolUse {
       classes: Vec::new(),
-      outward_action: false,
+      action: Action::None,
       result: Some(ToolResult { chars: 1, hash: 0, is_error: true, held: false, done: false }),
     };
     assert!(all_tool_results_error(&[failed]));

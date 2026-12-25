@@ -322,7 +322,7 @@ fn fixture() -> Result<Fixture> {
     "native-review",
     Some(0),
   )?;
-  fs::write(root_run_dir.join("launch_prompt.md"), "new manager turn")?;
+  fs::write(root_run_dir.join("launch_prompt.md"), "[Scheduled trigger] check queue")?;
   fs::write(root_run_dir.join("prompt_snapshot.json"), br#"{"char_count":20000}"#)?;
 
   let first_at = base;
@@ -334,7 +334,11 @@ fn fixture() -> Result<Fixture> {
     ("tool-memo", "Read", json!({"file_path": "memo.md"})),
     ("tool-read-a", "Read", json!({"file_path": "first.txt"})),
     ("tool-read-b", "Read", json!({"file_path": "second.txt"})),
-    ("tool-sleep", "Bash", json!({"command": "sleep 30"})),
+    (
+      "tool-sleep",
+      "Bash",
+      json!({"command": "sleep 30 && charliebot session trigger --max-wait 60"}),
+    ),
   ];
   root_events.push(assistant_event("call-manager-1", first_at, &model, 0, 50_000, 0, &first_tools));
   root_events.push(tool_results_event(&[
@@ -543,6 +547,7 @@ fn write_run(
     "kind": kind.as_str(),
     "started_at": started_at.to_string(),
     "ended_at": ended_at.to_string(),
+    "input_event_ids": ["event-1"],
     "native_session_id": native_session_id,
     "exit_code": exit_code,
   });

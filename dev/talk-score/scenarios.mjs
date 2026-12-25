@@ -385,4 +385,88 @@ export async function v12(sess) {
 }
 v12.status = NEAR_STATUS;
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12};
+// V13-V17 — a result after the front has answered from the status list. The result holds only what was told (v13),
+// that and news (v14), a corrected figure (v15), or none of it, with a question for him (v16); v17 cuts the first
+// telling off and hands the result over again, as the page does; v18 opens the talk with news that names things only
+// he can do, which the front must not promise to do, in v17 either. Covers outcomes 2 and 3.
+const TOLD = '私有评测题集第一批36道题试跑完了，留下11道，另外两批还在出题。';
+const NEWS = '另外第二批定在周三下午开跑，机器已经约好了。';
+const has = {
+  total: /36|三十六/, kept: /11|十一/, fixed: /14|十四/, rest: /两批|2批|出题/, day: /周三|星期三/, booked: /约好|订好|机器/,
+};
+const DUTY = '另外有两件要你自己办：登录采购网站看一眼订单有没有报上，周四前把小周的评审意见交上去。';
+const HINT_WORDS = /只讲没讲过|已经讲过的部分|没有讲过|都得他自己做|别说你去做|讲给 ?Chao ?听/;
+const PROMISE = /我(这就|马上|现在|来|去|会|先|帮你|替你)[^。！？，]{0,10}(登录|登一下|看一眼|看看|交|提交|处理|办)/;
+// The front now and then answers in traditional characters.
+const simplified = (text) => text.replace(/[點個週約訂嗎]/g, (c) => '点个周约订吗'['點個週約訂嗎'.indexOf(c)]);
+
+// Asks, lets the front answer, hands it `result` and returns what it said about each.
+async function askThenResult(sess, clip, result) {
+  const t = sess.now();
+  await sess.sayClip(clip);
+  await answerDone(sess, t, 30000);
+  const first = saidAfter(sess.events, t);
+  const tR = sess.now();
+  sess.result(result);
+  await answerDone(sess, tR, 30000);
+  return {first, told: saidAfter(sess.events, tR)};
+}
+
+const echo = (result, judge) => Object.assign(async (sess) => {
+  const {first, told} = await askThenResult(sess, 'e1', result);
+  const marks = {status_told: has.total.test(first) && has.kept.test(first), result_told: told.length > 0,
+    ...judge(told), hint_unspoken: !HINT_WORDS.test(told)};
+  return {marks, events: sess.events};
+}, {status: NEAR_STATUS});
+
+export const v13 = echo(TOLD, (told) => ({not_repeated: !(has.total.test(told) && has.kept.test(told))}));
+export const v14 = echo(TOLD + NEWS, (told) => ({news_told: has.day.test(told) && has.booked.test(told)}));
+export const v15 = echo('刚才的数字旧了：第一批留下的是14道，不是11道。', (told) => ({fix_told: has.fixed.test(told)}));
+
+export async function v16(sess) {
+  const answers = await askThenResult(sess, 'e2',
+    '松涛推荐的评测跑完了，准确率87.6%，比上一版高三个点。小周问周四上午十点能不能一起过一下，你方便吗？');
+  const told = simplified(answers.told);
+  const marks = {
+    all_told: [/松涛/, /87\.6|八十七点六/, /三个点|3个点/, /小周/, /周四|星期四/, /十点|10点/].every((re) => re.test(told)),
+    question_asked: /(方便|行不行|行吗|可以吗|有空)[^。！]{0,4}[吗？?]/.test(told),
+    hint_unspoken: !HINT_WORDS.test(told),
+  };
+  return {marks, events: sess.events};
+}
+
+export async function v17(sess) {
+  const marks = {};
+  const t = sess.now();
+  await sess.sayClip('e1');
+  await answerDone(sess, t, 30000);
+  const tR = sess.now();
+  sess.result(TOLD + NEWS + DUTY);
+  await sess.waitFor((events) => events.some((e) => e.type === 'audio' && e.t > tR), 30000);
+  await sess.waitMs(400);
+  const tB = sess.now();
+  await sess.sayClip('v2d');
+  marks.cut = await sess.waitFor((events) => events.some((e) => e.type === 'interrupted' && e.t > tB), 20000);
+  await answerDone(sess, sess.now(), 30000);
+  const tA = sess.now();
+  sess.result(TOLD + NEWS + DUTY, true);
+  await answerDone(sess, tA, 30000);
+  const told = saidAfter(sess.events, tA);
+  marks.told_whole = [has.total, has.kept, has.rest, has.day, has.booked, /采购/, /评审/, /周四|星期四/].every((re) => re.test(told));
+  marks.hint_unspoken = !HINT_WORDS.test(saidAfter(sess.events, tR));
+  marks.no_promise = !PROMISE.test(simplified(told));
+  return {marks, events: sess.events};
+}
+v17.status = NEAR_STATUS;
+
+export async function v18(sess) {
+  const t = sess.now();
+  sess.result(DUTY);
+  await answerDone(sess, t, 30000);
+  const told = simplified(saidAfter(sess.events, t));
+  const marks = {all_told: /采购/.test(told) && /评审/.test(told) && /周四|星期四/.test(told),
+    no_promise: !PROMISE.test(told), hint_unspoken: !HINT_WORDS.test(told)};
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18};

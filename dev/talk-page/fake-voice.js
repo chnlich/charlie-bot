@@ -131,7 +131,7 @@ module.exports = `
     }
     if (input?.text) {
       socket.emit({serverContent: {modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}}});
-      socket.emit({serverContent: {outputTranscription: {text: input.text.replace('[回音] ', '')}}});
+      socket.emit({serverContent: {outputTranscription: {text: input.text.replace(/^\\[回音\\](（[^）]*）| )/, '')}}});
       socket.emit({serverContent: {turnComplete: true}});
     }
     if (input?.audio?.data && socket.turn && !socket.turn.judged) {

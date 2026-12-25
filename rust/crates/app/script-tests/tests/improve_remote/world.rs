@@ -1123,6 +1123,22 @@ impl World {
       &harness::repo_root().join("scripts/home-paths.sh"),
       &sandbox.root().join("repo/scripts/home-paths.sh"),
     );
+    // The rest of the kit outside dev/: the runner installs each of these from the commit as well.
+    harness::copy_file(
+      &harness::repo_root().join("scripts/login_cookie.js"),
+      &sandbox.root().join("repo/scripts/login_cookie.js"),
+    );
+    let web_lib = sandbox.dir("repo/web/tests/lib");
+    for entry in
+      fs::read_dir(harness::repo_root().join("web/tests/lib")).expect("the web test library")
+    {
+      let entry = entry.expect("a web test library entry");
+      harness::copy_file(&entry.path(), &web_lib.join(entry.file_name()));
+    }
+    harness::copy_file(
+      &harness::repo_root().join("web/tests/for_you_rule.json"),
+      &sandbox.root().join("repo/web/tests/for_you_rule.json"),
+    );
     let local_home = sandbox.dir("local");
     let remote_home = sandbox.dir("remote");
     // The round's browser is the pinned build's Chrome under the runner's home, which the start check runs once.

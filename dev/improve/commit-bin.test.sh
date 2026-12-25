@@ -2,7 +2,8 @@
 # Tests of the install of a commit's tool bin (dev/improve/commit-bin.sh) in real git repositories: a launcher repository
 # holds one commit, the runner's checkout is a clone of it, and each case installs into a bin under a temporary
 # directory. A part that must stay is checked by its inode and by a marker file, so a removed and rebuilt tree fails.
-# The last cases check that the kit an install exports holds each file its scripts source (dev/improve/kit-closure.sh).
+# The last cases check that the kit an install exports holds each file its scripts source (dev/improve/kit-closure.sh)
+# and each file its JavaScript imports by a relative path.
 #
 #   dev/improve/commit-bin.test.sh
 set -euo pipefail
@@ -34,16 +35,19 @@ source "$SCRIPT_DIR/commit-bin.sh"
 # shellcheck source=dev/improve/kit-closure.sh
 source "$SCRIPT_DIR/kit-closure.sh"
 
-# A launcher repository with one commit: the three files of the bin's single-file parts, scripts/home-paths.sh, the dev/
-# and scripts/release/ trees, and skills/.
+# A launcher repository with one commit: the three files of the bin's single-file parts, each part of the kit, and
+# skills/.
 LAUNCHER=$TMP_ROOT/launcher
 git init -q --initial-branch=main "$LAUNCHER"
-mkdir -p "$LAUNCHER/dev/improve" "$LAUNCHER/scripts/release" "$LAUNCHER/skills"
+mkdir -p "$LAUNCHER/dev/improve" "$LAUNCHER/scripts/release" "$LAUNCHER/web/tests/lib" "$LAUNCHER/skills"
 printf 'gh shim\n' >"$LAUNCHER/dev/improve/gh-shim.sh"
 printf 'scanner\n' >"$LAUNCHER/dev/check-skills-host-leak.sh"
 printf 'patterns\n' >"$LAUNCHER/dev/leak-patterns.sh"
 printf 'home paths\n' >"$LAUNCHER/scripts/home-paths.sh"
 printf 'trial\n' >"$LAUNCHER/scripts/release/trial.sh"
+printf 'login cookie\n' >"$LAUNCHER/scripts/login_cookie.js"
+printf 'driver\n' >"$LAUNCHER/web/tests/lib/browser_driver.js"
+printf 'for you\n' >"$LAUNCHER/web/tests/for_you_rule.json"
 printf 'rule\n' >"$LAUNCHER/skills/rule.md"
 git -C "$LAUNCHER" add -A
 git -C "$LAUNCHER" commit -q -m "commit under test"
@@ -120,6 +124,9 @@ expect_content "$fresh_bin/leak-patterns.sh" 'patterns'
 expect_content "$fresh_bin/kit/dev/improve/gh-shim.sh" 'gh shim'
 expect_content "$fresh_bin/kit/scripts/release/trial.sh" 'trial'
 expect_content "$fresh_bin/kit/scripts/home-paths.sh" 'home paths'
+expect_content "$fresh_bin/kit/scripts/login_cookie.js" 'login cookie'
+expect_content "$fresh_bin/kit/web/tests/lib/browser_driver.js" 'driver'
+expect_content "$fresh_bin/kit/web/tests/for_you_rule.json" 'for you'
 expect_content "$fresh_bin/skills/rule.md" 'rule'
 echo 'ok: a fresh bin receives every part'
 
@@ -145,6 +152,13 @@ expect_inode "$fresh_bin/kit/scripts/release" "$complete_release_inode"
 expect_content "$fresh_bin/kit/scripts/home-paths.sh" 'home paths'
 echo 'ok: a bin lacking only scripts/home-paths.sh gains it'
 
+# The same for a bin installed before the export held scripts/login_cookie.js.
+rm -- "$fresh_bin/kit/scripts/login_cookie.js"
+install_case "$fresh_bin" "$ORIGIN"
+expect_inode "$fresh_bin/kit/scripts/release" "$complete_release_inode"
+expect_content "$fresh_bin/kit/scripts/login_cookie.js" 'login cookie'
+echo 'ok: a bin lacking only scripts/login_cookie.js gains it'
+
 # Case 5: the kit of the present commit, exported into an empty bin, holds each file that its scripts source.
 # The test runs from a checkout of that commit, so a script that sources a file the export lacks fails here.
 present_repo=$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
@@ -159,6 +173,18 @@ mkdir -p -- "$present_bin"
 present_missing=$(kit_missing_sources "$present_bin/kit" "$present_repo") \
   || die "the kit of commit $present_commit sources files that it does not hold:"$'\n'"$present_missing"
 echo 'ok: the kit of the present commit holds each file that its scripts source'
+
+# The same kit holds each file that its JavaScript imports or requires by a quoted relative path.
+js_missing=
+while IFS=: read -r script line specifier; do
+  specifier=${specifier#*[\'\"]}
+  target=$(dirname -- "$script")/${specifier%[\'\"]}
+  [[ -f $target || -f $target.js ]] || js_missing+="${script#"$present_bin/kit/"}:$line: $specifier"$'\n'
+done < <(grep -rnoE --include='*.js' --include='*.mjs' --include='*.cjs' \
+  "(^import |^(import|export) .* from |^\} from |require\(|import\()[[:space:]]*['\"]\.\.?/[^'\"]*['\"]" "$present_bin/kit")
+[[ -z $js_missing ]] \
+  || die "the kit of commit $present_commit imports files that it does not hold:"$'\n'"$js_missing"
+echo 'ok: the kit of the present commit holds each file that its JavaScript imports'
 
 # Case 6: scripts/home-paths.sh sources from the exported kit with no checkout around it: a directory outside every git
 # tree, and a bare environment.

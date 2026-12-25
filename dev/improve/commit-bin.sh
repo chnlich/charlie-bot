@@ -1,5 +1,6 @@
-# The per-commit bin of the runner's round tools: the gh shim, the two leak-check files, the kit's dev/ and
-# scripts/release/ trees and scripts/home-paths.sh, and the skills/ tree of one commit. A round runs from its commit's
+# The per-commit bin of the runner's round tools: the gh shim, the two leak-check files, the kit, and the skills/ tree
+# of one commit. The kit is the dev/, scripts/release/ and web/tests/lib/ trees, scripts/home-paths.sh,
+# scripts/login_cookie.js and web/tests/for_you_rule.json: dev/ scripts import or source the files outside dev/. A round runs from its commit's
 # bin, so a later round must not change a part that a live round runs. install_commit_bin installs only the parts the
 # bin lacks, and it never removes or replaces a part that exists. remote-runner.sh sources this file from the launch
 # directory and calls install_commit_bin from ensure_cli, under the runner's build lock.
@@ -14,7 +15,8 @@ install_commit_bin() {
   local checkout="$RUNNER_ROOT/charlie-bot"
   if [[ -f $commit_bin/gh && -f $commit_bin/check-skills-host-leak.sh && -f $commit_bin/leak-patterns.sh \
     && -d $commit_bin/kit/dev && -d $commit_bin/kit/scripts/release && -f $commit_bin/kit/scripts/home-paths.sh \
-    && -d $commit_bin/skills ]]; then
+    && -f $commit_bin/kit/scripts/login_cookie.js && -d $commit_bin/kit/web/tests/lib \
+    && -f $commit_bin/kit/web/tests/for_you_rule.json && -d $commit_bin/skills ]]; then
     return 0
   fi
   ensure_runner_checkout "$origin"
@@ -28,9 +30,15 @@ install_commit_bin() {
   [[ -d $commit_bin/kit/dev ]] || install_commit_tree "$commit" dev "$commit_bin/kit/dev"
   [[ -d $commit_bin/kit/scripts/release ]] \
     || install_commit_tree "$commit" scripts/release "$commit_bin/kit/scripts/release"
-  # After the release tree, which creates kit/scripts: install_commit_file stages its copy in that directory.
+  # Each single file comes after the tree that creates its directory: install_commit_file stages its copy there.
   [[ -f $commit_bin/kit/scripts/home-paths.sh ]] \
     || install_commit_file "$commit" scripts/home-paths.sh "$commit_bin/kit/scripts/home-paths.sh" 644
+  [[ -f $commit_bin/kit/scripts/login_cookie.js ]] \
+    || install_commit_file "$commit" scripts/login_cookie.js "$commit_bin/kit/scripts/login_cookie.js" 644
+  [[ -d $commit_bin/kit/web/tests/lib ]] \
+    || install_commit_tree "$commit" web/tests/lib "$commit_bin/kit/web/tests/lib"
+  [[ -f $commit_bin/kit/web/tests/for_you_rule.json ]] \
+    || install_commit_file "$commit" web/tests/for_you_rule.json "$commit_bin/kit/web/tests/for_you_rule.json" 644
   [[ -d $commit_bin/skills ]] || install_commit_tree "$commit" skills "$commit_bin/skills"
 }
 

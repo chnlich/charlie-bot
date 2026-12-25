@@ -406,6 +406,9 @@ pub fn write_trigger(session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Re
   fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
   let text = serde_json::to_string_pretty(trigger).context("serialize trigger")?;
   fsutil::atomic_write_text(&path, &text).with_context(|| format!("publish {}", path.display()))?;
+  if trigger.status == TriggerStatus::Pending {
+    crate::pending_trigger_sessions::note_pending(session_dir);
+  }
   if trigger.status != TriggerStatus::Pending
     && !trigger.id.starts_with(IDLE_CHECK_PREFIX)
     && let Err(error) = move_to_ended(&path)

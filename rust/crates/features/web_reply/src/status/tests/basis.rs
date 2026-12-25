@@ -197,14 +197,15 @@ async fn another_sources_derived_rows_follow_the_host_rows_which_keep_their_cont
       login("host-b", "Approve the ssh login to host-b on /host-auth"),
     ],
   );
-  let alone = derived_items(&home.features, "manager", None).await.expect("the host rows read");
+  let alone =
+    derived_items(&home.features, "manager", None, None).await.expect("the host rows read");
 
   set_derived_waiting_from(
     OTHER_DERIVED_READER,
     &home.root(),
     vec![login("slack-1", "2 Slack messages need you")],
   );
-  let joined = derived_items(&home.features, "manager", None).await.expect("the rows read");
+  let joined = derived_items(&home.features, "manager", None, None).await.expect("the rows read");
 
   let contents = |rows: &[OpenWaitingItem]| {
     rows
@@ -231,7 +232,7 @@ async fn a_failing_source_gives_one_row_naming_it_and_the_other_rows_stay() {
   set_derived_waiting(&home.root(), vec![login]);
   set_derived_failure(&home.root(), "the reminder store is unreadable");
 
-  let read = derived_items(&home.features, "manager", None);
+  let read = derived_items(&home.features, "manager", None, None);
   let items = read.await.expect("a failing source does not fail the read");
 
   assert_eq!(items.len(), 2, "the other source's row and one row for the failed source");

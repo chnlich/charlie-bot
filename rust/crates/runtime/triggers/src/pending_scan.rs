@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use charliebot_store::is_staging_name;
 use charliebot_store::layout;
+use charliebot_store::pending_trigger_sessions;
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 
 #[cfg(test)]
@@ -28,6 +29,25 @@ fn vanish_if_armed(session_dir: &Path) {
       fs::remove_dir_all(session_dir).expect("removing the armed session directory");
     }
   });
+}
+
+/// The pending triggers of every session under `sessions_root`, for a reader that runs often. The first call walks
+/// every session ([`pending_in_sessions`]). A later call opens only the sessions that walk or a later trigger write
+/// named ([`pending_trigger_sessions`]).
+pub fn pending_in_listed_sessions(sessions_root: &Path) -> Result<Vec<PendingTrigger>> {
+  let Some(session_dirs) = pending_trigger_sessions::sessions(sessions_root) else {
+    let found = pending_in_sessions(sessions_root)?;
+    // A trigger file is `<session directory>/<trigger directory>/<name>`.
+    let dirs = found.iter().filter_map(|(path, _)| path.parent()?.parent().map(Path::to_path_buf));
+    pending_trigger_sessions::add_walk(sessions_root, dirs);
+    return Ok(found.into_iter().map(|(_, trigger)| trigger).collect());
+  };
+  let mut pending = Vec::new();
+  for session_dir in session_dirs {
+    let triggers = trigger_files::read_top_trigger_files(layout::triggers_dir(&session_dir))?;
+    pending.extend(triggers.into_iter().filter(|trigger| trigger.status == TriggerStatus::Pending));
+  }
+  Ok(pending)
 }
 
 /// Every pending trigger under `sessions_root` with the path of its file, one session directory at a time in name order.
@@ -127,6 +147,28 @@ mod tests {
     let error = pending_in_sessions(root.path()).unwrap_err();
     assert!(format!("{error:#}").contains("vanished after the listing"), "{error:#}");
     assert!(!session.exists(), "the hook did not reach the session");
+  }
+
+  #[test]
+  fn test_the_listed_read_finds_triggers_written_before_and_after_the_first_walk() {
+    let root = tempfile::tempdir().unwrap();
+    let write = |session: &str, status| {
+      let mut trigger = pending_trigger(session);
+      trigger.status = status;
+      trigger_files::write_trigger(&root.path().join(session), &trigger).unwrap();
+    };
+    let listed = || {
+      let pending = pending_in_listed_sessions(root.path()).unwrap();
+      let mut ids = pending.into_iter().map(|trigger| trigger.session_id).collect::<Vec<_>>();
+      ids.sort();
+      ids
+    };
+    write("session-a", TriggerStatus::Pending);
+    assert_eq!(listed(), ["session-a"]);
+    write("session-b", TriggerStatus::Pending);
+    assert_eq!(listed(), ["session-a", "session-b"]);
+    write("session-a", TriggerStatus::Fired);
+    assert_eq!(listed(), ["session-b"]);
   }
 
   #[test]

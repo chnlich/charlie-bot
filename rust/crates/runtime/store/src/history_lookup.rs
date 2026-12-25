@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
+use memchr::memmem;
 
 use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 use crate::event_types::{ChatEvent, FileIdentity};
@@ -446,6 +447,7 @@ fn scan_bytes(
     usize::try_from(floor.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
   let end =
     usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
+  let id_hints = id_hints.map(IdHints::new);
   let mut event_lines = 0;
   let mut found = Vec::new();
   let mut start = floor;
@@ -458,12 +460,12 @@ fn scan_bytes(
     }
     let line_index = event_lines;
     event_lines += 1;
-    if id_hints.is_some_and(|hints| !hints.iter().any(|id| line_contains(line, id.as_bytes()))) {
-      continue;
-    }
     if types.is_some_and(|types| {
       type_head_verdict(&line[..line.len().min(TYPE_HEAD_PROOF_BYTES)], types) == Some(false)
     }) {
+      continue;
+    }
+    if id_hints.as_ref().is_some_and(|hints| !hints.may_be_in(line)) {
       continue;
     }
     let Some(event) = ndjson::parse_line_compact(line) else { continue };
@@ -485,6 +487,30 @@ fn raw_id_hints<'a>(ids: &HashSet<&'a str>) -> Option<Vec<&'a str>> {
     .iter()
     .all(|id| id.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\')))
     .then(|| ids.iter().copied().collect())
+}
+
+/// The raw-text test that skips the parse of a line holding none of the wanted ids. A scan reads logs of hundreds of
+/// megabytes, so the usual answer comes from one substring search per id. Only a line with an escape that can spell an
+/// id byte pays for the byte-by-byte decode.
+struct IdHints<'a> {
+  ids: Vec<(&'a str, memmem::Finder<'a>)>,
+}
+
+impl<'a> IdHints<'a> {
+  fn new(ids: &[&'a str]) -> Self {
+    Self { ids: ids.iter().map(|id| (*id, memmem::Finder::new(id.as_bytes()))).collect() }
+  }
+
+  fn may_be_in(&self, line: &[u8]) -> bool {
+    if self.ids.iter().any(|(_, finder)| finder.find(line).is_some()) {
+      return true;
+    }
+    // `\u0020` to `\u007e` spell printable ASCII, and `\/` spells a slash. No other JSON escape spells an id byte.
+    let escaped = memmem::find_iter(line, b"\\u00")
+      .any(|at| matches!(line.get(at + 4), Some(b'2'..=b'7')))
+      || (self.ids.iter().any(|(id, _)| id.contains('/')) && memmem::find(line, b"\\/").is_some());
+    escaped && self.ids.iter().any(|(id, _)| line_contains(line, id.as_bytes()))
+  }
 }
 
 fn line_contains(line: &[u8], needle: &[u8]) -> bool {

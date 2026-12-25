@@ -34,7 +34,7 @@ use tokio::time::sleep;
 use super::model::{
   LoginWatch, TriggerCreateError, TriggerManager, WaitGroupOutcome, remaining_until,
 };
-use crate::pending_scan::pending_in_sessions;
+use crate::pending_scan::pending_in_listed_sessions;
 
 /// The interval between cached login-row reads of a `login` watch.
 pub(super) const LOGIN_WATCH_POLL: Duration = Duration::from_secs(60);
@@ -303,9 +303,10 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     return Ok(Vec::new());
   }
   let sessions_root = features.config.get()?.sessions_dir();
-  let pending = pending_in_sessions(&sessions_root)?;
+  let pending =
+    tokio::task::spawn_blocking(move || pending_in_listed_sessions(&sessions_root)).await??;
   let mut watchers: HashMap<String, Vec<Watcher>> = HashMap::new();
-  for (_path, trigger) in &pending {
+  for trigger in &pending {
     let names = login_names(&trigger.watch_targets);
     let login_count = names.len();
     for name in names {

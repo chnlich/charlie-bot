@@ -16,7 +16,7 @@ use crate::{Store, StoreResult, run_logs};
 /// The reply layer's roles: the user's messages, the agent's web replies and the notices that answer them. The web
 /// reply dialog reads these alone.
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
-/// The role of the draft card, which the page shows from the pending draft and no event carries.
+/// The card rendered from a draft_registered event.
 pub const DRAFT_ROLE: &str = "draft";
 /// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card, the
 /// listener events and the model fallback notice.
@@ -85,11 +85,13 @@ pub fn is_thread_row(message: &Value) -> bool {
     || is_summon_row(message)
 }
 
-/// Whether a message is a For-you row: a reply-layer row, a thread row, an error row or a notice that a message waits.
+/// Whether a message is a For-you row: a reply-layer row, a thread row, an error row, the draft card, or a
+/// notice that a message waits.
 pub fn is_for_you_row(message: &Value) -> bool {
   is_reply_row(message)
     || is_thread_row(message)
     || is_error_row(message)
+    || message["role"].as_str() == Some(DRAFT_ROLE)
     || message["role"].as_str() == Some(LISTENER_ROLE)
     || (message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE) && !is_switch_notice(message))
 }
@@ -296,6 +298,14 @@ mod tests {
     assert!(!is_for_you_row(&json!({"role": SYSTEM_ROLE, "content": "Backend switched"})));
   }
 
+  #[test]
+  fn the_draft_card_is_a_for_you_row_and_its_outcome_lines_are_not() {
+    assert!(is_for_you_row(&json!({"role": DRAFT_ROLE, "draft_id": "d1"})));
+    // The outcome lines name a state the card reads for itself; the page's For-you roles leave them out.
+    assert!(!is_for_you_row(&json!({"role": "draft_sent", "draft_id": "d1"})));
+    assert!(!is_for_you_row(&json!({"role": "draft_failed", "draft_id": "d1"})));
+  }
+
   /// Renders a test thread reply as a `thread_reply` row, an old `Posted to Discord:` event as its legacy system line,
   /// and a web reply as its `web_reply` row. The other hooks stay empty.
   struct ThreadRenderHook;
@@ -322,10 +332,14 @@ mod tests {
       let web_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
         Ok(Some(json!({"role": WEB_REPLY, "content": event["content"].clone()})))
       });
+      let draft_card: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
+        Ok(Some(json!({"role": DRAFT_ROLE, "draft_id": event["draft_id"].clone()})))
+      });
       Ok(vec![
         ("test_thread_reply".to_string(), thread_reply),
         ("test_legacy_discord_reply".to_string(), legacy_reply),
         (WEB_REPLY.to_string(), web_reply),
+        (charliebot_core::event_types::DRAFT_REGISTERED.to_string(), draft_card),
       ])
     }
 
@@ -370,6 +384,30 @@ mod tests {
     assert!(rows.iter().all(is_for_you_row));
     assert_eq!(rows[1]["slack"]["thread_ts"], "1.0", "the summon keeps its platform block");
     assert_eq!(rows[3]["content"], "Posted to Discord: old answer");
+  }
+
+  /// A draft card before the first screen is a For-you row, so the bootstrap's older rows carry it and its state
+  /// shows after a reload. The outcome lines stay out: the page's For-you roles do not show them.
+  #[tokio::test]
+  async fn a_draft_card_before_the_first_screen_is_an_older_for_you_row() {
+    let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
+    write_manager_session(&store, "draft-card-rows");
+    let base = store.get_chat_event_count_sync("draft-card-rows").unwrap();
+    let events = [
+      json!({"type": "draft_registered", "draft_id": "d1", "content": "the card"}),
+      json!({"type": "draft_sent", "draft_id": "d1"}),
+      json!({"type": "draft_failed", "draft_id": "d2"}),
+      json!({"type": USER, "content": "question"}),
+    ];
+    let count = events.len();
+    for event in events {
+      store.append_chat_event("draft-card-rows", event).await.unwrap();
+    }
+
+    let rows = store.for_you_rows_before("draft-card-rows", base + count).unwrap();
+    let roles: Vec<&str> = rows.iter().map(|row| row["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, [DRAFT_ROLE, USER]);
+    assert_eq!(rows[0]["draft_id"], "d1");
   }
 
   /// A kept reply carries the separator that closes its round, in the shape the store renders for it. A round that

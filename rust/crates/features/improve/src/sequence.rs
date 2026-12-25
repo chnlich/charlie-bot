@@ -25,7 +25,7 @@ use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, strip_remote_ref};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
 use charliebot_services::sequence::SequenceTree;
@@ -806,14 +806,14 @@ async fn create_worktree(
     Some(branch) => branch.to_string(),
     None => git::git_current_branch(resolved_repo).await?,
   };
-  // A taken-over loop keeps the worktree it has, and attaches its branch again when the directory is gone. Its base
-  // was resolved and checked when the loop first started, so a takeover reads no origin: the restart must not depend
-  // on the remote, nor on the local base still matching it.
+  // A restart can find the worktree before the first save replaced origin/<branch> with the plain name.
+  // Recover that name locally even when the branch needs attaching again and origin is unreachable.
+  let resumed_base = || strip_remote_ref(&base).unwrap_or(&base).to_string();
   let canonical = if taken_over && wt_path.join(GIT_DIR_NAME).exists() {
-    base.clone()
+    resumed_base()
   } else if taken_over && git::git_rev_parse(resolved_repo, &state.work_branch).await.is_some() {
     git::git_attach_worktree(resolved_repo, &state.work_branch, wt_path).await?;
-    base.clone()
+    resumed_base()
   } else {
     git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None)
       .await?

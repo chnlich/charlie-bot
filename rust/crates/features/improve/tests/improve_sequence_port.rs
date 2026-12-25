@@ -452,12 +452,11 @@ impl LoopHarness {
   }
 
   fn final_reports(&self) -> Vec<Value> {
+    let closes = child_close_facts(&self.events(&self.child.id));
     self
       .child_reports()
       .into_iter()
-      .filter(|event| {
-        event["summary"].as_str().is_some_and(|summary| summary.starts_with("[Improve loop 1]"))
-      })
+      .filter(|report| closes.iter().any(|close| report["child_event_id"] == close["id"]))
       .collect()
   }
 
@@ -2410,18 +2409,12 @@ async fn a_loop_that_cannot_be_taken_over_is_interrupted_and_reported() -> anyho
 #[ignore = "integration"]
 async fn a_restart_after_a_merge_back_reports_it_landed_when_the_base_moved_on()
 -> anyhow::Result<()> {
-  let commit =
-    format!("git commit -q --allow-empty -m work; {}", recovery_support::result_script("done"));
-  let mut harness = LoopHarness::new(&[], &[], vec![commit]).await?;
-  let mut state =
-    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
-  state.merge_back = true;
-  command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
+  let mut harness = merge_back_loop("main").await?;
   let reached = charliebot_improve::crash_point::arm("landed", 1);
   let task = harness.start_loop(1);
   tokio::time::timeout(Duration::from_secs(30), reached).await??;
   drop(task);
-  let repo = PathBuf::from(&state.repo_path);
+  let repo = PathBuf::from(&harness.state.repo_path);
   for args in [
     &["fetch", "-q", "origin"][..],
     &["reset", "-q", "--hard", "origin/main"],
@@ -2432,8 +2425,64 @@ async fn a_restart_after_a_merge_back_reports_it_landed_when_the_base_moved_on()
     anyhow::ensure!(status.success(), "git {args:?} failed");
   }
   harness.restart(0).await?;
-  recovery_support::settle_until(|| Ok(loop_status(&harness)? != LoopStatus::Running)).await?;
+  closed(&harness).await?;
   assert_eq!(loop_status(&harness)?, LoopStatus::Completed);
   assert_eq!(manager_events(&harness, sequence::IMPROVE_COMPLETED), 1);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn merge_back_closes_the_worker_once() -> anyhow::Result<()> {
+  let harness = merge_back_loop("main").await?;
+  let origin = &harness._repo.origin;
+  let before = charliebot_tasks::git::git_rev_parse(origin, "main").await.unwrap();
+  harness.finish_loop(harness.start_loop(1)).await;
+  let after = charliebot_tasks::git::git_rev_parse(origin, "main").await.unwrap();
+  assert_ne!(before, after);
+  let closes = child_close_facts(&harness.events(&harness.child.id));
+  assert_eq!(closes.len(), 1);
+  assert_eq!(closes[0]["outcome"], "completed");
+  assert_eq!(final_report_events(&harness), 1);
+  assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+async fn merge_back_loop(base: &str) -> anyhow::Result<LoopHarness> {
+  let commit = format!(
+    "command -p git commit -q --allow-empty -m work && {}",
+    recovery_support::result_script("done")
+  );
+  let harness = LoopHarness::new(&[], &[], vec![commit]).await?;
+  let mut state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  state.base_branch = Some(base.into());
+  state.merge_back = true;
+  command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
+  Ok(harness)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_before_state_save_lands_only_on_the_plain_base() -> anyhow::Result<()> {
+  let mut harness = merge_back_loop("origin/main").await?;
+  let (reached, _release) = charliebot_improve::crash_point::hold("state_save", 0);
+  let task = harness.start_loop(1);
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  drop(task);
+  harness.restart(0).await?;
+  closed(&harness).await?;
+  let heads = std::process::Command::new("git")
+    .args(["ls-remote", "--heads", "origin"])
+    .current_dir(&harness._repo.repo)
+    .output()?;
+  assert!(heads.status.success());
+  let tip = charliebot_tasks::git::git_rev_parse(&harness._repo.repo, &harness.state.work_branch)
+    .await
+    .expect("the work branch exists");
+  assert_eq!(String::from_utf8(heads.stdout)?, format!("{tip}\trefs/heads/main\n"));
+  assert_eq!(final_report_events(&harness), 1);
+  assert_eq!(harness.final_reports().len(), 1);
   Ok(())
 }

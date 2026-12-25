@@ -39,7 +39,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 const {
   acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForComposer, waitForHistory,
@@ -96,9 +96,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // address the page is served at, so a genre's own file name reaches the page's pick pattern. `sessionDetail`
 // is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
-// the connection. postControl.attempts counts the posts that arrive.
+// the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
+// page, which the page asks for as it loads.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
-  sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []}) {
+  sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
+  stored = {}) {
   const template = fs.readFileSync(sourcePath, 'utf8');
   const tags = `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>\n` +
     `<script>${iconTableScript()}</script>\n` +
@@ -155,6 +157,11 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     if (req.method === 'GET' && url.pathname === PANEL_PATH) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
       res.end(PANEL_HTML);
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/artifacts/page-answers') {
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+      res.end(JSON.stringify({answers: stored}));
       return;
     }
     // The tray names its target session; a name the server does not answer would fall back to the page owner.
@@ -227,9 +234,10 @@ async function withPlanPage(check, {
   pagePath = PAGE_PATH,
   sessionDetail,
   postControl,
+  stored,
 } = {}) {
   const sent = [];
-  const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl);
+  const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl, stored);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
@@ -373,6 +381,63 @@ async function pickAndOversizedComment(page) {
   await pointerClickEl(page, FIRST_PICK);
   await commentOnParagraph(page, 0, 'é'.repeat(32768));
 }
+
+// Each pick control of the first question: whether it is pressed, whether it is noted as the sent answer, and whether
+// its row is dimmed.
+const FIRST_ROW = `((row) => ({dimmed: row.classList.contains("__cbc-picks-sent"),` +
+  ` buttons: Array.from(row.querySelectorAll(".__cbc-pick"), (button) => ({` +
+  ` pressed: button.getAttribute("aria-pressed") === "true", disabled: button.disabled,` +
+  ` sent: button.querySelector(".__cbc-pick-sent-note")?.textContent || ""}))}))` +
+  `(${PICKABLE_FORKS}[0].querySelector(".__cbc-picks"))`;
+const pressedOf = (row) => row.buttons.map((button) => button.pressed);
+const sentNotesOf = (row) => row.buttons.map((button) => button.sent);
+
+function forkFixture() {
+  return JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8'))[0];
+}
+
+test('a page opened again shows the stored answer, and another pick is a visible change that sends as today', async () => {
+  const fork = forkFixture();
+  await withPlanPage(async (page, sent) => {
+    await sleep(SEND_WAIT_MS);
+    const loaded = await page.evaluate(FIRST_ROW);
+    await saveProofScreenshot(page);
+    assert.equal(loaded.buttons[0].pressed, true, 'the stored option is pressed');
+    assert.deepEqual(pressedOf(loaded).slice(1), loaded.buttons.slice(1).map(() => false));
+    assert.equal(loaded.dimmed, true, 'the row looks as it does right after the send');
+    assert.equal(await page.evaluate(SEND_DISABLED), true, 'nothing is pending on a fresh load');
+
+    await pointerClickEl(page, `${PICKABLE_FORKS}[0].querySelectorAll(".__cbc-pick")[0]`);
+    await sleep(FRAME_WAIT_MS);
+    assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'a click on the sent answer adds no pick');
+
+    await pointerClickEl(page, `${PICKABLE_FORKS}[0].querySelectorAll(".__cbc-pick")[1]`);
+    await sleep(FRAME_WAIT_MS);
+    const changed = await page.evaluate(FIRST_ROW);
+    assert.deepEqual(pressedOf(changed).slice(0, 2), [false, true]);
+    assert.deepEqual(sentNotesOf(changed).slice(0, 2), ['sent before', '']);
+    assert.equal(changed.dimmed, false);
+
+    await pointerClick(page, '.__cbc-tray-send');
+    await sleep(SEND_WAIT_MS);
+    assert.equal(sent.length, 1);
+    assert.ok(sent[0].body.content.split('\n').includes(`   ↳ ${fork.options[1].text}`));
+    const after = await page.evaluate(FIRST_ROW);
+    assert.deepEqual(pressedOf(after).slice(0, 2), [false, true]);
+    assert.deepEqual(sentNotesOf(after).slice(0, 2), ['', '']);
+    assert.equal(after.dimmed, true);
+  }, {stored: {[`Q${fork.n}`]: fork.options[0].text}});
+});
+
+test('a stored answer whose option text the page no longer offers leaves its question open', async () => {
+  const fork = forkFixture();
+  await withPlanPage(async (page) => {
+    await sleep(SEND_WAIT_MS);
+    const row = await page.evaluate(FIRST_ROW);
+    assert.deepEqual(pressedOf(row), row.buttons.map(() => false));
+    assert.equal(row.dimmed, false);
+  }, {stored: {[`Q${fork.n}`]: `${fork.options[0].text} (rewritten)`}});
+});
 
 test('two picks and a comment share one tray and one Send, which posts one message to the comment target', async () => {
   await withTwoQuestionPage(async (page, sent) => {
@@ -946,8 +1011,9 @@ if (TASK_A_SHOTS_PREFIX) {
         assert.match(await page.evaluate(TRAY_STATUS), /^Sent 2 to /);
         await page.evaluate(SCROLL_TO_NOT_A_QUESTION);
         await sleep(60);
-        assert.equal(await page.evaluate('document.querySelector(".__cbc-pick-naq").disabled'), true,
-          'the answered question disables its not-a-question button');
+        assert.equal(await page.evaluate(
+          '!!document.querySelector(".__cbc-pick-naq").closest(".__cbc-picks-sent")'), true,
+        'the answered question dims its row');
         await saveTaskAShot(page, viewport, 'answered');
       }, {viewport, source: COVER_PAGE_PATH});
 

@@ -1943,7 +1943,7 @@ test('two picks and a comment share one tray and one Send, and that Send posts o
       '   ↳ Check this paragraph.',
     ]);
     assert.equal(trayItemsOf(body).length, 0, 'the sent entries leave the list');
-    assert.equal(pickButton(fork1, 'keep').disabled, true, 'a sent question holds its answer until a reload');
+    assert.equal(pickButton(fork1, 'keep').attributes['aria-pressed'], 'true', 'a sent question holds its answer');
   });
 
 test('a page opened on its own sends its picks to the session named in its address', async () => {
@@ -2047,7 +2047,7 @@ test('a 503 holds the tray on Sending through the retry, then the entries leave 
     await flushPromises(5);
     assert.equal(posts, 2, 'the retry posts again');
     assert.equal(trayItemsOf(body).length, 0, 'the sent entry leaves the list');
-    assert.equal(pickButton(fork, 'keep').disabled, true, 'the answered question holds until a reload');
+    assert.equal(pickButton(fork, 'keep').attributes['aria-pressed'], 'true', 'the answered question holds its answer');
   });
 
 test('a 4xx shows the error, keeps the entries pending, and lets Send run again', async () => {

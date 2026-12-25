@@ -387,7 +387,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       el.classList.remove(GLOBAL_PREFIX + '-marked');
     }
     // Takes the sent entries out of the pending list and records each sent pick on its question, which then holds
-    // its answer until a reload. Entries not in the batch stay.
+    // its answer. Entries not in the batch stay.
     function dropSent(batch) {
       commentState.pending = commentState.pending.filter(function(entry) { return batch.indexOf(entry) === -1; });
       for (var i = 0; i < batch.length; i++) {
@@ -530,7 +530,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
             }
           }
         }
-        // answered: the option text of the pick that landed, or null until one does.
+        // answered: the answer last sent for the question, or null when none was.
         records.push({fork: fork, n: number, options: options, rec: rec, answered: null});
       }
       return records;
@@ -538,7 +538,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     // A question holds at most one pick, and the pick is a pending entry: anchored to the question's block and
     // carrying the option's text. A pick leaves the pending list when its message lands; its question then holds
-    // the answer until a reload.
+    // the answer, and a reload gets it back from the server.
     function pickEntryOf(record) {
       for (var i = 0; i < commentState.pending.length; i++) {
         if (commentState.pending[i].kind === ENTRY_KIND.PICK && commentState.pending[i].el === record.fork) return commentState.pending[i];
@@ -568,6 +568,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         }
       }
       return null;
+    }
+
+    // Puts the answers the server holds, `{"Q<n>": answer}`, on their questions. An answer counts only while its
+    // question offers the same text. A question answered in this tab since the request keeps that newer answer.
+    function applyStoredAnswers(answers) {
+      for (var i = 0; i < commentState.picks.length; i++) {
+        var record = commentState.picks[i];
+        var answer = answers['Q' + record.n];
+        if (record.answered !== null || answer === undefined) continue;
+        if (optionIndexOf(record, answer) !== -1 ||
+            (record.rec !== -1 && answer === notAQuestionAnswerOf(record))) {
+          record.answered = answer;
+        }
+      }
     }
 
     function reanchorPending() {
@@ -612,7 +626,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, pageForkRecords,
-      deviceHovers, readCardGeometry
+      deviceHovers, readCardGeometry, applyStoredAnswers
     });
 })();
 }

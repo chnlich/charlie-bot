@@ -7,7 +7,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       scheduleHide, isInteractiveElement, hasActiveTextSelection, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, artifactPath, GLOBAL_PREFIX, makeIconSlot, refreshTray, restPicksAsRecommended,
       resetPending, sendBatch, injectInDock, UI_CLASS, togglePick, NOT_A_QUESTION_LABEL,
-      NOT_A_QUESTION_REC_LABEL, toggleNotAQuestion, PICK_PAGE_PATTERN, pageForkRecords, layoutColumn
+      NOT_A_QUESTION_REC_LABEL, toggleNotAQuestion, PICK_PAGE_PATTERN, pageForkRecords, layoutColumn,
+      applyStoredAnswers
     } = window.__cbcArtifactParts;
     // A button with an optional leading icon slot. The label sits in its own span, so the button's text is the label.
     function makeButton(label, onClick, className, leading) {
@@ -141,11 +142,27 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var last = record.options[record.options.length - 1].line;
       var anchor = last.parentElement === record.fork ? last : last.parentElement;
       anchor.parentNode.insertBefore(row, anchor.nextSibling);
+      record.row = row;
     }
     function installPicks() {
       if (!PICK_PAGE_PATTERN.test(artifactPath)) return;
       commentState.picks = pageForkRecords();
       commentState.picks.forEach(installPickRow);
+      if (commentState.picks.length > 0) loadStoredAnswers();
+    }
+    // The server serves the page without the answers it holds, so their read of the chat logs never delays the page.
+    function loadStoredAnswers() {
+      fetch('/api/artifacts/page-answers?page=' + encodeURIComponent(artifactPath)).then(function(response) {
+        if (!response.ok) throw new Error('the server answered ' + response.status);
+        return response.json();
+      }).then(function(body) {
+        applyStoredAnswers(body.answers);
+        refreshTray();
+      }).catch(function(error) {
+        console.error('Stored page answers not loaded:', error);
+        commentState.trayNotice = {text: 'Answers sent earlier are not shown: ' + error.message + '.', error: true};
+        refreshTray();
+      });
     }
     // The strip at the top of a page whose own scripts the server's policy stops: it links the isolated view, which
     // runs them with no comments. It stands outside body, the box the layer scrolls, so comments neither quote it nor

@@ -100,9 +100,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         syncTrayMode();
       });
     }
-    // Each option button shows its question's pick: the pending entry's option, or the answer that landed. The
+    // Each option button shows its question's pick: the pending entry's option, or the sent answer. The
     // not-a-question button shows a pick whose answer carries its prefix. The buttons are off outside the editing
-    // stage, and on a question that has been answered.
+    // stage. A row with a sent answer and no pending pick is dimmed; a pending pick that differs from the sent answer
+    // marks the control that holds the sent one.
     function renderPicks() {
       var idle = commentState.trayStage === 'editing';
       for (var i = 0; i < commentState.picks.length; i++) {
@@ -111,18 +112,30 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var answer = entry ? entry.comment : record.answered;
         var picked = optionIndexOf(record, answer);
         var naqPicked = answerIsNotAQuestion(answer);
+        var changed = Boolean(entry) && record.answered !== null && entry.comment !== record.answered;
+        var sentNaq = changed && answerIsNotAQuestion(record.answered);
+        var sent = changed && !sentNaq ? optionIndexOf(record, record.answered) : -1;
+        record.row.classList.toggle(GLOBAL_PREFIX + '-picks-sent', !entry && record.answered !== null);
         for (var j = 0; j < record.options.length; j++) {
-          var option = record.options[j];
-          option.button.disabled = !idle || record.answered !== null;
-          option.button.setAttribute('aria-pressed', !naqPicked && picked === j ? 'true' : 'false');
-          setIcon(option.mark, !naqPicked && picked === j ? 'done' : null, 12);
+          renderPick(record.options[j], idle, !naqPicked && picked === j, sent === j);
         }
-        if (record.naq) {
-          record.naq.button.disabled = !idle || record.answered !== null;
-          record.naq.button.setAttribute('aria-pressed', naqPicked ? 'true' : 'false');
-          setIcon(record.naq.mark, naqPicked ? 'done' : null, 12);
-        }
+        if (record.naq) renderPick(record.naq, idle, naqPicked, sentNaq);
       }
+    }
+    function renderPick(control, idle, pressed, sent) {
+      control.button.disabled = !idle;
+      control.button.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+      control.button.classList.toggle(GLOBAL_PREFIX + '-pick-was-sent', sent);
+      if (sent && !control.note) {
+        control.note = document.createElement('span');
+        control.note.className = GLOBAL_PREFIX + '-pick-sent-note';
+        control.note.textContent = 'sent before';
+        control.button.appendChild(control.note);
+      } else if (!sent && control.note) {
+        control.note.remove();
+        control.note = null;
+      }
+      setIcon(control.mark, pressed ? 'done' : null, 12);
     }
     function ensureTargetSessionName() {
       var targetId = resolveTargetSessionId();
@@ -603,11 +616,13 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
     // Clicking an option or the not-a-question button picks it; one question holds at most one pick,
     // so a pick replaces the pick there, and clicking the picked control again takes the pick back.
+    // On an answered question, clicking the sent answer takes the change back and adds no pick.
     function togglePickComment(record, comment) {
       var entry = pickEntryOf(record);
       if (!entry) {
+        if (comment === record.answered) return;
         commentState.pending.push(pickEntryWith(record, comment));
-      } else if (entry.comment === comment) {
+      } else if (entry.comment === comment || comment === record.answered) {
         commentState.pending.splice(commentState.pending.indexOf(entry), 1);
       } else {
         entry.comment = comment;

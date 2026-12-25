@@ -11,7 +11,9 @@
 // Chat.ForYou.isManagerSession (for-you.js) accepts, bound to a chat thread or not.
 //
 // The session's own status, item ids and answered marks come from GET /api/internal/web/status. The descendant and
-// child rows use the same read, fetched at open and after status notifications.
+// child rows use the same read, fetched at open and after status notifications. Until the first answer the view says
+// that the status loads and states no fact about the status. A failed read says so, keeps what an earlier read showed,
+// and is repeated after RETRY_MS and when the page's socket connects.
 //
 // The shortcut buttons (Reply, Explain and Rewrite on each own item, Consolidate on the list, Update on the Now line),
 // the Status click's undo window and post, and each item's reply box live in chat/status-shortcuts.js. This file draws
@@ -26,6 +28,9 @@
   const DONE_LABEL = 'Marked done';
   const DONE_TITLE = 'Mark done';
   const DONE_ANSWER = 'Done';
+  // A read answered within this wait draws no loading text, so a quick read does not flicker.
+  const LOADING_NOTE_MS = 400;
+  const RETRY_MS = 3000;
   const pendingDone = new Map();
   const itemNotices = new Map();
   const headerNotices = new Map();
@@ -43,6 +48,12 @@
   let panelLogins = [];
   let panelFetchGen = 0;
   let panelHeaderNotice = '';
+  // Whether the server has answered a read since the session opened, and whether the latest read failed.
+  let panelAnswered = false;
+  let panelReadFailed = false;
+  let panelLoadingDue = false;
+  let loadingTimer = null;
+  let retryTimer = null;
 
   // A done box, a pending click and its notice are keyed by the item's id, which the server derives from the item's
   // own text, context and link.
@@ -323,14 +334,30 @@
     return response.json();
   }
 
+  // One read of a session's status, thrown on failure. The shown session's read also drives the view: the newest one
+  // applies its answer or marks the failure and books the retry. A read a later one overtook changes nothing.
   async function fetchStatusForAction(sessionId) {
-    const isCurrentSession = sessionId === panelSessionId;
-    const gen = isCurrentSession ? ++panelFetchGen : null;
-    const body = await readStatus(sessionId, isCurrentSession);
-    if (isCurrentSession && gen === panelFetchGen && sessionId === panelSessionId) {
-      applyStatus(body);
+    if (sessionId !== panelSessionId) return readStatus(sessionId, false);
+    const gen = ++panelFetchGen;
+    clearTimeout(retryTimer);
+    const isLatest = () => gen === panelFetchGen && sessionId === panelSessionId;
+    let body;
+    try {
+      body = await readStatus(sessionId);
+    } catch (err) {
+      if (isLatest()) readFailed(err);
+      throw err;
     }
+    if (isLatest()) applyStatus(body);
     return body;
+  }
+
+  // An aborted read (a view switch cancels requests in flight) is repeated without saying that it failed.
+  function readFailed(err) {
+    retryTimer = setTimeout(refreshSessionStatusPanel, RETRY_MS);
+    if (err.name === 'AbortError') return;
+    panelReadFailed = true;
+    renderPanel();
   }
 
   // Whether the status this page shows still holds the clicked item. A session the page does not show has no status
@@ -604,7 +631,8 @@
     for (const node of StatusShortcuts.targetStrips('list', panelSessionId)) column.appendChild(node);
     const plain = plainItems(storedItems);
     const orphans = StatusShortcuts.orphanReplies(panelSessionId);
-    if (!plain.length && !derivedItems.length && !loginRows.length && !orphans.length) {
+    // "Nothing" is a fact about the status, so an unread status draws none.
+    if (panelAnswered && !plain.length && !derivedItems.length && !loginRows.length && !orphans.length) {
       const nothing = textSpan('text-slate-400', 'Nothing');
       nothing.dataset.waitingEmpty = 'true';
       column.appendChild(nothing);
@@ -625,24 +653,37 @@
   // Waiting on you row also carries a host wait the server derives, so the note claims no report
   // for that row.
   function noStatusRow() {
-    const row = statusRow('none');
+    const row = noteRow('none', 'No status yet.',
+      ` The session's Goal and Now appear here once it reports them, and Waiting on you lists the items waiting on you.`);
+    row.children[0].dataset.statusNoneNote = 'true';
+    return row;
+  }
+
+  // A muted line that leads with what happened to the read or to the status.
+  function noteRow(kind, lead, rest) {
+    const row = statusRow(kind);
     const line = document.createElement('p');
     line.className = 'min-w-0 break-words text-slate-400';
-    line.dataset.statusNoneNote = 'true';
-    const lead = document.createElement('b');
-    lead.textContent = 'No status yet.';
-    line.appendChild(lead);
-    line.appendChild(textSpan('',
-      ` The session's Goal and Now appear here once it reports them, and Waiting on you lists the items waiting on you.`));
+    const bold = document.createElement('b');
+    bold.textContent = lead;
+    line.appendChild(bold);
+    line.appendChild(textSpan('', rest));
     row.appendChild(line);
     return row;
   }
 
   function statusPanelBody(el) {
     StatusShortcuts.observe(panelSessionId, panelStatus, panelDescendants);
+    if (panelReadFailed) {
+      el.appendChild(noteRow('read-failed', 'Could not read the status.', ' Trying again in a few seconds.'));
+    } else if (!panelAnswered && panelLoadingDue) {
+      el.appendChild(noteRow('loading', 'Loading the status...', ''));
+    }
     if (!panelStatus) {
-      el.appendChild(goalNotWrittenRow());
-      el.appendChild(noStatusRow());
+      if (panelAnswered) {
+        el.appendChild(goalNotWrittenRow());
+        el.appendChild(noStatusRow());
+      }
       const held = derivedFor(panelSessionId);
       const hasItemRows = held.length || panelLogins.length || pendingForSession(panelSessionId).length
         || panelHeaderNotice || StatusShortcuts.hasOpenReply(panelSessionId);
@@ -721,6 +762,8 @@
   // A response for a session the page no longer shows, or one overtaken by a
   // later GET, is dropped. Only this endpoint supplies item_id/answered.
   function applyStatus(body) {
+    panelAnswered = true;
+    panelReadFailed = false;
     panelStatus = body.web_status;
     panelDescendants = body.descendants;
     panelChildren = body.children;
@@ -730,18 +773,29 @@
   }
 
   async function fetchStatus(sessionId) {
-    if (pageIsOffline()) return null;
-    const gen = ++panelFetchGen;
-    let body;
+    if (pageIsOffline()) return;
     try {
-      body = await readStatus(sessionId);
+      await fetchStatusForAction(sessionId);
     } catch (err) {
       console.error('web status fetch failed:', err);
-      return null;
     }
-    if (gen !== panelFetchGen || sessionId !== panelSessionId) return {body, applied: false};
-    applyStatus(body);
-    return {body, applied: true};
+  }
+
+  // Points the panel at a session, or at none, with nothing read yet: the earlier session's answer, timers and
+  // failure end here.
+  function resetPanel(sessionId) {
+    panelSessionId = sessionId;
+    panelStatus = null;
+    panelDescendants = [];
+    panelChildren = [];
+    panelDerived = [];
+    panelLogins = [];
+    panelHeaderNotice = headerNotices.get(sessionId) || '';
+    panelAnswered = false;
+    panelReadFailed = false;
+    panelLoadingDue = false;
+    clearTimeout(loadingTimer);
+    clearTimeout(retryTimer);
   }
 
   // Session open loads the status tree from the server. Whether the panel shows
@@ -751,25 +805,17 @@
       clearSessionStatusPanel();
       return;
     }
-    panelSessionId = session.id;
-    panelStatus = null;
-    panelDescendants = [];
-    panelChildren = [];
-    panelDerived = [];
-    panelLogins = [];
-    panelHeaderNotice = headerNotices.get(session.id) || '';
+    resetPanel(session.id);
+    loadingTimer = setTimeout(() => {
+      panelLoadingDue = true;
+      if (!panelAnswered) renderPanel();
+    }, LOADING_NOTE_MS);
     renderPanel();
     fetchStatus(session.id);
   }
 
   function clearSessionStatusPanel() {
-    panelSessionId = null;
-    panelStatus = null;
-    panelDescendants = [];
-    panelChildren = [];
-    panelDerived = [];
-    panelLogins = [];
-    panelHeaderNotice = '';
+    resetPanel(null);
     renderPanel();
   }
 
@@ -814,6 +860,11 @@
     if (document.hidden) scheduleHeldRedraw();
   });
 
+  // A socket that connects again says the server answers: a failed read is repeated at once.
+  document.addEventListener('charliebot:client-socket-open', () => {
+    if (panelReadFailed) refreshSessionStatusPanel();
+  });
+
   // A fold-out or rotation changes the platform layout, so redraw the panel.
   platform.onChange(renderPanel);
 
@@ -829,6 +880,7 @@
     refresh: refreshSessionStatusPanel,
     release: scheduleHeldRedraw,
     markReplied: markRepliedItem,
+    read: fetchStatusForAction,
   });
 
   Chat.wire({

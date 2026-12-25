@@ -45,7 +45,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {iconTableScript} = require('./lib/static_sources');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -160,6 +160,12 @@ function pageHtml({mobile, status}) {
       // A check makes the next posts fail: window.__postStatus names their HTTP status, window.__postFailure 'network'
       // rejects them as a dropped connection does.
       if (window.__postFailure === 'network') throw new TypeError('Failed to fetch');
+      // 'lost-answer': the server stores the reply and closes the item, and the answer never arrives.
+      if (window.__postFailure === 'lost-answer') {
+        status.web_status.waiting[0].answered = true;
+        status.web_status.waiting[0].sent = {label: 'Reply', at: new Date().toISOString()};
+        throw new TypeError('Failed to fetch');
+      }
       return {ok: true, status: window.__postStatus || 202, json: async () => ({})};
     }
     return {ok: true, status: 200, json: async () => []};
@@ -246,6 +252,7 @@ function inputProfile() {
 // profile is applied and checked before the panel opens.
 async function withStatusPanel(check, {
   mobile = false, sent = null, ownText = 'Own decision', viewport = null, shownAgo = undefined, twoOwn = false,
+  holdRead = false,
 } = {}) {
   const status = statusFixture({sent, ownText, shownAgo, twoOwn});
   const size = viewport || (mobile ? PHONE_VIEWPORT : DESKTOP_VIEWPORT);
@@ -259,8 +266,9 @@ async function withStatusPanel(check, {
     const send = (method, params) => page.send(method, params);
     await applyInputProfile(send, size);
     await checkInputProfile(send, size);
+    if (holdRead) await page.evaluate('window.__holdStatus = new Promise((release) => { window.__release = release; }); true');
     await page.evaluate('window.__status.openSessionStatusPanel({id: ' + JSON.stringify(PARENT) + '})');
-    await waitForCheckbox(page, twoOwn ? 2 : 1);
+    if (!holdRead) await waitForCheckbox(page, twoOwn ? 2 : 1);
     return await check(page);
   } finally {
     if (chrome) stopChrome(chrome);
@@ -622,6 +630,48 @@ test('a reply whose send fails keeps its box open with the text and says why; a 
     const posts = await page.evaluate('window.__posts');
     assert.equal(posts.at(-1).body.content, replyMessage(OWN_REFERENCE, 'Keep me'),
       'the retry sends the same message');
+  });
+});
+
+test('while the first status read runs the view says so, not that there is no status', async () => {
+  await withStatusPanel(async (page) => {
+    await sleep(600);
+    const text = await page.evaluate('document.getElementById("status-panel").textContent');
+    await saveProofScreenshot(page);
+    assert.equal(text, 'Loading the status...');
+    await page.evaluate('window.__holdStatus = null; window.__release()');
+    await waitForCheckbox(page, 1);
+  }, {holdRead: true});
+});
+
+test('a reply whose answer is lost after the server stored it counts as sent', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'Stored once');
+    await page.evaluate('window.__postFailure = "lost-answer"');
+    await clickButton(page, REPLY_BOX, 'Send');
+    await sleep(200);
+    assert.equal(await replyText(page), null, 'the box stays closed');
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-shortcut-notice]").length'), 0);
+    assert.equal(await page.evaluate('document.querySelector("[data-waiting-item] [data-done-check]").checked'), true);
+    assert.equal((await page.evaluate('window.__posts')).length, 1);
+  });
+});
+
+test('a Send after an error repeats the request id for the same text and takes a new one for a changed text', async () => {
+  await withStatusPanel(async (page) => {
+    await openReplyBox(page);
+    await typeReply(page, 'First text');
+    await page.evaluate('window.__postFailure = "network"');
+    for (const text of ['First text', 'First text', 'Changed text']) {
+      await typeReply(page, text);
+      await clickButton(page, REPLY_BOX, 'Send');
+      await sleep(200);
+    }
+    const ids = (await page.evaluate('window.__posts')).map((post) => post.body.request_id);
+    assert.equal(ids.length, 3);
+    assert.equal(ids[1], ids[0], 'the same text repeats the id');
+    assert.notEqual(ids[2], ids[0], 'a changed text takes a new id');
   });
 });
 

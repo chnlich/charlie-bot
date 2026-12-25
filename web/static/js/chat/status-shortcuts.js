@@ -14,7 +14,9 @@
 //
 // Reply is the one control that takes a typed answer. Its box opens under the item, and Send posts at once through the
 // same post: the label Reply, then the typed text as the answer. A reply has no undo window. An accepted reply closes
-// its item, and a failed one leaves the item open with its text in the box.
+// its item, and a failed one leaves the item open with its text in the box. After a network error the status is read
+// again, since the server may have stored the reply; a next Send of the same text repeats the request id, so the
+// server stores it once.
 //
 // The status panel (chat/status-panel.js) draws these controls through the calls below and redraws through the hooks
 // it wires. A Consolidate or Update sent mark lives in the open page only, so a reload brings back plain buttons.
@@ -84,7 +86,9 @@
       keepalive,
       body: JSON.stringify({content, uploaded_files: [], request_id: requestId}),
     });
-    if (response.status !== 202) throw new Error('HTTP ' + response.status);
+    if (response.status !== 202) {
+      throw Object.assign(new Error('HTTP ' + response.status), {httpStatus: response.status});
+    }
   }
 
   // The press a pointer makes, from its primary-button pointerdown to its end. It serves the status panel's redraw hold
@@ -492,15 +496,34 @@
     notices.delete(key);
     replySending.add(key);
     hooks.render();
-    const requestId = requestIdFor({sessionId: draft.sessionId, clickMs: Date.now(), label: REPLY_LABEL});
-    postClick(draft.sessionId, 'item', draft.item, [REPLY_LABEL, text], requestId, false)
+    // The draft of a failed send keeps its request: the same text repeats the id, and a changed text takes a new one.
+    if (!draft.request || draft.request.text !== text) {
+      const id = requestIdFor({sessionId: draft.sessionId, clickMs: Date.now(), label: REPLY_LABEL});
+      draft.request = {text, id};
+    }
+    postClick(draft.sessionId, 'item', draft.item, [REPLY_LABEL, text], draft.request.id, false)
       .then(() => finishReply(key, draft, null), (err) => finishReply(key, draft, err));
+  }
+
+  // Whether the server holds a reply that closed this item. A read that fails answers no.
+  async function closedByReply(draft) {
+    try {
+      const owner = await hooks.read(draft.sessionId);
+      const waiting = owner.web_status ? owner.web_status.waiting : [];
+      const item = waiting.find((candidate) => candidate.item_id === draft.item.item_id);
+      return Boolean(item && item.answered && item.sent && item.sent.label === REPLY_LABEL);
+    } catch (err) {
+      console.error('web status read after a lost reply answer failed:', err);
+      return false;
+    }
   }
 
   // The reply's post settled. A failure puts the draft back, so the box reopens with its text, and leaves a notice.
   // A post that landed closes the item at once, then reads the status again; the Reply button stays greyed until that
   // read has applied.
   async function finishReply(key, draft, postError) {
+    // A post with no HTTP status lost its answer on the network, so the reply may be stored.
+    if (postError && !postError.httpStatus && await closedByReply(draft)) postError = null;
     if (postError) {
       replyDrafts.set(key, draft);
       replyFocusKey = key;
@@ -613,7 +636,8 @@
   }
 
   // The status panel's wiring: its redraw; its status read, which resolves once the read has applied; the release that
-  // runs a redraw held for a reply box once the box loses the focus; and the close of a replied item on the page.
+  // runs a redraw held for a reply box once the box loses the focus; the close of a replied item on the page; and the
+  // read of one session's status that returns the answer and throws on failure.
   function wire(panelHooks) {
     hooks = panelHooks;
   }

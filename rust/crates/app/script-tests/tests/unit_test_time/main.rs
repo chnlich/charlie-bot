@@ -11,6 +11,10 @@
 //! that commit touches is judged at 0.1 s alone, and the other tests at 0.15 s. The last two cases
 //! of the file run the gate on a repository with one edited test and one untouched test.
 //!
+//! With `--handoff` an untouched test that is only slow does not fail the gate: it is written to the
+//! handoff file, and `--recheck` on that file, which CI runs on a second machine, fails it when it
+//! is slow there too.
+//!
 //! The gate runs under the host's node, found on the PATH the test process started with. The
 //! sandbox's PATH puts the stubs first, and the node stub must replace only the gate's own rerun.
 //! Each test launches the gate, so each is an integration test.
@@ -633,6 +637,127 @@ fn the_gate_writes_an_empty_file_when_no_test_fails_and_none_when_it_cannot_meas
   let run = run_gate_on(&sandbox, "rust", "exit 0\n", &parallel, None, None);
   assert_eq!(run.code, 1, "{}", run.describe());
   assert!(!written.exists(), "a run that cannot measure left the file: {}", run.describe());
+}
+
+/// Runs the gate in `sandbox` with `args`, on the rerun stub of `runner` reporting `alone`.
+fn run_with_args(sandbox: &Sandbox, runner: &str, alone: &str, args: &[&Path]) -> Run {
+  let workspace = sandbox.dir("workspace");
+  sandbox.stub(if runner == "rust" { "cargo" } else { "node" }, &rerun_stub(runner, alone));
+  let mut env = sandbox.env();
+  env.remove("GITHUB_STEP_SUMMARY");
+  let mut command = harness::command(host_node(), &env);
+  command.arg(gate()).args(["--runner", runner]).args(args).current_dir(&workspace);
+  command.arg("--workspace-dir").arg(&workspace);
+  harness::run(&mut command)
+}
+
+/// The first measurement of `slow_case` at `alone` with `--handoff`, in `sandbox`. Returns the run and
+/// the handoff file's path.
+fn run_first_measurement(sandbox: &Sandbox, runner: &str, alone: &str) -> (Run, PathBuf) {
+  let parallel = write_parallel(sandbox, &parallel_report(runner));
+  let handoff = sandbox.root().join("handoff.json");
+  let args = [Path::new("--junit"), &parallel, Path::new("--handoff"), &handoff];
+  (run_with_args(sandbox, runner, alone, &args), handoff)
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_untouched_slow_test_is_handed_on_and_fails_only_when_the_second_machine_finds_it_slow() {
+  for runner in ["rust", "node"] {
+    let sandbox = Sandbox::new();
+    let (first, handoff) = run_first_measurement(&sandbox, runner, "0.160");
+    assert_eq!(first.code, 0, "{runner}: {}", first.describe());
+    assert_eq!(
+      fs::read_to_string(sandbox.root().join(FAILURES_FILE)).expect("the failures file"),
+      failures_fixture("unit-test-time-none.xml")
+    );
+
+    let recheck = [Path::new("--recheck"), handoff.as_path()];
+    let fast = run_with_args(&sandbox, runner, "0.120", &recheck);
+    assert_eq!(fast.code, 0, "{runner}: {}", fast.describe());
+    let slow = run_with_args(&sandbox, runner, "0.170", &recheck);
+    assert_eq!(slow.code, 1, "{runner}: {}", slow.describe());
+    // One line names the test with both machines' times.
+    assert!(
+      slow.stdout.lines().any(|line| line.contains(TEST_NAME)
+        && line.contains("0.170 s")
+        && line.contains("0.160 s")),
+      "{runner}: {}",
+      slow.describe()
+    );
+    let written =
+      fs::read_to_string(sandbox.root().join(FAILURES_FILE)).expect("the failures file");
+    assert!(written.contains(TEST_NAME), "{runner}: {written}");
+  }
+}
+
+/// A test under the limit is not handed on, so the second job does not start.
+#[test]
+#[ignore = "integration"]
+fn a_test_within_the_limit_writes_no_handoff() {
+  let sandbox = Sandbox::new();
+  let (run, handoff) = run_first_measurement(&sandbox, "rust", "0.120");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(!handoff.exists(), "{}", run.describe());
+}
+
+/// A second measurement without a usable list is red.
+#[test]
+#[ignore = "integration"]
+fn a_recheck_without_a_list_of_tests_fails() {
+  let sandbox = Sandbox::new();
+  let handoff = sandbox.root().join("handoff.json");
+  let recheck = [Path::new("--recheck"), handoff.as_path()];
+  assert_eq!(run_with_args(&sandbox, "rust", "0.120", &recheck).code, 2);
+  for content in ["", "[]"] {
+    fs::write(&handoff, content).expect("write the handoff file");
+    assert_eq!(run_with_args(&sandbox, "rust", "0.120", &recheck).code, 2, "{content:?}");
+  }
+}
+
+/// A touched test over 0.1 s and a test that fails alone are not handed on.
+#[test]
+#[ignore = "integration"]
+fn a_touched_slow_test_and_a_failed_test_fail_at_once_with_a_handoff() {
+  let sandbox = Sandbox::new();
+  let workspace = sandbox.dir("workspace");
+  let base = touched_repo(&workspace, "rust", true);
+  let parallel = write_parallel(&sandbox, &parallel_report("rust"));
+  let handoff = sandbox.root().join("handoff.json");
+  let args = [
+    Path::new("--junit"),
+    &parallel,
+    Path::new("--handoff"),
+    &handoff,
+    Path::new("--touched-base"),
+    Path::new(&base),
+  ];
+  let touched = run_with_args(&sandbox, "rust", "0.120", &args);
+  assert_eq!(touched.code, 1, "{}", touched.describe());
+  assert!(!handoff.exists(), "{}", touched.describe());
+
+  let report = "<testsuites><testsuite name=\"b\"><testcase name=\"slow_case\" classname=\"b\" \
+                time=\"0.160\"><failure message=\"boom\"/></testcase></testsuite></testsuites>";
+  sandbox.stub(
+    "cargo",
+    &format!(
+      "mkdir -p target/nextest/check\ncat > target/nextest/check/junit.xml <<'XML'\n{report}\nXML\n"
+    ),
+  );
+  let parallel = write_parallel(&sandbox, &report.replace("<failure message=\"boom\"/>", ""));
+  let mut command = harness::command(host_node(), &sandbox.env());
+  command
+    .arg(gate())
+    .args(["--runner", "rust", "--junit"])
+    .arg(&parallel)
+    .arg("--handoff")
+    .arg(&handoff)
+    .arg("--workspace-dir")
+    .arg(&workspace)
+    .current_dir(&workspace);
+  let failed = harness::run(&mut command);
+  assert_eq!(failed.code, 1, "{}", failed.describe());
+  assert!(!handoff.exists(), "{}", failed.describe());
 }
 
 /// A test the change touches is judged at 0.1 s and an untouched test at 0.15 s. The file is the

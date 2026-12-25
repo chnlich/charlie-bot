@@ -15,7 +15,8 @@
 //! result provisional while the dependency holds no verdict — cancelled from outside, or ended with no verdict after
 //! its rerun — so the head is judged without that result; a clear head then reruns the cancelled dependency once,
 //! since GitHub reruns the check's job with it, and a dependency cancelled again ends the wait unsettled the same
-//! way. A result that cannot be read is never a pass.
+//! way. A follower (`ci_gate::Expectation::with_followers`) is waited for and judged like a
+//! required check, and passes when its own condition skips it. A result that cannot be read is never a pass.
 
 use anyhow::Context as _;
 use tokio::time::Instant;

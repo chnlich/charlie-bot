@@ -4,11 +4,21 @@
 // that backs a verdict: a complete one with at least one testcase, and not written before the run it names. A
 // missing, empty, cut-off or stale report fails the check and names its path (see readTestcases).
 //
+// One slow machine can push an untouched test over the alone limit, so CI measures such a test on a second machine.
+// With --handoff the check does not fail an untouched test that is only slow: it writes it to the handoff file. A
+// second job then runs the check with --recheck on that file, and fails a test that is over the limit there too. A
+// touched test over its limit and a test that fails alone fail the first check at once.
+//
 //   dev/check-unit-test-time.mjs --runner rust|node --junit <path> [--parallel-limit <seconds>]
-//       [--alone-limit <seconds>] [--touched-base <sha>] [--workspace-dir <dir>]
+//       [--alone-limit <seconds>] [--touched-base <sha>] [--handoff <path>] [--workspace-dir <dir>]
+//   dev/check-unit-test-time.mjs --runner rust|node --recheck <path> [--alone-limit <seconds>] [--workspace-dir <dir>]
 //
 //   --runner            the suite the report came from: rust (nextest) or node (node --test) (required)
-//   --junit             the JUnit report of the parallel run (required)
+//   --junit             the JUnit report of the parallel run (required without --recheck)
+//   --handoff           the file for the untouched tests over the alone limit, as JSON with their alone times. It is
+//                       written only when there is such a test
+//   --recheck           measure exactly the tests of this handoff file alone, by the same best-of-three rule. A
+//                       missing, unreadable or empty file fails the check
 //   --parallel-limit    rerun tests above this parallel time alone (default: 0.1); the limit of a touched test
 //   --alone-limit       fail tests whose shortest alone run exceeds this time (default: 0.15); a test whose shortest
 //                       alone run is above the parallel limit and at most this time is listed as a reminder
@@ -22,7 +32,7 @@
 // its name, escaped and anchored at both ends.
 // Lines go to stdout, and to $GITHUB_STEP_SUMMARY when the environment sets it.
 // Each test the check fails is also a failing testcase of unit-test-time.xml beside the --junit report: CI uploads both
-// files in the job's JUnit artifact, where the landing gate reads the failures by test name. A failure's message is the
+// files in the job's JUnit artifact (--recheck writes it beside the handoff file), where the landing gate reads the failures by test name. A failure's message is the
 // same at every measured time and limit, so the gate compares a slow test by binary id and name alone. A run that
 // cannot measure (no usable report, or a failed rerun) writes no such file.
 import { spawnSync } from 'node:child_process';
@@ -58,25 +68,32 @@ function main() {
     if (!(error instanceof UsageError)) throw error;
     console.error(
       'usage: check-unit-test-time.mjs --runner rust|node --junit <path> ' +
-        '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--touched-base <sha>] [--workspace-dir <dir>]'
+        '[--parallel-limit <seconds>] [--alone-limit <seconds>] [--touched-base <sha>] [--handoff <path>] ' +
+        '[--workspace-dir <dir>]; or --runner rust|node --recheck <path>'
     );
     console.error(`check-unit-test-time: ${error.message}`);
     process.exitCode = 2;
     return;
   }
-  const failuresFile = path.join(path.dirname(options.junit), FAILURES_FILE);
+  const failuresFile = path.join(path.dirname(options.recheck ?? options.junit), FAILURES_FILE);
   rmSync(failuresFile, { force: true });
+  if (options.handoff !== null) rmSync(options.handoff, { force: true });
   let testcases;
   try {
-    testcases = readTestcases(options.junit, options.runner);
+    testcases =
+      options.recheck === null ? readTestcases(options.junit, options.runner) : readHandoff(options.recheck);
   } catch (error) {
     console.error(`check-unit-test-time: ${error.message}`);
     process.exitCode = 2;
     return;
   }
-  // A test that already failed in the parallel run is judged by the run itself, not by this check.
-  const suspects = testcases.filter((test) => !test.skipped && !test.failed && test.time > options.parallelLimit);
-  suspects.sort((a, b) => b.time - a.time);
+  // A test that already failed in the parallel run is judged by the run itself, not by this check. A recheck measures
+  // every handed-on test.
+  const suspects =
+    options.recheck === null
+      ? testcases.filter((test) => !test.skipped && !test.failed && test.time > options.parallelLimit)
+      : testcases;
+  if (options.recheck === null) suspects.sort((a, b) => b.time - a.time);
   // A touched test fails above the parallel limit, and every other test above the alone limit.
   const touched = options.touchedBase === null ? new Set() : touchedKeys(testcases, options);
   const isTouched = (test) => touched.has(`${test.binaryId} ${test.name}`);
@@ -88,6 +105,7 @@ function main() {
   let failedAlone = 0;
   let checkFailed = false;
   const failures = [];
+  const handedOn = [];
   if (suspects.length > 0) {
     const rerun = rerunAlone(suspects, limitOf, options);
     if (rerun.error !== undefined) {
@@ -100,27 +118,42 @@ function main() {
         const shortest = Math.min(...times);
         const aloneTimes = times.map((time) => `${formatTime(time)} s`).join(', ');
         const failed = rows.some((row) => row.failed);
+        const firstMachine =
+          options.recheck === null
+            ? ''
+            : `; first machine ${suspect.times.map((time) => `${formatTime(time)} s`).join(', ')} alone`;
+        const handOn = options.handoff !== null && !failed && !isTouched(suspect) && shortest > limitOf(suspect);
         const messages = [];
         if (shortest > limitOf(suspect)) messages.push(OVER_LIMIT);
         if (failed) messages.push(FAILED_ALONE);
-        if (messages.length > 0) failures.push({ ...suspect, messages });
+        if (messages.length > 0 && !handOn) failures.push({ ...suspect, messages });
         const measured =
-          `${suspect.binaryId} ${suspect.name} ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone` +
-          ` (shortest ${formatTime(shortest)} s)`;
-        if (shortest > limitOf(suspect)) {
+          (options.recheck === null
+            ? `${suspect.binaryId} ${suspect.name} ${formatTime(suspect.time)} s parallel, ${aloneTimes} alone`
+            : `${suspect.binaryId} ${suspect.name} ${aloneTimes} alone`) +
+          ` (shortest ${formatTime(shortest)} s${firstMachine})`;
+        if (handOn) {
+          handedOn.push({ binaryId: suspect.binaryId, name: suspect.name, times });
+          lines.push(
+            `unit test over ${limitOf(suspect)} s alone on this machine, handed to a second machine: ` +
+              `${suspect.binaryId} ${suspect.name} ${aloneTimes} alone (shortest ${formatTime(shortest)} s)`
+          );
+        } else if (shortest > limitOf(suspect)) {
           stillOverAlone += 1;
           const suffix = failed ? ', an isolated run FAILED' : '';
           const why = isTouched(suspect) ? ' (touched by this change)' : '';
           lines.push(
             `unit test over ${limitOf(suspect)} s alone${why}: ${suspect.binaryId} ${suspect.name}` +
-              ` ${aloneTimes} alone (shortest ${formatTime(shortest)} s${suffix})`
+              ` ${aloneTimes} alone (shortest ${formatTime(shortest)} s${suffix}${firstMachine})`
           );
         } else if (failed) {
           failedAlone += 1;
           lines.push(
             `unit test failed alone: ${suspect.binaryId} ${suspect.name} ${aloneTimes} alone` +
-              ` (shortest ${formatTime(shortest)} s)`
+              ` (shortest ${formatTime(shortest)} s${firstMachine})`
           );
+        } else if (options.recheck !== null) {
+          lines.push(`unit test within ${limitOf(suspect)} s alone on the second machine: ${measured}`);
         } else if (shortest > options.parallelLimit) {
           reminders.push(measured);
         } else {
@@ -136,16 +169,23 @@ function main() {
     );
     for (const reminder of reminders) lines.push(`  ${reminder}`);
   }
-  if (suspects.length === 0) {
+  if (options.recheck !== null) {
+    lines.push(
+      `${suspects.length} tests measured on a second machine; ${stillOverAlone} over their limit alone; ` +
+        `${failedAlone} failed alone`
+    );
+  } else if (suspects.length === 0) {
     lines.push(
       `unit-test time check: all ${testcases.length} tests ran within ${options.parallelLimit} s in the parallel run`
     );
   } else {
     lines.push(
       `${suspects.length} tests over ${options.parallelLimit} s in the parallel run; ${stillOverAlone} over their` +
-        ` limit alone; ${failedAlone} failed alone; ${reminders.length} reminders`
+        ` limit alone; ${failedAlone} failed alone; ${reminders.length} reminders` +
+        (handedOn.length > 0 ? `; ${handedOn.length} handed to a second machine` : '')
     );
   }
+  if (handedOn.length > 0) writeFileSync(options.handoff, JSON.stringify(handedOn));
   report(lines);
   if (!checkFailed) writeFailures(failuresFile, failures);
   if (checkFailed || stillOverAlone > 0 || failedAlone > 0) {
@@ -198,6 +238,8 @@ function parseArgs(argv) {
     parallelLimit: DEFAULT_PARALLEL_LIMIT_S,
     aloneLimit: DEFAULT_ALONE_LIMIT_S,
     touchedBase: null,
+    handoff: null,
+    recheck: null,
     workspaceDir: null,
   };
   const take = (i) => {
@@ -222,6 +264,10 @@ function parseArgs(argv) {
       }
     } else if (arg === '--touched-base') {
       options.touchedBase = take(i);
+    } else if (arg === '--handoff') {
+      options.handoff = take(i);
+    } else if (arg === '--recheck') {
+      options.recheck = take(i);
     } else if (arg === '--workspace-dir') {
       options.workspaceDir = take(i);
     } else {
@@ -231,7 +277,11 @@ function parseArgs(argv) {
   }
   if (options.runner === null) usage('--runner is required');
   if (!Object.hasOwn(RUNNER_DIRECTORY, options.runner)) usage(`--runner takes rust or node, got ${options.runner}`);
-  if (options.junit === null) usage('--junit is required');
+  if (options.recheck === null) {
+    if (options.junit === null) usage('--junit is required');
+  } else if (options.junit !== null || options.handoff !== null || options.touchedBase !== null) {
+    usage('--recheck takes no --junit, --handoff or --touched-base');
+  }
   options.workspaceDir ??= RUNNER_DIRECTORY[options.runner];
   return options;
 }
@@ -263,6 +313,24 @@ function escapeXml(text) {
 
 function formatTime(seconds) {
   return seconds.toFixed(3);
+}
+
+// ---------- the handoff to the second machine ----------
+
+// The tests of a --handoff file. A file that names no test cannot back a verdict, so it throws like a bad report.
+function readHandoff(file) {
+  let tests;
+  try {
+    tests = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Error(`handoff file ${file} cannot be read: ${error.code ?? error.message}`);
+  }
+  const valid = (test) =>
+    typeof test?.binaryId === 'string' && typeof test.name === 'string' && Array.isArray(test.times);
+  if (!Array.isArray(tests) || tests.length === 0 || !tests.every(valid)) {
+    throw new Error(`handoff file ${file} holds no list of tests`);
+  }
+  return tests;
 }
 
 // ---------- JUnit report parsing ----------

@@ -44,9 +44,14 @@ impl Reds {
     }
   }
 
-  /// Whether the parent had `failed` of `check`, which the head inherits.
+  /// Whether the parent had `failed` of `check`, which the head inherits. A failed test is the same failure in whichever
+  /// check names it: a slow test fails `rust-test` when the change touches it and `rust-test-recheck` when it does not. A
+  /// failed step belongs to its check.
   fn had(&self, check: &str, failed: &Failed) -> bool {
-    matches!(self.0.get(check), Some(Some(known)) if known.contains(failed))
+    match failed {
+      Failed::Test(_) => self.0.values().flatten().any(|known| known.contains(failed)),
+      Failed::Step(_) => matches!(self.0.get(check), Some(Some(known)) if known.contains(failed)),
+    }
   }
 }
 

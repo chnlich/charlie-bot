@@ -270,6 +270,9 @@ impl Event {
       ("github.run_number", Val::Text(self.run_number.to_string())),
       ("github.workflow", Val::Text(workflow.to_string())),
       ("cancelled", Val::Bool(self.cancelled)),
+      // The first unit-test time checks handed a test on, so the jobs that measure it again have work.
+      ("needs.frontend-test.outputs.handoff", Val::Text("[]".to_string())),
+      ("needs.rust-test.outputs.handoff", Val::Text("[]".to_string())),
     ])
   }
 

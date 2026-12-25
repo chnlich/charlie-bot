@@ -12,7 +12,8 @@
 //! transcripts with the sweep's own removal. `rebuildable` skips a uv cache whose lock a process holds, and keeps each
 //! holder; its delete takes the lock without waiting. The two transcript classes also take a Devin CLI directory as a
 //! root (see `devin`): its units are conversations in one database, deleted by the CLI's own command, and a database
-//! they cannot read skips that root alone.
+//! they cannot read skips that root alone. The scratch classes also keep what the memo or a script of an open session
+//! names (see `session_files`).
 
 mod age;
 mod apply;
@@ -39,6 +40,7 @@ mod resume_guard;
 mod roots;
 mod run_files;
 mod scripts_dirs;
+mod session_files;
 pub(crate) mod summary;
 #[cfg(test)]
 mod tests;
@@ -51,6 +53,7 @@ use std::fs::Metadata;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 
 pub(crate) use age::TreeScan;
@@ -66,6 +69,8 @@ use deadline::Deadline;
 use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
 use roots::{Vanished, children_of, expanded};
+use session_files::SessionFiles;
+pub use session_files::SessionFilesReport;
 use types::ClassScan;
 pub use types::{AgeLine, Candidate, ClassSelection, HostServices, Inputs, SkippedRoot};
 
@@ -75,6 +80,8 @@ pub use types::{AgeLine, Candidate, ClassSelection, HostServices, Inputs, Skippe
 pub struct Selection {
   pub classes: Vec<ClassSelection>,
   pub expired: bool,
+  /// What the session-file guard read and kept, when a scratch class ran.
+  pub session_files: Option<SessionFilesReport>,
 }
 
 /// The protected paths of `config`, resolved. A configured class with no `protected` list fails the selection.
@@ -135,6 +142,12 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
   // The guards read their records once, before any class selects, so an unreadable record stops the run before any path
   // is looked at.
   let records = GuardRecords::load(&inputs)?;
+  let mut session_files = if enabled.iter().any(|(class, _)| is_scratch(*class)) {
+    let sessions = sessions_dir_in(&inputs.home);
+    Some(SessionFiles::load(&sessions, &inputs.services.user_home, inputs.now, deadline)?)
+  } else {
+    None
+  };
   let mut classes = Vec::new();
   let mut expired = false;
   for (class, settings) in enabled {
@@ -152,9 +165,16 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
         expired = true;
         break;
       }
-      match references::naming(&records.references, std::slice::from_ref(&candidate)) {
-        Some(record) => kept.push(Kept::of(class, &candidate.path, Guard::Reference, &record)),
-        None => candidates.push(candidate),
+      if let Some(record) =
+        references::naming(&records.references, std::slice::from_ref(&candidate))
+      {
+        kept.push(Kept::of(class, &candidate.path, Guard::Reference, &record));
+      } else if let Some(file) =
+        session_files.as_mut().filter(|_| is_scratch(class)).and_then(|f| f.keeping(&candidate))
+      {
+        kept.push(Kept::of(class, &candidate.path, Guard::SessionFile, &file));
+      } else {
+        candidates.push(candidate);
       }
     }
     candidates.sort_by(|left, right| left.path.cmp(&right.path));
@@ -173,7 +193,18 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
     }
   }
   cover::drop_covered_rebuildables(&mut classes);
-  Ok(Selection { classes, expired })
+  Ok(Selection { classes, expired, session_files: session_files.map(SessionFiles::into_report) })
+}
+
+/// Whether the class selects scratch or tmp entries, which the session-file guard judges.
+fn is_scratch(class: ClassName) -> bool {
+  matches!(
+    class,
+    ClassName::Tmp
+      | ClassName::ScriptsDirs
+      | ClassName::ScriptsRebuildable
+      | ClassName::ImproveEvidence
+  )
 }
 
 /// The effective uid of this process: the owner a `tmp` entry must have.

@@ -134,24 +134,24 @@ fn crontab_records(services: &HostServices) -> Result<Vec<NamingRecord>> {
   let mut records = Vec::new();
   if let Some(text) = user_crontab(&services.crontab_command)? {
     let source = PathBuf::from(&services.crontab_command);
-    records.push(NamingRecord { source, value: Value::String(expand_cron(&text, &home)) });
+    records.push(NamingRecord { source, value: Value::String(expand_home_refs(&text, &home)) });
   }
   let system_crontab = services.etc_dir.join("crontab");
   if let Some(text) = read_optional_text(&system_crontab)? {
     records.push(NamingRecord {
       source: system_crontab,
-      value: Value::String(expand_cron(&text, &home)),
+      value: Value::String(expand_home_refs(&text, &home)),
     });
   }
   for source in regular_files(&services.etc_dir.join(CRON_D_DIR_NAME), |_| true)? {
-    let value = Value::String(expand_cron(&read_text(&source)?, &home));
+    let value = Value::String(expand_home_refs(&read_text(&source)?, &home));
     records.push(NamingRecord { source, value });
   }
   Ok(records)
 }
 
-/// The crontab text with its home references written out: `${HOME}`, `$HOME` and every `~/`.
-fn expand_cron(text: &str, home: &str) -> String {
+/// The text of a crontab or a script with its home references written out: `${HOME}`, `$HOME` and every `~/`.
+pub(super) fn expand_home_refs(text: &str, home: &str) -> String {
   text.replace("${HOME}", home).replace("$HOME", home).replace("~/", &format!("{home}/"))
 }
 

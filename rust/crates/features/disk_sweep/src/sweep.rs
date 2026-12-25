@@ -24,7 +24,9 @@ use crate::standing::deadline::Deadline;
 use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
-use crate::standing::{ApplyContext, ClassSelection, HostServices, Inputs, TreeScan};
+use crate::standing::{
+  ApplyContext, ClassSelection, HostServices, Inputs, SessionFilesReport, TreeScan,
+};
 use crate::{archive, git, process, references, standing};
 
 const CLOSED_WORKTREE_DAYS: i64 = 3;
@@ -212,6 +214,8 @@ pub struct SweepReport {
   pub rows: Vec<SweepRow>,
   /// The standing classes' selection, in class order.
   pub standing: Vec<ClassSelection>,
+  /// What the session-file guard read and kept, when a scratch class ran.
+  pub session_files: Option<SessionFilesReport>,
   /// One outcome per path an apply run considered; empty for a list run.
   pub outcomes: Vec<PathOutcome>,
   /// The processes the guard could not read, by pid: other users' processes, and same-uid processes whose links the
@@ -239,6 +243,7 @@ impl SweepReport {
     let mut lines: Vec<String> = self.rows.iter().map(SweepRow::to_tsv).collect();
     lines.push(self.total_line());
     lines.extend(standing::list_lines(&self.standing));
+    lines.extend(self.session_files.iter().flat_map(SessionFilesReport::lines));
     lines.join("\n") + "\n"
   }
 
@@ -307,6 +312,7 @@ impl SweepReport {
     lines.extend(kept.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
     lines.extend(standing::lock_lines(&self.standing));
     lines.extend(standing::skipped_lines(&self.standing));
+    lines.extend(self.session_files.iter().flat_map(SessionFilesReport::lines));
     lines.extend(self.withheld_lines());
     lines.push(self.apply_total_line());
     lines.join("\n")
@@ -456,7 +462,11 @@ fn scan(
     codex_homes: roots.codex_homes.clone(),
   };
   let selection = standing::select(&roots.disk_sweep, inputs, deadline)?;
-  let mut report = SweepReport { standing: selection.classes, ..SweepReport::default() };
+  let mut report = SweepReport {
+    standing: selection.classes,
+    session_files: selection.session_files,
+    ..SweepReport::default()
+  };
   let mut unreadable = UnreadableProcesses::new();
   if selection.expired {
     report.stopped = Some(deadline.stop_reason());

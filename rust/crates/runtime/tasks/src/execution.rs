@@ -249,6 +249,19 @@ impl TaskExecutionAdapter {
       Some(_) => None,
     };
     lap("parent_reports");
+    // A turn start may leave the session's login on an old usage reading, so that login is read again first, outside
+    // the lock. A failure here leaves the stored reading, and the turn start below reports what is wrong with it.
+    if fallback.is_none() && own_member.is_none() {
+      let read = async {
+        let cfg = self.features.config.get()?;
+        let meta = self.features.store.load_task_meta(session_id).await?;
+        model_pool::refresh_before_move(&self.pool, &cfg, &meta, self.quota_now()).await
+      };
+      if let Err(error) = read.await {
+        tracing::warn!(target: "charliebot_tasks", session_id, error = %format!("{error:#}"), "usage_read_skipped");
+      }
+      lap("usage_read");
+    }
     let run_id;
     {
       let lock_holder = self.features.store.control_lock_holder();

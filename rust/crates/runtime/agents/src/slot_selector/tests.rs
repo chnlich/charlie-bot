@@ -1515,3 +1515,46 @@ fn the_switch_log_fields_carry_the_slots_mode_and_skips() {
     &skipped,
   );
 }
+
+/// A reading of one five-hour window at `utilization`, sampled at `sampled`.
+fn sampled_reading(utilization: f64, sampled: &str) -> AccountUsageReading {
+  let mut value = reading(&[(utilization, Some(300), Some("2026-12-04T09:00:00Z"))], None);
+  value.sampled_at = Some(at(sampled));
+  value
+}
+
+#[test]
+fn a_reading_newer_than_a_quota_hold_with_use_left_lifts_the_hold() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  let key =
+    QuotaBucketKey::Account { provider: "fake".into(), account: "main".into(), scope: "*".into() };
+  let hold = |reason| {
+    fixture.ledger.clear(&key).unwrap();
+    let (end, recorded) = (at("2026-12-04T08:00:00Z"), at("2026-12-04T04:45:00Z"));
+    fixture.ledger.record(key.clone(), reason, "rejected", Some(end), recorded).unwrap();
+  };
+  let ctx = SelectionContext::new(at("2026-12-04T07:06:00Z"));
+  let selectable = || fixture.selector().peek("haiku", &ctx).unwrap().choice.is_some();
+
+  hold(CooldownReason::QuotaError);
+  set_reading("haiku", "main", sampled_reading(0.0, "2026-12-04T07:05:00Z"));
+  assert!(selectable());
+  set_reading("haiku", "main", sampled_reading(0.0, "2026-12-04T04:40:00Z"));
+  assert!(!selectable(), "a reading from before the refusal");
+  set_reading("haiku", "main", sampled_reading(1.0, "2026-12-04T07:05:00Z"));
+  assert!(!selectable(), "a spent window");
+  hold(CooldownReason::AccessRefused);
+  set_reading("haiku", "main", sampled_reading(0.0, "2026-12-04T07:05:00Z"));
+  assert!(!selectable(), "another reason stays");
+}
+
+#[test]
+fn a_newer_reading_returns_an_overage_login_to_subscription_billing() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  record_overage(&fixture, "main", "2026-12-04T08:00:00Z");
+  set_reading("haiku", "main", sampled_reading(0.5, "2026-12-04T03:30:00Z"));
+  let choice = fixture.selector().select("haiku", &fixture.ctx()).unwrap().choice.unwrap();
+  assert_eq!(choice.billing, Some(PoolBilling::Subscription));
+}

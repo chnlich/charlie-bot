@@ -51,12 +51,17 @@ const MARKER: &[u8] = b"\"usage\"";
 /// The `Claude Code` usage source: the transcripts of every login directory, with its quota accounts.
 pub struct ClaudeLogs {
   host: ClaudeHost,
-  quota: QuotaAccounts,
+  quota: Arc<QuotaAccounts>,
 }
 
 impl ClaudeLogs {
   pub fn new(host: ClaudeHost, state: Arc<ClaudeAccountState>, http: Arc<QuotaHttp>) -> Self {
-    Self { host, quota: QuotaAccounts::new(state, http) }
+    Self::with_quota(host, Arc::new(QuotaAccounts::new(state, http)))
+  }
+
+  /// The source over quota accounts that another reader of the logins shares.
+  pub(crate) fn with_quota(host: ClaudeHost, quota: Arc<QuotaAccounts>) -> Self {
+    Self { host, quota }
   }
 
   /// The current config's login directories: the default one and every `accounts.claude` entry, sorted and deduplicated.

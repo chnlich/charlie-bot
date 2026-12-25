@@ -168,6 +168,50 @@ pub async fn start_turn(
   }
 }
 
+/// The age past which a stored reading is read again before a session leaves its login on it.
+const STALE_READING: time::Duration = time::Duration::minutes(1);
+
+/// Read the use of the session's own login again when the turn start would leave it on a stored reading older than a
+/// minute: a near-exhaustion move, or a login that only its reading shows as spent. The caller runs this before it takes
+/// the session lock, and [`start_turn`] then decides on whatever reading is stored.
+pub async fn refresh_before_move(
+  pool: &BackendPool,
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+  now: UtcDateTime,
+) -> anyhow::Result<()> {
+  let selector = pool.selector(cfg);
+  let Some(member) = cfg
+    .backends
+    .pool(&meta.backend)
+    .map_or_else(|| Some(meta.backend.as_str()), |_| recorded_member_id(meta))
+  else {
+    return Ok(());
+  };
+  let Some(option) = cfg.get_backend_option(member) else { return Ok(()) };
+  let Some(provider) = selector.provider_of(option) else { return Ok(()) };
+  let slot = slot_for_session_member(&selector, cfg, meta, member)?;
+  let Some(label) = slot.account_label.clone() else { return Ok(()) };
+  let sampled_at =
+    provider.read_usage(cfg, option, &label, now)?.and_then(|reading| reading.sampled_at);
+  if !sampled_at
+    .is_some_and(|sampled_at| now.into_inner() - sampled_at.into_inner() > STALE_READING)
+  {
+    return Ok(());
+  }
+  let leaves_near_exhaustion = matches!(
+    decide_turn(&selector, cfg, meta, now, false)?,
+    TurnDecision::Move { change: Some(change), .. }
+      if change.reason == event_types::QUOTA_REASON_NEAR_EXHAUSTION
+  );
+  if !leaves_near_exhaustion && !selector.reading_alone_spent(&slot, now)? {
+    return Ok(());
+  }
+  let Some(read) = provider.refresh_usage(cfg, &label) else { return Ok(()) };
+  pool.usage_reads().read((provider.provider_id(), label), || read).await;
+  Ok(())
+}
+
 /// The member a turn of the session runs on, as the turn start decides it, read without recording anything or moving
 /// a rotation position. `None` when no member is selectable: the turn then ends with the exhausted error and runs
 /// nothing.

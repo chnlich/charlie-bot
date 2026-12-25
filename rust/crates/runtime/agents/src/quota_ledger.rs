@@ -201,7 +201,8 @@ impl QuotaLedger {
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
   ///
   /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. A bucket that
-  /// is already out until a later instant keeps that entry: the later end wins. Entries whose cooldown has passed are
+  /// is already out until a later instant keeps that entry: the later end wins. The kept entry takes `now` as its
+  /// `recorded_at`, so a usage reading sampled before this failure does not lift it. Entries whose cooldown has passed are
   /// pruned on each write, so the file holds only the cooldowns still in force.
   pub fn record(
     &self,
@@ -253,11 +254,13 @@ impl QuotaLedger {
     let before = buckets.len();
     buckets.retain(|_, entry| entry.out_until > now);
     let pruned = buckets.len() != before;
-    if let Some(stored) = buckets.get(&key)
+    if let Some(stored) = buckets.get_mut(&key)
       && stored.out_until > out_until
     {
+      let refreshed = stored.recorded_at < now;
+      stored.recorded_at = stored.recorded_at.max(now);
       let kept = stored.clone();
-      if pruned {
+      if pruned || refreshed {
         self.write(buckets)?;
       }
       return Ok(kept);
@@ -480,6 +483,20 @@ mod tests {
       "an earlier end does not shorten the cooldown"
     );
     assert_eq!(earlier.detail, "first");
+    let again = ledger
+      .record(
+        bucket(0),
+        CooldownReason::QuotaError,
+        "again",
+        Some(at("2026-12-04T18:00:00Z")),
+        at("2026-12-04T11:00:00Z"),
+      )
+      .unwrap();
+    assert_eq!(
+      (again.out_until, again.recorded_at),
+      (at("2026-12-04T19:00:00Z"), at("2026-12-04T11:00:00Z")),
+      "a later refusal is newer than a reading sampled before it"
+    );
 
     let later = ledger
       .record(

@@ -18,6 +18,7 @@ use charliebot_store::metadata::{
 use serde_json::json;
 
 use super::*;
+use crate::backend_pool::BackendPool;
 use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::{ReservationHandle, ReservationTable};
 use crate::slot_selector::{REASON_NO_MEMBER_KIND, RotationPositions};
@@ -145,6 +146,18 @@ backends:
 thread_local! {
   /// The five-hour utilization each usage option's login reports, by option id.
   static USAGE: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+  /// How old each usage option's stored reading is, in seconds. Absent is a reading taken at the read.
+  static AGE: RefCell<HashMap<String, i64>> = RefCell::new(HashMap::new());
+  /// What an on-demand read of a usage option's login finds, and the reads made so far.
+  static ON_DEMAND: RefCell<HashMap<String, OnDemand>> = RefCell::new(HashMap::new());
+  static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Copy)]
+enum OnDemand {
+  Finds(f64),
+  Fails,
+  Hangs,
 }
 
 /// The five-hour utilization `option`'s login reports from now on.
@@ -196,7 +209,12 @@ impl AccountProvider for UsageLogins {
   ) -> anyhow::Result<Option<AccountUsageReading>> {
     Ok(USAGE.with(|usage| {
       usage.borrow().get(&option.id).map(|utilization| AccountUsageReading {
-        sampled_at: Some(now),
+        sampled_at: Some(UtcDateTime::from(
+          now.into_inner()
+            - time::Duration::seconds(
+              AGE.with(|age| age.borrow().get(&option.id).copied().unwrap_or(0)),
+            ),
+        )),
         windows: vec![QuotaWindowReading {
           utilization: *utilization,
           resets_at: Some(UtcDateTime::from(now.into_inner() + time::Duration::hours(2))),
@@ -212,6 +230,28 @@ impl AccountProvider for UsageLogins {
 
   fn reserves_five_hour_headroom(&self) -> bool {
     true
+  }
+
+  fn refresh_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    label: &str,
+  ) -> Option<futures_util::future::BoxFuture<'static, anyhow::Result<()>>> {
+    let option = label.strip_suffix("-login").expect("a usage login label").to_string();
+    let found = ON_DEMAND.with(|reads| reads.borrow().get(&option).copied())?;
+    Some(Box::pin(async move {
+      READS.with(|reads| reads.set(reads.get() + 1));
+      tokio::task::yield_now().await;
+      match found {
+        OnDemand::Finds(utilization) => {
+          set_usage(&option, utilization);
+          AGE.with(|age| age.borrow_mut().remove(&option));
+          Ok(())
+        }
+        OnDemand::Fails => Err(anyhow::anyhow!("the usage request failed")),
+        OnDemand::Hangs => std::future::pending().await,
+      }
+    }))
   }
 
   fn account_env(&self, _cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
@@ -675,4 +715,50 @@ fn a_new_session_avoids_the_login_other_runs_reserved() {
   fresh.id = "session-2".to_string();
   let (member, _) = moved(turn(&selector, &fixture.cfg, &fresh, true).unwrap());
   assert_eq!(member, "spare", "the holds other runs placed count against the login");
+}
+
+/// The turn of a session on `crowded`, whose stored reading is `utilization` and `age` seconds old, after the read the
+/// turn start makes first. Returns the member the turn runs on and the on-demand reads made.
+async fn turn_after_read(utilization: f64, age: i64, found: OnDemand) -> (String, u32) {
+  let fixture = Fixture::with_usage();
+  set_usage("crowded", utilization);
+  set_usage("spare", 0.10);
+  AGE.with(|ages| ages.borrow_mut().insert("crowded".to_string(), age));
+  ON_DEMAND.with(|reads| reads.borrow_mut().insert("crowded".to_string(), found));
+  READS.with(|reads| reads.set(0));
+  let pool = BackendPool::new(
+    Arc::clone(&fixture.registry),
+    Arc::clone(&fixture.ledger),
+    Arc::clone(&fixture.reservations),
+    Arc::clone(&fixture.positions),
+  );
+  let meta = session("stay", Some("crowded"));
+  tokio::join!(
+    async { refresh_before_move(&pool, &fixture.cfg, &meta, at(NOW)).await.unwrap() },
+    async { refresh_before_move(&pool, &fixture.cfg, &meta, at(NOW)).await.unwrap() },
+  );
+  let member = match turn(&fixture.selector(), &fixture.cfg, &meta, true).unwrap() {
+    TurnDecision::Keep(member) | TurnDecision::Move { member, .. } => member,
+    TurnDecision::Exhausted(message) => panic!("{message}"),
+  };
+  (member, READS.with(std::cell::Cell::get))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_move_off_an_old_reading_is_decided_on_one_fresh_read_of_the_login() {
+  for (stored, age, found, member, reads) in [
+    (0.92, 480, OnDemand::Finds(0.0), "crowded", 1),
+    (0.92, 480, OnDemand::Finds(0.93), "spare", 1),
+    (0.92, 480, OnDemand::Fails, "spare", 1),
+    (0.92, 480, OnDemand::Hangs, "spare", 1),
+    (1.0, 480, OnDemand::Finds(0.0), "crowded", 1),
+    (0.92, 30, OnDemand::Finds(0.0), "spare", 0),
+    (0.50, 480, OnDemand::Finds(0.0), "crowded", 0),
+  ] {
+    assert_eq!(
+      turn_after_read(stored, age, found).await,
+      (member.to_string(), reads),
+      "stored {stored} read {age}s ago"
+    );
+  }
 }

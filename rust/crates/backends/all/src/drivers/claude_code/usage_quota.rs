@@ -47,11 +47,14 @@ use super::claude_accounts::{self, ClaudeAccountState};
 use super::claude_pool;
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use super::token_renewal::{CliRenewal, Renewal};
-use crate::drivers::claude_code::account_provider::account_bucket;
+use crate::drivers::claude_code::login_windows::{account_bucket, login_windows};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
+use charliebot_agents::hold_release;
 use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_core::accounts::ClaudeAccount;
+
+mod on_demand;
 
 /// The OAuth usage endpoint.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -402,23 +405,23 @@ impl ClaudeQuotaAccount {
     }
   }
 
-  /// The cooldowns of this login that a quota error holds, as `{scope, until}` in key order. Auth, access and endpoint
+  /// The cooldowns of this login that a quota error holds, as `{scope, until}` in key order. A hold that a newer reading
+  /// lifts is left out, as the selection leaves it. Auth, access and endpoint
   /// holds are left out: the login-required mark and the stale reason report those.
   fn cooldowns(&self, now: UtcDateTime) -> anyhow::Result<Vec<Value>> {
-    Ok(
-      self
-        .ledger
-        .active_for_account(CLAUDE_PROVIDER_ID, &self.label, now)?
-        .into_iter()
-        .filter(|(_, hold)| hold.reason == CooldownReason::QuotaError)
-        .filter_map(|(key, hold)| match key {
-          QuotaBucketKey::Account { scope, .. } => {
-            Some(json!({"scope": scope, "until": hold.out_until.to_str()}))
-          }
-          QuotaBucketKey::Option { .. } | QuotaBucketKey::Endpoint { .. } => None,
-        })
-        .collect(),
-    )
+    let mut cooldowns = Vec::new();
+    for (key, hold) in self.ledger.active_for_account(CLAUDE_PROVIDER_ID, &self.label, now)? {
+      let QuotaBucketKey::Account { scope, .. } = key else { continue };
+      if hold.reason != CooldownReason::QuotaError {
+        continue;
+      }
+      let family = if scope == ALL_MODELS { "" } else { scope.as_str() };
+      let observed = login_windows(&self.state, &self.label, family, now)?;
+      if !hold_release::lifts(&hold, &observed.windows, observed.sampled_at) {
+        cooldowns.push(json!({"scope": scope, "until": hold.out_until.to_str()}));
+      }
+    }
+    Ok(cooldowns)
   }
 
   /// Whether the login needs a login: its credentials are absent, or an all-models hold in the ledger records a refused

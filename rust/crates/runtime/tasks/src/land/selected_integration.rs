@@ -14,10 +14,12 @@
 //! between runs and moves with `git checkout`, so its build outputs stay warm. A slot's file lock gives it to one run at
 //! a time. The base round's tree comes from a smaller set of slots; a run that finds none free leaves the script its
 //! temporary tree. One more lock in the session directory lets one run of the session go at a time, so a second asker
-//! waits for the first one's verdict.
+//! waits for the first one's verdict. The script process inherits these locks, so they last as long as it does, also
+//! when the process that started it exits first.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -26,7 +28,8 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
 use charliebot_core::home::state_dir;
-use nix::sys::signal::{Signal, killpg};
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
@@ -39,6 +42,8 @@ const SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
 const HISTORY_NAME: &str = "selected-integration-history.jsonl";
 /// The output of the session's latest run of the script, overwritten by the next one.
 const LOG_NAME: &str = "selected-integration-last.log";
+/// The log of the latest run that ended `error`, or what stopped a run from reporting. Only a later error overwrites it.
+const ERROR_LOG_NAME: &str = "selected-integration-last-error.log";
 /// How much of the log's end a warning about an `error` result quotes.
 const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
@@ -51,8 +56,9 @@ const BASE_SLOTS: usize = 2;
 const RUN_BUDGET: Duration = Duration::from_secs(900);
 /// How long past its own `--timeout-secs` the script may take to write its result before it is stopped.
 const KILL_GRACE: Duration = Duration::from_secs(30);
-/// How long a stopped run's processes may take to end on SIGTERM before they are killed.
-const STOP_GRACE: Duration = Duration::from_secs(10);
+/// How long a stopped run's processes may take to end on SIGTERM before they are killed. It outlasts the stop of the
+/// remote build in `dev/remote-run/run.sh`, which waits up to 15 s over SSH for the remote tree's lock.
+const STOP_GRACE: Duration = Duration::from_secs(25);
 const STOP_POLL: Duration = Duration::from_millis(50);
 const LOCK_POLL: Duration = Duration::from_millis(500);
 
@@ -148,6 +154,7 @@ pub(super) async fn settle(target: &Target) -> RunResult {
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error = %format!("{error:#}"),
         "selected_integration_run_failed");
+      keep_error(target, format!("sha {}: {error:#}\n", target.sha).as_bytes());
       RunResult::without_run("error")
     }
   }
@@ -255,13 +262,28 @@ async fn run_once(
   }
   let log = target.session_dir.join(LOG_NAME);
   let result = read_result(&result_path)?.with_context(|| {
-    format!("{SCRIPT} ended without writing {}; see {}", result_path.display(), log.display())
+    format!("{SCRIPT} ended without writing {}: {}", result_path.display(), log_tail(&log))
   })?;
   if result.outcome == "error" {
     tracing::warn!(target: "charliebot_tasks", sha = %target.sha, log = %log.display(),
       error = %log_tail(&log), "selected_integration_error");
+    match std::fs::read(&log) {
+      Ok(bytes) => keep_error(target, &bytes),
+      Err(error) => {
+        keep_error(target, format!("cannot read {}: {error}\n", log.display()).as_bytes())
+      }
+    }
   }
   Ok(Some(result))
+}
+
+/// Writes `text` to the session's error log. A failed write is only logged: the run's `error` result stands.
+fn keep_error(target: &Target, text: &[u8]) {
+  let path = target.session_dir.join(ERROR_LOG_NAME);
+  if let Err(error) = std::fs::write(&path, text) {
+    tracing::warn!(target: "charliebot_tasks", path = %path.display(), %error,
+      "selected_integration_error_log_failed");
+  }
 }
 
 /// The last lines of the run's log, or why it cannot be read.
@@ -358,9 +380,8 @@ struct Script<'a> {
   result_path: &'a Path,
 }
 
-/// The running script, its process group and the locks of what it works in. Dropping it before the script ends sends
-/// the group SIGTERM and returns at once, because a landing must not wait for it. A thread then holds the locks until
-/// the group is gone, and kills it after `STOP_GRACE`.
+/// The running script, its process group and the locks of what it works in. Dropping it before the script ends stops it
+/// (`stop`) and returns at once, because a landing must not wait for it.
 struct Running {
   child: Option<Child>,
   locks: Vec<File>,
@@ -368,32 +389,37 @@ struct Running {
 
 impl Drop for Running {
   fn drop(&mut self) {
-    let Some(mut child) = self.child.take() else {
-      return;
-    };
-    let Some(group) = child.id().and_then(|id| i32::try_from(id).ok()).map(Pid::from_raw) else {
-      return;
-    };
-    // The group may have ended since its last wait.
-    let _ = killpg(group, Signal::SIGTERM);
-    let locks = std::mem::take(&mut self.locks);
-    std::thread::spawn(move || {
-      let deadline = Instant::now() + STOP_GRACE;
-      loop {
-        // A failed reap leaves the child in the group, which the kill after the grace then covers.
-        let _ = child.try_wait();
-        if killpg(group, None).is_err() {
-          break;
-        }
-        if Instant::now() >= deadline {
-          let _ = killpg(group, Signal::SIGKILL);
-          break;
-        }
-        std::thread::sleep(STOP_POLL);
-      }
-      drop(locks);
-    });
+    if let Some(child) = self.child.take() {
+      stop(child, std::mem::take(&mut self.locks), STOP_GRACE);
+    }
   }
+}
+
+/// Sends SIGTERM to `child` alone, which passes it on: a signal to the whole group would also end the SSH call with
+/// which `run.sh` stops its remote build. A thread then holds `locks` until the child's group is gone, and kills the
+/// group after `grace`.
+fn stop(mut child: Child, locks: Vec<File>, grace: Duration) {
+  let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()).map(Pid::from_raw) else {
+    return;
+  };
+  // The child may have ended since its last wait.
+  let _ = kill(pid, Signal::SIGTERM);
+  std::thread::spawn(move || {
+    let deadline = Instant::now() + grace;
+    loop {
+      // A failed reap leaves the child in the group, which the kill after the grace then covers.
+      let _ = child.try_wait();
+      if killpg(pid, None).is_err() {
+        break;
+      }
+      if Instant::now() >= deadline {
+        let _ = killpg(pid, Signal::SIGKILL);
+        break;
+      }
+      std::thread::sleep(STOP_POLL);
+    }
+    drop(locks);
+  });
 }
 
 /// Runs the script in its tree. `false` when it outlived its own limit and was stopped, with every process it started.
@@ -423,6 +449,17 @@ async fn run_script(
     .stdout(log.try_clone().with_context(|| log_path.display().to_string())?)
     .stderr(log)
     .process_group(0);
+  let lock_fds: Vec<_> = locks.iter().map(|file| file.as_raw_fd()).collect();
+  // SAFETY: the closure only calls fcntl, which is async-signal-safe, on descriptors that `locks` keeps open past the
+  // spawn.
+  unsafe {
+    command.pre_exec(move || {
+      for &fd in &lock_fds {
+        fcntl(BorrowedFd::borrow_raw(fd), FcntlArg::F_SETFD(FdFlag::empty()))?;
+      }
+      Ok(())
+    });
+  }
   let child =
     Command::from(command).spawn().with_context(|| format!("cannot run {program} {SCRIPT}"))?;
   let mut running = Running { child: Some(child), locks };
@@ -545,6 +582,76 @@ mod tests {
       assert_eq!(reused.as_deref(), (runs_after == 1).then_some(outcome));
       run_once(&target, &program, RUN_BUDGET).await.unwrap().unwrap();
       assert_eq!(lines(&runs).len(), runs_after, "{outcome}");
+    }
+  }
+
+  async fn until(done: impl Fn() -> bool) {
+    while !done() {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_dropped_run_signals_the_script_alone_and_keeps_its_locks_until_the_cleanup_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let target = target(root.path());
+    let path = |name: &str| root.path().join(name).display().to_string();
+    // The script has a member of its group, as `run.sh` has its SSH call, and cleans up on SIGTERM before it ends it.
+    let body = format!(
+      "bash -c 'trap \"touch {signalled}\" TERM; touch {member}; while :; do sleep 0.01; done' & member=$!\n\
+       trap 'sleep 0.1; touch {cleaned}; kill -KILL $member; wait; exit' TERM\n\
+       ls -l /proc/$$/fd >{fds}; until [ -e {member} ]; do sleep 0.01; done; touch {started}\n\
+       while :; do sleep 0.01; done",
+      signalled = path("signalled"),
+      member = path("member"),
+      cleaned = path("cleaned"),
+      fds = path("fds"),
+      started = path("started"),
+    );
+    let program = stub(root.path(), &body, "passed");
+    let mut run = Box::pin(run_once(&target, &program, RUN_BUDGET));
+    tokio::select! {
+      _ = &mut run => panic!("the script runs until it is stopped"),
+      () = until(|| root.path().join("started").exists()) => {}
+    }
+    drop(run);
+    // The script holds the lock itself, so the lock outlasts the process that started it.
+    assert!(fs::read_to_string(path("fds")).unwrap().contains("head-slot-0.lock"));
+    let slot_lock = target.pool_dir.join("head-slot-0.lock");
+    lock(&slot_lock, Instant::now() + Duration::from_secs(5)).await.unwrap().unwrap();
+    assert!(root.path().join("cleaned").exists());
+    assert!(!root.path().join("signalled").exists());
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_script_that_ignores_sigterm_is_killed_with_its_group_after_the_grace() {
+    let root = tempfile::tempdir().unwrap();
+    let ready = root.path().join("ready");
+    let body = format!("trap '' TERM; touch '{}'; while :; do sleep 0.01; done", ready.display());
+    let mut command = Command::new("bash");
+    command.args(["-c", &body]).process_group(0);
+    let child = command.spawn().unwrap();
+    until(|| ready.exists()).await;
+    let held = root.path().join("held.lock");
+    let file = lock(&held, Instant::now()).await.unwrap().unwrap();
+    stop(child, vec![file], Duration::from_millis(100));
+    assert!(lock(&held, Instant::now()).await.unwrap().is_none());
+    lock(&held, Instant::now() + Duration::from_secs(5)).await.unwrap().unwrap();
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_later_run_overwrites_the_last_log_and_keeps_the_error_log() {
+    let root = tempfile::tempdir().unwrap();
+    let target = target(root.path());
+    for (said, outcome) in [("tree is locked", "error"), ("slow", "timed_out"), ("fine", "passed")]
+    {
+      let program = stub(root.path(), &format!("echo '{said}'"), outcome);
+      run_once(&target, &program, RUN_BUDGET).await.unwrap().unwrap();
+      assert_eq!(lines(&target.session_dir.join(LOG_NAME)), [said]);
+      assert_eq!(lines(&target.session_dir.join(ERROR_LOG_NAME)), ["tree is locked"]);
     }
   }
 

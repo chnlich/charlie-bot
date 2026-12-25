@@ -90,7 +90,7 @@ export async function classify(plan, record, runRound, remainingSecs) {
     const result = await runRound({ ...request, timeoutSecs }, tree);
     keep(result);
     if (result.timedOut) throw new TimedOut();
-    if (result.yielded) throw new Yielded();
+    if (result.yielded) throw new Yielded(result.yielded);
     if (result.error !== undefined) throw new Error(result.error);
     return result;
   };
@@ -144,7 +144,7 @@ export async function runPreLand(options, { prepare, runRound, now = Date.now })
       record.outcome = 'timed_out';
     } else if (error instanceof Yielded) {
       record.outcome = 'not_ready';
-      process.stderr.write('run-pre-land: every build slot is busy; yielded\n');
+      process.stderr.write(`run-pre-land: ${error.message}; yielded\n`);
     } else {
       process.stderr.write(`run-pre-land: ${error.stack}\n`);
     }
@@ -219,34 +219,45 @@ export function makeBaseTree(baseSha, fixedPath, run = capture) {
 }
 
 // One round as a child process. The grace beyond the round's own limit covers the sync; past it the child is
-// stopped, and run.sh passes the signal on to the build host. A wait for a build slot stops it the same way.
+// stopped, and run.sh passes the signal on to the build host. A wait for a build slot stops it the same way, and so does
+// a SIGTERM to this process, which then waits for the child to end. The child gets one SIGTERM only: a second one would
+// end run.sh while it stops the remote build.
 export function spawnRound(command, args, cwd, timeoutSecs) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let expired = false;
-    let yielded = false;
+    let yielded;
+    let signalled = false;
     let partialLine = '';
+    const stop = () => {
+      if (!signalled) child.kill('SIGTERM');
+      signalled = true;
+    };
+    const yieldFor = (reason) => {
+      yielded ??= reason;
+      stop();
+    };
+    const terminated = () => yieldFor('stopped by SIGTERM');
+    process.on('SIGTERM', terminated);
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => {
       process.stderr.write(chunk);
       const lines = `${partialLine}${chunk}`.split('\n');
       partialLine = lines.pop();
-      if (!yielded && lines.includes(SLOT_WAIT_LINE)) {
-        yielded = true;
-        child.kill('SIGTERM');
-      }
+      if (lines.includes(SLOT_WAIT_LINE)) yieldFor('every build slot is busy');
     });
     const timer = setTimeout(() => {
       expired = true;
-      child.kill('SIGTERM');
+      stop();
     }, (timeoutSecs + 5) * 1000);
     child.on('error', reject);
     child.on('close', (code) => {
       clearTimeout(timer);
+      process.off('SIGTERM', terminated);
       const line = stdout.split('\n').find((candidate) => candidate.startsWith(RESULT_MARKER));
       const result = line === undefined ? undefined : JSON.parse(line.slice(RESULT_MARKER.length));
-      if (yielded) resolve({ yielded: true });
+      if (yielded !== undefined) resolve({ yielded });
       else if (expired) resolve({ ...result, timedOut: true });
       else if (result === undefined) reject(new Error(`${command} exited ${code} with no result`));
       else resolve(result);

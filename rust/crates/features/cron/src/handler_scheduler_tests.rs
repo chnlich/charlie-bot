@@ -389,42 +389,6 @@ async fn a_scheduled_handler_fires_while_the_disk_floor_refuses_worker_runs() {
   );
 }
 
-/// A handler fire that a backend literal in the profile machinery refuses writes one refused line as its outcome: no
-/// delivered line, and the handler does not run.
-#[tokio::test]
-async fn a_handler_fire_refused_by_a_machinery_literal_writes_one_refused_line() {
-  let log = LogCapture::default();
-  let _log_guard = log.install();
-  let (home, tasks) = feature_context();
-  std::fs::create_dir_all(home.path().join("scripts")).unwrap();
-  std::fs::write(home.path().join("scripts/run.sh"), "echo start\nmodel=claude-opus-5-5\n")
-    .unwrap();
-  write_task(
-    home.path(),
-    "refused-handler",
-    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
-  );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-
-  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
-  scheduler.wait_for_handlers().await;
-
-  assert!(!scheduler.handler_is_running("refused-handler"));
-  let text = log.text();
-  let lines: Vec<&str> =
-    text.lines().filter(|line| line.contains("task=\"refused-handler\"")).collect();
-  assert_eq!(
-    lines.iter().filter(|line| line.contains("scheduled_fire_refused")).count(),
-    1,
-    "{text}"
-  );
-  assert_eq!(
-    lines.iter().filter(|line| line.contains("scheduled_fire_delivered")).count(),
-    0,
-    "{text}"
-  );
-}
-
 /// A run-now of a handler holds the handler's name, so a due fire of that handler is skipped while the run-now runs. The
 /// run-now's result is the only one the task records.
 #[tokio::test]

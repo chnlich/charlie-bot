@@ -204,14 +204,18 @@ impl CronScheduler {
     rounds::session_backend_refusal(cfg, &session.backend, task.improve_host.is_some())
   }
 
-  /// The reason a fire of `task` is refused when the profile's machinery or memory entries, or its prompt files, hold
-  /// a hardcoded backend choice; `None` when the fire may run. Every cron task is checked, a handler's fire included.
+  /// The reason a fire of `task` is refused when its own prompt files hold a hardcoded backend choice; `None` when
+  /// the fire may run. Only the files `loader::task_prompt_paths` gives are checked, so a task that names none, such
+  /// as a handler's, runs without the check: neither a match nor a check that cannot run refuses it.
   fn literal_refusal(
     &self,
     task: &ScheduledTaskConfig,
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
     let prompts = loader::task_prompt_paths(task, &self.features.services.repo_root)?;
+    if prompts.is_empty() {
+      return Ok(None);
+    }
     let (hits, roots) = self.literal_sites(cfg, &prompts)?;
     Ok((!hits.is_empty()).then(|| {
       format!(
@@ -221,29 +225,23 @@ impl CronScheduler {
     }))
   }
 
-  /// The open sites in the profile's machinery, its memory entries and in `prompts`, read under the server's own
-  /// configuration, and the roots that the sites are reported under.
+  /// The open sites in `paths`, read under the server's own configuration, and the roots that the sites are reported
+  /// under.
   fn literal_sites(
     &self,
     cfg: &CharlieBotConfig,
-    prompts: &[PathBuf],
+    paths: &[PathBuf],
   ) -> anyhow::Result<(Vec<Hit>, Roots)> {
     let repo = Arc::clone(&self.features.services.repo_root);
-    let mut paths = charliebot_backend_check::default_paths(
-      None,
-      &cfg.charliebot_home,
-      charliebot_tasks::prompts::PROMPTS_DIR_NAME,
-    );
-    paths.extend_from_slice(prompts);
     let roots = gate::roots(Some(repo.path()), &cfg.charliebot_home)?;
     let vocab = Vocabulary::of_config(&self.features.hooks, cfg)?;
-    let hits = gate::open_hits(&vocab, &roots, &paths)?;
+    let hits = gate::open_hits(&vocab, &roots, paths)?;
     Ok((hits, roots))
   }
 
   /// The server-start check: the profile's machinery and memory entries are read once at server start. Each site is
-  /// logged, and the report goes to the bound session of each enabled task, because every fire of such a task is
-  /// refused until the site is removed. A check that cannot run is logged and reported the same way; the start goes on.
+  /// logged, and the report goes to the bound session of each enabled task as a choice to correct; no fire is
+  /// refused for it. A check that cannot run is logged and reported the same way; the start goes on.
   pub(super) async fn report_machinery_literals(&self) {
     let message = match self.machinery_report() {
       Ok(Some(message)) => message,
@@ -261,7 +259,12 @@ impl CronScheduler {
   /// The startup report of the machinery and memory-entry sites, one log line per site, or `None` when there are none.
   fn machinery_report(&self) -> anyhow::Result<Option<String>> {
     let cfg = self.features.config.get()?;
-    let (hits, roots) = self.literal_sites(&cfg, &[])?;
+    let paths = charliebot_backend_check::default_paths(
+      None,
+      &cfg.charliebot_home,
+      charliebot_tasks::prompts::PROMPTS_DIR_NAME,
+    );
+    let (hits, roots) = self.literal_sites(&cfg, &paths)?;
     if hits.is_empty() {
       return Ok(None);
     }
@@ -275,8 +278,8 @@ impl CronScheduler {
       );
     }
     Ok(Some(format!(
-      "the server start found hardcoded backend choices in the profile's machinery or memory entries, so each \
-       scheduled fire is refused until they are removed:\n{}",
+      "the server start found hardcoded backend choices in the profile's machinery or memory entries to correct; \
+       scheduled runs continue:\n{}",
       gate::report(&hits, roots.repo.as_deref())
     )))
   }

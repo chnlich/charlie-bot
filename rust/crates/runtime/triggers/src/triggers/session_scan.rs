@@ -34,6 +34,7 @@ pub(super) fn read_session_triggers(
   sessions_dir: &Path,
   stop: &StartupStop,
   index: &TriggerIndex,
+  store: &charliebot_store::Store,
 ) -> TriggerWalk {
   let none_read = |end| TriggerWalk { sessions: Vec::new(), index_rows: Vec::new(), end };
   let entries = match std::fs::read_dir(sessions_dir) {
@@ -56,7 +57,7 @@ pub(super) fn read_session_triggers(
       }
     }
   }
-  let read_one = |entry: &DirEntry| read_one_session_triggers(entry, index);
+  let read_one = |entry: &DirEntry| read_one_session_triggers(entry, index, store);
   let Some(reads) = parallel_walk::map_until(&listed, &|| stop.is_cancelled(), read_one) else {
     return none_read(Ok(()));
   };
@@ -69,8 +70,8 @@ pub(super) fn read_session_triggers(
         sessions.push(session);
       }
       Ok(None) => {}
-      // The sessions read before the error keep their place: their pending triggers start, and the error ends the step.
-      Err(error) => return TriggerWalk { sessions, index_rows, end: Err(error) },
+      // One session's unreadable file fails the walk without withholding the other sessions' triggers.
+      Err(error) => end = Err(error),
     }
   }
   TriggerWalk { sessions, index_rows, end }
@@ -81,6 +82,7 @@ pub(super) fn read_session_triggers(
 pub(super) fn read_one_session_triggers(
   entry: &DirEntry,
   index: &TriggerIndex,
+  store: &charliebot_store::Store,
 ) -> anyhow::Result<Option<SessionTriggers>> {
   if !entry.file_type()?.is_dir() {
     return Ok(None);
@@ -117,6 +119,14 @@ pub(super) fn read_one_session_triggers(
       index_rows.push(TriggerIndexRow { session_id: session_id.clone(), file_name, identity });
     }
     triggers.push((path, loaded));
+  }
+  if triggers.iter().any(|(_, loaded)| {
+    loaded.as_ref().is_ok_and(|trigger| trigger.status == TriggerStatus::Pending)
+  }) {
+    let runs = store.list_run_records_sync(&session_id)?;
+    if store.hold_foreign_session(&session_id, &runs)? {
+      triggers.clear();
+    }
   }
   Ok(Some(SessionTriggers {
     dir: entry.path(),

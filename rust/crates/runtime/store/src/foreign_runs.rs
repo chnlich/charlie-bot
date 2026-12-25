@@ -43,6 +43,35 @@ impl Store {
     Ok(!same)
   }
 
+  /// Both boot walks use the newest stamped run in the store's chronological listing.
+  pub fn hold_foreign_session(&self, session_id: &str, runs: &[RunRecord]) -> StoreResult<bool> {
+    let Some(owner) = runs.iter().rev().find(|run| run.charliebot_home.is_some()) else {
+      return Ok(false);
+    };
+    if !self.launched_under_other_home(owner)? {
+      return Ok(false);
+    }
+    let first = self
+      .foreign_sessions
+      .lock()
+      .expect("foreign session set is not poisoned")
+      .insert(session_id.to_string());
+    if first {
+      tracing::warn!(
+        target: STORE_LOG_TARGET,
+        session_id,
+        run_id = %owner.id,
+        run_home = ?owner.charliebot_home,
+        "boot_held_foreign_session"
+      );
+    }
+    Ok(true)
+  }
+
+  pub fn foreign_session_count(&self) -> usize {
+    self.foreign_sessions.lock().expect("foreign session set is not poisoned").len()
+  }
+
   /// Whether `run` is foreign, the test that the boot recovery and dispatch paths apply before they act on a run. The
   /// first time this process meets a foreign run, it is logged and counted (`foreign_run_count`).
   pub fn skip_foreign_run(&self, session_id: &str, run: &RunRecord) -> StoreResult<bool> {

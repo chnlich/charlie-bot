@@ -795,6 +795,12 @@ async fn reconcile_node_state(
   let Some(run_records) = run_records else {
     return Ok(None);
   };
+  if stop.is_some() && store.hold_foreign_session(session_id, &run_records)? {
+    for run in &run_records {
+      store.skip_foreign_run(session_id, run)?;
+    }
+    return Ok(None);
+  }
   // Warm the display-backend map: a fresh boot has seen no liveness notification.
   if let Some(newest) = run_records.last()
     && let Some(backend) = newest.backend.as_deref()

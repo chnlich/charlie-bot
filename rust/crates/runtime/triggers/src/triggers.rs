@@ -374,10 +374,12 @@ impl TriggerManager {
     let _walk_timer = SlowBootStep::start("trigger_walk");
     let index = TriggerIndex::read(&home);
     let walk_stop = stop.clone();
-    let walk =
-      tokio::task::spawn_blocking(move || read_session_triggers(&sessions_dir, &walk_stop, &index))
-        .await
-        .context("trigger recovery walk task failed")?;
+    let store = Arc::clone(&self.features.store);
+    let walk = tokio::task::spawn_blocking(move || {
+      read_session_triggers(&sessions_dir, &walk_stop, &index, &store)
+    })
+    .await
+    .context("trigger recovery walk task failed")?;
     for session in walk.sessions {
       let mut recovered = 0u64;
       for (path, loaded) in session.triggers {
@@ -409,6 +411,11 @@ impl TriggerManager {
       log_slow_trigger_recovery(&session.dir, recovered, session.read_time);
     }
     walk.end?;
+    tracing::info!(
+      target: TRIGGERS_LOG_TARGET,
+      held_sessions = self.features.store.foreign_session_count(),
+      "boot_foreign_sessions"
+    );
     // The rows this boot proved: the files it read as not pending, and the files the index served.
     // The write keeps the next boot's walk to the files that are pending or new.
     if let Err(error) = trigger_index::write(&home, &walk.index_rows) {

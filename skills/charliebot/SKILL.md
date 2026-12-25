@@ -301,8 +301,9 @@ the directory again before you edit it, since other sessions change it.
 - Manage tasks with your run token through `/api/cron/tasks` (`POST`, `PUT /{name}`, `DELETE /{name}`, `POST
   /{name}/run`). The access key is the user's credential. `handler`, `steps` and `improve_host` are edited in the file.
   An error answer names its reason.
-- A new task first fires on its next occurrence after one full tick. `timezone` defaults to the instance zone; pin it
-  for a local-time task.
+- A new task first fires on its next occurrence after one full tick. Default tasks follow `timezone` in
+  `config.yaml` (the host zone if unset). For example, `project-wake` runs daily at 09:00 in the instance zone.
+  A task file with `timezone: local` always follows the host zone.
 - A fire is skipped while earlier work of the task runs, while the host awaits login approval, or while the bound
   session is archived; the record gives the reason. Before each fire the server runs the backend check over the
   task's own prompt files (`prompt_file` and each step's `prompt_file`); a hit fails the fire and posts each

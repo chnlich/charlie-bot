@@ -376,6 +376,38 @@ mod tests {
   }
 
   #[test]
+  #[ignore = "integration"]
+  fn project_wake_inherits_the_instance_zone() {
+    use charliebot_core::instance_zone;
+
+    // The installed zone is process-wide. Keep it separate from other scheduler tests.
+    const CHILD: &str = "CHARLIEBOT_TEST_PROJECT_WAKE_ZONE";
+    if std::env::var_os(CHILD).is_none() {
+      let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["project_wake_inherits_the_instance_zone", "--ignored"])
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+      assert!(status.success());
+      return;
+    }
+
+    let host = instance_zone::resolve(instance_zone::LOCAL_ZONE).unwrap();
+    let zone = if host == "America/Los_Angeles" { "Asia/Tokyo" } else { "America/Los_Angeles" };
+    let home = tempfile::tempdir().unwrap();
+    let mut cfg = cfg(home.path());
+    cfg.timezone = zone.to_string();
+    instance_zone::install(&cfg.timezone);
+    let repo = repo_with_defaults();
+    let root = checkout_at(repo.path());
+    seed_default_cron_tasks(&cfg, &root, false).unwrap();
+    let path = loader::cron_path(&cfg, "project-wake");
+    let task = loader::load_file(&path, "project-wake", &root, &[]).unwrap();
+    assert_eq!(task.timezone, zone);
+    assert_eq!(task.cron, "0 9 * * *");
+  }
+
+  #[test]
   fn a_real_run_writes_one_host_file_per_default_entry_and_the_rerun_reports_exists() {
     let repo = repo_with_defaults();
     let (_home, tasks) =

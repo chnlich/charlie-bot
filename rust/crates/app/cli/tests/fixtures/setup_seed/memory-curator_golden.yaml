@@ -1,5 +1,4 @@
 cron: 27 6 * * *
-timezone: local
 steps:
 - name: selector
   prompt_file: prompts/cron/memory_curator/memory_selector.md

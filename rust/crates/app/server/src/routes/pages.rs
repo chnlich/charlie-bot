@@ -1782,6 +1782,18 @@ mod tests {
       assert!(is_set(field), "{name} is unset on the first build: {field}");
     }
     assert_eq!(phase(first, "first_row_ms"), "None", "a named session skips the lookup");
+    assert_eq!(phase(first, "sidebar_probe_session"), format!("Some({session_id:?})"));
+    for name in [
+      "sidebar_probe_max_ms",
+      "sidebar_probe_led",
+      "sidebar_probe_flight_wait_ms",
+      "sidebar_probe_triggers_ms",
+      "sidebar_probe_contributions_ms",
+      "sidebar_probe_task_tree_ms",
+      "sidebar_probe_cpu_ms",
+    ] {
+      assert!(is_set(phase(first, name)), "{name} is unset for the probed row: {first:?}");
+    }
     assert_eq!(phase(first, "bootstrap_memo_hit"), "Some(false)");
     assert_eq!(phase(first, "corpus_memo_hit"), "Some(false)");
     assert_eq!(phase(first, "listing_corpus_memo_hit"), "Some(false)");
@@ -1857,7 +1869,12 @@ mod tests {
           "session=",
           "charliebot-initial-sessions",
         ] {
-          assert!(!value.contains(secret), "the {name} field carries {secret:?}: {event:?}");
+          // The probe field names its row by id, which no other field does.
+          let row_id = name == "sidebar_probe_session" && secret == session_id;
+          assert!(
+            row_id || !value.contains(secret),
+            "the {name} field carries {secret:?}: {event:?}"
+          );
         }
       }
     }

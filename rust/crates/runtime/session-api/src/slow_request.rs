@@ -67,8 +67,8 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
   let page_state =
     part(Some(verdict.saturating_sub(records.unwrap_or_default() + history.unwrap_or_default())));
   let page_rest = probe.page_compute.map(|compute| compute.saturating_sub(verdict));
-  tracing::warn!(
-    target: "charliebot_session_api",
+  crate::event_with_sidebar_probe!(
+    {target: "charliebot_session_api", tracing::Level::WARN,
     path = uri.path(),
     query,
     total_ms = duration_millis(total),
@@ -101,14 +101,10 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     sidebar_state_ms = millis(probe.sidebar_state),
     sidebar_signatures_ms = millis(probe.sidebar_signatures),
     sidebar_probes_ms = millis(probe.sidebar_probes),
-    sidebar_probe_max_ms = millis(probe.sidebar_probe_max),
-    sidebar_probe_session = probe.sidebar_probe_session,
-    sidebar_probe_led = probe.sidebar_probe_led,
-    sidebar_probe_flight_wait_ms = millis(probe.sidebar_probe_flight_wait),
-    sidebar_probe_triggers_ms = millis(probe.sidebar_probe_triggers),
-    sidebar_probe_contributions_ms = millis(probe.sidebar_probe_contributions),
-    sidebar_probe_task_tree_ms = millis(probe.sidebar_probe_task_tree),
-    sidebar_probe_cpu_ms = millis(probe.sidebar_probe_cpu),
+    },
+    [],
+    probe,
+    {
     sidebar_rows_probed = probe.sidebar_rows_probed,
     sidebar_history_bytes = probe.sidebar_history_bytes,
     sequence_fields_ms = millis(probe.sequence_fields),
@@ -125,6 +121,7 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     io_pressure = pressure("/proc/pressure/io"),
     cpu_pressure = pressure("/proc/pressure/cpu"),
     "slow_request"
+    }
   );
 }
 

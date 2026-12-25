@@ -2,8 +2,8 @@
 //!
 //! A slow first home load cannot be split among queueing, the data reads, the memos, the render and the
 //! compression from the request log alone, so every `GET /` build leaves this event whether it was fast or
-//! slow. The event is counts, byte lengths, memo states and timings only: it names no session text, row name,
-//! key, cookie, query string, credential or page content.
+//! slow. The event is counts, byte lengths, memo states, timings and the slowest probed session's id only: it
+//! names no session text, row name, key, cookie, query string, credential or page content.
 
 use charliebot_session_api::page_phases::PagePhases;
 
@@ -12,7 +12,8 @@ use charliebot_session_api::page_phases::PagePhases;
 /// The caller emits on the async side of the blocking build, so the event lands on the request's own task and a
 /// test that drives the app captures it.
 pub fn emit(phases: &PagePhases) {
-  tracing::info!(
+  charliebot_session_api::event_with_sidebar_probe!(
+    {tracing::Level::INFO,
     spawn_queue_ms = ?phases.spawn_queue_ms,
     blocking_return_ms = ?phases.blocking_return_ms,
     total_blocking_ms = ?phases.total_blocking_ms,
@@ -27,7 +28,10 @@ pub fn emit(phases: &PagePhases) {
     sidebar_rows_ms = ?phases.sidebar_rows_ms,
     sidebar_signatures_ms = ?phases.sidebar_signatures_ms,
     sidebar_probes_ms = ?phases.sidebar_probes_ms,
-    sidebar_probe_max_ms = ?phases.sidebar_probe_max_ms,
+    },
+    [?],
+    phases.sidebar_probe,
+    {
     sidebar_rows_probed = ?phases.sidebar_rows_probed,
     sidebar_history_bytes = ?phases.sidebar_history_bytes,
     corpus_memo_hit = ?phases.corpus_memo_hit,
@@ -53,15 +57,18 @@ pub fn emit(phases: &PagePhases) {
     compressed_bytes = ?phases.compressed_bytes,
     error = ?phases.error,
     "page_load_phases"
+    }
   );
 }
 
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
+  use std::time::Duration;
 
   use charliebot_core::test_support::{RecordedEvents, install_events};
   use charliebot_session_api::page_phases::PagePhases;
+  use charliebot_store::request_probe::RequestProbe;
 
   use super::emit;
 
@@ -82,6 +89,13 @@ mod tests {
     "sidebar_signatures_ms",
     "sidebar_probes_ms",
     "sidebar_probe_max_ms",
+    "sidebar_probe_session",
+    "sidebar_probe_led",
+    "sidebar_probe_flight_wait_ms",
+    "sidebar_probe_triggers_ms",
+    "sidebar_probe_contributions_ms",
+    "sidebar_probe_task_tree_ms",
+    "sidebar_probe_cpu_ms",
     "sidebar_rows_probed",
     "sidebar_history_bytes",
     "corpus_memo_hit",
@@ -129,7 +143,10 @@ mod tests {
       sidebar_rows_ms: Some(10),
       sidebar_signatures_ms: Some(30),
       sidebar_probes_ms: Some(31),
-      sidebar_probe_max_ms: Some(32),
+      sidebar_probe: RequestProbe {
+        sidebar_probe_max: Some(Duration::from_millis(32)),
+        ..Default::default()
+      },
       sidebar_rows_probed: Some(33),
       sidebar_history_bytes: Some(34),
       corpus_memo_hit: Some(false),

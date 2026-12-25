@@ -13,7 +13,8 @@ use charliebot_store::request_probe::RequestProbe;
 /// The lap times, byte counts, memo states and the negotiated encoding of one chat-page build.
 ///
 /// Times are whole milliseconds; counts and byte lengths are exact. The event carries no session text, row
-/// names, keys, cookies, query strings or page content — only the numbers and states below.
+/// names, keys, cookies, query strings or page content — only the numbers and states below, and the id of the
+/// slowest probed session.
 #[derive(Default)]
 pub struct PagePhases {
   /// From `spawn_blocking` submit to the blocking closure's first instruction.
@@ -49,9 +50,10 @@ pub struct PagePhases {
   /// The parts of a sidebar resolve that missed its memo, as `RequestProbe` records them.
   pub sidebar_signatures_ms: Option<u64>,
   pub sidebar_probes_ms: Option<u64>,
-  pub sidebar_probe_max_ms: Option<u64>,
   pub sidebar_rows_probed: Option<u64>,
   pub sidebar_history_bytes: Option<u64>,
+  /// The resolve's record, whose slowest-row probe fields the event carries.
+  pub sidebar_probe: RequestProbe,
   /// Whether the listing corpus memo under it served the kept rows.
   pub listing_corpus_memo_hit: Option<bool>,
   /// The sequence controllers' listing fields over the corpus rows.
@@ -105,12 +107,12 @@ impl PagePhases {
   }
 
   /// The sidebar resolve's parts from the request's record.
-  pub(crate) fn note_sidebar_probe(&mut self, probe: &RequestProbe) {
+  pub(crate) fn note_sidebar_probe(&mut self, probe: RequestProbe) {
     self.sidebar_signatures_ms = probe.sidebar_signatures.map(duration_millis);
     self.sidebar_probes_ms = probe.sidebar_probes.map(duration_millis);
-    self.sidebar_probe_max_ms = probe.sidebar_probe_max.map(duration_millis);
     self.sidebar_rows_probed = probe.sidebar_rows_probed.map(|rows| rows as u64);
     self.sidebar_history_bytes = probe.sidebar_history_bytes;
+    self.sidebar_probe = probe;
   }
 
   /// [`record`] against the phases a caller carries, when it carries them.

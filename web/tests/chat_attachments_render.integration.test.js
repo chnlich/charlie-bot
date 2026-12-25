@@ -123,6 +123,16 @@ test('renderUserMessageBubble wraps every text in a fold that starts clamped and
   }
 });
 
+test('a page comment bubble names each page file and keeps its server path as the title', () => {
+  const context = loadChatScript();
+  const text = '[Artifact comments · /sessions/s1/artifacts/plan_v1.html] (1)\n\n1. ▸ Q1\n   ↳ a <b>\n\n'
+    + '[Artifact comments · /absolute_filepath/tmp/report.html] (1)\n\n1. ▸ Q1\n   ↳ b';
+  const html = context.renderUserMessageBubble(text, null, null, null);
+  assert.match(html, /<span title="\/sessions\/s1\/artifacts\/plan_v1\.html">plan_v1\.html<\/span>\] \(1\)/);
+  assert.match(html, /<span title="\/absolute_filepath\/tmp\/report\.html">report\.html<\/span>/);
+  assert.match(html, /a &lt;b&gt;/);
+});
+
 test('the clamp verdict is kept while the message is open, so its control stays', () => {
   const context = loadChatScript();
   const sizes = {unobserve() {}};

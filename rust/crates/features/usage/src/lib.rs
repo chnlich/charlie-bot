@@ -30,6 +30,7 @@ mod run_fields;
 pub mod run_files;
 mod run_parts;
 pub mod run_split;
+mod run_stamp;
 mod sql;
 #[cfg(test)]
 mod test_support;

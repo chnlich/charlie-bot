@@ -3015,6 +3015,18 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
     before,
     "the compressed log yields the same totals, none counted twice"
   );
+  let key = raw.to_str().unwrap();
+  let current = ledger.captured_sig(HOST, key).unwrap().unwrap();
+  assert!(crate::run_stamp::archived(&current));
+  let old = format!("p3:{}", file_signature(&fs::metadata(&compressed).unwrap()));
+  ledger.record_file(HOST, key, &old, &[]).unwrap();
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  assert_eq!(captured[key], current);
+  assert!(super::run_logs(&config.sessions_dir(), &captured).unwrap().is_empty());
+  fs::remove_dir_all(raw.parent().unwrap()).unwrap();
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+  assert_eq!(page_rows(&mut ledger), before);
 }
 
 #[test]

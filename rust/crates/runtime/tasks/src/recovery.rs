@@ -678,8 +678,8 @@ fn examine_session_dir(
   let source = SkipProofSource::read(session_dir, meta_identity)
     .with_context(|| format!("stating {}", session_dir.display()))?;
   if let Some(marker) = marker {
-    // A node whose failure was an upstream refusal takes no pass, whatever its files say, until a
-    // manual retry clears it: repeating the refused call would fail the same way.
+    // A node whose failure was an upstream refusal takes no pass, whatever its files say, until its
+    // refusal is cleared (`recovery_refusal`): repeating the refused call would fail the same way.
     if marker.refused_sessions.contains(&session_id) {
       tracing::info!(target: "charliebot_tasks", session_id, "task_recovery_refused_skip");
       return Ok(WalkEntry::Skipped { session_id, newest_backend: None, source: None });

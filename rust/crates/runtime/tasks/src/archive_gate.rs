@@ -159,16 +159,30 @@ pub async fn commit_gate(
   Ok(blockers)
 }
 
-/// Apply the TTL commit gate when `ttl_minutes` names one and return its blockers; other authorities have none.
+/// The blockers of one archive commit, by who asks for it. The idle close takes the TTL commit gate, which reads
+/// `ttl_minutes`. An archive by another agent (`by_agent`) holds on the unfinished work of each open session of the
+/// subtree, so a close drops no waiting message; an open descendant alone does not hold it, since the close takes it
+/// along. The user's archive has no blockers here.
 pub async fn commit_gate_for(
   store: &Store,
   dispatcher: &Arc<Dispatcher>,
   target: &SessionMetadata,
   subtree: &[String],
+  by_agent: bool,
   ttl_minutes: Option<u64>,
 ) -> StoreResult<Vec<String>> {
-  let Some(ttl_minutes) = ttl_minutes else {
-    return Ok(Vec::new());
-  };
-  commit_gate(store, dispatcher.as_ref(), target, subtree, ttl_minutes).await
+  if let Some(ttl_minutes) = ttl_minutes {
+    return commit_gate(store, dispatcher.as_ref(), target, subtree, ttl_minutes).await;
+  }
+  let mut blockers = Vec::new();
+  if by_agent {
+    for session_id in subtree {
+      if store.task_state(session_id)? != "open" {
+        continue;
+      }
+      let own = unfinished_work_blockers(store, dispatcher, std::slice::from_ref(session_id))?;
+      blockers.extend(own.into_iter().map(|blocker| format!("{session_id}: {blocker}")));
+    }
+  }
+  Ok(blockers)
 }

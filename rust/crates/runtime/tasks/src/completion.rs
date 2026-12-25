@@ -675,6 +675,7 @@ impl TaskCompletion {
       ArchiveAuthority::Operator => Ok(CronBindings::default()),
       ArchiveAuthority::Agent { .. } | ArchiveAuthority::Ttl => CronBindings::read(&self.features),
     };
+    let by_agent = matches!(authority, ArchiveAuthority::Agent { .. });
     let bindings = read_bindings()?;
     let (mut subtree, mut parent_id) = {
       let guard = store.control_lock_after_tree_index()?.await?;
@@ -684,16 +685,22 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
-      let mut blockers =
-        archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes)
-          .await?;
+      let mut blockers = archive_gate::commit_gate_for(
+        store,
+        &self.dispatcher()?,
+        &meta,
+        &subtree,
+        by_agent,
+        ttl_minutes,
+      )
+      .await?;
       blockers.extend(self.archive_run_blockers(&subtree)?);
       blockers.extend(bindings.blockers(&subtree));
-      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+      if by_agent {
         blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);
       }
       if !blockers.is_empty() {
-        return Err(StoreError::conflict(blockers));
+        return Err(StoreError::conflict(sorted_unique(blockers)));
       }
       guard.release().await?;
       (subtree, meta.task_parent_id.clone())
@@ -736,16 +743,17 @@ impl TaskCompletion {
         &self.dispatcher()?,
         &target_meta,
         &subtree,
+        by_agent,
         ttl_minutes,
       )
       .await?;
       blockers.extend(self.archive_run_blockers(&subtree)?);
       blockers.extend(bindings.blockers(&subtree));
-      if matches!(authority, ArchiveAuthority::Agent { .. }) {
+      if by_agent {
         blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);
       }
       if !blockers.is_empty() {
-        return Err(StoreError::conflict(blockers));
+        return Err(StoreError::conflict(sorted_unique(blockers)));
       }
       parent_id.clone_from(&target_meta.task_parent_id);
       if let Some(parent) = parent_id.as_deref()

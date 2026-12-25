@@ -801,6 +801,45 @@ async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
   }
 }
 
+#[tokio::test]
+async fn an_agent_archive_holds_a_waiting_message_and_the_users_does_not() {
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let completion = Arc::clone(&tasks.completion);
+  let agent = ArchiveAuthority::Agent { caller_task_id: "caller".to_string() };
+  let quiet =
+    test_fixtures::manager_session(features, "archive-quiet", "fable", None, "claude-quiet").await;
+  completion
+    .archive_subtree(&quiet.id, Some("archive-quiet"), "archived", &[], &[], &agent)
+    .await
+    .expect("nothing waits");
+
+  let waiting =
+    test_fixtures::manager_session(features, "archive-waiting", "fable", None, "claude-waiting")
+      .await;
+  append_pending_input(features, &waiting.id, "in-waiting").await;
+  let error = completion
+    .archive_subtree(&waiting.id, Some("archive-agent"), "archived", &[], &[], &agent)
+    .await
+    .unwrap_err();
+  assert!(error.blockers().unwrap().join("\n").contains("in-waiting"), "{error:?}");
+  completion
+    .archive_subtree(
+      &waiting.id,
+      Some("archive-user"),
+      "archived",
+      &[],
+      &[],
+      &ArchiveAuthority::Operator,
+    )
+    .await
+    .expect("the user's archive stays immediate");
+}
+
 /// Plan 1 approved after the coverage constant, `closed` its close mark or null.
 fn covered_plan(closed: Value) -> Value {
   json!({"id": 1, "title": "Replace the valves",

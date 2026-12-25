@@ -44,8 +44,8 @@ use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
 use crate::task_tree_state::{
-  CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt, CachedTaskStateTail,
-  CachedTreePage, LinkedPagesMemo, SealedPromptChanges, TreeIndexSlot,
+  ArtifactSessions, CachedActivity, CachedNodeFacts, CachedNodeState, CachedRunFactsAt,
+  CachedTaskStateTail, CachedTreePage, LinkedPagesMemo, SealedPromptChanges, TreeIndexSlot,
 };
 use crate::tree_index_flight_state::TreeIndexFlight;
 use crate::tree_index_patch_state::incremental_tree_index_on;
@@ -474,6 +474,11 @@ pub struct Store {
   pub(crate) node_facts_cache: StdMutex<HashMap<String, CachedNodeFacts>>,
   /// Each searched session's linked page paths ([`Store::linked_pages`]), and nothing else of its facts.
   pub(crate) linked_pages_memo: StdMutex<HashMap<String, LinkedPagesMemo>>,
+  /// The sessions whose artifact pages the page search lists, and the one walk of the sessions directory that fills
+  /// it ([`crate::page_links`]).
+  pub(crate) artifact_sessions: Arc<StdMutex<ArtifactSessions>>,
+  /// Serializes that walk; a caller that arrives while it runs waits for it here.
+  pub(crate) artifact_walk: Arc<StdMutex<()>>,
   pub(crate) run_facts_memo: StdMutex<RunFactsMemo>,
   pub(crate) event_read_caches: StdMutex<EventReadCaches>,
   pub(crate) node_state_cache: StdMutex<HashMap<String, CachedNodeState>>,
@@ -630,6 +635,8 @@ impl Store {
       event_cache_test_bound: std::sync::atomic::AtomicUsize::new(0),
       node_facts_cache: StdMutex::new(HashMap::new()),
       linked_pages_memo: StdMutex::new(HashMap::new()),
+      artifact_sessions: Arc::default(),
+      artifact_walk: Arc::default(),
       run_facts_memo: StdMutex::new(RunFactsMemo::default()),
       event_read_caches: StdMutex::new(EventReadCaches::default()),
       node_state_cache: StdMutex::new(HashMap::new()),
@@ -1410,7 +1417,17 @@ impl Store {
       return Ok(false);
     }
     let remove_dir = session_dir.clone();
-    let removal = tokio::task::spawn_blocking(move || fs::remove_dir_all(&remove_dir)).await;
+    let walk = Arc::clone(&self.artifact_walk);
+    let index = Arc::clone(&self.artifact_sessions);
+    let id = session_id.to_owned();
+    let removal = tokio::task::spawn_blocking(move || {
+      fs::remove_dir_all(&remove_dir)?;
+      // A walk that saw the directory must publish its result before we remove the id.
+      let _walk = lock(&walk, "artifact walk mutex");
+      lock(&index, "artifact sessions mutex").sessions.remove(id.as_str());
+      Ok::<(), std::io::Error>(())
+    })
+    .await;
     // A removal that stops partway has still changed the run records, so the barrier runs before its error returns.
     self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
     removal

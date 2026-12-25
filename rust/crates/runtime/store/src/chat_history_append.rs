@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::append_sync::SyncTicket;
+use crate::chat_event_type::ChatEventType;
 use crate::chat_events::append_event_unsynced;
 use crate::compact::CompactValue;
 use crate::control::ControlGuard;
@@ -210,6 +211,10 @@ impl Store {
       }
       drop(cache);
       let kind = compact.get("type").and_then(CompactValue::as_str);
+      // A web reply or web status that links the session's own page marks it for the page search's session index.
+      if matches!(ChatEventType::of(kind), ChatEventType::WebReply | ChatEventType::WebStatus) {
+        self.note_artifact_page_delivery(session_id, &compact);
+      }
       if !self.note_tree_state_event(session_id, kind) {
         self.refresh_tree_index_input(session_id)?;
       }

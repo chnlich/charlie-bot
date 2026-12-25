@@ -50,38 +50,18 @@ pub async fn first_answer(
   Ok(answers.into_iter().min_by_key(|(ts, _)| *ts))
 }
 
-/// The operator's posts that answer `burst`: its time and text, automatic replies included, in the order of Slack's
-/// replies. `direct` says the burst's channel is a direct message or a group direct message.
-pub async fn answers_after(
-  slack: &SlackReader,
-  operator: &str,
-  burst: &Burst,
-  direct: bool,
-  is_own_interim: impl Fn(&Value) -> Result<bool>,
-) -> Result<Vec<(SlackTs, String)>> {
-  // The interim sentence at channel level has no mention to pair it with the asker.
-  posts_after(
-    slack,
-    operator,
-    burst,
-    burst,
-    |post| Ok(names_asker(post, &burst.asker)? || is_own_interim(post)?),
-    direct,
-  )
-  .await
-}
-
 /// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week:
-/// its time and text, automatic replies included, in the order of Slack's replies. A top-level post in a channel is
-/// listed here whether or not it answers the burst; `answers_after` keeps only the ones that do. `direct` says the
-/// burst's channel is a direct message or a group direct message.
+/// its time and text, automatic replies included, in the order of Slack's replies. `include_channel_post` chooses among
+/// the top-level posts of a channel, which are listed whether or not they answer the burst; every post of a thread or of
+/// a direct message is listed. `direct` says the burst's channel is a direct message or a group direct message.
 pub async fn operator_posts_after(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
   direct: bool,
+  include_channel_post: impl Fn(&Value) -> Result<bool>,
 ) -> Result<Vec<(SlackTs, String)>> {
-  posts_after(slack, operator, burst, burst, |_| Ok(true), direct).await
+  posts_after(slack, operator, burst, burst, include_channel_post, direct).await
 }
 
 async fn posts_after(

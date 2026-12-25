@@ -26,6 +26,8 @@
 #   - the member's login: the gateway token in the environment, or a subscription member's access token in
 #     $CLAUDE_CONFIG_DIR/.credentials.json, or a codex member's login in that same auth.json;
 #   - the leak pattern file $CHARLIEBOT_HOME/skills_leak_patterns.local.txt;
+#   - the incident record $CHARLIEBOT_HOME/LESSONS.md, when the profile home holds one: the round reads it as a
+#     read-only copy;
 #   - the in-flight files list, which dev/improve/inflight-files.sh prints here, and the local-only directory beside it,
 #     which holds the objects that origin lacks of each local-only commit the list names;
 #   - the live sessions record, which dev/improve/live-sessions.sh writes from the live server's task tree, including
@@ -715,6 +717,9 @@ printf '%s\0' "$@" >"$payload/args"
 pattern_file="$PROFILE_HOME/skills_leak_patterns.local.txt"
 [[ -r $pattern_file ]] || fail 1 "the leak pattern file is missing: $pattern_file"
 cp -- "$pattern_file" "$payload/skills_leak_patterns.local.txt"
+if [[ -e $PROFILE_HOME/LESSONS.md ]]; then
+  cp -- "$PROFILE_HOME/LESSONS.md" "$payload/LESSONS.md"
+fi
 cp -- "$SCRIPT_DIR/remote-runner.sh" "$payload/remote-runner.sh"
 # The runner sources the side environment's one owner beside it, so the round takes its side environment from the same
 # file that an entry outside a round uses.

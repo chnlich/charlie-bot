@@ -269,6 +269,18 @@ if [[ -n ${IMPROVE_DIRECTION:-} ]]; then
     exit 93
   fi
 fi
+# What the round's home and launch directory hold while the agent runs: FAKE_CLAUDE_LESSONS names the record.
+if [[ -n ${FAKE_CLAUDE_LESSONS:-} ]]; then
+  {
+    if [[ -e $CHARLIEBOT_HOME/LESSONS.md ]]; then
+      stat -c 'mode=%a' "$CHARLIEBOT_HOME/LESSONS.md"
+      cat "$CHARLIEBOT_HOME/LESSONS.md"
+    else
+      printf 'absent\n'
+    fi
+    find "$IMPROVE_LAUNCH_DIR" -name LESSONS.md -printf 'launch copy %p\n'
+  } >"$FAKE_CLAUDE_LESSONS"
+fi
 # A process the round leaves behind: it outlives the agent, as a test run's child does, and the
 # stand-in cgroup lists it, so ending the scope takes it.
 if [[ -n ${FAKE_CLAUDE_LEFTOVER_CGROUP:-} ]]; then

@@ -207,6 +207,21 @@ async fn a_page_delivered_after_the_walk_is_found_at_once() {
   assert_eq!(home.titles(&search, ""), ["Old page", "Fresh page", "Status page"]);
 }
 
+#[tokio::test]
+async fn after_the_read_ahead_the_list_before_typing_reads_no_fact_checkpoint() {
+  let home = Home::new();
+  let search = PageSearch::default();
+  let store = &home.features.store;
+  home.page("one", "a.html", "<h1>Kept</h1>", 1);
+  home.deliver("one", "a.html");
+  search.read_ahead(store).expect("the read-ahead runs");
+  home.deliver_appended("one", "web_reply", "one", "a.html").await;
+  let parses = store.history_work().checkpoint_parses;
+  assert!(store.fact_checkpoint_path("one").exists(), "the read-ahead seals a checkpoint");
+  assert_eq!(home.titles(&search, ""), ["Kept"]);
+  assert_eq!(store.history_work().checkpoint_parses, parses);
+}
+
 #[test]
 fn a_page_deleted_from_disk_leaves_the_answer() {
   let home = Home::new();
@@ -274,9 +289,11 @@ fn same_answer(home: &Home, search: &PageSearch, queries: &[&str]) {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let old = list_every_page(&sessions_dir);
     let new = search.pages(store, &sessions_dir, SCAN_THREADS).expect("the index lists");
-    let expected =
-      search.rows(store, &sessions_dir, old, &terms).expect("the full listing answers");
-    let actual = search.rows(store, &sessions_dir, new, &terms).expect("the index answers");
+    let expected = search
+      .rows(store, &sessions_dir, old, &terms, SCAN_THREADS)
+      .expect("the full listing answers");
+    let actual =
+      search.rows(store, &sessions_dir, new, &terms, SCAN_THREADS).expect("the index answers");
     assert_eq!(actual, expected, "query {query:?}");
   }
 }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
-use crate::fact_checkpoint::ArchiveMark;
 use crate::lock::lock;
+use crate::log_prefix::ArchiveMark;
 use crate::task_tree_state::{LatestClose, NodeFacts, NodeFactsKey};
 use crate::waiting_clicks::ClickRecord;
 use crate::{Store, StoreError, StoreResult};
@@ -520,7 +520,7 @@ mod tests {
     );
     let checkpoint = FactCheckpoint::parse(&bytes, checkpoint_line).expect("the checkpoint parses");
     assert_eq!(
-      checkpoint.checkpoint.offset, prefix,
+      checkpoint.checkpoint.log.offset, prefix,
       "the checkpoint covers the bytes the read folded, not the append"
     );
 

@@ -15,10 +15,10 @@
 //! The file is never synced. Its name carries the format version ([`crate::layout::fact_checkpoint_file_name`]), so a
 //! release reads only the file its own version wrote. Every read validates it against its sources before use. The
 //! sources are the archived extent, each archive file's name, size and modification time, and the live log's length
-//! (which must cover the offset). They also include the line boundary at the offset and the SHA-256 of the first and
-//! last [`WINDOW_BYTES`] of the covered prefix. A checkpoint that is absent, truncated, torn, stale or written against
-//! another log fails that check, and the cold read scans the log whole. That full scan is also the recovery a missing
-//! checkpoint gives.
+//! (which must cover the offset). They also include the line boundary at the offset and the SHA-256 of the last
+//! [`crate::log_prefix::WINDOW_BYTES`] of the covered prefix. A checkpoint that is absent, truncated, torn, stale or
+//! written against another log fails that check, and the cold read scans the log whole. That full scan is also the
+//! recovery a missing checkpoint gives.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -27,13 +27,14 @@ use std::sync::Arc;
 
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::FileBytes;
-use charliebot_core::text_repr::{self, JsonStyle, sha256_bytes_hex};
+use charliebot_core::text_repr::{self, JsonStyle};
 use serde_json::{Map, Value, json};
 
 use crate::StoreResult;
 use crate::compact::CompactValue;
-use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
+use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::layout::FACT_CHECKPOINT_VERSION;
+use crate::log_prefix::{ArchiveMark, LogPrefix, window_sha};
 use crate::metadata::TASK_STATE;
 use crate::run_facts::RunFacts;
 use crate::task_tree_state::{
@@ -41,9 +42,6 @@ use crate::task_tree_state::{
 };
 use crate::waiting_clicks::{MAX_CLICKED_WAITING_ITEMS, clicked_from_value, clicked_value};
 
-/// The bytes of each end of the covered prefix whose digest the checkpoint keeps. A rewrite that leaves both windows
-/// and the length intact would have to reproduce the prefix's ends, which no writer here does.
-pub(crate) const WINDOW_BYTES: usize = 4096;
 /// One event-id table entry: a little-endian `u64` id hash and a `u32` offset of the event's line in the index section.
 pub(crate) const TABLE_ENTRY_BYTES: usize = 12;
 /// The checkpoint's JSON style: one object per line, no spaces between members.
@@ -55,34 +53,15 @@ const CHECKPOINT_JSON: JsonStyle = JsonStyle {
   indent: None,
 };
 
-/// One archive file the checkpoint's facts folded, identified by the values a rename or append changes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ArchiveMark {
-  pub(crate) name: String,
-  pub(crate) size: u64,
-  pub(crate) mtime_ns: i128,
-}
-
-impl ArchiveMark {
-  pub(crate) fn of(path: &Path) -> StoreResult<Option<Self>> {
-    let Some(identity) = FileIdentity::read(path)? else { return Ok(None) };
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
-    Ok(Some(Self { name, size: identity.size(), mtime_ns: identity.mtime_ns }))
-  }
-}
-
 /// The facts a scan folded from the prefix of one history, and the prefix they cover.
 pub(crate) struct FactCheckpoint {
-  /// The archived events among the kept lines. The scan keeps exactly the session's `archive_offset` events from its
-  /// archive files, so this is also where the live events' fold begins.
-  pub(crate) archived: usize,
+  /// The history the facts were folded from. Its `archived` count is also the archived events among the kept lines: the
+  /// scan keeps exactly the session's `archive_offset` events from its archive files, so the live events' fold begins
+  /// there.
+  pub(crate) log: LogPrefix,
   /// The live events among the kept lines.
   pub(crate) covered: usize,
-  /// The live-log bytes the prefix covers. Its last byte is a line end.
-  pub(crate) offset: u64,
   head_sha: String,
-  tail_sha: String,
-  pub(crate) archive_marks: Vec<ArchiveMark>,
   /// The bytes of the index section, which the file holds last.
   index_bytes: u64,
   /// The unique event ids the table indexes, and so the table's entry count.
@@ -102,16 +81,14 @@ pub(crate) struct ParsedCheckpoint {
 }
 
 impl FactCheckpoint {
-  /// Whether this checkpoint's facts cover a prefix of `live`. The archived extent and archive files are the ones it
-  /// folded, the file still holds its offset bytes, a line ends there, and both prefix windows keep their digests.
+  /// Whether this checkpoint's facts cover a prefix of `live`: the file still holds its offset bytes, its history holds
+  /// ([`LogPrefix::holds`]) and its `head_sha` matches.
   pub(crate) fn covers(&self, live: &[u8], archives: usize, archive_marks: &[ArchiveMark]) -> bool {
-    let offset = self.offset as usize;
-    self.archived == archives
-      && self.archive_marks == archive_marks
-      && live.len() >= offset
-      && (offset == 0 || live[offset - 1] == b'\n')
+    let offset = self.log.offset as usize;
+    let start = LogPrefix::window_start(self.log.offset) as usize;
+    live.len() >= offset
+      && self.log.holds(&live[start..offset], archives, archive_marks)
       && self.head_sha == window_sha(live, 0)
-      && self.tail_sha == window_sha(live, offset)
   }
 
   /// The checkpoint a file's bytes hold, with the byte offset where its facts line begins. It is `None` when the bytes
@@ -137,12 +114,14 @@ impl FactCheckpoint {
       })
       .collect::<Option<Vec<_>>>()?;
     let checkpoint = Self {
-      archived: usize::try_from(object.get("archived")?.as_u64()?).ok()?,
+      log: LogPrefix {
+        archived: usize::try_from(object.get("archived")?.as_u64()?).ok()?,
+        archive_marks,
+        offset: object.get("offset")?.as_u64()?,
+        tail_sha: object.get("tail_sha")?.as_str()?.to_string(),
+      },
       covered: usize::try_from(object.get("covered")?.as_u64()?).ok()?,
-      offset: object.get("offset")?.as_u64()?,
       head_sha: object.get("head_sha")?.as_str()?.to_string(),
-      tail_sha: object.get("tail_sha")?.as_str()?.to_string(),
-      archive_marks,
       index_bytes: object.get("index_bytes")?.as_u64()?,
       index_events: usize::try_from(object.get("index_events")?.as_u64()?).ok()?,
       table_bytes: object.get("table_bytes")?.as_u64()?,
@@ -185,12 +164,6 @@ struct TaskCheckpointFacts {
   facts: TaskFacts,
   runs: RunFacts,
   prompt_changes: LivePromptChanges,
-}
-
-/// The digest of the [`WINDOW_BYTES`] window that ends at `end` (or starts at 0 when that is shorter).
-pub(crate) fn window_sha(bytes: &[u8], end: usize) -> String {
-  let start = end.saturating_sub(WINDOW_BYTES);
-  sha256_bytes_hex(&bytes[start..end])
 }
 
 /// The checkpoint file a scan of `file` leaves: the facts it folded and the events it kept, which the file holds as

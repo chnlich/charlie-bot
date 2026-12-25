@@ -36,10 +36,9 @@ use crate::compact::{CompactValue, KeySource, ObjectEntry, ParseKeys};
 use crate::control_events::REPORT_TO_FIELD;
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::{LiveEventSnapshot, WHOLE_LOG_LOGGED_BYTES};
-use crate::fact_checkpoint::{
-  ArchiveMark, CheckpointFile, CheckpointFold, FactCheckpoint, ParsedCheckpoint,
-};
+use crate::fact_checkpoint::{CheckpointFile, CheckpointFold, FactCheckpoint, ParsedCheckpoint};
 use crate::lock::lock;
+use crate::log_prefix::ArchiveMark;
 use crate::ndjson;
 use crate::page_links::FoldSession;
 use crate::prompt_change::{PromptScope, newest_prompt_change};
@@ -279,7 +278,7 @@ impl Store {
     if !parsed.checkpoint.covers(file, archived, &archive_marks) {
       return Ok(None);
     }
-    let offset = parsed.checkpoint.offset as usize;
+    let offset = parsed.checkpoint.log.offset as usize;
     let tail: Vec<SharedChatEvent> =
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
     let checkpoint_bytes = parsed.prefix.bytes.len() as u64;
@@ -562,7 +561,7 @@ impl Store {
     if !parsed.checkpoint.covers(file, archived, &marks) || should_stop() {
       return Ok(None);
     }
-    let offset = parsed.checkpoint.offset as usize;
+    let offset = parsed.checkpoint.log.offset as usize;
     let tail: Vec<SharedChatEvent> =
       ndjson::split_lines_of(&file[offset..], &scan_line).into_iter().map(Arc::new).collect();
     if should_stop()

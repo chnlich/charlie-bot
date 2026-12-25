@@ -74,6 +74,7 @@ mod listing_corpus_state;
 pub mod live_append;
 mod loading_marks;
 mod lock;
+mod log_prefix;
 pub mod mention_names;
 mod mention_names_memo;
 pub mod message_events;

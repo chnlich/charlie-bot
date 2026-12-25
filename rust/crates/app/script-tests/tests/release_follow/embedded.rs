@@ -36,7 +36,7 @@ pub fn embedded_outside_rust(repo: &Path) -> Vec<String> {
 
 /// The package directories `cargo build --release -p charliebot-server -p charliebot-cli` compiles, from
 /// `cargo tree --edges normal,build`: dev-dependencies never reach the release binary. cargo tree reads the crate
-/// sources, so it runs online: an Integration shard runs a prebuilt test archive on a machine with no crates.
+/// sources, so it runs online: an integration shard runs a prebuilt test archive on a machine with no crates.
 fn closure_dirs(rust: &Path) -> BTreeSet<PathBuf> {
   let output = Command::new("cargo")
     .args([

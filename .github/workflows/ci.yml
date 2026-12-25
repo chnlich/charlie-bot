@@ -2,10 +2,15 @@ name: CI
 
 # Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
 # `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: each
-# job's `if` skips it, and a skipped job is green. A push to main, a manual run and a scheduled run get a group of
-# their own, so none waits for or replaces another and each commit gets its own verdict.
+# job's `if` skips it, and a skipped job is green. A manual run and a scheduled run get a group of their own. The
+# pushes to main take one of two groups, by the parity of the run number: a group holds one run under way and one
+# waiting, and a newer push replaces the waiting one, so the newest commit is tested first. A replaced commit is
+# tested as part of the newer commit that holds it. A run under way is never cancelled. Two groups bound main's
+# pushes to two runs side by side, because GitHub runs only about 20 jobs of the account at once and one run takes up
+# to nineteen of them. The run numbers are shared with the pull request runs, so the two groups fill unevenly; the
+# parity still alternates the pushes often enough that a newer push replaces the waiting run of its group.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && format('{0}-main-{1}', github.workflow, (endsWith(github.run_number, '0') || endsWith(github.run_number, '2') || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8')) && 'a' || 'b') || format('{0}-run-{1}', github.workflow, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 
 on:
@@ -19,6 +24,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      integration:
+        description: Run the integration test jobs, which a push to main runs and a pull request does not.
+        type: boolean
+        default: false
 
 # The repository's build caches share GitHub's 10 GB limit, and GitHub drops the oldest entries past it. Only a run on
 # main stores a cargo cache (`save-if`); pull requests and runs on other branches restore main's.
@@ -106,15 +116,15 @@ jobs:
           mkdir -p ../web/target
           cargo run --locked --quiet -p charliebot-server --bin inline-js-table > ../web/target/inline-js-table.json
 
-      # One suite per web/tests/*.test.{js,mjs} file on disk, minus the integration suites, which the Integration
-      # workflow runs, and the source-scan suites, which the Source scan tests step runs. The glob is the single source, so a suite file that lands runs here without a registration
+      # One suite per web/tests/*.test.{js,mjs} file on disk, minus the integration suites, which the integration
+      # jobs of this workflow run, and the source-scan suites, which the Source scan tests step runs. The glob is the single source, so a suite file that lands runs here without a registration
       # edit. The dev/ unit suites run in the same process set, so their tests report their times too. A dev/improve
       # suite is listed here only when each of its cases stays under the 0.15 s unit gate; the others run in the
-      # node-integration split jobs of integration.yml. The JUnit report feeds the unit-test time check; the spec output
+      # node-integration split jobs. The JUnit report feeds the unit-test time check; the spec output
       # is the log.
       # The bound turns a hung runner into a step failure instead of a CI hang.
       # Every dev/improve/page-load test file runs here except repeat-visit, which needs IMPROVE_SIDE_OUTPUT and runs
-      # in no workflow, and five that integration.yml's node-integration-support job runs (page-load, perf-side,
+      # in no workflow, and five that this workflow's node-integration-support job runs (page-load, perf-side,
       # cache-listing, preload-pair, setup-check). page-load and preload-pair hold tests over 0.15 s alone.
       - name: Test
         working-directory: web
@@ -560,3 +570,548 @@ jobs:
       - name: Kill-signal check
         working-directory: rust
         run: cargo run --locked -p charliebot-cli --bin charliebot -- kill-check
+
+  # The jobs of the former Integration workflow, moved here so one run of a push to main holds every check and one
+  # concurrency group replaces both or neither. A pull request starts none of them: each job's `if` admits a push or
+  # a manual run whose `integration` input asks, and a skipped job takes no runner. Each keeps its name, its steps,
+  # its needs and its time limit, because the landing and the release gate find a check by its job name. The CARGO_
+  # settings repeat on each job: the Integration workflow set them workflow-wide, and rust-cache hashes the CARGO_
+  # variables into its key, so the job that saves the rust-integration cache and the job that only restores it need
+  # the same ones. Without debug info the build links faster and the archive is smaller; a panic still names its
+  # file and line, and stripped symbols shrink it further.
+  rust-integration-build:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    outputs:
+      rust_filter: ${{ steps.selection.outputs.rust_filter }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dev/integration-selection/package-lock.json
+
+      - name: Install selector dependencies
+        run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Select integration tests
+        id: selection
+        run: node dev/integration-selection/run-selection.mjs
+
+      - name: Cache cargo
+        if: steps.selection.outputs.rust_filter != ''
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-integration
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        if: steps.selection.outputs.rust_filter != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/install-cargo-nextest.sh
+
+      - name: Build the test archive
+        if: steps.selection.outputs.rust_filter != ''
+        run: dev/integration-selection/build-rust.sh "$RUNNER_TEMP/rust-build"
+
+      - name: Upload the test build
+        if: steps.selection.outputs.rust_filter != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-integration-build
+          path: ${{ runner.temp }}/rust-build
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  # `count` deals each test binary's tests across the shards in turn: it balanced the recorded per-test times better
+  # than `slice` or `hash`. The rust-integration job below is the one required check.
+  rust-integration-shard:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    needs: rust-integration-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3, 4, 5, 6]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      # Keep this step before the apt-get update: the update must not contact packages.microsoft.com, whose apt
+      # source the script removes.
+      - name: Remove the runner image's Microsoft apt source
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        run: dev/remove-microsoft-apt-source.sh
+
+      - name: Install system tools
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq ripgrep tmux dbus-user-session
+
+      # The foreground-call tests run a guard unit under the user systemd manager, which the runner does not start, and
+      # they move their processes within that manager's cgroup tree. The Rust run below therefore starts in a scope of
+      # that tree. The preflight runs the guard's own systemd-run with the session bus address removed; a failure names
+      # the missing mechanism.
+      - name: Start the user systemd manager
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        run: |
+          user_id=$(id -u)
+          user_runtime_dir="/run/user/$user_id"
+          sudo systemctl start "user@$user_id.service"
+          echo "XDG_RUNTIME_DIR=$user_runtime_dir" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="$user_runtime_dir"
+          test -w "/sys/fs/cgroup/user.slice/user-$user_id.slice/user@$user_id.service"
+          env -u DBUS_SESSION_BUS_ADDRESS systemd-run --user --quiet --wait --collect true
+
+      - name: Install and start the agent cgroup slice
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        run: |
+          scripts/install-slice-units.sh "$GITHUB_WORKSPACE" "$(git rev-parse HEAD)"
+          scripts/systemd-user.sh systemctl enable --now charliebot-agents.slice
+
+      - name: Install restic
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/install-restic.sh
+
+      - name: Install cargo-nextest
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/install-cargo-nextest.sh
+
+      - name: Download the test build
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: rust-integration-build
+          path: ${{ runner.temp }}/rust-build
+
+      - name: Find Google Chrome
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        id: chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          echo "path=$chrome" >> "$GITHUB_OUTPUT"
+
+      - name: Run selected Rust integration tests
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        working-directory: rust
+        env:
+          RUST_INTEGRATION_FILTER: ${{ needs.rust-integration-build.outputs.rust_filter }}
+          # nextest 0.9.150 still accepts `count`, which its docs mark deprecated; dev/install-cargo-nextest.sh pins it.
+          RUST_INTEGRATION_PARTITION: count:${{ matrix.partition }}/6
+          CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
+          RUST_INTEGRATION_BUILD_DIR: ${{ runner.temp }}/rust-build
+        run: |
+          env -u DBUS_SESSION_BUS_ADDRESS \
+            systemd-run --user --scope --quiet --collect -- \
+            node ../dev/integration-selection/run-rust.mjs
+
+      # The test step is skipped when the selection names no Rust test, so the upload waits for the filter too. The
+      # rust-integration job merges the shard reports into the artifact that the land path reads.
+      - name: Upload JUnit report
+        if: always() && needs.rust-integration-build.outputs.rust_filter != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-integration-shard-${{ matrix.partition }}-junit
+          path: rust/target/nextest/integration/junit.xml
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Check for leaked script-test processes
+        if: always()
+        run: dev/check-leaked-script-test-processes.sh
+
+  # The required check. It merges the shard reports into the rust-integration-junit artifact that the land path reads,
+  # then fails unless every shard succeeded. A shard that failed or was cancelled still gets its report merged, so the
+  # land path can name the failing tests. `!cancelled()` keeps the job from starting while its run is cancelled, where
+  # its `Check the shards` step would read the cancelled shards and conclude the commit red. A shard cancelled while
+  # the run is not cancelled still fails the job.
+  rust-integration:
+    if: always() && !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration))
+    needs:
+      - rust-integration-build
+      - rust-integration-shard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # An empty selection runs no test and uploads no shard report, so the download and the merge are skipped.
+      - name: Download the shard JUnit reports
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        uses: actions/download-artifact@v7
+        with:
+          pattern: rust-integration-shard-*-junit
+          path: ${{ runner.temp }}/shard-junit
+
+      - name: Merge the shard JUnit reports
+        id: merge
+        if: needs.rust-integration-build.outputs.rust_filter != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/merged"
+          reports=()
+          for shard in $(seq 1 6); do
+            reports+=("$RUNNER_TEMP/shard-junit/rust-integration-shard-$shard-junit/junit.xml")
+          done
+          node dev/integration-selection/merge-junit.mjs "$RUNNER_TEMP/merged/junit.xml" "${reports[@]}"
+
+      - name: Upload JUnit report
+        if: steps.merge.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-integration-junit
+          path: ${{ runner.temp }}/merged/junit.xml
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Check the shards
+        if: always()
+        env:
+          BUILD_RESULT: ${{ needs.rust-integration-build.result }}
+          SHARD_RESULT: ${{ needs.rust-integration-shard.result }}
+        run: |
+          if [ "$BUILD_RESULT" != success ] || [ "$SHARD_RESULT" != success ]; then
+            echo "rust-integration-build finished as $BUILD_RESULT; rust-integration-shard finished as $SHARD_RESULT;" \
+              "the build and every shard must succeed" >&2
+            exit 1
+          fi
+
+  # The selected node tests run apart from the suites that the selection does not name, so the two halves run in
+  # parallel. Each half selects the tests itself and uploads its JUnit reports under its own artifact name; the
+  # node-integration job below is the one required check and merges them into the artifact the land path reads.
+  node-integration-selected:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    outputs:
+      node_files: ${{ steps.selection.outputs.node_files }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dev/integration-selection/package-lock.json
+
+      - name: Install selector dependencies
+        run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
+
+      - name: Select integration tests
+        id: selection
+        run: node dev/integration-selection/run-selection.mjs
+
+      # The suites that parse JavaScript (sucrase) or build Tailwind resolve devDependencies from web/node_modules.
+      - name: Install frontend dependencies
+        if: steps.selection.outputs.node_files != ''
+        working-directory: web
+        run: npm install --no-audit --no-fund
+
+      # The browser suites drive the Chrome that CHARLIEBOT_TEST_CHROME_BIN names, as the Rust integration job does.
+      - name: Find Google Chrome
+        if: steps.selection.outputs.node_files != ''
+        id: chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          echo "path=$chrome" >> "$GITHUB_OUTPUT"
+
+      # The node --test runs below write their JUnit reports here; the job's last step uploads them.
+      - name: Create the node test report directory
+        if: steps.selection.outputs.node_files != ''
+        run: mkdir -p "$RUNNER_TEMP/node-junit"
+
+      - name: Run selected node integration tests
+        if: steps.selection.outputs.node_files != ''
+        env:
+          NODE_INTEGRATION_FILES: ${{ steps.selection.outputs.node_files }}
+          CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
+        run: |
+          read -r -a files <<< "$NODE_INTEGRATION_FILES"
+          timeout 780 node --test --test-shard=${{ matrix.shard }}/2 \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/selected-${{ matrix.shard }}.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            "${files[@]}"
+
+      - name: Upload JUnit reports
+        if: always() && steps.selection.outputs.node_files != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-integration-selected-${{ matrix.shard }}-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error
+
+  node-integration-support:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    outputs:
+      node_files: ${{ steps.selection.outputs.node_files }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dev/integration-selection/package-lock.json
+
+      - name: Install selector dependencies
+        run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
+
+      - name: Select integration tests
+        id: selection
+        run: node dev/integration-selection/run-selection.mjs
+
+      # The browser suites drive the Chrome that POOR_NETWORK_CHROME names, as the Rust integration job does.
+      - name: Find Google Chrome
+        if: steps.selection.outputs.node_files != ''
+        id: chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          echo "path=$chrome" >> "$GITHUB_OUTPUT"
+
+      # The node --test runs below write their JUnit reports here; the job's last step uploads them.
+      - name: Create the node test report directory
+        if: steps.selection.outputs.node_files != ''
+        run: mkdir -p "$RUNNER_TEMP/node-junit"
+
+      # The poor-network suites that drive Chrome are not integration files, so the selection does not name them. Each
+      # stops at load when POOR_NETWORK_CHROME names no binary, so the step ends at once and does not hang.
+      - name: Run poor-network browser suites
+        if: steps.selection.outputs.node_files != ''
+        env:
+          POOR_NETWORK_CHROME: ${{ steps.chrome.outputs.path }}
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/poor-network-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/poor-network/open.test.mjs dev/poor-network/scenarios.test.mjs
+
+      # foryou and tabs drive no browser, and their tests run over the 0.15 s unit gate, so they run here.
+      # step-gate also drives no browser. Its name does not end in .integration.test.mjs, so the selection does
+      # not name it, and no other CI job runs it.
+      - name: Run poor-network suites without a browser
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/poor-network-no-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/poor-network/foryou.test.mjs dev/poor-network/tabs.test.mjs \
+            dev/poor-network/step-gate.test.mjs
+
+      # The kit's suites that drive no browser run over the 0.15 s unit gate, so they run here, as foryou and tabs do.
+      - name: Run dev/improve suites without a browser
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/improve-no-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/improve/rust-production-scan.test.mjs dev/improve/side-record.test.mjs \
+            dev/improve/side-outside-round.test.mjs dev/improve/ux-click-target.test.mjs \
+            dev/improve/page-load/page-load.test.mjs dev/improve/page-load/perf-side.test.mjs \
+            dev/improve/page-load/cache-listing.test.mjs dev/improve/page-load/preload-pair.test.mjs \
+            dev/improve/page-load/setup-check.test.mjs
+
+      # The in-flight list suite runs strace to count the run records it opens. The Microsoft apt source is removed
+      # first, as in the Rust job, so the update does not contact packages.microsoft.com.
+      - name: Install strace for the in-flight list suite
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          dev/remove-microsoft-apt-source.sh
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends strace
+
+      # round-job, round-memory and review-run make cgroups and scopes under the user systemd manager, which the runner
+      # does not start.
+      - name: Start the user systemd manager
+        run: |
+          user_id=$(id -u)
+          sudo systemctl start "user@$user_id.service"
+          echo "XDG_RUNTIME_DIR=/run/user/$user_id" >> "$GITHUB_ENV"
+
+      # round-job.test.sh runs the call entry of the charliebot binary and the boundary binary. The cargo cache is the
+      # one that the Rust integration shards save.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-integration
+          save-if: false
+
+      - name: Build the binaries of the dev/improve shell tests
+        working-directory: rust
+        run: |
+          cargo build --locked -p charliebot-cli --bin charliebot -p charliebot-improve-sandbox --bin improve-sandbox
+          echo "CHARLIEBOT_BIN=$PWD/target/debug/charliebot" >> "$GITHUB_ENV"
+          echo "IMPROVE_SANDBOX_BIN=$PWD/target/debug/improve-sandbox" >> "$GITHUB_ENV"
+
+      # Every dev/improve/*.test.sh file. The merge-safety replay reads the commits of PR 6129 and PR 6147, which the
+      # fetch depth of 0 above provides.
+      - name: Run dev/improve shell tests
+        run: dev/run-improve-shell-tests.sh "${{ steps.selection.outputs.node_files != '' }}"
+
+      # The kit's browser suites run in the pinned build that remote-runner.sh pins (chromium-1248): Google Chrome for
+      # Testing 156.0.8078.4. The step fails when the binary reports another version.
+      - name: Install the pinned Chrome
+        if: steps.selection.outputs.node_files != ''
+        env:
+          PINNED_CHROME_VERSION: 156.0.8078.4
+        run: |
+          dir="$RUNNER_TEMP/pinned-chrome"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --output "$dir/chrome.zip" \
+            "https://storage.googleapis.com/chrome-for-testing-public/$PINNED_CHROME_VERSION/linux64/chrome-linux64.zip"
+          unzip -q "$dir/chrome.zip" -d "$dir"
+          chrome="$dir/chrome-linux64/chrome"
+          "$chrome" --version | grep -qF "Google Chrome for Testing $PINNED_CHROME_VERSION"
+          echo "IMPROVE_BROWSER=$chrome" >> "$GITHUB_ENV"
+
+      # The browser files stop at load without IMPROVE_BROWSER, so a run without the pinned Chrome fails here by name.
+      - name: Run the dev/improve browser suites
+        if: steps.selection.outputs.node_files != ''
+        run: |
+          timeout 780 node --test \
+            --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/node-junit/improve-browser.xml" \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            dev/improve/ux-input-profile-browser.test.mjs dev/improve/ux-shot-browser.test.mjs \
+            dev/improve/live-sample.test.mjs
+
+      - name: Upload JUnit reports
+        if: always() && steps.selection.outputs.node_files != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-integration-support-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error
+
+  # The required check. It merges the split jobs' JUnit reports into the node-integration-junit artifact that the land
+  # path reads, then fails unless both split jobs succeeded. `!cancelled()` keeps the job from starting while its run
+  # is cancelled, where its `Check the split jobs` step would read the cancelled split jobs and conclude the commit red.
+  # A split job cancelled while the run is not cancelled still fails the job. An empty selection runs no suite and uploads no report, so the download and the upload are skipped then.
+  node-integration:
+    if: always() && !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration))
+    needs:
+      - node-integration-selected
+      - node-integration-support
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    permissions:
+      contents: read
+    steps:
+      - name: Download the split JUnit reports
+        if: needs.node-integration-selected.outputs.node_files != '' || needs.node-integration-support.outputs.node_files != ''
+        uses: actions/download-artifact@v7
+        with:
+          pattern: node-integration-*-junit
+          path: ${{ runner.temp }}/node-junit
+          merge-multiple: true
+
+      - name: Upload JUnit reports
+        if: always() && (needs.node-integration-selected.outputs.node_files != '' || needs.node-integration-support.outputs.node_files != '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-integration-junit
+          path: ${{ runner.temp }}/node-junit
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Check the split jobs
+        if: always()
+        env:
+          HAS_REPORTS: ${{ needs.node-integration-selected.outputs.node_files != '' || needs.node-integration-support.outputs.node_files != '' }}
+          SELECTED_RESULT: ${{ needs.node-integration-selected.result }}
+          SUPPORT_RESULT: ${{ needs.node-integration-support.result }}
+        run: |
+          if [ "$SELECTED_RESULT" != success ] || [ "$SUPPORT_RESULT" != success ]; then
+            echo "node-integration-selected finished as $SELECTED_RESULT; node-integration-support finished as $SUPPORT_RESULT; both must succeed" >&2
+            exit 1
+          fi
+          if [ "$HAS_REPORTS" = true ]; then
+            for report in selected-1 selected-2 poor-network-browser poor-network-no-browser improve-no-browser improve-browser; do
+              if [ ! -s "$RUNNER_TEMP/node-junit/$report.xml" ]; then
+                echo "Missing or empty Node integration report $report.xml" >&2
+                exit 1
+              fi
+            done
+          fi

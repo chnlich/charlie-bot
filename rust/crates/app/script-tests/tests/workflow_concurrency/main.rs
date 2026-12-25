@@ -1,8 +1,11 @@
 //! The concurrency groups and job conditions of the workflows that run on pull requests, evaluated as GitHub evaluates
 //! their expressions. The runs of one pull request share a group, so a newer head cancels the runs of the older head,
-//! and the closed event of the pull request cancels the runs of its head. A push of CI to main, a manual run and a scheduled run get groups of their own, a push of the other pull request
-//! workflows shares one group per workflow, and none of these is cancelled, and the closed event starts no job.
-//! The Integration workflow has no pull_request trigger; its aggregate jobs are checked on push and manual runs.
+//! and the closed event of the pull request cancels the runs of its head. The pushes of ci.yml to main take two
+//! groups by the parity of the run number, so a newer push replaces the waiting run of its group and no run under
+//! way is cancelled; a push of the other pull request workflows shares one group per workflow, and none of these is
+//! cancelled. A manual run, a scheduled run and an edited pull request each get a group of their own, and the closed
+//! event starts no job. The integration jobs of ci.yml start on no pull request event and on a manual run only when
+//! its `integration` input asks; their aggregate jobs are checked on push and on those manual runs.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -246,9 +249,9 @@ fn evaluate(source: &str, context: &Context) -> Val {
   value
 }
 
-/// One run as its context names it: the event, the action, the pull request number, the run id, and whether GitHub
-/// is cancelling the run.
-#[derive(Clone, Copy)]
+/// One run as its context names it: the event, the action, the pull request number, the run id, whether GitHub
+/// is cancelling the run, and whether a manual run selected the integration jobs.
+#[derive(Clone, Copy, Debug)]
 struct Event {
   name: &'static str,
   action: Option<&'static str>,
@@ -256,6 +259,7 @@ struct Event {
   run_id: i64,
   run_number: i64,
   cancelled: bool,
+  integration: bool,
 }
 
 impl Event {
@@ -270,6 +274,7 @@ impl Event {
       ("github.run_number", Val::Text(self.run_number.to_string())),
       ("github.workflow", Val::Text(workflow.to_string())),
       ("cancelled", Val::Bool(self.cancelled)),
+      ("inputs.integration", Val::Bool(self.integration)),
       // The first unit-test time checks handed a test on, so the jobs that measure it again have work.
       ("needs.frontend-test.outputs.handoff", Val::Text("[]".to_string())),
       ("needs.rust-test.outputs.handoff", Val::Text("[]".to_string())),
@@ -284,11 +289,25 @@ impl Event {
       run_id,
       run_number: run_id,
       cancelled: false,
+      integration: false,
     }
   }
 
   fn plain(name: &'static str, run_id: i64) -> Self {
-    Event { name, action: None, pull_request: None, run_id, run_number: run_id, cancelled: false }
+    Event {
+      name,
+      action: None,
+      pull_request: None,
+      run_id,
+      run_number: run_id,
+      cancelled: false,
+      integration: false,
+    }
+  }
+
+  /// A manual run whose `integration` input asks for the integration jobs.
+  fn integration_dispatch(run_id: i64) -> Self {
+    Event { integration: true, ..Self::plain("workflow_dispatch", run_id) }
   }
 
   /// The same run while GitHub cancels it.
@@ -333,10 +352,10 @@ fn name_of(path: &str, doc: &Value) -> String {
 }
 
 /// The runs of one pull request share a group, and the closed event joins it. A manual run, a scheduled run and an
-/// `edited` run each get a group of their own, a push of CI to main does too, and only the pull request's own events
-/// cancel.
+/// `edited` run each get a group of their own, the pushes of ci.yml to main take two groups by run-number parity,
+/// a push of the other workflows shares one group per workflow, and only the pull request's own events cancel.
 #[test]
-fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart() {
+fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_take_their_lanes() {
   for (path, doc) in pull_request_workflows() {
     let workflow = name_of(&path, &doc);
     let group = doc["concurrency"]["group"]
@@ -354,6 +373,7 @@ fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart(
     let other_pull_request = Event::pull_request("synchronize", 43, 4);
     let push = Event::plain("push", 100);
     let next_push = Event::plain("push", 101);
+    let same_parity_push = Event::plain("push", 102);
     let manual = Event::plain("workflow_dispatch", 102);
     let scheduled = Event::plain("schedule", 103);
 
@@ -369,12 +389,23 @@ fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart(
       "{path}: an edit of the body joins no head's group"
     );
     assert_ne!(group_of(head), group_of(push), "{path}: a push never joins a pull request's group");
-    // Each push of CI gets its own verdict; the other workflows keep one run going and one pending on main.
+    // The pushes of ci.yml take one of two groups by the parity of the run number; the other workflows keep one
+    // run going and one pending on main.
     if workflow == "CI" {
-      assert_ne!(
-        group_of(next_push),
+      assert_eq!(
         group_of(push),
-        "{path}: a later push joins no earlier group"
+        format!("{workflow}-main-a"),
+        "{path}: an even run number takes lane a"
+      );
+      assert_eq!(
+        group_of(next_push),
+        format!("{workflow}-main-b"),
+        "{path}: an odd run number takes lane b"
+      );
+      assert_eq!(
+        group_of(same_parity_push),
+        group_of(push),
+        "{path}: pushes of one parity share a group"
       );
     } else {
       assert_eq!(group_of(push), format!("{workflow}-main"), "{path}: the pushes to main share");
@@ -393,33 +424,42 @@ fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart(
   }
 }
 
-/// The pushes to main of the Integration workflow take two groups by the parity of the run number. A group keeps one
-/// pending run (no `queue` setting), so a newer push replaces the waiting one, and no run under way is cancelled. A
-/// manual run gets a group of its own.
+/// The pushes of ci.yml to main take two groups by the parity of the run number, the rule the Integration workflow
+/// had. A group keeps one run under way and one waiting, so a newer push replaces the waiting one, and no run under
+/// way is cancelled. A manual run gets a group of its own.
 #[test]
-fn the_integration_pushes_to_main_take_two_groups_that_keep_one_pending_run() {
-  let path = harness::repo_root().join(".github/workflows/integration.yml");
+fn the_ci_pushes_to_main_take_two_groups_that_keep_one_pending_run() {
+  let path = harness::repo_root().join(".github/workflows/ci.yml");
   let text =
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
   let doc: Value = serde_yaml::from_str(&text)
     .unwrap_or_else(|error| panic!("{} parses: {error}", path.display()));
   let group = doc["concurrency"]["group"].as_str().expect("a concurrency group");
-  let group_of = |event: Event| evaluate(group, &event.context("Integration")).text();
+  let group_of = |event: Event| evaluate(group, &event.context("CI")).text();
 
   let pushes: Vec<String> = (100..120).map(|id| group_of(Event::plain("push", id))).collect();
-  assert_ne!(pushes[0], pushes[1]);
+  assert_eq!(pushes[0], "CI-main-a");
+  assert_eq!(pushes[1], "CI-main-b");
   assert!(pushes.chunks(2).all(|pair| pair == &pushes[..2]), "{pushes:?}");
   let manual = group_of(Event::plain("workflow_dispatch", 120));
   assert!(!pushes.contains(&manual));
   assert_ne!(manual, group_of(Event::plain("workflow_dispatch", 122)));
   assert!(doc["concurrency"]["queue"].is_null());
-  assert_eq!(doc["concurrency"]["cancel-in-progress"].as_bool(), Some(false));
+  // The cancel rule is the pull request's: a push, a manual run and a scheduled run are never cancelled.
+  let cancel = doc["concurrency"]["cancel-in-progress"].as_str().expect("a cancel rule");
+  let cancels = |event: Event| evaluate(cancel, &event.context("CI")).truthy();
+  for event in [Event::plain("push", 100), Event::plain("workflow_dispatch", 120)] {
+    assert!(!cancels(event), "{event:?} is cancelled");
+  }
+  assert!(cancels(Event::pull_request("synchronize", 42, 1)));
 }
 
-/// The closed event starts no job of a pull request workflow: each job's `if` skips it, and a skipped job is green. Every
-/// other event starts each job.
+/// The closed event starts no job of a pull request workflow: each job's `if` skips it, and a skipped job is green. A
+/// job that a pull request starts runs on every other event too. The integration jobs of ci.yml are the exception:
+/// no pull request event starts them, a push starts them, and a manual run starts them only when its `integration`
+/// input asks.
 #[test]
-fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
+fn a_closed_pull_request_starts_no_job_and_the_other_events_start_each_job_they_cover() {
   for (path, doc) in pull_request_workflows() {
     let workflow = name_of(&path, &doc);
     let jobs = doc["jobs"].as_mapping().unwrap_or_else(|| panic!("{path} declares no jobs"));
@@ -432,19 +472,46 @@ fn a_closed_pull_request_starts_no_job_and_every_other_event_starts_each_job() {
         !runs(Event::pull_request("closed", 42, 1)),
         "{path} job {key} runs on the closed event"
       );
-      assert!(runs(Event::pull_request("synchronize", 42, 2)), "{path} job {key} skips a head");
-      assert!(runs(Event::plain("push", 100)), "{path} job {key} skips a push to main");
-      assert!(runs(Event::plain("workflow_dispatch", 101)), "{path} job {key} skips a manual run");
+      let integration = matches!(
+        key,
+        "rust-integration-build"
+          | "rust-integration-shard"
+          | "rust-integration"
+          | "node-integration-selected"
+          | "node-integration-support"
+          | "node-integration"
+      );
+      for action in ["opened", "reopened", "synchronize"] {
+        assert_eq!(runs(Event::pull_request(action, 42, 2)), !integration, "{path} {key} {action}");
+      }
+      if !integration {
+        assert!(runs(Event::plain("push", 100)), "{path} job {key} skips a push to main");
+        assert!(
+          runs(Event::plain("workflow_dispatch", 101)),
+          "{path} job {key} skips a manual run"
+        );
+      } else {
+        assert!(runs(Event::plain("push", 100)), "{path} job {key} skips a push to main");
+        assert!(
+          !runs(Event::plain("workflow_dispatch", 101)),
+          "{path} job {key} runs on a manual run that does not select it"
+        );
+        assert!(
+          runs(Event::integration_dispatch(102)),
+          "{path} job {key} skips a manual run that selects it"
+        );
+      }
     }
   }
 }
 
-/// The aggregate jobs of the Integration workflow are the required checks: they must not start while their run is
-/// cancelled, or their check steps would read the cancelled jobs and conclude the commit red. `!cancelled()` refuses
-/// that start; `always()` still runs them, and fails them, after a job of a run that is not cancelled.
+/// The aggregate jobs of ci.yml are the required checks: they must not start while their run is cancelled, or their
+/// check steps would read the cancelled jobs and conclude the commit red. `!cancelled()` refuses that start;
+/// `always()` still runs them, and fails them, after a job of a run that is not cancelled. They start on no pull
+/// request event, and on a manual run only when it selects the integration tests.
 #[test]
-fn the_aggregate_integration_jobs_do_not_start_on_a_cancelled_run() {
-  let path = harness::repo_root().join(".github/workflows/integration.yml");
+fn the_aggregate_jobs_do_not_start_on_a_cancelled_run() {
+  let path = harness::repo_root().join(".github/workflows/ci.yml");
   let text =
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
   let doc: Value = serde_yaml::from_str(&text)
@@ -456,7 +523,7 @@ fn the_aggregate_integration_jobs_do_not_start_on_a_cancelled_run() {
     let condition = doc["jobs"][job]["if"]
       .as_str()
       .unwrap_or_else(|| panic!("{path} job {job} has no if condition"));
-    for event in [Event::plain("push", 100), Event::plain("workflow_dispatch", 101)] {
+    for event in [Event::plain("push", 100), Event::integration_dispatch(101)] {
       assert!(
         !evaluate(condition, &event.cancelled_run().context(&workflow)).truthy(),
         "{path} job {job} starts on a cancelled run"
@@ -466,6 +533,14 @@ fn the_aggregate_integration_jobs_do_not_start_on_a_cancelled_run() {
         "{path} job {job} skips a run that is not cancelled"
       );
     }
+    assert!(
+      !evaluate(condition, &Event::pull_request("synchronize", 42, 1).context(&workflow)).truthy(),
+      "{path} job {job} starts on a pull request"
+    );
+    assert!(
+      !evaluate(condition, &Event::plain("workflow_dispatch", 102).context(&workflow)).truthy(),
+      "{path} job {job} starts on a manual run that does not select it"
+    );
   }
 }
 

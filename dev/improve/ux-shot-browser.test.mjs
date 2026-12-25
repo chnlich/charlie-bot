@@ -1,7 +1,7 @@
 // Tests of the improve-ux screenshot driver and of the first-screen recorder in the pinned Chrome. Each case starts
 // the Chrome that IMPROVE_BROWSER names: the screenshot cases capture a view at each size against the access gate's
 // server and read the page's answers; the first-screen cases record fixture pages and judge them. The browser-free
-// cases are in ux-shot.test.mjs. The Integration workflow runs this file with the pinned Chrome installed, and the
+// cases are in ux-shot.test.mjs. ci.yml's node-integration-support job runs this file with the pinned Chrome installed, and the
 // build host runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its pinned Chrome.
 //   IMPROVE_BROWSER=<pinned Chrome> node --test dev/improve/ux-shot-browser.test.mjs
 

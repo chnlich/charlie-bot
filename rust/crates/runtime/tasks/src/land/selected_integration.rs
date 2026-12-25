@@ -3,7 +3,7 @@
 //! reads only the completed result for the exact head it will write. A rebase can leave that head without a result.
 //!
 //! Only `failed_real` refuses a landing: a test that failed twice on the head and passed on the merge base. A run that
-//! did not finish (`timed_out`, `error`, no result) lets the landing go on, since main's Integration run still precedes
+//! did not finish (`timed_out`, `error`, no result) lets the landing go on, since main's integration jobs still precede
 //! a release. Every `check` of a declaring base appends one line to `selected-integration-history.jsonl` in the session
 //! directory.
 //!

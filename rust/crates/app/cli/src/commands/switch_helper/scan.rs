@@ -736,7 +736,7 @@ mod tests {
   /// in `lib.rs`. A file under the crate's `tests/` that repeats the type name is not read.
   ///
   /// Each fixture repository and each lookup spawns git, which puts the test over the unit-test time limit on CI
-  /// runners, so the Integration job runs it.
+  /// runners, so the integration jobs run it.
   #[test]
   #[ignore = "integration"]
   fn a_registration_in_a_crate_source_file_other_than_lib_rs_reads_as_in_lib_rs() {
@@ -774,7 +774,7 @@ mod tests {
   /// A registration in a driver directory of the merged backends crate reads as that driver's backend, in any of the
   /// driver's source files, as a crate's `api.rs` reads.
   ///
-  /// Each fixture repository and each lookup spawns git, so the Integration job runs it.
+  /// Each fixture repository and each lookup spawns git, so the integration jobs run it.
   #[test]
   #[ignore = "integration"]
   fn a_registration_in_a_merged_driver_directory_reads_as_that_driver() {

@@ -459,8 +459,9 @@ fn a_commit_the_release_gate_would_refuse_is_passed_over() {
   let older = world.land_green("fix(x): one", "rust/a.rs");
   let newer = world.land("fix(x): two", "rust/b.rs");
   world.checks(&newer, "success");
-  // The newer commit's workflow runs are green, but a required check run on it is red: release.sh would refuse it.
-  world.set_check_runs(&newer, Some("rust-test"));
+  // The newer commit's ci.yml run is green, but a required check run on it is red: release.sh would refuse it. A
+  // commit from before the workflows merged has its integration verdict in such a row alone.
+  world.set_check_runs(&newer, Some("rust-integration"));
   let follower = world.start("f", &[]);
   follower.says(PASSED);
   follower.says("no commit newer than");

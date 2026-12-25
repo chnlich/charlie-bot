@@ -54,7 +54,7 @@ case "$1 $2" in
         emit "$(cat "$answer")"
         ;;
       *)
-        echo "could not resolve to a unique workflow; found: ci.yml integration.yml pr-body.yml" >&2
+        echo "could not resolve to a unique workflow; found: ci.yml pr-body.yml screenshots-status.yml" >&2
         exit 1
         ;;
     esac

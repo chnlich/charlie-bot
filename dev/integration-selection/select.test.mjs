@@ -239,7 +239,6 @@ test('the Rust run keeps the selected tests and drops only the subprocess entrie
 test('every dev/improve Node test is named by a CI job', () => {
   const sources = [
     readFileSync(path.resolve(WORKFLOWS_DIR, 'ci.yml'), 'utf8'),
-    readFileSync(path.resolve(WORKFLOWS_DIR, 'integration.yml'), 'utf8'),
     readFileSync(COMMITTED_MAPPING, 'utf8'),
   ];
   for (const name of readdirSync(IMPROVE_DIR).filter((file) => file.endsWith('.test.mjs'))) {

@@ -43,7 +43,7 @@ fn ellipsis_mark() -> char {
 }
 
 // Tests marked #[ignore = "integration"] call `Jieba::new()` on Chinese text (~0.20 s per nextest process, over
-// the 0.15 s unit gate), so Integration runs them.
+// the 0.15 s unit gate), so the integration jobs run them.
 
 #[test]
 #[ignore = "integration"]

@@ -1,6 +1,6 @@
 # The required checks of charlie-bot: one job name per line, as the job key or the `name:` of the job in
 # .github/workflows/*.yml. An unmarked line's workflow runs on pull_request and on push to main; the workflow of a
-# `release-only` line runs on push to main and not on pull_request.
+# `release-only` line runs on push to main. Its job can skip pull requests even when its workflow runs on them.
 #
 # A repository opts in to the CI gate by holding this file at its head; docs/project.md section 4.3 names the other
 # conditions. A head without it is not held by the CI gate: `charliebot land` records `landed-no-ci`, and

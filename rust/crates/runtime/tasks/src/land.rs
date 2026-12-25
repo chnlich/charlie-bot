@@ -1834,6 +1834,6 @@ mod tests;
 
 // Every test in this module launches git, and each credential check also launches the bash leak scanner. A test that
 // launches a process is an integration test (dev/check-integration-ignores.mjs), so each carries
-// #[ignore = "integration"]: the unit gate skips it, and the Integration job runs it.
+// #[ignore = "integration"]: the unit gate skips it, and the integration jobs run it.
 #[cfg(test)]
 mod synthetic_repo_tests;

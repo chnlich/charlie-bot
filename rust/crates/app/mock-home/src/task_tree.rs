@@ -1731,7 +1731,7 @@ mod tests {
   /// The follow-up total of the production plan lands within a quarter of the 09:06Z reference's follow-ups, scaled to
   /// the production count. At 1,200 sessions one seed's total moves by a third with the keep-reason draws, so this bound
   /// needs the production count. It is ignored by default: a production-scale plan takes longer than the unit-test time
-  /// check allows, and the Integration job runs it whenever this crate changes.
+  /// check allows, and the integration jobs run it whenever this crate changes.
   #[test]
   #[ignore = "integration"]
   fn the_production_plan_follow_up_total_lands_within_the_reference() {

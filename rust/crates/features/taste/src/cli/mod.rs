@@ -9,11 +9,11 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 use crate::candidates::{self, CandidateSource};
-use crate::store::{self, MarkStatus, Row};
+use crate::store::{self, MarkStatus, Row, Store};
 
 #[derive(Parser)]
 #[command(
@@ -31,7 +31,7 @@ enum TasteCommand {
   Add(AddArgs),
   /// Cover a row with a memory entry or retract it.
   Mark(MarkArgs),
-  /// Print a domain's active rows.
+  /// Print a domain's active rows, then one line per covered row.
   Query(QueryArgs),
   /// Print the segment that every manager and worker run receives.
   Index,
@@ -141,25 +141,44 @@ fn mark(args: &MarkArgs) -> Result<(), CliExit> {
 fn query(args: &QueryArgs) -> Result<(), CliExit> {
   let store =
     store::load_store(&store_dir()?).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  for line in query_lines(&store, args)? {
+    println!("{line}");
+  }
+  Ok(())
+}
+
+/// The lines `taste query` prints. Only the plain text view of today's rows lists covered rows: `--json` and
+/// `--as-of` callers read whole rows.
+fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> {
+  let mut covered = Vec::new();
   let rows = match &args.as_of {
     Some(moment) => {
       let moment = parse_moment(moment, "--as-of")?;
       store.rows_as_of(&args.domain, moment)
     }
-    None => store.query_domain(&args.domain).map_err(CliExit::error)?,
+    None if args.json => store.query_domain(&args.domain).map_err(CliExit::error)?,
+    None => {
+      let (active, covered_rows) =
+        store.query_domain_with_covered(&args.domain).map_err(CliExit::error)?;
+      covered = covered_rows;
+      active
+    }
   };
+  let mut lines = Vec::new();
   for row in rows {
     if args.json {
-      println!(
-        "{}",
+      lines.push(
         serde_json::to_string(&store::row_value(row))
-          .map_err(|error| CliExit::error(error.to_string()))?
+          .map_err(|error| CliExit::error(error.to_string()))?,
       );
     } else {
-      println!("{}", compact_row(row));
+      lines.push(compact_row(row));
     }
   }
-  Ok(())
+  for (row, entry) in covered {
+    lines.push(covered_line(row, &entry)?);
+  }
+  Ok(lines)
 }
 
 fn index() -> Result<(), CliExit> {
@@ -214,4 +233,62 @@ fn compact_row(row: &Row) -> String {
     "{} · {} · situation: {} · options: {} · chosen: {} · reason: {} · link: {}",
     row.id, row.decided_at, row.situation, options, row.chosen, row.reason, row.source.url
   )
+}
+
+/// A covered row's short line: id, UTC decision date, chosen and the covering entry.
+fn covered_line(row: &Row, entry: &str) -> Result<String, CliExit> {
+  let decided = parse_moment(&row.decided_at, "decided_at")?.to_offset(UtcOffset::UTC).date();
+  Ok(format!("{} · {decided} · chosen: {} · covered_by: {entry}", row.id, row.chosen))
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use super::*;
+
+  #[test]
+  fn text_query_adds_covered_lines_without_retracted_or_superseded_rows() {
+    let dir = tempfile::tempdir().expect("the test directory is created");
+    let add = |number: u32, supersedes: Option<&str>| {
+      let row = json!({
+        "decided_at": "2026-12-09T20:00:00-08:00",
+        "domain": "work/code-review",
+        "kind": "choice",
+        "situation": "a plan fork",
+        "chosen": format!("choice {number}"),
+        "reason": "未说明",
+        "source": {"session_id": "s", "url": "/?session=s", "event_id": format!("e{number}")},
+        "supersedes": supersedes,
+      });
+      store::add_row(dir.path(), &row).expect("the row is added")
+    };
+    let mark = |id: &str, status| store::add_mark(dir.path(), id, status).expect("the mark lands");
+    let cover = || MarkStatus::Covered("memory:a/b".to_string());
+    add(1, None);
+    add(2, None);
+    mark("T2", cover());
+    add(3, None);
+    mark("T3", MarkStatus::Retracted("misread".to_string()));
+    add(4, None);
+    mark("T4", cover());
+    add(5, Some("T4"));
+
+    let lines = |json: bool, domain: &str| {
+      let args = QueryArgs { domain: domain.to_string(), as_of: None, json };
+      query_lines(&store::load_store(dir.path()).expect("the store loads"), &args)
+    };
+    let covered = "T2 · 2026-12-10 · chosen: choice 2 · covered_by: memory:a/b";
+    let text = lines(false, "work/code-review").expect("the domain is known");
+    assert_eq!(text.len(), 3, "{text:?}");
+    assert!(text[0].starts_with("T1 · ") && text[1].starts_with("T5 · "), "{text:?}");
+    assert_eq!(text[2], covered);
+    assert_eq!(lines(true, "work/code-review").expect("the domain is known").len(), 2);
+    assert!(lines(false, "life/food").is_err());
+
+    mark("T1", cover());
+    mark("T5", cover());
+    assert_eq!(lines(false, "work/code-review").expect("covered rows keep it known").len(), 3);
+    assert!(lines(true, "work/code-review").is_err());
+  }
 }

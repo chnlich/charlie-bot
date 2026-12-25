@@ -73,7 +73,7 @@ Write rows only through `charliebot taste add`, and change a row's state only th
 
 ## Reversals
 
-Before you write a row, read the domain's active rows with `charliebot taste query --domain <domain>`; a query of a domain with no active row fails and lists the known domains — treat that failure as an empty set.
+Before you write a row, read the domain's active rows with `charliebot taste query --domain <domain>`; a query of a domain with no active or covered row fails and lists the known domains — treat that failure as an empty set.
 
 Fill `supersedes` with an active row's id when all of these hold:
 - the row is in the same domain;
@@ -94,6 +94,8 @@ The run is a worker: it reports patterns in its run conclusion and does not pres
 - a pattern an active prompt, skill, or memory entry already covers: mark each row behind the pattern as covered with `charliebot taste mark <id> --covered-by <pointer>`, the pointer naming the memory entry or the repo file and section that covers the row, and report the marked rows;
 - a pattern that changes a reversible prompt or skill while leaving the approval and permission boundaries as they are: report the pattern, its rows, and what the edit changes — the bound manager lands the edit through `--task-type implement` and marks each row behind the pattern covered once it lands;
 - a gated pattern, one that touches an approval or permission boundary (`Action Boundaries` in `prompts/master.md`) or adds or changes a canonical memory entry: report it with its rows, each option, and each option's effect, and leave its rows active. The bound manager presents the gated patterns in one Waiting on you item as clickable `div.fork` option blocks (`prompts/web_reply.md`, `prompts/plan_template.html`). The run makes no commit and no mark for a gated pattern.
+
+Mark a choice as covered only when the named section states it; a choice that only code holds stays active in the table.
 
 When the user approves a gated pattern, the bound manager applies its change — a memory entry committed as a user-approved commit per the `llm-context-guideline` skill, or a rule edit landed through `--task-type implement` — and marks each row behind it covered. When the user declines, its rows stay active and the memory entries and rules keep their current text.
 

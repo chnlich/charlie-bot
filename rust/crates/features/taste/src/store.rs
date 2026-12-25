@@ -151,6 +151,9 @@ pub enum RowStatus {
   Retracted(String),
 }
 
+/// A covered row with the entry that covers it.
+pub type CoveredRow<'a> = (&'a Row, String);
+
 /// The loaded store: every record, in file order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Store {
@@ -253,9 +256,44 @@ impl Store {
     if !rows.is_empty() {
       return Ok(rows);
     }
-    let known: Vec<String> = self.active_domains().into_iter().collect();
-    let listing = if known.is_empty() { "none".to_string() } else { known.join(", ") };
-    Err(format!("unknown domain: {domain} (known domains: {listing})"))
+    let known = self.active_domains();
+    Err(unknown_domain(domain, known.iter().map(String::as_str).collect()))
+  }
+
+  /// The active rows of `domain` and its covered rows, each with its covering entry. It fails for a domain that
+  /// holds neither, listing the domains that hold either.
+  pub fn query_domain_with_covered(
+    &self,
+    domain: &str,
+  ) -> Result<(Vec<&Row>, Vec<CoveredRow<'_>>), String> {
+    let mut active = self.active_rows();
+    let mut covered = self.covered_rows();
+    let known: BTreeSet<&str> = active
+      .iter()
+      .copied()
+      .chain(covered.iter().map(|(row, _)| *row))
+      .map(|row| row.domain.as_str())
+      .collect();
+    if !known.contains(domain) {
+      return Err(unknown_domain(domain, known));
+    }
+    active.retain(|row| row.domain == domain);
+    covered.retain(|(row, _)| row.domain == domain);
+    Ok((active, covered))
+  }
+
+  /// The rows whose status is covered and that no later row supersedes, in file order, each with its covering entry.
+  fn covered_rows(&self) -> Vec<CoveredRow<'_>> {
+    let superseded: BTreeSet<&str> =
+      self.rows().filter_map(|row| row.supersedes.as_deref()).collect();
+    self
+      .rows()
+      .filter(|row| !superseded.contains(row.id.as_str()))
+      .filter_map(|row| match self.status(&row.id) {
+        Some(RowStatus::Covered(entry)) => Some((row, entry)),
+        _ => None,
+      })
+      .collect()
   }
 
   /// The rows of `domain` that were active at `moment`: decided earlier, and no superseding row decided by then.
@@ -288,6 +326,12 @@ impl Store {
       .filter(|row| !retracted.contains(row.id.as_str()))
       .collect()
   }
+}
+
+fn unknown_domain(domain: &str, known: BTreeSet<&str>) -> String {
+  let known: Vec<&str> = known.into_iter().collect();
+  let listing = if known.is_empty() { "none".to_string() } else { known.join(", ") };
+  format!("unknown domain: {domain} (known domains: {listing})")
 }
 
 /// The store at `taste_dir`. A missing store file is an empty store. A malformed line fails with its number.

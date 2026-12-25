@@ -26,7 +26,18 @@ pub fn map_until<T: Sync, R: Send>(
   should_stop: &(dyn Fn() -> bool + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-  claim_until(items, (0..items.len()).collect(), should_stop, job)
+  claim_until(items, (0..items.len()).collect(), should_stop, &|work| work(), job)
+}
+
+/// [`map_until`] with `around` run once on each thread that takes items, around that thread's whole share. It calls
+/// the work it is given, so it can measure what a thread spends.
+pub fn map_until_around<T: Sync, R: Send>(
+  items: &[T],
+  should_stop: &(dyn Fn() -> bool + Sync),
+  around: &(dyn Fn(&mut dyn FnMut()) + Sync),
+  job: impl Fn(&T) -> R + Sync,
+) -> Option<Vec<R>> {
+  claim_until(items, (0..items.len()).collect(), should_stop, around, job)
 }
 
 /// [`map_until`] with the items claimed in descending `costs` order, each cost the item's expected work.
@@ -42,7 +53,7 @@ pub fn map_until_costliest_first<T: Sync, R: Send>(
   assert_eq!(items.len(), costs.len(), "every walk item has its cost");
   let mut claim_order: Vec<usize> = (0..items.len()).collect();
   claim_order.sort_by_key(|&index| Reverse(costs[index]));
-  claim_until(items, claim_order, should_stop, job)
+  claim_until(items, claim_order, should_stop, &|work| work(), job)
 }
 
 /// The threads a parallel walk splits across: the available cores, at most [`WORKERS`].
@@ -55,33 +66,38 @@ fn claim_until<T: Sync, R: Send>(
   items: &[T],
   claim_order: Vec<usize>,
   should_stop: &(dyn Fn() -> bool + Sync),
+  around: &(dyn Fn(&mut dyn FnMut()) + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
   let workers = workers();
   if items.len() < MIN_ITEMS || workers < 2 {
     let mut results = Vec::with_capacity(items.len());
-    for item in items {
-      if should_stop() {
-        return None;
+    around(&mut || {
+      for item in items {
+        if should_stop() {
+          return;
+        }
+        results.push(job(item));
       }
-      results.push(job(item));
-    }
-    return Some(results);
+    });
+    return (results.len() == items.len()).then_some(results);
   }
   let next = AtomicUsize::new(0);
   let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
   std::thread::scope(|scope| {
     for _ in 0..workers {
       scope.spawn(|| {
-        loop {
-          let claim = next.fetch_add(1, Ordering::Relaxed);
-          if claim >= items.len() || should_stop() {
-            return;
+        around(&mut || {
+          loop {
+            let claim = next.fetch_add(1, Ordering::Relaxed);
+            if claim >= items.len() || should_stop() {
+              return;
+            }
+            let index = claim_order[claim];
+            let result = job(&items[index]);
+            *slots[index].lock().expect("walk slot mutex is not poisoned") = Some(result);
           }
-          let index = claim_order[claim];
-          let result = job(&items[index]);
-          *slots[index].lock().expect("walk slot mutex is not poisoned") = Some(result);
-        }
+        });
       });
     }
   });

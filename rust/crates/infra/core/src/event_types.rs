@@ -338,8 +338,6 @@ pub const RATE_LIMIT_STATUS_REJECTED: &str = "rejected";
 pub const RATE_LIMIT_STATUS_ALLOWED_WARNING: &str = "allowed_warning";
 /// The `rate_limit_info` field naming the quota window the status came from, such as `five_hour`.
 pub const RATE_LIMIT_TYPE: &str = "rateLimitType";
-/// The `rate_limit_info` field naming the overage status beside the window's own.
-pub const RATE_LIMIT_OVERAGE_STATUS: &str = "overageStatus";
 /// The `rate_limit_info` flag that is true while the run draws on the overage past its rejected window.
 pub const RATE_LIMIT_IS_USING_OVERAGE: &str = "isUsingOverage";
 /// The `rate_limit_info` field holding the epoch seconds a rejected window resets at.

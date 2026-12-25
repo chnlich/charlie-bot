@@ -335,6 +335,9 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/store/src/status_facts.rs', [
     ['[Status · Waiting on you]\\n1. ▸ Waiting on you · session status-facts-equivalence', CHAT_TEXT_REASON],
   ]),
+  ...byFile('rust/crates/runtime/tasks/src/handoff_tests.rs', [
+    ['assert!(done_part.ends_with("… (failed)"), "a cut step keeps its failed mark: {done_part}");', TEST_DATA_REASON],
+  ]),
   ...byFile('rust/crates/runtime/store/src/task_tree_tests.rs', [
     ['"{}. ▸ Waiting on you · session synthetic · item {:016x} · since 2', CHAT_TEXT_REASON],
     ['"71. ▸ Waiting on you · session another-session · item fffffffffff', CHAT_TEXT_REASON],

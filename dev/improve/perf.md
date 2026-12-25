@@ -128,6 +128,14 @@ repeat-visit loads, and reports the median of each kind:
   for a page with no shell); a shell not stored within 300 seconds refuses the repetition. This start condition is a
   definition change: no repeat row measured before it is compared with one measured after it.
 
+On chat warm and repeat visits, the first sidebar status poll can end the interval about three seconds after
+initialization. Until you measure the newest message paint, an unchanged interval cannot establish that a change
+had no effect on how soon the reader saw the message.
+
+For chat cold, warm and repeat, read the samples and median in milliseconds from `newest-message-<label>.json`.
+They run from the M3 navigation start to Chrome's first visible content paint of the newest message in the chat view.
+An empty view reports 无. A paint timeout fails the measurement. Set `ENABLE_NEWEST_MESSAGE=0` for the control run.
+
 Clock refusals: the clock check of each sample runs right after that sample's session, outside every measured time.
 A sample that the clock gate (M3) refuses is discarded and measured again from its start state, so each row keeps
 its full sample count. The discarded unit is the smallest one whose repetition keeps the row's meaning: the cold

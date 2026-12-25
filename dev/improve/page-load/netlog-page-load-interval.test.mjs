@@ -12,6 +12,7 @@ import zlib from 'node:zlib';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { paintInterval } from './newest-message.mjs';
 import { NavigationWatch } from './browser-load.mjs';
 import { pageLoadFromNetlog as readPageLoad, readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 import {
@@ -150,6 +151,27 @@ test('the recorded fixture gives the page-load interval, bytes and last path pin
   assert.equal(value.last_path, '/api/events?tail=1');
   assert.equal(value.voice_bytes, 5000);
   assert.equal(value.voice_ms, 1124);
+});
+
+test('the newest message paints three seconds before the poll that ends the page load', () => {
+  const status = '/api/sessions/status?filter=all';
+  const netlog = netlogOf([
+    { path: '/', begin: 100, end: 200, coded: 300 },
+    { path: '/static/app.js', begin: 200, end: 300, coded: 30 },
+    { path: status, begin: 3500, end: 3600, coded: 55 },
+  ]);
+  const options = { origin: ORIGIN, documentPath: '/', devtoolsNavigations: devtoolsNavigationsOf(netlog) };
+  const [clock] = clockOffsetsOf(requestsOf(netlog), options);
+  const [trace] = options.devtoolsNavigations;
+  trace.paintEpochMs = 1.7e12 + 400;
+  const sample = pageLoadFromNetlog(netlog, {
+    ...options, counted: ['/', '/static/app.js', status], background: [], load: 0,
+  });
+  assert.equal(paintInterval(trace, clock), 400);
+  assert.equal(sample.interval_ms, 3500);
+  assert.equal(sample.last_path, status);
+  trace.paintEpochMs = null;
+  assert.equal(paintInterval(trace, clock), '无');
 });
 
 test('a request that overlaps a longer one adds nothing: the interval runs to the longer request, not a sum', () => {

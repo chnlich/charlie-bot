@@ -25,6 +25,8 @@ use super::block::TrialSettings;
 use super::live_relay::{LiveAuth, bridge, open_relay};
 use super::live_shared::TOKEN_LIFETIME;
 use super::settings::trial_of;
+use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+use crate::transcription::gemini_transcription_hints;
 
 /// The path the page opens the trial's relay at.
 pub(crate) const TRIAL_RELAY_PATH: &str = "/ws/talk/trial";
@@ -79,8 +81,9 @@ fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String
 }
 
 /// The first frame the page sends on the relay: the service's own speech detection is off, so the page marks the
-/// start and the end of the person's speech.
-fn setup_frame(model: &str, instruction: &str) -> Value {
+/// start and the end of the person's speech. `voice` gives the transcript of that speech its vocabulary and languages:
+/// the back reads only the transcript.
+fn setup_frame(model: &str, instruction: &str, voice: &VoiceSettings) -> Value {
   let model =
     if model.starts_with("models/") { model.to_string() } else { format!("models/{model}") };
   json!({"setup": {
@@ -90,7 +93,7 @@ fn setup_frame(model: &str, instruction: &str) -> Value {
       "thinkingConfig": {"thinkingLevel": FRONT_THINKING_LEVEL},
     },
     "systemInstruction": {"parts": [{"text": instruction}]},
-    "inputAudioTranscription": {},
+    "inputAudioTranscription": gemini_transcription_hints(&voice.vocabulary, &voice.languages),
     "outputAudioTranscription": {},
     "realtimeInputConfig": {"automaticActivityDetection": {"disabled": true}},
   }})
@@ -152,7 +155,9 @@ fn open(features: &FeatureContext, trial: &TrialSettings) -> anyhow::Result<Valu
     .map_err(|error| anyhow::anyhow!("read {}: {error}", path.display()))?;
   let text =
     instruction(&rules, &open_sessions(features, trial)?, &recent_talk(features, &trial.session)?);
-  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup_frame(&trial.model, &text)}))
+  let cfg = features.config.get()?;
+  let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
+  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup_frame(&trial.model, &text, voice)}))
 }
 
 pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) -> Response {
@@ -222,7 +227,13 @@ mod tests {
 
   #[test]
   fn the_setup_frame_turns_the_services_speech_detection_off_and_gives_no_tool() {
-    let frame = setup_frame("gemini-4-live", "be brief");
+    let voice: VoiceSettings =
+      serde_json::from_value(json!({"vocabulary": ["Ada"], "languages": ["zh"]})).unwrap();
+    let frame = setup_frame("gemini-4-live", "be brief", &voice);
+    assert_eq!(
+      frame["setup"]["inputAudioTranscription"],
+      json!({"languageCodes": ["cmn-Hans-CN"], "customVocabulary": ["Ada"]})
+    );
     assert_eq!(frame["setup"]["model"], "models/gemini-4-live");
     assert_eq!(
       frame["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"],

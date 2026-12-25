@@ -26,3 +26,7 @@ rust/target/
 
 # Node test reports
 web/target/
+
+# Talk score run outputs (dev/talk-score)
+dev/talk-score/out/
+dev/talk-score/clips/

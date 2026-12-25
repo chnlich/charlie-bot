@@ -266,18 +266,29 @@ async fn gemini_send_audio<S: VoiceSocket + 'static>(
   Ok(())
 }
 
-fn gemini_setup(model: &str, vocabulary: &[String], languages: &[String]) -> Value {
+/// The `inputAudioTranscription` hints a Gemini live setup takes from `voice.vocabulary` and `voice.languages`.
+/// An empty list adds no key.
+pub(crate) fn gemini_transcription_hints(vocabulary: &[String], languages: &[String]) -> Value {
   let language_codes: Vec<&str> =
     languages.iter().filter_map(|code| language_spec(code).map(|spec| spec.gemini_code)).collect();
+  let mut hints = json!({});
+  if !language_codes.is_empty() {
+    hints["languageCodes"] = json!(language_codes);
+  }
+  if !vocabulary.is_empty() {
+    hints["customVocabulary"] = json!(vocabulary);
+  }
+  hints
+}
+
+fn gemini_setup(model: &str, vocabulary: &[String], languages: &[String]) -> Value {
+  let mut transcription = gemini_transcription_hints(vocabulary, languages);
+  transcription["mode"] = json!("VERBATIM");
   json!({
     "setup": {
       "model": model,
       "generationConfig": { "responseModalities": ["TEXT"] },
-      "inputAudioTranscription": {
-        "languageCodes": language_codes,
-        "customVocabulary": vocabulary,
-        "mode": "VERBATIM"
-      },
+      "inputAudioTranscription": transcription,
       "realtimeInputConfig": {
         "automaticActivityDetection": { "disabled": true }
       }

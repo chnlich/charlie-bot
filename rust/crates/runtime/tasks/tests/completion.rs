@@ -781,6 +781,57 @@ async fn agent_archive_defers_its_report_only_when_the_recipient_archived() {
   assert_eq!(wakes.load(Ordering::SeqCst), 1, "another agent's archive wakes the parent once");
 }
 
+/// Fails its first `failures` launches, then answers as a launch that started nothing.
+struct FlakyExecutor {
+  calls: AtomicUsize,
+  failures: usize,
+}
+
+impl DispatchExecutor for FlakyExecutor {
+  fn launch<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+    let call = self.calls.fetch_add(1, Ordering::SeqCst);
+    Box::pin(async move {
+      if call < self.failures {
+        return Err(charliebot_store::StoreError::new("synthetic launch failure"));
+      }
+      Ok(None)
+    })
+  }
+}
+
+#[tokio::test]
+async fn a_failed_parent_wake_is_tried_again_until_it_succeeds_or_the_server_stops() {
+  for (failures, expected_calls) in [(1, 2), (usize::MAX, 11)] {
+    let h = CompletionHarness::new();
+    let root = h.base.create_task("root", None, TaskProfile::Manager, "Root").await;
+    let mid = h.base.create_task("mid", Some(&root.id), TaskProfile::Manager, "Mid").await;
+    let leaf = h.base.create_task("leaf", Some(&mid.id), TaskProfile::Manager, "Leaf").await;
+    let executor = Arc::new(FlakyExecutor { calls: AtomicUsize::new(0), failures });
+    h.dispatcher.set_executor(Some(executor.clone()));
+    tokio::time::pause();
+    let by_root = ArchiveAuthority::Agent { caller_task_id: root.id.clone() };
+    h.completion
+      .archive_subtree(&leaf.id, Some("archive-leaf"), "done", &[], &[], &by_root)
+      .await
+      .unwrap();
+
+    // Ten retry periods after the first try.
+    tokio::time::sleep(std::time::Duration::from_secs(10 * 60 + 30)).await;
+    assert_eq!(executor.calls.load(Ordering::SeqCst), expected_calls);
+    assert_eq!(h.dispatcher.pending_inputs(&mid.id).unwrap().len(), 1);
+
+    h.features.services.startup_stop.cancel();
+    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+    assert_eq!(executor.calls.load(Ordering::SeqCst), expected_calls);
+    tokio::time::resume();
+  }
+}
+
 /// Cancel a manager child and a worker child of one root as `caller_of(root)`, and check that both reports wait for
 /// the root's next turn.
 async fn assert_cancels_of_children_defer_their_reports(

@@ -48,7 +48,7 @@ mod watch_renewal_tests;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -975,6 +975,71 @@ async fn a_restart_delivers_a_pending_report_and_a_due_trigger_once() {
       "input {input_id} is launched or queued once across the restart"
     );
   }
+}
+
+/// A launch that fails its first `failures` calls, as a session with an unreadable run record does.
+struct FlakyLaunch {
+  calls: AtomicUsize,
+  failures: usize,
+}
+
+impl charliebot_tasks::dispatch::DispatchExecutor for FlakyLaunch {
+  fn launch<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+    let call = self.calls.fetch_add(1, Ordering::SeqCst);
+    Box::pin(async move {
+      if call < self.failures {
+        return Err(charliebot_store::StoreError::new("synthetic launch failure"));
+      }
+      Ok(None)
+    })
+  }
+}
+
+/// A due trigger armed over a launch that fails `failures` times, on the test clock.
+async fn flaky_wake(
+  failures: usize,
+) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TriggerManager>, Arc<FlakyLaunch>) {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  let launch = Arc::new(FlakyLaunch { calls: AtomicUsize::new(0), failures });
+  let dispatch = queueing_dispatch(&features);
+  dispatch.set_executor(Some(launch.clone()));
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&features), dispatch));
+  let trigger = pending_trigger("flaky", SESSION_ID, near_future(0), Vec::new());
+  manager.save_trigger(&trigger).await.expect("save the due trigger");
+  tokio::time::pause();
+  assert!(manager.start_task(trigger, false));
+  (home, features, manager, launch)
+}
+
+#[tokio::test]
+async fn a_wake_whose_first_start_fails_fires_once_on_the_next_try() {
+  let (_home, features, manager, launch) = flaky_wake(1).await;
+  sleep(Duration::from_secs(600)).await;
+  let stored = manager.load_trigger(SESSION_ID, "flaky").await.expect("trigger");
+  assert_eq!(stored.status, TriggerStatus::Fired);
+  assert_eq!(launch.calls.load(Ordering::SeqCst), 2);
+  assert_eq!(scheduled_inputs(&features).len(), 1);
+}
+
+#[tokio::test]
+async fn a_wake_that_keeps_failing_stays_pending_until_it_is_cancelled() {
+  let (_home, features, manager, launch) = flaky_wake(usize::MAX).await;
+  sleep(Duration::from_secs(150)).await;
+  let stored = manager.load_trigger(SESSION_ID, "flaky").await.expect("trigger");
+  assert_eq!(stored.status, TriggerStatus::Pending);
+  assert_eq!(launch.calls.load(Ordering::SeqCst), 3);
+
+  assert!(manager.cancel_trigger(SESSION_ID, "flaky").await.expect("cancel"));
+  sleep(Duration::from_secs(600)).await;
+  assert_eq!(launch.calls.load(Ordering::SeqCst), 3);
+  assert!(manager.tasks.lock().expect("trigger task map is not poisoned").is_empty());
+  assert_eq!(scheduled_inputs(&features).len(), 1);
 }
 
 #[tokio::test]

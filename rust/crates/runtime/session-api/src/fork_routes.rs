@@ -27,6 +27,7 @@ use charliebot_store::session_fork::{
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::{self, Dispatcher};
+use charliebot_triggers::triggers::pending_waits_note;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -167,6 +168,14 @@ async fn elone_session(
     let event_index = fields.event_index;
     async move {
       let places = EloneMove::new(Arc::clone(&handles));
+      // The source's pending triggers are read before the elone cancels them with the source.
+      let waits_note = match pending_waits_note(&features, &session_id).await {
+        Ok(note) => note,
+        Err(error) => {
+          tracing::warn!(session_id = %session_id, error = %error, "elone_pending_triggers_unreadable");
+          String::new()
+        }
+      };
       let elone = features
         .store
         .elone_session(&session_id, event_index, Some(&backend), &places, &*dispatch, &*completion)
@@ -178,9 +187,11 @@ async fn elone_session(
       let prompt_head = format!(
         "{ELONE_BOOTSTRAP_OPENER} The dissatisfaction is usually with the most recent exchange before the takeover point. "
       );
+      let waits = if waits_note.is_empty() { String::new() } else { format!("{waits_note} ") };
       let directive = format!(
         "Understand what the user wanted and where it went wrong, then give your read and a better approach. \
-         Confirm with the user before acting. {}",
+         Confirm with the user before acting. {}{}",
+        waits,
         successor_tree_note(&meta.id)
       );
       start_successor_run(&dispatch, &caller, &meta, &prompt_head, &directive).await?;
@@ -262,7 +273,10 @@ mod tests {
   use std::sync::Mutex;
 
   use axum::http::StatusCode;
-  use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::metadata::{TaskProfile, UtcDateTime};
+  use charliebot_store::trigger_files::{
+    PendingTrigger, TriggerStatus, WatchTarget, write_trigger,
+  };
   use charliebot_store::{ChatEvent, CreateTask, Store, TaskCaller};
   use charliebot_tasks::dispatch::DispatchExecutor;
   use futures_util::future::BoxFuture;
@@ -434,6 +448,44 @@ mod tests {
       meta["id"].as_str().expect("child id"),
       ELONE_BOOTSTRAP_OPENER,
     );
+  }
+
+  /// The successor's first prompt names each pending trigger of the session it replaces, and no other.
+  #[tokio::test]
+  async fn elone_names_the_pending_triggers_of_the_replaced_session() {
+    let (_home, handles, executor) = recording_features();
+    let features = Arc::clone(&handles.features);
+    let parent = seed_parent(&features.store, "synthetic-b").await;
+    let watched = WatchTarget::LocalPid { pid: 1, exit_file: None, log: None, pid_start: None };
+    for (id, targets, status) in [
+      ("re-measure the run", Vec::new(), TriggerStatus::Pending),
+      ("read the job result", vec![watched], TriggerStatus::Pending),
+      ("already fired", Vec::new(), TriggerStatus::Fired),
+    ] {
+      let trigger = PendingTrigger {
+        id: id.replace(' ', "-"),
+        session_id: parent.id.clone(),
+        fire_at: UtcDateTime::now(),
+        message: id.to_string(),
+        created_at: UtcDateTime::now(),
+        status,
+        fired_at: None,
+        watch_targets: targets,
+        fire_reason: None,
+        renewed_at: Vec::new(),
+      };
+      write_trigger(&features.store.session_dir(&parent.id), &trigger).expect("trigger file");
+    }
+
+    let (status, _) =
+      answer(post_route("elone", &handles, &parent.id, json!({"event_index": 1})).await).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let launches = executor.launches.lock().expect("launch log");
+    let prompt = &launches[0].1[0];
+    assert!(prompt.contains("\"re-measure the run\" — a delay"), "{prompt}");
+    assert!(prompt.contains("\"read the job result\""), "{prompt}");
+    assert!(!prompt.contains("already fired"), "{prompt}");
   }
 
   #[tokio::test]

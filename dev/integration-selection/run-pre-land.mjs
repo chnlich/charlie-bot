@@ -31,6 +31,12 @@ import { RESULT_MARKER } from './pre-land-legs.mjs';
 const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(selectorDirectory, '../..');
 const STRUCTURE_BINARY_ID = 'charliebot-structure::structure';
+// Its tests need a user D-Bus session (`systemd-run --user`), which a remote-exec run on a build host lacks, so they
+// all fail there. CI on main still runs them.
+const IMPROVE_REMOTE_BINARY_ID = 'charliebot-script-tests::improve_remote';
+const SCRIPT_TESTS_PACKAGE = 'charliebot-script-tests';
+// A source scan under web/tests/, which the frontend-test job of CI runs.
+const WEB_SOURCE_TEST = /^web\/tests\/.*\.source\.test\.m?js$/;
 const RERUN_CAP_SECS = 120;
 // The line remote-exec.pl prints when a run waits for a build slot. Only the whole line counts: the output of a test
 // that quotes it is indented or prefixed.
@@ -45,39 +51,77 @@ const nodeKey = (test) => `${test.file} > ${test.name}`;
 class TimedOut extends Error {}
 class Yielded extends Error {}
 
+// The union of filter terms without the binaries this run leaves out: structure, which dev/check-pre-land.sh runs, and
+// improve_remote. A term that is one of them is dropped, and one that can still match one has it subtracted.
+function withoutSkippedBinaries(terms) {
+  const skipped = [STRUCTURE_BINARY_ID, IMPROVE_REMOTE_BINARY_ID];
+  const filter = terms.filter((term) => !skipped.some((id) => term === `binary_id(${id})` || term === `binary_id(=${id})`))
+    .join(' + ');
+  // A package or rdeps() term reaches improve_remote without naming it.
+  const reachesImproveRemote = filter.includes('rdeps(') || filter.includes(`package(=${SCRIPT_TESTS_PACKAGE})`);
+  const subtracted = skipped.filter((id) => filter.includes(id) || (id === IMPROVE_REMOTE_BINARY_ID
+    && reachesImproveRemote));
+  if (subtracted.length === 0) return filter;
+  return [`(${filter})`, ...subtracted.map((id) => `binary_id(${id})`)].join(' - ');
+}
+
+// The script-tests binaries that hold every changed file of that package, or null when a file is outside all of them
+// (the manifest, src/, tests/common/): such a file can reach any binary.
+function scriptTestBinaries(changedFiles, crate, trackedFiles) {
+  const binaries = new Set();
+  for (const file of changedFiles.filter((candidate) => candidate.startsWith(`${crate.path}/`))) {
+    const name = /^tests\/([^/]+)\//.exec(file.slice(crate.path.length + 1))?.[1];
+    if (name === undefined || !trackedFiles.includes(`${crate.path}/tests/${name}/main.rs`)) return null;
+    binaries.add(name);
+  }
+  return [...binaries];
+}
+
 // Replaces an all() Rust selection with the directly touched crates and the binary_id entries the diff matches, and
-// returns that narrow filter. The structure binary is left to dev/check-pre-land.sh.
+// returns that narrow filter. A change inside script-tests' own test binaries selects those binaries only.
 export function narrowFilter(changedFiles, mapping) {
   const terms = new Set();
   for (const file of changedFiles) {
     const crate = mapping.cratePackages.filter((candidate) => file.startsWith(`${candidate.path}/`))
       .sort((left, right) => right.path.length - left.path.length)[0];
-    if (crate !== undefined) terms.add(`package(=${crate.name})`);
+    if (crate !== undefined) {
+      const binaries = crate.name === SCRIPT_TESTS_PACKAGE
+        ? scriptTestBinaries(changedFiles, crate, mapping.trackedFiles) : null;
+      if (binaries === null) terms.add(`package(=${crate.name})`);
+      else for (const name of binaries) terms.add(`binary_id(=${SCRIPT_TESTS_PACKAGE}::${name})`);
+    }
     for (const entry of mapping.entries) {
       if (entry.rust === undefined || !entry.matchers.some((matcher) => matcher.match(file))) continue;
-      for (const [term, id] of entry.rust.matchAll(/binary_id\(=?([^)]+)\)/g)) {
-        if (id !== STRUCTURE_BINARY_ID) terms.add(term);
-      }
+      for (const [term] of entry.rust.matchAll(/binary_id\(=?[^)]+\)/g)) terms.add(term);
     }
   }
-  return [...terms].sort().join(' + ');
+  return withoutSkippedBinaries([...terms].sort());
+}
+
+// The Node files of the entries the diff matches, plus the integration tests it changes. A source scan under web/tests/
+// selects none. `select` is select.mjs, which loads only after its packages are installed.
+function narrowNodeFiles(changedFiles, mapping, select) {
+  const mapped = changedFiles.filter((file) => !WEB_SOURCE_TEST.test(file)
+    && mapping.entries.some((entry) => entry.matchers.some((matcher) => matcher.match(file))));
+  const changedTests = select.nodeIntegrationFiles(changedFiles.filter((file) => mapping.trackedFiles.includes(file)));
+  // Every file passed here matches an entry, so none of them selects all().
+  const entryFiles = select.selectIntegrationTests(mapped.filter((file) => !select.isWorkspaceFile(file)),
+    mapping).nodeFiles;
+  return [...new Set([...entryFiles, ...changedTests])].sort();
 }
 
 // The selection of one diff as the first round runs it.
-export function planRounds(selection, changedFiles, mapping) {
+export function planRounds(selection, changedFiles, mapping, select) {
   const narrow = narrowFilter(changedFiles, mapping);
+  const nodeFiles = narrowNodeFiles(changedFiles, mapping, select);
   if (selection.rustFilter === 'all()') {
-    return { rustFilter: narrow, narrowFilter: '', nodeFiles: selection.nodeFiles,
+    return { rustFilter: narrow, narrowFilter: '', nodeFiles,
       narrowedReason: 'all() selected: running directly touched crates and mapped binaries' };
   }
-  const filters = selection.rustFilters.filter((filter) => filter !== `binary_id(${STRUCTURE_BINARY_ID})`);
-  let rustFilter = filters.join(' + ');
-  if (rustFilter.includes(`binary_id(${STRUCTURE_BINARY_ID})`)) {
-    rustFilter = `(${rustFilter}) - binary_id(${STRUCTURE_BINARY_ID})`;
-  }
+  const rustFilter = withoutSkippedBinaries(selection.rustFilters);
   // Only an rdeps() filter can grow past the budget, and the head round counts its packages.
   const measure = rustFilter.includes('rdeps(') && narrow !== '';
-  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles: selection.nodeFiles, narrowedReason: null };
+  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, narrowedReason: null };
 }
 
 // Runs the first round and, for its failures, the rerun and the base round. `runRound(request, tree)` returns the
@@ -177,7 +221,7 @@ async function prepare({ base, head }) {
   mapping.cratePackages = select.workspaceCratePackages(mapping.trackedFiles, repositoryRoot);
   const changedFiles = list(['diff', '--name-only', '-z', '--no-renames', `${baseSha}..${headSha}`]);
   const selection = select.selectIntegrationTests(changedFiles, mapping);
-  return { plan: planRounds(selection, changedFiles, mapping), headSha, baseSha };
+  return { plan: planRounds(selection, changedFiles, mapping, select), headSha, baseSha };
 }
 
 function hasBuildHosts() {

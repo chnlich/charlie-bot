@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import reporter, { buildScope, filterScope, namePatterns, nodeConcurrency, parseNextestFailures, runInOrder,
   rustScope } from './pre-land-legs.mjs';
 import { makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
+import * as select from './select.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
 const round = (rustFailures = [], extra = {}) => ({ rustFailures, nodeFailures: [], rustFilter: 'f', ...extra });
@@ -95,13 +96,71 @@ test('a SIGTERM reaches the round once, and the run waits for the round to clean
 
 test('all() narrows to the touched crates and the mapped binaries', () => {
   const mapping = {
+    trackedFiles: [],
     cratePackages: [{ path: 'rust/crates/x', name: 'x' }],
     entries: [{ rust: 'binary_id(y::z) + binary_id(charliebot-structure::structure)',
       matchers: [{ match: (file) => file === 'rust/crates/x/a.rs' }] }],
   };
   const plan = planRounds({ rustFilter: 'all()', rustFilters: ['all()'], nodeFiles: [] },
-    ['rust/crates/x/a.rs', 'Cargo.lock'], mapping);
+    ['rust/crates/x/a.rs', 'Cargo.lock'], mapping, select);
   assert.equal(plan.rustFilter, 'binary_id(y::z) + package(=x)');
+});
+
+const SCRIPT_TESTS = 'rust/crates/app/script-tests';
+const WEB_TESTS = ['web/tests/a.integration.test.js', 'web/tests/b.integration.test.mjs'];
+const IMPROVE_REMOTE = 'binary_id(charliebot-script-tests::improve_remote)';
+
+// Plans a diff against the committed mapping, over a small set of tracked files.
+function plan(...changedFiles) {
+  const mapping = select.parseIntegrationPaths(
+    readFileSync(new URL('../integration-paths.toml', import.meta.url), 'utf8'));
+  mapping.trackedFiles = [...WEB_TESTS, 'dev/poor-network/lock.integration.test.mjs',
+    'dev/improve/trial-side.integration.test.mjs', `${SCRIPT_TESTS}/tests/switch_server/main.rs`,
+    `${SCRIPT_TESTS}/tests/improve_remote/main.rs`];
+  mapping.cratePackages = [{ path: SCRIPT_TESTS, name: 'charliebot-script-tests' },
+    { path: 'rust/crates/x', name: 'x' }];
+  return planRounds(select.selectIntegrationTests(changedFiles, mapping), changedFiles, mapping, select);
+}
+
+test('an all() diff of scripts and the mapping runs no Node file and never improve_remote', () => {
+  const planned = plan('dev/integration-paths.toml', 'scripts/switch-server.sh');
+  assert.deepEqual(planned.nodeFiles, []);
+  assert.match(planned.rustFilter, /switch_server/);
+  assert.doesNotMatch(planned.rustFilter, /improve_remote/);
+});
+
+test('all() keeps the Node files of the entries the diff matches', () => {
+  assert.deepEqual(plan('Cargo.lock', 'web/static/app.js').nodeFiles, WEB_TESTS);
+});
+
+test('a change inside script-tests binaries selects those binaries, and a shared file selects the package', () => {
+  const own = `${SCRIPT_TESTS}/tests/switch_server/disk.rs`;
+  const narrowed = plan(own, 'dev/integration-paths.toml').rustFilter;
+  assert.match(narrowed, /binary_id\(=charliebot-script-tests::switch_server\)/);
+  assert.doesNotMatch(narrowed, /package\(/);
+  for (const shared of ['Cargo.toml', 'tests/common/world.rs']) {
+    assert.match(plan(own, `${SCRIPT_TESTS}/${shared}`, 'Cargo.lock').rustFilter,
+      /package\(=charliebot-script-tests\)/);
+  }
+});
+
+test('a web source scan selects no Node file, and other web code selects them', () => {
+  const scan = 'web/tests/icon_rule.source.test.js';
+  assert.deepEqual(plan(scan, 'rust/crates/x/a.rs').nodeFiles, []);
+  assert.deepEqual(plan(scan, 'Cargo.lock').nodeFiles, []);
+  assert.deepEqual(plan(scan, 'web/static/app.js').nodeFiles, WEB_TESTS);
+});
+
+test('improve_remote is subtracted from the filters that reach it and dropped where it is named', () => {
+  const subtracted = ` - ${IMPROVE_REMOTE}`;
+  const reaching = plan(`${SCRIPT_TESTS}/src/lib.rs`);
+  assert.ok(reaching.rustFilter.includes('rdeps(=charliebot-script-tests)'));
+  assert.ok(reaching.rustFilter.endsWith(subtracted));
+  assert.ok(reaching.narrowFilter.endsWith(subtracted));
+  assert.equal(plan(`${SCRIPT_TESTS}/tests/improve_remote/main.rs`, 'Cargo.lock').rustFilter, '');
+  const named = plan('dev/improve/landing.sh').rustFilter;
+  assert.match(named, /leak_checks/);
+  assert.ok(named.endsWith(subtracted));
 });
 
 test('a fixed base tree path is reused and keeps the file time of unchanged files only', () => {

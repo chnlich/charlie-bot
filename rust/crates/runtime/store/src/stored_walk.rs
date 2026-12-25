@@ -60,7 +60,20 @@ impl Store {
     visit: &mut impl FnMut(ChatEvent) -> Option<T>,
   ) -> StoreResult<Option<T>> {
     let Some(bytes) = open_fact_file(path)? else { return Ok(None) };
-    let mut lines = ReverseFactLines::new(&bytes, 0, end);
+    Ok(self.visit_byte_lines_containing(&bytes, 0, end, needle, visit))
+  }
+
+  /// [`Store::visit_lines_containing`] over the bytes of an open file, from `end` back to `floor`, which is 0 or the
+  /// byte after a newline.
+  pub(crate) fn visit_byte_lines_containing<T>(
+    &self,
+    bytes: &[u8],
+    floor: u64,
+    end: u64,
+    needle: &[u8],
+    visit: &mut impl FnMut(ChatEvent) -> Option<T>,
+  ) -> Option<T> {
+    let mut lines = ReverseFactLines::new(bytes, floor, end);
     while let Some(line) = lines.next_line() {
       if memmem::find(line, needle).is_none() {
         continue;
@@ -68,9 +81,9 @@ impl Store {
       let Some(event) = ndjson::parse_line_compact(line) else { continue };
       self.history_work.stored_events_parsed.fetch_add(1, Ordering::Relaxed);
       if let Some(value) = visit(event) {
-        return Ok(Some(value));
+        return Some(value);
       }
     }
-    Ok(None)
+    None
   }
 }

@@ -321,11 +321,24 @@ function replyRound() {
   ];
 }
 
-// The one round-button group of a round, by the round marker: For you hosts it
-// in the last reply's bubble time row, Everything on the round's separator.
-function roundGroupFor(root, eventIndex) {
+// A round's button groups, by the round marker: For you hosts one in each
+// reply's bubble time row, Everything one on the round's separator.
+function roundGroupsFor(root, eventIndex) {
   return root.querySelectorAll('.round-buttons')
-    .find((el) => el.dataset.roundEventIndex === String(eventIndex)) || null;
+    .filter((el) => el.dataset.roundEventIndex === String(eventIndex));
+}
+
+// The first of them: the one group of a separator, or of a round with one reply.
+function roundGroupFor(root, eventIndex) {
+  return roundGroupsFor(root, eventIndex)[0] || null;
+}
+
+function repliesOfRound(root, eventIndex) {
+  return roundGroupsFor(root, eventIndex).map((group) => replyOfGroup(group).dataset.messageId);
+}
+
+function ratingButtonOf(group, rating) {
+  return buttonsOf(group).find((button) => button.dataset.roundRating === rating);
 }
 
 // The reply bubble a For-you group hangs in: the group's message ancestor.
@@ -366,34 +379,60 @@ test('For you renders no separator line', () => {
   assert.equal(rig.root.querySelectorAll('.separator-line').length, 0);
 });
 
-test('one finished round puts its button group in the last reply bubble of that round', () => {
+test('every reply of a finished round carries the round\'s button group', () => {
   const rig = forYouRig(replyRound());
   assert.deepEqual(rowsOf(rig.root), ['user', 'web_reply', 'web_reply', 'holder']);
 
-  const group = roundGroupFor(rig.root, 701);
-  assert.ok(group, 'the finished round carries its button group');
-  assert.equal(group.dataset.roundId, 'round-s');
-  assert.equal(replyOfGroup(group).dataset.messageId, 'round-r2', 'the group rides the last reply');
-  assert.ok(group.parentElement.classList.contains('bubble-time-row'), 'the group sits in the time row');
-  assert.equal(buttonsOf(group).length, 4);
-
-  // The first reply of the round carries no group: one round, one group, on the last reply.
-  const firstReply = rig.root.querySelector('[data-message-id="round-r1"]');
-  assert.equal(firstReply.querySelectorAll('.round-buttons').length, 0);
-  assert.equal(rig.root.querySelectorAll('.round-buttons').length, 1, 'one group per round');
+  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2']);
+  for (const group of roundGroupsFor(rig.root, 701)) {
+    assert.equal(group.dataset.roundId, 'round-s');
+    assert.ok(group.parentElement.classList.contains('bubble-time-row'), 'the group sits in the time row');
+    assert.equal(buttonsOf(group).length, 4);
+  }
 });
 
-test('a live separator adds the button group to the last reply bubble when the round closes', () => {
-  const messages = replyRound().slice(0, -1);
-  const rig = forYouRig(messages);
+test('the bootstrap head\'s replies carry their round\'s group, and a run-end round\'s head reply none', () => {
+  const rig = forYouRig([eMsg('web_reply', 'round-r3', 'store reply'), replyRound().at(-1)], {forYouHead: [
+    eMsg('web_reply', 'ran-r', 'run reply'),
+    eMsg('separator', 'ran-s', '', {kind: 'run_end', event_index: 700}),
+    eMsg('web_reply', 'round-r1', 'first reply'),
+    eMsg('web_reply', 'round-r2', 'second reply'),
+  ]});
+
+  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2', 'round-r3']);
+  assert.equal(rig.root.querySelectorAll('.round-buttons').length, 3);
+});
+
+test('a live separator adds the button group to every reply when the round closes', () => {
+  const rig = forYouRig(replyRound().slice(0, -1));
   assert.equal(roundGroupFor(rig.root, 701), null, 'the running round has no button group');
 
   rig.engine.appendMessage(replyRound().at(-1), false);
   settle(rig.timers);
 
-  const group = roundGroupFor(rig.root, 701);
-  assert.ok(group, 'the closed round carries its button group');
-  assert.equal(replyOfGroup(group).dataset.messageId, 'round-r2');
+  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2']);
+});
+
+test('a rating set, then taken back, from one reply\'s group shows on every group of the round', async () => {
+  const rig = forYouRig(replyRound());
+  const [first, second] = roundGroupsFor(rig.root, 701);
+  const requests = [];
+  rig.context.fetch = async (url, options) => {
+    const {rating} = JSON.parse(options.body);
+    requests.push({url, rating});
+    return jsonResponse({round_ratings: rating === null ? {} : {'round-s': rating}});
+  };
+  const pressed = () => [first, second].map((group) => ratingButtonOf(group, 'thumbs_down').getAttribute('aria-pressed'));
+
+  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
+  assert.deepEqual(pressed(), ['true', 'true']);
+  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
+  assert.deepEqual(pressed(), ['false', 'false']);
+
+  assert.equal(ratingButtonOf(first, 'thumbs_down').getAttribute('onclick'),
+      ratingButtonOf(second, 'thumbs_down').getAttribute('onclick'));
+  const url = '/api/sessions/sess-fy/rounds/round-s/rate';
+  assert.deepEqual(requests, [{url, rating: 'thumbs_down'}, {url, rating: null}]);
 });
 
 test('rounds without a reply and run_end rounds add no group, and worker For you stays a summary', () => {
@@ -1074,9 +1113,7 @@ test('an older page can supply the reply for a separator already loaded', () => 
   ]);
   settle(rig.timers);
 
-  const group = roundGroupFor(rig.root, 704);
-  assert.ok(group, 'the prepended reply carries the group');
-  assert.equal(replyOfGroup(group).dataset.messageId, 'older-r2');
+  assert.deepEqual(repliesOfRound(rig.root, 704), ['older-r1', 'older-r2']);
 });
 
 test('Everything is unchanged after a For you round trip', () => {

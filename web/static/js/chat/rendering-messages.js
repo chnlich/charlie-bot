@@ -36,8 +36,8 @@ function roundButtonsHtml(sessionId, msg) {
 
 // One round's button group: the five round buttons plus the round marker — the
 // end event's index and the round id. The Everything separator (renderMessage)
-// and the For-you bubble (turn-engine.js) host the same group. The
-// tests find the round's one group on the page through the marker.
+// and the For-you bubbles (turn-engine.js) host the same group. The
+// tests find a round's groups on the page through the marker.
 const ROUND_GROUP_CLASS = 'round-buttons flex items-center gap-3';
 
 function roundButtonGroupHtml(sessionId, msg) {
@@ -50,7 +50,7 @@ function roundButtonGroupHtml(sessionId, msg) {
 }
 
 // The group as an element, for the views that place nodes (turn-engine.js): the
-// For-you projection appends a fresh group to the round's last reply bubble.
+// For-you projection appends a fresh group to each of the round's reply bubbles.
 function buildRoundButtonGroup(sessionId, msg) {
   const group = document.createElement('div');
   group.className = ROUND_GROUP_CLASS;

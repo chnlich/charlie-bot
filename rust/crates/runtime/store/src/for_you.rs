@@ -4,9 +4,9 @@
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, ARRIVAL_PLATFORM_KEYS, CONFIGURED_MODEL, EVENT_INDEX, MODEL_FALLBACK_NOTICE,
-  NUDGE_OF, RUN_END, SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER,
-  WEB_REPLY, WEB_REPLY_NOTICE,
+  AGENT_MESSAGE, ARRIVAL_PLATFORM_KEYS, CONFIGURED_MODEL, MODEL_FALLBACK_NOTICE, NUDGE_OF,
+  SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY,
+  WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -135,18 +135,10 @@ pub fn page_rule() -> Value {
   })
 }
 
-/// Whether a separator closes a round that a reply can be rated for: a round end of any kind but `run_end`, with the
-/// event index the client pairs it by. The client pairs a reply with the first separator after it, so the scan does the
-/// same with [`for_you_rows_before`].
-fn closes_a_rated_round(separator: &Value) -> bool {
-  separator["kind"].as_str() != Some(RUN_END)
-    && separator[EVENT_INDEX].is_number()
-    && separator["id"].as_str().is_some_and(|id| !id.is_empty())
-}
-
 impl Store {
-  /// The For-you rows before the event index `before`, oldest first, each kept web reply followed by the separator that
-  /// closes its round when the scan reads one.
+  /// The For-you rows before the event index `before`, oldest first. A round's newest kept web reply is followed by the
+  /// separator that closes the round, a run end included, when the scan reads one: the page hangs that round's buttons
+  /// on its replies, and a run end tells it which replies take none.
   ///
   /// The scan walks back from `before` in windows of event lines, archived lines included, and keeps the newest
   /// For-you rows (see [`is_for_you_row`]). A progress line (a thinking-token event) renders no row, so it counts only
@@ -184,19 +176,14 @@ impl Store {
       let newest_messages = self.events_to_messages_at(&events, start)?.into_iter().rev();
       for message in newest_messages {
         if message["role"].as_str() == Some(SEPARATOR_ROLE) {
-          if message["id"].as_str().is_some_and(|id| !id.is_empty()) {
-            after_reply = Some(message);
-          }
+          after_reply = Some(message);
           continue;
         }
         if !is_for_you_row(&message) {
           continue;
         }
-        let round_end = if message["role"].as_str() == Some(WEB_REPLY) {
-          after_reply.take().filter(closes_a_rated_round)
-        } else {
-          None
-        };
+        let round_end =
+          if message["role"].as_str() == Some(WEB_REPLY) { after_reply.take() } else { None };
         // Newest first, so the round end precedes its reply, as it does in the array it joins.
         let kept: Vec<Value> = round_end.into_iter().chain(std::iter::once(message)).collect();
         let commas = if newest_first.is_empty() { kept.len() - 1 } else { kept.len() };
@@ -222,7 +209,7 @@ impl Store {
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, MASTER_DONE, USER};
+  use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, MASTER_DONE, RUN_END, USER};
   use serde_json::json;
 
   use super::*;
@@ -410,8 +397,9 @@ mod tests {
     assert_eq!(rows[0]["draft_id"], "d1");
   }
 
-  /// A kept reply carries the separator that closes its round, in the shape the store renders for it. A round that
-  /// closes with a run end, or has not closed, carries no separator.
+  /// A kept reply carries the separator that closes its round, in the shape the store renders for it. A run end is
+  /// sent too, so the page does not count its round's replies into the next round. A round that has not closed carries
+  /// no separator.
   #[tokio::test]
   async fn each_kept_reply_carries_the_round_end_that_closes_its_round() {
     let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
@@ -434,10 +422,14 @@ mod tests {
 
     let rows = store.for_you_rows_before("rated-rounds", base + count).unwrap();
     let roles: Vec<&str> = rows.iter().map(|row| row["role"].as_str().unwrap()).collect();
-    assert_eq!(roles, [USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY, USER, WEB_REPLY]);
+    assert_eq!(
+      roles,
+      [USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY]
+    );
     assert!(!rows[2]["id"].as_str().unwrap_or("").is_empty(), "the round end carries its event id");
     assert!(rows[2]["event_index"].is_number(), "the round end carries its event index");
     assert!(rows[2].get("kind").is_none(), "a master_done round end carries no run kind");
+    assert_eq!(rows[5]["kind"], RUN_END);
   }
 
   /// Writes `lines` into the session's live log in one write. A fixture of thousands of lines is too slow to append one

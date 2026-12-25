@@ -30,6 +30,7 @@ function createTalkTrialClient(deps, sessionId) {
   // The front's audio as {from, to, rms} spans of 100 ms, for the echo gate and for "the front is speaking".
   let spans = [];
   let playEnd = 0;
+  const pause = createTalkTrialPause();
   const ears = createTalkEars((from, to) => {
     let level = null;
     for (const span of spans) if (span.to > from && span.from < to) level = Math.max(level ?? 0, span.rms);
@@ -347,13 +348,16 @@ function createTalkTrialClient(deps, sessionId) {
       }
       modelBusy = false;
       utterance = [];
+      // A speech cut off by a reset left its quiet behind.
+      pause.end();
       send(talkTrialFrames.activityStart());
-      for (const chunk of lead) sendAudio(chunk);
+      for (const chunk of lead) sendSpeech(chunk);
       lastWordsAt = null;
       return;
     }
-    if (utterance) sendAudio(audio);
+    if (utterance) sendSpeech(audio);
     if (event === 'end') {
+      for (const block of pause.end()) sendAudio(block);
       send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = recordedAt;
@@ -368,6 +372,10 @@ function createTalkTrialClient(deps, sessionId) {
       lastModelAt = deps.now();
     }
     release();
+  }
+
+  function sendSpeech(chunk) {
+    for (const block of pause.take(chunk)) sendAudio(block);
   }
 
   function sendAudio(chunk) {

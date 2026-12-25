@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const {readPackageStatic} = require('./lib/static_sources');
 const {createTalkVoice} = require('./lib/talk_voice');
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
 function load() {
@@ -214,6 +214,55 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   const events = [0.2, 0.2, 0.2, 0.2].map(() => feed(0.2));
   assert.equal(events.at(-1).event, 'start');
   assert.ok(events.at(-1).lead.length >= 4, 'the audio from before the decision goes first');
+  // A short opener, a pause, then the rest: the opener goes too.
+  ears.reset();
+  for (let i = 0; i < 20; i++) feed(0.015);
+  for (const level of [0.3, 0.3, 0.015, 0.015, 0.015, 0.2, 0.2, 0.2]) feed(level);
+  const late = feed(0.2);
+  assert.equal(late.event, 'start');
+  assert.equal(late.lead.filter((samples) => Math.abs(samples[0]) > 0.25).length, 2);
+  // A click further than a pause before the speech is no part of it.
+  ears.reset();
+  for (const level of [0.3, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015]) assert.equal(feed(level).event, null);
+  for (const level of [0.2, 0.2, 0.2, 0.2]) feed(level);
+  assert.ok(feed(0.2).lead.every((samples) => Math.abs(samples[0]) < 0.25));
+});
+
+test('speech over the front ends in a car once the front is quiet', () => {
+  const context = load();
+  let playing = null;
+  const ears = context.createTalkEars(() => playing);
+  let now = 0;
+  const feed = (level) => ears.feed(chunk(level), (now += 100)).event;
+  for (let i = 0; i < 20; i++) feed(0.015);
+  playing = 0.15;
+  for (let i = 0; i < 4; i++) feed(0.3);
+  assert.equal(ears.speaking(), true);
+  playing = null;
+  for (let i = 0; i < 5; i++) feed(0.3);
+  assert.ok([0.015, 0.015, 0.015, 0.015, 0.015, 0.015].map(feed).includes('end'));
+});
+
+test('a long pause inside the speech loses only its middle, and the quiet around the speech goes out whole', () => {
+  const pause = load().createTalkTrialPause();
+  // The samples sent for `blocks` blocks of 100 ms.
+  const sent = (level, blocks) => {
+    const out = [];
+    for (let i = 0; i < blocks; i++) for (const part of pause.take(chunk(level))) out.push(...part);
+    return out;
+  };
+  // The seconds of them.
+  const seconds = (level, blocks) => sent(level, blocks).length / 16000;
+  assert.equal(seconds(0.001, 3), 0.3, 'before the first word');
+  assert.equal(seconds(0.3, 2), 0.2);
+  assert.equal(seconds(0.001, 1), 0.1, 'the quiet right after a word goes out at once');
+  assert.equal(seconds(0.002, 2) + seconds(0.003, 1), 0, 'later quiet waits');
+  const resumed = sent(0.3, 1);
+  assert.equal(resumed.length / 16000, 0.2, '100 ms before the next word, and its block');
+  assert.ok(Math.abs(Math.abs(resumed[0]) - 0.003) < 1e-6, 'the quiet kept is the one next to the word');
+  assert.equal(seconds(0.001, 4), 0.1);
+  assert.equal(pause.end().length, 3, 'the quiet after the last word');
+  assert.equal(seconds(0.3, 1) + seconds(0.01, 6), 0.7, 'a soft stretch over a loud room is not cut');
 });
 
 test('a relay that a newer page took is not opened again', async () => {

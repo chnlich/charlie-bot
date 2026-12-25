@@ -30,6 +30,13 @@ none of them.
 - `scenarios.mjs` — the voice scripts `v1` to `v11`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
+- `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
+  several volumes. These are transcription calls, counted apart from the voice conversations.
+- `barge.mjs` — speaking over the front: the microphone holds the front's echo and room or car noise while his clip
+  starts, and the page's own ears and pause cut decide what goes to the voice service; `--base <commit>` runs that
+  commit's ears beside them. Its offline pass (`--offline`, free) checks that a cough, a click or the echo alone does
+  not stop the front; the rest are transcription calls. At an echo of 0.01 RMS a short opener (「行，」「不，」) stays; at
+  0.025, the loudest the page's echo gate allows for, the front's own words can reach the transcript with his.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
   `judge` call class (the same model family the talk back session runs), with `prompts/talk_session.md`, an
   invented goal and the probe frame as the system prompt.
@@ -99,8 +106,17 @@ digit, or under 60% coverage, and as partial on scattered single-character mishe
 The service can drop everything after a short opener (`v3d`, 「行，那就按你说的办」 heard as 「行。」). It needs an earlier
 turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
 200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
-kept it 20/20. Sent with no earlier turn it was whole 60/60. The page keeps such a pause inside one activity (it ends
-speech after 400 ms of quiet, counted in whole microphone blocks), so he meets this loss too.
+kept it 20/20. Sent with no earlier turn it was whole 60/60. The page therefore drops the middle of a longer pause inside
+one activity and keeps 100 ms after the last word and 100 ms before the next (`talk-trial-pause.js`). In one session after a status
+question, the clip as recorded (pause about 330 ms) was whole 17/22 and with its quiet cut to 200 ms 22/22.
+`pause.mjs` sends each clip with a pause through the page's own cut and as recorded, at volumes 1, 0.3 and 0.15 of the
+clip: over seven clips, five runs each, no number or name differed.
+
+Only near-silence (below 0.005 RMS) is cut. With a level that followed the room's noise, a car's rumble (the set's
+`rumblePcm` at 0.06 and 0.18) made soft syllables count as quiet: over the 21 clips that rule cut most, three sends
+each, it missed 136 words or characters against 90 sent whole. In a quiet room the cut clips missed none (35/35
+whole, as recorded and cut). From about 0.004 RMS of steady room noise up, little or nothing is cut, and the lost
+words after an opener can come back there.
 
 ## The back cases
 

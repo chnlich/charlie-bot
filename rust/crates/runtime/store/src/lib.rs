@@ -29,6 +29,7 @@ mod covered_facts_tests;
 mod cron_binding;
 pub mod devin_store;
 mod dialog_projection;
+pub mod draft_origin;
 mod error;
 mod event_cache;
 mod event_cache_ledger;

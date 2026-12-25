@@ -11,6 +11,8 @@ mod api;
 mod card;
 #[cfg(test)]
 mod card_tests;
+#[cfg(test)]
+mod copy_tests;
 mod entry;
 mod error;
 mod lock;

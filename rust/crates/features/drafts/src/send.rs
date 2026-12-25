@@ -36,11 +36,10 @@ pub async fn send_draft(
   draft_id: &str,
   origin: Origin<'_>,
 ) -> Result<SendOutcome, DraftError> {
-  let guard = lock::acquire(session_id, draft_id).await;
-  let events = features
-    .store
-    .load_all_facts_view_sync(session_id)
-    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  // A copied draft is checked, locked and recorded in the session that registered it.
+  let lock::LockedDraft { guard, session_id, events } =
+    lock::acquire_held(features, session_id, draft_id).await?;
+  let session_id = session_id.as_str();
   let draft = match log::sendability(events.iter(), draft_id) {
     Sendability::Sendable(draft) => *draft,
     Sendability::Missing => {
@@ -79,7 +78,13 @@ pub async fn send_draft(
     }
     Origin::Automatic(check) => {
       let reply_to = automatic_reply_to(&draft)?;
-      let verdict = check.check(&draft, &reply_to).await.map_err(DraftError::Check)?;
+      let verdict = match check.check(&draft, &reply_to).await.map_err(DraftError::Check)? {
+        // The program never posts again a message that may be out. The operator can, after a look at the target.
+        Verdict::Send if log::may_be_out(events.iter(), draft_id) => {
+          Verdict::Hold("an earlier send may have posted the message".to_string())
+        }
+        verdict => verdict,
+      };
       (verdict, false)
     }
   };
@@ -457,6 +462,28 @@ mod tests {
 
     assert!(matches!(error, DraftError::Internal(ref detail) if detail.contains("no reply_to")));
     assert!(platform.calls().is_empty());
+  }
+
+  #[tokio::test]
+  async fn an_automatic_send_does_not_post_again_after_an_unknown_outcome() {
+    let platform =
+      SyntheticPlatform::scripted(vec![Reply::unknown("timed out"), Reply::rejected("refused")]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-unknown").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let check = Fixed(Verdict::Send);
+    let operator = CallerIdentity::Operator { session_id: None };
+    let automatic =
+      || send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check));
+
+    assert!(matches!(automatic().await, Err(DraftError::Failed(_))));
+    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
+    // A later refusal says nothing about the earlier post.
+    let click = Origin::Caller { caller: &operator, answers: None };
+    let clicked = send_draft(&features, &tasks.dispatch, &session, &draft_id, click).await;
+    assert!(matches!(clicked, Err(DraftError::Failed(_))));
+    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
+    assert_eq!(platform.calls().len(), 2);
   }
 
   #[tokio::test]

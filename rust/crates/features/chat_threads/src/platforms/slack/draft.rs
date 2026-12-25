@@ -33,6 +33,14 @@ use crate::platforms::slack::token::{self, TokenKind};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The errors for which the `chat.postMessage` reference says that some aspect of the operation may have succeeded.
+const PARTIAL_SUCCESS_ERRORS: [&str; 2] = ["fatal_error", "internal_error"];
+
+/// A failure of a call before `chat.postMessage`: nothing was posted, whatever the cause.
+fn before_post(failure: DraftSendFailure) -> DraftSendFailure {
+  DraftSendFailure::rejected(failure.detail)
+}
+
 /// The Slack platform's sender, built for one send from the live credentials.
 pub struct SlackDraftSender {
   http: Client,
@@ -60,24 +68,25 @@ impl SlackDraftSender {
   ///
   /// `auth.test` runs first, so a missing or refused user-token scope fails before a DM is opened or a message posts.
   pub async fn send(&self, target: &Value, body: &str) -> Result<DraftSent, DraftSendFailure> {
-    let auth = self.post(AUTH_TEST, json!({})).await?;
+    let auth = self.post(AUTH_TEST, json!({})).await.map_err(before_post)?;
     let sender = auth
       .get("user_id")
       .and_then(Value::as_str)
       .filter(|user| !user.is_empty())
       .ok_or_else(|| DraftSendFailure::rejected(format!("{AUTH_TEST}: no user_id")))?
       .to_string();
-    let channel = self.channel(target).await?;
+    let channel = self.channel(target).await.map_err(before_post)?;
     let mut payload = json!({(CHANNEL): channel, (TEXT): body});
     if let Some(thread) = target.get("thread").and_then(Value::as_str) {
       payload[THREAD_TS] = json!(thread);
     }
     let posted = self.post(CHAT_POST_MESSAGE, payload).await?;
-    let ts = posted
-      .get("ts")
-      .and_then(Value::as_str)
-      .filter(|ts| !ts.is_empty())
-      .ok_or_else(|| DraftSendFailure::rejected(format!("{CHAT_POST_MESSAGE}: no ts")))?;
+    let ts =
+      posted.get("ts").and_then(Value::as_str).filter(|ts| !ts.is_empty()).ok_or_else(|| {
+        DraftSendFailure::unknown(format!(
+          "{CHAT_POST_MESSAGE}: no ts, so the message may have gone out"
+        ))
+      })?;
     Ok(DraftSent { sender, url: charliebot_core::slack_permalink::message_link(&channel, ts) })
   }
 
@@ -128,13 +137,16 @@ impl SlackDraftSender {
       .await
       .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
     let status = response.status();
+    if status.is_server_error() {
+      return Err(DraftSendFailure::unknown(format!("{method}: HTTP {status}")));
+    }
+    if !status.is_success() {
+      return Err(DraftSendFailure::rejected(format!("{method}: HTTP {status}")));
+    }
     let body = response
       .bytes()
       .await
       .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
-    if !status.is_success() {
-      return Err(DraftSendFailure::rejected(format!("{method}: HTTP {status}")));
-    }
     let payload: Value = serde_json::from_slice(&body).map_err(|_| {
       DraftSendFailure::unknown(format!(
         "{method}: the response is not JSON, so the message may have gone out"
@@ -142,7 +154,12 @@ impl SlackDraftSender {
     })?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
       let error = payload.get("error").and_then(Value::as_str).unwrap_or("unknown_error");
-      return Err(DraftSendFailure::rejected(format!("{method}: {error}")));
+      let detail = format!("{method}: {error}");
+      return Err(if PARTIAL_SUCCESS_ERRORS.contains(&error) {
+        DraftSendFailure::unknown(detail)
+      } else {
+        DraftSendFailure::rejected(detail)
+      });
     }
     Ok(payload)
   }
@@ -465,11 +482,80 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_timeout_is_unknown() {
+  async fn a_post_that_may_have_gone_out_is_unknown_and_a_refused_one_is_rejected() {
+    use DraftFailureOutcome::{Rejected, Unknown};
+    for (status, answer, expected) in [
+      (500, json!({}), Unknown),
+      (503, json!({"ok": false, "error": "service_unavailable"}), Unknown),
+      (200, json!({"ok": false, "error": "internal_error"}), Unknown),
+      (200, json!({"ok": false, "error": "fatal_error"}), Unknown),
+      (200, json!({"ok": true}), Unknown),
+      (429, json!({"ok": false, "error": "ratelimited"}), Rejected),
+      (200, json!({"ok": false, "error": "not_in_channel"}), Rejected),
+    ] {
+      let stub = Stub::start(vec![
+        ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"})),
+        ("chat.postMessage", status, answer.clone()),
+      ]);
+
+      let failure =
+        stub.sender().send(&json!({"channel": "C0SYNTHETIC"}), "body").await.unwrap_err();
+
+      assert_eq!(failure.outcome, expected, "HTTP {status} {answer}");
+      assert_eq!(stub.posts().len(), 1, "the sender never retries");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_failure_before_the_post_is_a_rejection_whatever_its_cause() {
+    let auth_ok = ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"}));
+    for answers in [
+      vec![("auth.test", 500, json!({}))],
+      vec![("auth.test", 200, json!({"ok": false, "error": "internal_error"}))],
+      vec![auth_ok.clone(), ("conversations.open", 502, json!({}))],
+      vec![
+        auth_ok.clone(),
+        ("conversations.open", 200, json!({"ok": false, "error": "fatal_error"})),
+      ],
+    ] {
+      let stub = Stub::start(answers);
+
+      let failure =
+        stub.sender().send(&json!({"users": ["U0SYNTHETIC"]}), "body").await.unwrap_err();
+
+      assert_eq!(failure.outcome, DraftFailureOutcome::Rejected, "{}", failure.detail);
+      assert!(stub.posts().is_empty());
+    }
+  }
+
+  #[tokio::test]
+  async fn a_timeout_of_auth_test_is_a_rejection() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}/api/", listener.local_addr().unwrap());
+    // The listener holds the connection in its backlog and never answers.
+    charliebot_cli_common::http::ensure_crypto_provider();
+    let sender = SlackDraftSender::with_client(
+      Client::new(),
+      base,
+      "synthetic-user-token".to_string(),
+      Duration::from_millis(200),
+    );
+
+    let failure = sender.send(&json!({"channel": "C0SYNTHETIC"}), "body").await.unwrap_err();
+
+    assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
+    drop(listener);
+  }
+
+  #[tokio::test]
+  async fn a_timeout_of_the_post_is_unknown() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}/api/", listener.local_addr().unwrap());
     let (request_seen, wait_for_request) = tokio::sync::oneshot::channel();
     let holder = thread::spawn(move || {
+      let (mut auth, _) = listener.accept().unwrap();
+      assert!(read_request(&mut auth).is_some(), "auth.test reaches the stub");
+      write_response(&mut auth, 200, &json!({"ok": true, "user_id": "U0SYNTHETIC"}));
       let (mut stream, _) = listener.accept().unwrap();
       assert!(read_request(&mut stream).is_some(), "the timed-out request reaches the stub");
       request_seen.send(()).unwrap();

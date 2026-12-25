@@ -97,6 +97,11 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
     .store
     .load_all_facts_view_sync(session)
     .context("read the session log for the auto-reply")?;
+  // A successor session carries its source's drafts, whose outcomes the source holds.
+  let copied = features
+    .store
+    .copied_draft_outcomes(session, &history)
+    .context("read the copied drafts for the auto-reply")?;
   let mut log = Log {
     records: Vec::new(),
     sent: BTreeSet::new(),
@@ -104,7 +109,7 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
     seen: BTreeSet::new(),
     held: BTreeSet::new(),
   };
-  for event in history.iter() {
+  for event in history.iter().chain(&copied) {
     match event.get("type").and_then(CompactValue::as_str) {
       Some(event_types::DRAFT_REGISTERED) => {
         let Some(reply) = event.get(REPLY_TO).map(CompactValue::to_value) else {

@@ -114,6 +114,7 @@ async fn a_memo_over_the_bound_gets_one_message_and_none_again_within_4_hours() 
   assert!(prompt.starts_with("memo-size: "), "{prompt}");
   assert!(prompt.contains("20001"), "the message gives the size: {prompt}");
   assert!(prompt.contains("20000"), "the message gives the bound: {prompt}");
+  assert!(prompt.contains("12000"), "the message gives the target: {prompt}");
   assert_eq!(memo_block_records(&tasks.features, &meta.id), 1);
 
   append(&tasks.features, &meta.id, json!({"type": "continuation_ran", "id": "c1"})).await;

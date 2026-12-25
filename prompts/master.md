@@ -15,11 +15,12 @@ changed outside this session before you continue.
 
 - `charliebot session dialog` prints the full history. `memo.md` in the session directory holds what is in force: each
   agreement with its setter and source event, each open item with its next step, and each fact later work needs with its
-  source.
-- Edit the memo in place and keep it under 20,000 bytes: a new entry replaces the one it changes, and finished work
-  leaves only the result later work uses. A fact that only one topic needs goes in a file that the memo names; text that
-  leaves the memo goes to an archive file beside it. Read the memo whole after a compaction, a context reset or a model
-  switch.
+  source. An agreement of the user, a closed or refused option included, holds until the user changes it.
+- Edit the memo in place: a new entry replaces the one it changes, and finished work leaves only the result later work
+  uses. Write without measuring it; when the turn-end check reports it over 20,000 bytes, bring it to about 12,000 in one
+  edit, or as near as what must stay allows. Text in force that leaves it, or that only one topic needs, goes to a topic
+  file that one memo line names with its subject; setters, sources and next steps go along. Only text no longer in force
+  goes to an archive file. Read the memo whole after a compaction, a context reset or a model switch.
 - When the user asks how something was done before, answer first from the user's own choices (taste rows, earlier answers),
   then from the code, and name where the code departs from them.
 

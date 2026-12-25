@@ -83,8 +83,10 @@ fn not_modified(tag: HeaderValue, headers: &HeaderMap) -> Response {
   let out = response.headers_mut();
   out.insert(header::ETAG, tag);
   out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-  if let Some(vary) = headers.get(header::VARY) {
-    out.insert(header::VARY, vary.clone());
+  for name in [header::VARY, header::CONTENT_SECURITY_POLICY] {
+    if let Some(value) = headers.get(&name) {
+      out.insert(name, value.clone());
+    }
   }
   response
 }

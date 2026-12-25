@@ -147,6 +147,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.picks = pageForkRecords();
       commentState.picks.forEach(installPickRow);
     }
+    // The strip at the top of a page whose own scripts the server's policy stops: it links the isolated view, which
+    // runs them with no comments. It stands outside body, the box the layer scrolls, so comments neither quote it nor
+    // anchor to it, and its height comes off the body's.
+    function installScriptsOffLine() {
+      var line = document.createElement('div');
+      line.className = UI_CLASS + ' ' + GLOBAL_PREFIX + '-scripts-off';
+      line.appendChild(document.createTextNode('Scripts of this page are off. '));
+      var url = new URL(window.location.href);
+      url.searchParams.set('scripts', 'isolated');
+      url.hash = '';
+      var link = document.createElement('a');
+      link.href = url.href;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Open with scripts, without comments';
+      line.appendChild(link);
+      document.documentElement.insertBefore(line, document.body);
+      var measure = function() {
+        document.documentElement.style.setProperty('--cbc-line-h', line.offsetHeight + 'px');
+      };
+      measure();
+      window.addEventListener('resize', measure);
+    }
     function reposition() {
       layoutColumn();
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
@@ -205,6 +228,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     window.__cbcReanchor = reanchorPending;
 
     installStyles();
+    if (window.__cbcScriptsOff === true) installScriptsOffLine();
     installListeners();
     installShortcuts();
     installPicks();

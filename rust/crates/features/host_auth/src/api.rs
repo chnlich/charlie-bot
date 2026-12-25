@@ -101,7 +101,10 @@ async fn host_auth_page(State(features): State<Arc<FeatureContext>>, request: Pa
   .await
   .expect("rendering the host-auth page does not panic");
   match rendered {
-    Ok(response) => response,
+    Ok(mut response) => {
+      responses::refuse_framing(&mut response);
+      response
+    }
     Err(failure) => responses::internal_error(&failure.kind, failure.detail),
   }
 }

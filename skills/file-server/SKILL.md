@@ -75,8 +75,11 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 - A figure of a distribution, or of one value compared between groups, comes from `charliebot artifact chart` on the
   rows that the page counts. Each split that the rows carry and the reader can ask for is a `--by`. `--population`
   states which data is counted and what it leaves out. Data taken under different conditions goes in separate figures.
+- Scripts: a page's own scripts run only in the isolated view (`?scripts=isolated`, no login and no comments). The
+  default view runs the server's scripts and the explain template's math scripts, so a page works without its own.
+  A copy button is `<button data-cb-copy="ID">`, which copies the element with that id as rich and plain text.
 - Sandboxing: chat embeds render sandboxed through srcdoc; the plan panel viewer runs same-origin for its in-frame
-  comment tray, on trusted master-authored content.
+  comment tray.
 - Visually polished, and denser than markdown. Several artifacts per response are supported.
 
 ### Explain Follow-Ups

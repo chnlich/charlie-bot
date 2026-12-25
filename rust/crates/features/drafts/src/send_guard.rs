@@ -1,5 +1,5 @@
-//! The shape an operator's send request must have. A form and a link ping on an artifact page can carry the operator's
-//! cookie but cannot declare a JSON body, so neither sends.
+//! The shape an operator's send request must have. A form on a page of another port or sibling host of this site
+//! carries the operator's cookie with an empty body, and it cannot declare a JSON content type.
 
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;

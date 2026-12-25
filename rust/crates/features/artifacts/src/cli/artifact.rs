@@ -22,6 +22,7 @@ use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::{event_types, paths, text_repr, timefmt};
+use charliebot_html::script_policy;
 use charliebot_store::layout;
 use charliebot_store::metadata::{
   COLD_READ_FIELD, COLD_READ_GENRE_FIELD, COLD_READ_PAGE_PATH_FIELD, COLD_READ_TRIGGER_FIELD,
@@ -40,6 +41,7 @@ use tokio::runtime::{Builder, Runtime};
 use super::chart::{self, ChartArgs};
 use super::kept_read::{self, ProbeResult};
 use super::wrap::WrapArgs;
+use crate::view_policy;
 use crate::{artifact_check, taste_gate};
 
 #[derive(Parser)]
@@ -230,6 +232,22 @@ fn close_renderer_after(outcome: Result<CheckOutcome, CliExit>) -> Result<CheckO
   }
 }
 
+/// The advisory that names a page's own scripts, which the default view does not run; empty for a page without any.
+fn own_scripts_note(artifact: &Path) -> Result<String, CliExit> {
+  let page = std::fs::read_to_string(artifact)
+    .map_err(|error| CliExit::error(format!("could not read {}: {error}", artifact.display())))?;
+  let names = script_policy::own_scripts(&page, view_policy::math_scripts())
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if names.is_empty() {
+    return Ok(String::new());
+  }
+  Ok(format!(
+    "note: this page's own scripts run only in the isolated view (?scripts=isolated): {}. See \"HTML Artifacts\" in \
+     the file-server skill; a copy button uses data-cb-copy instead.\n",
+    names.join(", ")
+  ))
+}
+
 fn check_with_host(
   args: &CheckArgs,
   artifact: &Path,
@@ -266,6 +284,7 @@ fn check_with_host(
     }
     stdout.push('\n');
   }
+  stdout.push_str(&own_scripts_note(artifact)?);
   if failed > 0 {
     return Ok(CheckOutcome::Done(CheckOutput { stdout, exit: 1 }));
   }

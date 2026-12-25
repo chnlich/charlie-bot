@@ -16,11 +16,12 @@ use axum::http::request::Parts;
 use axum::response::Response;
 use charliebot_compat::file_urls::FILE_SERVER_ROOT_URL;
 use charliebot_compat::mimetypes::{self, MimeTypes};
-use charliebot_compat::mimetypes_table::TEXT_PLAIN;
+use charliebot_compat::mimetypes_table::{TEXT_HTML, TEXT_PLAIN};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_and_head;
 use charliebot_compat::static_files::{self, StaticDirectory};
 use charliebot_core::paths;
+use charliebot_html::script_policy::{self, AllowedScripts};
 use charliebot_services::FeatureContext;
 use charliebot_services::icons::Icons;
 use charliebot_services::templating::Templating;
@@ -77,10 +78,61 @@ async fn answer(features: &FeatureContext, parts: &Parts, path: &str) -> Respons
   let templating = Arc::clone(&features.services.templating);
   let (path, method, headers) = (path.to_string(), parts.method.clone(), parts.headers.clone());
   tokio::task::spawn_blocking(move || {
-    answer_from_disk(&path, &method, &headers, || listing_icons(&templating))
+    let response = answer_from_disk(&path, &method, &headers, || listing_icons(&templating));
+    with_script_policy(response, &paths::realpath(&FsPath::new("/").join(&path)))
   })
   .await
   .expect("the file server's blocking work does not panic")
+}
+
+/// Put the script policy on an answer that a browser may run script from: an HTML, XHTML, SVG or XML document, or an
+/// answer whose type the browser would guess. A file that holds script gets the isolated policy and any other the
+/// no-script one, so the file's bytes are unchanged and a page's script never runs on this origin. A 304 has no type of
+/// its own, so it takes the type of the path: the policy it carries replaces the one of the stored copy.
+fn with_script_policy(mut response: Response, fs_path: &FsPath) -> Response {
+  if response.headers().contains_key(header::CONTENT_SECURITY_POLICY) {
+    return response;
+  }
+  let content_type = match response.headers().get(header::CONTENT_TYPE) {
+    Some(value) => String::from_utf8_lossy(value.as_bytes()).into_owned(),
+    None => MIME_TYPES.guess_type(&paths::display(fs_path)).unwrap_or(TEXT_PLAIN).to_string(),
+  };
+  if !is_document_type(&content_type) {
+    return response;
+  }
+  let policy = if holds_script(fs_path) {
+    script_policy::ISOLATED_POLICY
+  } else {
+    script_policy::NO_SCRIPT_POLICY
+  };
+  response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+  response
+}
+
+fn is_document_type(content_type: &str) -> bool {
+  let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+  matches!(
+    essence.as_str(),
+    "" | TEXT_HTML
+      | "text/xml"
+      | "application/xml"
+      | "unknown/unknown"
+      | "application/unknown"
+      | "*/*"
+  ) || essence.ends_with("+xml")
+}
+
+/// Whether the regular file at `fs_path` carries script. A file that does not parse counts as holding some.
+fn holds_script(fs_path: &FsPath) -> bool {
+  if !fs::metadata(fs_path).is_ok_and(|metadata| metadata.is_file()) {
+    return false;
+  }
+  let Ok(bytes) = fs::read(fs_path) else {
+    return false;
+  };
+  let text = String::from_utf8_lossy(&bytes);
+  script_policy::own_scripts(&text, &AllowedScripts::default())
+    .map_or(true, |names| !names.is_empty())
 }
 
 /// The icon table the directory listing draws its glyphs from, for the current static-tree revision. The listing
@@ -548,6 +600,50 @@ mod tests {
     assert_eq!(cache_control(&response), Some("no-cache"));
     let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
     assert_eq!(body.as_ref(), b"plain");
+  }
+
+  /// Each kind of document answers its policy on GET, on HEAD, on 304 and on a byte range, with unchanged bytes;
+  /// other files answer none.
+  #[tokio::test]
+  async fn documents_answer_a_script_policy_and_other_files_none() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let script = script_policy::ISOLATED_POLICY;
+    let none = script_policy::NO_SCRIPT_POLICY;
+    let kinds: [(&str, &[u8], Option<&str>); 9] = [
+      ("plain.html", b"<img src=a.png>", Some(none)),
+      ("steal.html", b"<script>x()</script>", Some(script)),
+      ("steal.xhtml", b"<body onload='x()'/>", Some(script)),
+      ("steal.svg", b"<a><script>x()</script></a>", Some(script)),
+      ("plain.svg", b"<a/>", Some(none)),
+      ("plain.xml", b"<a/>", Some(none)),
+      ("notes.txt", b"<script>x()</script>", None),
+      ("unknown", b"<script>x()</script>", None),
+      ("paper.pdf", b"%PDF-1.4\n", None),
+    ];
+    let (_home, features) = test_features(RuntimeHooks::new());
+    let policy_of = |response: &Response| {
+      response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .map(|value| value.to_str().expect("ASCII").to_string())
+    };
+    for (name, bytes, expected) in kinds {
+      fs::write(dir.path().join(name), bytes).expect("the file writes");
+      let path = below(&dir, name);
+      let get = answer(&features, &parts(Method::GET, &[]), &path).await;
+      assert_eq!(policy_of(&get).as_deref(), expected, "{name}");
+      let tag = etag_of(&get);
+      let body = to_bytes(get.into_body(), usize::MAX).await.expect("the body reads");
+      assert_eq!(body.as_ref(), bytes, "{name}");
+      for headers in [[("if-none-match", tag.as_str())], [("range", "bytes=0-1")]] {
+        let again = answer(&features, &parts(Method::GET, &headers), &path).await;
+        assert_eq!(policy_of(&again).as_deref(), expected, "{name} {headers:?}");
+      }
+      let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
+      assert_eq!(policy_of(&head).as_deref(), expected, "{name} on HEAD");
+    }
+    let refusal = answer(&features, &parts(Method::GET, &[]), &below(&dir, "gone")).await;
+    assert_eq!(policy_of(&refusal).as_deref(), Some(none));
   }
 
   /// A route's own cache policy is kept, and a failure answer gets none.

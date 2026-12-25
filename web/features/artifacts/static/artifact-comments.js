@@ -331,9 +331,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The
         // padding holds the trigger's room inside the body when the bottom strip stands in for the side margin. The
         // rail is outside the body's box.
-        ':root{--cbc-rail-w:0px;--cbc-rail-h:0px}' +
+        ':root{--cbc-rail-w:0px;--cbc-rail-h:0px;--cbc-line-h:0px}' +
+        '.' + UI_CLASS + '.' + GLOBAL_PREFIX + '-scripts-off{display:block;background:#fff8e1;border-bottom:1px solid #e3cf93;color:#4a3a05;font:14px/1.5 system-ui,sans-serif;padding:7px 20px}' +
+        '.' + UI_CLASS + '.' + GLOBAL_PREFIX + '-scripts-off a{color:#1163c0;font-weight:600}' +
         'html{height:100%!important;overflow:hidden!important}' +
-        'body{box-sizing:border-box!important;height:calc(100% - var(--cbc-rail-h))!important;min-height:0!important;' +
+        'body{box-sizing:border-box!important;height:calc(100% - var(--cbc-rail-h) - var(--cbc-line-h))!important;' +
+          'min-height:0!important;' +
           'overflow-y:auto!important}' +
         '.' + GLOBAL_PREFIX + '-place-body body{margin-left:var(--cbc-body-ml)!important;' +
           'margin-right:var(--cbc-body-mr)!important;padding-right:var(--cbc-body-pr)!important}' +

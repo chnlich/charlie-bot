@@ -115,6 +115,10 @@ mod harness {
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
     (
+      "rust/crates/infra/html/src/script_policy.rs",
+      "reads a document's scripts and names them; its markup is test input",
+    ),
+    (
       "rust/crates/features/artifacts/src/draft_card_check.rs",
       "checks the card form of a waiting page; its markup is test input",
     ),

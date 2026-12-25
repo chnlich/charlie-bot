@@ -39,6 +39,7 @@ use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 use anyhow::Context;
 use axum::http::StatusCode;
@@ -331,8 +332,8 @@ fn paragraph_units(text: &str) -> Vec<&str> {
 pub fn event_by_id<E: ThreadEventData>(events: &[E], event_id: &str) -> Option<Value> {
   events
     .iter()
+    .find(|event| event.text_field("id") == Some(event_id))
     .map(ThreadEventData::event_value)
-    .find(|event| event.get("id").and_then(Value::as_str) == Some(event_id))
 }
 
 /// The summon a round with this summon block answers: the block's `nudge_of` for a nudge, else the event itself
@@ -354,12 +355,10 @@ pub fn newest_thread_input<E: ThreadEventData>(
   event_ids: &[String],
 ) -> Option<(String, Value)> {
   let mut bound = None;
-  for shared_event in events {
-    let event = shared_event.event_value();
-    let id = event.get("id").and_then(Value::as_str);
-    let block = event.get(platform.name).filter(|block| block.is_object()).cloned();
-    if let (Some(id), Some(block)) = (id, block)
+  for event in events {
+    if let Some(id) = event.text_field("id")
       && event_ids.iter().any(|wanted| wanted.as_str() == id)
+      && let Some(block) = event.field_value(platform.name).filter(Value::is_object)
     {
       bound = Some((id.to_string(), block));
     }
@@ -378,15 +377,13 @@ pub fn replied<E: ThreadEventData>(
   let thread = (platform.listener.thread_of)(block);
   let events: Vec<ChatEvent> = events
     .iter()
-    .map(ThreadEventData::event_value)
+    .filter(|event| event.text_field("type") == Some(platform.reply_event_type))
     .filter(|event| {
-      let posted = event
-        .get(platform.reply_event_type)
-        .and_then(|reply| reply.get(REPLY_THREAD))
-        .and_then(Value::as_str);
+      let reply = event.field_value(platform.reply_event_type);
+      let posted = reply.as_ref().and_then(|reply| reply.get(REPLY_THREAD)).and_then(Value::as_str);
       posted.is_none() || posted == thread.as_deref()
     })
-    .map(|event| ChatEvent::from_value(&event))
+    .map(|event| ChatEvent::from_value(&event.event_value()))
     .collect();
   reply_order::answered(receipt, &events, platform.reply_event_type)
 }
@@ -399,9 +396,9 @@ pub fn noticed<E: ThreadEventData>(
 ) -> bool {
   let notice_key = platform.notice_key();
   events.iter().any(|event| {
-    let event = event.event_value();
     event
-      .get(&notice_key)
+      .field_value(&notice_key)
+      .as_ref()
       .and_then(|notice| notice.get(event_types::INPUT_EVENT_ID))
       .and_then(Value::as_str)
       == Some(summon_id)
@@ -422,8 +419,7 @@ pub fn lost_summons<E: ThreadEventData>(
     .iter()
     .filter_map(|event| {
       event
-        .event_value()
-        .get(&backfill_key)?
+        .field_value(&backfill_key)?
         .get(event_types::INPUT_EVENT_ID)?
         .as_str()
         .map(str::to_string)
@@ -432,15 +428,14 @@ pub fn lost_summons<E: ThreadEventData>(
   events
     .iter()
     .filter(|event| {
-      event.event_value().get("type").and_then(Value::as_str) == Some(event_types::AGENT_MESSAGE)
-        && event.event_value().get(platform.name).is_some()
+      event.text_field("type") == Some(event_types::AGENT_MESSAGE)
+        && event.field_value(platform.name).is_some()
     })
     .filter(|event| {
-      let value = event.event_value();
-      let id = event_id(&value);
+      let id = event.text_field("id").expect("a chat event carries a string id");
       !received.contains(id) && !marked.contains(id)
     })
-    .map(|event| event.event_value().clone())
+    .map(ThreadEventData::event_value)
     .collect()
 }
 
@@ -573,7 +568,9 @@ pub async fn post_reply_to_thread(
   pictures: &[PathBuf],
   agent_session: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
+  let entered = Instant::now();
   let _session_guard = session_lock_for(session_id).lock_owned().await;
+  let lock_ms = entered.elapsed().as_millis();
   let mut started = None;
   send_reply(
     adapter,
@@ -586,6 +583,7 @@ pub async fn post_reply_to_thread(
     pictures,
     agent_session,
     &mut started,
+    lock_ms,
   )
   .await
   .map_err(|error| match &started {
@@ -607,7 +605,9 @@ async fn send_reply(
   pictures: &[PathBuf],
   agent_session: Option<&str>,
   started: &mut Option<StartedDm>,
+  lock_ms: u128,
 ) -> Result<Value, ThreadReplyError> {
+  let locked = Instant::now();
   let features = &handles.features;
   let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
   if let Some(reason) = cold_read_advice::refusal_of(&findings) {
@@ -756,7 +756,10 @@ async fn send_reply(
     thread_messages: &thread_messages,
     picture_ids: &picture_ids,
   };
+  let checks_ms = locked.elapsed().as_millis();
+  let posting = Instant::now();
   let picture_links = delivery::deliver(adapter, handles, started, &outgoing).await?;
+  let post_ms = posting.elapsed().as_millis();
 
   let chars = text.chars().count();
   drop(bound);
@@ -822,6 +825,9 @@ async fn send_reply(
     chunks = bodies.len(),
     over_budget,
     budget = REPLY_BUDGET_CHARS,
+    lock_ms,
+    checks_ms,
+    post_ms,
   );
   let note = operator_only_note(&operator_only_links);
   let mut readback = json!({
@@ -950,10 +956,10 @@ pub fn nudged<E: ThreadEventData>(
   summon_id: &str,
 ) -> bool {
   events.iter().any(|event| {
-    let event = event.event_value();
-    event_type(&event) == Some(event_types::AGENT_MESSAGE)
+    event.text_field("type") == Some(event_types::AGENT_MESSAGE)
       && event
-        .get(platform.name)
+        .field_value(platform.name)
+        .as_ref()
         .and_then(|block| block.get(event_types::NUDGE_OF))
         .and_then(Value::as_str)
         == Some(summon_id)
@@ -1135,11 +1141,11 @@ fn summons_by_thread<E: ThreadEventData>(
 ) -> Vec<(Receipt, Value)> {
   let mut newest: Vec<(Option<String>, Receipt, Value)> = Vec::new();
   for event in events {
-    let event = event.event_value();
-    let Some(id) = event.get("id").and_then(Value::as_str) else { continue };
+    let Some(id) = event.text_field("id") else { continue };
     let Some(receipt) = receipts.iter().find(|receipt| receipt.input_event_id == id) else {
       continue;
     };
+    let event = event.event_value();
     if !summon_carries_mention(platform, &event) {
       continue;
     }
@@ -1585,10 +1591,6 @@ pub(crate) fn spawn_master_wake(
 }
 
 /// The session's chat-event `type`.
-fn event_type(event: &Value) -> Option<&str> {
-  event.get("type").and_then(Value::as_str)
-}
-
 /// The chat event's `id`. The store stamps every event with one, so a missing id is a broken log.
 fn event_id(event: &Value) -> &str {
   event.get("id").and_then(Value::as_str).expect("a chat event carries a string id")

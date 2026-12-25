@@ -229,8 +229,5 @@ pub fn refused_reply<E: ThreadEventData>(
   summon_id: &str,
 ) -> bool {
   let request_id = platform.refusal_request_id(summon_id);
-  events.iter().any(|event| {
-    event.event_value().get(event_types::REQUEST_ID).and_then(Value::as_str)
-      == Some(request_id.as_str())
-  })
+  events.iter().any(|event| event.text_field(event_types::REQUEST_ID) == Some(request_id.as_str()))
 }

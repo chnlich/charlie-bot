@@ -11,6 +11,7 @@ use std::sync::Arc;
 use charliebot_core::event_types;
 use charliebot_core::text_repr::one_line_text;
 use charliebot_services::FeatureContext;
+use charliebot_store::CompactValue;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{ChatEvent, control_events};
@@ -203,11 +204,10 @@ pub fn stored_arrival(
   id: &str,
 ) -> Result<Option<ChatEvent>, ThreadReplyError> {
   let events = features.store.load_chat_events_sync(session_id)?;
-  Ok(
-    events
-      .into_iter()
-      .find(|event| event.to_value()[platform.name]["message_id"].as_str() == Some(id)),
-  )
+  Ok(events.into_iter().find(|event| {
+    let block = event.get(platform.name);
+    block.and_then(|block| block.get("message_id")).and_then(CompactValue::as_str) == Some(id)
+  }))
 }
 
 /// Whether message id `id` sorts strictly after `point` under the platform's id ordering.

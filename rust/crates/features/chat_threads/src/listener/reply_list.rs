@@ -194,22 +194,20 @@ fn later(platform: &ThreadPlatform, a: Option<String>, b: Option<String>) -> Opt
   }
 }
 
-/// Every event of the session, as its `Value` form.
-fn session_events(
+/// The ack events of the session that name this platform's ack type, each as its platform block.
+fn ack_blocks(
   features: &FeatureContext,
+  platform: &ThreadPlatform,
   session_id: &str,
 ) -> Result<Vec<Value>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(session_id)?;
-  Ok(events.iter().map(|event| event.event_value()).collect())
-}
-
-/// The ack events of the session that name this platform's ack type, each as its platform block.
-fn ack_blocks(platform: &ThreadPlatform, events: &[Value]) -> Vec<Value> {
-  events
-    .iter()
-    .filter(|event| event.get("type").and_then(Value::as_str) == Some(platform.ack_event_type))
-    .filter_map(|event| event.get(platform.ack_event_type).cloned())
-    .collect()
+  Ok(
+    events
+      .iter()
+      .filter(|event| event.text_field("type") == Some(platform.ack_event_type))
+      .filter_map(|event| event.field_value(platform.ack_event_type))
+      .collect(),
+  )
 }
 
 /// The message ids the session's acks have released. Ids are unique within their place, so one set serves every thread.
@@ -218,9 +216,8 @@ pub fn acked_ids(
   platform: &ThreadPlatform,
   session_id: &str,
 ) -> Result<HashSet<String>, ThreadReplyError> {
-  let events = session_events(features, session_id)?;
   Ok(
-    ack_blocks(platform, &events)
+    ack_blocks(features, platform, session_id)?
       .iter()
       .filter_map(|block| block.get(MESSAGE_IDS).and_then(Value::as_array))
       .flatten()
@@ -237,9 +234,8 @@ fn acked_read_point(
   session_id: &str,
   thread_id: &str,
 ) -> Result<Option<String>, ThreadReplyError> {
-  let events = session_events(features, session_id)?;
   let mut point: Option<String> = None;
-  for block in ack_blocks(platform, &events) {
+  for block in ack_blocks(features, platform, session_id)? {
     if block.get(ACK_THREAD).and_then(Value::as_str) != Some(thread_id) {
       continue;
     }
@@ -258,9 +254,8 @@ pub fn stored_message_id<E: ThreadEventData>(
   event: &E,
   thread_id: &str,
 ) -> Option<String> {
-  let event = event.event_value();
-  let block = event.get(platform.name)?;
-  if (platform.listener.thread_of)(block).as_deref() != Some(thread_id) {
+  let block = event.field_value(platform.name)?;
+  if (platform.listener.thread_of)(&block).as_deref() != Some(thread_id) {
     return None;
   }
   block
@@ -300,8 +295,8 @@ async fn waiting_inputs(
   let marked: HashSet<String> = events
     .iter()
     .filter_map(|event| {
-      let value = event.event_value();
-      value.get(&backfill_key)?.get(event_types::INPUT_EVENT_ID)?.as_str().map(str::to_string)
+      let marker = event.field_value(&backfill_key)?;
+      marker.get(event_types::INPUT_EVENT_ID)?.as_str().map(str::to_string)
     })
     .collect();
   Ok(

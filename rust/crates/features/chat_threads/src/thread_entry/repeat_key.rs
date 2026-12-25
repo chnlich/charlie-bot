@@ -59,9 +59,14 @@ pub(crate) fn stored_reply_in_any_thread(
   text: &str,
 ) -> Result<Option<Value>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(session_id)?;
-  Ok(events.iter().map(|event| event.event_value()).find(|event| {
-    event["type"] == platform.reply_event_type
-      && event[event_types::REQUEST_ID] == request_id
-      && event["content"] == text
-  }))
+  Ok(
+    events
+      .iter()
+      .find(|event| {
+        event.text_field("type") == Some(platform.reply_event_type)
+          && event.text_field(event_types::REQUEST_ID) == Some(request_id)
+          && event.text_field("content") == Some(text)
+      })
+      .map(ThreadEventData::event_value),
+  )
 }

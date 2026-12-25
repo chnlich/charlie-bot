@@ -1,5 +1,6 @@
 use std::ffi::CString;
 use std::fs::{self, File, Permissions};
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::io::AsRawFd;
@@ -17,7 +18,7 @@ use super::apply::Removal;
 use super::deadline::{Deadline, StepClock};
 use super::guard_records::GuardRecords;
 use super::records::{PathOutcome, PathResult};
-use super::transcripts::Judge;
+use super::types::Judge;
 use super::{
   AgeLine, ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply,
   current_uid, select as select_with_deadline,
@@ -46,6 +47,7 @@ fn inputs_at(home: &Path) -> Inputs {
     user_home: home.to_path_buf(),
     etc_dir: home.join("etc"),
     crontab_command: NO_CRONTAB.to_string(),
+    devin_command: "devin-not-stubbed".to_string(),
   };
   Inputs {
     now: fixed_now(),
@@ -921,6 +923,7 @@ fn context<'a>(
     home: Path::new(""),
     uid: current_uid(),
     session_remove: None,
+    devin_command: "devin-not-stubbed",
   }
 }
 
@@ -1108,9 +1111,16 @@ fn test_a_path_outside_its_class_root_fails_the_run_before_any_delete() {
   selections.push(ClassSelection {
     class: ClassName::Tmp,
     age: AgeLine::Unchanged { hours: 24 },
-    candidates: vec![Candidate { path: stray.clone(), bytes: 0, root: real_root, uv_cache: None }],
+    candidates: vec![Candidate {
+      path: stray.clone(),
+      bytes: 0,
+      root: real_root,
+      uv_cache: None,
+      devin_session: None,
+    }],
     in_use: Vec::new(),
     kept: Vec::new(),
+    skipped: Vec::new(),
   });
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
@@ -1404,9 +1414,11 @@ fn test_removing_a_tree_prunes_the_parents_it_empties_and_never_the_root() {
       bytes: 0,
       root: fs::canonicalize(&root).unwrap(),
       uv_cache: None,
+      devin_session: None,
     }],
     in_use: Vec::new(),
     kept: Vec::new(),
+    skipped: Vec::new(),
   }];
 
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
@@ -2008,8 +2020,12 @@ fn scripts_with_old_trees(user: &Path, names: &[&str]) -> PathBuf {
 /// The inputs of a host whose user's home is `user`, whose `/etc` is `etc`, and whose crontab command is
 /// `crontab_command`. The profile home is `home`.
 fn host_inputs(home: &Path, user: &Path, etc: &Path, crontab_command: String) -> Inputs {
-  let services =
-    HostServices { user_home: user.to_path_buf(), etc_dir: etc.to_path_buf(), crontab_command };
+  let services = HostServices {
+    user_home: user.to_path_buf(),
+    etc_dir: etc.to_path_buf(),
+    crontab_command,
+    devin_command: "devin-not-stubbed".to_string(),
+  };
   Inputs { services, ..inputs_at(home) }
 }
 
@@ -2682,8 +2698,9 @@ fn test_a_uv_cache_whose_lock_a_process_holds_is_skipped_and_the_holder_is_named
   assert!(!candidate_paths(&selections, ClassName::Rebuildable).contains(&unlinked));
   let lines = super::lock_lines(&selections);
   let holder_line = format!("\tlock\tkept\t/proc/{}/cmdline", std::process::id());
-  assert_eq!(lines.len(), 1, "{lines:?}");
-  assert!(lines[0].starts_with("rebuildable\t") && lines[0].ends_with(&holder_line), "{lines:?}");
+  // A child that another test has forked holds the descriptor until it execs, so it may be named beside this process.
+  assert!(lines.iter().all(|line| line.starts_with("rebuildable\t")), "{lines:?}");
+  assert!(lines.iter().any(|line| line.ends_with(&holder_line)), "{lines:?}");
 }
 
 #[test]
@@ -2783,4 +2800,205 @@ fn test_a_pkg_caches_unit_covers_the_unlinked_files_inside_it_for_rebuildable() 
   // The unit's removal takes the file with it, so `rebuildable` drops the file and the unit is its one selection.
   assert_eq!(candidate_paths(&selections, ClassName::PkgCaches), vec![unit]);
   assert!(candidate_paths(&selections, ClassName::Rebuildable).is_empty());
+}
+
+/// The tables of a Devin `sessions.db` that hold a session id, as far as the sweep reads them.
+const DEVIN_SCHEMA: &str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, last_activity_at INTEGER NOT NULL); \
+  CREATE TABLE message_nodes (session_id TEXT NOT NULL); \
+  CREATE VIRTUAL TABLE message_search USING fts5(content);";
+
+/// A Devin CLI directory under `data_home` whose database holds each conversation with its idle days.
+fn devin_root(data_home: &Path, conversations: &[(&str, i64)]) -> PathBuf {
+  let root = data_home.join("devin").join("cli");
+  fs::create_dir_all(&root).unwrap();
+  let database = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+  database.execute_batch(DEVIN_SCHEMA).unwrap();
+  for (id, days) in conversations {
+    let last = fixed_now().timestamp() - days * DAY;
+    database.execute("INSERT INTO sessions VALUES (?1, ?2)", (id, last)).unwrap();
+    database.execute("INSERT INTO message_nodes VALUES (?1)", [id]).unwrap();
+  }
+  root
+}
+
+fn devin_ids(root: &Path, table: &str, column: &str) -> Vec<String> {
+  let database = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+  let mut statement =
+    database.prepare(&format!("SELECT {column} FROM {table} ORDER BY {column}")).unwrap();
+  statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// The `devin` stand-in: a script that runs this test binary's `fake_devin` with the script's arguments.
+fn devin_stub(base: &Path) -> String {
+  let script = base.join("devin");
+  let test_binary = std::env::current_exe().unwrap();
+  let body = format!(
+    "#!/bin/sh\nFAKE_DEVIN_ARGS=\"$*\" exec '{}' --exact standing::tests::fake_devin --nocapture\n",
+    test_binary.display()
+  );
+  fs::write(&script, body).unwrap();
+  fs::set_permissions(&script, Permissions::from_mode(0o700)).unwrap();
+  script.to_str().unwrap().to_string()
+}
+
+/// Not a test: the program behind `devin_stub`, and nothing in a test run. It deletes the named conversation from the
+/// database under `XDG_DATA_HOME`, and fails for an id that starts with `fails`. A `reopens` file there names a chat log,
+/// whose task the program then reopens.
+#[test]
+fn fake_devin() {
+  let Ok(args) = std::env::var("FAKE_DEVIN_ARGS") else {
+    return;
+  };
+  let Some(id) = args.strip_prefix("rm --force --process-model in-process -- ") else {
+    std::process::exit(2);
+  };
+  if id.starts_with("fails") {
+    std::process::exit(1);
+  }
+  let data_home = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+  let database = rusqlite::Connection::open(data_home.join("devin/cli/sessions.db")).unwrap();
+  database.execute("DELETE FROM sessions WHERE id = ?1", [id]).unwrap();
+  database.execute("DELETE FROM message_nodes WHERE session_id = ?1", [id]).unwrap();
+  if let Ok(log) = fs::read_to_string(data_home.join("reopens")) {
+    let mut log = fs::OpenOptions::new().append(true).open(log).unwrap();
+    writeln!(log, "{}", json!({"type": "task_reopened"})).unwrap();
+  }
+}
+
+#[test]
+fn test_a_devin_conversation_stays_when_its_task_reopens_during_the_delete_stage() {
+  let base = tempdir().unwrap();
+  let base_path = charliebot_core::paths::realpath(base.path());
+  let home = base_path.join("home");
+  // One closed task owns both conversations: its own, and a run's.
+  let done = make_session(&home, "done", &json!({"cc_session_id": "a-old"}), Some(closed_at(DAY)));
+  let run = make_run(&done, "run");
+  fs::write(
+    run.join("metadata.json"),
+    json!({"id": "run", "session_id": "done", "native_session_id": "b-old"}).to_string(),
+  )
+  .unwrap();
+  let data_home = base_path.join("data");
+  let root = devin_root(&data_home, &[("a-old", 4), ("b-old", 4)]);
+  let config = section(json!({
+    "closed_transcripts": {"roots": [root.to_str().unwrap()], "days": 3},
+  }));
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  // The delete of the first conversation reopens the task.
+  let log = done.join("data").join("chat_events.jsonl");
+  fs::write(data_home.join("reopens"), log.to_str().unwrap()).unwrap();
+  let proc_root = base_path.join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let command = devin_stub(&base_path);
+  let context =
+    ApplyContext { home: &home, devin_command: &command, ..context(&[], &proc_root, &deadline) };
+
+  let outcome = apply(&selections, &context);
+
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![
+      (root.join("a-old"), PathResult::Deleted),
+      (root.join("b-old"), PathResult::Kept("resume".to_string())),
+    ]
+  );
+  assert_eq!(devin_ids(&root, "sessions", "id"), ["b-old"]);
+}
+
+#[test]
+fn test_devin_conversations_leave_only_when_idle_and_unowned_or_closed() {
+  let base = tempdir().unwrap();
+  let base_path = charliebot_core::paths::realpath(base.path());
+  let home = base_path.join("home");
+  make_session(&home, "done", &json!({"cc_session_id": "closed-old"}), Some(closed_at(DAY)));
+  make_session(&home, "open", &json!({"cc_session_id": "open-old"}), None);
+  // A live run of an open session names its conversation in the run record alone.
+  let running = make_session(&home, "running", &json!({}), None);
+  let run = make_run(&running, "run");
+  fs::write(
+    run.join("metadata.json"),
+    json!({"id": "run", "session_id": "running", "native_session_id": "live-old"}).to_string(),
+  )
+  .unwrap();
+  let root = devin_root(
+    &base_path.join("data"),
+    &[
+      ("closed-old", 4),
+      ("fails-orphan", 4),
+      ("fresh", 2),
+      ("live-old", 40),
+      ("open-old", 40),
+      ("orphan-old", 4),
+      ("taken-up", 4),
+    ],
+  );
+  let roots = json!([root.to_str().unwrap()]);
+  let config = section(json!({
+    "transcripts": {"roots": roots, "unchanged_hours": 72},
+    "closed_transcripts": {"roots": roots, "days": 3},
+  }));
+
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  let paths = |ids: &[&str]| ids.iter().map(|id| root.join(id)).collect::<Vec<_>>();
+  assert_eq!(
+    candidate_paths(&selections, ClassName::Transcripts),
+    paths(&["fails-orphan", "orphan-old", "taken-up"])
+  );
+  assert_eq!(candidate_paths(&selections, ClassName::ClosedTranscripts), paths(&["closed-old"]));
+
+  // One conversation is used again between the selection and its delete.
+  rusqlite::Connection::open(root.join("sessions.db"))
+    .unwrap()
+    .execute(
+      "UPDATE sessions SET last_activity_at = ?1 WHERE id = 'taken-up'",
+      [fixed_now().timestamp()],
+    )
+    .unwrap();
+  let proc_root = base_path.join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let command = devin_stub(&base_path);
+  let context =
+    ApplyContext { home: &home, devin_command: &command, ..context(&[], &proc_root, &deadline) };
+  let outcome = apply(&selections, &context);
+
+  assert_eq!(outcome.stopped, None);
+  let mut results = outcome_results(&outcome.outcomes);
+  results.sort_by(|left, right| left.0.cmp(&right.0));
+  assert!(
+    matches!(&results[1], (path, PathResult::Failed(_)) if *path == root.join("fails-orphan"))
+  );
+  results.remove(1);
+  assert_eq!(
+    results,
+    vec![
+      (root.join("closed-old"), PathResult::Deleted),
+      (root.join("orphan-old"), PathResult::Deleted),
+      (root.join("taken-up"), PathResult::Kept("changed".to_string())),
+    ]
+  );
+  let left = ["fails-orphan", "fresh", "live-old", "open-old", "taken-up"];
+  assert_eq!(devin_ids(&root, "sessions", "id"), left);
+  assert_eq!(devin_ids(&root, "message_nodes", "session_id"), left);
+}
+
+#[test]
+fn test_a_devin_database_of_an_unknown_layout_skips_its_root_with_the_reason() {
+  let base = tempdir().unwrap();
+  let root = base.path().join("data").join("devin").join("cli");
+  fs::create_dir_all(&root).unwrap();
+  rusqlite::Connection::open(root.join("sessions.db"))
+    .unwrap()
+    .execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated TEXT)")
+    .unwrap();
+
+  let selections =
+    select(&transcripts_section(std::slice::from_ref(&root)), fixed_inputs()).unwrap();
+
+  assert!(candidate_paths(&selections, ClassName::Transcripts).is_empty());
+  let [skipped] = selections[0].skipped.as_slice() else {
+    panic!("expected one skipped root, got {:?}", selections[0].skipped);
+  };
+  assert!(skipped.reason.contains("unknown table layout"), "{}", skipped.reason);
 }

@@ -258,15 +258,19 @@ impl SweepReport {
     process::withheld_lines(&self.unreadable)
   }
 
-  /// The paths whose delete failed, each as `path: reason`.
+  /// The paths whose delete failed and the roots that could not be read, each as `path: reason`.
   pub fn failures(&self) -> Vec<String> {
-    self
-      .outcomes
+    let deletes = self.outcomes.iter().filter_map(|outcome| match &outcome.result {
+      PathResult::Failed(reason) => Some((&outcome.path, reason)),
+      _ => None,
+    });
+    let roots = self
+      .standing
       .iter()
-      .filter_map(|outcome| match &outcome.result {
-        PathResult::Failed(reason) => Some(format!("{}: {reason}", paths::display(&outcome.path))),
-        _ => None,
-      })
+      .flat_map(|selection| selection.skipped.iter().map(|root| (&root.root, &root.reason)));
+    deletes
+      .chain(roots)
+      .map(|(path, reason)| format!("{}: {reason}", paths::display(path)))
       .collect()
   }
 
@@ -302,6 +306,7 @@ impl SweepReport {
     }
     lines.extend(kept.iter().map(|(code, count)| format!("skipped\t{code}\t{count}")));
     lines.extend(standing::lock_lines(&self.standing));
+    lines.extend(standing::skipped_lines(&self.standing));
     lines.extend(self.withheld_lines());
     lines.push(self.apply_total_line());
     lines.join("\n")
@@ -377,6 +382,7 @@ pub async fn run_sweep(
       let proc_root = roots.proc_root.clone();
       let apply_deadline = deadline.clone();
       let home = roots.charliebot_home.clone();
+      let devin_command = roots.host_services.devin_command.clone();
       let (applied, returned) = on_blocking(move || {
         let applied = standing::apply_with_ledger(
           &selections,
@@ -388,6 +394,7 @@ pub async fn run_sweep(
             home: &home,
             uid: standing::current_uid(),
             session_remove,
+            devin_command: &devin_command,
           },
           &mut ledger,
         );

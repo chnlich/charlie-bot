@@ -53,7 +53,7 @@ pub(super) fn select(
     let real_root = paths::realpath(&root);
     let Some(logs) = logs_newest_first(children, &real_root, protected, &inputs.home, deadline)?
     else {
-      return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
+      return Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: true });
     };
     let ranked_logs = logs.into_iter().enumerate();
     for (rank, log) in ranked_logs {
@@ -74,10 +74,11 @@ pub(super) fn select(
         bytes: log.scan.bytes,
         root: real_root.clone(),
         uv_cache: None,
+        devin_session: None,
       });
     }
   }
-  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: false })
 }
 
 /// One entry of a log root: its name, its path, and its tree's scan.

@@ -10,13 +10,16 @@
 //! hook is not registered fails before any path is looked at. Its entries are checked against the protected paths less
 //! its own session store, and must lie in a run directory (see `run_files`). `closed_transcripts` deletes its
 //! transcripts with the sweep's own removal. `rebuildable` skips a uv cache whose lock a process holds, and keeps each
-//! holder; its delete takes the lock without waiting.
+//! holder; its delete takes the lock without waiting. The two transcript classes also take a Devin CLI directory as a
+//! root (see `devin`): its units are conversations in one database, deleted by the CLI's own command, and a database
+//! they cannot read skips that root alone.
 
 mod age;
 mod apply;
 mod closed;
 mod cover;
 pub mod deadline;
+mod devin;
 mod evidence;
 mod guard_records;
 mod guards;
@@ -64,7 +67,7 @@ use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
 use roots::{Vanished, children_of, expanded};
 use types::ClassScan;
-pub use types::{AgeLine, Candidate, ClassSelection, HostServices, Inputs};
+pub use types::{AgeLine, Candidate, ClassSelection, HostServices, Inputs, SkippedRoot};
 
 /// The selection of every enabled standing class. `expired` is set when the run deadline passed during the scan: the
 /// classes then hold what was scanned before the stop, and the caller removes nothing.
@@ -89,6 +92,7 @@ pub fn host_services() -> HostServices {
     user_home: PathBuf::from(paths::expanduser("~")),
     etc_dir: PathBuf::from("/etc"),
     crontab_command: references::USER_CRONTAB_COMMAND.to_string(),
+    devin_command: "devin".to_string(),
   }
 }
 
@@ -161,6 +165,7 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
       candidates,
       in_use: Vec::new(),
       kept,
+      skipped: scan.skipped,
     });
     if scan.expired || expired {
       expired = true;
@@ -179,7 +184,8 @@ pub fn current_uid() -> u32 {
 
 /// The lines `disk-sweep list` prints for the standing classes. Each class that ran has a `class` line with its
 /// candidate count and their bytes, then one `candidate` row per candidate, then one `in-use` row per candidate a live
-/// process holds, then one `kept` row per path a guard keeps. Nothing here is removed.
+/// process holds, then one `kept` row per path a guard keeps, then one `skipped-root` row per root that could not be
+/// read. Nothing here is removed.
 pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
   let mut lines = Vec::new();
   for selection in selections {
@@ -202,8 +208,29 @@ pub fn list_lines(selections: &[ClassSelection]) -> Vec<String> {
       ));
     }
     lines.extend(selection.kept.iter().map(kept::row));
+    lines.extend(selection.skipped.iter().map(|skipped| skipped_row(selection.class, skipped)));
   }
   lines
+}
+
+/// The `skipped-root` row of one root a class could not read: the class, the root and the reason.
+fn skipped_row(class: ClassName, skipped: &SkippedRoot) -> String {
+  format!(
+    "{}\t{}\tskipped-root\t{}",
+    class.as_str(),
+    paths::display(&skipped.root),
+    skipped.reason.replace(['\t', '\r', '\n'], " ")
+  )
+}
+
+/// The `skipped-root` rows of every class, in the form `list_lines` prints them. The apply summary prints them.
+pub(crate) fn skipped_lines(selections: &[ClassSelection]) -> Vec<String> {
+  selections
+    .iter()
+    .flat_map(|selection| {
+      selection.skipped.iter().map(|skipped| skipped_row(selection.class, skipped))
+    })
+    .collect()
 }
 
 /// The `kept` rows that name a uv cache lock holder, in the form `list_lines` prints them. The apply summary prints them, so
@@ -291,7 +318,7 @@ fn children_candidates(
     let real_root = paths::realpath(&root);
     for child in children {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
+        return Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: true });
       }
       if !admits(&child.metadata) {
         continue;
@@ -310,8 +337,9 @@ fn children_candidates(
         bytes: scan.bytes,
         root: real_root.clone(),
         uv_cache: None,
+        devin_session: None,
       });
     }
   }
-  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: false })
 }

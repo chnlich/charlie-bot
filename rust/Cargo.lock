@@ -842,6 +842,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -26,8 +26,9 @@ pub struct Inputs {
   pub codex_homes: Vec<PathBuf>,
 }
 
-/// The places of the host's services that the reference guard reads: the user's home, the system's configuration
-/// directory and the user's crontab command. A test points each at its own fixture.
+/// The places of the host's services that a selection and its delete stage reach: the user's home, the system's
+/// configuration directory and the user's crontab command, which the reference guard reads, and the Devin CLI. A test
+/// points each at its own fixture.
 #[derive(Clone, Debug)]
 pub struct HostServices {
   /// The user's home: what `%h` in a unit file, and `~/`, `$HOME` and `${HOME}` in a crontab, name. The user's units
@@ -37,6 +38,8 @@ pub struct HostServices {
   pub etc_dir: PathBuf,
   /// The shell command that prints the user's crontab. It runs with `LC_ALL=C`.
   pub crontab_command: String,
+  /// The Devin CLI program that deletes a Devin conversation.
+  pub devin_command: String,
 }
 
 /// The age a class's candidates must cross before a selection names them. `Unchanged` is the idle age in hours: the
@@ -62,6 +65,16 @@ pub struct Candidate {
   /// The uv cache an unlinked file of the cache lies under. The delete stage removes the file only while it holds that
   /// cache's lock exclusively, without waiting, and the file still has one link. `None` for every other entry.
   pub uv_cache: Option<PathBuf>,
+  /// The exact id of the Devin conversation the candidate is. `path` is then `<root>/<id>`, which is not a file: the
+  /// delete stage hands the id to `devin rm` and frees no bytes. `None` for every other entry.
+  pub devin_session: Option<String>,
+}
+
+/// A root whose units a class could not read, with the reason. Nothing of it is selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedRoot {
+  pub root: PathBuf,
+  pub reason: String,
 }
 
 /// The selection of one class that ran: its candidates in path order, and the paths its guards kept in path order.
@@ -74,6 +87,18 @@ pub struct ClassSelection {
   pub candidates: Vec<Candidate>,
   pub in_use: Vec<Candidate>,
   pub kept: Vec<Kept>,
+  pub skipped: Vec<SkippedRoot>,
+}
+
+/// How a unit is judged: the time the age line is measured at, the line in hours, the class its kept members are reported
+/// under, and whether the resume guard applies. The closed-transcripts class judges its units with the resume guard off,
+/// because `owned_by_closed` has already checked each owner.
+#[derive(Clone, Copy)]
+pub(super) struct Judge {
+  pub(super) now: DateTime<Utc>,
+  pub(super) hours: u64,
+  pub(super) class: ClassName,
+  pub(super) resume: bool,
 }
 
 /// What one class's scan produced: its candidates, the paths its guards kept, and whether the run deadline stopped it
@@ -81,5 +106,6 @@ pub struct ClassSelection {
 pub(super) struct ClassScan {
   pub(super) candidates: Vec<Candidate>,
   pub(super) kept: Vec<Kept>,
+  pub(super) skipped: Vec<SkippedRoot>,
   pub(super) expired: bool,
 }

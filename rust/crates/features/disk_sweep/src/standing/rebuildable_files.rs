@@ -57,7 +57,7 @@ pub(super) fn select(
     trees(&root, 1, &mut found)?;
     for path in found {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, kept, expired: true });
+        return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
       }
       let own = guards::check_entry(&real_root, &path, protected, None)?;
       candidates.extend(aged(own, &real_root, hours, inputs.now)?);
@@ -72,7 +72,7 @@ pub(super) fn select(
     if holders.is_empty() {
       for path in unlinked_uv_files(&uv_root)? {
         if deadline.expired() {
-          return Ok(ClassScan { candidates, kept, expired: true });
+          return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
         }
         let own = guards::check_entry(&real_uv_root, &path, protected, None)?;
         candidates.extend(
@@ -93,13 +93,13 @@ pub(super) fn select(
     let real_chrome_root = paths::realpath(&chrome_root);
     for child in children.into_iter().filter(|child| child.metadata.is_dir()) {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, kept, expired: true });
+        return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
       }
       let own = guards::check_entry(&real_chrome_root, &child.path, protected, None)?;
       candidates.extend(aged(own, &real_chrome_root, hours, inputs.now)?);
     }
   }
-  Ok(ClassScan { candidates, kept, expired: false })
+  Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: false })
 }
 
 /// The `cmdline` file of process `pid`, which names the process that holds a uv cache's lock.
@@ -191,5 +191,11 @@ fn aged(own: PathBuf, root: &Path, hours: u64, now: DateTime<Utc>) -> Result<Opt
   if scan.has_ipc_entry() || !age::unchanged_longer_than(now, hours, scan.newest_nanos) {
     return Ok(None);
   }
-  Ok(Some(Candidate { path: own, bytes: scan.bytes, root: root.to_path_buf(), uv_cache: None }))
+  Ok(Some(Candidate {
+    path: own,
+    bytes: scan.bytes,
+    root: root.to_path_buf(),
+    uv_cache: None,
+    devin_session: None,
+  }))
 }

@@ -375,7 +375,7 @@ function createTalkTrialClient(deps, sessionId) {
   }
 
   function sendSpeech(chunk) {
-    for (const block of pause.take(chunk, ears.quietBelow())) sendAudio(block);
+    for (const block of pause.take(chunk)) sendAudio(block);
   }
 
   function sendAudio(chunk) {

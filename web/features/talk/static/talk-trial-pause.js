@@ -6,9 +6,10 @@
 const TALK_TRIAL_SENT_PAUSE_MS = 200;
 // The stretch of samples judged quiet or not: 20 ms.
 const TALK_TRIAL_PAUSE_WINDOW = TALK_MIC_RATE / 50;
-// Below this level (-46 dBFS) a window is quiet in any room. A browser's noise suppression can take the room to nearly
-// zero, where the detector's level calls a word's dying sound or a faint tick speech and the pause is never cut.
-const TALK_TRIAL_PAUSE_MIN_RMS = 0.005;
+// Only a window below this level (-46 dBFS) is quiet, however loud the room. A level that follows the room, as the
+// speech detector's does, rises in a car until soft syllables count as quiet, and cutting those lost words. In a room
+// this loud nothing is cut.
+const TALK_TRIAL_PAUSE_QUIET_RMS = 0.005;
 
 function createTalkTrialPause() {
   const cap = TALK_TRIAL_SENT_PAUSE_MS / 1000 * TALK_MIC_RATE;
@@ -19,13 +20,12 @@ function createTalkTrialPause() {
   let held = [];
 
   return {
-    // The blocks to send now for `block`. A window below the level `quietBelow` is quiet.
-    take(block, quietBelow) {
-      const level = Math.max(quietBelow, TALK_TRIAL_PAUSE_MIN_RMS);
+    // The blocks to send now for `block`.
+    take(block) {
       let first = -1;
       let last = -1;
       for (let at = 0; at < block.length; at += TALK_TRIAL_PAUSE_WINDOW) {
-        if (talkRms(block.subarray(at, at + TALK_TRIAL_PAUSE_WINDOW)) < level) continue;
+        if (talkRms(block.subarray(at, at + TALK_TRIAL_PAUSE_WINDOW)) < TALK_TRIAL_PAUSE_QUIET_RMS) continue;
         if (first < 0) first = at;
         last = Math.min(block.length, at + TALK_TRIAL_PAUSE_WINDOW);
       }

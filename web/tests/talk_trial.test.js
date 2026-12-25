@@ -221,7 +221,7 @@ test('a pause inside the speech goes out cut to 0.2 s, and the quiet around the 
   // The seconds sent for `blocks` blocks of 100 ms.
   const sent = (level, blocks) => {
     let samples = 0;
-    for (let i = 0; i < blocks; i++) for (const part of pause.take(chunk(level), 0.01)) samples += part.length;
+    for (let i = 0; i < blocks; i++) for (const part of pause.take(chunk(level))) samples += part.length;
     return samples / 16000;
   };
   assert.equal(sent(0.001, 3), 0.3, 'before the first word');
@@ -230,6 +230,7 @@ test('a pause inside the speech goes out cut to 0.2 s, and the quiet around the 
   assert.equal(sent(0.3, 1), 0.1, 'the dropped quiet stays dropped');
   assert.equal(sent(0.001, 4), 0.2);
   assert.equal(pause.end().length, 2, 'the quiet after the last word');
+  assert.equal(sent(0.3, 1) + sent(0.01, 6), 0.7, 'a soft stretch over a loud room is not cut');
 });
 
 test('a relay that a newer page took is not opened again', async () => {

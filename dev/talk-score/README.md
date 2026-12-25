@@ -107,6 +107,12 @@ question, the clip as recorded (pause about 330 ms) was whole 17/22; with its qu
 12/12. The page cuts by microphone block, so the pause it sends for this clip is 160-250 ms at 16 of 17 block
 alignments and 315 ms at one; that one, sent to the service, was whole 4/4.
 
+Only near-silence (below 0.005 RMS) is cut. With a level that followed the room's noise, a car's rumble (the set's
+`rumblePcm` at 0.06 and 0.18) made soft syllables count as quiet: over the 21 clips that rule cut most, three sends
+each, it missed 136 words or characters against 90 sent whole. In a quiet room the cut clips missed none (35/35
+whole, as recorded and cut). From about 0.004 RMS of steady room noise up, little or nothing is cut, and the lost
+words after an opener can come back there.
+
 ## The back cases
 
 `b01`–`b25` are routing decisions with an `accept` list of right targets (a session key or `new`); `b26`–`b28` and

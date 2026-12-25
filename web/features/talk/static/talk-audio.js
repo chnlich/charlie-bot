@@ -118,17 +118,13 @@ function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
     }
   }
 
-  // The level under which audio is quiet.
-  const quietBelow = () => Math.max(floor * TALK_SPEECH_RATIO, TALK_MIN_RMS);
-
   return {
-    quietBelow,
     feed(samples, nowMs) {
       let sum = 0;
       for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
       const rms = Math.sqrt(sum / samples.length);
       if (!noiseKnown) learnNoise(rms, samples.length);
-      if (rms < quietBelow()) {
+      if (rms < Math.max(floor * TALK_SPEECH_RATIO, TALK_MIN_RMS)) {
         if (noiseKnown) {
           quietCount += 1;
           floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);

@@ -50,7 +50,6 @@ function createTalkEars(output) {
 
   return {
     speaking: () => speaking,
-    quietBelow: () => detector.quietBelow(),
     // Takes one chunk of 16 kHz samples whose recording ended at `nowMs`. Returns {event, lead}: `event` is 'start', 'end'
     // or null; on 'start', `lead` holds the chunks to send first, this one included; on 'end', `loudAt` is when the
     // speech was last loud.

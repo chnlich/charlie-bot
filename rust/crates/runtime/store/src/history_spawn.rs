@@ -27,6 +27,8 @@ pub(crate) struct HistorySpawnSpec<'a> {
   pub event_index: Option<i64>,
   pub backend: Option<&'a str>,
   pub name_prefix: &'a str,
+  /// The child takes the source's place (elone); false for a copy that stands beside it (clone).
+  pub replaces_source: bool,
 }
 
 pub(crate) struct PreparedHistorySpawn {
@@ -72,7 +74,7 @@ impl Store {
     spawn: &HistorySpawnSpec<'_>,
     left_out: &HashSet<String>,
   ) -> StoreResult<PreparedHistorySpawn> {
-    let HistorySpawnSpec { parent_id, event_index, backend, name_prefix } = *spawn;
+    let HistorySpawnSpec { parent_id, event_index, backend, name_prefix, replaces_source } = *spawn;
     let parent = self.require_session(parent_id).await?;
     let count = self.get_chat_event_count_sync(parent_id)?;
     let end = match event_index {
@@ -102,7 +104,7 @@ impl Store {
     if holds_position {
       meta.task_parent_id = parent.task_parent_id.clone();
       meta.task = parent.task.clone();
-      meta.subtree_prompt_ref = parent.subtree_prompt_ref.clone();
+      meta.subtree_prompt_ref = self.copied_subtree_ref(&parent, &meta.id, replaces_source)?;
       meta.node_prompt_ref = parent.node_prompt_ref.clone();
     }
     let created_event_id = Uuid::new_v4().to_string();

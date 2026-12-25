@@ -23,6 +23,7 @@ fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
   Ok(facts)
 }
 
+use crate::control_events;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;

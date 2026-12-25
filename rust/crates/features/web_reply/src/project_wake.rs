@@ -13,6 +13,9 @@ use crate::handoff::OPEN;
 use crate::pending_wake::{RUNNING, session_metadata, trigger_holds_wake_sync};
 use crate::status_record::{effective_waiting, read_stored};
 
+/// The first line of the message, which the skill `project` matches by its name.
+const HEADER: &str = "project-wake: this work in your project stood still for a day. Skill project, section Run, says how to handle it.";
+
 pub fn register(
   hooks: &mut RuntimeHooks,
   triggers: &Late<TriggerManager>,
@@ -102,7 +105,7 @@ fn report(
       return Ok(None);
     }
   }
-  Ok(Some(report.lines.join("\n")))
+  Ok(Some(format!("{HEADER}\n{}", report.lines.join("\n"))))
 }
 
 impl Report {

@@ -34,6 +34,7 @@ pub mod scan_guard;
 pub mod screenshots;
 pub mod secret_mask;
 pub mod session;
+pub mod session_brief;
 pub mod session_conclusion_backfill;
 #[cfg(test)]
 mod session_conclusion_tests;

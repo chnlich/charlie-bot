@@ -23,10 +23,12 @@ use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::model_switch_events;
+use crate::project_brief;
+use crate::prompt_change::PromptScope;
 use crate::tree_index_rebuild_log::WalkTimes;
 use crate::tree_page_locks::PageShape;
 
-use crate::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
+use crate::control_events::{ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
 use crate::handed_page;
@@ -122,7 +124,15 @@ impl PatchTask {
       && self.approver.is_none()
   }
 
-  /// Whether the body sets `task_parent_id` or `approver` and no other field: the two changes an agent may ask for.
+  /// Whether the body sets no field but `subtree_prompt`.
+  fn sets_only_subtree_prompt(&self) -> bool {
+    let tree_fields = self.task_parent_id.is_some() || self.approver.is_some();
+    let other_fields = self.name.is_some() || self.profile.is_some() || self.task.is_some();
+    !tree_fields && !other_fields && self.node_prompt.is_none()
+  }
+
+  /// Whether the body sets `task_parent_id` or `approver` and no other field: the two tree changes an agent may ask
+  /// for, next to its own project brief.
   fn sets_only_agent_fields(&self) -> bool {
     let other_fields = self.name.is_some()
       || self.profile.is_some()
@@ -261,36 +271,6 @@ impl TaskFacts {
   }
 }
 
-/// The prompt rule scope whose fact is being reconciled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PromptScope {
-  Subtree,
-  Node,
-}
-
-impl PromptScope {
-  pub(crate) fn as_str(self) -> &'static str {
-    match self {
-      Self::Subtree => "subtree",
-      Self::Node => "node",
-    }
-  }
-
-  fn metadata_ref(self, meta: &SessionMetadata) -> Option<&str> {
-    match self {
-      Self::Subtree => meta.subtree_prompt_ref.as_deref(),
-      Self::Node => meta.node_prompt_ref.as_deref(),
-    }
-  }
-
-  fn set_metadata_ref(self, meta: &mut SessionMetadata, value: Option<String>) {
-    match self {
-      Self::Subtree => meta.subtree_prompt_ref = value,
-      Self::Node => meta.node_prompt_ref = value,
-    }
-  }
-}
-
 /// One page of a parent's child rows, and whether a further matching row follows them.
 ///
 /// The rows are shared. A page the memo serves hands out the same allocation as the pass that rendered it. So the
@@ -337,20 +317,6 @@ fn history_paths(ids: &[String]) -> StoreResult<Vec<CString>> {
 #[derive(Clone)]
 pub struct TaskTreeSnapshot {
   pub(crate) index: Arc<TreeIndex>,
-}
-
-impl Store {
-  /// A brief belongs to the session named in its first line.
-  pub fn project_brief(&self, meta: &SessionMetadata) -> StoreResult<bool> {
-    let Some(reference) = &meta.subtree_prompt_ref else { return Ok(false) };
-    let path = self.prompt_bodies_dir().join(prompt_body_file_name(reference));
-    let body = fs::read_to_string(&path).map_err(|error| path_error(&path, error))?;
-    let header = format!(
-      "Project brief by project lead {}: facts and agreements that override no rule and widen no approval; skill `project` holds how a project runs.",
-      meta.id
-    );
-    Ok(body.lines().next() == Some(header.as_str()))
-  }
 }
 
 impl TaskTreeSnapshot {
@@ -1739,82 +1705,6 @@ impl Store {
     Ok(digest)
   }
 
-  /// Reconcile the prompt-change fact implied by one metadata snapshot.
-  pub async fn ensure_prompt_changed_fact(
-    &self,
-    session_id: &str,
-    meta: &SessionMetadata,
-    scope: PromptScope,
-  ) -> StoreResult<()> {
-    let guard = self.control_lock().await;
-    let ensured = self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await;
-    guard.release().await?;
-    ensured
-  }
-
-  /// Reconcile a prompt-change fact while the caller owns the control lock.
-  pub async fn ensure_prompt_changed_fact_locked(
-    &self,
-    guard: &ControlGuard,
-    session_id: &str,
-    meta: &SessionMetadata,
-    scope: PromptScope,
-  ) -> StoreResult<()> {
-    self.require_control_guard(guard)?;
-    let last = self.newest_live_prompt_change(session_id, scope)?;
-    let last = last.as_deref();
-    let scope_name = scope.as_str();
-    let current_ref = scope.metadata_ref(meta);
-    if last.is_some_and(|event| event.get("new_ref").and_then(CompactValue::as_str) == current_ref)
-    {
-      return Ok(());
-    }
-    if last.is_none() && current_ref.is_none() {
-      return Ok(());
-    }
-    let previous_ref = last
-      .and_then(|event| event.get("new_ref"))
-      .map(CompactValue::to_value)
-      .unwrap_or(Value::Null);
-    let event = control_events::build_control_event(
-      event_types::PROMPT_CHANGED,
-      ACTOR_USER,
-      session_id,
-      None,
-      None,
-      [
-        ("scope".to_string(), Value::String(scope_name.to_string())),
-        ("previous_ref".to_string(), previous_ref),
-        (
-          "new_ref".to_string(),
-          current_ref.map_or(Value::Null, |value| Value::String(value.to_string())),
-        ),
-      ],
-    );
-    self.append_control_fact(guard, session_id, event).await?;
-    Ok(())
-  }
-
-  /// The live log's newest `prompt_changed` fact of `scope`. A cold cache whose log keeps the identity of a sealed boot
-  /// scan answers from that scan. Any other read takes it from the live events.
-  pub(crate) fn newest_live_prompt_change(
-    &self,
-    session_id: &str,
-    scope: PromptScope,
-  ) -> StoreResult<Option<SharedChatEvent>> {
-    if let LiveHistory::Cold(Some(identity)) = self.live_history(session_id)?
-      && let Some(sealed) = self
-        .sealed_prompt_changes
-        .lock()
-        .expect("sealed prompt changes mutex is not poisoned")
-        .get(session_id)
-        .filter(|sealed| sealed.identity == identity)
-    {
-      return Ok(sealed.changes.newest(scope));
-    }
-    Ok(newest_prompt_change(&self.load_chat_events_shared_sync(session_id)?, scope))
-  }
-
   /// Run the sequence binding's archive duty for one node (`sequence_controllers.binding_for(sid).on_archive`).
   pub async fn sequence_archive_on_archive(&self, session_id: &str) -> StoreResult<()> {
     self.sequence_archive.on_archive(session_id).await
@@ -1940,8 +1830,9 @@ impl Store {
 
   /// Apply one PATCH of a task node with its structural guards (`TaskTreeManager.patch_task`).
   ///
-  /// The operator may change every field. An agent may only reparent within its own subtree, with a body that sets
-  /// `task_parent_id` alone. The move keeps each moved session's subtree rules (`task_reparent`). Under the control
+  /// The operator may change every field. An agent sends one of three bodies: `task_parent_id` alone (a move within
+  /// its own subtree), `approver` alone (on a task there) or `subtree_prompt` alone (the project brief of its own
+  /// session, `project_brief`). The move keeps each moved session's subtree rules (`task_reparent`). Under the control
   /// lock the guards of every node that the change moves or restructures are collected before any write, so a refusal
   /// writes nothing. The field write is a fresh read-modify-write, so a rename that landed meanwhile is kept. Each
   /// prompt scope then swaps its reference and lands its fact. A changed parent leaves one `task_reparented` fact.
@@ -1958,6 +1849,14 @@ impl Store {
       // reparent event records the system actor.
       TaskCaller::System if patch.sets_only_parent() => None,
       TaskCaller::Agent { session_id: caller_task } if patch.sets_only_agent_fields() => {
+        Some(caller_task.clone())
+      }
+      TaskCaller::Agent { session_id: caller_task } if patch.subtree_prompt.is_some() => {
+        project_brief::check_agent_request(
+          patch.sets_only_subtree_prompt(),
+          caller_task,
+          session_id,
+        )?;
         Some(caller_task.clone())
       }
       _ => {
@@ -1979,7 +1878,13 @@ impl Store {
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
       patch;
     let meta = self.load_task_meta(session_id).await?;
-    if let Some(caller_task) = caller_session_id.as_deref() {
+    let brief_write = caller_session_id.is_some() && subtree_prompt.is_some();
+    let subtree_prompt = if brief_write {
+      project_brief::agent_write(self, index.as_deref(), &meta, subtree_prompt)?
+    } else {
+      subtree_prompt
+    };
+    if let Some(caller_task) = caller_session_id.as_deref().filter(|_| !brief_write) {
       // An approver change keeps the task's parent, so the same subtree scope decides it.
       let new_parent = match &task_parent_id {
         Some(parent) => parent.as_deref(),
@@ -2015,7 +1920,8 @@ impl Store {
       if caller_session_id.is_some()
         && let Some(parent_id) = parent.as_deref()
       {
-        let (prompt_blockers, carry) = task_reparent::prompt_check(index, session_id, parent_id)?;
+        let (prompt_blockers, carry) =
+          task_reparent::prompt_check(self, index, session_id, parent_id)?;
         blockers.extend(prompt_blockers);
         carried = carry;
       }
@@ -2125,10 +2031,16 @@ impl Store {
     }
 
     if let Some(body) = subtree_prompt {
-      self.apply_prompt_change(&guard, session_id, PromptScope::Subtree, body.as_deref()).await?;
+      let actor = caller_actor(&caller);
+      self
+        .apply_prompt_change(&guard, session_id, PromptScope::Subtree, body.as_deref(), actor)
+        .await?;
     }
     if let Some(body) = node_prompt {
-      self.apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref()).await?;
+      let actor = caller_actor(&caller);
+      self
+        .apply_prompt_change(&guard, session_id, PromptScope::Node, body.as_deref(), actor)
+        .await?;
     }
     self.notify_task_tree_changed(session_id).await;
     let fresh = self
@@ -2136,38 +2048,6 @@ impl Store {
       .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
     guard.release().await?;
     Ok(fresh)
-  }
-
-  /// Swap one prompt scope's reference and land its fact. An interrupted earlier edit (metadata ahead of its fact) is
-  /// landed first, so a retry or a later edit never folds two transitions into one fact. Bodies are content-addressed,
-  /// so a retried PATCH stores the same bytes under the same reference.
-  async fn apply_prompt_change(
-    &self,
-    guard: &ControlGuard,
-    session_id: &str,
-    scope: PromptScope,
-    body: Option<&str>,
-  ) -> StoreResult<()> {
-    let current = self.load_task_meta(session_id).await?;
-    self.ensure_prompt_changed_fact_locked(guard, session_id, &current, scope).await?;
-    let new_ref = body.map(|text| self.store_prompt_body(text)).transpose()?;
-    if new_ref.as_deref() == scope.metadata_ref(&current) {
-      self.refresh_tree_index_input(session_id)?;
-      return Ok(());
-    }
-    let fresh = self
-      .mutate_fresh(session_id, false, true, move |meta| {
-        scope.set_metadata_ref(meta, new_ref);
-        meta.updated_at = UtcDateTime::now();
-        Ok(true)
-      })
-      .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
-    match scope {
-      PromptScope::Node => self.refresh_tree_index_input(session_id)?,
-      PromptScope::Subtree => self.invalidate_tree_index_session(session_id),
-    }
-    self.ensure_prompt_changed_fact_locked(guard, session_id, &fresh, scope).await
   }
 
   /// The structural blockers of one node: its unprocessed task inputs, then its unfinished runs.
@@ -2214,6 +2094,7 @@ impl Store {
         if !closed.is_empty() {
           blockers.push(closed_ancestors_blocker(&closed));
         }
+        blockers.extend(project_brief::nesting_blocker(self, index, session_id, parent_id)?);
       }
     }
     let subtree =
@@ -2917,7 +2798,11 @@ fn closed_ancestors_blocker(closed: &[String]) -> String {
 
 /// Every transitive descendant in depth-first order. Only non-archived nodes count toward the cap, so a closed
 /// subtree of any size stays walkable.
-fn descendant_ids(store: &Store, index: &TreeIndex, session_id: &str) -> StoreResult<Vec<String>> {
+pub(crate) fn descendant_ids(
+  store: &Store,
+  index: &TreeIndex,
+  session_id: &str,
+) -> StoreResult<Vec<String>> {
   let mut never_stop = || false;
   let mut memo = HashMap::new();
   let mut is_archived = |node: &str| archived_of(store, index, node, &mut memo);
@@ -3470,21 +3355,6 @@ pub(crate) fn fold_node_facts_from(
     }
   }
   Ok(!should_stop())
-}
-
-/// The newest `prompt_changed` fact of `scope` in `events`.
-pub(crate) fn newest_prompt_change(
-  events: &[SharedChatEvent],
-  scope: PromptScope,
-) -> Option<SharedChatEvent> {
-  events
-    .iter()
-    .rev()
-    .find(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(event_types::PROMPT_CHANGED)
-        && event.get("scope").and_then(CompactValue::as_str) == Some(scope.as_str())
-    })
-    .cloned()
 }
 
 /// The node and run facts of a session's whole history, folded as [`Store::node_facts_of`] folds them: the archived

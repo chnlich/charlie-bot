@@ -990,6 +990,30 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_project_brief_reaches_its_session_and_every_session_below() {
+  let harness = Harness::new();
+  let lead = harness.node("lead", None, TaskProfile::Manager, None, "Lead").await;
+  let team = harness.node("team", Some(&lead.id), TaskProfile::Manager, None, "Team").await;
+  let task = worker_task("leaf goal", Some("/tmp/repo-leaf"));
+  let leaf = harness.node("leaf", Some(&team.id), TaskProfile::Worker, Some(task), "Leaf").await;
+  let write =
+    PatchTask { subtree_prompt: Some(Some("ship on Fridays".to_string())), ..PatchTask::default() };
+
+  harness
+    .store
+    .patch_task(&lead.id, write, TaskCaller::Agent { session_id: lead.id.clone() }, &NoGuards)
+    .await
+    .expect("the brief is written");
+
+  let expected = format!("Project brief by project lead {}:", lead.id);
+  for (id, kind) in [(&lead.id, "manager_turn"), (&team.id, "manager_turn"), (&leaf.id, "work")] {
+    let text = harness.snapshot_for(id, kind).await.instructions_text();
+    assert!(text.contains(&expected) && text.contains("ship on Fridays"), "{id}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn manager_prompt_fills_every_token() {
   let harness = Harness::new();
   let root = harness.node("root", None, TaskProfile::Manager, None, "Root").await;

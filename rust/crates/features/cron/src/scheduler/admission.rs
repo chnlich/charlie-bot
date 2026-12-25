@@ -57,7 +57,7 @@ impl CronScheduler {
           let decided_at = isoformat_text(&now.with_timezone(&task.timezone.parse::<Tz>()?))?;
           fire_log::dispatched(&task.name, firing, &decided_at, false, &decision, delay)?;
         }
-        self.record_bound_fire(session, task, now, Some("delivered")).await?;
+        self.record_bound_fire(session, task, now, "delivered").await?;
       }
       Err(unreadable) => {
         self
@@ -94,11 +94,11 @@ impl CronScheduler {
       AdmittedOccurrence::PromptInput => {
         let decision = self.tasks.dispatch.dispatch_pending(&session.id).await?;
         fire_log::dispatched(&task.name, due, &decided_at, false, &decision, &delay)?;
-        self.record_bound_fire(session, task, now, Some("delivered")).await?;
+        self.record_bound_fire(session, task, now, "delivered").await?;
       }
       AdmittedOccurrence::StepZeroStarted => {
         fire_log::delivered(&task.name, due, &decided_at, false, &delay);
-        self.record_bound_fire(session, task, now, None).await?;
+        self.record_bound_fire(session, task, now, "delivered").await?;
       }
       AdmittedOccurrence::StepZeroUnlaunched { leaf_id, run_id } => {
         fire_log::refused(&task.name, due, &decided_at, UNLAUNCHED_STEP_ZERO_ERROR);
@@ -113,7 +113,7 @@ impl CronScheduler {
           .completion
           .archive_unsuccessful_worker(&leaf_id, &run_id, RunOutcomeKind::Failed.as_str())
           .await?;
-        self.record_bound_fire(session, task, now, Some("failed")).await?;
+        self.record_bound_fire(session, task, now, "failed").await?;
       }
     }
     Ok(())

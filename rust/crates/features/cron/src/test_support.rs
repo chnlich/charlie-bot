@@ -37,6 +37,9 @@ use tokio::sync::Notify;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
 
+mod owner_dm;
+pub(crate) use owner_dm::{OWNER_DM_FAILS_FILE, owner_dms};
+
 static SLOW_HANDLER_STARTED: OnceLock<Notify> = OnceLock::new();
 static SLOW_HANDLER_RELEASE: OnceLock<Notify> = OnceLock::new();
 /// The release of `blocking_synthetic_handler`, which no other test waits on.
@@ -297,6 +300,7 @@ fn feature_context_at(
   registry
     .install_package("test.cron_handlers", register_test_handler)
     .expect("handler registration");
+  registry.install_package("test.owner_dm", owner_dm::register).expect("owner DM registration");
   registry
     .install_package("test.cron_backend", register_test_backend)
     .expect("backend registration");

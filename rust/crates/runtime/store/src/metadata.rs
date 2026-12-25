@@ -63,7 +63,8 @@ pub const LAST_SCHEDULED_RUN: &str = "last_scheduled_run";
 /// scheduled run.
 pub const LAST_SCHEDULED_CRON: &str = "last_scheduled_cron";
 /// The key, in a task's entry of `TASK_SCHEDULE_SLOTS`, holding the status of the task's last fire: `delivered` when
-/// the fire admitted its input into the bound session, or the outcome its skip, failure, handler or run recorded.
+/// the fire admitted its input into the bound session or started its steps run, or the outcome its skip, failure or
+/// handler recorded.
 pub const LAST_RUN_STATUS: &str = "last_run_status";
 /// The cron slot's fields, in registration order. The cron feature registers them, and the store reads them when it
 /// rebinds a scheduled binding.

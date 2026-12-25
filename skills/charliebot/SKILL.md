@@ -317,8 +317,9 @@ since other sessions change it.
   decides whether and when to run it with `charliebot delegate --bound-task <name>`. `steps` run in order, each after
   the previous exits 0, and report once. `handler` posts its result.
 - A handler's last-run status reads `running` while it runs. A run cut off by a crash of the server or host is marked
-  `failed` at the next start, with an error in the bound session, and is not run again. An orderly stop puts a scheduled
-  run back, so the next start runs it once. A `steps` fire that finds no free model is marked `failed`.
+  `failed` at the next start, with an error in the bound session, which turns unread, and is not run again; a cut
+  `backup` run also sends the host owner a DM. An orderly stop puts a scheduled run back, so the next start runs it
+  once. A `steps` fire that finds no free model is marked `failed`, and one that starts is marked `delivered`.
 - The bound session's backend runs the task, except a `steps` entry that names its own `backend`; both steps of a
   `distinct_backend_from` pair name one. Set the session's with `POST /api/sessions/{id}/backend`.
 - Slack auto-reply: `handler: slack_auto_reply`, `cron: "* * * * *"`, a bound `session_id`, no `mode`. `enabled` is its

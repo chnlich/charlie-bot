@@ -1665,8 +1665,16 @@ async fn a_steps_task_launches_its_first_step_prompt_in_either_launch_path() {
       },
     ]);
 
+    seed_task_slot(&features, &node.id, &task.name, json!({LAST_RUN_STATUS: "failed"})).await;
+
     let (leaf_id, run) = fire_and_launch(&tasks, task, scheduled).await;
 
+    let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+    assert_eq!(
+      task_slot(&meta, "synthetic-step-launch-task", LAST_RUN_STATUS),
+      Some(json!("delivered")),
+      "scheduled = {scheduled}"
+    );
     assert_eq!(run.kind, RunKind::ScheduledStep, "scheduled = {scheduled}");
     assert_eq!(run.sequence_ref.as_ref().map(|sequence| sequence.position), Some(0));
     assert_eq!(run.worktree_path, None);

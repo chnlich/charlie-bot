@@ -7,7 +7,9 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::usage::{DEFAULT_ACCOUNT_LABEL, FetchOutcome, QuotaAccount};
+use charliebot_services::usage::{
+  DEFAULT_ACCOUNT_LABEL, FetchOutcome, PANEL_WINDOWS, QuotaAccount,
+};
 use futures_util::future::BoxFuture;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Map, Value};
@@ -32,6 +34,11 @@ pub trait QuotaRound: Send + Sync + 'static {
     Box::pin(async move {
       Ok(self.fetch_round().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading))
     })
+  }
+
+  /// `QuotaAccount::restore`. The default keeps nothing.
+  fn restore(&self, _entry: &Map<String, Value>) -> anyhow::Result<()> {
+    Ok(())
   }
 
   /// Whether a round is followed by the pace gap. The default is true.
@@ -79,6 +86,10 @@ impl<R: QuotaRound> QuotaAccount for PanelAccount<R> {
     self.0.fetch_outcome()
   }
 
+  fn restore(&self, entry: &Map<String, Value>) -> anyhow::Result<()> {
+    self.0.restore(entry)
+  }
+
   fn needs_pace_gap(&self) -> bool {
     self.0.needs_pace_gap()
   }
@@ -90,6 +101,15 @@ impl<R: QuotaRound> QuotaAccount for PanelAccount<R> {
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     self.0.annotate(entry, now)
   }
+}
+
+/// Refuses a stored entry without a window list, which a pool reader of a restored reading requires.
+pub fn ensure_windows(entry: &Map<String, Value>) -> anyhow::Result<()> {
+  anyhow::ensure!(
+    entry.get(PANEL_WINDOWS).is_some_and(Value::is_array),
+    "the stored reading has no window list"
+  );
+  Ok(())
 }
 
 /// What a round-based account keeps between rounds: the message of its last failed round, and its reading.

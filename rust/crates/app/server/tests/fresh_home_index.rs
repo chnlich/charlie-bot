@@ -161,6 +161,48 @@ fn an_unreadable_usage_ledger_hides_the_strip_and_the_page_still_renders() {
   }
 }
 
+#[test]
+#[ignore = "integration"]
+fn stored_quota_readings_are_on_the_first_page_and_the_first_api_answer() {
+  let (root, home, log) = new_home("stored-readings");
+  write_session(&home, "sess-stored");
+  let now = charliebot_core::utc_datetime::UtcDateTime::now().to_str();
+  let reading = |provider: &str| {
+    json!({"provider": provider, "account": "main", "fetched_at": now, "windows": [
+      {"window_minutes": 300, "utilization": 11.0, "resets_at": "2999-01-01T00:00:00Z"},
+      {"window_minutes": 10080, "utilization": 0.0, "resets_at": "2999-01-01T00:00:00Z"},
+    ]})
+  };
+  fs::create_dir_all(home.join("state")).expect("the state directory is created");
+  fs::write(
+    home.join("state/quota_readings.json"),
+    json!({"claude:main": reading("claude"), "codex:main": reading("codex")}).to_string(),
+  )
+  .expect("the stored readings are written");
+  let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
+  let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let server = Server::start_with_backends(
+    root.path(),
+    &home,
+    &log,
+    &server_bin,
+    &repo_root,
+    &[],
+    FRESH_BACKENDS,
+  );
+
+  let (status, page) = get(&server, "/");
+  assert_eq!(status, 200);
+  let (status, body) = get(&server, "/api/ext-usage");
+  assert_eq!(status, 200);
+  let body: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+  for key in ["claude:main", "codex:main"] {
+    assert_eq!(body["providers"][key]["windows"][0]["utilization"], 11.0, "{body}");
+  }
+  assert_eq!(body["quota"]["percent"], 89, "{body}");
+  assert!(page.contains("\"utilization\":11.0"), "the first page carries the stored reading");
+}
+
 /// Copies the tree at `from` to `to`, creating each directory on the way.
 fn copy_tree(from: &Path, to: &Path) {
   fs::create_dir_all(to).expect("the copied directory is created");

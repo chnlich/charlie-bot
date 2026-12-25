@@ -509,6 +509,12 @@ impl QuotaRound for ClaudeQuotaAccount {
     Box::pin(self.read_round())
   }
 
+  /// The pool ranks logins by this reading, so a stored one enters where a fetched one does.
+  fn restore(&self, entry: &Map<String, Value>) -> anyhow::Result<()> {
+    claude_accounts::observe_usage_panel(&self.state, &self.label, &Value::Object(entry.clone()));
+    Ok(())
+  }
+
   /// A backing-off login is skipped: its read would return nothing and its round waits no pace gap.
   fn fetch_outcome(&self) -> BoxFuture<'_, anyhow::Result<FetchOutcome>> {
     Box::pin(async move {

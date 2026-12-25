@@ -23,6 +23,7 @@ mod page_snapshot;
 mod page_snapshot_service;
 mod poller;
 mod quota_line;
+mod quota_store;
 mod rebuild;
 mod record_id;
 mod run_calls;

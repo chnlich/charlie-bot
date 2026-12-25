@@ -1,21 +1,24 @@
 //! The `ext_usage` service: the
 //! poll loop runs for the server's lifetime, and the server's own config, registry and store feed each round.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use charliebot_core::home::quota_readings_path;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_names;
 use charliebot_services::service_task::cancel_and_wait;
-use charliebot_services::usage::QuotaAccount;
+use charliebot_services::usage::{POLL_ERROR_EVENT, QuotaAccount};
 use charliebot_store::SIDEBAR_CHANNEL;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::task::JoinHandle;
 
-use crate::ext_usage::{PollHost, panel_handle, poll_loop};
+use crate::ext_usage::{PollHost, Resumed, panel_handle, poll_loop, resume};
+use crate::quota_store;
 
 /// The service's one loop task. Starting creates it, and stopping cancels and drains it.
 #[derive(Default)]
@@ -34,9 +37,22 @@ impl Service for ExtUsagePoller {
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let host: Arc<dyn PollHost> = Arc::new(ServerHost(ctx.features));
+      let cfg = ctx.features.config.get().context("loading config.yaml for the quota panel")?;
+      let readings_path = quota_readings_path(&cfg.charliebot_home);
+      let host = Arc::new(ServerHost { features: ctx.features, readings_path });
+      // The stored readings are in the panel before this returns, and so before the port opens. A file that cannot be
+      // read is logged and left for the next write to replace.
+      let panel = panel_handle();
+      let resumed = match quota_store::open(&host.readings_path) {
+        Ok(Some(stored)) => resume(&panel, host.as_ref(), stored),
+        Ok(None) => Resumed::fresh(),
+        Err(error) => {
+          tracing::error!(error = %format!("{error:#}"), "{}", POLL_ERROR_EVENT);
+          Resumed::fresh()
+        }
+      };
       *self.task.lock().expect("the poller task lock is never poisoned") =
-        Some(tokio::spawn(poll_loop(panel_handle(), host)));
+        Some(tokio::spawn(poll_loop(panel, host, resumed)));
       tracing::info!("ext_usage_poller_started");
       Ok(())
     })
@@ -55,13 +71,17 @@ impl Service for ExtUsagePoller {
   }
 }
 
-/// The loop's host in the server: the accounts of the live config, the server clock, and the sidebar channel.
-struct ServerHost(Arc<FeatureContext>);
+/// The loop's host in the server: the accounts of the live config, the server clock, the sidebar channel and the
+/// stored readings.
+struct ServerHost {
+  features: Arc<FeatureContext>,
+  readings_path: PathBuf,
+}
 
 impl PollHost for ServerHost {
   fn quota_accounts(&self) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    let cfg = self.0.config.get().context("loading config.yaml for the quota panel")?;
-    self.0.hooks.quota_accounts(&cfg)
+    let cfg = self.features.config.get().context("loading config.yaml for the quota panel")?;
+    self.features.hooks.quota_accounts(&cfg)
   }
 
   fn now(&self) -> UtcDateTime {
@@ -70,9 +90,13 @@ impl PollHost for ServerHost {
 
   fn broadcast_sidebar(&self, frame: Value) -> BoxFuture<'_, anyhow::Result<()>> {
     Box::pin(async move {
-      self.0.store.broadcast(SIDEBAR_CHANNEL, frame).await?;
+      self.features.store.broadcast(SIDEBAR_CHANNEL, frame).await?;
       Ok(())
     })
+  }
+
+  fn store_readings(&self, readings: &Map<String, Value>) -> anyhow::Result<()> {
+    quota_store::save(&self.readings_path, readings)
   }
 }
 

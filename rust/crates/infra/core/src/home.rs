@@ -262,6 +262,9 @@ pub const QUOTA_LEDGER_FILE_NAME: &str = "quota_ledger.json";
 /// The run records a release switch's live-run scans read as ended, which its later scans do not read again.
 pub const SWITCH_ENDED_RUNS_FILE_NAME: &str = "switch_ended_runs";
 
+/// The quota panel's last reading of each account, keyed `<provider>:<label>`, so that the readings outlive a restart.
+pub const QUOTA_READINGS_FILE_NAME: &str = "quota_readings.json";
+
 /// The home's `state` directory.
 pub fn state_dir(home: &Path) -> PathBuf {
   home.join(STATE_DIR_NAME)
@@ -295,6 +298,11 @@ pub fn switch_ended_runs_path(home: &Path) -> PathBuf {
 /// The persisted quota ledger.
 pub fn quota_ledger_path(home: &Path) -> PathBuf {
   state_dir(home).join(QUOTA_LEDGER_FILE_NAME)
+}
+
+/// The quota panel's stored readings.
+pub fn quota_readings_path(home: &Path) -> PathBuf {
+  state_dir(home).join(QUOTA_READINGS_FILE_NAME)
 }
 
 /// The must-schedule record: the JSON array of must-be-scheduled handlers that a cron file named at an earlier server

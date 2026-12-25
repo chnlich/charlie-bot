@@ -189,7 +189,10 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::drivers::claude_code::usage_quota::{ClaudeQuotaAccount, QuotaHttp};
+  use crate::shared::quota::QuotaRound;
   use crate::shared::test_support::at;
+  use charliebot_agents::quota_ledger::QuotaLedger;
 
   /// Loads a config with `options` as its `backends.options` entries and `accounts_yaml` as its `accounts:` section.
   fn load(options: &str, accounts_yaml: &str) -> Result<CharlieBotConfig, ConfigError> {
@@ -424,6 +427,43 @@ accounts:
     };
     assert_eq!(sampled_at("fable"), Some(at("2026-12-04T10:00:00Z")));
     assert_eq!(sampled_at("haiku"), Some(now), "the event restates every window of this family");
+  }
+
+  #[test]
+  fn a_restored_reading_serves_the_pool_with_its_sample_time_and_a_newer_event_wins() {
+    let (main, ext) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cfg = config(&accounts_yaml(main.path(), ext.path()));
+    let (provider, state) = provider();
+    let account = ClaudeQuotaAccount::new(
+      "main",
+      main.path().join(".credentials.json"),
+      Arc::clone(&state),
+      Arc::new(QuotaLedger::open(main.path())),
+      Arc::new(QuotaHttp::from_process().unwrap()),
+    );
+    let stored = json!({
+      "fetched_at": "2026-12-04T09:00:00Z",
+      "windows": [{"utilization": 40.0, "window_minutes": 10080, "resets_at": "2026-12-10T00:00:00Z"}]
+    });
+    account.restore(stored.as_object().unwrap()).unwrap();
+
+    let fable = cfg.get_backend_option("fable").unwrap();
+    let now = at("2026-12-04T10:05:00Z");
+    let reading = provider.read_usage(&cfg, fable, "main", now).unwrap().unwrap();
+    assert_eq!(reading.sampled_at, Some(at("2026-12-04T09:00:00Z")));
+    assert!((reading.windows[0].utilization - 0.40).abs() < 1e-12);
+    let mut shown = stored.as_object().unwrap().clone();
+    account.annotate(&mut shown, now).unwrap();
+    assert_eq!(shown["stale_reason"], "stale");
+
+    claude_accounts::observe_rate_limit(
+      &state,
+      "main",
+      &json!({"unifiedWindows": {"seven_day": {"utilization": 0.70}}}),
+      Some(now),
+    );
+    let reading = provider.read_usage(&cfg, fable, "main", now).unwrap().unwrap();
+    assert!((reading.windows[0].utilization - 0.70).abs() < 1e-12);
   }
 
   #[test]

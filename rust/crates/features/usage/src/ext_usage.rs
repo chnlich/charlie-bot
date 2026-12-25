@@ -1,24 +1,22 @@
 //! The quota panel's cache and poll loop. The loop fetches one account per round-gap
 //! sleep, in registration order. Each fetch rewrites that account's entry and broadcasts the whole panel on the sidebar
-//! channel.
+//! channel. [`restart`] carries the readings over a restart.
 
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use charliebot_services::usage::{
-  FetchOutcome, PANEL_BAR_TONE, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_PROVIDER_LABEL,
-  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOWS, POLL_ERROR_EVENT, QuotaAccount, bar_tone,
-};
-use charliebot_store::metadata::UtcDateTime;
-use futures_util::future::BoxFuture;
+use charliebot_services::usage::{FetchOutcome, POLL_ERROR_EVENT};
 use serde_json::{Map, Value, json};
-use tokio::sync::Notify;
 
 use crate::quota_line;
 
-/// The sleep after each paced fetch, and the sleep of a round that fetched nothing or had no accounts.
-pub const EXT_USAGE_ROUND_GAP: Duration = Duration::from_secs(60);
+mod panel;
+mod restart;
+use panel::cache_key;
+pub use panel::{EXT_USAGE_ROUND_GAP, Panel, PollHost};
+use restart::store_changes;
+pub use restart::{Resumed, resume};
+
 /// The wait between a live change and its broadcast. Changes inside the wait share one broadcast.
 const CHANGE_BROADCAST_DEBOUNCE: Duration = Duration::from_secs(2);
 
@@ -35,165 +33,21 @@ pub fn panel() -> &'static Panel {
   &PANEL
 }
 
-/// What one round reads from outside the loop: the accounts the live config derives, the clock that judges expiry, and
-/// the sidebar broadcast.
-pub trait PollHost: Send + Sync {
-  /// The quota accounts of the live config, in panel order.
-  fn quota_accounts(&self) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>>;
-  /// The time an emit judges expiry at.
-  fn now(&self) -> UtcDateTime;
-  /// A frame on the sidebar channel.
-  fn broadcast_sidebar(&self, frame: Value) -> BoxFuture<'_, anyhow::Result<()>>;
-}
-
-/// The cache of entries keyed `<provider>:<label>`, and the accounts of the latest round.
-#[derive(Default)]
-pub struct Panel {
-  state: Mutex<PanelState>,
-  /// Signalled at each round's start, when the accounts (and so the change notifiers) may have changed.
-  accounts_listed: Notify,
-}
-
-#[derive(Default)]
-struct PanelState {
-  /// Entries in the latest round's account order, which is the order of the broadcast and of the route body.
-  cached: Map<String, Value>,
-  /// The latest round's accounts by cache key. Every cached key has one.
-  accounts: HashMap<String, Arc<dyn QuotaAccount>>,
-}
-
-impl Panel {
-  fn lock(&self) -> MutexGuard<'_, PanelState> {
-    self.state.lock().expect("the panel lock is never poisoned")
-  }
-
-  /// The start of one round: the round's accounts adopted, and the cache rebuilt in derivation order. Each kept account
-  /// keeps its entry, a pending marker is seeded for each account not yet read, and the entries of dropped accounts
-  /// are pruned.
-  pub(crate) fn begin_round(&self, cycle: &[Arc<dyn QuotaAccount>]) {
-    let mut state = self.lock();
-    let PanelState { cached, accounts } = &mut *state;
-    *accounts =
-      cycle.iter().map(|account| (cache_key(account.as_ref()), Arc::clone(account))).collect();
-    let mut previous = std::mem::take(cached);
-    for account in cycle {
-      let key = cache_key(account.as_ref());
-      let entry = previous.remove(&key).unwrap_or_else(
-        || json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "pending": true}),
-      );
-      cached.entry(key).or_insert(entry);
-    }
-    drop(state);
-    // A stored permit, not a notification to current waiters: the change loop may not be waiting at this instant.
-    self.accounts_listed.notify_one();
-  }
-
-  /// One fetch's outcome, written into the panel. A reading replaces the entry. A failed fetch (`None`) keeps a real
-  /// reading, and otherwise writes the error entry. The live fields are not stored: [`Panel::annotated`] adds them.
-  pub(crate) fn record_fetch(
-    &self,
-    account: &dyn QuotaAccount,
-    reading: Option<Map<String, Value>>,
-  ) {
-    let key = cache_key(account);
-    let mut state = self.lock();
-    let cached = &mut state.cached;
-    match reading {
-      Some(mut reading) => {
-        reading.insert("account".to_string(), Value::String(account.label().to_string()));
-        cached.insert(key, Value::Object(reading));
-      }
-      None => {
-        let keeps_reading = cached.get(&key).and_then(Value::as_object).is_some_and(|previous| {
-          !previous.contains_key("error") && !previous.contains_key("pending")
-        });
-        if !keeps_reading {
-          cached.insert(
-            key,
-            json!({PANEL_PROVIDER: account.provider(), "account": account.label(), "error": account.last_error()}),
-          );
-        }
-      }
-    }
-  }
-
-  /// The entries as one emit shows them at `now`. Each emitted copy is annotated by its account, then gets the bar tone
-  /// of each live window and its provider's display label. Nothing is written back into the cache.
-  pub fn annotated(&self, now: UtcDateTime) -> anyhow::Result<Map<String, Value>> {
-    let state = self.lock();
-    state
-      .cached
-      .iter()
-      .map(|(key, entry)| {
-        let account = state.accounts.get(key).expect("every cached key has its round's account");
-        let mut marked = entry.as_object().expect("a cache entry is an object").clone();
-        account.annotate(&mut marked, now)?;
-        mark_bar_tones(&mut marked, now);
-        marked.insert(
-          PANEL_PROVIDER_LABEL.to_string(),
-          Value::String(account.provider_label().to_string()),
-        );
-        Ok((key.clone(), Value::Object(marked)))
-      })
-      .collect()
-  }
-
-  /// The change notifiers of the latest round's accounts, each shared notifier once.
-  fn change_notifiers(&self) -> Vec<Arc<Notify>> {
-    let state = self.lock();
-    let mut notifiers: Vec<Arc<Notify>> = Vec::new();
-    for notifier in state.accounts.values().filter_map(|account| account.change_notifier()) {
-      if !notifiers.iter().any(|known| Arc::ptr_eq(known, &notifier)) {
-        notifiers.push(notifier);
-      }
-    }
-    notifiers
-  }
-
-  fn cache_keys(&self) -> Vec<String> {
-    self.lock().cached.keys().cloned().collect()
-  }
-}
-
-/// Sets `bar_tone` on each window of an emitted entry that carries a number and has not expired, judged at `now`.
-fn mark_bar_tones(entry: &mut Map<String, Value>, now: UtcDateTime) {
-  let Some(Value::Array(windows)) = entry.get_mut(PANEL_WINDOWS) else {
-    return;
-  };
-  for window in windows.iter_mut().filter_map(Value::as_object_mut) {
-    if window.get(PANEL_EXPIRED) == Some(&Value::Bool(true)) {
-      continue;
-    }
-    let Some(utilization) = window.get(PANEL_UTILIZATION).and_then(Value::as_f64) else {
-      continue;
-    };
-    let resets_at = window
-      .get(PANEL_RESETS_AT)
-      .and_then(Value::as_str)
-      .and_then(|text| UtcDateTime::parse(text).ok())
-      .map(UtcDateTime::into_inner);
-    let tone = bar_tone(utilization, resets_at, now.into_inner());
-    window.insert(PANEL_BAR_TONE.to_string(), json!(tone.as_str()));
-  }
-}
-
-fn cache_key(account: &dyn QuotaAccount) -> String {
-  format!("{}:{}", account.provider(), account.label())
-}
-
 /// The poll loop, for its whole life: the rounds, and the debounced broadcasts of live changes. Both branches loop
 /// forever, so the loop ends only when its task is cancelled, which drops both at once.
-pub async fn poll_loop(panel: Arc<Panel>, host: Arc<dyn PollHost>) {
+pub async fn poll_loop(panel: Arc<Panel>, host: Arc<dyn PollHost>, resumed: Resumed) {
   tokio::select! {
-    () = poll_rounds(&panel, host.as_ref()) => {}
+    () = poll_rounds(&panel, host.as_ref(), resumed) => {}
     () = change_broadcasts(&panel, host.as_ref()) => {}
   }
 }
 
 /// The rounds. A round that fails logs once, then sleeps one round gap before the next round.
-async fn poll_rounds(panel: &Panel, host: &dyn PollHost) {
+async fn poll_rounds(panel: &Panel, host: &dyn PollHost, resumed: Resumed) {
+  let Resumed { mut stored, first_wait } = resumed;
+  tokio::time::sleep(first_wait).await;
   loop {
-    if let Err(error) = poll_round(panel, host).await {
+    if let Err(error) = poll_round(panel, host, &mut stored).await {
       tracing::error!(error = %format!("{error:#}"), "{}", POLL_ERROR_EVENT);
       tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
     }
@@ -203,15 +57,21 @@ async fn poll_rounds(panel: &Panel, host: &dyn PollHost) {
 /// One round: the accounts are derived once, then each is fetched and broadcast in turn. A skipped account is neither
 /// broadcast nor paced. A round that paces no account still waits one round gap, so that a round of skipped or local
 /// accounts does not spin.
-async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
+async fn poll_round(
+  panel: &Panel,
+  host: &dyn PollHost,
+  stored: &mut Map<String, Value>,
+) -> anyhow::Result<()> {
   let cycle = host.quota_accounts()?;
   panel.begin_round(&cycle);
+  // An account that left the config leaves the store.
+  store_changes(panel, host, stored);
   if cycle.is_empty() {
     tokio::time::sleep(EXT_USAGE_ROUND_GAP).await;
     return Ok(());
   }
   let mut paced = false;
-  for account in &cycle {
+  for account in &panel.fetch_order(&cycle) {
     let outcome = match account.fetch_outcome().await {
       Ok(outcome) => outcome,
       Err(error) => {
@@ -233,6 +93,7 @@ async fn poll_round(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<()> {
       FetchOutcome::Failed | FetchOutcome::Skipped => None,
     };
     panel.record_fetch(account.as_ref(), reading);
+    store_changes(panel, host, stored);
     broadcast_panel(panel, host).await?;
     // `providers` lists every cached key, the pending placeholders of the round included; `fetched` names this account.
     tracing::info!(fetched = %cache_key(account.as_ref()), providers = ?panel.cache_keys(), "ext_usage_fetched");
@@ -276,13 +137,18 @@ async fn broadcast_panel(panel: &Panel, host: &dyn PollHost) -> anyhow::Result<(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use std::collections::VecDeque;
   use std::future::Future;
   use std::pin::Pin;
+  use std::sync::Mutex;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
+  use charliebot_services::usage::QuotaAccount;
   use charliebot_services::usage::{PANEL_EXPIRED, PANEL_RESETS_AT, PANEL_WINDOWS};
+  use charliebot_store::metadata::UtcDateTime;
+  use futures_util::future::BoxFuture;
+  use tokio::sync::Notify;
   use tokio::time::Instant;
 
   use super::*;
@@ -368,7 +234,7 @@ mod tests {
     }
   }
 
-  fn account(
+  pub(super) fn account(
     provider: &'static str,
     provider_label: &'static str,
     label: &'static str,
@@ -387,7 +253,7 @@ mod tests {
     })
   }
 
-  fn reading(utilization: f64, resets_at: &str) -> Outcome {
+  pub(super) fn reading(utilization: f64, resets_at: &str) -> Outcome {
     let window = json!({"window_minutes": 300, "utilization": utilization, "resets_at": resets_at});
     Ok(Some(
       json!({"windows": [window], "fetched_at": "2026-01-01T00:00:00+00:00", "provider": "claude"})
@@ -400,15 +266,16 @@ mod tests {
   type Derive = dyn Fn(usize) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> + Send + Sync;
 
   /// The poll host: accounts from a function of the round's index, a settable clock, and the frames it received.
-  struct StubHost {
+  pub(super) struct StubHost {
     derive: Box<Derive>,
     derivations: AtomicUsize,
     now: Mutex<UtcDateTime>,
     frames: Mutex<Vec<Value>>,
+    pub(super) stored: Mutex<Map<String, Value>>,
   }
 
   impl StubHost {
-    fn new(
+    pub(super) fn new(
       derive: impl Fn(usize) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> + Send + Sync + 'static,
       now: &str,
     ) -> Arc<Self> {
@@ -417,6 +284,7 @@ mod tests {
         derivations: AtomicUsize::new(0),
         now: Mutex::new(UtcDateTime::parse(now).unwrap()),
         frames: Mutex::new(Vec::new()),
+        stored: Mutex::new(Map::new()),
       })
     }
 
@@ -443,17 +311,23 @@ mod tests {
       self.frames.lock().unwrap().push(frame);
       Box::pin(async { Ok(()) })
     }
+
+    fn store_readings(&self, readings: &Map<String, Value>) -> anyhow::Result<()> {
+      *self.stored.lock().unwrap() = readings.clone();
+      Ok(())
+    }
   }
 
-  type PollFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+  pub(super) type PollFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
   /// The loop, not yet started. Each `run_until` advances it to one instant on the paused clock.
   fn start_loop(panel: &Arc<Panel>, host: &Arc<StubHost>) -> PollFuture {
-    Box::pin(poll_loop(Arc::clone(panel), Arc::clone(host) as Arc<dyn PollHost>))
+    let host = Arc::clone(host) as Arc<dyn PollHost>;
+    Box::pin(poll_loop(Arc::clone(panel), host, Resumed::fresh()))
   }
 
   /// The loop, run until `at` after `start`. The loop never ends, so the timeout must fire.
-  async fn run_until(poll: &mut PollFuture, start: Instant, at: Duration) {
+  pub(super) async fn run_until(poll: &mut PollFuture, start: Instant, at: Duration) {
     let remaining = (start + at).saturating_duration_since(Instant::now());
     assert!(
       tokio::time::timeout(remaining, poll.as_mut()).await.is_err(),
@@ -465,7 +339,7 @@ mod tests {
     frame["providers"].as_object().expect("a frame carries the providers map")
   }
 
-  fn keys(map: &Map<String, Value>) -> Vec<&str> {
+  pub(super) fn keys(map: &Map<String, Value>) -> Vec<&str> {
     map.keys().map(String::as_str).collect()
   }
 

@@ -439,6 +439,12 @@ pub trait QuotaAccount: Send + Sync {
       async move { Ok(self.fetch().await?.map_or(FetchOutcome::Failed, FetchOutcome::Reading)) },
     )
   }
+  /// Takes back a reading that an earlier server process stored, so that the account's pool readers have it before the
+  /// first fetch. `entry` is the stored panel entry, with its sample time. The default keeps nothing: the source's pool
+  /// readers need no reading from the panel.
+  fn restore(&self, _entry: &Map<String, Value>) -> anyhow::Result<()> {
+    Ok(())
+  }
   /// Whether the poller waits the pace gap after a fetch of this account. A local source reads no remote endpoint and
   /// waits nothing.
   fn needs_pace_gap(&self) -> bool {

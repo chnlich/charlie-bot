@@ -24,7 +24,7 @@ use tokio::process::Command;
 use crate::drivers::devin::logins::{DevinLogin, DevinLogins};
 use crate::drivers::devin::options::login_env;
 use crate::drivers::devin::quota_state::{DevinQuotaState, model_key};
-use crate::shared::quota::{PanelAccount, QuotaRound, send_usage, usage_client};
+use crate::shared::quota::{PanelAccount, QuotaRound, ensure_windows, send_usage, usage_client};
 
 const PROVIDER: &str = "devin";
 const PROVIDER_LABEL: &str = "Devin";
@@ -125,6 +125,13 @@ impl QuotaRound for DevinQuotaAccount {
 
   fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {
     Box::pin(self.read_round())
+  }
+
+  /// The stored entry carries no model catalog, so each model reads as paid until the first fetch names the free ones.
+  fn restore(&self, entry: &Map<String, Value>) -> anyhow::Result<()> {
+    ensure_windows(entry)?;
+    self.login.state().install_reading(entry.clone(), HashSet::new());
+    Ok(())
   }
 
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {

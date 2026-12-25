@@ -16,7 +16,9 @@ use serde_json::{Map, Value, json};
 use tokio::task;
 
 use crate::drivers::opencode::sqlite::open_read_only;
-use crate::shared::quota::{CachedQuotaState, QuotaRound, send_usage, usage_client};
+use crate::shared::quota::{
+  CachedQuotaState, QuotaRound, ensure_windows, send_usage, usage_client,
+};
 
 const PROVIDER: &str = "opencode";
 const PROVIDER_LABEL: &str = "OpenCode Go";
@@ -76,6 +78,12 @@ impl QuotaRound for OpenCodeQuotaAccount {
 
   fn last_error(&self) -> String {
     self.state.last_error()
+  }
+
+  fn restore(&self, entry: &Map<String, Value>) -> anyhow::Result<()> {
+    ensure_windows(entry)?;
+    self.state.install_reading(entry.clone());
+    Ok(())
   }
 
   fn fetch_round(&self) -> BoxFuture<'_, anyhow::Result<Option<Map<String, Value>>>> {

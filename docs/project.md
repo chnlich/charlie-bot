@@ -81,7 +81,7 @@ The root of this repository holds these main entries. [README.md](../README.md) 
 
 A session is a node in the task tree. A session can be the root of a goal, a child that a lead delegated, or a scheduled task's session. Each task has runs. The run kinds are `manager_turn`, `work`, `review`, `iteration` and `scheduled_step` (`rust/crates/infra/core/src/run_kind.rs`). `charliebot session tree` prints the tree.
 
-A project is a session that holds a project brief, and its tree; skill `project` states how it runs. The scheduled task `project-wake` tells each project lead once a day what stood still in its project.
+A project is a session that holds a project brief, and its tree; skill `project` states how it runs. Default tasks follow the instance time zone set in `config.yaml`, which defaults to the host zone. At 09:00 each day, `project-wake` tells each project lead what stood still in its project.
 
 The older `ThreadMetadata` in `rust/crates/runtime/store/src/metadata.rs` is legacy. Worker state lives in the task tree.
 

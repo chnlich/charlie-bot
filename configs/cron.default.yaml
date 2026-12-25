@@ -25,7 +25,6 @@
 scheduled_tasks:
   - name: memory-curator
     cron: "27 6 * * *"
-    timezone: local
     steps:
       - name: selector
         prompt_file: prompts/cron/memory_curator/memory_selector.md
@@ -41,23 +40,18 @@ scheduled_tasks:
         distinct_backend_from: selector
   - name: usage-ledger
     cron: "0 * * * *"
-    timezone: local
     handler: usage_ledger
   - name: run_log_compaction
     cron: "20 * * * *"
-    timezone: local
     handler: run_log_compaction
   - name: taste-extract
     cron: "47 5 * * *"
-    timezone: local
     prompt_file: prompts/cron/taste_extract/prompt.md
   - name: disk-cleanup
     cron: "10 3 * * *"
-    timezone: local
     handler: disk_sweep
   - name: project-wake
     cron: "0 9 * * *"
-    timezone: local
     handler: project_wake
   # `mode` sets the input a fire gives the bound session. `master` sends the
   # task's prompt; an absent mode sends the task's name and its category
@@ -70,7 +64,6 @@ scheduled_tasks:
   # turn while the list is empty.
   - name: host-auth-login-check
     cron: "0 9 * * *"
-    timezone: local
     prompt_file: prompts/cron/host_auth_login_check.md
     mode: master
     requires: browser_logins

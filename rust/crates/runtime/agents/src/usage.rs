@@ -13,6 +13,8 @@
 //! The session usage owner: `SessionUsage` folds each session's usage and reads its context window.
 
 #[cfg(test)]
+mod tail_tests;
+#[cfg(test)]
 mod usage_unnamed_tests;
 mod window;
 #[cfg(test)]
@@ -42,6 +44,15 @@ use serde_json::{Map, Value, json};
 use crate::usage::window::{declared_window, subtract_reserve, usage_option};
 
 const FACTS_MEMO_CAP: usize = 8;
+
+/// The event types a context-state tail walk keeps: the only types that set a reading kind, carry a compaction
+/// record the Claude reading needs, or stamp the last request time.
+const CONTEXT_STATE_TAIL_TYPES: [&str; 4] = [
+  event_types::ASSISTANT,
+  event_types::RESULT,
+  event_types::SYSTEM,
+  event_types::CONTEXT_COMPACTED,
+];
 
 /// The reading kind a fold last read its context from.
 ///
@@ -587,9 +598,49 @@ impl SessionUsage {
     session_id: &str,
     meta: &SessionMetadata,
   ) -> StoreResult<(Option<i64>, Option<UtcDateTime>)> {
+    if let Some(state) = self.context_state_from_tail(session_id, meta)? {
+      return Ok(state);
+    }
     let (usage, fold) = self.resolve_with_facts(session_id, meta)?;
     let context_tokens = usage.get(event_types::CONTEXT_TOKENS).and_then(int_value);
     Ok((context_tokens, fold.last_request_at))
+  }
+
+  /// The context state read from the live log's tail, or `None` when the session needs the whole fold.
+  ///
+  /// Both numbers come from the log's end: the last reading event and the compaction records after it fix the
+  /// context tokens, and the newest timestamped assistant or result fixes the request time. The walk stops once it
+  /// holds both, so a large log costs the tail's bytes, not the log's. A backend usage resolver reads every event,
+  /// and a warm event cache already folds from memory, so those sessions keep the whole fold.
+  fn context_state_from_tail(
+    &self,
+    session_id: &str,
+    meta: &SessionMetadata,
+  ) -> StoreResult<Option<(Option<i64>, Option<UtcDateTime>)>> {
+    if self.usage_resolver(&meta.backend)?.is_some()
+      || self.store.has_cached_live_events(session_id)
+    {
+      return Ok(None);
+    }
+    let mut reading_settled = false;
+    let mut request_time_found = false;
+    let (events, _examined) =
+      self.store.live_events_from_end_sync(session_id, &CONTEXT_STATE_TAIL_TYPES, |event| {
+        if !request_time_found && request_time_candidate(event) {
+          request_time_found = true;
+        }
+        if !reading_settled && reading_candidate(event) {
+          reading_settled = true;
+        }
+        reading_settled && request_time_found
+      })?;
+    let mut fold = UsageFold::default();
+    let refs = events.iter().collect::<Vec<&ChatEvent>>();
+    fold.feed(&refs, session_id)?;
+    let window_option = self.window_option(meta)?;
+    let usage = fold.resolve(&self.registry, usage_run_kind(meta), window_option.as_ref())?;
+    let context_tokens = usage.get(event_types::CONTEXT_TOKENS).and_then(int_value);
+    Ok(Some((context_tokens, fold.last_request_at)))
   }
 
   fn resolve_with_facts(
@@ -764,6 +815,44 @@ fn usage_value(
     (event_types::CONTEXT_COMPACT_AT.to_string(), json!(context_compact_at)),
     ("model".to_string(), json!(model)),
   ])
+}
+
+/// Whether the event stamps the last request time: an assistant or result whose timestamp parses, the same test
+/// the fold's timestamp arm applies.
+fn request_time_candidate(event: &ChatEvent) -> bool {
+  let event_type = event.field("type").and_then(EventFields::as_str_field);
+  if !matches!(event_type, Some(event_types::ASSISTANT | event_types::RESULT)) {
+    return false;
+  }
+  event
+    .field("timestamp")
+    .and_then(EventFields::as_str_field)
+    .is_some_and(|timestamp| UtcDateTime::parse(timestamp).is_ok())
+}
+
+/// Whether the event is a reading event: feeding it alone flips a fresh fold's reading kind off `Unset`, the same
+/// arms the full fold applies. The walk sees events newest first, so the first one it meets is the log's last.
+fn reading_candidate(event: &ChatEvent) -> bool {
+  let event_type = event.field("type").and_then(EventFields::as_str_field);
+  match event_type {
+    Some(event_types::RESULT) => {
+      event.field(event_types::CONTEXT_SNAPSHOT).is_some_and(|snapshot| snapshot.is_object())
+    }
+    Some(event_types::SYSTEM) => {
+      event.field("subtype").and_then(EventFields::as_str_field)
+        == Some(event_types::CONTEXT_READING)
+        && event.field(event_types::CONTEXT_READING).is_some_and(is_truthy)
+    }
+    Some(event_types::ASSISTANT) => {
+      // The assistant arm's token sum and object guards are the fold's own; a malformed field fails the probe the
+      // same way it fails the collected fold.
+      let mut fold = UsageFold::default();
+      fold
+        .feed(std::slice::from_ref(&event), "context_state tail")
+        .is_ok_and(|()| fold.reading_kind == ReadingKind::Claude)
+    }
+    _ => false,
+  }
 }
 
 /// Truthiness of one borrowed event field, with `None` false.

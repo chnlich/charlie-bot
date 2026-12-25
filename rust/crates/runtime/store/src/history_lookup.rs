@@ -11,15 +11,18 @@ use std::sync::atomic::Ordering;
 
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::off_worker::off_worker;
 
 use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 use crate::event_types::{ChatEvent, FileIdentity};
-use crate::events::{open_fact_file, type_head_verdict};
+use crate::events::{open_fact_file, type_head_verdict, visit_file_facts_between};
 pub use crate::history_change::HistoryChangeCheck;
 use crate::history_change::{LiveChange, live_change};
 use crate::history_version::ArchiveIdentity;
 pub use crate::history_version::ChatHistoryVersion;
+use crate::lock::lock;
 use crate::ndjson;
+use crate::request_probe;
 use crate::{Store, StoreError, StoreResult};
 
 /// One archive scan's physical event count and matching events, each named by its zero-based line position.
@@ -124,6 +127,47 @@ impl Store {
     let live_end =
       FileIdentity::read(&self.chat_events_path(session_id))?.map_or(0, |identity| identity.size());
     Ok(self.visit_chat_facts_from_end(session_id, types, live_end, visit)?.0)
+  }
+
+  /// Whether the session's live event cache holds parsed events, so a caller can fold from memory instead of reading
+  /// the log. The check mirrors `live_history`'s warm branch: a session whose history an index load marks reads cold.
+  pub fn has_cached_live_events(&self, session_id: &str) -> bool {
+    if self.loading_marks.of(session_id).is_some() {
+      return false;
+    }
+    let cache_entry = self.events_cache_entry(session_id);
+    let cache = lock(&cache_entry, "session event cache mutex");
+    cache.is_some()
+  }
+
+  /// The session's live-log events whose type is in `types`, oldest first, read backward from the log's end.
+  ///
+  /// `visit` sees each kept event newest first and returns true to stop the walk; the events it saw come back in
+  /// log order. Only the live log is read — the event fold's domain — so an archived session's answer costs the live
+  /// tail alone. The result's second value is the bytes the walk examined, from the log's end down to its lowest byte.
+  pub fn live_events_from_end_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    mut visit: impl FnMut(&ChatEvent) -> bool,
+  ) -> StoreResult<(Vec<ChatEvent>, u64)> {
+    request_probe::note(|probe| probe.history_reads += 1);
+    off_worker(|| -> StoreResult<(Vec<ChatEvent>, u64)> {
+      self.history_fact_walks.fetch_add(1, Ordering::Relaxed);
+      let live_path = self.chat_events_path(session_id);
+      let live_end = FileIdentity::read(&live_path)?.map_or(0, |identity| identity.size());
+      let mut events = Vec::new();
+      let mut collect = |event: ChatEvent| {
+        let stop = visit(&event);
+        events.push(event);
+        stop.then_some(())
+      };
+      let (_, examined) = visit_file_facts_between(&live_path, 0, live_end, types, &mut collect)?;
+      #[cfg(test)]
+      self.history_fact_walk_live_bytes.fetch_add(examined, Ordering::Relaxed);
+      events.reverse();
+      Ok((events, examined))
+    })
   }
 
   /// The live-log and archive metadata that name this history snapshot.
@@ -664,5 +708,44 @@ mod tests {
     );
 
     assert_eq!(usize::from(first.unwrap().is_some()) + usize::from(second.unwrap().is_some()), 1);
+  }
+
+  #[tokio::test]
+  async fn live_events_from_end_sync_returns_the_kept_tail_in_log_order() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "tail-events", None, TaskProfile::Manager).await;
+    for index in 0..6 {
+      let event_type = if index % 2 == 0 { "user" } else { "assistant" };
+      store
+        .append_chat_event(&node.id, json!({"type": event_type, "id": format!("e{index}")}))
+        .await
+        .unwrap();
+    }
+    store.load_chat_events_shared_sync(&node.id).unwrap();
+    assert!(store.has_cached_live_events(&node.id));
+    store.clear_chat_events_cache(&node.id);
+    assert!(!store.has_cached_live_events(&node.id));
+
+    // The visitor sees the two newest `user` events, newest first, and stops the walk there.
+    let mut visited = Vec::new();
+    let (events, examined) = store
+      .live_events_from_end_sync(&node.id, &["user"], |event| {
+        visited.push(event.get("id").and_then(ChatEvent::as_str).unwrap().to_string());
+        visited.len() >= 2
+      })
+      .unwrap();
+    assert_eq!(visited, ["e4", "e2"]);
+    let kept: Vec<&str> =
+      events.iter().map(|event| event.get("id").and_then(ChatEvent::as_str).unwrap()).collect();
+    assert_eq!(kept, ["e2", "e4"], "the kept events come back in log order");
+    let size = std::fs::metadata(store.chat_events_path(&node.id)).unwrap().len();
+    assert!(examined > 0 && examined <= size, "examined {examined} of {size}");
+
+    // A visitor that never stops collects every kept event, oldest first.
+    let (events, _) = store.live_events_from_end_sync(&node.id, &["user"], |_| false).unwrap();
+    let kept: Vec<&str> =
+      events.iter().map(|event| event.get("id").and_then(ChatEvent::as_str).unwrap()).collect();
+    assert_eq!(kept, ["e0", "e2", "e4"]);
   }
 }

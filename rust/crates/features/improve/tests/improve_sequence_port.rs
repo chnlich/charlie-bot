@@ -1013,13 +1013,18 @@ async fn an_iteration_report_carries_the_mechanical_header_and_fallback_file() -
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> anyhow::Result<()> {
+async fn a_non_quota_failed_iteration_that_called_a_tool_is_reported_and_the_loop_continues()
+-> anyhow::Result<()> {
+  let call = json!({"type": "tool_use", "name": "Bash", "input": {"command": "true"}});
   let failed =
     json!({"type": "result", "subtype": "success", "result": "the build broke", "is_error": true});
   let harness = LoopHarness::new(
     &[],
     &[],
-    vec![event_script(&failed, 1), recovery_support::result_script("recovered words")],
+    vec![
+      format!("printf '%s\\n' '{call}'; {}", event_script(&failed, 1)),
+      recovery_support::result_script("recovered words"),
+    ],
   )
   .await?;
 
@@ -1038,6 +1043,86 @@ async fn a_non_quota_failed_iteration_is_reported_and_the_loop_continues() -> an
       .status,
     LoopStatus::Blocked
   );
+  Ok(())
+}
+
+/// A failed round with an unknown error and no tool call.
+fn dead_script() -> String {
+  let failed =
+    json!({"type": "result", "subtype": "error", "result": "the launcher broke", "is_error": true});
+  event_script(&failed, 1)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_iteration_ends_the_loop_with_its_error_text() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(&[], &[], vec![dead_script()]).await?;
+
+  harness.finish_loop(harness.start_loop(3)).await;
+
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 1);
+  let final_report = harness.final_reports().remove(0);
+  let summary = final_report["summary"].as_str().expect("final report summary is text");
+  assert!(summary.contains("the launcher broke"), "final report summary: {summary}");
+  assert_eq!(
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
+      .status,
+    LoopStatus::Failed
+  );
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_iteration_runs_again_on_the_next_member_and_the_loop_goes_on() -> anyhow::Result<()>
+{
+  let harness = LoopHarness::new(
+    &["dies", "next"],
+    &[],
+    vec![dead_script(), recovery_support::result_script("second words")],
+  )
+  .await?;
+
+  harness.finish_loop(harness.start_loop(1)).await;
+
+  let runs = harness.stack.run_records(&harness.child.id)?;
+  assert_eq!(
+    runs.iter().map(|run| run.backend.as_deref()).collect::<Vec<_>>(),
+    [Some("dies"), Some("next")]
+  );
+  assert_eq!(
+    harness.iteration_reports().iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
+    [Some("success")]
+  );
+  assert_eq!(
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?
+      .blocked_iteration,
+    None
+  );
+  Ok(())
+}
+
+/// A restart that loses a round before its first tool call leaves the loop going: the round did not die on its own.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_round_lost_across_a_restart_before_its_first_tool_call_is_not_dead() -> anyhow::Result<()>
+{
+  let mut harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![holding_iteration(), recovery_support::result_script("second words")],
+  )
+  .await?;
+  let task = harness.start_loop(2);
+  let (_, pid) = first_iteration_with_pid(&harness).await?;
+  drop(task);
+  harness.restart(0).await?;
+  // SAFETY: a negative pid addresses the process group that the scripted run leads, and no other group.
+  unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+  recovery_support::settle_until(|| Ok(!harness.final_reports().is_empty())).await?;
+  harness.track_processes();
+
+  assert_eq!(harness.stack.run_records(&harness.child.id)?.len(), 2);
   Ok(())
 }
 

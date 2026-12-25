@@ -8,6 +8,7 @@ pub mod cli;
 pub mod command;
 pub mod controller;
 pub mod crash_point;
+mod dead_round;
 mod entry;
 mod expected_outputs;
 mod foreign_runs;

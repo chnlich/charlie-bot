@@ -7,7 +7,7 @@
 //!
 //! The close step closes the child once under `improve:<loop id>:close`. The status is `completed` for a landed
 //! merge-back, `cancelled` for a user stop, and `blocked` when the iterations ran out without proof. It is `failed` for
-//! a quota or loop failure.
+//! a quota or loop failure, or a dead round (`dead_round`).
 //!
 //! Re-entry is stable: the child id derives from (parent, `improve:<loop id>`), and each iteration Run id from (child,
 //! `improve:<loop id>:iter:<n>`). A replayed admission or finalization never duplicates either. That is what lets a
@@ -49,6 +49,7 @@ use serde_json::{Map, Value, json};
 use crate::LOG_TARGET;
 use crate::command::{self, ImproveState, LoopStatus};
 use crate::crash_point;
+use crate::dead_round::{RoundAttempts, dead_round_reason, is_dead_round};
 use crate::judgment::{
   ITERATION_SUMMARIES_HEADING, LOOP_FAILURE_ERROR_PREFIX, RUNNER_FALLBACK_REPORT_MARKER,
   ReportValidity, WORKTREE_CREATE_ERROR_PREFIX, iteration_blocker,
@@ -486,10 +487,10 @@ async fn run_loop(
   };
 
   let mut next_pool_member = None;
-  // The members this round left for a token shortage. Such a member records nothing out, and the round's other attempts
-  // keep off it. The round ends with its judgment, which clears the list.
-  let mut token_short_left: Vec<String> = Vec::new();
-  // A token-short attempt starts no round: its iteration number runs again on another member, under the next attempt.
+  // The members this round left for a token shortage or a dead attempt. Such a member records nothing out, and the
+  // round's other attempts keep off it. The round ends with its judgment, which starts the next round's state.
+  let mut round = RoundAttempts::default();
+  // A token-short or first dead attempt is no round: its number runs again on another member.
   let mut iteration = resume.iteration - 1;
   let mut attempt = resume.attempt;
   while iteration < spec.iterations {
@@ -621,17 +622,16 @@ async fn run_loop(
       let (blocker_reason, failed_summary) =
         iteration_blocker(tree, spec.child_id, &run.id, iteration, &outcome)?;
       let quota_failure = adapter.take_quota_failure(spec.child_id, &run.id);
+      let mut member_recorded_out = false;
       if let Some(pool_id) = state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some()) {
         // A token shortage records no member out: its round never started, and the member's login may serve other
         // rounds. The same iteration moves to another member, and the attempt completes no iteration.
         if quota_failure.as_ref().is_some_and(|failure| failure.reason.is_none()) {
-          token_short_left.push(iteration_backend.clone());
+          round.left.push(iteration_backend.clone());
           progress.completed_iterations = iteration - 1;
           let selector = pool.selector(cfg);
           let now = UtcDateTime::now();
-          match selector
-            .select(pool_id, &SelectionContext::new(now).excluding(&token_short_left))?
-            .choice
+          match selector.select(pool_id, &SelectionContext::new(now).excluding(&round.left))?.choice
           {
             Some(member) => next_pool_member = Some(member),
             None => {
@@ -663,6 +663,7 @@ async fn run_loop(
             }
             None => (None, CooldownReason::IterationFailure.event_reason(), reason.clone()),
           };
+          member_recorded_out = true;
           let meta =
             tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
           let selector = pool.selector(cfg);
@@ -702,10 +703,26 @@ async fn run_loop(
         progress.blocked = Some((iteration, reason, failed_summary));
         break;
       }
+      if !member_recorded_out
+        && !loop_stopped(cfg, spec)?
+        && is_dead_round(tree, spec.child_id, &run, &outcome, registered.as_ref(), &run_id)?
+      {
+        if let Some(member) =
+          round.retry_member(&pool.selector(cfg), iteration_pool_id, &iteration_backend)?
+        {
+          next_pool_member = Some(member);
+          progress.completed_iterations = iteration - 1;
+          iteration -= 1;
+          attempt += 1;
+          continue;
+        }
+        progress.blocked = Some((iteration, dead_round_reason(iteration, &run), failed_summary));
+        break;
+      }
     }
 
     attempt = 0;
-    token_short_left.clear();
+    round = RoundAttempts::default();
     crash_point::reach("run_ended", iteration).await;
     let judgment =
       judge_iteration(tree, spec, &run.id, iteration, &wt_path, &loop_dir, &tip_before).await?;

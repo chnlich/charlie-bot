@@ -3,12 +3,16 @@
 //! Every HTTP request passes when no access key is configured, when its decoded path is public
 //! (`/api/auth/status`, `/offline-shell-worker.js`, anything under `/static/`), or when it presents the
 //! key. The chat page `/` is not public: its session data is rendered into the page, so it takes the
-//! key like every other page. The key arrives as an `Authorization: Bearer` header or as the
-//! `charliebot_access_key` cookie. A cookie write passes on the browser's `Sec-Fetch-Site`, or on `Origin` without it.
+//! key like every other page. The key arrives as an `Authorization: Bearer` header; a browser navigation
+//! carries the login cookie instead (`login_cookie`). A passing request that shows the key, as a bearer or
+//! in a cookie that still holds it, is answered with the login cookie. A cookie write passes on the browser's `Sec-Fetch-Site`, or on `Origin` without it.
 //! A bearer that is not the key is run-token use: its signature
 //! decides, and the cookie is never consulted for it. A refused `GET` whose `Accept` names `text/html`
 //! gets the login page; any other refusal gets a JSON 401. A `text/ping` request, which a link's `ping` attribute sends,
 //! is refused on every route. Credentials compare in constant time.
+//!
+//! A WebSocket upgrade takes the key as its `token` query parameter, and an `Origin` it sends must be this
+//! server's own address.
 
 use std::sync::Arc;
 
@@ -28,10 +32,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use subtle::ConstantTimeEq;
 
 use crate::state::AppState;
-use crate::{cookies, request_path};
-
-/// The cookie the login page sets; its served JavaScript spells the same name.
-pub const ACCESS_KEY_COOKIE: &str = "charliebot_access_key";
+use crate::{cookies, login_cookie, request_path};
 
 pub const AUTH_STATUS_PATH: &str = "/api/auth/status";
 
@@ -159,12 +160,34 @@ fn has_access_key(
   if !method.is_safe() && !local_write(headers, public_url) {
     return Ok(false);
   }
-  let cookie = cookie_key(headers);
-  Ok(!cookie.is_empty() && credential_matches(&cookie, key)?)
+  let cookie = cookie_value(headers);
+  // A cookie that holds the key itself is what a browser logged in before the derived value has; it still logs in,
+  // and the answer replaces it.
+  Ok(
+    !cookie.is_empty()
+      && (credential_matches(&cookie, &login_cookie::value(key))?
+        || credential_matches(&cookie, key)?),
+  )
 }
 
-/// The access-key cookie across every `Cookie` header (joined with `;`), or `""`.
-fn cookie_key(headers: &HeaderMap) -> String {
+/// Whether a passing request's answer carries the login cookie: the request shows the key, and the browser does not
+/// hold the cookie value yet.
+fn login_cookie_due(path: &str, headers: &HeaderMap, key: &str) -> bool {
+  // A public file's answer is cacheable, so it carries no cookie.
+  if PUBLIC_PREFIXES.iter().any(|prefix| path.starts_with(prefix)) {
+    return false;
+  }
+  let cookie = cookie_value(headers);
+  if credential_matches(&cookie, &login_cookie::value(key)) == Ok(true) {
+    return false;
+  }
+  let authorization = header_text(headers, &header::AUTHORIZATION);
+  let bearer = run_token::bearer_from_authorization(Some(&authorization));
+  credential_matches(bearer, key) == Ok(true) || credential_matches(&cookie, key) == Ok(true)
+}
+
+/// The login cookie's value across every `Cookie` header (joined with `;`), or `""`.
+fn cookie_value(headers: &HeaderMap) -> String {
   let joined: Vec<String> = headers
     .get_all(header::COOKIE)
     .iter()
@@ -173,13 +196,32 @@ fn cookie_key(headers: &HeaderMap) -> String {
   if joined.is_empty() {
     return String::new();
   }
-  match cookies::cookie_value(&joined.join(";"), ACCESS_KEY_COOKIE) {
+  match cookies::cookie_value(&joined.join(";"), login_cookie::NAME) {
     Ok(Some(value)) => value,
     Ok(None) | Err(_) => String::new(),
   }
 }
 
-/// The WebSocket check: the `token` query parameter must equal the key.
+/// The WebSocket origin check. A browser names the page's origin on every upgrade, and a page of another port is
+/// refused. A client that sends no `Origin` is no browser page.
+pub fn websocket_origin_allowed(headers: &HeaderMap, public_url: Option<&str>) -> bool {
+  if !headers.contains_key(header::ORIGIN) || local_write(headers, public_url) {
+    return true;
+  }
+  // Behind an HTTPS proxy that keeps `Host`, the server's own origin is `https://<Host>`. `Sec-Fetch-Site`, when
+  // sent, already decided above.
+  let mut origins = headers.get_all(header::ORIGIN).iter();
+  let (Some(origin), None) = (origins.next(), origins.next()) else {
+    return false;
+  };
+  !headers.contains_key("sec-fetch-site")
+    && headers
+      .get(header::HOST)
+      .and_then(|host| host.to_str().ok())
+      .is_some_and(|host| origin == format!("https://{host}").as_str())
+}
+
+/// The WebSocket token check: the `token` query parameter must equal the key.
 pub fn websocket_authorized(
   query: Option<&str>,
   key: Option<&str>,
@@ -198,23 +240,38 @@ pub async fn layer(State(state): State<Arc<AppState>>, request: Request, next: N
     Ok(key) => key,
     Err(error) => return responses::internal_error("ValueError", error.to_string()),
   };
-  let config = if !request.method().is_safe() && request.headers().contains_key(header::ORIGIN) {
-    match state.config() {
-      Ok(config) => Some(config),
-      Err(error) => return responses::internal_error("ValueError", error.to_string()),
-    }
-  } else {
-    None
-  };
+  let due = key
+    .as_deref()
+    .is_some_and(|key| login_cookie_due(request_path::of(&request), request.headers(), key));
+  let config =
+    if due || !request.method().is_safe() && request.headers().contains_key(header::ORIGIN) {
+      match state.config() {
+        Ok(config) => Some(config),
+        Err(error) => return responses::internal_error("ValueError", error.to_string()),
+      }
+    } else {
+      None
+    };
   let public_url = config.as_ref().and_then(|cfg| cfg.server.public_url.as_deref());
-  match decide(
+  let decision = decide(
     request.method(),
     request_path::of(&request),
     request.headers(),
     key.as_deref(),
     public_url,
-  ) {
-    Ok(Decision::Pass) => next.run(request).await,
+  );
+  match decision {
+    Ok(Decision::Pass) => {
+      let cookie = key
+        .as_deref()
+        .filter(|_| due)
+        .map(|key| login_cookie::set_cookie(key, request.headers(), public_url));
+      let mut response = next.run(request).await;
+      if let Some(cookie) = cookie {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+      }
+      response
+    }
     Ok(Decision::LoginPage) => unauthorized(&mimetypes::with_utf8_charset(TEXT_HTML), LOGIN_PAGE),
     Ok(Decision::JsonUnauthorized) => unauthorized(APPLICATION_JSON, UNAUTHORIZED_JSON),
     Err(NonAsciiCredential) => responses::internal_error(
@@ -257,6 +314,16 @@ mod tests {
 
   fn get(path: &str, pairs: &[(&HeaderName, &str)]) -> Decision {
     decide(&Method::GET, path, &headers(pairs), Some(KEY), None).unwrap()
+  }
+
+  #[test]
+  fn the_cookie_value_logs_in_as_a_cookie_and_nowhere_else() {
+    let value = login_cookie::value(KEY);
+    let cookie = format!("{}={value}", login_cookie::NAME);
+    assert_eq!(get("/", &[(&header::COOKIE, &cookie)]), Decision::Pass);
+    let bearer = format!("Bearer {value}");
+    assert_eq!(get("/", &[(&header::AUTHORIZATION, &bearer)]), Decision::JsonUnauthorized);
+    assert_eq!(websocket_authorized(Some(&format!("token={value}")), Some(KEY)), Ok(false));
   }
 
   #[test]

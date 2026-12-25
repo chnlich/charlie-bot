@@ -576,14 +576,9 @@ fn header_values<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
     .collect()
 }
 
-/// Whether a request head carries the key as its bearer token or as the access-key cookie.
+/// Whether a request head carries the key as its bearer token.
 fn carries_key(head: &str) -> bool {
-  let bearer = format!("Bearer {LIVE_KEY}");
-  let cookie = format!("charliebot_access_key={LIVE_KEY}");
-  header_values(head, "Authorization").contains(&bearer.as_str())
-    || header_values(head, "Cookie")
-      .iter()
-      .any(|value| value.split(';').any(|pair| pair.trim() == cookie))
+  header_values(head, "Authorization").contains(&format!("Bearer {LIVE_KEY}").as_str())
 }
 
 /// The login page the server serves to a browser navigation that carries no key (`login_page.html`).

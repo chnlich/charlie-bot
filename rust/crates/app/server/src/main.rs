@@ -36,6 +36,7 @@ mod home_fence;
 mod inline_js;
 mod lazy_highlight;
 mod listener;
+mod login_cookie;
 mod memory_accounting;
 mod request_log;
 mod request_path;

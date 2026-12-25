@@ -34,12 +34,10 @@
       if (!k) return false;
       // localStorage is the source of truth for the SPA fetch wrapper and the terminal WS ?token=.
       localStorage.setItem('charliebot_access_key', k);
-      // The cookie carries the credential on top-level navigations. SameSite=Strict; Secure
-      // only on https: — a loopback-HTTP deployment cannot set Secure cookies, and
-      // without the cookie every top-level navigation would loop back to this login page.
-      var cookieAttrs = 'path=/; SameSite=Strict' + (location.protocol === 'https:' ? '; Secure' : '');
-      document.cookie = 'charliebot_access_key=' + k + '; ' + cookieAttrs;
-      location.reload();
+      // A top-level navigation carries the login as a cookie. The server sets it on the answer to a request that
+      // carries the key, so the reload follows that answer. A failed request reloads into this page again.
+      var reload = function () { location.reload(); };
+      fetch('/api/auth/status', { headers: { Authorization: 'Bearer ' + k } }).then(reload, reload);
       return false;
     }
   </script>

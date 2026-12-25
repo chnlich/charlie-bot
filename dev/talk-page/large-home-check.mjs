@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -73,7 +74,7 @@ async function openPage(chrome, label, route, size) {
   });
   await page.send('Page.enable');
   await page.send('Runtime.enable');
-  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
+  await page.send('Network.setCookie', {name: LOGIN_COOKIE_NAME, value: loginCookieValue(ACCESS_KEY), url: base, httpOnly: true});
   await page.send('Emulation.setDeviceMetricsOverride', {...size, deviceScaleFactor: 1, mobile: size === PHONE});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: size === PHONE});
   // The page's fetch wrapper reads the key from localStorage (config.js); the cookie serves navigations only, and

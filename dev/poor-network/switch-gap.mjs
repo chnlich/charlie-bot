@@ -14,9 +14,10 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 import { CdpConnection, Page } from './chrome.mjs';
 import { chromeBinary } from './chrome-binary.mjs';
-import { ACCESS_KEY_NAME, pageAccessScript } from './page-access.mjs';
+import { pageAccessScript } from './page-access.mjs';
 import { pollFor, sleep } from './tabs.mjs';
 
 const [binDir, outDir, gapSeconds = '7'] = process.argv.slice(2);
@@ -167,7 +168,8 @@ async function run(form) {
   const origin = `http://127.0.0.1:${port}`;
   const manifest = JSON.parse(fs.readFileSync(path.join(home, 'sessions/manifest.json'), 'utf8'));
   const [long, other] = [...manifest.sessions].sort((a, b) => b.event_log_bytes - a.event_log_bytes);
-  await cdp.send('Storage.setCookies', { cookies: [{ name: ACCESS_KEY_NAME, value: KEY, url: origin }] });
+  const cookie = { name: LOGIN_COOKIE_NAME, value: loginCookieValue(KEY), url: origin, httpOnly: true };
+  await cdp.send('Storage.setCookies', { cookies: [cookie] });
 
   const events = [];
   const record = { form, gapSeconds: GAP_MS / 1000 };

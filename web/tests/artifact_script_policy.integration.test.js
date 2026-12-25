@@ -210,7 +210,7 @@ test('artifact pages and served files keep page script off the login', {skip: !S
   const page = await openPage(chrome);
   await goto(page, `${server.origin}/static/css/styles.css`);
   await page.evaluate(`localStorage.setItem('charliebot_access_key', '${KEY}');
-    document.cookie = 'charliebot_access_key=${KEY}; path=/; SameSite=Strict';`);
+    fetch('/api/auth/status', {headers: {Authorization: 'Bearer ${KEY}'}}).then((r) => r.status)`);
 
   // Each view loads `url` and clicks a javascript: link of the page where it can reach it.
   const views = {

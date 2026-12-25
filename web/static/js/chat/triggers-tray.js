@@ -56,6 +56,7 @@
     if (t.kind === 'slurm_job') return (t.host ? t.host + ':' : '') + 'slurm:' + t.job_id;
     if (t.kind === 'remote_pid') return t.host + ':' + t.pid;
     if (t.kind === 'login') return 'login:' + t.name;
+    if (t.kind === 'github_tests') return t.repo + (t.commit ? '@' + t.commit : '#' + t.pull);
     return 'pid ' + t.pid;
   }
 
@@ -77,12 +78,15 @@
   }
 
   // "fires at MM/DD HH:mm (in ...)" for a pure delay. "fires when <targets>
-  // exit(s) · at the latest MM/DD HH:mm (in ...)" for a watched trigger.
+  // exit(s) · at the latest MM/DD HH:mm (in ...)" for a watched trigger. GitHub
+  // targets finish testing rather than exit.
   function trayConditionHtml(tr) {
     const when = dateClockMDHM(new Date(tr.fire_at)) + ' ' + relTimeSpan(tr.fire_at);
     const targets = tr.watch_targets || [];
     if (!targets.length) return 'fires at ' + when;
-    const verb = targets.length === 1 ? 'exits' : 'exit';
+    const one = targets.length === 1;
+    const verb = targets.every((t) => t.kind === 'github_tests')
+      ? (one ? 'finishes testing' : 'finish testing') : (one ? 'exits' : 'exit');
     return 'fires when <span class="tray-mono text-amber-300">' + escapeHtml(watchTargetsLabel(targets))
       + '</span> ' + verb + ' · at the latest ' + when;
   }
@@ -106,7 +110,7 @@
       + '" data-trigger-row="' + escapeHtmlAttr(tr.id) + '">'
       + '<div class="flex-1 min-w-0">'
       + '<p class="text-sm text-slate-200 break-words">' + escapeHtml(tr.message) + '</p>'
-      + '<p class="text-xs text-slate-400 mt-0.5">' + trayConditionHtml(tr) + '</p>'
+      + '<p class="text-xs text-slate-400 mt-0.5 break-words">' + trayConditionHtml(tr) + '</p>'
       + cancelError
       + '</div>'
       + trayCancelButtonHtml(tr, trayCancelArms.has(tr.id))

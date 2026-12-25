@@ -147,7 +147,8 @@ fn cmd_wrappers(trigger: &PendingTrigger) -> impl Iterator<Item = CmdWrapper<'_>
     WatchTarget::LocalPid { .. }
     | WatchTarget::RemotePid { .. }
     | WatchTarget::SlurmJob { .. }
-    | WatchTarget::Login { .. } => None,
+    | WatchTarget::Login { .. }
+    | WatchTarget::GithubTests { .. } => None,
   })
 }
 

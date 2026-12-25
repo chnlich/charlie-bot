@@ -18,9 +18,10 @@ pub(super) fn verify_local_pids(targets: &[WatchTarget]) -> Result<(), String> {
       WatchTarget::LocalPid { pid, .. } => {
         check_local_pid(*pid).err().map(|reason| format!("{pid} -> {reason}"))
       }
-      WatchTarget::RemotePid { .. } | WatchTarget::SlurmJob { .. } | WatchTarget::Login { .. } => {
-        None
-      }
+      WatchTarget::RemotePid { .. }
+      | WatchTarget::SlurmJob { .. }
+      | WatchTarget::Login { .. }
+      | WatchTarget::GithubTests { .. } => None,
     })
     .collect::<Vec<_>>();
   if bad.is_empty() {

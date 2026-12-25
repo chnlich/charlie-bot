@@ -143,7 +143,10 @@ impl TriggerManager {
     for target in targets {
       let label = alive_label(target);
       let error = match target {
-        WatchTarget::LocalPid { .. } | WatchTarget::Login { .. } => None,
+        WatchTarget::LocalPid { .. }
+        | WatchTarget::Login { .. }
+        // A failed read is no result, so a GitHub watch never ends a wait by not answering.
+        | WatchTarget::GithubTests { .. } => None,
         WatchTarget::RemotePid { .. } => {
           let outcome = pid_outcomes.next().expect("each remote pid was probed");
           (outcome.status == ProbeStatus::Error).then_some(outcome.raw)

@@ -339,6 +339,53 @@ pub enum WatchTarget {
     /// The row's `name`.
     name: String,
   },
+  /// The tests of one GitHub pull request or commit. A server that does not know this kind fails to read only the
+  /// file that holds it, and keeps every other trigger.
+  #[serde(rename = "github_tests")]
+  GithubTests {
+    /// `owner/repo`.
+    repo: String,
+    #[serde(flatten)]
+    at: GithubRef,
+  },
+}
+
+/// Which tests of a repository a `github_tests` target watches.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GithubRef {
+  /// A pull request number: the newest head at each read.
+  Pull(u64),
+  /// A full 40-character commit id.
+  Commit(String),
+}
+
+impl GithubRef {
+  /// `owner/repo#12` or `owner/repo@<sha>`, the spelling `--watch` takes and a wake names.
+  pub fn label(&self, repo: &str) -> String {
+    match self {
+      Self::Pull(number) => format!("{repo}#{number}"),
+      Self::Commit(sha) => format!("{repo}@{sha}"),
+    }
+  }
+
+  /// Why `repo` and this reference cannot name a GitHub commit, or `None`. Both go into request paths.
+  pub fn refusal(&self, repo: &str) -> Option<String> {
+    let part = |text: &str| {
+      !matches!(text, "" | "." | "..")
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if !repo.split_once('/').is_some_and(|(owner, name)| part(owner) && part(name)) {
+      return Some(format!("{repo:?} does not name a repository as owner/repo"));
+    }
+    match self {
+      Self::Pull(0) => Some("a pull request number is positive".to_string()),
+      Self::Commit(sha) if sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) => Some(
+        format!("{sha:?} is not a full commit id: give all 40 characters (git rev-parse {sha})"),
+      ),
+      Self::Pull(_) | Self::Commit(_) => None,
+    }
+  }
 }
 
 /// The watched target's key for the file whose exit ends the watch. The `WatchTarget` serializer writes the key from

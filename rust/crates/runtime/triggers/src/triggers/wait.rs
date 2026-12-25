@@ -62,6 +62,7 @@ impl TriggerManager {
           WaitGroup::Remote(targets) => self.wait_with_remote_probe(trigger, &targets).await,
           WaitGroup::Slurm(targets) => self.wait_with_sacct(trigger, &targets).await,
           WaitGroup::Login(targets) => self.wait_with_login(trigger, &targets).await,
+          WaitGroup::GithubTests(targets) => self.wait_with_github(trigger, &targets).await,
         }
       });
     }
@@ -129,7 +130,7 @@ impl TriggerManager {
     // The wake moment, taken before the fire path runs, so lag_ms and wait_s measure the wait and not the dispatch.
     let fired_at = UtcDateTime::now();
     let Some(mut fresh) = self.reload_pending(&trigger).await? else { return Ok(()) };
-    let message = if fresh.watch_targets.is_empty() {
+    let mut message = if fresh.watch_targets.is_empty() {
       format!("[Scheduled trigger fired] {}", fresh.message)
     } else {
       format!(
@@ -139,6 +140,7 @@ impl TriggerManager {
         format_suffix(outcome.reason, &outcome.finished, &outcome.held, &outcome.still_alive)
       )
     };
+    self.github.append_details(&fresh, &mut message);
     if self.features.store.load_meta(&fresh.session_id).await?.is_none() {
       self.cancel_undeliverable(&mut fresh, "metadata_unavailable".to_string()).await?;
       return Ok(());
@@ -152,6 +154,7 @@ impl TriggerManager {
       .then(|| build_fire_log(&fresh, fired_at, &outcome.remote_ends, recovered));
     self.fire_task_tree(&mut fresh, &message).await?;
     self.stamp_fired(&mut fresh, outcome.reason, fire_log).await?;
+    self.github.forget(&fresh.id);
     Ok(())
   }
 

@@ -35,6 +35,7 @@ pub mod cold_read_reread;
 pub mod cold_read_segment;
 pub mod cold_read_shorthand;
 pub mod cold_read_trim;
+pub mod commit_tests;
 pub mod completion;
 pub mod completion_evidence;
 mod completion_landing;

@@ -28,7 +28,8 @@ use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr;
 use charliebot_core::timefmt;
 use charliebot_store::trigger_files::{
-  EXIT_FILE_FIELD, FIRE_AT_FIELD, LOCAL_PID_KIND, LOGIN_KIND, REMOTE_PID_KIND, SLURM_JOB_KIND,
+  EXIT_FILE_FIELD, FIRE_AT_FIELD, GithubRef, LOCAL_PID_KIND, LOGIN_KIND, REMOTE_PID_KIND,
+  SLURM_JOB_KIND, WatchTarget,
 };
 use charliebot_store::{layout, metadata, trigger_files};
 use charliebot_triggers::triggers;
@@ -57,6 +58,7 @@ enum WatchSpec {
   RemotePid { host: String, pid: i64 },
   SlurmJob { host: Option<String>, job_id: i64 },
   Login { name: String },
+  GithubTests { repo: String, at: GithubRef },
 }
 
 impl WatchSpec {
@@ -73,12 +75,16 @@ impl WatchSpec {
         json!({ "kind": SLURM_JOB_KIND, "host": host, (triggers::JOB_ID_FIELD): job_id })
       }
       WatchSpec::Login { name } => json!({ "kind": LOGIN_KIND, "name": name }),
+      WatchSpec::GithubTests { repo, at } => github_target_json(repo, at),
     }
   }
 
   /// `_target_matches`: a stored target has this target's kind, pid or job id, and host. A requested target with no
   /// host matches only a stored target whose host is null.
   fn matches_stored(&self, stored: &Value) -> bool {
+    if let WatchSpec::GithubTests { repo, at } = self {
+      return *stored == github_target_json(repo, at);
+    }
     if let WatchSpec::Login { name } = self {
       return stored.get("kind").and_then(Value::as_str) == Some(LOGIN_KIND)
         && stored.get("name").and_then(Value::as_str) == Some(name.as_str());
@@ -91,7 +97,9 @@ impl WatchSpec {
       WatchSpec::SlurmJob { host, job_id } => {
         (SLURM_JOB_KIND, None, Some(*job_id), host.as_deref())
       }
-      WatchSpec::Login { .. } => unreachable!("a login target matched above"),
+      WatchSpec::Login { .. } | WatchSpec::GithubTests { .. } => {
+        unreachable!("a login or GitHub target matched above")
+      }
     };
     if stored.get("kind").and_then(Value::as_str) != Some(kind) {
       return false;
@@ -109,6 +117,12 @@ impl WatchSpec {
       None => stored.get("host").is_none_or(Value::is_null),
     }
   }
+}
+
+/// The wire and stored shape of a GitHub target, as the store serializes it.
+fn github_target_json(repo: &str, at: &GithubRef) -> Value {
+  serde_json::to_value(WatchTarget::GithubTests { repo: repo.to_string(), at: at.clone() })
+    .expect("a watch target serializes")
 }
 
 /// What one registration call asks the server for: the sent-but-lost readback and the post-registration check both
@@ -258,7 +272,10 @@ pub fn command() -> Command {
           .num_args(1..)
           .value_parser(parse_watch_target)
           .overrides_with("watch")
-          .help("Targets to watch: PID, HOST:PID, slurm:JOBID, HOST:slurm:JOBID or login:NAME"),
+          .help(
+            "Targets to watch: PID, HOST:PID, slurm:JOBID, HOST:slurm:JOBID, login:NAME, or the tests of a GitHub \
+             pull request (octo/app#12) or commit (octo/app@0123456789abcdef0123456789abcdef01234567)",
+          ),
       )
       .arg(
         Arg::new("cmd")
@@ -669,8 +686,9 @@ fn parse_message(value: &str) -> Result<String, String> {
   Ok(value.to_string())
 }
 
-/// `_parse_watch_target`: `PID`, `HOST:PID`, `slurm:JOB`, `HOST:slurm:JOB` or `login:NAME`. A host named `slurm` or
-/// `login` is not a target.
+/// `_parse_watch_target`: `PID`, `HOST:PID`, `slurm:JOB`, `HOST:slurm:JOB`, `login:NAME`, `OWNER/REPO#NUMBER` or
+/// `OWNER/REPO@SHA`. A host named `slurm` or `login` is not a target. A GitHub target holds a `/` and no `:`, which no
+/// other spelling does.
 fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
   if let Some(name) = raw.strip_prefix(LOGIN_ROW_PREFIX) {
     if name.is_empty() {
@@ -680,6 +698,9 @@ fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
       ));
     }
     return Ok(WatchSpec::Login { name: name.to_string() });
+  }
+  if raw.contains('/') && !raw.contains(':') {
+    return parse_github_target(raw);
   }
   let Some((scheme, rest)) = raw.split_once(':') else {
     return Ok(WatchSpec::LocalPid { pid: positive_int(raw, raw, "pid")? });
@@ -698,6 +719,25 @@ fn parse_watch_target(raw: &str) -> Result<WatchSpec, String> {
     return Ok(WatchSpec::SlurmJob { host: Some(scheme.to_string()), job_id });
   }
   Ok(WatchSpec::RemotePid { host: scheme.to_string(), pid: positive_int(rest, raw, "pid")? })
+}
+
+/// `OWNER/REPO#NUMBER` or `OWNER/REPO@SHA`, with a full commit id.
+fn parse_github_target(raw: &str) -> Result<WatchSpec, String> {
+  let (repo, at) = if let Some((repo, number)) = raw.split_once('#') {
+    let number = positive_int(number, raw, "pull request number")?;
+    (repo, GithubRef::Pull(number.unsigned_abs()))
+  } else if let Some((repo, sha)) = raw.split_once('@') {
+    (repo, GithubRef::Commit(sha.to_string()))
+  } else {
+    return Err(format!(
+      "--watch takes a pull request as owner/repo#NUMBER and a commit as owner/repo@SHA (got {})",
+      text_repr::str_repr(raw)
+    ));
+  };
+  match at.refusal(repo) {
+    Some(refusal) => Err(format!("--watch {refusal}")),
+    None => Ok(WatchSpec::GithubTests { repo: repo.to_string(), at }),
+  }
 }
 
 /// `_positive_int`: an int above zero, with the watch spec named in the error.
@@ -745,6 +785,16 @@ mod tests {
       !WatchSpec::Login { name: "github-ssh-cert".to_string() }
         .matches_stored(&json!({ "kind": "login", "name": "okta" }))
     );
+    assert_eq!(
+      parse_watch_target("octo/app#12"),
+      Ok(WatchSpec::GithubTests { repo: "octo/app".to_string(), at: GithubRef::Pull(12) })
+    );
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(
+      parse_watch_target(&format!("octo/app@{sha}")).map(|spec| spec.to_json()),
+      Ok(json!({ "kind": "github_tests", "repo": "octo/app", "commit": sha }))
+    );
+    assert!(parse_watch_target("octo/app@0123456").is_err_and(|error| error.contains("40")));
     assert!(parse_watch_target("0").is_err());
     assert!(parse_watch_target(":12").is_err());
     assert!(parse_watch_target("host-a:abc").is_err());

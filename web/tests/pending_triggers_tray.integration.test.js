@@ -285,6 +285,21 @@ test('the five watch-target labels render as the --watch spellings', async () =>
   assert.match(html, />login:github-ssh-cert<\/span> exits/);
 });
 
+test('GitHub targets render as the --watch spellings and finish testing', async () => {
+  const {context, tray} = buildTrayContext();
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  context.setTriggers([
+    trigger('t1', at(1, 0), 'pull', [{kind: 'github_tests', repo: 'octo/app', pull: 12}]),
+    trigger('t2', at(2, 0), 'commit', [{kind: 'github_tests', repo: 'octo/app', commit}]),
+  ]);
+  await context.renderPendingTriggersTray('session-a');
+  await tick();
+  context.togglePendingTriggersTray(true);
+
+  assert.match(tray.innerHTML, />octo\/app#12<\/span> finishes testing · /);
+  assert.ok(tray.innerHTML.includes(`>octo/app@${commit}</span> finishes testing`), tray.innerHTML);
+});
+
 test('two watch targets read "exit", one reads "exits"', async () => {
   const {context, tray} = buildTrayContext();
   context.setTriggers([

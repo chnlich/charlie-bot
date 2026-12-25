@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use charliebot_core::config::ServerConfig;
+use charliebot_core::git::{GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths::VIRTUAL_ENV_ENV;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
@@ -73,6 +74,10 @@ pub fn agent_environment(
   // when that socket listens. So the disabled address does not keep an agent shell from the user manager by itself.
   values.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
   values.entry("PYDANTIC_DISABLE_PLUGINS".to_string()).or_insert_with(|| "__all__".to_string());
+  // A read-only git call in a shared checkout takes an optional index lock that a concurrent writer contends for,
+  // and the scan guard refuses it unless the locks are off. Every agent process starts with them off, so the guard
+  // has nothing to refuse and the command needs no option.
+  values.insert(GIT_OPTIONAL_LOCKS_ENV.to_string(), GIT_OPTIONAL_LOCKS_OFF.to_string());
   Ok(AgentBaseEnvironment { values })
 }
 
@@ -304,6 +309,26 @@ mod tests {
       agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
 
     assert_eq!(rewritten.values["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
+  }
+
+  /// Every agent process starts with git's optional locks off, even when the server environment turns them on, so a
+  /// read-only git command in a shared checkout takes no optional index lock and the scan guard has nothing to
+  /// refuse.
+  #[test]
+  fn the_agent_environment_turns_git_optional_locks_off() {
+    let root = tempfile::tempdir().unwrap();
+    let server_bin_dir = server_bin_dir_under(root.path());
+    let gh_wrapper_dir = gh_wrapper_dir_under(root.path());
+    let ssh_guard_dir = ssh_guard_dir_under(root.path());
+    let inherited = Env::from([
+      ("PATH".to_string(), "/usr/bin".to_string()),
+      (GIT_OPTIONAL_LOCKS_ENV.to_string(), "1".to_string()),
+    ]);
+
+    let rewritten =
+      agent_environment(&inherited, &server_bin_dir, &gh_wrapper_dir, &ssh_guard_dir).unwrap();
+
+    assert_eq!(rewritten.values[GIT_OPTIONAL_LOCKS_ENV], GIT_OPTIONAL_LOCKS_OFF);
   }
 
   #[test]
@@ -556,6 +581,7 @@ mod tests {
     );
     assert_eq!(agent_vars["PYDANTIC_DISABLE_PLUGINS"], "__all__");
     assert_eq!(agent_vars["DBUS_SESSION_BUS_ADDRESS"], "disabled:");
+    assert_eq!(agent_vars[GIT_OPTIONAL_LOCKS_ENV], GIT_OPTIONAL_LOCKS_OFF);
   }
 
   /// The startup step as `main` runs it, the grandchild that inherits the unchanged process environment, and the

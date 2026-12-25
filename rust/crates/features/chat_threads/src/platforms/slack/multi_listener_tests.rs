@@ -8,9 +8,11 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::RepoRoot;
+use charliebot_core::config::BackendsConfig;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
+use charliebot_store::aggregator::MessageAggregator;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
@@ -953,6 +955,86 @@ fn occupy(home: &ChannelHome, session_id: &str) {
   home.launch_run(session_id, "busy", &[], &UtcDateTime::now().to_str());
 }
 
+/// The messages of one session's chat view that hold `text`.
+fn shown(home: &ChannelHome, session_id: &str, text: &str) -> usize {
+  let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
+  let mut frames = Vec::new();
+  for event in home.events(session_id) {
+    frames.extend(aggregator.feed(&event).expect("the event renders"));
+  }
+  frames.extend(aggregator.flush_pending());
+  frames
+    .iter()
+    .filter(|frame| {
+      frame["message"]["content"].as_str().is_some_and(|content| content.contains(text))
+    })
+    .count()
+}
+
+async fn move_to(home: &ChannelHome, session_id: &str, link: &str, platform: &str) {
+  attach::attach(&home.handles, session_id, link, Some(platform), true, false)
+    .await
+    .expect("the place moves");
+}
+
+/// Moves the waiting message of `source` to a second session and back, twice: it is pending only where the place is,
+/// and each session shows it once.
+async fn assert_message_goes_and_returns(home: &ChannelHome, source: &str, link: &str, text: &str) {
+  home.plain_session("s-back").await;
+  let mut from = source;
+  for to in ["s-back", source, "s-back"] {
+    move_to(home, to, link, "slack").await;
+    assert_eq!((pending(home, from), pending(home, to)), (0, 1), "{to}");
+    from = to;
+  }
+  assert_eq!((shown(home, source, text), shown(home, "s-back", text)), (1, 1));
+}
+
+#[tokio::test]
+async fn a_waiting_arrival_is_pending_again_where_its_place_returns() {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = listening(&api, &[&place]).await;
+  take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+  assert_message_goes_and_returns(&home, SESSION, &place.link(), "hello").await;
+}
+
+#[tokio::test]
+async fn a_handled_message_stays_handled_when_its_place_returns() {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = listening(&api, &[&place]).await;
+  home.plain_session("s-next").await;
+  take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+  let link = place.link();
+  move_to(&home, "s-next", &link, "slack").await;
+
+  // The move back copies the message, then fails to write its record, and the session handles it before the retry.
+  let fault = charliebot_store::write_faults::inject_chat_append_fault(
+    &home.features.store,
+    "listener_moved",
+    &["s-next"],
+    1,
+    28,
+  );
+  assert!(attach::attach(&home.handles, SESSION, &link, Some("slack"), true, false).await.is_err());
+  drop(fault);
+  let id = input_id_of(&home, SESSION);
+  let handled = json!({"type": "task_input_acknowledged", "input_ids": [id]});
+  home.features.store.append_chat_event(SESSION, handled).await.expect("the session handles it");
+
+  move_to(&home, SESSION, &link, "slack").await;
+  assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 0));
+  move_to(&home, "s-next", &link, "slack").await;
+  assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 0));
+}
+
+fn input_id_of(home: &ChannelHome, session_id: &str) -> String {
+  let pending =
+    home.handles.tasks.dispatch.pending_inputs(session_id).expect("the pending inputs read");
+  pending[0].to_value()["id"].as_str().expect("a stored event carries its id").to_string()
+}
+
 /// Moves the place to one session and on to a second: the waiting summons follows both times.
 async fn assert_summons_follows(home: &ChannelHome, source: &str, link: &str, platform: &str) {
   assert_eq!(pending(home, source), 1, "the summons waits");
@@ -968,8 +1050,8 @@ async fn assert_summons_follows(home: &ChannelHome, source: &str, link: &str, pl
   }
 }
 
-#[tokio::test]
-async fn a_waiting_slack_mention_follows_its_thread() {
+/// A summons that waits in its thread's session: the fake Slack, the home, that session and the thread's link.
+async fn waiting_slack_mention() -> (FakeApi, Home, String, String) {
   let api = FakeApi::start(&[]).await;
   let home = Home::with_api(&api);
   let root = recent_ts(1);
@@ -984,7 +1066,19 @@ async fn a_waiting_slack_mention_follows_its_thread() {
   handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   let link = Place { channel: FIRST, root: Some(root.clone()) }.link();
+  (api, home, source, link)
+}
+
+#[tokio::test]
+async fn a_waiting_slack_mention_follows_its_thread() {
+  let (_api, home, source, link) = waiting_slack_mention().await;
   assert_summons_follows(&home, &source, &link, "slack").await;
+}
+
+#[tokio::test]
+async fn a_waiting_slack_mention_is_pending_again_where_its_place_returns() {
+  let (_api, home, source, link) = waiting_slack_mention().await;
+  assert_message_goes_and_returns(&home, &source, &link, "help").await;
 }
 
 #[tokio::test]

@@ -86,7 +86,15 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// The GitHub draft registration. The body's cold read runs before the card registers.
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  cold_read_draft_card::register_draft(host, "github", target, body, args.replaces.as_deref(), None)
+  cold_read_draft_card::register_draft(
+    host,
+    "github",
+    target,
+    body,
+    args.replaces.as_deref(),
+    None,
+    |_| Ok(Vec::new()),
+  )
 }
 
 /// The validated target and the body, with no network call.

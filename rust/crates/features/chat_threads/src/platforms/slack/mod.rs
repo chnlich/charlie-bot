@@ -11,6 +11,7 @@ mod download;
 mod draft;
 mod draft_answers;
 mod draft_display;
+mod draft_recipients;
 mod draft_target;
 pub mod driver;
 pub(crate) mod entry;

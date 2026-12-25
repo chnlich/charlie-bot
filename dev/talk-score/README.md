@@ -105,7 +105,7 @@ The service can drop everything after a short opener (`v3d`, 「行，那就按�
 turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
 200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
 kept it 20/20. Sent with no earlier turn it was whole 60/60. The page therefore drops the middle of a longer pause inside
-one activity and keeps 100 ms after the last word and 100 ms before the next (`talk-trial-pause.js`). In one session after a In one session after a status
+one activity and keeps 100 ms after the last word and 100 ms before the next (`talk-trial-pause.js`). In one session after a status
 question, the clip as recorded (pause about 330 ms) was whole 17/22 and with its quiet cut to 200 ms 22/22.
 `pause.mjs` sends each clip with a pause through the page's own cut and as recorded, at volumes 1, 0.3 and 0.15 of the
 clip: over seven clips, five runs each, no number or name differed.

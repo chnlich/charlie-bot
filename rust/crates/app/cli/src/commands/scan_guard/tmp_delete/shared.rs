@@ -1,7 +1,8 @@
-//! The shared folders of a host: a folder that holds the files of several sessions, which no delete by pattern or by
-//! age may start at.
+//! The shared folders of a host, which no delete by pattern or by age may start at: a folder that holds the files of
+//! several sessions, and the home folder with each folder above it.
 
 use std::cell::LazyCell;
+use std::path::Path;
 
 use charliebot_core::config_section::load_section;
 use charliebot_core::home::charliebot_home_dir;
@@ -55,7 +56,8 @@ impl<'a> Host<'a> {
 
   /// Whether the absolute, normalized `folder` is shared.
   pub(super) fn is_shared(&self, folder: &str, path: &str) -> bool {
-    if TMP_ROOTS.contains(&folder) {
+    let holds_home = folder.starts_with('/') && Path::new(&self.home).starts_with(folder);
+    if holds_home || TMP_ROOTS.contains(&folder) {
       return true;
     }
     let host = &*self.folders;

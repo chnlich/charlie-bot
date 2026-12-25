@@ -2,8 +2,8 @@
 //!
 //! A wildcard delete under `/tmp` or `/var/tmp` removes files the command did not name:
 //! `rm -rf /tmp/*`, `find /tmp -name '*.log' -delete` and `find /tmp -exec rm {} +` each reach entries no one
-//! chose. The same delete that starts at a shared folder (see `shared`) reaches other sessions' files. An exact removal
-//! of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
+//! chose. The same delete that starts at a shared folder (see `shared`), the home folder included, reaches other
+//! sessions' files. An exact removal of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
 //!
 //! The guard reads the command the way the shell does, with the same helpers as `tmp_env`: wrappers are removed,
 //! `--` tails and nested shell texts are read as the commands they run, and `cd` moves the directory that relative
@@ -364,12 +364,12 @@ impl Guard<'_, '_> {
       if !anchored && !shell.dir_known {
         return None;
       }
-      let path = resolve(value, &shell.dir)?;
+      // `~` is expanded before the path is normalized, so that `~/..` names the folder above home.
+      let path = resolve(&self.host.absolute(value), &self.host.absolute(&shell.dir))?;
       let typed = !scripted && !variable && (anchored || !shell.dir_from_variable);
       if typed && under_tmp(&path) {
         return Some(path);
       }
-      let path = self.host.absolute(&path);
       let start = start_folder(&path);
       self.host.is_shared(&start, &path).then_some(start)
     })

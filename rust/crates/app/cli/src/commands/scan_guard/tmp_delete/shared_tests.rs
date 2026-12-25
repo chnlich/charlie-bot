@@ -108,6 +108,35 @@ fn own_folders_exact_paths_and_unknown_folders_pass() {
 }
 
 #[test]
+fn a_delete_from_home_or_above_refuses_without_config() {
+  let bare =
+    || Host::new("/home/user".to_string(), || HostFolders { profile: None, roots: Vec::new() });
+  let check = |command: &str| refusal_on(&bare(), command, "/home/user/work").is_some();
+  for command in [
+    "rm -rf /home/user/*",
+    "rm -rf ~/*",
+    "rm -rf $HOME/*",
+    "rm -rf /home/*",
+    "rm -rf /*",
+    "rm -rf ~/../*",
+    "cd ~ && rm -rf *",
+    "find ~ -maxdepth 4 -name '*.log' -mtime +3 -delete",
+    "charliebot scan-run -- find ~ -maxdepth 4 -name '*.log' -mtime +3 -delete",
+  ] {
+    assert!(check(command), "{command}");
+  }
+  for command in [
+    "rm -rf ~/scripts/20261225_x",
+    "rm -rf ~/workspace/foo/target",
+    "rm -rf /home/user/work/*",
+    "rm -rf /home/other/*",
+    "charliebot scan-run -- find ~ -maxdepth 4 -name '*.log'",
+  ] {
+    assert!(!check(command), "{command}");
+  }
+}
+
+#[test]
 fn a_host_without_roots_keeps_the_fixed_folders() {
   let bare =
     || Host::new("/home/user".to_string(), || HostFolders { profile: None, roots: Vec::new() });

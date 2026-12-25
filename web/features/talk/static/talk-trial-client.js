@@ -413,7 +413,8 @@ function createTalkTrialClient(deps, sessionId) {
     const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
-      send(talkTrialFrames.result(result.text));
+      send(talkTrialFrames.result(result.text, result.again));
+      replies.handed();
       telling = {index: result.index, from: null, ended: false};
       modelBusy = true;
       lastModelAt = deps.now();

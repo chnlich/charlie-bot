@@ -4,6 +4,9 @@
 // The record of told answers is per browser. The browser also keeps the request id of the last talk line the server took
 // from it. When the newest talk line of the session is another one, another browser has talked since, and every answer
 // before that line counts as told.
+//
+// The browser keeps the answer last handed to the front too. One that is handed over a second time, in this talk or a
+// later one, was cut off before the listener had it.
 const TALK_REPLY_LIMIT = 60;
 
 function talkToldIds(storage, key) {
@@ -22,6 +25,13 @@ function createTalkReplies(deps, sessionId) {
   const known = new Set(told);
   const queue = [];
   let floor = null;
+  const handedKey = `charliebot-talk-trial-handed-${sessionId}`;
+  let handed = null;
+  try {
+    handed = deps.storage?.getItem(handedKey) ?? null;
+  } catch {
+    // The next talk then hands a cut answer over as a new one.
+  }
   const lineKey = `charliebot-talk-trial-line-${sessionId}`;
   // Read before this talk sends a line.
   let ownLine = null;
@@ -86,7 +96,15 @@ function createTalkReplies(deps, sessionId) {
         last = null;
       }
     },
-    next: () => queue[0] || null,
+    next: () => (queue.length ? {...queue[0], again: String(queue[0].index) === handed} : null),
+    handed() {
+      handed = String(queue[0].index);
+      try {
+        deps.storage?.setItem(handedKey, handed);
+      } catch {
+        // Keep it in memory if the browser refuses the write.
+      }
+    },
     // Persist only after playback. A reload must recover anything still in the queue.
     told() {
       const item = queue.shift();

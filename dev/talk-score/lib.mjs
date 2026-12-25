@@ -4,12 +4,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG = path.join(process.env.CHARLIEBOT_HOME || path.join(os.homedir(), '.charliebot'), 'config.yaml');
+// The page's own frames, so the set hands the front a result in the form the page sends.
+const talkTrialFrames = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
+  'static', 'talk-trial-frames.js'), 'utf8')}\ntalkTrialFrames`);
 
 // The smallest YAML reader the score set needs: nested `key:` maps down to a scalar, for the dotted paths of
 // config.yaml. Lists and comments are not walked.
@@ -441,9 +445,9 @@ export class VoiceSession {
     return this.say(pcm, {...opts, clip: name});
   }
 
-  // A result the back would hand the front, as the page sends it.
-  result(text) {
-    this.send({realtimeInput: {text: `[回音] ${text}`}});
+  // A result the back would hand the front, as the page sends it; `again` for one that was cut off.
+  result(text, again = false) {
+    this.send(JSON.parse(talkTrialFrames.result(text, again)));
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

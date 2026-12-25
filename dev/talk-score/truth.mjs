@@ -48,7 +48,7 @@ function transcript(events) {
       continue;
     }
     if (e.type === 'activityEnd' || e.type === 'turnComplete') heard = null;
-    if (e.type === 'textSent') entries.push({t: e.t, who: 'RESULT', text: e.text.replace(/^\[回音\]\s*/, '')});
+    if (e.type === 'textSent') entries.push({t: e.t, who: 'RESULT', text: e.text.replace(/^\[回音\](（[^）]*）|\s*)/, '')});
   }
   const turns = saidTurns(events);
   turns.forEach((turn, i) => entries.push({t: turn.start, who: `ASSISTANT ${i + 1}`, text: turn.text}));

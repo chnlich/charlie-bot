@@ -1,11 +1,19 @@
 // The frames of the trial's live service (Google's bidirectional socket). The server builds the setup frame; the page
 // sends it first, then the person's audio between an activity start and an activity end, and a back result as text.
 
+// What the front is told beside a result's text. Without it, the front takes what a result asks of the person as
+// its own errand. The first telling also drops what the front has already told from the status list. A result handed
+// over `again` was cut off, and with that the front would take the cut telling for a complete one.
+const TALK_TRIAL_HIS_ERRANDS = '要做的事都得他自己做，你别说你去做';
+const TALK_TRIAL_FIRST = '（你刚才已经讲过的部分别再讲，只讲没讲过的；全都讲过了，就只说一句没有别的新消息。'
+  + `里面的“你”是 Chao，${TALK_TRIAL_HIS_ERRANDS}）`;
+const TALK_TRIAL_AGAIN = `（把下面这段讲给 Chao 听。里面的“你”是他，${TALK_TRIAL_HIS_ERRANDS}）`;
+
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
   activityEnd: () => JSON.stringify({realtimeInput: {activityEnd: {}}}),
-  result: (text) => JSON.stringify({realtimeInput: {text: `[回音] ${text}`}}),
+  result: (text, again) => JSON.stringify({realtimeInput: {text: `[回音]${again ? TALK_TRIAL_AGAIN : TALK_TRIAL_FIRST}${text}`}}),
 };
 
 // One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page

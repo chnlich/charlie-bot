@@ -480,49 +480,71 @@ test('the front\'s answer stays one line when the person\'s line ends while it s
   assert.deepEqual([...shown.values()], ['You: question', 'Talk: half answer']);
 });
 
-test('a result cut off before half of it played is told once more', async () => {
-  const context = load();
-  let messages = [separator(1)];
-  const clock = {t: 0};
-  const results = [];
-  let socket = null;
-  const client = context.createTalkTrialClient({
-    storage: storage(),
-    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
-      : {messages: [...messages], has_more: false}),
-    openSocket: () => (socket = {send: (frame) => { if (frame.includes('answer')) results.push(frame); }, close() {}}),
-    relayUrl: (path) => path,
-    mic: {start: async () => {}, stop: () => {}},
-    playback: {play: () => {}, stop: () => {}},
-    now: () => clock.t,
-    sleep: async () => {},
-    random: Math.random,
-    report: (error) => { throw error; },
-    ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
-    ended: () => {},
-  }, 's');
-  const tick = async () => {
-    clock.t += 1500;
-    await client.tick();
-    await settle();
-  };
-  await client.start();
-  await settle();
-  const serve = (frame) => socket.onmessage({data: JSON.stringify(frame)});
-  serve({setupComplete: {}});
-  await tick();
-  messages = [...messages, assistant('answer', 2), separator(3)];
-  await tick();
-  await tick();
-  assert.equal(results.length, 1);
-  serve({serverContent: {interrupted: true}});
-  await tick();
-  assert.equal(results.length, 2);
-  serve({serverContent: {turnComplete: true}});
-  await tick();
-  await tick();
-  assert.equal(results.length, 2);
-});
+for (const cause of ['the person speaks over it', 'the connection drops', 'the talk is closed']) {
+  test(`a result cut off goes again in the other form: told again after ${cause}`, async () => {
+    const context = load();
+    let messages = [talk(1)];
+    const clock = {t: 0};
+    const results = [];
+    const store = storage();
+    let socket = null;
+    const open = () => context.createTalkTrialClient({
+      storage: store,
+      fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+        : {messages: [...messages], has_more: false}),
+      openSocket: () => (socket = {send: (frame) => {
+        if (frame.includes('answer')) results.push(JSON.parse(frame).realtimeInput.text);
+      }, close() {}}),
+      relayUrl: (path) => path,
+      mic: {start: async () => {}, stop: () => {}},
+      playback: {play: () => {}, stop: () => {}},
+      now: () => clock.t,
+      sleep: async () => {},
+      random: Math.random,
+      report: (error) => { throw error; },
+      ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
+      ended: () => {},
+    }, 's');
+    let client = open();
+    const tick = async () => {
+      clock.t += 1500;
+      await client.tick();
+      await settle();
+    };
+    const serve = (frame) => socket.onmessage({data: JSON.stringify(frame)});
+    const start = async () => {
+      await client.start();
+      await settle();
+      serve({setupComplete: {}});
+      await tick();
+    };
+    await start();
+    messages = [...messages, assistant('answer', 2), separator(3)];
+    await tick();
+    await tick();
+    assert.equal(results.length, 1);
+    if (cause === 'the person speaks over it') {
+      serve({serverContent: {interrupted: true}});
+    } else if (cause === 'the connection drops') {
+      socket.onclose({reason: 'the connection dropped'});
+      await settle();
+      serve({setupComplete: {}});
+    } else {
+      client.stop();
+      client = open();
+      await start();
+    }
+    await tick();
+    await tick();
+    assert.equal(results.length, 2);
+    for (const text of results) assert.match(text, /^\[回音\]（[^）]+）answer$/);
+    assert.notEqual(results[1], results[0]);
+    serve({serverContent: {turnComplete: true}});
+    await tick();
+    await tick();
+    assert.equal(results.length, 2);
+  });
+}
 
 test('a held answer is dropped when the person goes on or the socket drops, and a dropped result is told again',
   async () => {

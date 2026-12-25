@@ -16,6 +16,7 @@ const names = wanted.length ? wanted : Object.keys(CLIPS);
 const {model, endpoint, credentialRef} = speechConfig();
 const key = credential(credentialRef);
 const url = `${endpoint.replace(/\/$/, '')}/models/${model}:streamGenerateContent?alt=sse`;
+fs.mkdirSync(path.join(HERE, 'clips'), {recursive: true});
 
 for (const name of names) {
   if (!CLIPS[name]) throw new Error(`clips.json has no ${name}`);

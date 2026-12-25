@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
+use std::path::Path;
 
 use charliebot_core::event_types::{
   AGENT_MESSAGE, FROM_SESSION_NAME, NUDGE_OF, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE,
@@ -11,9 +12,10 @@ use charliebot_core::event_types::{
 use charliebot_core::off_worker::off_worker;
 use serde_json::{Map, Value};
 
-use crate::events::{ChatEvent, FileIdentity};
+use crate::events::{ChatEvent, FileIdentity, open_fact_file};
 use crate::for_you::{SYSTEM_ROLE, legacy_thread_reply, platform_label};
 use crate::lock::lock;
+use crate::mention_names_memo::LiveLookup;
 use crate::{Store, StoreResult};
 
 /// The page answer's field: `{"<platform>:<user id>": name}`. An answer whose replies need no name omits it.
@@ -92,8 +94,8 @@ impl Store {
     Ok(())
   }
 
-  /// The newest name the history gives one sender id: the live log, then each archive, newest first. An archive's
-  /// answer is kept under its size, so a mention that no message names reads each archive once.
+  /// The newest name the history gives one sender id: the live log, then each archive, newest first. Each answer is
+  /// kept, so a mention that no message names searches each stored line once.
   fn mention_name(
     &self,
     session_id: &str,
@@ -103,10 +105,8 @@ impl Store {
     let needle = format!("\"{id}\"");
     let mut visit = |event: ChatEvent| sender_name(&event, platform, id);
     let live = self.chat_events_path(session_id);
-    let live_end = FileIdentity::read(&live)?.map_or(0, |identity| identity.size());
-    if let Some(name) =
-      self.visit_lines_containing(&live, live_end, needle.as_bytes(), &mut visit)?
-    {
+    let key = format!("{platform}:{id}");
+    if let Some(name) = self.live_mention_name(&live, &key, needle.as_bytes(), &mut visit)? {
       return Ok(Some(name));
     }
     for archive in self.archive_paths(session_id)?.iter().rev() {
@@ -115,13 +115,16 @@ impl Store {
         Err(error) if error.kind() == ErrorKind::NotFound => continue,
         Err(error) => return Err(crate::path_error(archive, error)),
       };
-      let key = (archive.clone(), len, format!("{platform}:{id}"));
-      let known = lock(&self.mention_names_memo, "mention names memo mutex").get(&key).cloned();
+      let key = (archive.clone(), len, key.clone());
+      let known =
+        lock(&self.mention_names_memo, "mention names memo mutex").archives.get(&key).cloned();
       let name = match known {
         Some(name) => name,
         None => {
           let name = self.visit_lines_containing(archive, len, needle.as_bytes(), &mut visit)?;
-          lock(&self.mention_names_memo, "mention names memo mutex").insert(key, name.clone());
+          lock(&self.mention_names_memo, "mention names memo mutex")
+            .archives
+            .insert(key, name.clone());
           name
         }
       };
@@ -130,6 +133,34 @@ impl Store {
       }
     }
     Ok(None)
+  }
+
+  /// The newest name the live log gives the id of `key`. Only the lines added since the last lookup are searched,
+  /// unless the log was replaced or shortened since.
+  fn live_mention_name(
+    &self,
+    path: &Path,
+    key: &str,
+    needle: &[u8],
+    visit: &mut impl FnMut(ChatEvent) -> Option<String>,
+  ) -> StoreResult<Option<String>> {
+    // Read before the bytes: a log replaced in between is recorded under the old inode and searched again.
+    let Some(identity) = FileIdentity::read(path)? else { return Ok(None) };
+    let Some(bytes) = open_fact_file(path)? else { return Ok(None) };
+    let memo_key = (path.to_path_buf(), key.to_string());
+    let known = lock(&self.mention_names_memo, "mention names memo mutex")
+      .live
+      .get(&memo_key)
+      .filter(|lookup| lookup.still_holds(identity.inode, &bytes))
+      .cloned();
+    let (floor, known_name) = known.map_or((0, None), |lookup| (lookup.end, lookup.name));
+    let name = self
+      .visit_byte_lines_containing(&bytes, floor as u64, bytes.len() as u64, needle, visit)
+      .or(known_name);
+    lock(&self.mention_names_memo, "mention names memo mutex")
+      .live
+      .insert(memo_key, LiveLookup::new(identity.inode, &bytes, name.clone()));
+    Ok(name)
   }
 }
 
@@ -168,5 +199,47 @@ mod tests {
     ]});
     store.insert_mention_names("mentions", &mut answer, &["messages"]).unwrap();
     assert_eq!(answer[MENTION_NAMES_FIELD], json!({"slack:U1": "Dana Example"}));
+  }
+
+  /// A lookup searches only the lines added since the last one, and searches a replaced or shortened log whole.
+  #[test]
+  fn a_repeat_lookup_reads_only_new_lines_until_the_log_is_replaced_or_cut() {
+    let (_home, store) = make_test_store_with_runtime(Arc::new(EmptyRuntimeEventHooks));
+    let path = store.chat_events_path("mentions");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let line = |name: &str| {
+      let event = json!({"type": AGENT_MESSAGE, "from_session_name": name,
+        "slack": {"sender_user_id": "U3"}});
+      format!("{event}\n")
+    };
+    // The name "Slack" is the platform's label, so these lines mention the id and name nobody.
+    let unnamed = line("Slack");
+    let lookup = || {
+      let parsed = store.history_work().stored_events_parsed;
+      let name = store.mention_name("mentions", "slack", "U3").unwrap();
+      (name, store.history_work().stored_events_parsed - parsed)
+    };
+    let named = |name: &str| Some(name.to_string());
+
+    std::fs::write(&path, unnamed.repeat(2)).unwrap();
+    assert_eq!(lookup(), (None, 2));
+    assert_eq!(lookup(), (None, 0));
+    std::fs::write(&path, unnamed.repeat(3)).unwrap();
+    assert_eq!(lookup(), (None, 1));
+    std::fs::write(&path, unnamed.repeat(3) + &line("Dana Example")).unwrap();
+    assert_eq!(lookup(), (named("Dana Example"), 1));
+    assert_eq!(lookup(), (named("Dana Example"), 0));
+
+    // Cut and regrown past its old length on the same inode, as a failed sync and a later append leave it.
+    std::fs::write(&path, unnamed.repeat(6)).unwrap();
+    assert_eq!(lookup(), (None, 6));
+
+    let replacement = path.with_file_name("replacement.tmp");
+    std::fs::write(&replacement, line("Lee Example") + &unnamed.repeat(6)).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(lookup(), (named("Lee Example"), 7));
+
+    std::fs::write(&path, &unnamed).unwrap();
+    assert_eq!(lookup(), (None, 1));
   }
 }

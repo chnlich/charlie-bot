@@ -33,6 +33,7 @@ use crate::listing_corpus_state::{
 };
 use crate::loading_marks::LoadingMarks;
 use crate::lock::lock;
+use crate::mention_names_memo::MentionNamesMemo;
 use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
   SessionStatus, THREAD_DECLARED_FIELDS, UtcDateTime,
@@ -446,8 +447,7 @@ pub struct Store {
   pub(crate) directory_scans: AtomicU64,
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
-  /// Each archive file's answer to a mention lookup, keyed by the file, its size and `<platform>:<user id>`.
-  pub(crate) mention_names_memo: StdMutex<HashMap<(PathBuf, u64, String), Option<String>>>,
+  pub(crate) mention_names_memo: StdMutex<MentionNamesMemo>,
   pub(crate) events_cache: StdMutex<HashMap<String, Arc<StdMutex<Option<CachedChatEvents>>>>>,
   /// The sessions whose parsed logs `events_cache` holds, for the bound's least-recently-used eviction.
   pub(crate) event_cache_ledger: Arc<StdMutex<EventCacheLedger>>,
@@ -614,7 +614,7 @@ impl Store {
       directory_scans: AtomicU64::new(0),
       subtree_roots_cache: StdMutex::new(None),
       metadata_locks: StdMutex::new(HashMap::new()),
-      mention_names_memo: StdMutex::new(HashMap::new()),
+      mention_names_memo: StdMutex::default(),
       events_cache: StdMutex::new(HashMap::new()),
       event_cache_ledger: Arc::new(StdMutex::new(EventCacheLedger::default())),
       #[cfg(test)]

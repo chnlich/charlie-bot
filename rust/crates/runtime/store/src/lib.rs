@@ -74,6 +74,7 @@ pub mod live_append;
 mod loading_marks;
 mod lock;
 pub mod mention_names;
+mod mention_names_memo;
 pub mod message_events;
 pub mod message_utils;
 pub mod metadata;

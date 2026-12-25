@@ -29,6 +29,7 @@ use charliebot_store::run_conclusion::read_run_conclusion;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{self, RAW_LOG_NAME, RUN_EVENTS_NAME, RunRecord};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
+use charliebot_store::task_goal::opens_with_markdown_heading;
 use serde_json::Value;
 
 use crate::prompts::HANDOFF_NOTE_FILENAME;
@@ -418,8 +419,9 @@ impl RunWork {
   }
 
   fn tool_use(&mut self, event: &Value) {
-    // A standalone tool line names its tool and input; its result pairs by order, not by id.
+    // Results with an ID match that call. Only results without an ID pair by order.
     let call = serde_json::json!({
+      "id": event.get("id").cloned().unwrap_or(Value::Null),
       "name": event.get("name").or_else(|| event.get(event_types::TOOL_NAME)).cloned().unwrap_or(Value::Null),
       "input": event.get("input").cloned().unwrap_or(Value::Null),
     });
@@ -470,7 +472,8 @@ impl RunWork {
   /// The four summary parts. The goal line is present when `goal` is. A list part over
   /// [`MAX_SUMMARY_PART_BYTES`] keeps its newest entries and states how many older ones it left out.
   fn render(&self, goal: Option<&str>) -> String {
-    let goal_line = goal.map(|goal| format!("goal: {}\n", truncate(goal))).unwrap_or_default();
+    let goal_line =
+      goal.map(|goal| format!("goal: {}\n", truncate(goal_line_text(goal)))).unwrap_or_default();
     let in_progress =
       self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
         || self.last_text.as_deref().map(str::trim).map_or_else(|| "none".to_string(), truncate),
@@ -593,6 +596,12 @@ fn push_once(files: &mut Vec<String>, path: &str) {
   }
 }
 
+fn goal_line_text(goal: &str) -> &str {
+  let mut lines = goal.lines().filter(|line| !line.trim().is_empty());
+  let first = lines.clone().next().unwrap_or_default();
+  lines.find(|line| !opens_with_markdown_heading(line)).unwrap_or(first)
+}
+
 fn truncate(text: &str) -> String {
   let line = text.lines().next().unwrap_or_default();
   if line.chars().count() <= MAX_SUMMARY_LINE_CHARS {
@@ -684,6 +693,26 @@ mod tests {
   }
 
   #[test]
+  fn the_summary_pairs_standalone_tool_lines_by_their_ids() {
+    let events = vec![
+      json!({"type": "tool_use", "id": "call-1", "name": "exec", "input": {"command": "cargo test"}}),
+      json!({"type": "tool_use", "id": "call-2", "name": "exec", "input": {"command": "cargo fmt"}}),
+      json!({"type": "tool_use", "id": "call-3", "name": "exec", "input": {"command": "cargo clippy"}}),
+      json!({"type": "tool_result", "tool_use_id": "call-3", "tool_name": "exec", "content": "ok"}),
+      json!({"type": "tool_result", "tool_use_id": "call-9", "tool_name": "exec", "content": "orphan"}),
+      json!({"type": "tool_result", "tool_use_id": "call-1", "tool_name": "exec", "content": "ok"}),
+    ];
+
+    let text = RunWork::collect(&events).render(Some("fix the lint"));
+
+    assert_eq!(
+      text,
+      "Handoff summary:\ngoal: fix the lint\ndone (2):\n- $ exec {\"command\": \"cargo test\"}\n- $ exec \
+       {\"command\": \"cargo clippy\"}\nin progress: $ exec {\"command\": \"cargo fmt\"} (no result yet)\nfiles: none"
+    );
+  }
+
+  #[test]
   fn the_summary_without_a_goal_names_none() {
     let events =
       vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}})];
@@ -692,6 +721,23 @@ mod tests {
 
     assert!(text.starts_with("Handoff summary:\ndone (0):"), "{text}");
     assert!(!text.contains("goal:"), "{text}");
+  }
+
+  #[test]
+  fn the_summary_goal_line_skips_blank_lines_and_markdown_headings() {
+    let events =
+      vec![json!({"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}})];
+
+    let spec = "## Goal\n\nFix the failing test.\n\n## Expected Outputs\n\n- (none)";
+    let text = RunWork::collect(&events).render(Some(spec));
+    assert!(text.contains("goal: Fix the failing test.\n"), "{text}");
+
+    let text = RunWork::collect(&events).render(Some("Fix the failing test."));
+    assert!(text.contains("goal: Fix the failing test.\n"), "{text}");
+
+    let headings_only = "## Goal\n## Scope";
+    let text = RunWork::collect(&events).render(Some(headings_only));
+    assert!(text.contains("goal: ## Goal\n"), "{text}");
   }
 
   #[test]

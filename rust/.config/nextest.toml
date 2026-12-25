@@ -56,10 +56,14 @@ test(=sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound)
 '''
 priority = 90
 
-# This test gives its round 10 seconds to start, and a long test beside it takes most of them: it runs first and alone,
-# for about a second.
+# These tests run first and alone, so that no long test shares the runner with them. The improve test gives its round 10
+# seconds to start, and runs for about a second. The dialog walk gives its CLI process 20 seconds and takes about 9 of
+# them alone; beside the reply test with four busy threads per core it passes the limit.
 [[profile.integration.overrides]]
-filter = 'test(=a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_launch)'
+filter = '''
+test(=a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_launch) or
+test(=session::test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_five_requests)
+'''
 priority = 100
 threads-required = "num-test-threads"
 

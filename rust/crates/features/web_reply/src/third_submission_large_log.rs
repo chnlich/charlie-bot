@@ -1,6 +1,8 @@
 //! The third submission of a reply posts within the server limit on a chat log of about 773 MB. The ordinary tests use
 //! small logs, where a cold aggregator build is too quick to show a post that waits for one. Each test writes the large
-//! log, makes two submissions that get no verdict, and times the third. Both tests are `integration` tests.
+//! log, makes two submissions that get no verdict, and times the third. The third starts on a session without cached
+//! events or an aggregator, and must return before an aggregator is built: the build alone ends inside the limit, so the
+//! time alone would not show a post that waits for it. Both tests are `integration` tests.
 //!
 //! The `loaded` test runs four busy threads per core during the submissions; the `idle` test runs none.
 
@@ -27,23 +29,27 @@ const EVENT_TEXT: &str =
   "The reply covers the migration plan and its open checks, with the next step named. ";
 const EVENT_TEXT_REPEATS: usize = 75;
 
-/// Writes the generated chat log to `path`.
+/// Writes the generated chat log to `path`. Its last event ends the turn, as a session's history does, so the unread
+/// check reads an empty current turn and not the whole log as one turn.
 fn write_chat_log(path: &Path) {
   fs::create_dir_all(path.parent().expect("the chat log has a directory"))
     .expect("the session directory exists");
-  let text = EVENT_TEXT.repeat(EVENT_TEXT_REPEATS);
+  // Every line carries the same text, so it is serialized once.
+  let text = json!(EVENT_TEXT.repeat(EVENT_TEXT_REPEATS)).to_string();
   let mut out = BufWriter::new(File::create(path).expect("the chat log file is created"));
   for index in 0..LOG_EVENTS {
-    let kind = if index % 50 == 0 { "user" } else { "agent_message" };
-    let event = json!({
-      "id": format!("evt-{index:08}"),
-      "type": kind,
-      "content": text,
-      "timestamp": "2026-12-15T10:00:00Z",
-      "event_index": index,
-    });
-    serde_json::to_writer(&mut out, &event).expect("the event serializes");
-    out.write_all(b"\n").expect("the chat log line writes");
+    let kind = if index == LOG_EVENTS - 1 {
+      "master_done"
+    } else if index % 50 == 0 {
+      "user"
+    } else {
+      "agent_message"
+    };
+    writeln!(
+      out,
+      r#"{{"id":"evt-{index:08}","type":"{kind}","content":{text},"timestamp":"2026-12-15T10:00:00Z","event_index":{index}}}"#
+    )
+    .expect("the chat log line writes");
   }
   out.flush().expect("the chat log flushes");
 }
@@ -94,6 +100,12 @@ async fn third_submission_after_two_unanswered_reads(load: bool) {
     Ok(ReplyRead::NoVerdict("did not answer in time: large log".to_string()))
   };
   for submission in 1..=3 {
+    if submission == 3 {
+      // The prime first ends any build that the earlier submissions started, so none publishes after the drop.
+      let store = &home.features.store;
+      store.prime_aggregator(&sid).await.expect("the aggregator builds");
+      store.drop_session_runtime_state(&sid);
+    }
     let started = Instant::now();
     let outcome = run(&calls, &mut read, &mut |_| false, &sid, "the answer", None);
     if submission < 3 {
@@ -103,6 +115,10 @@ async fn third_submission_after_two_unanswered_reads(load: bool) {
       assert!(
         started.elapsed() < WEB_REPLY_SERVER_LIMIT,
         "the third submission posts within the server limit"
+      );
+      assert!(
+        home.features.store.live_aggregator_epoch(&sid).is_none(),
+        "the third submission waits for no cold aggregator build"
       );
     }
   }

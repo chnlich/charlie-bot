@@ -9,7 +9,7 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 const workspaceRoot = path.join(repositoryRoot, 'rust');
 const selection = process.env.RUST_INTEGRATION_FILTER;
 if (selection === undefined || selection === '') throw new Error('RUST_INTEGRATION_FILTER is required');
-// The shard of the selection this run takes, as nextest's `--partition` names it (for example `count:2/3`).
+// The shard of the selection this run takes, as nextest's `--partition` names it (for example `slice:2/3`).
 const partition = process.env.RUST_INTEGRATION_PARTITION;
 if (partition === undefined || partition === '') throw new Error('RUST_INTEGRATION_PARTITION is required');
 

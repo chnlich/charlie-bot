@@ -641,8 +641,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # `count` deals each test binary's tests across the shards in turn: it balanced the recorded per-test times better
-  # than `slice` or `hash`. The rust-integration job below is the one required check.
+  # `slice` deals the whole selection's tests across the shards in turn. `count` started each test binary at the first
+  # shard, so the first shards took more tests and ran longest. The rust-integration job below is the one required check.
   rust-integration-shard:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
     needs: rust-integration-build
@@ -735,8 +735,7 @@ jobs:
         working-directory: rust
         env:
           RUST_INTEGRATION_FILTER: ${{ needs.rust-integration-build.outputs.rust_filter }}
-          # nextest 0.9.150 still accepts `count`, which its docs mark deprecated; dev/install-cargo-nextest.sh pins it.
-          RUST_INTEGRATION_PARTITION: count:${{ matrix.partition }}/6
+          RUST_INTEGRATION_PARTITION: slice:${{ matrix.partition }}/6
           CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
           RUST_INTEGRATION_BUILD_DIR: ${{ runner.temp }}/rust-build
         run: |

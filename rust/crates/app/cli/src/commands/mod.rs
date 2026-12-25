@@ -31,6 +31,7 @@ pub mod remaining_reminder;
 pub mod request_body;
 pub mod router;
 pub mod scan_guard;
+pub mod scan_run;
 pub mod screenshots;
 pub mod secret_mask;
 pub mod session;

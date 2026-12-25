@@ -24,12 +24,14 @@
 //! `paths.workspace_dirs` that takes no `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`, a virtualenv pointed into such a
 //! checkout, and a push into a branch that a local worktree has checked out. A task worktree under `paths.worktree_dir`
 //! passes all three.
+//! A heavy scan that runs outside `charliebot scan-run` is refused by `heavy_scan`.
 
 mod checkout_rules;
 mod checkouts;
 pub(crate) mod command;
 mod git_call;
 mod git_locks;
+mod heavy_scan;
 mod heredoc_backtick;
 mod home_output;
 mod local_push;
@@ -67,7 +69,7 @@ use regex::{Captures, Regex};
 use search_paths::{find_operands_start, is_find_expression_start};
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, without_redirections};
 use wildcard::wildcard_matches;
-use words::{WRAPPERS, is_option_or_count, strip_quotes};
+use words::{WRAPPERS, is_option_or_count, names_one_session, strip_quotes};
 
 use super::hook_io::{self, run_guard};
 
@@ -145,10 +147,6 @@ const LIST_READS_BELOW: &str = concat!(
   r#"|\*/[^\s|;&)'"`]"#,
   r"|\bls\b[^|;&\n]*\s-[a-zA-Z]*R",
 );
-
-/// The shortest literal session-id prefix that identifies one session: every session id is a UUID, whose first eight
-/// hex characters are enough to name it.
-const SESSION_PREFIX_MIN: usize = 8;
 
 const PER_FILE_PROCESS_REASON: &str = "This command starts one process per session directory. Use `charliebot session tree --root <id> --include-archived --limit 500` for a session's children, or read all the files in one process.";
 const ROOTED_SEARCH_REASON: &str = "This search runs from `/`, `/home` or the home directory with no depth limit. Search the directories that can hold the answer, add `-maxdepth`, or prune the session store.";
@@ -241,8 +239,10 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     if let Some(reason) = checkout_rules::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
-    let forms = scan_forms(command, &cwd)?;
-    Ok(forms.first().map(|form| form.reason().to_string()))
+    if let Some(form) = scan_forms(command, &cwd)?.first() {
+      return Ok(Some(form.reason().to_string()));
+    }
+    Ok(heavy_scan::refusal(command, &cwd))
   })
   .map_err(CliExit::error)
 }
@@ -519,16 +519,6 @@ fn store_remainder(token: &str) -> Result<Option<&str>, String> {
 
 fn is_wild(component: &str) -> bool {
   component.contains(['*', '?', '['])
-}
-
-/// Whether a session component's literal prefix names one session: at least [`SESSION_PREFIX_MIN`] characters, all hex
-/// digits or hyphens, which is how an agent spells a session id prefix. A prefix that short or shaped differently
-/// could match many sessions, so it stays a wildcard.
-fn names_one_session(component: &str) -> bool {
-  let prefix: String =
-    component.chars().take_while(|character| !matches!(character, '*' | '?' | '[')).collect();
-  prefix.len() >= SESSION_PREFIX_MIN
-    && prefix.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
 }
 
 /// The session store: `~/.charliebot/sessions`, the absolute home's, or `$CHARLIEBOT_HOME`'s.

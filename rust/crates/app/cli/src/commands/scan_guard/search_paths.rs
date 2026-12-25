@@ -182,7 +182,9 @@ struct Word<'a> {
 #[derive(Default)]
 struct Scanned {
   /// The words that are not options, before any stop option.
-  operands: usize,
+  operands: Vec<String>,
+  /// Each option that takes a value, with that value.
+  values: Vec<(String, String)>,
   pattern_given: bool,
   recursive: bool,
   path_given: bool,
@@ -195,8 +197,41 @@ impl Scanned {
   /// Whether the search runs a search and takes no path from its operands, so it searches the directory it runs in.
   fn needs_default_path(&self) -> bool {
     let pattern = usize::from(!self.pattern_given);
-    !self.info && !self.path_given && self.operands <= pattern
+    !self.info && !self.path_given && self.operands.len() <= pattern
   }
+}
+
+/// What one `grep`, `rg` or `fd` call searches.
+pub(super) struct Search {
+  /// The paths it names; empty when it searches the directory it runs in.
+  pub(super) paths: Vec<String>,
+  /// The options that take a value, with that value.
+  pub(super) values: Vec<(String, String)>,
+}
+
+/// The search of `name` with the arguments `args`, which are unquoted words. `None` when the call walks no directory:
+/// an unknown command, a `grep` without a recursive flag, or a call that only prints help.
+pub(super) fn search_of(name: &str, args: &[String]) -> Option<Search> {
+  let (flags, recursive_only) = match name {
+    "grep" | "egrep" | "fgrep" => (&GREP, true),
+    "rg" => (&RG, false),
+    "fd" => (&FD, false),
+    _ => return None,
+  };
+  let words: Vec<Word<'_>> =
+    args.iter().map(|text| Word { start: 0, end: 0, text: text.as_str() }).collect();
+  let scanned = scan_options(&words, flags);
+  if scanned.info || (recursive_only && !scanned.recursive) {
+    return None;
+  }
+  let mut paths = scanned.operands;
+  if !scanned.pattern_given && !paths.is_empty() {
+    paths.remove(0);
+  }
+  let named =
+    scanned.values.iter().filter(|(option, _)| flags.path_long.contains(&option.as_str()));
+  paths.extend(named.map(|(_, path)| path.clone()));
+  Some(Search { paths, values: scanned.values })
 }
 
 /// The shell text with the path `.` given to each search that names none, including a search inside a substitution. The
@@ -368,7 +403,7 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
     let word = strip_quotes(args[index].text);
     index += 1;
     if options_end || !word.starts_with('-') || word == "-" {
-      scanned.operands += 1;
+      scanned.operands.push(word);
     } else if word == "--" {
       options_end = true;
     } else if word.starts_with("--") {
@@ -391,6 +426,9 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
       }
       scanned.recursive |=
         flags.directories_long.contains(&name) && value.as_deref() == Some("recurse");
+      if let Some(value) = value {
+        scanned.values.push((name.to_string(), value));
+      }
     } else {
       let letters: Vec<char> = word.chars().skip(1).collect();
       for (position, letter) in letters.iter().enumerate() {
@@ -412,6 +450,9 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
           };
           scanned.recursive |=
             flags.directories_short.contains(*letter) && value.as_deref() == Some("recurse");
+          if let Some(value) = value {
+            scanned.values.push((format!("-{letter}"), value));
+          }
           break;
         }
       }

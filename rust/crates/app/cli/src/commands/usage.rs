@@ -16,6 +16,8 @@ use charliebot_usage_page::{
 use clap::{Parser, Subcommand};
 use serde_json::{Map, Value, json};
 
+use super::scan_run;
+
 #[derive(Parser)]
 #[command(name = "usage", about = "Maintain the token usage ledger")]
 struct UsageCli {
@@ -82,6 +84,8 @@ enum LedgerVerb {
 }
 
 fn run_scan(home: &Path, options: ScanOptions) -> Result<(), CliExit> {
+  // The scan walks the session store, so it takes its turn with the other heavy scans.
+  let _lock = scan_run::acquire(home, "charliebot usage scan")?;
   let output = scan_window(home, &options).map_err(|error| CliExit::error(format!("{error:#}")))?;
   match output {
     ScanOutput::Markdown(markdown) => print!("{markdown}"),

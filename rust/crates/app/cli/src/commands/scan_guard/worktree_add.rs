@@ -116,7 +116,7 @@ fn check(
 }
 
 /// The worktree root: `paths.worktree_dir` from the profile home's `config.yaml`, read on its own, with `~` expanded.
-fn configured_root() -> Result<String, String> {
+pub(super) fn configured_root() -> Result<String, String> {
   let home = charliebot_home_dir().map_err(|error| error.to_string())?;
   let value = load_section(&home, &ConfigSection::of::<PathsConfig>(&[]))
     .map_err(|error| error.to_string())?;

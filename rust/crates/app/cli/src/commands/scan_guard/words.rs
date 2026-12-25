@@ -4,6 +4,10 @@
 
 use charliebot_core::str_methods;
 
+/// The shortest literal session-id prefix that identifies one session: every session id is a UUID, whose first eight
+/// hex characters are enough to name it.
+const SESSION_PREFIX_MIN: usize = 8;
+
 /// A word with its quote characters removed: the text it means as a bare argument.
 pub(super) fn strip_quotes(word: &str) -> String {
   word.chars().filter(|character| !matches!(character, '"' | '\'')).collect()
@@ -20,4 +24,14 @@ pub(super) fn is_option_or_count(word: &str) -> bool {
   }
   let digits = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
   !digits.is_empty() && digits.chars().all(|character| character.is_ascii_digit())
+}
+
+/// Whether a session component's literal prefix names one session: at least [`SESSION_PREFIX_MIN`] characters, all hex
+/// digits or hyphens, which is how an agent spells a session id prefix. A prefix that short or shaped differently
+/// could match many sessions, so it stays a wildcard.
+pub(super) fn names_one_session(component: &str) -> bool {
+  let prefix: String =
+    component.chars().take_while(|character| !matches!(character, '*' | '?' | '[')).collect();
+  prefix.len() >= SESSION_PREFIX_MIN
+    && prefix.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
 }

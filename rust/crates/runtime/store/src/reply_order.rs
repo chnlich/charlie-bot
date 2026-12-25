@@ -10,6 +10,7 @@
 //! module. The web reply package, the chat-thread core, and the Discord and Feishu reads are the callers.
 
 use std::borrow::Borrow;
+use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -48,70 +49,86 @@ pub struct RunningReceiptHistory {
 ///
 /// The `input_delivered` row of another run never times this run's input.
 pub fn receipts<E: Borrow<ChatEvent>>(run: &RunRecord, events: &[E]) -> StoreResult<Vec<Receipt>> {
-  let mut receipts = Vec::with_capacity(run.input_event_ids.len());
-  for input_event_id in &run.input_event_ids {
-    let at = match delivery_time(run, input_event_id, events)? {
-      Some(at) => at,
-      None => undelivered_receipt_time(run, input_event_id, events)?,
-    };
-    receipts.push(Receipt { input_event_id: input_event_id.clone(), run_id: run.id.clone(), at });
-  }
-  Ok(receipts)
+  ReceiptLog::new(events).receipts(run)
 }
 
-/// The receipt time of `run`'s input that no `input_delivered` row under this run times: the run's start time, else its
-/// claim time. A run recorded before claims carried a time has neither, so the input's own log time stands in for it,
-/// and the recovery is logged. An input whose event the loaded log lacks has no time to stand in.
-fn undelivered_receipt_time<E: Borrow<ChatEvent>>(
-  run: &RunRecord,
-  input_event_id: &str,
-  events: &[E],
-) -> StoreResult<UtcDateTime> {
-  if let Some(started_at) = run.started_at {
-    return Ok(started_at);
+/// One log indexed for receipt times. A reader of many runs builds it once, so each input costs one lookup instead of a
+/// scan of the log.
+struct ReceiptLog<'a> {
+  /// The first `input_delivered` row of each (run id, input id).
+  deliveries: HashMap<(&'a str, &'a str), &'a ChatEvent>,
+  /// The first event of each id, built when a run first needs an input's own time.
+  by_id: OnceCell<HashMap<&'a str, &'a ChatEvent>>,
+  events: Vec<&'a ChatEvent>,
+}
+
+impl<'a> ReceiptLog<'a> {
+  fn new<E: Borrow<ChatEvent>>(events: &'a [E]) -> Self {
+    let events: Vec<&ChatEvent> = events.iter().map(Borrow::borrow).collect();
+    let mut deliveries = HashMap::new();
+    for &event in &events {
+      if event_type(event) != Some(INPUT_DELIVERED) {
+        continue;
+      }
+      if let (Some(run_id), Some(input_event_id)) = (
+        event.get(RUN_ID).and_then(CompactValue::as_str),
+        event.get(INPUT_EVENT_ID).and_then(CompactValue::as_str),
+      ) {
+        deliveries.entry((run_id, input_event_id)).or_insert(event);
+      }
+    }
+    Self { deliveries, by_id: OnceCell::new(), events }
   }
-  if let Some(claimed_at) = run.claimed_at {
-    return Ok(claimed_at);
+
+  fn receipts(&self, run: &RunRecord) -> StoreResult<Vec<Receipt>> {
+    let mut receipts = Vec::with_capacity(run.input_event_ids.len());
+    for input_event_id in &run.input_event_ids {
+      let at = match self.deliveries.get(&(run.id.as_str(), input_event_id.as_str())) {
+        Some(event) => event_time(event, INPUT_DELIVERED)?,
+        None => self.undelivered_receipt_time(run, input_event_id)?,
+      };
+      receipts.push(Receipt { input_event_id: input_event_id.clone(), run_id: run.id.clone(), at });
+    }
+    Ok(receipts)
   }
-  let input = events
-    .iter()
-    .map(|event| -> &ChatEvent { event.borrow() })
-    .find(|event| event.get("id").and_then(CompactValue::as_str) == Some(input_event_id))
-    .ok_or_else(|| {
+
+  /// The receipt time of `run`'s input that no `input_delivered` row under this run times: the run's start time, else
+  /// its claim time. A run recorded before claims carried a time has neither, so the input's own log time stands in for
+  /// it, and the recovery is logged. An input whose event the loaded log lacks has no time to stand in.
+  fn undelivered_receipt_time(
+    &self,
+    run: &RunRecord,
+    input_event_id: &str,
+  ) -> StoreResult<UtcDateTime> {
+    if let Some(started_at) = run.started_at {
+      return Ok(started_at);
+    }
+    if let Some(claimed_at) = run.claimed_at {
+      return Ok(claimed_at);
+    }
+    let by_id = self.by_id.get_or_init(|| {
+      let mut by_id = HashMap::new();
+      for &event in &self.events {
+        if let Some(id) = event.get("id").and_then(CompactValue::as_str) {
+          by_id.entry(id).or_insert(event);
+        }
+      }
+      by_id
+    });
+    let input = by_id.get(input_event_id).ok_or_else(|| {
       StoreError::new(format!(
         "run {} received input {input_event_id}, which has no receipt time and whose event the loaded log lacks",
         run.id
       ))
     })?;
-  tracing::info!(
-    target: STORE_LOG_TARGET,
-    run_id = %run.id,
-    input_event_id,
-    "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"
-  );
-  event_time(input, "input")
-}
-
-/// The time of `run`'s `input_delivered` row for `input_event_id`, when the log holds one.
-fn delivery_time<E: Borrow<ChatEvent>>(
-  run: &RunRecord,
-  input_event_id: &str,
-  events: &[E],
-) -> StoreResult<Option<UtcDateTime>> {
-  for event in events {
-    let event: &ChatEvent = event.borrow();
-    if event_type(event) != Some(INPUT_DELIVERED) {
-      continue;
-    }
-    if event.get(INPUT_EVENT_ID).and_then(CompactValue::as_str) != Some(input_event_id) {
-      continue;
-    }
-    if event.get(RUN_ID).and_then(CompactValue::as_str) != Some(run.id.as_str()) {
-      continue;
-    }
-    return Ok(Some(event_time(event, INPUT_DELIVERED)?));
+    tracing::info!(
+      target: STORE_LOG_TARGET,
+      run_id = %run.id,
+      input_event_id,
+      "run_input_time_recovered: the run records no receipt time, so the input's log time stands in"
+    );
+    event_time(input, "input")
   }
-  Ok(None)
 }
 
 /// Whether the log holds a `reply_type` event later than `receipt`: the order rule itself. A reply at the receipt's
@@ -236,6 +253,7 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
   let mut copied_runs = HashMap::new();
   let mut missing = HashSet::new();
   let mut received = HashSet::new();
+  let log = ReceiptLog::new(events);
   for (event, writer) in events.iter().zip(event_origin::writers(session_id, events)?) {
     let event: &ChatEvent = event.borrow();
     let kind = event_type(event);
@@ -264,7 +282,7 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
     };
     if kind == Some(MASTER_DONE) {
       received.extend(master_done_input_event_ids(event));
-      received.extend(receipts(run, events)?.into_iter().map(|receipt| receipt.input_event_id));
+      received.extend(log.receipts(run)?.into_iter().map(|receipt| receipt.input_event_id));
     } else if run.kind == RunKind::ManagerTurn {
       received.extend(master_done_input_event_ids(event));
       received.extend(run.input_event_ids.iter().cloned());

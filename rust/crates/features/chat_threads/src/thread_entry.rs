@@ -115,6 +115,7 @@ pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_reque
 mod quiet_round;
 pub(crate) mod reply_check;
 mod session_root;
+pub(crate) mod step_times;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
@@ -608,6 +609,7 @@ async fn send_reply(
   lock_ms: u128,
 ) -> Result<Value, ThreadReplyError> {
   let locked = Instant::now();
+  let mut steps = step_times::StepTimes::start();
   let features = &handles.features;
   let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
   if let Some(reason) = cold_read_advice::refusal_of(&findings) {
@@ -642,6 +644,7 @@ async fn send_reply(
   let dm_text = file_links::stamp_pages(text, config.server.public_url.as_deref(), session_id);
   let dm_bodies =
     session_root::bodies(features, platform, &config, session_id, &dm_text, split).await?;
+  steps.mark("target");
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
@@ -664,8 +667,10 @@ async fn send_reply(
   }
   let address = adapter.address_of(&reply_target.origin);
   assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
+  steps.mark("links");
 
   let chat_events = load_chat_events(features, session_id).await?;
+  steps.mark("load_log");
   // The running turn's receipts name the inputs it received. The newest one carrying this platform's block binds the
   // reply's ack, and a receipt of a nudge resolves to the summon the nudge was posted for.
   let receipt_ids: Vec<String> =
@@ -673,6 +678,7 @@ async fn send_reply(
       .into_iter()
       .map(|receipt| receipt.input_event_id)
       .collect();
+  steps.mark("receipts");
   // A reply answers only the summons of its own thread.
   let posted_thread = thread_id_of_origin(platform, &reply_target.origin)?;
   let own_receipts: Vec<String> = receipt_ids
@@ -696,6 +702,7 @@ async fn send_reply(
   {
     return Ok(reply_receipt(&existing, &operator_only_links, platform));
   }
+  steps.mark("stored_reply");
   // A direct message this call just opened has had no read: it holds no message from another person.
   let thread_reply_findings = if opens_dm {
     Vec::new()
@@ -703,15 +710,25 @@ async fn send_reply(
     let target = target_key(platform, &reply_target.origin)?;
     recorded_findings_for(features, session_id, text, &target)?
   };
+  steps.mark("findings");
 
   // A direct message this call just opened holds only its own root: there is nothing to have read first, and an
   // operator answer that already arrived is the session's next turn.
   let thread_messages = if opens_dm {
     adapter.read_thread(&reply_target.origin, &config).await.map_err(ThreadReplyError::failure)?
   } else {
-    reply::judge_reply(adapter, handles, session_id, &reply_target, summon.as_deref(), &config)
-      .await?
+    reply::judge_reply(
+      adapter,
+      handles,
+      session_id,
+      &reply_target,
+      summon.as_deref(),
+      &config,
+      &mut steps,
+    )
+    .await?
   };
+  steps.mark("judge");
   let root_posted = !opens_dm
     && session_root::retries_opening(
       adapter.as_ref(),
@@ -756,6 +773,7 @@ async fn send_reply(
     thread_messages: &thread_messages,
     picture_ids: &picture_ids,
   };
+  steps.mark("bodies_pictures");
   let checks_ms = locked.elapsed().as_millis();
   let posting = Instant::now();
   let picture_links = delivery::deliver(adapter, handles, started, &outgoing).await?;
@@ -828,6 +846,7 @@ async fn send_reply(
     lock_ms,
     checks_ms,
     post_ms,
+    steps_ms = steps.line(),
   );
   let note = operator_only_note(&operator_only_links);
   let mut readback = json!({

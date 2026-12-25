@@ -42,6 +42,9 @@ pub(crate) struct TrialSettings {
   pub(crate) endpoint: String,
   /// The `section.field` credential that holds the service's key.
   pub(crate) credential: CredentialRef,
+  /// The `voice.backends` key that transcribes each utterance for the back: the `voice.talk.trial.transcriber` key.
+  /// Unset, the back reads the live model's own transcript.
+  pub(crate) transcriber: Option<String>,
 }
 
 /// The `voice.talk.trial` block as the file writes it.
@@ -56,6 +59,8 @@ struct RawTrialSettings {
   endpoint: Option<Value>,
   #[serde(default)]
   credential: Option<Value>,
+  #[serde(default)]
+  transcriber: Option<Value>,
 }
 
 impl TryFrom<RawTrialSettings> for TrialSettings {
@@ -83,7 +88,8 @@ impl TryFrom<RawTrialSettings> for TrialSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { session, model, endpoint, credential })
+    let transcriber = raw.transcriber.map(|value| field("transcriber", Some(value))).transpose()?;
+    Ok(Self { session, model, endpoint, credential, transcriber })
   }
 }
 

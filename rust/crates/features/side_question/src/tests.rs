@@ -254,7 +254,10 @@ async fn a_new_model_or_account_is_refused_until_it_has_made_a_request() {
   assert!(!home.marker().exists(), "a refusal started a process");
 
   tracking.record_request("s", after);
-  assert_eq!(home.ask().await.0, StatusCode::OK);
+  home.run_script("cat");
+  let (status, body) = home.ask().await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  assert!(body["answer"].as_str().unwrap().contains(crate::ask::LIVE_CALL));
 }
 
 #[tokio::test]
@@ -276,7 +279,8 @@ async fn an_answer_leaves_the_session_files_byte_identical() {
   let (status, body) = home.ask().await;
 
   assert_eq!(status, StatusCode::OK, "{body}");
-  assert!(body["answer"].as_str().unwrap().contains("Question: why?"), "{body}");
+  assert!(body["answer"].as_str().unwrap().contains("why?"));
+  assert!(!body["answer"].as_str().unwrap().contains(crate::ask::LIVE_CALL));
   assert_eq!(body["cache_hit"], json!(true));
   assert_eq!(files.each_ref().map(|path| fs::read(path).unwrap()), before);
 }

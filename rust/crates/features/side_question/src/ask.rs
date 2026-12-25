@@ -27,6 +27,10 @@ const PREAMBLE: &str = "This is a side question, asked beside the main task, whi
 the language of the question. Only the Read tool works here: change nothing, run nothing, and leave the main task \
 alone.";
 
+pub(super) const LIVE_CALL: &str = "If the conversation ends with a tool result marked [Tool call interrupted: \
+the session ended before this call's result was recorded...], the call is still running in the main task. \
+Only this copy lacks its result.";
+
 /// One earlier question and answer of the same pane.
 #[derive(Deserialize)]
 pub struct Earlier {
@@ -125,8 +129,12 @@ fn conversation(
 }
 
 /// The prompt of one question: the preamble, what the pane asked before, the quoted text and the question.
-pub fn prompt(request: &SideQuestion) -> String {
+fn prompt(request: &SideQuestion, running: bool) -> String {
   let mut text = PREAMBLE.to_string();
+  if running {
+    text.push(' ');
+    text.push_str(LIVE_CALL);
+  }
   if !request.earlier.is_empty() {
     text.push_str("\n\nEarlier in this side pane:");
     for earlier in &request.earlier {
@@ -205,7 +213,7 @@ async fn ask(
   let stdout = process::run(
     command,
     cfg.sessions_dir().join(&meta.id),
-    prompt(request),
+    prompt(request, conversation.running),
     SessionCgroupConfig::from_config(&cfg),
     process::TIMEOUT,
   )

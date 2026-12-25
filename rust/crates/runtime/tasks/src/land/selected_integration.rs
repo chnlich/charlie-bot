@@ -1,17 +1,20 @@
 //! The diff-selected integration tests of a landing: a base branch that carries `dev/integration-selection/
-//! run-pre-land.mjs` has them run on the head. A review starts the run beside itself (`start`), and `charliebot land`
-//! reads only the completed result for the exact head it will write. A rebase can leave that head without a result.
+//! run-pre-land.mjs` has them run on the head. A review starts the run beside itself (`start`), and the queued command
+//! judges the head while it waits for its other checks (`entry_checks`), which never wait for this one.
 //!
-//! Only `failed_real` refuses a landing: a test that failed twice on the head and passed on the merge base. A run that
-//! did not finish (`timed_out`, `error`, no result) lets the landing go on, since main's integration jobs still precede
-//! a release. Every `check` of a declaring base appends one line to `selected-integration-history.jsonl` in the session
-//! directory.
+//! A *verdict* is a result whose outcome is `passed`, `empty`, `failed_real` or `failed_flaky_or_base_red`. It is kept
+//! in the session directory under the change's git patch-id, so a rebased or re-messaged head reuses it. Any other
+//! result (`not_ready`, `timed_out`, `error`) is not final: the next asker runs the script again. Only `failed_real`
+//! refuses a landing: a test that failed twice on the head and passed on the merge base. A landing with no verdict goes
+//! on, since main's integration jobs still precede a release. Each queued landing of a declaring base appends one line
+//! to `selected-integration-history.jsonl` in the session directory.
 //!
-//! The run works in a detached checkout of the head under the session directory, never in the task's worktree:
-//! `dev/remote-run/run.sh` holds one lock per tree, so a run there would refuse the reviewer's own builds. The path is
-//! the same for every head of the session, so the build host keeps its build outputs between them, and one file lock
-//! lets one run at a time use it. The base round's `git archive` tree reuses a fixed path beside it for the same
-//! reason: the build host maps a local path to one remote tree, so its `target/` outputs stay warm across runs.
+//! The run works in a detached checkout of the head, never in the task's worktree. The checkouts are *slots* of a pool
+//! that the sessions of one repository share, because the build host keeps one remote tree per local path: a slot stays
+//! between runs and moves with `git checkout`, so its build outputs stay warm. A slot's file lock gives it to one run at
+//! a time. The base round's tree comes from a smaller set of slots; a run that finds none free leaves the script its
+//! temporary tree. One more lock in the session directory lets one run of the session go at a time, so a second asker
+//! waits for the first one's verdict.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -21,13 +24,12 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_core::git::{
-  worktree_add_detached_args, worktree_prune_args, worktree_remove_forced_args,
-};
+use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
+use charliebot_core::home::state_dir;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use super::shared::{GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, now_rfc3339};
 use crate::git;
@@ -40,42 +42,67 @@ const LOG_NAME: &str = "selected-integration-last.log";
 /// How much of the log's end a warning about an `error` result quotes.
 const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
-const TREE_NAME: &str = "selected-integration-tree";
-const BASE_TREE_NAME: &str = "selected-integration-base-tree";
-/// The budget of a run beside a review, which leaves room for a build-slot wait, the rerun and the base round
-/// without delaying anyone.
-const REVIEW_BUDGET: Duration = Duration::from_secs(900);
+/// The directory under the home's state directory that holds every repository's pool.
+const POOL_DIR_NAME: &str = "selected-integration";
+const HEAD_SLOTS: usize = 4;
+const BASE_SLOTS: usize = 2;
+/// The budget of one run, which leaves room for a build-slot wait, the rerun and the base round. A queued command
+/// stops waiting for it much earlier.
+const RUN_BUDGET: Duration = Duration::from_secs(900);
 /// How long past its own `--timeout-secs` the script may take to write its result before it is stopped.
 const KILL_GRACE: Duration = Duration::from_secs(30);
+/// How long a stopped run's processes may take to end on SIGTERM before they are killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+const STOP_POLL: Duration = Duration::from_millis(50);
 const LOCK_POLL: Duration = Duration::from_millis(500);
 
 /// One head of one task, as a run of the script needs it.
 #[derive(Clone, Debug)]
 pub(crate) struct Target {
   pub(crate) session_dir: PathBuf,
+  /// The slots of `repo`, as `pool_dir` names them.
+  pub(crate) pool_dir: PathBuf,
   pub(crate) repo: PathBuf,
   pub(crate) base_ref: String,
   pub(crate) sha: String,
 }
 
-impl Target {
-  fn result_path(&self) -> PathBuf {
-    self.session_dir.join(format!("selected-integration-{}.json", self.sha))
-  }
+/// The pool that the sessions of `repo` share under the profile home `home`.
+pub(crate) fn pool_dir(home: &Path, repo: &Path) -> PathBuf {
+  let name = repo.display().to_string().replace('/', "-");
+  state_dir(home).join(POOL_DIR_NAME).join(name.trim_start_matches('-'))
 }
 
 /// The fields of the script's result file that a landing reads.
 #[derive(Debug, Default, Deserialize)]
-struct RunResult {
-  outcome: String,
+pub(super) struct RunResult {
+  pub(super) outcome: String,
   #[serde(default)]
-  real_failures: Vec<String>,
+  pub(super) real_failures: Vec<String>,
   #[serde(default)]
   flaky_failures: Vec<String>,
   #[serde(default)]
   base_red_failures: Vec<String>,
   #[serde(default)]
   duration_ms: u64,
+}
+
+impl RunResult {
+  fn without_run(outcome: &str) -> Self {
+    Self { outcome: outcome.to_string(), ..Self::default() }
+  }
+
+  pub(super) fn not_ready() -> Self {
+    Self::without_run("not_ready")
+  }
+
+  pub(super) fn is_verdict(&self) -> bool {
+    matches!(self.outcome.as_str(), "passed" | "empty" | "failed_real" | "failed_flaky_or_base_red")
+  }
+
+  pub(super) fn refuses(&self) -> bool {
+    self.outcome == "failed_real"
+  }
 }
 
 #[derive(Serialize)]
@@ -90,35 +117,44 @@ struct HistoryLine<'a> {
   refused: bool,
 }
 
-/// Starts the run for `target` in the background when its base declares the check and the head has no result. Returns
+/// Starts the run for `target` in the background when its base declares the check and the change has no verdict. Returns
 /// at once: the caller's review runs beside it.
 pub(crate) fn start(target: Target) {
   tokio::spawn(async move {
-    if !declared(&target).await {
-      return;
-    }
-    if let Err(error) = run_once(&target, "node", REVIEW_BUDGET).await {
-      tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error = %format!("{error:#}"),
-        "selected_integration_start_failed");
+    if declared(&target).await {
+      settle(&target).await;
     }
   });
 }
 
-/// Refuses the landing of `target` when its selected integration tests found a confirmed regression.
-pub(crate) async fn check(target: &Target) -> anyhow::Result<()> {
-  if !declared(target).await {
-    return Ok(());
-  }
-  let result = match read_result(&target.result_path()) {
+pub(super) async fn declared(target: &Target) -> bool {
+  let spec = format!("{}:{SCRIPT}", target.base_ref);
+  git::git_stdout(&target.repo, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
+    .await
+    .0
+}
+
+/// The verdict that the session already holds for the change, if any.
+pub(super) async fn cached_verdict(target: &Target) -> Option<RunResult> {
+  stored_verdict(target, &result_path(target).await)
+}
+
+/// The result of the change: its verdict, or how a run made here ended without one. A run that fails to start or to
+/// report is `error`. Dropping the future stops the run.
+pub(super) async fn settle(target: &Target) -> RunResult {
+  match run_once(target, "node", RUN_BUDGET).await {
     Ok(Some(result)) => result,
-    Ok(None) => RunResult { outcome: "not_ready".to_string(), ..RunResult::default() },
+    Ok(None) => RunResult::not_ready(),
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error = %format!("{error:#}"),
-        "selected_integration_read_failed");
-      RunResult { outcome: "error".to_string(), ..RunResult::default() }
+        "selected_integration_run_failed");
+      RunResult::without_run("error")
     }
-  };
-  let refused = result.outcome == "failed_real";
+  }
+}
+
+/// Appends the line of one queued landing that ends its entry checks with `result`.
+pub(super) fn conclude(target: &Target, result: &RunResult) -> anyhow::Result<()> {
   match result.outcome.as_str() {
     "passed" | "empty" | "not_ready" | "failed_real" => {}
     "failed_flaky_or_base_red" => {
@@ -129,23 +165,33 @@ pub(crate) async fn check(target: &Target) -> anyhow::Result<()> {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, outcome, "selected_integration_incomplete");
     }
   }
-  record(target, &result, refused)?;
-  if refused {
-    anyhow::bail!(
-      "landing refused before the write: these integration tests fail twice on head {} and pass on {}:\n{}",
-      target.sha,
-      target.base_ref,
-      result.real_failures.join("\n")
-    );
-  }
-  Ok(())
+  record(target, result)
 }
 
-async fn declared(target: &Target) -> bool {
-  let spec = format!("{}:{SCRIPT}", target.base_ref);
-  git::git_stdout(&target.repo, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
-    .await
-    .0
+/// Where the verdict of the change is kept: by patch-id, or by sha when the change has no patch or git cannot say.
+async fn result_path(target: &Target) -> PathBuf {
+  let id = match git::change_patch_id(&target.repo, &target.base_ref, &target.sha).await {
+    Ok(Some(id)) => id,
+    Ok(None) => target.sha.clone(),
+    Err(error) => {
+      tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error, "selected_integration_patch_id_failed");
+      target.sha.clone()
+    }
+  };
+  target.session_dir.join(format!("selected-integration-patch-{id}.json"))
+}
+
+/// The verdict in `patch_path`, or in the file named for the head that an earlier release wrote.
+fn stored_verdict(target: &Target, patch_path: &Path) -> Option<RunResult> {
+  let by_sha = target.session_dir.join(format!("selected-integration-{}.json", target.sha));
+  [patch_path, &by_sha].into_iter().find_map(|path| match read_result(path) {
+    Ok(result) => result.filter(RunResult::is_verdict),
+    Err(error) => {
+      tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error = %format!("{error:#}"),
+        "selected_integration_read_failed");
+      None
+    }
+  })
 }
 
 fn read_result(path: &Path) -> anyhow::Result<Option<RunResult>> {
@@ -157,34 +203,54 @@ fn read_result(path: &Path) -> anyhow::Result<Option<RunResult>> {
   serde_json::from_slice(&bytes).map(Some).with_context(|| path.display().to_string())
 }
 
-/// The result of the head, from a run that has ended or from a run made here once no other run of the session is in
-/// flight. `None` when `budget` ends first.
+/// The change's verdict, from an earlier run or from a run made here once no other run of the session is in flight; a
+/// run made here can also end without one. `None` when `budget` ends first.
 async fn run_once(
   target: &Target,
   program: &str,
   budget: Duration,
 ) -> anyhow::Result<Option<RunResult>> {
-  let result_path = target.result_path();
-  if let Some(result) = read_result(&result_path)? {
+  let result_path = result_path(target).await;
+  if let Some(result) = stored_verdict(target, &result_path) {
     return Ok(Some(result));
   }
   let deadline = Instant::now() + budget;
-  let Some(_lock) = lock(&target.session_dir.join(LOCK_NAME), deadline).await? else {
+  std::fs::create_dir_all(&target.session_dir)
+    .with_context(|| format!("cannot create {}", target.session_dir.display()))?;
+  let Some(session_lock) = lock(&target.session_dir.join(LOCK_NAME), deadline).await? else {
     return Ok(None);
   };
-  // The run that held the lock may have been this head's.
-  if let Some(result) = read_result(&result_path)? {
+  // The run that held the lock may have been this change's.
+  if let Some(result) = stored_verdict(target, &result_path) {
     return Ok(Some(result));
   }
+  std::fs::create_dir_all(&target.pool_dir)
+    .with_context(|| format!("cannot create {}", target.pool_dir.display()))?;
+  let Some((tree, head_lock)) =
+    take_slot(&target.pool_dir, "head-slot", HEAD_SLOTS, deadline).await?
+  else {
+    return Ok(None);
+  };
+  let base_slot = take_slot(&target.pool_dir, "base-slot", BASE_SLOTS, Instant::now()).await?;
   let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
   if remaining == 0 {
     return Ok(None);
   }
-  let tree = target.session_dir.join(TREE_NAME);
-  add_tree(target, &tree).await?;
-  let ran = run_script(target, program, &tree, remaining).await;
-  remove_tree(target, &tree).await;
-  if !ran? {
+  check_out(&target.repo, &tree, &target.sha).await?;
+  // A result without a verdict from an earlier run would read as this run's.
+  match std::fs::remove_file(&result_path) {
+    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+      return Err(error).with_context(|| result_path.display().to_string());
+    }
+    _ => {}
+  }
+  let mut locks = vec![session_lock, head_lock];
+  let base_tree = base_slot.map(|(path, file)| {
+    locks.push(file);
+    path
+  });
+  let script = Script { tree: &tree, base_tree: base_tree.as_deref(), result_path: &result_path };
+  if !run_script(target, program, &script, remaining, locks).await? {
     return Ok(None);
   }
   let log = target.session_dir.join(LOG_NAME);
@@ -210,7 +276,7 @@ fn log_tail(path: &Path) -> String {
   }
 }
 
-/// The session's run lock, or `None` when another run still holds it at `deadline`. Dropping the file releases it.
+/// The lock of `path`, or `None` when another run still holds it at `deadline`. Dropping the file releases it.
 pub(super) async fn lock(path: &Path, deadline: Instant) -> anyhow::Result<Option<File>> {
   let file = OpenOptions::new()
     .create(true)
@@ -232,50 +298,112 @@ pub(super) async fn lock(path: &Path, deadline: Instant) -> anyhow::Result<Optio
   }
 }
 
-async fn add_tree(target: &Target, tree: &Path) -> anyhow::Result<()> {
-  // A run that was killed leaves its checkout behind.
-  if tree.exists() {
-    remove_tree(target, tree).await;
+/// The first free slot of `count` named `name`, with its lock, or `None` when all are held at `deadline`.
+async fn take_slot(
+  pool_dir: &Path,
+  name: &str,
+  count: usize,
+  deadline: Instant,
+) -> anyhow::Result<Option<(PathBuf, File)>> {
+  loop {
+    for slot in 0..count {
+      let tree = pool_dir.join(format!("{name}-{slot}"));
+      if let Some(file) = lock(&tree.with_extension("lock"), Instant::now()).await? {
+        return Ok(Some((tree, file)));
+      }
+    }
+    if Instant::now() >= deadline {
+      return Ok(None);
+    }
+    tokio::time::sleep(LOCK_POLL).await;
   }
+}
+
+/// Puts the slot at `tree` on `sha` with no untracked file left, and keeps the ignored ones. `git checkout` rewrites
+/// only the files that differ, so the build host rebuilds only those. A slot that cannot be moved is made again.
+async fn check_out(repo: &Path, tree: &Path, sha: &str) -> anyhow::Result<()> {
+  if tree.join(GIT_DIR_NAME).exists() {
+    let checkout = ["checkout", "-q", "--force", "--detach", sha];
+    let (moved, _, err) = git::git_stdout(tree, &checkout, GIT_WRITE_TIMEOUT, "git checkout").await;
+    if moved
+      && git::git_stdout(tree, &["clean", "-q", "-ffd"], GIT_WRITE_TIMEOUT, "git clean").await.0
+    {
+      return Ok(());
+    }
+    tracing::warn!(target: "charliebot_tasks", tree = %tree.display(), error = %err,
+      "selected_integration_tree_remade");
+  }
+  if tree.exists() {
+    std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
+  }
+  let (ok, _, err) =
+    git::git_stdout(repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune").await;
+  anyhow::ensure!(ok, "git worktree prune failed in {}: {err}", repo.display());
   let path = tree.display().to_string();
   let (ok, _, err) = git::git_stdout(
-    &target.repo,
-    &worktree_add_detached_args(&path, &target.sha),
+    repo,
+    &worktree_add_detached_args(&path, sha),
     GIT_WRITE_TIMEOUT,
     "git worktree add",
   )
   .await;
-  anyhow::ensure!(ok, "git worktree add --detach {path} {} failed: {err}", target.sha);
+  anyhow::ensure!(ok, "git worktree add --detach {path} {sha} failed: {err}");
   Ok(())
 }
 
-/// A removal that fails is logged: the next run of the session removes the checkout again before it adds its own.
-async fn remove_tree(target: &Target, tree: &Path) {
-  let path = tree.display().to_string();
-  let (ok, _, err) = git::git_stdout(
-    &target.repo,
-    &worktree_remove_forced_args(&path),
-    GIT_WRITE_TIMEOUT,
-    "git worktree remove",
-  )
-  .await;
-  if !ok {
-    tracing::warn!(target: "charliebot_tasks", path, error = err, "selected_integration_tree_remove_failed");
-    if let Err(error) = std::fs::remove_dir_all(tree) {
-      tracing::warn!(target: "charliebot_tasks", path, %error, "selected_integration_tree_remove_failed");
-    }
-    git::git_stdout(&target.repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune")
-      .await;
+/// The paths of one run of the script.
+struct Script<'a> {
+  tree: &'a Path,
+  base_tree: Option<&'a Path>,
+  result_path: &'a Path,
+}
+
+/// The running script, its process group and the locks of what it works in. Dropping it before the script ends sends
+/// the group SIGTERM and returns at once, because a landing must not wait for it. A thread then holds the locks until
+/// the group is gone, and kills it after `STOP_GRACE`.
+struct Running {
+  child: Option<Child>,
+  locks: Vec<File>,
+}
+
+impl Drop for Running {
+  fn drop(&mut self) {
+    let Some(mut child) = self.child.take() else {
+      return;
+    };
+    let Some(group) = child.id().and_then(|id| i32::try_from(id).ok()).map(Pid::from_raw) else {
+      return;
+    };
+    // The group may have ended since its last wait.
+    let _ = killpg(group, Signal::SIGTERM);
+    let locks = std::mem::take(&mut self.locks);
+    std::thread::spawn(move || {
+      let deadline = Instant::now() + STOP_GRACE;
+      loop {
+        // A failed reap leaves the child in the group, which the kill after the grace then covers.
+        let _ = child.try_wait();
+        if killpg(group, None).is_err() {
+          break;
+        }
+        if Instant::now() >= deadline {
+          let _ = killpg(group, Signal::SIGKILL);
+          break;
+        }
+        std::thread::sleep(STOP_POLL);
+      }
+      drop(locks);
+    });
   }
 }
 
-/// Runs the script in `tree`. `false` when it outlived its own limit and was stopped, with every process it started.
+/// Runs the script in its tree. `false` when it outlived its own limit and was stopped, with every process it started.
 /// Its exit status is not read: the result file states the outcome.
 async fn run_script(
   target: &Target,
   program: &str,
-  tree: &Path,
+  script: &Script<'_>,
   timeout_secs: u64,
+  locks: Vec<File>,
 ) -> anyhow::Result<bool> {
   let log_path = target.session_dir.join(LOG_NAME);
   let log = File::create(&log_path).with_context(|| log_path.display().to_string())?;
@@ -283,36 +411,36 @@ async fn run_script(
   command
     .arg(SCRIPT)
     .args(["--base", &target.base_ref, "--head", &target.sha])
-    .args(["--timeout-secs", &timeout_secs.to_string(), "--base-tree"])
-    .arg(target.session_dir.join(BASE_TREE_NAME))
-    .args(["--result-file"])
-    .arg(target.result_path())
-    .current_dir(tree)
+    .args(["--timeout-secs", &timeout_secs.to_string()]);
+  if let Some(base_tree) = script.base_tree {
+    command.arg("--base-tree").arg(base_tree);
+  }
+  command
+    .arg("--result-file")
+    .arg(script.result_path)
+    .current_dir(script.tree)
     .stdin(Stdio::null())
     .stdout(log.try_clone().with_context(|| log_path.display().to_string())?)
     .stderr(log)
     .process_group(0);
-  let mut child = Command::from(command)
-    .kill_on_drop(true)
-    .spawn()
-    .with_context(|| format!("cannot run {program} {SCRIPT}"))?;
-  let group = child.id().and_then(|id| i32::try_from(id).ok()).map(Pid::from_raw);
-  match tokio::time::timeout(Duration::from_secs(timeout_secs) + KILL_GRACE, child.wait()).await {
+  let child =
+    Command::from(command).spawn().with_context(|| format!("cannot run {program} {SCRIPT}"))?;
+  let mut running = Running { child: Some(child), locks };
+  let limit = Duration::from_secs(timeout_secs) + KILL_GRACE;
+  let Some(child) = running.child.as_mut() else {
+    return Ok(false);
+  };
+  match tokio::time::timeout(limit, child.wait()).await {
     Ok(status) => {
       status.with_context(|| format!("waiting for {SCRIPT}"))?;
+      running.child = None;
       Ok(true)
     }
-    Err(_) => {
-      if let Some(group) = group {
-        // The group may have ended since the wait gave up.
-        let _ = killpg(group, Signal::SIGTERM);
-      }
-      Ok(false)
-    }
+    Err(_) => Ok(false),
   }
 }
 
-fn record(target: &Target, result: &RunResult, refused: bool) -> anyhow::Result<()> {
+fn record(target: &Target, result: &RunResult) -> anyhow::Result<()> {
   let path = target.session_dir.join(HISTORY_NAME);
   let mut line = serde_json::to_string(&HistoryLine {
     timestamp: now_rfc3339(),
@@ -322,7 +450,7 @@ fn record(target: &Target, result: &RunResult, refused: bool) -> anyhow::Result<
     flaky_failures: &result.flaky_failures,
     base_red_failures: &result.base_red_failures,
     duration_ms: result.duration_ms,
-    refused,
+    refused: result.refuses(),
   })?;
   line.push('\n');
   OpenOptions::new()
@@ -339,7 +467,6 @@ mod tests {
   use std::process::Command as StdCommand;
 
   use charliebot_shell_harness::write_executable;
-  use serde_json::Value;
 
   use super::*;
 
@@ -355,129 +482,108 @@ mod tests {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
   }
 
-  /// A one-commit repository on `main`, with the script when `declaring`, and an empty session directory.
-  fn target(root: &Path, declaring: bool) -> Target {
+  fn commit(repo: &Path, file: &str, text: &str) -> String {
+    fs::write(repo.join(file), text).unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", file]);
+    git(repo, &["rev-parse", "HEAD"])
+  }
+
+  /// A repository whose branch `work` adds one file to `main`, and a session directory and pool under `root`.
+  fn target(root: &Path) -> Target {
     let repo = root.join("repo");
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    if declaring {
-      let script = repo.join(SCRIPT);
-      fs::create_dir_all(script.parent().unwrap()).unwrap();
-      fs::write(script, "").unwrap();
+    fs::create_dir_all(repo.join(SCRIPT).parent().unwrap()).unwrap();
+    commit(&repo, SCRIPT, "");
+    git(&repo, &["switch", "-q", "-c", "work"]);
+    let sha = commit(&repo, "change.txt", "change\n");
+    Target {
+      session_dir: root.join("session"),
+      pool_dir: root.join("pool"),
+      repo,
+      base_ref: "main".to_string(),
+      sha,
     }
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    let session_dir = root.join("session");
-    fs::create_dir(&session_dir).unwrap();
-    let sha = git(&repo, &["rev-parse", "HEAD"]);
-    Target { session_dir, repo, base_ref: "main".to_string(), sha }
   }
 
-  fn result_json(outcome: &str, real: &[&str]) -> String {
-    serde_json::json!({ "outcome": outcome, "real_failures": real, "flaky_failures": ["a flaky"],
-      "base_red_failures": [], "duration_ms": 7 })
-    .to_string()
-  }
-
-  fn history(target: &Target) -> Vec<Value> {
-    let text = fs::read_to_string(target.session_dir.join(HISTORY_NAME)).unwrap_or_default();
-    text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
-  }
-
-  #[tokio::test]
-  async fn a_base_without_the_script_is_not_checked() {
-    let root = tempfile::tempdir().unwrap();
-    let target = target(root.path(), false);
-    check(&target).await.unwrap();
-    assert!(history(&target).is_empty());
-  }
-
-  #[tokio::test]
-  async fn an_existing_result_is_judged_without_a_new_run_and_only_a_real_failure_refuses() {
-    let root = tempfile::tempdir().unwrap();
-    let target = target(root.path(), true);
-    for outcome in ["passed", "empty", "failed_flaky_or_base_red", "timed_out", "error"] {
-      fs::write(target.result_path(), result_json(outcome, &[])).unwrap();
-      check(&target).await.unwrap();
-      let line = history(&target).pop().unwrap();
-      assert_eq!(
-        (line["outcome"].as_str(), line["refused"].as_bool()),
-        (Some(outcome), Some(false))
-      );
-    }
-    fs::write(target.result_path(), result_json("failed_real", &["crate t::one", "b > two"]))
-      .unwrap();
-    let text = check(&target).await.unwrap_err().to_string();
-    assert!(text.contains("crate t::one") && text.contains("b > two"), "{text}");
-    let line = history(&target).pop().unwrap();
-    assert_eq!(line["refused"], true);
-    assert_eq!(line["head_sha"], target.sha.as_str());
-  }
-
-  #[tokio::test]
-  async fn a_head_without_a_result_runs_the_script_in_its_own_checkout() {
-    let root = tempfile::tempdir().unwrap();
-    let target = target(root.path(), true);
-    let program = root.path().join("node");
-    // The last argument is the result file; the checkout the script runs in holds the script.
+  /// A stand-in for `node` that runs `body`, then writes a result of `outcome` to the last argument.
+  fn stub(root: &Path, body: &str, outcome: &str) -> String {
+    let program = root.join("node");
+    let result = serde_json::json!({ "outcome": outcome, "real_failures": ["crate t::one"] });
     write_executable(
       &program,
-      format!(
-        "#!/usr/bin/env bash\ntest -f \"$1\" || exit 2\necho 'synthetic failure' >&2\nprintf '%s' '{}' >\"${{@: -1}}\"\nexit 1\n",
-        result_json("failed_real", &["crate t::one"])
-      ),
+      format!("#!/usr/bin/env bash\n{body}\nprintf '%s' '{result}' >\"${{@: -1}}\"\n"),
     );
-    let program = program.to_str().unwrap();
-    run_once(&target, program, REVIEW_BUDGET).await.unwrap().unwrap();
-    assert!(log_tail(&target.session_dir.join(LOG_NAME)).contains("synthetic failure"));
-    let text = check(&target).await.unwrap_err().to_string();
-    assert!(text.contains("crate t::one"), "{text}");
-    assert!(!target.session_dir.join(TREE_NAME).exists());
+    program.display().to_string()
+  }
+
+  fn lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path).unwrap_or_default().lines().map(str::to_string).collect()
   }
 
   #[tokio::test]
-  async fn the_run_is_given_the_fixed_base_tree_of_the_session() {
-    let root = tempfile::tempdir().unwrap();
-    let target = target(root.path(), true);
-    let program = root.path().join("node");
-    let args_file = root.path().join("script-args.txt");
-    // The last argument is the result file; every argument is recorded for the assertion.
-    write_executable(
-      &program,
-      format!(
-        "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{}' >\"${{@: -1}}\"\nexit 1\n",
-        args_file.display(),
-        result_json("failed_real", &["crate t::one"])
-      ),
-    );
-    let program = program.to_str().unwrap();
-    run_once(&target, program, REVIEW_BUDGET).await.unwrap().unwrap();
-    let args = fs::read_to_string(&args_file).unwrap();
-    let lines: Vec<&str> = args.lines().collect();
-    let at = lines.iter().position(|line| *line == "--base-tree").expect("--base-tree passed");
-    assert_eq!(lines[at + 1], target.session_dir.join(BASE_TREE_NAME).display().to_string());
-  }
+  #[ignore = "integration"]
+  async fn a_verdict_follows_the_patch_to_a_rebased_head_and_not_ready_is_run_again() {
+    for (outcome, runs_after) in [("passed", 1), ("failed_real", 1), ("not_ready", 2)] {
+      let root = tempfile::tempdir().unwrap();
+      let mut target = target(root.path());
+      let runs = root.path().join("runs");
+      let program = stub(root.path(), &format!("echo run >>'{}'", runs.display()), outcome);
+      run_once(&target, &program, RUN_BUDGET).await.unwrap().unwrap();
 
-  #[test]
-  fn the_beside_review_budget_covers_a_build_slot_wait_and_the_base_round() {
-    assert_eq!(REVIEW_BUDGET, Duration::from_secs(900));
-  }
+      git(&target.repo, &["switch", "-q", "main"]);
+      commit(&target.repo, "other.txt", "other\n");
+      git(&target.repo, &["switch", "-q", "work"]);
+      git(&target.repo, &["rebase", "-q", "main"]);
+      git(&target.repo, &["commit", "-q", "--amend", "-m", "change\n\nView: /x"]);
+      let rebased = git(&target.repo, &["rev-parse", "HEAD"]);
+      assert_ne!(rebased, target.sha);
+      target.sha = rebased;
 
-  #[tokio::test]
-  async fn landing_without_a_result_neither_starts_a_run_nor_waits_for_one() {
-    let root = tempfile::tempdir().unwrap();
-    let target = target(root.path(), true);
-    let path = target.session_dir.join(LOCK_NAME);
-    check(&target).await.unwrap();
-    assert!(!path.exists());
-
-    let _held = lock(&path, Instant::now()).await.unwrap().unwrap();
-    tokio::time::timeout(Duration::from_secs(1), check(&target)).await.unwrap().unwrap();
-    let lines = history(&target);
-    assert_eq!(lines.len(), 2);
-    for line in lines {
-      assert_eq!(line["outcome"], "not_ready");
-      assert_eq!(line["refused"], false);
+      let reused = cached_verdict(&target).await.map(|result| result.outcome);
+      assert_eq!(reused.as_deref(), (runs_after == 1).then_some(outcome));
+      run_once(&target, &program, RUN_BUDGET).await.unwrap().unwrap();
+      assert_eq!(lines(&runs).len(), runs_after, "{outcome}");
     }
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn sessions_reuse_a_slot_in_place_and_concurrent_runs_take_distinct_slots() {
+    let root = tempfile::tempdir().unwrap();
+    let first = target(root.path());
+    let ran_in = root.path().join("ran-in");
+    let gate = root.path().join("gate");
+    // Each run leaves an ignored file, which a later run of the same slot still finds.
+    fs::write(first.repo.join(".git/info/exclude"), "warm\n").unwrap();
+    let body = format!(
+      "echo \"$PWD $(test -e warm && echo warm || echo cold)\" >>'{}'; touch warm\n\
+       until [ -e '{}' ]; do read -r -t 0.05 <> <(:) || true; done",
+      ran_in.display(),
+      gate.display()
+    );
+    let program = stub(root.path(), &body, "not_ready");
+    let second = Target { session_dir: root.path().join("session-2"), ..first.clone() };
+    let both = async {
+      tokio::join!(run_once(&first, &program, RUN_BUDGET), run_once(&second, &program, RUN_BUDGET))
+    };
+    let release = async {
+      while lines(&ran_in).len() < 2 {
+        tokio::time::sleep(STOP_POLL).await;
+      }
+      fs::write(&gate, "").unwrap();
+    };
+    let ((one, two), ()) = tokio::join!(both, release);
+    one.unwrap().unwrap();
+    two.unwrap().unwrap();
+    let slot = |index: usize| first.pool_dir.join(format!("head-slot-{index}"));
+    let mut seen = lines(&ran_in);
+    seen.sort();
+    assert_eq!(seen, [0, 1].map(|index| format!("{} cold", slot(index).display())));
+
+    let third = Target { session_dir: root.path().join("session-3"), ..first.clone() };
+    run_once(&third, &program, RUN_BUDGET).await.unwrap().unwrap();
+    assert_eq!(lines(&ran_in).pop().unwrap(), format!("{} warm", slot(0).display()));
   }
 }

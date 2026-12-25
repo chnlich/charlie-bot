@@ -15,9 +15,6 @@
 //! texts plus the commit identities and designated doc blobs for the local host patterns and the generic leak
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
-//! Before the call registers the queued command, the head's diff-selected integration tests are read
-//! (`selected_integration`): a confirmed regression refuses the landing and names the test.
-//!
 //! The call waits for no check and bounds itself (`call_bound`).
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
@@ -33,8 +30,10 @@
 //! waits, with no queue entry and no turn, for the pull_request checks of the head (`head_gate`), and at the same time
 //! runs the base's declared pre-land check on the head (`pre_land`, `entry_checks`), gated or not. A failing static
 //! check, format check or structure test records `ci-failed` and names the check; a check that does not end within 60
-//! minutes records `ci-timeout`. A green head enters at once. A failure that the newest concluded main
-//! commit also has does not count. A failure that it lacks is inherited when the base commit the head was cut from, a
+//! minutes records `ci-timeout`. Beside these it judges the head's diff-selected integration tests
+//! (`selected_integration`): a confirmed regression records `ci-failed` and names the test, and a run with no verdict
+//! when the others pass holds nothing up. A green head enters at once. A failure that the newest concluded main commit
+//! also has does not count. A failure that it lacks is inherited when the base commit the head was cut from, a
 //! newer main commit, has it once that commit's pending runs conclude (`main_verdict::concluded_main`). Any other
 //! failure records `ci-failed` with `new_failures` and the head does not enter the queue; a check that does not start
 //! or end within its bound records `ci-not-started` or `ci-timeout` and names the check. While none of main's last ten
@@ -1009,13 +1008,6 @@ async fn land_in(
   step("checking the backend literals");
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
-  selected_integration::check(&selected_integration::Target {
-    session_dir: ctx.session_dir.clone(),
-    repo: ctx.repo_path.clone(),
-    base_ref: base_ref.clone(),
-    sha: sha.clone(),
-  })
-  .await?;
   // The gate judges the head that is written: the rebase or squash may have brought the required list to a stale head.
   let gated = matches!(
     gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?,

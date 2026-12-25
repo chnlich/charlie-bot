@@ -1,9 +1,10 @@
 ---
 name: writing-style
 description: Genre style packs. Use before writing code comments, commits and PRs, bug reports,
-  messages to colleagues, text a model reads, an explanation for the user, a README or an article share,
+  messages to colleagues, text a model reads, an explanation for the user, a README, an article share, or a
+  text the user signs or submits under their name (review, self-review, form, recommendation),
   and load the matching genre file.
-version: 2.4.0
+version: 2.5.0
 ---
 
 # Writing Style
@@ -18,6 +19,7 @@ Genre packs, one file per genre. Load the matching file at its writing moment:
 - Coordination messages: [genres/coordination-messages.md](genres/coordination-messages.md)
 - Text a model reads (prompts, skills, task specs, memory entries): [genres/model-text.md](genres/model-text.md)
 - Explaining to the user (why before what, order, evidence detail): [genres/explaining.md](genres/explaining.md)
+- Texts the user signs or submits (review of a person, self-review, form, recommendation): [genres/signed-texts.md](genres/signed-texts.md)
 
 ## One fact, one surface
 

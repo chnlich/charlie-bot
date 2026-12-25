@@ -42,7 +42,7 @@ impl Store {
   /// With the switch off, the whole cached index is cleared, as before the patch.
   pub fn invalidate_tree_index_session(&self, session_id: &str) {
     if !self.incremental_tree_index {
-      self.invalidate_tree_index();
+      self.invalidate_tree_index_for("session_write_with_patch_off");
       return;
     }
     self
@@ -262,7 +262,7 @@ impl Store {
       };
       if !patched {
         // The index cannot hold this change in place, so the next read builds it again and surfaces any error there.
-        self.discard_tree_index();
+        self.discard_tree_index("patch_declined");
         return Ok(());
       }
     }

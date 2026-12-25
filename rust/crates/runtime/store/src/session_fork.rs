@@ -151,7 +151,7 @@ impl Store {
     };
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
-    let guard = self.control_lock_after_tree_rebuild()?.await?;
+    let guard = self.control_lock_after_tree_index()?.await?;
     let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;

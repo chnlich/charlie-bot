@@ -253,7 +253,7 @@ async fn an_archive_close_check_reads_no_log_when_the_log_grows() {
 }
 
 /// The index build walks every session of the home, and a send to any session waits for the control lock. So an archive
-/// builds its index while another task still holds the lock.
+/// builds its index while another task still holds the lock, and patches that one index for the rest of the archive.
 #[tokio::test]
 async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
   let home = tempfile::tempdir().unwrap();
@@ -287,6 +287,11 @@ async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
 
   drop(held);
   assert_eq!(archive.await.unwrap(), std::slice::from_ref(&task.id));
+  let patched = store.task_tree_snapshot().unwrap();
+  assert_eq!(store.task_tree_index_build_count() - builds, 1, "the archive builds no second index");
+  store.invalidate_tree_index();
+  let rebuilt = store.task_tree_snapshot().unwrap();
+  assert_eq!(patched.revision(), rebuilt.revision(), "the patched index equals a rebuilt one");
 }
 
 /// A sequence controller whose bound sessions' bindings record each archive duty, so a test sees whether the

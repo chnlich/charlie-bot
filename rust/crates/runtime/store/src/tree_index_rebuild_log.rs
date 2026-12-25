@@ -1,4 +1,4 @@
-//! The log line of one task-tree index rebuild: how long its walk took, how much of that each kind
+//! The log line of one task-tree index rebuild: what invalidated the index, how long its walk took, how much of that each kind
 //! of path query took, how long the walking thread was off the CPU, how many sessions the walk
 //! read, and how many callers waited for the build while it ran. A walk that a stop request ends
 //! logs nothing.
@@ -49,13 +49,20 @@ impl RebuildTimer {
   /// Logs the finished walk over `sessions` sessions, with the callers that waited on the flight
   /// during it. It runs on the thread that started the timer, so `thread_wait_ms` is the walk's
   /// leader time off the CPU, including time spent waiting for the parallel reads.
-  pub(crate) fn finish(self, flight: &TreeIndexFlight, sessions: usize, times: &WalkTimes) {
+  pub(crate) fn finish(
+    self,
+    flight: &TreeIndexFlight,
+    cause: &'static str,
+    sessions: usize,
+    times: &WalkTimes,
+  ) {
     let waiters = flight.callers_waited() - self.waited_before;
     let elapsed = self.started.elapsed();
     let thread_wait = elapsed.saturating_sub(thread_cpu_time() - self.cpu_at_start);
     let millis = |time: Duration| time.as_millis() as u64;
     tracing::info!(
       target: STORE_LOG_TARGET,
+      cause,
       sessions,
       duration_ms = millis(elapsed),
       list_ms = millis(times.list),

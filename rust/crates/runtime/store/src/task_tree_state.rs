@@ -696,6 +696,9 @@ pub(crate) struct TreeIndexSlot {
   pub(crate) cached: Option<CachedTreeIndex>,
   pub(crate) dirty_tree_sessions: HashSet<String>,
   pub(crate) merging_tree_sessions: HashSet<String>,
+  /// What last invalidated the snapshot, for the next full build's log line. None with no invalidation since the last
+  /// published build.
+  pub(crate) rebuild_cause: Option<&'static str>,
 }
 
 impl TreeIndexSlot {

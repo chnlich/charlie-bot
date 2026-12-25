@@ -1140,18 +1140,25 @@ impl Store {
   /// patched with the marks while one background build runs. With the switch off, no mark can patch a snapshot, so the
   /// whole index is dropped, as before.
   pub fn invalidate_tree_index(&self) {
+    self.invalidate_tree_index_for("invalidate_requested");
+  }
+
+  /// `invalidate_tree_index`, naming the cause that the next full build logs.
+  pub(crate) fn invalidate_tree_index_for(&self, cause: &'static str) {
     if !self.incremental_tree_index {
-      self.discard_tree_index();
+      self.discard_tree_index(cause);
       return;
     }
+    let mut slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+    slot.rebuild_cause = Some(cause);
     self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
   }
 
   /// Bump the generation and drop the cached index and its pending marks, so the next read builds the index from disk.
-  pub(crate) fn discard_tree_index(&self) {
+  pub(crate) fn discard_tree_index(&self, cause: &'static str) {
+    let mut slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
     self.task_tree_generation.fetch_add(1, Ordering::AcqRel);
-    *self.task_tree_index.lock().expect("task tree index mutex is not poisoned") =
-      TreeIndexSlot::default();
+    *slot = TreeIndexSlot { rebuild_cause: Some(cause), ..TreeIndexSlot::default() };
   }
 
   /// Mark the appended node stale in the cached task index after an appended history event that can move its task state.

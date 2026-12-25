@@ -614,7 +614,7 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("only a manager can archive another task"));
     }
     let inside_subtree = {
-      let guard = self.store().control_lock_after_tree_rebuild()?.await?;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       let inside = self.store().task_below_caller(&claims.session_id, session_id)?;
       guard.release().await?;
       inside
@@ -675,7 +675,7 @@ impl TaskCompletion {
     };
     let bindings = read_bindings()?;
     let (mut subtree, mut parent_id) = {
-      let guard = store.control_lock_after_tree_rebuild()?.await?;
+      let guard = store.control_lock_after_tree_index()?.await?;
       let meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         guard.release().await?;
@@ -716,7 +716,7 @@ impl TaskCompletion {
     let mut report_created = false;
     let bindings = read_bindings()?;
     {
-      let guard = store.control_lock_after_tree_rebuild()?.await?;
+      let guard = store.control_lock_after_tree_index()?.await?;
       session_archive::checkpoint_locked(
         session_archive::point::ARCHIVE_IN_COMMIT,
         session_id,

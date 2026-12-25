@@ -698,7 +698,7 @@ impl Store {
     for session_id in sessions {
       self.clear_chat_events_cache(&session_id);
     }
-    self.invalidate_tree_index();
+    self.invalidate_tree_index_for("append_sync_failed");
     *applied = failures;
   }
 

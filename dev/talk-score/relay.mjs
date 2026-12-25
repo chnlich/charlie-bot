@@ -88,7 +88,7 @@ async function converse(run) {
       looked: () => {},
     },
     ended: () => {},
-  }, 'relay-run');
+  }, process.env.TALK_RELAY_SESSION);
   await client.start();
   // The microphone: 100 ms a block at real speed, the queued speech or a faint room.
   let running = true;

@@ -4,7 +4,8 @@
 #   dev/remote-run/run.sh bash dev/talk-score/relay.sh <staged dir> [--runs N]
 # <staged dir> is a directory on the build host outside the tree, holding voice.yaml (a whole `voice:` block whose
 # talk.trial names the real front and a transcriber, with TRIAL_SESSION as its session), credentials.yaml (the one
-# section those two name) and clips/ (make-clips.mjs). The runs are done with the transcriber and then without it.
+# section those two name) and clips/ (make-clips.mjs). The runs are done with the transcriber and then without it; the
+# results and the server's logs are left in <staged dir>.
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 BIN="$ROOT/rust/target/release"
@@ -15,9 +16,10 @@ if [[ ${1:-} == --inner ]]; then
   session=$(jq -r '.sessions[0].id' "$IMPROVE_MOCK_HOME/manifest.json")
   cat "$STAGE/credentials.yaml" >> "$CHARLIEBOT_HOME/credentials.yaml"
   sed "s/TRIAL_SESSION/$session/" "$STAGE/voice.yaml" >> "$CHARLIEBOT_HOME/config.yaml"
-  node "$ROOT/dev/talk-score/relay.mjs" --out "$ROOT/dev/talk-score/out/relay-on" "$@"
+  export TALK_RELAY_SESSION=$session
+  node "$ROOT/dev/talk-score/relay.mjs" --out "$STAGE/out/relay-on" "$@"
   sed -i '/^ *transcriber:/d' "$CHARLIEBOT_HOME/config.yaml"
-  node "$ROOT/dev/talk-score/relay.mjs" --out "$ROOT/dev/talk-score/out/relay-off" "$@"
+  node "$ROOT/dev/talk-score/relay.mjs" --out "$STAGE/out/relay-off" "$@"
   exit 0
 fi
 
@@ -27,7 +29,8 @@ mkdir -p "$ROOT/dev/talk-score/clips"
 cp "$STAGE"/clips/*.pcm "$ROOT/dev/talk-score/clips/"
 (cd "$ROOT/rust" && cargo build --release --locked -p charliebot-server -p charliebot-cli -p charliebot-mock-home)
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/talk-relay.XXXXXX")
-trap 'rm -rf -- "$SCRATCH"' EXIT
+# The server's logs stay beside the results.
+trap 'rm -rf -- "$STAGE/logs"; cp -r "$SCRATCH/live-home/logs" "$STAGE/logs"; rm -rf -- "$SCRATCH"' EXIT
 mkdir -p "$SCRATCH/live-home"
 # The trial reads a stand-in model endpoint from this home; nothing calls it.
 cat > "$SCRATCH/live-home/config.yaml" <<'YAML'

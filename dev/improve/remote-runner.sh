@@ -328,6 +328,18 @@ install_pattern_file() {
   chmod 600 "$ROUND_HOME/skills_leak_patterns.local.txt"
 }
 
+# Move the incident record the launcher sent into the round's home, read-only, so the launch directory keeps no second
+# copy. The rename replaces an earlier round's read-only file. A launch that sent none removes that file.
+install_lessons_file() {
+  local sent="$LAUNCH_DIR/LESSONS.md" installed="$ROUND_HOME/LESSONS.md"
+  if [[ -e $sent ]]; then
+    chmod 400 -- "$sent"
+    mv -f -- "$sent" "$installed"
+  else
+    rm -f -- "$installed"
+  fi
+}
+
 map_path() {
   local arg=$1
   local host_path copy
@@ -1349,6 +1361,7 @@ source "$LAUNCH_DIR/profile-home.sh"
 read_launch_env
 check_round_dependencies
 install_pattern_file
+install_lessons_file
 rewrite_command
 # The round's clone is the source of the scan's transfers, so its identity is checked here, outside the scan's subshell:
 # inside it, the check's exit 4 would reach this shell as the subshell's exit 1.

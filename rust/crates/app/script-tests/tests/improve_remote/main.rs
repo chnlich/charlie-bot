@@ -146,6 +146,37 @@ fn remove_launch_rounds(world: &World, keep: &[&str]) {
   }
 }
 
+/// The round's home holds the launching host's incident record as it was at launch, read-only, and the launch directory
+/// holds no second copy. A later launch replaces that file, and a launch without one removes it.
+#[test]
+#[ignore = "integration"]
+fn the_round_home_holds_the_incident_record_as_it_was_at_launch() {
+  let world = World::new();
+  let source = world.profile_home.join("LESSONS.md");
+  let seen = world.sandbox.root().join("round-lessons.txt");
+  let mut env = world.env();
+  env.insert("FAKE_CLAUDE_LESSONS".to_string(), seen.display().to_string());
+  let launches = [
+    (Some("synthetic first incident\n"), "mode=400\nsynthetic first incident\n"),
+    (Some("synthetic second incident\n"), "mode=400\nsynthetic second incident\n"),
+    (None, "absent\n"),
+  ];
+  for (index, (record, expected)) in launches.into_iter().enumerate() {
+    if index > 0 {
+      // Two launches can share a start stamp, which names the evidence directory.
+      remove_newest_round_evidence(&world);
+    }
+    match record {
+      Some(text) => fs::write(&source, text).expect("the incident record"),
+      None => fs::remove_file(&source).expect("the incident record's removal"),
+    }
+    let run = world.run(&env);
+    assert_eq!(run.code, 0, "launch {index}: {}", run.describe());
+    let found = fs::read_to_string(&seen).expect("the agent's view of the incident record");
+    assert_eq!(found, expected, "launch {index}: {}", run.describe());
+  }
+}
+
 /// The launcher resolves the endpoint member of `backends.calls.probe` on its host and ships the answer with the
 /// launch. A host that runs no server has no other way to resolve it, so the round's environment names that answer, and
 /// the round's agent reads the answer the launcher shipped.

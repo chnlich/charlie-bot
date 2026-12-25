@@ -12,7 +12,7 @@ import path from 'node:path';
 import { after, afterEach, test } from 'node:test';
 
 import { closeAllLive, trackLive } from './live.mjs';
-import { BenchGate, LockWaitTimeout, RELEASE_TAKE_MS } from './step-gate.mjs';
+import { BenchGate, LockWaitTimeout } from './step-gate.mjs';
 
 const savedHome = process.env.HOME;
 const savedLockFile = process.env.BENCH_LOCK_FILE;
@@ -164,18 +164,20 @@ test('nothing queued means no yield, and the gate keeps the lock', async () => {
   assert.equal(gate.held, true);
 });
 
-// Both waiters queue before the yield. The one that takes the lock first makes the marker and holds it past
-// RELEASE_TAKE_MS, so the other stays queued while a holder keeps the lock. This test uses the real RELEASE_TAKE_MS.
-// The holder stamps its release on the shell's clock (ms since the epoch, the clock Date.now reads) before it exits.
-// The takers' wait ends when the second waiter takes the lock, which is after that release, so the wait's end on the
-// gate's record (releasedAt + takersWaitMs) must not come before the stamp. No margin is compared with a wall-clock
-// interval.
-test('a yield waits out a taker that holds past RELEASE_TAKE_MS, then retakes', { timeout: 180000 }, async () => {
-  const gate = await openGate(60000, { lockWaitSeconds: 180 });
+// Both waiters queue before the yield. The one that takes the lock first makes the marker and holds it past the
+// gate's take budget, so the other stays queued while a holder keeps the lock. The budget is two seconds here: the
+// rule the test proves, that held time never counts toward the take budget, is the same at any size, and a smaller
+// budget keeps the proof in seconds instead of a minute. The holder stamps its release on the shell's clock (ms since
+// the epoch, the clock Date.now reads) before it exits. The takers' wait ends when the second waiter takes the lock,
+// which is after that release, so the wait's end on the gate's record (releasedAt + takersWaitMs) must not come before
+// the stamp. No margin is compared with a wall-clock interval.
+test('a yield waits out a taker that holds past the take budget, then retakes', { timeout: 30000 }, async () => {
+  const takeMs = 2000;
+  const gate = await openGate(60000, { lockWaitSeconds: 30, takeMs });
   await gate.take();
   const marker = path.join(home, 'first-taker');
   const script = 'if mkdir "$1" 2>/dev/null; then sleep "$2"; date +%s%3N > "$1/released-at"; else sleep 0.2; fi';
-  const holdSeconds = String(RELEASE_TAKE_MS / 1000 + 2);
+  const holdSeconds = String(takeMs / 1000 + 2);
   const waiters = [queueWaiter(300, script, [marker, holdSeconds]), queueWaiter(300, script, [marker, holdSeconds])];
   await waitUntil(async () => (await gate.waiters()).length === 2);
   const record = await gate.yieldIfWaited();

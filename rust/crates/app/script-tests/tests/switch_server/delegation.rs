@@ -208,9 +208,11 @@ fn test_delegation_names_curls_exit_and_error_for_a_listing_with_no_answer() {
 #[ignore = "integration"]
 fn test_delegation_listing_that_never_answers_reports_the_wait_end() {
   // The delegated session's listing gets no answer for the whole wait. The check reports that its run did not end
-  // within the wait, not a bad answer to the listing, and the check fails.
+  // within the wait, not a bad answer to the listing, and the check fails. The cleanup's run listing on the same
+  // route gets no answer either, so its retry wait is shortened as well.
   let mut world = World::new();
   world.expire_wait(DELEGATION_WAIT);
+  world.expire_wait(PROBE_CANCEL_WAIT);
   let (run, calls) = world.delegation_check(&[
     ("task_state", json!("running")),
     ("unanswered_route", json!("delegated_runs")),

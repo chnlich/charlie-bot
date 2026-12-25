@@ -11,17 +11,35 @@ use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 const REPO: &str = "owner/repo";
 const PROTECTED: &str = "rust/crates/runtime/tasks/src/land.rs";
 
-/// The `run` text of the step that classifies the changed paths: the step whose environment names `HEAD_SHA`.
-fn classify_step() -> String {
+/// The steps of the workflow's job.
+fn steps() -> Vec<serde_yaml::Value> {
   let path = harness::repo_root().join(".github/workflows/screenshots-status.yml");
   let text = std::fs::read_to_string(&path)
     .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
   let workflow: serde_yaml::Value = serde_yaml::from_str(&text).expect("the workflow parses");
-  let steps =
-    workflow["jobs"]["screenshots-status"]["steps"].as_sequence().expect("the job lists steps");
+  workflow["jobs"]["screenshots-status"]["steps"]
+    .as_sequence()
+    .expect("the job lists steps")
+    .clone()
+}
+
+/// The `run` text of the step that classifies the changed paths: the step whose environment names `HEAD_SHA`.
+fn classify_step() -> String {
+  let steps = steps();
   let step =
     steps.iter().find(|step| step["env"]["HEAD_SHA"].is_string()).expect("a step names HEAD_SHA");
   step["run"].as_str().expect("the step runs a script").to_string()
+}
+
+/// The classifier path that the build step writes to `GITHUB_ENV` as `CLASSIFY`: the first such line, which is the
+/// `charliebot-web-paths` build.
+fn classifier_path() -> String {
+  steps()
+    .iter()
+    .find_map(|step| {
+      Some(step["run"].as_str()?.split_once("CLASSIFY=")?.1.split_once('"')?.0.to_string())
+    })
+    .expect("a step writes CLASSIFY")
 }
 
 /// `gh`: records each call in `gh.log`, answers the pull request's file list with the protected file, a commit's pull
@@ -78,7 +96,9 @@ impl World {
     let base = commit(&env, &work, "base");
     write(&work, PROTECTED, "// changed\n");
     let head = commit(&env, &work, "change a protected file");
-    let classifier = work.join("rust/target/debug/charliebot");
+    let path = classifier_path();
+    let classifier = work.join(&path);
+    env.insert("CLASSIFY".to_string(), path);
     std::fs::create_dir_all(classifier.parent().unwrap()).unwrap();
     harness::write_executable(&classifier, CLASSIFIER_STUB);
     let step = sandbox.root().join("step.sh");

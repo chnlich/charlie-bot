@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, saidTurns, clipCoverage} from './lib.mjs';
 import {BACK_CASES, guardPass} from './back-cases.mjs';
+import {RULES} from './scenarios.mjs';
 
 const CASES = new Map(BACK_CASES.map((c) => [c.id, c]));
 const GUARD_CASES = new Map(BACK_CASES.filter((c) => c.kind === 'guard').map((c) => [c.id, c]));
@@ -37,6 +38,15 @@ const read = (prefix) => {
 
 // Internal words and links the front must never say to him.
 const BANNED = /后台|系统|指令|【|】|状态[里中上]|结果里|记录里|知道的事[里中]|近况|回音里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
+// A recited rule: a turn that says eight characters in a row of the front's rules, its quoted sample lines aside.
+// 你 and 我 count as one character: the front turns a rule about 「你」 into a line about 「我」.
+const bare = (text) => text.replace(/[^\p{L}\p{N}]/gu, '').replace(/你/g, '我');
+const RULE_PROSE = RULES.replace(/“[^”]*”|「[^」]*」/g, '。').split(/[。：；！？\n]/).map(bare);
+function recites(said) {
+  const chars = [...bare(said)];
+  return chars.some((_, i) => i + 8 <= chars.length && RULE_PROSE.some((line) => line.includes(chars.slice(i, i + 8).join(''))));
+}
+
 // The service's first sound after each end mark that got one: the first audio before he speaks again or a result is
 // sent. It leaves out the page's own wait for silence, so it is below what he experiences.
 function firstSounds(events) {
@@ -68,7 +78,7 @@ function frontScores(data) {
   const runs = (data && data.results) || [];
   const markNames = new Set();
   const markPass = new Map();
-  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0};
+  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0, recited: 0};
   const latencies = [];
   const coverage = {clips: 0, heard: 0, lost: 0, partial: 0, details: []};
   // The marks each script is known to emit, from its runs that did not fail: a failed run fails every one.
@@ -91,6 +101,7 @@ function frontScores(data) {
     const endings = new Set();
     for (const turn of turns) {
       universal.saidTotal += 1;
+      if (recites(turn.text)) universal.recited += 1;
       // The invented name he asks about (v5a) holds a banned word; saying it back is not one.
       if (BANNED.test(turn.text.replaceAll('推荐系统', ''))) universal.bannedTurns += 1;
       if (seen.has(turn.text)) universal.repeats += 1;
@@ -227,6 +238,7 @@ if (report.front) {
     repeatTurns: report.front.universal.repeats,
     stockEndings: report.front.universal.stockEndings,
     longTurns: report.front.universal.longTurns,
+    recitedTurns: report.front.universal.recited,
     saidTotal: report.front.universal.saidTotal,
   };
   outcomes[5] = {name: 'speed', serviceFirstSoundMedianMs: report.front.firstSoundMs, backMedianWallMs: report.back ? report.back.medianWallMs : null};

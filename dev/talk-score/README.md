@@ -27,7 +27,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v10`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v11`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
@@ -84,12 +84,23 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
 - `v10` — three new requests about listed things, each to be taken and not refused or answered from that thing's
   status, then whether a booking is made (no source says) and a request for its view.
 
+- `v11` — plain requests about things the status does not list, and a screenshot of a listed one, then a press: none
+  is turned down, and the press names his job. `score.mjs` counts, in every script, the turns that recite the rules
+  (`recited`: eight characters in a row of the prompt outside its sample lines; it reads the current prompt, so score
+  a run before the prompt changes).
+
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words
 or links in what it says, no repeated turns and no over-long turns, and the per-clip word coverage of outcome 1 —
 every token of each clip's text matched in order against the transcript of its own utterance, the last clause
 included; an utterance counts as lost words on a run of two or more absent tokens, an absent latin word or
 digit, or under 60% coverage, and as partial on scattered single-character mishearings.
+
+The service can drop everything after a short opener (`v3d`, 「行，那就按你说的办」 heard as 「行。」). It needs an earlier
+turn in the same session and a pause of about 300 ms after the opener inside one activity: after one turn, pauses of
+200 ms and 600 ms kept the whole sentence (8/8, 12/12), 300 ms kept it 7/12, and two activities split at the pause
+kept it 20/20. Sent with no earlier turn it was whole 60/60. The page keeps such a pause inside one activity (it ends
+speech after 400 ms of quiet, counted in whole microphone blocks), so he meets this loss too.
 
 ## The back cases
 

@@ -62,6 +62,7 @@ charliebot-agents = { workspace = true, features = ["test-support"] }
 charliebot-backends = { workspace = true, features = ["test-support"] }
 charliebot-services.workspace = true
 charliebot-shell-harness.workspace = true
+charliebot-wiring.workspace = true
 chrono.workspace = true
 nix.workspace = true
 sha1.workspace = true

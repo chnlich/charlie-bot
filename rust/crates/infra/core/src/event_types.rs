@@ -207,6 +207,8 @@ pub const DRAFT_SENT: &str = "draft_sent";
 /// A send failed. `outcome` reads `rejected` or `unknown`. The auto-reply handler sends again a draft that it registered
 /// and that is still unsent, within its send window; no other path sends a failed draft again by itself.
 pub const DRAFT_FAILED: &str = "draft_failed";
+/// An unsent draft was withdrawn, so no caller can send it. `actor` names who withdrew it, and no session wakes.
+pub const DRAFT_WITHDRAWN: &str = "draft_withdrawn";
 /// A Slack message to the operator got no AI reply draft. `reason` reads `sensitive`, `external`, `no_reply` or
 /// `undecided` (no decision could be written within an hour). The event sits in the cron-bound session's log, and its
 /// `ts` names the thread parent of a burst that ends in a thread, else the burst's last message.

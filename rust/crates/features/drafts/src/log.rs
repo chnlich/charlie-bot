@@ -1,7 +1,7 @@
 //! One draft's state, derived from the session log.
 //!
-//! The log is the only truth the send path reads: a registered draft with no `draft_sent` and no later draft that
-//! names it in `replaces` can be sent. Nothing else is stored.
+//! The log is the only truth the send path reads: a registered draft with no `draft_sent`, no `draft_withdrawn` and no
+//! later draft that names it in `replaces` can be sent. Nothing else is stored.
 
 use charliebot_core::event_types;
 use charliebot_services::draft::DraftFailureOutcome;
@@ -31,13 +31,15 @@ pub use charliebot_services::draft::RegisteredDraft;
 /// What the log says about one draft id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sendability {
-  /// No `draft_sent` and no replacing draft: the send route may send it. Boxed, so that the variant is no larger than
+  /// No `draft_sent`, no `draft_withdrawn` and no replacing draft: the send route may send it. Boxed, so that the variant is no larger than
   /// the others: a draft carries its reply, and `large_enum_variant` refuses the difference under `-D warnings`.
   Sendable(Box<RegisteredDraft>),
   /// A `draft_sent` for this draft is already logged.
   AlreadySent,
   /// A later registered draft names this one in `replaces`.
   Replaced,
+  /// A `draft_withdrawn` for this draft is logged.
+  Withdrawn,
   /// The log holds no `draft_registered` with this id.
   Missing,
 }
@@ -62,6 +64,7 @@ pub enum DraftState {
   Replaced {
     replaced_by: String,
   },
+  Withdrawn,
 }
 
 /// `draft_id`'s registration and state, or `None` when the log holds no registration.
@@ -73,6 +76,7 @@ pub fn state<'a>(
   let mut sent = None;
   let mut failed = None;
   let mut replaced_by = None;
+  let mut withdrawn = false;
   for event in events {
     match event.get("type").and_then(CompactValue::as_str) {
       Some(event_types::DRAFT_REGISTERED) => {
@@ -96,11 +100,13 @@ pub fn state<'a>(
           DraftState::Failed { detail }
         });
       }
+      Some(event_types::DRAFT_WITHDRAWN) if text(event, DRAFT_ID) == draft_id => withdrawn = true,
       _ => {}
     }
   }
   let state = sent
     .or_else(|| replaced_by.map(|replaced_by| DraftState::Replaced { replaced_by }))
+    .or(withdrawn.then_some(DraftState::Withdrawn))
     .or(failed)
     .unwrap_or(DraftState::Sendable);
   registered.map(|draft| (draft, state))
@@ -111,6 +117,7 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
   let mut registered: Option<RegisteredDraft> = None;
   let mut sent = false;
   let mut replaced = false;
+  let mut withdrawn = false;
   for event in events {
     match event.get("type").and_then(CompactValue::as_str) {
       Some(event_types::DRAFT_REGISTERED) => {
@@ -121,6 +128,7 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
         }
       }
       Some(event_types::DRAFT_SENT) if text(event, DRAFT_ID) == draft_id => sent = true,
+      Some(event_types::DRAFT_WITHDRAWN) if text(event, DRAFT_ID) == draft_id => withdrawn = true,
       _ => {}
     }
   }
@@ -128,6 +136,7 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
     None => Sendability::Missing,
     Some(_) if sent => Sendability::AlreadySent,
     Some(_) if replaced => Sendability::Replaced,
+    Some(_) if withdrawn => Sendability::Withdrawn,
     Some(draft) => Sendability::Sendable(Box::new(draft)),
   }
 }

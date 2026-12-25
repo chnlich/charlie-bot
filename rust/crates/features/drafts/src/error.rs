@@ -20,6 +20,8 @@ pub enum DraftError {
   AlreadySent(String),
   /// A later registered draft names this one in `replaces`.
   Replaced(String),
+  /// The draft is withdrawn.
+  Withdrawn(String),
   /// The caller may not send this draft.
   NotPermitted(String),
   /// The request names a target, a body or a reply that the platform or the cold-read check refuses.
@@ -41,7 +43,9 @@ pub(crate) fn error_response(error: DraftError) -> Response {
     DraftError::NotRegistered(detail) => {
       responses::http_exception_with_detail(StatusCode::NOT_FOUND, &detail)
     }
-    DraftError::AlreadySent(detail) | DraftError::Replaced(detail) => {
+    DraftError::AlreadySent(detail)
+    | DraftError::Replaced(detail)
+    | DraftError::Withdrawn(detail) => {
       responses::http_exception_with_detail(StatusCode::CONFLICT, &detail)
     }
     DraftError::NotPermitted(detail) => {

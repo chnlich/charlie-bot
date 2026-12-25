@@ -22,7 +22,6 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::Dispatcher;
 use serde_json::json;
-use tokio::sync::OwnedMutexGuard;
 
 use crate::error::DraftError;
 use crate::lock;
@@ -55,6 +54,11 @@ pub async fn send_draft(
     Sendability::Replaced => {
       return Err(DraftError::Replaced(format!("draft {draft_id} was replaced by a later draft")));
     }
+    Sendability::Withdrawn => {
+      return Err(DraftError::Withdrawn(format!(
+        "draft {draft_id} was withdrawn, so it cannot be sent"
+      )));
+    }
   };
   let platform = platform(features, &draft.platform)?;
   let (verdict, wake) = match origin {
@@ -79,18 +83,50 @@ pub async fn send_draft(
       (verdict, false)
     }
   };
-  let sent = match verdict {
+  let posted = match verdict {
     Verdict::Hold(reason) => {
       return Ok(SendOutcome::Held(Held { reason, posts: Vec::new() }));
     }
-    Verdict::AlreadyPosted(sent) => sent,
-    Verdict::Send => match platform.send(&draft.target, &draft.body).await {
+    Verdict::AlreadyPosted(sent) => Some(sent),
+    Verdict::Send => None,
+  };
+  // The post and its record run to their end, and the draft lock stays held until they do: a caller that leaves must
+  // not free the draft for a second send or a withdrawal before the outcome is stored.
+  let features = Arc::clone(features);
+  let dispatch = Arc::clone(dispatch);
+  let session_id = session_id.to_string();
+  let work = async move {
+    let _held = guard;
+    Ok::<_, StoreError>(
+      post_and_record(&features, &dispatch, &session_id, &draft, platform, posted, wake).await,
+    )
+  };
+  match detached_run::run_to_end(work).await {
+    Ok(result) => result.map(SendOutcome::Sent),
+    Err(error) => Err(DraftError::Internal(error.to_string())),
+  }
+}
+
+/// Posts the draft unless the platform already holds it, then appends `draft_sent`, or `draft_failed` for a refused or
+/// unanswered post.
+async fn post_and_record(
+  features: &FeatureContext,
+  dispatch: &Dispatcher,
+  session_id: &str,
+  draft: &RegisteredDraft,
+  platform: Arc<dyn DraftPlatform>,
+  posted: Option<DraftSent>,
+  wake: bool,
+) -> Result<DraftSent, DraftError> {
+  let sent = match posted {
+    Some(sent) => sent,
+    None => match platform.send(&draft.target, &draft.body).await {
       Ok(sent) => sent,
       Err(failure) => {
         let event = json!({
           "type": event_types::DRAFT_FAILED,
           ACTOR_FIELD: ACTOR_SYSTEM,
-          log::DRAFT_ID: draft_id,
+          log::DRAFT_ID: draft.draft_id,
           log::ERROR: failure.detail,
           log::OUTCOME: failure.outcome.as_str(),
         });
@@ -103,8 +139,8 @@ pub async fn send_draft(
       }
     },
   };
-  record_sent(features, dispatch, session_id, &draft, &sent, wake, guard).await?;
-  Ok(SendOutcome::Sent(sent))
+  append_sent(features, dispatch, session_id, draft, &sent, wake).await?;
+  Ok(sent)
 }
 
 /// The `reply_to` of a draft that the program sends by itself. A draft without one is not an automatic send.
@@ -120,32 +156,7 @@ fn automatic_reply_to(draft: &RegisteredDraft) -> Result<ReplyTo, DraftError> {
   })
 }
 
-/// Appends `draft_sent` for a sent draft. The record and its wake run to their end, and the draft lock stays held until
-/// they do: a caller that leaves must not free the draft for a second send before its sent event is stored.
-async fn record_sent(
-  features: &Arc<FeatureContext>,
-  dispatch: &Arc<Dispatcher>,
-  session_id: &str,
-  draft: &RegisteredDraft,
-  sent: &DraftSent,
-  wake: bool,
-  guard: OwnedMutexGuard<()>,
-) -> Result<(), DraftError> {
-  let features = Arc::clone(features);
-  let dispatch = Arc::clone(dispatch);
-  let session_id = session_id.to_string();
-  let draft = draft.clone();
-  let sent = sent.clone();
-  let work = async move {
-    let _held = guard;
-    Ok::<_, StoreError>(append_sent(&features, &dispatch, &session_id, &draft, &sent, wake).await)
-  };
-  match detached_run::run_to_end(work).await {
-    Ok(result) => result,
-    Err(error) => Err(DraftError::Internal(error.to_string())),
-  }
-}
-
+/// Appends `draft_sent` for a sent draft, with the items it closes, and wakes the session after an operator's send.
 async fn append_sent(
   features: &FeatureContext,
   dispatch: &Dispatcher,

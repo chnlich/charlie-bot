@@ -140,7 +140,10 @@ async fn retry_unsent(
   let Outcome::Draft { draft_id, .. } = &record.outcome else {
     return Ok(None);
   };
-  if log.is_sent(draft_id) || run.age_now(burst_last)? > SEND_WITHIN_SECS {
+  if log.is_sent(draft_id)
+    || log.is_withdrawn(draft_id)
+    || run.age_now(burst_last)? > SEND_WITHIN_SECS
+  {
     return Ok(None);
   }
   let outcome = send(run, draft_id, &record.key()).await?;

@@ -152,6 +152,7 @@ fn draft_thread(event: &Value) -> anyhow::Result<Option<String>> {
 /// Each message appears once, with the state of its last record.
 pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
   let mut sent = HashSet::new();
+  let mut withdrawn = HashSet::new();
   let mut seen = HashSet::new();
   let mut current: BTreeMap<MessageKey, Current> = BTreeMap::new();
   for event in events {
@@ -184,6 +185,9 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
       event_types::DRAFT_SENT => {
         sent.insert(text_field(event, DRAFT_ID)?.to_string());
       }
+      event_types::DRAFT_WITHDRAWN => {
+        withdrawn.insert(text_field(event, DRAFT_ID)?.to_string());
+      }
       event_types::AUTO_REPLY_SEEN => {
         seen.insert(MessageKey {
           channel: text_field(event, "channel")?.to_string(),
@@ -204,9 +208,11 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
     let message = match record {
       Current::Draft { reply_to, draft_id, body, thread } => {
         let was_sent = sent.contains(&draft_id);
+        let is_withdrawn = withdrawn.contains(&draft_id);
         let state = match (reply_to.kind, was_sent) {
           (Kind::NeedsOperator, _) => State::NeedsOperator(NeedsKind::NeedsOperator),
           (Kind::Answer, true) => State::Answered,
+          (Kind::Answer, false) if is_withdrawn => State::NoReply,
           (Kind::Answer, false) => State::DraftToSend,
         };
         Message {
@@ -216,7 +222,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           place: reply_to.place,
           sources: reply_to.sources,
           state,
-          draft: Some(Draft { draft_id, body, sent: was_sent, thread }),
+          draft: (!is_withdrawn).then_some(Draft { draft_id, body, sent: was_sent, thread }),
           handled,
           mark_ts,
           slack_ts,

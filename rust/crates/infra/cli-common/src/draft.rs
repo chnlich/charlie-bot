@@ -1,5 +1,6 @@
-//! The draft commands' shared registration and send routes, plus the prefix that permits an agent to send a draft.
+//! The draft commands' shared registration, send and withdrawal routes, the `draft withdraw` subcommand, plus the prefix that permits an agent to send a draft.
 
+use clap::Subcommand;
 use serde_json::{Value, json};
 
 use crate::exit::CliExit;
@@ -15,6 +16,9 @@ pub const READ_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}";
 /// The route that sends a registered draft.
 pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 
+/// The route that withdraws an unsent draft.
+pub const WITHDRAW_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/withdraw";
+
 /// A draft body starting with this prefix may be sent by its agent run.
 pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
 
@@ -28,6 +32,30 @@ pub const REPLACES: &str = "replaces";
 pub const REPLY_TO: &str = "reply_to";
 /// The draft's id: the registration returns it, and the send route and the draft events name it.
 pub const DRAFT_ID: &str = "draft_id";
+
+/// What `draft` does besides registering, shared by the platforms' `draft` verbs.
+#[derive(Subcommand)]
+pub enum DraftAction {
+  /// Withdraw an unsent draft, so that it can never be sent
+  Withdraw {
+    /// The full draft id that the registration returned
+    #[arg(value_name = "DRAFT_ID")]
+    draft_id: String,
+    /// The session that registered the draft, when it is not this one
+    #[arg(long, value_name = "SESSION_ID")]
+    session: Option<String>,
+  },
+}
+
+/// Runs one [`DraftAction`] and prints the server's answer.
+pub fn run(action: &DraftAction) -> Result<(), CliExit> {
+  let DraftAction::Withdraw { draft_id, session } = action;
+  let session_id = resolve::resolve_read_from_env(session.as_deref())?;
+  let path = route::fill(WITHDRAW_PATH, &[&session_id, draft_id]);
+  let answer = client::post(&path, json!({}), None, &[])?;
+  print!("{}", json_out::render(&answer, None));
+  Ok(())
+}
 
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///

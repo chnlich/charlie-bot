@@ -37,7 +37,7 @@
   .t{margin:8px 16px 0;font-weight:600;overflow-wrap:anywhere}
   .m{margin:10px 16px 0;padding:12px 14px;background:var(--msg);border-radius:8px;font-size:15px;line-height:1.6;
     white-space:pre-wrap;overflow-wrap:anywhere}
-  .replaced .m,.replaced .t{opacity:.6}
+  .replaced .m,.replaced .t,.withdrawn .m,.withdrawn .t{opacity:.6}
   .men{color:var(--men);background:var(--menbg);border-radius:4px;padding:0 3px;font-weight:550}
   a{color:var(--men)}
   .f{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 16px 14px}
@@ -52,7 +52,7 @@
   .err{padding:10px 0;color:#94a3b8;font:13px sans-serif}
   `;
 
-  const CHIPS = {sent: 'Sent', failed: 'Failed', unknown: 'May have been sent', replaced: 'Replaced', sending: 'Sending...'};
+  const CHIPS = {sent: 'Sent', failed: 'Failed', unknown: 'May have been sent', replaced: 'Replaced', withdrawn: 'Withdrawn', sending: 'Sending...'};
   const BUTTONS = {sendable: 'Send as me', sending: 'Sending...', failed: 'Send again', unknown: 'Send again'};
 
   const cards = new Set();
@@ -104,6 +104,8 @@
           + (view.target_url ? ' ' + linkHtml(view.target_url, 'Open ' + view.target) : '');
       case 'replaced':
         return 'A newer version replaced this message. It is below.';
+      case 'withdrawn':
+        return 'Withdrawn. It will not be sent.';
       default:
         return '';
     }

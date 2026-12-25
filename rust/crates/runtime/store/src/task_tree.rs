@@ -2690,6 +2690,7 @@ pub(crate) fn lifecycle_state_of(event: &ChatEvent) -> Option<TaskState> {
     ChatEventType::DraftFailed => None,
     ChatEventType::DraftRegistered => None,
     ChatEventType::DraftSent => None,
+    ChatEventType::DraftWithdrawn => None,
     ChatEventType::AutoReplySkipped => None,
     ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => None,
     ChatEventType::DiscordAck => None,
@@ -2969,6 +2970,7 @@ fn fold_task_facts_from(
       ChatEventType::DraftFailed => {}
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
+      ChatEventType::DraftWithdrawn => {}
       ChatEventType::AutoReplySkipped => {}
       ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}
@@ -3208,6 +3210,7 @@ fn fold_task_facts_from(
       ChatEventType::ToolUse => {}
       // An operator's send closes items with the same `Answer` record as a page answer.
       ChatEventType::DraftSent => fold_click_message(&mut facts.clicked, event, session.id)?,
+      ChatEventType::DraftWithdrawn => {}
       ChatEventType::User => {
         fold_click_message(&mut facts.clicked, event, session.id)?;
         if facts.page_handed_over
@@ -3432,6 +3435,7 @@ fn admits_input(event: &ChatEvent) -> bool {
     ChatEventType::ColdReadCheck => false,
     ChatEventType::DraftFailed => false,
     ChatEventType::DraftRegistered => false,
+    ChatEventType::DraftWithdrawn => false,
     ChatEventType::AutoReplySkipped => false,
     ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => false,
     ChatEventType::DraftSent => true,

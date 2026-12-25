@@ -35,6 +35,19 @@ pub async fn register_draft(
     Ok(None) => return Err(DraftError::SessionMissing),
     Err(error) => return Err(DraftError::Internal(error.to_string())),
   }
+  if let Some(replaces) = draft.replaces.as_deref() {
+    // A card loses its button only when `replaces` is the full id of a draft in this log.
+    let events = features
+      .store
+      .load_all_facts_view_sync(&draft.session_id)
+      .map_err(|error| DraftError::Internal(error.to_string()))?;
+    if log::state(events.iter(), replaces).is_none() {
+      return Err(DraftError::Invalid(format!(
+        "replaces {replaces} names no draft registered in this session; give the full draft id of a draft of this \
+         session"
+      )));
+    }
+  }
   let platform = platform(features, &draft.platform)?;
   let target = platform.validate_target(&draft.target).map_err(DraftError::Invalid)?;
   if draft.body.trim().is_empty() {

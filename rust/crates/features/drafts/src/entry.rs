@@ -9,7 +9,7 @@ use crate::api;
 use crate::ops::DraftsOps;
 use crate::turn_contribution::DraftsTurnContribution;
 
-/// `register`: the two draft routes and the three chat renderers.
+/// `register`: the draft routes and the chat renderers.
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_tasks = tasks.clone();
   registry.router_patterns(

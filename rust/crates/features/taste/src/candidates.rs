@@ -2,11 +2,10 @@
 //!
 //! A candidate is one piece of the user's own text that may hold a choice precedent. Four sources produce them:
 //! artifact and diff comment batches, plan version notes, replies that follow a thumbs-down round rating, and every
-//! other user message. Only `user` events produce chat candidates. `agent_message` events carry another session's
-//! agent and never become one.
+//! other operator message from the web or a thread platform.
 //!
-//! Each candidate carries the latest web reply before it, because that reply states what the user was asked and what
-//! was recommended. A plan note also carries the predecessor page's Trade-off lines, which name the options.
+//! The latest web or thread reply gives the question and recommendation behind a choice.
+//! A plan note also carries the predecessor page's Trade-off lines, which name the options.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -223,7 +222,7 @@ fn round_ratings(session_dir: &Path) -> anyhow::Result<Vec<Rating>> {
   )
 }
 
-/// What one chat-log scan keeps: the user messages, the web replies, and each rating's event position.
+/// What one chat-log scan keeps: operator messages, replies, and each rating's event position.
 struct ChatScan {
   users: Vec<UserMessage>,
   web_replies: Vec<(OffsetDateTime, String)>,
@@ -232,10 +231,8 @@ struct ChatScan {
 
 /// The scan of one session's chat log, in file order. A line that is not JSON is skipped, as
 /// `chat_events::find_in_log` skips it: an append can tear a line. A JSON value that is not an object fails the
-/// scan. A web reply needs its content and timestamp. A real user message, as `event_types::is_real_user_message`
-/// selects it, needs its timestamp, and one at or after `since` also needs the other fields a candidate carries. A
-/// missing field fails the scan with the line's location. An older user message keeps only its position. A
-/// tool-result echo is not a real user message and is skipped.
+/// scan. Replies need content and a timestamp. Operator messages need a timestamp and, inside the
+/// window, an id. Older messages keep only their position.
 fn scan_chat_log(
   session_dir: &Path,
   since: OffsetDateTime,
@@ -267,8 +264,14 @@ fn scan_chat_log(
     let location = format!("{}:{}", path.display(), index + 1);
     anyhow::ensure!(event.is_object(), "{location}: a chat event is not a JSON object");
     let event_type = event.get("type").and_then(Value::as_str);
-    if event_type == Some(event_types::WEB_REPLY) {
-      let text = required_str(&event, "content", &location)?;
+    let reply = match event_type {
+      Some(event_types::WEB_REPLY) => Some(required_str(&event, "content", &location)?),
+      Some(event_types::SLACK_REPLY | event_types::DISCORD_REPLY | event_types::FEISHU_REPLY) => {
+        event.get("content").and_then(Value::as_str)
+      }
+      _ => None,
+    };
+    if let Some(text) = reply {
       previous_web_reply = Some(text.to_string());
       scan.web_replies.push((event_time(&event, &location)?, text.to_string()));
       continue;
@@ -278,9 +281,9 @@ fn scan_chat_log(
     {
       scan.ratings[position].index = index;
     }
-    if !event_types::is_real_user_message(&event) {
+    let Some(text) = event_types::operator_message_text(&event) else {
       continue;
-    }
+    };
     let timestamp = event_time(&event, &location)?;
     let in_window = if timestamp < since {
       None
@@ -288,7 +291,7 @@ fn scan_chat_log(
       Some(WindowMessage {
         event_id: required_str(&event, "id", &location)?.to_string(),
         timestamp,
-        text: required_str(&event, "content", &location)?.to_string(),
+        text: text.to_string(),
         previous_web_reply: previous_web_reply.clone(),
       })
     };
@@ -630,6 +633,23 @@ mod fixture_tests {
 
   fn since() -> OffsetDateTime {
     OffsetDateTime::parse("2026-10-16T00:00:00+00:00", &Rfc3339).unwrap()
+  }
+
+  #[test]
+  fn slack_operator_answers_the_latest_thread_reply() {
+    let (_temp, sessions) = fixture();
+    let path = sessions.join(SESSION).join("data/chat_events.jsonl");
+    let timestamp = "2026-10-16T16:00:00Z";
+    let reply = json!({"type":"slack_reply","content":"Ship?","timestamp":timestamp});
+    let answer = json!({
+      "type":"agent_message", "slack":{"sender_role":"operator"}, "id":"s1",
+      "content":"可以", "timestamp":timestamp
+    });
+    let history = fs::read_to_string(&path).unwrap();
+    fs::write(path, format!("{history}{reply}\n{answer}\n")).unwrap();
+    let candidates = collect(&sessions, since(), &CandidateSource::all(), &read_plans).unwrap();
+    let choice = candidates.iter().find(|item| item.text == "可以").unwrap();
+    assert_eq!(choice.previous_web_reply.as_deref(), Some("Ship?"));
   }
 
   #[test]

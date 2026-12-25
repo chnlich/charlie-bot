@@ -66,6 +66,9 @@ pub const MODEL_OVERLAYS_DIR_NAME: &str = "model_overlays";
 /// The failure-triage judge contract, the checkout's `prompts/failure_triage_judge.md` (`FAILURE_TRIAGE_JUDGE`).
 pub const FAILURE_TRIAGE_JUDGE: &str =
   include_str!("../../../../../../prompts/failure_triage_judge.md");
+/// The failure-triage grouping contract, the checkout's `prompts/failure_triage_blockers.md`.
+pub const FAILURE_TRIAGE_BLOCKERS: &str =
+  include_str!("../../../../../../prompts/failure_triage_blockers.md");
 
 /// The auto-reply classifier's system prompt: it sorts a message and proposes search words, and answers nothing.
 pub const SLACK_AUTO_REPLY_CLASSIFY: &str =

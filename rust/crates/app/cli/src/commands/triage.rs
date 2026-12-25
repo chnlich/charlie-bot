@@ -1,7 +1,7 @@
 //! The `triage` command: `triage scan [--since T] [--until T] [--cron TASK]`.
 //!
-//! The scan collects a window of failed runs and server-log error lines, groups them by signature and prints the
-//! window followed by one JSON verdict per signature. It writes nothing.
+//! The scan collects a window of failures and repeats, groups them by signature and prints the window followed by one
+//! JSON verdict per signature. It writes nothing.
 
 use std::ffi::OsString;
 use std::sync::Arc;
@@ -13,9 +13,12 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_core::log_dir::log_dir_from_environment;
 use charliebot_failure_triage::{BackendJudge, JudgeBackends, ScanOptions, preflight, scan};
-use charliebot_tasks::prompts::FAILURE_TRIAGE_JUDGE;
+use charliebot_tasks::prompts::{FAILURE_TRIAGE_BLOCKERS, FAILURE_TRIAGE_JUDGE};
 use clap::{Args, Parser, Subcommand};
 use tokio::runtime::Builder;
+
+/// The niceness of a scan.
+const SCAN_NICE: i32 = 10;
 
 #[derive(Parser)]
 #[command(name = "triage", subcommand_required = true, arg_required_else_help = true)]
@@ -75,6 +78,7 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     }
   });
   print!("{}", json_out::render(&window, None));
+  lower_priority()?;
   let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
@@ -85,6 +89,7 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     &host.base_env.values,
     Arc::clone(&host.pool),
     FAILURE_TRIAGE_JUDGE,
+    FAILURE_TRIAGE_BLOCKERS,
   ));
   let rows = runtime
     .block_on(scan(&options, &judge))
@@ -92,6 +97,16 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   for row in rows {
     let value = serde_json::to_value(&row).map_err(|error| CliExit::error(error.to_string()))?;
     print!("{}", json_out::render(&value, None));
+  }
+  Ok(())
+}
+
+/// A scan reads many run logs beside the agents' own work, so it runs at low priority.
+fn lower_priority() -> Result<(), CliExit> {
+  // SAFETY: `setpriority` takes no pointer, so no argument can make the call unsound.
+  if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, SCAN_NICE) } == -1 {
+    let error = std::io::Error::last_os_error();
+    return Err(CliExit::error(format!("could not lower the scan's priority: {error}")));
   }
   Ok(())
 }

@@ -5,6 +5,8 @@ Each fire of the failure-triage cron task is one batch.
 ## Verdicts
 
 - `charliebot triage scan --cron failure-triage` gives the batch's window and verdicts. Each failure belongs to one batch.
+- A `call`, `blocker` or `job` row is a repeat: a call refused or failed in many good runs, a cause that stopped several
+  tasks, or a scheduled job failing in a row. A defect among them is fixed directly.
 - Report each known_pattern signature in this turn's reply, with the LESSONS heading the scan cites.
 - Each real_bug, needs_decision or judge_failed signature is one open item: signature, class, count, latest date, one
   example, error text, reason, and recommended action (a fix with its scope, or a LESSONS.md entry).

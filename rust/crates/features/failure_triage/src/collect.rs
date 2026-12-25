@@ -1,11 +1,14 @@
-//! Collection: the failed runs that ended inside the window, and the server-log error lines stamped inside it.
+//! Collection: the failed runs that ended inside the window, and the server-log error lines stamped inside it. The
+//! same walk hands the runs that ended well to `calls`, and every run's blocker to `blockers`. `jobs` reads the
+//! scheduled fires.
 //!
 //! A run is placed in the window by its `ended_at`. Its record file is written when the run ends, so a file modified
 //! before the window ends before it, and such a file is skipped without being parsed.
 //!
 //! A run counts as failed when its exit code is non-zero or its `run_finished` fact says `interrupted` with no
 //! `run_stop_requested` fact. A run with a stop fact is a requested stop and is skipped. A run with no `ended_at` has
-//! not ended and is skipped. Log lines count only at the `error` level, and their own stamp places them in the window.
+//! not ended and is skipped. Log lines count only at the `error` level, and their own stamp places them in the window. A
+//! handler's error line is left out: its fire is a scheduled-job row.
 //!
 //! A failed run's events come from the log its record names: `events_ref`, else `result_ref`. A record that names
 //! neither has no events. A named log that is missing leaves the run with no events, as `missing_log` describes.
@@ -15,17 +18,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
-use charliebot_core::instance_zone;
 use charliebot_core::log_dir::server_log_stamp;
-use charliebot_core::logline;
-use charliebot_core::logline::Row;
 use charliebot_core::run_kind::RunKind;
-use charliebot_core::timefmt;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout::{chat_events_path, runs_dir};
@@ -37,21 +35,25 @@ use charliebot_store::run_records::{
 };
 use jiff::SignedDuration;
 use jiff::Timestamp;
-use jiff::civil::DateTime;
-use regex::Regex;
 use serde_json::Value;
 
+use crate::blockers::{self, BlockedTask};
+use crate::calls::CallTally;
 use crate::example::anchor;
+use crate::jobs::collect_jobs;
+use crate::log_line::parse_log_line;
 use crate::missing_log;
 use crate::record_cause::{record_error_cause, record_named_cause};
+use crate::row::{CollectedSignature, EXAMPLE_LIMIT, Source};
 use crate::signature::{
   ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, run_signature,
 };
+use crate::window::Window;
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
 const STDERR_TAIL_BYTES: u64 = 8_000;
-/// The number of examples one signature keeps.
-const EXAMPLE_LIMIT: usize = 5;
+/// The error line of a failed handler fire, which the scheduled-job rows cover.
+const HANDLER_ERROR_EVENT: &str = "handler_task_error";
 
 /// The window and the trees a scan reads.
 #[derive(Clone, Debug)]
@@ -103,39 +105,6 @@ impl ScanOptions {
   }
 }
 
-/// Where a signature came from.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Source {
-  Run,
-  Log,
-}
-
-impl Source {
-  /// The row's source text.
-  pub fn as_str(self) -> &'static str {
-    match self {
-      Source::Run => "run",
-      Source::Log => "log",
-    }
-  }
-}
-
-/// One signature with its count, its examples and the material the judge reads.
-#[derive(Clone, Debug)]
-pub struct CollectedSignature {
-  pub signature: String,
-  pub source: Source,
-  /// The run kind, or `log` for a server-log line.
-  pub kind: String,
-  /// The normalized cause line that retrieval searches with. Empty for a no-cause record.
-  pub cause_line: String,
-  /// The no-cause shape, when the record has no cause to judge.
-  pub no_cause: Option<NoCauseShape>,
-  pub count: usize,
-  pub examples: Vec<String>,
-  pub example_error: String,
-}
-
 #[derive(Debug)]
 struct Group {
   signature: String,
@@ -169,31 +138,47 @@ impl Group {
   }
 }
 
+/// What one scan collects.
+#[derive(Debug)]
+pub struct Collection {
+  pub signatures: Vec<CollectedSignature>,
+  /// The tasks that a run inside the window declared blocked, to be grouped by cause.
+  pub blocked: Vec<BlockedTask>,
+}
+
 /// Every signature inside `options`' window.
-pub fn collect(options: &ScanOptions) -> Result<Vec<CollectedSignature>> {
+pub fn collect(options: &ScanOptions) -> Result<Collection> {
   let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-  collect_runs(options, &mut groups)?;
+  let mut calls = CallTally::default();
+  let mut blocked = BTreeMap::new();
+  collect_runs(options, &mut groups, &mut calls, &mut blocked)?;
   collect_logs(options, &mut groups)?;
-  Ok(
-    groups
-      .into_values()
-      .map(|group| {
-        let mut examples = group.examples;
-        examples.sort_by_key(|example| Reverse(example.0));
-        examples.truncate(EXAMPLE_LIMIT);
-        CollectedSignature {
-          signature: group.signature,
-          source: group.source,
-          kind: group.kind,
-          cause_line: group.cause_line,
-          no_cause: group.no_cause,
-          count: group.count,
-          examples: examples.into_iter().map(|(_, text)| text).collect(),
-          example_error: group.example_error,
-        }
-      })
-      .collect(),
-  )
+  let mut signatures: Vec<CollectedSignature> = groups
+    .into_values()
+    .map(|group| {
+      let mut examples = group.examples;
+      examples.sort_by_key(|example| Reverse(example.0));
+      examples.truncate(EXAMPLE_LIMIT);
+      CollectedSignature {
+        signature: group.signature,
+        source: group.source,
+        kind: group.kind,
+        cause_line: group.cause_line,
+        no_cause: group.no_cause,
+        count: group.count,
+        examples: examples.into_iter().map(|(_, text)| text).collect(),
+        example_error: group.example_error,
+        context: String::new(),
+      }
+    })
+    .collect();
+  signatures.extend(calls.into_signatures(options.since, options.until)?);
+  signatures.extend(collect_jobs(
+    &options.home,
+    &options.log_dir,
+    Window { since: options.since, until: options.until },
+  )?);
+  Ok(Collection { signatures, blocked: blocked.into_values().collect() })
 }
 
 /// How many error events a run's event log is read for. The log is walked newest first, so a long log costs this many
@@ -257,7 +242,12 @@ struct SessionFacts {
   stop: Vec<CompactValue>,
 }
 
-fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> Result<()> {
+fn collect_runs(
+  options: &ScanOptions,
+  groups: &mut BTreeMap<String, Group>,
+  calls: &mut CallTally,
+  blocked: &mut BTreeMap<String, BlockedTask>,
+) -> Result<()> {
   let sessions_root = sessions_dir_in(&options.home);
   let sessions = match fs::read_dir(&sessions_root) {
     Ok(entries) => entries,
@@ -311,10 +301,18 @@ fn collect_runs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       if stop_requested_in_events(&facts.stop, &record.id, None) {
         continue;
       }
+      if let Some(action) = blockers::run_blocker(&run_dir)? {
+        let session_id = session_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let run_id = record.id.clone();
+        blockers::keep_newest(blocked, BlockedTask { session_id, run_id, ended_at, action });
+      }
       let outcome = facts.finished.get(&record.id).map(String::as_str);
       let failed = record.exit_code.is_some_and(|code| code != 0)
         || outcome == Some(RunOutcomeKind::Interrupted.as_str());
       if !failed {
+        if let Some(log) = record.event_log.as_deref() {
+          calls.add_run(&record.id, ended_at, log)?;
+        }
         continue;
       }
       let events = read_named_events(record.event_log.as_deref())?;
@@ -481,12 +479,6 @@ fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
   Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The stamp at the start of a text log line and the bytes it spans.
-static TEXT_STAMP: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z?)")
-    .expect("the log stamp expression is valid")
-});
-
 fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> Result<()> {
   let entries = match fs::read_dir(&options.log_dir) {
     Ok(entries) => entries,
@@ -517,7 +509,7 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       if record.instant < options.since || record.instant >= options.until {
         continue;
       }
-      if record.level != "error" {
+      if record.level != "error" || record.event == HANDLER_ERROR_EVENT {
         continue;
       }
       let signature = log_signature(&record.event, &record.message);
@@ -542,64 +534,6 @@ fn could_be_error(line: &str) -> bool {
   } else {
     trimmed.contains("[error")
   }
-}
-
-struct LogRecord {
-  instant: Timestamp,
-  level: String,
-  event: String,
-  message: String,
-  line: String,
-}
-
-fn parse_log_line(line: &str) -> Option<LogRecord> {
-  let trimmed = line.trim();
-  if trimmed.starts_with('{') {
-    let value: Value = serde_json::from_str(trimmed).ok()?;
-    let instant = value.get("timestamp")?.as_str()?.parse::<Timestamp>().ok()?;
-    let row = logline::parse(trimmed)?;
-    let message = log_message(&row);
-    return Some(LogRecord {
-      instant,
-      level: logline::level(trimmed)?,
-      event: row.event,
-      message,
-      line: trimmed.to_string(),
-    });
-  }
-  let (instant, rest) = parse_text_stamp(trimmed)?;
-  let canonical = format!("{}{rest}", timefmt::log_timestamp_of(instant));
-  let row = logline::parse(&canonical)?;
-  let message = log_message(&row);
-  Some(LogRecord {
-    instant,
-    level: logline::level(&canonical)?,
-    event: row.event,
-    message,
-    line: trimmed.to_string(),
-  })
-}
-
-fn log_message(row: &Row) -> String {
-  row.fields.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(" ")
-}
-
-/// The instant of a text log stamp and the text after it. A stamp without `Z` is local time in the instance zone, as the launcher
-/// wrote it before the server wrote UTC stamps.
-fn parse_text_stamp(line: &str) -> Option<(Timestamp, &str)> {
-  let caps = TEXT_STAMP.captures(line)?;
-  let whole = caps.get(0)?;
-  let date = caps.get(1)?.as_str();
-  let time = caps.get(2)?.as_str();
-  let fraction = caps.get(3).map(|part| part.as_str()).unwrap_or("0");
-  let instant = if caps.get(4).is_some_and(|zone| zone.as_str() == "Z") {
-    format!("{date}T{time}.{fraction}Z").parse::<Timestamp>().ok()?
-  } else {
-    let zone = instance_zone::zone().ok()?;
-    let local = format!("{date}T{time}.{fraction}").parse::<DateTime>().ok()?;
-    zone.to_zoned(local).ok()?.timestamp()
-  };
-  Some((instant, &line[whole.end()..]))
 }
 
 /// The repository's log directory must exist before a scan reads it.
@@ -694,7 +628,7 @@ mod tests {
       "",
       &format!("{stopped}\n{finished}\n"),
     );
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert!(collected.is_empty(), "{collected:?}");
 
     let recovered_finished = r#"{"type":"run_finished","run_id":"run-b","outcome":"interrupted"}"#;
@@ -707,7 +641,7 @@ mod tests {
       "",
       &format!("{recovered_finished}\n"),
     );
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1);
     assert_eq!(collected[0].signature, "run:work:null:no-cause:synthetic");
     assert_eq!(collected[0].count, 1);
@@ -733,7 +667,7 @@ mod tests {
         &format!(r#"{{"type":"run_finished","run_id":"{run_id}","outcome":"failed"}}"#),
       );
     }
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1);
     assert_eq!(collected[0].count, 6);
     assert_eq!(collected[0].examples.len(), 5);
@@ -828,7 +762,7 @@ mod tests {
       "",
       "",
     );
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert_eq!(
       collected[0].signature,
@@ -863,7 +797,7 @@ mod tests {
       "a trailing line that is not JSON\n",
     );
     fs::write(&raw_path, raw).unwrap();
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert_eq!(
       collected[0].signature,
@@ -890,7 +824,7 @@ mod tests {
       missing.display()
     );
     write_run(&home, "session", "run-a", &metadata, "", "", "");
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert_eq!(collected[0].signature, "run:work:1:no-cause:synthetic");
     assert!(collected[0].example_error.contains(&missing.display().to_string()), "{collected:?}");
@@ -911,7 +845,7 @@ mod tests {
       ),
     )
     .unwrap();
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1);
     assert_eq!(collected[0].source, Source::Log);
     assert_eq!(collected[0].signature, "log:task_recovery_node_failed:session=<session>");
@@ -931,7 +865,7 @@ mod tests {
       "error": "pool 'claude-haiku' has no selectable member:\n- claude-haiku: quota exhausted, resets at 2026-12-07",
     });
     write_run(&home, "session", "run-a", &metadata.to_string(), "", "", "");
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert_eq!(collected[0].no_cause, None, "{collected:?}");
     assert!(collected[0].cause_line.contains("quota exhausted"), "{collected:?}");
@@ -967,7 +901,7 @@ mod tests {
       "",
       "",
     );
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert_eq!(collected[0].signature, "run:work:1:no-cause:synthetic");
     assert_eq!(collected[0].count, 2);
@@ -991,7 +925,7 @@ mod tests {
       "",
       "",
     );
-    let collected = collect(&options(&home, &log_dir)).unwrap();
+    let collected = collect(&options(&home, &log_dir)).unwrap().signatures;
     assert_eq!(collected.len(), 1, "{collected:?}");
     assert!(collected[0].cause_line.contains("improve-ux.scope"), "{collected:?}");
     assert!(!collected[0].cause_line.contains("selectable member"), "{collected:?}");

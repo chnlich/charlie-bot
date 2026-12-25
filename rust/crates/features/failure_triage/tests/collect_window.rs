@@ -47,7 +47,7 @@ fn write_store(home: &Path, runs: &[SyntheticRun]) {
 fn scan(home: &Path, log_dir: &Path, since: &str, until: &str) -> Vec<CollectedSignature> {
   let options =
     ScanOptions::new(home.to_path_buf(), log_dir.to_path_buf(), Some(since), Some(until)).unwrap();
-  collect(&options).unwrap()
+  collect(&options).unwrap().signatures
 }
 
 fn store_root() -> (TempDir, PathBuf, PathBuf) {

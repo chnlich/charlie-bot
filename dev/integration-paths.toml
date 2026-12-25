@@ -13,6 +13,7 @@ paths = [
   "rust/crates/infra/html/src/html5_entities.json",
   "rust/crates/infra/shell-harness/src/pre_receive_leak_scan.sh",
   "prompts/failure_triage_judge.md",
+  "prompts/failure_triage_blockers.md",
   "prompts/slack_auto_reply_check.md",
   "prompts/slack_auto_reply_classify.md",
   "prompts/slack_auto_reply_write.md",

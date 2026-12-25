@@ -4964,6 +4964,29 @@ async fn startup_recovery_checks_a_finished_script_run_only_without_a_pending_tr
   Ok(())
 }
 
+/// A script-run whose work report declares its blocker behind a damaged character reports blocked to its manager:
+/// the declared blocker owns the run's end, so the conditions check that would say mismatch never runs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_script_run_blocker_behind_a_damaged_character_reports_blocked() -> anyhow::Result<()> {
+  let report = "\u{FFFD}BLOCKED: the user must approve the server login";
+  let (stack, manager, worker) = listed_script_run(
+    &result_script(report),
+    &result_script("CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds | no |"),
+  )
+  .await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  queue_and_launch_work(&stack, &worker, "run-work", LISTED_SPEC).await?;
+  assert_eq!(wait_for_run(&stack, &guard, &worker, "run-work").await?, RunOutcomeKind::Success);
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
+  assert!(summary.starts_with(report), "{summary}");
+  assert!(check_runs(&stack, &worker)?.is_empty(), "the declared blocker ends the task");
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Result<()> {

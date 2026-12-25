@@ -87,13 +87,29 @@ function registerInputMode(mode, badgeHtml) {
   inputModeBadges.set(mode, badgeHtml);
 }
 
+// The header line of the message an artifact page's comment tray posts (comment_post.js). Its server path takes most
+// of a folded bubble on a narrow screen, so the bubble names the page's file and keeps the path as the name's title.
+const PAGE_ANSWER_HEADER = /^\[Artifact comments · (\/.*)\] \((\d+)\)$/gm;
+
+function userTextBodyHtml(text) {
+  // The split alternates plain text with each header's two captures: page path, then entry count.
+  const parts = text.split(PAGE_ANSWER_HEADER);
+  let html = escapeHtml(parts[0]);
+  for (let i = 1; i < parts.length; i += 3) {
+    const path = parts[i];
+    html += '[Artifact comments · <span title="' + escapeHtmlAttr(path) + '">'
+      + escapeHtml(path.slice(path.lastIndexOf('/') + 1)) + '</span>] (' + parts[i + 1] + ')' + escapeHtml(parts[i + 2]);
+  }
+  return html;
+}
+
 // A user text folds by its rendered height. The clamp (styles.css, .user-msg-clamp) shows its first ten lines while
 // data-folded is "true", and the one control shows whenever the clamp hides some of the text. The control opens the
 // clamp and folds it again, the way the child report's control does. Every text starts clamped and undecided, and
 // the list's observer decides it when the text enters the list, before the frame that paints it.
 function renderUserTextHtml(text) {
   return '<div class="user-msg-fold" data-folded="true" data-overflows="false">'
-    + `<div class="user-msg-clamp whitespace-pre-wrap">${escapeHtml(text)}</div>`
+    + `<div class="user-msg-clamp whitespace-pre-wrap">${userTextBodyHtml(text)}</div>`
     + `<button type="button" class="user-msg-more" aria-expanded="false"`
       + ` onclick="const fold=this.closest('.user-msg-fold');const open=fold.dataset.folded==='true';`
       + `fold.dataset.folded=String(!open);this.setAttribute('aria-expanded',String(open))">`

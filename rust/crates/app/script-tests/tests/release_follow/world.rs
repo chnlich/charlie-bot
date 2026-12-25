@@ -46,6 +46,8 @@ touch "$CHARLIEBOT_RELEASES_DIR/$1/charliebot-server"
 // `$STATE/switch_rc` 7 completes the serving side and then exits 7, and `$STATE/loop_status`/`loop_pid` rewrite the
 // improve loops' state files as the new server's takeover would. `$STATE/refusal_log` is a switch that ends before the
 // new server serves: its text is the switch log and it exits 1, after `$STATE/refusal_sleep` seconds.
+// `$STATE/version_delay` arms `$STATE/version_delay_active` on each refusal: the old release's version answer then
+// takes that many seconds, and a read whose -m is shorter fails as a timeout would.
 const SWITCH: &str = r#"#!/usr/bin/env bash
 echo "switch $*" >> "$STATE/calls"
 echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
@@ -56,6 +58,7 @@ log="$CHARLIEBOT_LOG_DIR/switch_$stamp.log"
 echo "switch log: $log"
 if [ -e "$STATE/refusal_log" ] && cp "$STATE/refusal_log" "$log"; then
   sleep "$(cat "$STATE/refusal_sleep" 2> /dev/null || echo 0)"
+  [ ! -e "$STATE/version_delay" ] || cp "$STATE/version_delay" "$STATE/version_delay_active"
   exit 1
 fi
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
@@ -233,13 +236,20 @@ exit 1
     );
     sandbox.stub(
       "curl",
-      r#"out=""; url=""
+      r#"out=""; url=""; timeout=0
 while [ $# -gt 0 ]; do
-  case "$1" in -o) out=$2; shift ;; http*) url=$1 ;; esac
+  case "$1" in -o) out=$2; shift ;; -m) timeout=$2; shift ;; http*) url=$1 ;; esac
   shift
 done
 [ ! -e "$STATE/down" ] || { printf 000; exit 7; }
 case "$url" in
+  */api/internal/version)
+    if [ -e "$STATE/version_delay_active" ]; then
+      delay=$(cat "$STATE/version_delay_active")
+      [ "$delay" -le "$timeout" ] || { printf 000; exit 28; }
+      sleep "$delay"
+      rm -f "$STATE/version_delay_active"
+    fi ;;
   */runs?*) printf '{"items":[{"id":"r1","kind":"%s"}],"next_cursor":null}\n' "$(cat "$STATE/run_kind")" ;;
   */api/sessions/) echo '[{"id":"s1"}]' > "$out" ;;
 esac

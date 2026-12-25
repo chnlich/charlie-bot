@@ -48,10 +48,12 @@
 #
 # A switch that refuses because the root disk stayed busy is a busy host, not a failure. That holds only when
 # switch-server.sh exits 1, the old release is still current and answers, and the switch's own log lines say that its
-# disk wait ran out, end with `preflight failed: disk check failed before the stop` and stop no server. The follower
-# then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S, and a
-# quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no check after
-# a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
+# disk wait ran out and stop no server, ending with the refusal's `preflight failed:` line: `disk check failed before
+# the stop` after the preflight passed, or the preflight gate's `the root disk read stayed above ...` before it. The
+# old release's version read gets up to 60 s to answer, since a busy disk can hold it past the usual 5 s. The
+# follower then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S,
+# and a quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no
+# check after a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
 #
 # Waits come in three kinds. Planned waits — the min-gap, the daily window and the render window — count toward
 # no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
@@ -248,7 +250,18 @@ api() {
 }
 
 server_answers() {
-  [ "$(api /api/internal/version /dev/null 5)" = 200 ]
+  [ "$(api /api/internal/version /dev/null "${1:-5}")" = 200 ]
+}
+
+# A busy disk can delay even the version response. Leave room for a slow request after the usual probe.
+wait_for_old_server() {
+  local deadline=$((SECONDS + 60)) remaining
+  server_answers && return 0
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    server_answers "$remaining" && return 0
+    (( SECONDS < deadline )) && pause 1
+  done
+  return 1
 }
 
 find_runtime() {
@@ -451,13 +464,17 @@ install_release() {
   finish 3 "release.sh of $1 exited $rc: $(one_line "$out")"
 }
 
-# disk_refused: the switch log shows the busy-disk refusal. Only lines with the switch's own stamp and prefix are
-# read, so text that another tool prints into the log cannot pass for it.
+# disk_refused: the switch log shows the busy-disk refusal, from the disk check before the stop or from the
+# preflight's disk gate. Only lines with the switch's own stamp and prefix are read, so text that another tool
+# prints into the log cannot pass for it.
 disk_refused() {
-  local lines
+  local lines last
   [ -f "$SWITCH_LOG" ] || return 1
   lines=$(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+ switch: ' "$SWITCH_LOG") || return 1
-  [[ $(tail -n 1 <<< "$lines") == *" switch: preflight failed: disk check failed before the stop" ]] \
+  last=$(tail -n 1 <<< "$lines")
+  { [[ $last == *" switch: preflight failed: disk check failed before the stop" ]] \
+    || [[ $last == *" switch: preflight failed: the root disk read stayed above "* \
+      && $last == *" MB/s within "*"s; the heaviest readers are the lines above" ]]; } \
     && grep -q ' switch: the root disk stayed busy for ' <<< "$lines" \
     && ! grep -q ' switch: stopping the old server' <<< "$lines"
 }
@@ -483,7 +500,7 @@ switch_to() {
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1
-      if [ "$rc" = 1 ] && [ "$(live_sha)" = "$before" ] && disk_refused && server_answers; then
+      if [ "$rc" = 1 ] && [ "$(live_sha)" = "$before" ] && disk_refused && wait_for_old_server; then
         rm -rf -- "$dir"
         return 2
       fi

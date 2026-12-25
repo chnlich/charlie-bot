@@ -393,10 +393,11 @@ fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart(
   }
 }
 
-/// The pushes to main of the Integration workflow take three groups in turn, so three runs go side by side, and a group
-/// keeps every pending run (`queue: max`), so no push replaces an older one. A manual run gets a group of its own.
+/// The pushes to main of the Integration workflow take two groups by the parity of the run number. A group keeps one
+/// pending run (no `queue` setting), so a newer push replaces the waiting one, and no run under way is cancelled. A
+/// manual run gets a group of its own.
 #[test]
-fn the_integration_pushes_to_main_take_three_groups_that_keep_every_pending_run() {
+fn the_integration_pushes_to_main_take_two_groups_that_keep_one_pending_run() {
   let path = harness::repo_root().join(".github/workflows/integration.yml");
   let text =
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
@@ -405,11 +406,13 @@ fn the_integration_pushes_to_main_take_three_groups_that_keep_every_pending_run(
   let group = doc["concurrency"]["group"].as_str().expect("a concurrency group");
   let group_of = |event: Event| evaluate(group, &event.context("Integration")).text();
 
-  let pushes: Vec<String> = (100..106).map(|id| group_of(Event::plain("push", id))).collect();
-  assert_eq!(pushes[..3], pushes[3..]);
-  assert_eq!(pushes[..3].iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
-  assert!(!pushes.contains(&group_of(Event::plain("workflow_dispatch", 106))));
-  assert_eq!(doc["concurrency"]["queue"].as_str(), Some("max"));
+  let pushes: Vec<String> = (100..120).map(|id| group_of(Event::plain("push", id))).collect();
+  assert_ne!(pushes[0], pushes[1]);
+  assert!(pushes.chunks(2).all(|pair| pair == &pushes[..2]), "{pushes:?}");
+  let manual = group_of(Event::plain("workflow_dispatch", 120));
+  assert!(!pushes.contains(&manual));
+  assert_ne!(manual, group_of(Event::plain("workflow_dispatch", 122)));
+  assert!(doc["concurrency"]["queue"].is_null());
   assert_eq!(doc["concurrency"]["cancel-in-progress"].as_bool(), Some(false));
 }
 

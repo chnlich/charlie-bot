@@ -1,13 +1,13 @@
 name: Integration
 
-# Concurrency: the pushes to main of this workflow take one of three groups, by the last digit of the run number, and
-# are never cancelled. `queue: max` keeps up to 100 runs pending in a group, so a newer push replaces no pending run and
-# each commit gets its own verdict. Three groups bound this workflow to three runs side by side, because GitHub runs only
-# about 20 jobs of the account at once and one run takes up to 9 of them. A manual run gets a group of its own.
+# Concurrency: the pushes to main of this workflow take one of two groups, by the parity of the run number. A group
+# holds one run under way and one waiting, and a newer push replaces the waiting one, so the newest commit is tested
+# first. A replaced commit is tested as part of the newer commit that holds it. A run under way is never cancelled. Two
+# groups bound this workflow to two runs side by side, because GitHub runs only about 20 jobs of the account at once and
+# one run takes up to 9 of them. A manual run gets a group of its own.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('{0}-main-{1}', github.workflow, (endsWith(github.run_number, '0') || endsWith(github.run_number, '3') || endsWith(github.run_number, '6') || endsWith(github.run_number, '9')) && 'a' || (endsWith(github.run_number, '1') || endsWith(github.run_number, '4') || endsWith(github.run_number, '7')) && 'b' || 'c') || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.event_name == 'push' && format('{0}-main-{1}', github.workflow, (endsWith(github.run_number, '0') || endsWith(github.run_number, '2') || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8')) && 'a' || 'b') || format('{0}-run-{1}', github.workflow, github.run_id) }}
   cancel-in-progress: false
-  queue: max
 
 on:
   push:

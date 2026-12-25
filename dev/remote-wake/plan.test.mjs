@@ -1,7 +1,11 @@
 // Tests of the bench's workload and report arithmetic: the two builds must run one deterministic workload whose kind
-// mix, restart share and fault placement are the properties the evidence rests on.
+// mix, restart share and fault placement are the properties the evidence rests on. The trigger-file reads are covered
+// too: a record they miss drops a wake from that evidence.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -17,6 +21,7 @@ import {
 } from './plan.mjs';
 import { faultAllowanceMs, lengthBin } from './report.mjs';
 import { intervalInForceMs, PROBE_INTERVALS_SECONDS, predictedFireSeconds } from './probe-schedule.mjs';
+import { copySessions, listTriggerNames, readTriggerRecord } from './trigger-files.mjs';
 
 const PLAN_OPTIONS = Object.freeze({
   waits: 100,
@@ -154,4 +159,36 @@ test('length bins cover the production split', () => {
   assert.equal(lengthBin(310), '70-310');
   assert.equal(lengthBin(311), '310-630');
   assert.equal(lengthBin(631), 'over-630');
+});
+
+test('trigger files are read once from a directory with or without ended/', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-wake-triggers-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (file, status) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), JSON.stringify({ status }));
+  };
+  const statuses = (dir) => listTriggerNames(dir).map((name) => [name, readTriggerRecord(dir, name).status]);
+
+  write('flat/a.json', 'fired');
+  assert.deepEqual(statuses(path.join(root, 'flat')), [['a.json', 'fired']]);
+
+  write('split/live.json', 'pending');
+  write('split/both.json', 'fired');
+  write('split/ended/both.json', 'fired');
+  write('split/ended/moved.json', 'cancelled');
+  const split = path.join(root, 'split');
+  assert.deepEqual(listTriggerNames(split).sort(), ['both.json', 'live.json', 'moved.json']);
+  // A file listed at the top and moved before the read.
+  assert.equal(readTriggerRecord(split, 'moved.json').status, 'cancelled');
+
+  // The copy takes a sessions directory as the server keeps it, with the store's own files beside the sessions.
+  write('sessions/s1/triggers/live.json', 'pending');
+  write('sessions/s1/triggers/ended/moved.json', 'cancelled');
+  fs.writeFileSync(path.join(root, 'sessions', '.counter'), '1');
+  copySessions(path.join(root, 'sessions'), path.join(root, 'copy'));
+  const copied = path.join(root, 'copy', 's1', 'triggers');
+  assert.deepEqual(statuses(copied), statuses(path.join(root, 'sessions', 's1', 'triggers')));
+  assert.ok(fs.existsSync(path.join(copied, 'ended', 'moved.json')));
+  assert.ok(fs.existsSync(path.join(root, 'copy', '.counter')));
 });

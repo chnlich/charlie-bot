@@ -3,12 +3,12 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
-import TOML from '@iarna/toml';
 import {
   parseIntegrationPaths,
   renderSelectionSummary,
   selectAllIntegrationTests,
   selectIntegrationTests,
+  workspaceCratePackages,
 } from './select.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -36,7 +36,7 @@ function main() {
       selection = selectAllIntegrationTests('workflow_dispatch on a commit of main', mapping.trackedFiles);
     } else {
       const changedFiles = changedFilesFromMain(head);
-      mapping.cratePackages = workspaceCratePackages(mapping.trackedFiles);
+      mapping.cratePackages = workspaceCratePackages(mapping.trackedFiles, repositoryRoot);
       selection = selectIntegrationTests(changedFiles, mapping);
     }
   } else {
@@ -83,18 +83,6 @@ function changedFilesFromMain(head) {
 
 function trackedFiles() {
   return runCommand('git', ['ls-files', '-z'], repositoryRoot).split('\0').filter((file) => file !== '');
-}
-
-// The workspace crates, read from the manifests the checkout tracks under rust/crates. Each crate's package
-// name is literal in its manifest, so no cargo run is needed: a node-only job has no Rust toolchain.
-function workspaceCratePackages(files) {
-  return files
-    .filter((file) => /^rust\/crates\/.+\/Cargo\.toml$/.test(file))
-    .map((file) => {
-      const manifest = TOML.parse(readFileSync(path.join(repositoryRoot, file), 'utf8'));
-      if (typeof manifest.package?.name !== 'string') throw new Error(`${file} has no literal [package] name`);
-      return { path: path.dirname(file), name: manifest.package.name };
-    });
 }
 
 // The job reads this list as whitespace-separated words, so a file name with whitespace would split in two.

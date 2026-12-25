@@ -3,8 +3,8 @@
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path (see `process_snapshot`), a
 //! path with a socket or named pipe, a path that changed after the scan, a tree that holds another user's directory (unless
 //! the sweep runs as root), and a path that a guard of the session path removal hook refuses are kept. An unlinked uv
-//! cache file is removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
-//! the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
+//! cache entry is removed only under the cache's lock, which is never waited for: a held lock keeps the entry, and an entry
+//! with a file hard-linked since the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
 //! removal is gone, not failed. A failed guard read stops the run at that path, and the paths after it are not run.
 //! A Devin conversation is not a path on disk: `devin` rechecks and deletes it, and it frees no bytes.
 

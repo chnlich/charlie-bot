@@ -62,8 +62,8 @@ pub struct Candidate {
   pub bytes: u64,
   /// The class root the entry was admitted under, resolved. The delete stage rechecks the entry against it.
   pub root: PathBuf,
-  /// The uv cache an unlinked file of the cache lies under. The delete stage removes the file only while it holds that
-  /// cache's lock exclusively, without waiting, and the file still has one link. `None` for every other entry.
+  /// The uv cache an unlinked entry of the cache lies under. The delete stage removes the entry only while it holds that
+  /// cache's lock exclusively, without waiting, and no file of the entry has a second link. `None` for every other entry.
   pub uv_cache: Option<PathBuf>,
   /// The exact id of the Devin conversation the candidate is. `path` is then `<root>/<id>`, which is not a file: the
   /// delete stage hands the id to `devin rm` and frees no bytes. `None` for every other entry.

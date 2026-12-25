@@ -1,15 +1,17 @@
 //! The `rebuildable` class: files that a tool rebuilds, each idle for the class's age in days. Three kinds are
 //! selected. A pixi environment (`.pixi` beside its `pixi.lock`) or a build output (`build`, `.zig-cache`) under a
-//! root, when git ignores it and no tracked file lies in it. An unlinked file of the uv cache, which no environment
-//! links: its link count is one, it lies outside the environment stores and the git database cache, and it is not a
-//! root file of the cache. A headless Chrome profile directory under the Chrome cache. No candidate is a git-tracked
+//! root, when git ignores it and no tracked file lies in it. An unlinked entry of the uv cache (see
+//! `unlinked_uv_entries`). A headless Chrome profile directory under the Chrome cache. No candidate is a git-tracked
 //! file, and a path a live process holds is kept by the delete stage. A uv cache whose lock a process holds is skipped
 //! for the run: each holder is kept and named, and the delete stage takes the lock.
 
-use std::os::unix::fs::MetadataExt;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::{paths, proc_identity};
 use chrono::{DateTime, Utc};
@@ -32,10 +34,15 @@ const MAX_DEPTH: usize = 3;
 /// The uv cache directories no file under which is a candidate: the environment stores, whose files environments link,
 /// and the git database cache, whose bare repositories and checkouts are removed as a whole or not at all.
 const UV_SKIPPED_DIRS: [&str; 3] = ["environments-v2", "cached-envs-v0", "git-v0"];
+/// The uv cache directory of unpacked wheels and cached environments. The entries of `environments-v2` and of the wheel
+/// index are symbolic links to its children, so a child that a link reaches is in use although each of its files may
+/// have one hard link: taking one, such as an environment's `pyvenv.cfg`, breaks every `uvx` and `uv run --with` that
+/// uses it. A child is therefore a candidate only as a whole.
+const UV_ARCHIVE_DIR: &str = "archive-v0";
 /// The files a uv cache keeps at its root: uv's lock, cargo's cache tag and git's ignore file. None is a cache file.
 const UV_ROOT_FILE_NAMES: [&str; 3] = [uv_lock::LOCK_FILE_NAME, "CACHEDIR.TAG", ".gitignore"];
 
-/// The candidates of `rebuildable`: the pixi and build trees under its roots, the unlinked uv cache files, and the Chrome
+/// The candidates of `rebuildable`: the pixi and build trees under its roots, the unlinked uv cache entries, and the Chrome
 /// profile directories. Each must be idle for the class's age. The deadline is checked before each candidate.
 pub(super) fn select(
   settings: &ClassConfig,
@@ -70,7 +77,7 @@ pub(super) fn select(
     // named, and no file of the cache is a candidate.
     let holders = uv_lock::holders(&real_uv_root)?;
     if holders.is_empty() {
-      for path in unlinked_uv_files(&uv_root)? {
+      for path in unlinked_uv_entries(&uv_root)? {
         if deadline.expired() {
           return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
         }
@@ -153,33 +160,63 @@ fn git_ignored_untracked(dir: &Path, name: &str) -> Result<bool> {
   Ok(tracked.stdout.is_empty())
 }
 
-/// The files under the uv cache `root` that no environment links, found by their link count of one. The directories in
-/// `UV_SKIPPED_DIRS` are not walked, and the root files in `UV_ROOT_FILE_NAMES` are never candidates: removing uv's
-/// lock would let a later `uv` lock a different file. Symbolic links are not followed.
-fn unlinked_uv_files(root: &Path) -> Result<Vec<PathBuf>> {
-  let mut files = Vec::new();
-  let walk = WalkDir::new(root).min_depth(1).into_iter().filter_entry(|entry| {
-    !(entry.depth() == 1
-      && entry.file_type().is_dir()
-      && entry.file_name().to_str().is_some_and(|name| UV_SKIPPED_DIRS.contains(&name)))
-  });
-  for entry in walk {
+/// What no environment links under the uv cache `root`. Outside `UV_ARCHIVE_DIR`, a file with one hard link; the
+/// directories in `UV_SKIPPED_DIRS` give none, and the root files in `UV_ROOT_FILE_NAMES` are never candidates:
+/// removing uv's lock would let a later `uv` lock a different file. Of `UV_ARCHIVE_DIR`, each child that no symbolic
+/// link in the cache reaches from outside that child, and that holds no file with a second hard link.
+fn unlinked_uv_entries(root: &Path) -> Result<Vec<PathBuf>> {
+  let archive = root.join(UV_ARCHIVE_DIR);
+  let real_archive = paths::realpath(&archive);
+  let mut reached: HashSet<OsString> = HashSet::new();
+  let mut found = Vec::new();
+  for entry in WalkDir::new(root).min_depth(1) {
     let Some(entry) = age::walked(entry)? else {
       continue;
     };
-    let is_root_file = entry.depth() == 1
-      && entry.file_name().to_str().is_some_and(|name| UV_ROOT_FILE_NAMES.contains(&name));
-    if !entry.file_type().is_file() || is_root_file {
+    if entry.path_is_symlink() {
+      let target = match fs::canonicalize(entry.path()) {
+        Ok(target) => target,
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        Err(error) => {
+          return Err(error).with_context(|| format!("resolving {}", entry.path().display()));
+        }
+      };
+      let child = first_name_under(&target, &real_archive);
+      // A link between two files of one child, such as an environment's `lib64`, does not put the child in use.
+      if child != first_name_under(entry.path(), &archive) {
+        reached.extend(child);
+      }
       continue;
     }
-    let Some(metadata) = age::own_metadata(&entry)? else {
+    let Some(top) = first_name_under(entry.path(), root) else {
       continue;
     };
-    if metadata.nlink() == 1 {
-      files.push(entry.into_path());
+    let is_root_file =
+      entry.depth() == 1 && top.to_str().is_some_and(|name| UV_ROOT_FILE_NAMES.contains(&name));
+    let is_skipped = top.to_str().is_some_and(|name| UV_SKIPPED_DIRS.contains(&name));
+    if !entry.file_type().is_file() || is_root_file || is_skipped || top == UV_ARCHIVE_DIR {
+      continue;
+    }
+    if uv_lock::has_second_link(entry.path())? == Some(false) {
+      found.push(entry.into_path());
     }
   }
-  Ok(files)
+  let children = children_of(&archive, Vanished::Skip)?.unwrap_or_default();
+  for child in children {
+    let in_use = child.path.file_name().is_some_and(|name| reached.contains(name));
+    if !in_use
+      && !child.metadata.is_symlink()
+      && uv_lock::has_second_link(&child.path)? == Some(false)
+    {
+      found.push(child.path);
+    }
+  }
+  Ok(found)
+}
+
+/// The name of the entry of `dir` that `path` is or lies in, or `None` when `path` is not below `dir`.
+fn first_name_under(path: &Path, dir: &Path) -> Option<OsString> {
+  path.strip_prefix(dir).ok()?.components().next().map(|part| part.as_os_str().to_owned())
 }
 
 /// The candidate `own` is when its tree holds no socket or named pipe and is unchanged for `hours` at `now`. A tree that

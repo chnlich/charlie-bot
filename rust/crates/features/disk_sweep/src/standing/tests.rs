@@ -2756,6 +2756,48 @@ fn test_an_unlinked_uv_file_linked_after_the_scan_is_kept() {
 }
 
 #[test]
+fn test_a_sweep_takes_an_archive_directory_only_whole_and_only_when_no_link_reaches_it() {
+  let (base, root) = temp_root();
+  let caches = base.path().join("caches");
+  let uv = caches.join("uv");
+  let archive = uv.join("archive-v0");
+  // Two cached environments of the same shape. Each has a link of its own, as `lib64` is, and a `pyvenv.cfg` with one
+  // hard link. `environments-v2` links to the first alone.
+  let [linked, orphan] = ["linked", "orphan"].map(|name| {
+    let environment = archive.join(name);
+    fs::create_dir_all(environment.join("lib")).unwrap();
+    fs::write(environment.join("pyvenv.cfg"), b"home = /usr/bin").unwrap();
+    symlink("lib", environment.join("lib64")).unwrap();
+    set_tree_mtime(&environment, days_before_now(8));
+    environment
+  });
+  let store = uv.join("environments-v2").join("tool");
+  fs::create_dir_all(&store).unwrap();
+  symlink(&linked, store.join("hash")).unwrap();
+
+  let config = rebuildable_config(&root, &caches);
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Rebuildable), vec![orphan.clone()]);
+
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  // A file of the directory that gains a hard link after the scan keeps the whole directory.
+  let hard_link = store.join("pyvenv.cfg");
+  fs::hard_link(orphan.join("pyvenv.cfg"), &hard_link).unwrap();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![(orphan.clone(), PathResult::Kept("linked".to_string()))]
+  );
+
+  fs::remove_file(&hard_link).unwrap();
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  assert_eq!(outcome_results(&outcome.outcomes), vec![(orphan.clone(), PathResult::Deleted)]);
+  assert!(!orphan.exists() && linked.join("pyvenv.cfg").exists());
+}
+
+#[test]
 fn test_the_uv_cache_root_files_and_git_database_are_never_candidates_even_when_idle() {
   let (base, root) = temp_root();
   let caches = base.path().join("caches");

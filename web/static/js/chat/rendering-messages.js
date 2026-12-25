@@ -372,7 +372,38 @@ function replaceMessageRoleRenderer(role, render) {
   messageRoleRenderers.set(role, render);
 }
 
+// The roles that renderMessage's own branches draw.
+const CORE_ROLES = new Set([
+  'user', 'assistant', 'system', 'cold_read_check', 'thread_reply', 'web_status', 'web_ask_check',
+  'model_fallback_notice', 'task_delegated', 'run_delivery', 'child_report', 'worker_summary', 'plan', 'clone_start',
+  'scheduled_trigger', 'agent_message', 'web_reply', 'web_reply_notice', 'web_reply_check', SEPARATOR_ROLE,
+]);
+
+// A server newer than this page can send a role that neither a branch nor a registration draws. The page shows this
+// line in place of such a message.
+const UNKNOWN_ROLE_LINE = 'This page is older than the server. Reload it to see this message.';
+const loggedUnknownRoles = new Set();
+
+function isKnownRole(role) {
+  return CORE_ROLES.has(role) || messageRoleRenderers.has(role);
+}
+
+// The text of a message that a turn row takes its title from.
+function messageRowText(msg) {
+  return isKnownRole(msg.role) ? Chat.messageFieldText(msg) : UNKNOWN_ROLE_LINE;
+}
+
+function unknownRoleHtml(msg) {
+  if (!loggedUnknownRoles.has(msg.role)) {
+    loggedUnknownRoles.add(msg.role);
+    console.error('Unknown message role: ' + msg.role);
+  }
+  return openMessageWrapper('flex justify-center', msg) + '<div class="' + SYSTEM_PILL_CLASS + '">'
+    + UNKNOWN_ROLE_LINE + '</div></div>';
+}
+
 function renderMessage(msg, sessionId) {
+  if (!isKnownRole(msg.role)) return unknownRoleHtml(msg);
   const roleRenderer = messageRoleRenderers.get(msg.role);
   if (roleRenderer) return roleRenderer(msg, sessionId);
   noteMentionName(msg);
@@ -604,9 +635,7 @@ function renderMessage(msg, sessionId) {
       + messageIdentityAttrs(msg) + '>'
       + separatorRowInnerHtml(sessionId, msg) + '</div>';
   }
-  // A role outside the core branches and the registry has no renderer, so the page cannot show the message
-  // whole. The branch names the missing role instead of dropping the message.
-  throw new Error('Unknown message role: ' + msg.role);
+  throw new Error('No branch draws the core role: ' + msg.role);
 }
 
 // A live message appends to the engine's store when the container is hosted.
@@ -694,6 +723,7 @@ const GLOBALS = {
   mdDiv,
   toggleToolCalls,
   renderMessage,
+  messageRowText,
   renderMessagesIntoContainer,
   postProcessRenderedMessages,
   renderMessagesToDetachedContainer,

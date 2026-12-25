@@ -2412,7 +2412,7 @@ fn assert_recorded_tree(root: &Path, expected_files: &[Value], checkpoint_sessio
       .to_string()
   }
 
-  let actual_files = normalized_files_with_expected_checkpoints(root, checkpoint_sessions);
+  let actual_files = check_checkpoints(normalize_tree(root, true), checkpoint_sessions);
   let mut actual = actual_files
     .into_iter()
     .map(|(path, content)| (normalize_path(path.to_str().unwrap()), content))
@@ -2531,6 +2531,10 @@ fn read_blockers(store: &Store) -> Value {
 /// The home's files for a parity comparison. Each text file is compared without the fields the recorded Python reference
 /// predates (`without_fields_the_reference_predates`).
 fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+  normalize_tree(root, false)
+}
+
+fn normalize_tree(root: &Path, keep_viewed: bool) -> BTreeMap<PathBuf, Vec<u8>> {
   fn normalize(text: &str) -> Vec<u8> {
     static UUID: OnceLock<Regex> = OnceLock::new();
     static TIMESTAMP: OnceLock<Regex> = OnceLock::new();
@@ -2549,16 +2553,21 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     timestamp.replace_all(&with_ids, "<wall-clock>").as_bytes().to_vec()
   }
 
-  fn collect(root: &Path, directory: &Path, output: &mut BTreeMap<PathBuf, Vec<u8>>) {
+  fn collect(
+    root: &Path,
+    directory: &Path,
+    keep_viewed: bool,
+    output: &mut BTreeMap<PathBuf, Vec<u8>>,
+  ) {
     for entry in fs::read_dir(directory).unwrap() {
       let entry = entry.unwrap();
       let path = entry.path();
       if entry.file_type().unwrap().is_dir() {
-        collect(root, &path, output);
+        collect(root, &path, keep_viewed, output);
       } else {
         let bytes = fs::read(&path).unwrap();
         let normalized = match std::str::from_utf8(&bytes) {
-          Ok(text) => without_fields_the_reference_predates(&normalize(text)),
+          Ok(text) => filter_reference_fields(&normalize(text), keep_viewed),
           Err(_) => bytes,
         };
         output.insert(path.strip_prefix(root).unwrap().to_path_buf(), normalized);
@@ -2567,7 +2576,7 @@ fn normalized_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
   }
 
   let mut output = BTreeMap::new();
-  collect(root, root, &mut output);
+  collect(root, root, keep_viewed, &mut output);
   output
 }
 
@@ -2579,7 +2588,13 @@ fn normalized_files_with_expected_checkpoints(
   root: &Path,
   checkpoint_sessions: &[&str],
 ) -> BTreeMap<PathBuf, Vec<u8>> {
-  let mut files = normalized_files(root);
+  check_checkpoints(normalized_files(root), checkpoint_sessions)
+}
+
+fn check_checkpoints(
+  mut files: BTreeMap<PathBuf, Vec<u8>>,
+  checkpoint_sessions: &[&str],
+) -> BTreeMap<PathBuf, Vec<u8>> {
   let expected = checkpoint_sessions
     .iter()
     .map(|&session| fact_checkpoint_path(Path::new(session)))
@@ -2957,13 +2972,17 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
 /// record's last field, so its removal also drops the comma that joins it to the field before it. Every other line is
 /// compared as written.
 fn without_fields_the_reference_predates(text: &[u8]) -> Vec<u8> {
+  filter_reference_fields(text, false)
+}
+
+fn filter_reference_fields(text: &[u8], keep_viewed: bool) -> Vec<u8> {
   let without_predated: Vec<u8> = text
     .split_inclusive(|byte| *byte == b'\n')
     .filter(|line| {
       let line = line.trim_ascii_start();
       !line.starts_with(b"\"claimed_at\":")
         && !line.starts_with(b"\"last_seen_seq\":")
-        && !line.starts_with(b"\"last_viewed_at\":")
+        && (keep_viewed || !line.starts_with(b"\"last_viewed_at\":"))
     })
     .flatten()
     .copied()

@@ -410,6 +410,15 @@ remote_run_refresh_remote_exec() {
   done
 }
 
+# A shell command for the build host that ends the run tagged REMOTE_RUN_ID and returns once its tree lock is free.
+# Killing the local ssh does not end it: Tailscale SSH keeps the command's output channel open, so remote-exec.pl sees
+# no hang-up and the command would hold the lock and its build slot until it finished. The wait outlasts
+# remote-exec.pl's own stop wait.
+remote_run_stop_command() {
+  local lock_path=$1
+  printf 'for e in /proc/[0-9]*/environ; do if grep -qzxF REMOTE_RUN_ID=%s "$e" 2>/dev/null; then p=${e%%/environ}; kill -TERM "${p#/proc/}" 2>/dev/null; fi; done; flock -w 15 "%s" true' \
+    "$REMOTE_RUN_ID" "$lock_path"
+}
 remote_run_remote_payload() {
   local remote_root=$1 relative_dir=$2 python_version=$3
   shift 3
@@ -423,8 +432,8 @@ remote_run_remote_command() {
   prelude=$(remote_run_browser_prelude)
   browser_assignment=$(remote_run_browser_assignments)
   # Every build runs at nice 19 on every listed host, which other users share, so their processes get the CPU first.
-  printf '%sREMOTE_RUN_NICE=19 %sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
-    "$prelude" "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" \
+  printf '%sREMOTE_RUN_NICE=19 REMOTE_RUN_ID=%s %sREMOTE_RUN_REMOTE_BASE="%s" exec "%s/%s" --run-tree "%s" "%s"' \
+    "$prelude" "$REMOTE_RUN_ID" "$browser_assignment" "$REMOTE_RUN_REMOTE_BASE" "$(remote_run_base_path)" \
     "$REMOTE_RUN_EXEC_NAME" "$tree_path" "$payload"
 }
 

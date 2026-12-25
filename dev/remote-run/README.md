@@ -407,6 +407,9 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
 tmux servers included, are adopted instead of reparented away. It stops every descendant when the
 command exits or receives a signal, so a server a verification starts ends with its run, and treats a
 closed SSH output channel as a caller disconnect.
+Tailscale SSH keeps that channel open after the caller's ssh is gone, so a `run.sh` that receives SIGTERM, SIGINT or
+SIGHUP during the command also ends it by the `REMOTE_RUN_ID` in its environment, and exits once the tree's activity
+lock is free (at most 15 seconds).
 Stopping sends SIGTERM, then SIGKILL two seconds later; any process still alive after eight seconds
 is named in the error output. Its pre-sync check and sweep both keep a tree whose activity lock or any process cwd,
 executable, open fd or command line uses it. Neither stops a process. Its TMPDIR directories under `/dev/shm`

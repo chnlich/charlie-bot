@@ -132,9 +132,11 @@ async function main() {
       tests = tests.filter((test) => Object.hasOwn(suites, test.binary));
       if (tests.length === 0) return;
     }
+    let measured = false;
     if (tests.length > 0) {
       filter = tests.map((test) => `(binary_id(=${test.binary}) and test(=${test.name}))`).join(' + ');
     } else if (request.narrowFilter) {
+      measured = true;
       const { binaries, tests: count } = countMatches(await listed(['--workspace'], runFilterset(filter)));
       if (binaries > MAX_BINARIES || count > MAX_TESTS) {
         result.narrowed = `${filter} matches ${count} tests in ${binaries} binaries`;
@@ -142,9 +144,11 @@ async function main() {
         result.rustFilter = filter;
       }
     }
-    const packages = tests.length > 0
-      ? [...new Set(tests.map((test) => test.binary.split('::')[0]))]
-      : filterPackages(filter);
+    // A measured filter was listed with --workspace, which built every test binary. A -p run after it changes the
+    // feature set and builds them again, so it keeps that scope.
+    let packages = null;
+    if (tests.length > 0) packages = [...new Set(tests.map((test) => test.binary.split('::')[0]))];
+    else if (!measured) packages = filterPackages(filter);
     const report = 'rust/target/nextest/integration/junit.xml';
     rmSync(report, { force: true });
     const { code } = await run('cargo', ['nextest', 'run', ...common, ...scopeOf(packages), '--no-fail-fast',

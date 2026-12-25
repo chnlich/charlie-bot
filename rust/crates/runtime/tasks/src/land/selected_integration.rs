@@ -35,6 +35,10 @@ use crate::git;
 /// The script a base declares the check with, relative to the repository root.
 const SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
 const HISTORY_NAME: &str = "selected-integration-history.jsonl";
+/// The output of the session's latest run of the script, overwritten by the next one.
+const LOG_NAME: &str = "selected-integration-last.log";
+/// How much of the log's end a warning about an `error` result quotes.
+const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
 const TREE_NAME: &str = "selected-integration-tree";
 const BASE_TREE_NAME: &str = "selected-integration-base-tree";
@@ -183,9 +187,27 @@ async fn run_once(
   if !ran? {
     return Ok(None);
   }
-  read_result(&result_path)?
-    .map(Some)
-    .with_context(|| format!("{SCRIPT} ended without writing {}", result_path.display()))
+  let log = target.session_dir.join(LOG_NAME);
+  let result = read_result(&result_path)?.with_context(|| {
+    format!("{SCRIPT} ended without writing {}; see {}", result_path.display(), log.display())
+  })?;
+  if result.outcome == "error" {
+    tracing::warn!(target: "charliebot_tasks", sha = %target.sha, log = %log.display(),
+      error = %log_tail(&log), "selected_integration_error");
+  }
+  Ok(Some(result))
+}
+
+/// The last lines of the run's log, or why it cannot be read.
+fn log_tail(path: &Path) -> String {
+  match std::fs::read(path) {
+    Ok(bytes) => {
+      let text = String::from_utf8_lossy(&bytes);
+      let lines: Vec<&str> = text.lines().collect();
+      lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n")
+    }
+    Err(error) => format!("cannot read the log: {error}"),
+  }
 }
 
 /// The session's run lock, or `None` when another run still holds it at `deadline`. Dropping the file releases it.
@@ -255,6 +277,8 @@ async fn run_script(
   tree: &Path,
   timeout_secs: u64,
 ) -> anyhow::Result<bool> {
+  let log_path = target.session_dir.join(LOG_NAME);
+  let log = File::create(&log_path).with_context(|| log_path.display().to_string())?;
   let mut command = std::process::Command::new(program);
   command
     .arg(SCRIPT)
@@ -265,8 +289,8 @@ async fn run_script(
     .arg(target.result_path())
     .current_dir(tree)
     .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null())
+    .stdout(log.try_clone().with_context(|| log_path.display().to_string())?)
+    .stderr(log)
     .process_group(0);
   let mut child = Command::from(command)
     .kill_on_drop(true)
@@ -399,12 +423,13 @@ mod tests {
     write_executable(
       &program,
       format!(
-        "#!/usr/bin/env bash\ntest -f \"$1\" || exit 2\nprintf '%s' '{}' >\"${{@: -1}}\"\nexit 1\n",
+        "#!/usr/bin/env bash\ntest -f \"$1\" || exit 2\necho 'synthetic failure' >&2\nprintf '%s' '{}' >\"${{@: -1}}\"\nexit 1\n",
         result_json("failed_real", &["crate t::one"])
       ),
     );
     let program = program.to_str().unwrap();
     run_once(&target, program, REVIEW_BUDGET).await.unwrap().unwrap();
+    assert!(log_tail(&target.session_dir.join(LOG_NAME)).contains("synthetic failure"));
     let text = check(&target).await.unwrap_err().to_string();
     assert!(text.contains("crate t::one"), "{text}");
     assert!(!target.session_dir.join(TREE_NAME).exists());

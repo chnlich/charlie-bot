@@ -143,6 +143,13 @@ case "$last" in
     fi
     HOME="$FAKE_BUILD_HOME" eval "$last"
     ;;
+  *"flock -w "*)
+    # The stop of a signalled run, on a stand-in home that holds its tree-lock directory.
+    stop_home="${FAKE_PROBE_ROOT:?}/stop-home"
+    mkdir -p "$stop_home/scripts/remote-run/tree-locks"
+    HOME="$stop_home" eval "$last"
+    exit $?
+    ;;
   *--make-room*)
     # The make-room request runs in the shared stand-in home when the test sets one, else in the host's probe home. Its
     # df reads the free space that the test set for the host.
@@ -161,6 +168,13 @@ case "$last" in
     exit 0
     ;;
   *" exec "*)
+    # FAKE_COMMAND_OUTLIVES_SSH names a tree lock: the command holds it in its own session, which the death of this ssh
+    # does not reach, as under Tailscale SSH.
+    if [[ -n "${FAKE_COMMAND_OUTLIVES_SSH:-}" ]]; then
+      id="${last#*REMOTE_RUN_ID=}"
+      REMOTE_RUN_ID="${id%% *}" setsid flock "$FAKE_COMMAND_OUTLIVES_SSH" sleep 30 >/dev/null 2>&1 </dev/null &
+      exec sleep 30
+    fi
     # FAKE_COMMAND_LINK stops the command's ssh at a login link, as the check does.
     if [[ -n "${FAKE_COMMAND_LINK:-}" ]]; then
       echo "# To authenticate, visit: https://login.tailscale.com/a/l0000000000000" >&2
@@ -647,6 +661,47 @@ fn a_missing_public_url_names_the_key() {
   let run = run_runner(&env, &project, &["echo", "remote"]);
   assert_eq!(run.code, 86, "{}", run.describe());
   assert!(run.stderr.contains("server.public_url"), "{}", run.describe());
+}
+
+/// A signalled run ends its command on the build host: the command would otherwise keep the tree's lock, and the next
+/// run of the tree would be refused.
+#[test]
+#[ignore = "integration"]
+fn a_signalled_run_ends_the_command_that_outlives_its_ssh() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("ssh", FAKE_SSH);
+  sandbox.stub("rsync", FAKE_RSYNC);
+  install_cli(&sandbox);
+  let project = project(&sandbox);
+  let lock = sandbox.root().join("command.lock");
+  let mut env = run_env(&sandbox, CONFIG);
+  env.insert("FAKE_COMMAND_OUTLIVES_SSH".to_string(), lock.display().to_string());
+  let mut run = Command::new("bash")
+    .arg(run_sh())
+    .args(["echo", "ok"])
+    .env_clear()
+    .envs(&env)
+    .current_dir(&project)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("start the run");
+  let free = || {
+    let file = File::create(&lock).expect("open the command lock");
+    file.try_lock().is_ok()
+  };
+  let deadline = Instant::now() + Duration::from_secs(20);
+  while !lock.exists() || free() {
+    assert!(Instant::now() < deadline, "the command did not start: {}", ssh_log(&sandbox));
+    thread::sleep(Duration::from_millis(20));
+  }
+  signal::kill(Pid::from_raw(run.id() as i32), Signal::SIGTERM).expect("stop the run");
+  let status = run.wait().expect("wait for the run");
+  assert_eq!(status.code(), Some(143));
+  while !free() {
+    assert!(Instant::now() < deadline, "the command outlived its run: {}", ssh_log(&sandbox));
+    thread::sleep(Duration::from_millis(20));
+  }
 }
 
 #[test]

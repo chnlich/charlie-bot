@@ -279,14 +279,16 @@ impl PageAnswers {
   }
 }
 
-/// The page answer that the log line holds, if any.
-fn message_in(path: &Path, header: &memmem::Finder<'_>, line: &[u8]) -> Option<Message> {
-  header.find(line)?;
+/// The page answers that the log line holds.
+fn message_in(path: &Path, header: &memmem::Finder<'_>, line: &[u8]) -> Vec<Message> {
+  if header.find(line).is_none() {
+    return Vec::new();
+  }
   match chat_events::decode_line(line) {
-    Ok(event) => message_of(&event),
+    Ok(event) => messages_of(&event),
     Err(error) => {
       tracing::warn!(path = %path.display(), %error, "page_answers_line_unreadable");
-      None
+      Vec::new()
     }
   }
 }
@@ -314,23 +316,30 @@ fn logs_written_since(
   Ok(logs)
 }
 
-/// The page answer that `event` is, when it is the user's own comment message with an option pick.
-fn message_of(event: &Value) -> Option<Message> {
-  let content = event_types::operator_message_text(event)?;
-  let link = page_answer_message::page(content)?;
-  let page = paths::realpath(&file_urls::host_file(Some(link)).ok()??);
-  let at = event.get("timestamp")?.as_str()?.parse().ok()?;
-  let picks: Vec<_> = page_answer_message::entries(content)
+/// The page answers of `event`: one per page of the user's own comment message that holds an option pick.
+fn messages_of(event: &Value) -> Vec<Message> {
+  let Some(content) = event_types::operator_message_text(event) else { return Vec::new() };
+  let Some(at) = event.get("timestamp").and_then(Value::as_str).and_then(|at| at.parse().ok())
+  else {
+    return Vec::new();
+  };
+  page_answer_message::sections(content)
     .into_iter()
-    .filter(|entry| {
-      entry
-        .reference
-        .strip_prefix('Q')
-        .is_some_and(|number| !number.is_empty() && !number.contains(char::is_whitespace))
+    .filter_map(|(link, entries)| {
+      let page = paths::realpath(&file_urls::host_file(Some(link)).ok()??);
+      let picks: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| {
+          entry
+            .reference
+            .strip_prefix('Q')
+            .is_some_and(|number| !number.is_empty() && !number.contains(char::is_whitespace))
+        })
+        .map(|entry| (entry.reference, entry.answer))
+        .collect();
+      (!picks.is_empty()).then_some(Message { page, at, picks })
     })
-    .map(|entry| (entry.reference, entry.answer))
-    .collect();
-  (!picks.is_empty()).then_some(Message { page, at, picks })
+    .collect()
 }
 
 #[derive(Clone)]

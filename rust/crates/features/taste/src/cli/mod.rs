@@ -9,8 +9,8 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
+use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use time::{OffsetDateTime, UtcOffset};
 
 use crate::candidates::{self, CandidateSource};
 use crate::store::{self, MarkStatus, Row, Store};
@@ -159,7 +159,11 @@ fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> 
     let rows = store.rows_as_of(&args.domain, moment);
     return rows
       .into_iter()
-      .map(|row| if args.json { json_line(&store::row_value(row)) } else { Ok(compact_row(row)) })
+      .map(
+        |row| {
+          if args.json { json_line(&store::row_value(row)) } else { Ok(compact_row(row, None)) }
+        },
+      )
       .collect();
   }
   let (active, covered) = store.query_domain(&args.domain).map_err(CliExit::error)?;
@@ -171,7 +175,7 @@ fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> 
       value["covered_by"] = entry.into();
       lines.push(json_line(&value)?);
     } else {
-      lines.push(covered_line(row, &entry)?);
+      lines.push(compact_row(row, Some(&entry)));
     }
   }
   for row in active {
@@ -180,7 +184,7 @@ fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> 
       value["status"] = "active".into();
       lines.push(json_line(&value)?);
     } else {
-      lines.push(compact_row(row));
+      lines.push(compact_row(row, None));
     }
   }
   Ok(lines)
@@ -231,19 +235,14 @@ fn parse_moment(value: &str, flag: &str) -> Result<OffsetDateTime, CliExit> {
     .map_err(|error| CliExit::error(format!("{flag}: not an RFC 3339 timestamp: {error}")))
 }
 
-/// One row's compact line: id, date, situation, options, chosen, reason and link.
-fn compact_row(row: &Row) -> String {
+/// One row's compact line: id, date, the covering entry of a covered row, situation, options, chosen, reason and link.
+fn compact_row(row: &Row, covered_by: Option<&str>) -> String {
+  let mark = covered_by.map(|entry| format!(" · [covered by {entry}]")).unwrap_or_default();
   let options = if row.options.is_empty() { "(none)".to_string() } else { row.options.join(" | ") };
   format!(
-    "{} · {} · situation: {} · options: {} · chosen: {} · reason: {} · link: {}",
+    "{} · {}{mark} · situation: {} · options: {} · chosen: {} · reason: {} · link: {}",
     row.id, row.decided_at, row.situation, options, row.chosen, row.reason, row.source.url
   )
-}
-
-/// A covered row's short line: id, UTC decision date, chosen and the covering entry.
-fn covered_line(row: &Row, entry: &str) -> Result<String, CliExit> {
-  let decided = parse_moment(&row.decided_at, "decided_at")?.to_offset(UtcOffset::UTC).date();
-  Ok(format!("{} · {decided} · [covered by {entry}] · chosen: {}", row.id, row.chosen))
 }
 
 #[cfg(test)]
@@ -283,7 +282,8 @@ mod tests {
       let args = QueryArgs { domain: domain.to_string(), as_of: None, json };
       query_lines(&store::load_store(dir.path()).expect("the store loads"), &args)
     };
-    let covered = "T2 · 2026-12-10 · [covered by memory:a/b] · chosen: choice 2";
+    let covered = "T2 · 2026-12-09T20:00:00-08:00 · [covered by memory:a/b] · situation: a plan fork · options: (none) \
+                   · chosen: choice 2 · reason: 未说明 · link: /?session=s";
     let text = lines(false, "work/code-review").expect("the domain is known");
     assert_eq!(text.len(), 3, "{text:?}");
     assert_eq!(text[0], covered);

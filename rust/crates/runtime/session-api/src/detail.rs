@@ -6,6 +6,7 @@ use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -27,6 +28,7 @@ use charliebot_compat::{responses, static_files};
 use charliebot_core::event_types;
 use charliebot_core::paging;
 use charliebot_core::text_repr;
+use charliebot_core::timefmt::duration_millis;
 use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_services::{FeatureContext, RuntimeHooks};
@@ -41,6 +43,7 @@ use serde_json::{Map, Value, json};
 use crate::SessionRouteState;
 use crate::api;
 use crate::listener_overlay;
+use crate::page_phases::PagePhases;
 use crate::route_support::{Query, blocking_store};
 use crate::{listing, worker_transcript};
 
@@ -173,15 +176,41 @@ async fn session_bootstrap(
   let hooks = Arc::clone(&features.hooks);
   let usage_owner = Arc::clone(&handles.0.usage);
   let encoding = ResponseEncoding::for_request(request.headers());
-  let result = tokio::task::spawn_blocking(move || {
-    let live = live_state(&usage_owner, &features, &meta)?;
-    cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding, &live)
+  let submitted = Instant::now();
+  let joined = tokio::task::spawn_blocking(move || {
+    let blocking_started = Instant::now();
+    let mut phases = PagePhases {
+      spawn_queue_ms: Some(duration_millis(blocking_started.duration_since(submitted))),
+      ..Default::default()
+    };
+    let live_started = Instant::now();
+    let live = live_state(&usage_owner, &features, &meta);
+    PagePhases::record(&mut phases.live_state_ms, live_started);
+    let result = live.and_then(|live| {
+      cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding, &live, Some(&mut phases))
+    });
+    if let Err(error) = &result {
+      phases.error = Some(error.kind().to_string());
+    }
+    phases.total_blocking_ms = Some(duration_millis(blocking_started.elapsed()));
+    (result, phases, Instant::now())
   })
   .await;
+  let (result, mut phases, blocking_ended) = match joined {
+    Ok(inner) => inner,
+    Err(error) => {
+      emit_bootstrap_phases(
+        &session_id,
+        &PagePhases { error: Some(error.to_string()), ..Default::default() },
+      );
+      return store_error(StoreError::new(error.to_string()));
+    }
+  };
+  phases.blocking_return_ms = Some(duration_millis(blocking_ended.elapsed()));
+  emit_bootstrap_phases(&session_id, &phases);
   match result {
-    Ok(Ok((body, coding, untrimmed, tag))) => bootstrap_response(body, coding, &tag, untrimmed),
-    Ok(Err(error)) => store_error(error),
-    Err(error) => store_error(StoreError::new(error.to_string())),
+    Ok((body, coding, untrimmed, tag)) => bootstrap_response(body, coding, &tag, untrimmed),
+    Err(error) => store_error(error),
   }
 }
 
@@ -853,6 +882,31 @@ fn is_bad_run_cursor(error: &StoreError) -> bool {
 
 fn events_file_not_found() -> Response {
   responses::json(StatusCode::NOT_FOUND, &json!({"detail": "Events file not found"}))
+}
+
+/// The one `bootstrap_phases` event of a finished bootstrap request, success or failure: the spawn, live-state,
+/// payload and compression phases as counts, byte lengths, memo states and timings — the fields the chat page's
+/// `page_load_phases` event reports, minus the page-only reads.
+fn emit_bootstrap_phases(session_id: &str, phases: &PagePhases) {
+  tracing::info!(
+    session_id,
+    spawn_queue_ms = ?phases.spawn_queue_ms,
+    blocking_return_ms = ?phases.blocking_return_ms,
+    total_blocking_ms = ?phases.total_blocking_ms,
+    live_state_ms = ?phases.live_state_ms,
+    bootstrap_inputs_ms = ?phases.bootstrap_inputs_ms,
+    bootstrap_memo_wait_ms = ?phases.bootstrap_memo_wait_ms,
+    bootstrap_memo_hit = ?phases.bootstrap_memo_hit,
+    bootstrap_build_ms = ?phases.bootstrap_build_ms,
+    bootstrap_body_ms = ?phases.bootstrap_body_ms,
+    bootstrap_bytes = ?phases.bootstrap_bytes,
+    compression_ms = ?phases.compression_ms,
+    encoding = ?phases.encoding,
+    identity_bytes = ?phases.identity_bytes,
+    compressed_bytes = ?phases.compressed_bytes,
+    error = ?phases.error,
+    "bootstrap_phases"
+  );
 }
 
 /// The bootstrap route's answer: the payload body, plus the header that names the wire bytes the

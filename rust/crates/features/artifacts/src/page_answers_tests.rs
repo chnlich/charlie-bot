@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::time::{Duration, SystemTime};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -21,10 +21,14 @@ impl Home {
 
   /// An artifact page of session `owner` that last changed on 2026-01-02.
   fn page(&self, name: &str) -> PathBuf {
+    self.page_changed(name, 1_767_312_000)
+  }
+
+  fn page_changed(&self, name: &str, seconds: u64) -> PathBuf {
     let path = self.sessions().join("owner/artifacts").join(name);
     fs::create_dir_all(path.parent().expect("a page has a parent")).expect("the directory");
     fs::write(&path, "<p>page</p>").expect("the page writes");
-    let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_312_000);
+    let changed = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
     File::options()
       .write(true)
       .open(&path)
@@ -33,23 +37,51 @@ impl Home {
     path
   }
 
+  fn log(&self, session: &str) -> PathBuf {
+    self.sessions().join(session).join("data/chat_events.jsonl")
+  }
+
+  fn append(&self, log: &Path, text: &str) {
+    fs::create_dir_all(log.parent().expect("a log has a parent")).expect("the directory");
+    let mut file = File::options().append(true).create(true).open(log).expect("the log opens");
+    file.write_all(text.as_bytes()).expect("the log appends");
+  }
+
+  /// Appends `count` lines of about `size` bytes each, all stamped `at`, to `session`'s live log.
+  fn fill(&self, session: &str, at: &str, count: usize, size: usize) {
+    let event = json!({"type": "assistant", "timestamp": at, "content": "x".repeat(size)});
+    self.append(&self.log(session), &format!("{event}\n").repeat(count));
+  }
+
   /// Appends one user message to `session`'s live log: the tray's message about `page` with `picks`.
   fn send(&self, session: &str, at: &str, page: &Path, picks: &[(&str, &str)]) {
+    self.append(&self.log(session), &format!("{}\n", self.message(Some(at), page, picks)));
+  }
+
+  fn message(&self, at: Option<&str>, page: &Path, picks: &[(&str, &str)]) -> Value {
     let mut content =
       format!("[Artifact comments · /absolute_filepath{}] ({})\n", page.display(), picks.len());
     for (index, (question, answer)) in picks.iter().enumerate() {
       content.push_str(&format!("\n{}. ▸ {question}\n   ↳ {answer}", index + 1));
     }
-    let log = self.sessions().join(session).join("data/chat_events.jsonl");
-    fs::create_dir_all(log.parent().expect("a log has a parent")).expect("the directory");
-    let event = json!({"type": "user", "timestamp": at, "content": content});
-    let mut file = File::options().append(true).create(true).open(log).expect("the log opens");
-    writeln!(file, "{event}").expect("the log appends");
+    let mut event = json!({"type": "user", "content": content});
+    if let Some(at) = at {
+      event["timestamp"] = json!(at);
+    }
+    event
   }
 }
 
 fn answers_of(index: &PageAnswers, home: &Home, page: &Path) -> Vec<(String, String)> {
   index.last_answers(&home.sessions(), page).expect("the answers read").into_iter().collect()
+}
+
+/// The bytes that `ask` made `index` read.
+fn bytes_read_by(index: &PageAnswers, ask: impl FnOnce()) -> u64 {
+  let count = || index.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
+  let before = count();
+  ask();
+  count() - before
 }
 
 fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -80,4 +112,99 @@ fn an_answer_about_another_page_or_an_earlier_version_of_the_page_counts_for_not
   home.send("a", "2026-01-03T00:00:00+00:00", &page, &[("Heading › Q1 \"x\"", "a comment")]);
 
   assert_eq!(answers_of(&PageAnswers::default(), &home, &page), pairs(&[]));
+}
+
+const MIB: u64 = 1 << 20;
+const BEFORE: &str = "2025-12-01T00:00:00+00:00";
+const AFTER: &str = "2026-01-03T00:00:00+00:00";
+
+#[test]
+fn a_page_reads_back_to_its_change_an_older_page_extends_once_and_new_lines_are_read_once() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  // Changed on 2025-11-15, before the old part's lines.
+  let older = home.page_changed("plan_b.html", 1_763_164_800);
+  home.send("a", BEFORE, &older, &[("Q1", "old")]);
+  home.fill("a", BEFORE, 512, 1 << 14);
+  home.fill("a", AFTER, log_back::OLD_LINES, 100);
+  home.send("a", AFTER, &page, &[("Q1", "new")]);
+  let index = PageAnswers::default();
+
+  let first =
+    bytes_read_by(&index, || assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "new")])));
+  assert!(first <= MIB, "read {first} of the 8 MiB log");
+
+  let extension = bytes_read_by(&index, || {
+    assert_eq!(answers_of(&index, &home, &older), pairs(&[("Q1", "old")]));
+  });
+  assert!((7 * MIB..9 * MIB).contains(&extension), "read {extension}");
+  let again = bytes_read_by(&index, || {
+    assert_eq!(answers_of(&index, &home, &older), pairs(&[("Q1", "old")]));
+    assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "new")]));
+  });
+  assert_eq!(again, 0);
+
+  home.send("a", AFTER, &page, &[("Q2", "appended")]);
+  let line = home.message(Some(AFTER), &page, &[("Q2", "appended")]).to_string().len() as u64 + 1;
+  let appended = bytes_read_by(&index, || {
+    let expected = pairs(&[("Q1", "new"), ("Q2", "appended")]);
+    assert_eq!(answers_of(&index, &home, &page), expected);
+    assert_eq!(answers_of(&index, &home, &page), expected);
+  });
+  assert_eq!(appended, line);
+}
+
+#[test]
+fn late_and_untimed_lines_around_the_change_hide_no_answer() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  home.send("a", AFTER, &page, &[("Q1", "answered")]);
+  // Lines appended after the answer and dated before the change: a line without a time, and a burst of late lines
+  // shorter than the run that ends the walk, among lines of the right time.
+  home.append(&home.log("a"), &format!("{}\n", json!({"type": "assistant"})));
+  home.fill("a", BEFORE, log_back::OLD_LINES - 1, 100);
+  home.fill("a", AFTER, 1, 100);
+  home.fill("a", BEFORE, 2, 100);
+  // Two lines out of order around the change.
+  home.send("a", "2026-01-02T00:00:01+00:00", &page, &[("Q2", "just after")]);
+  home.send("a", "2026-01-01T23:59:59+00:00", &page, &[("Q2", "just before")]);
+
+  assert_eq!(
+    answers_of(&PageAnswers::default(), &home, &page),
+    pairs(&[("Q1", "answered"), ("Q2", "just after")])
+  );
+}
+
+#[test]
+fn an_archive_is_read_and_a_replaced_or_shortened_log_is_read_again() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  let index = PageAnswers::default();
+  let archive = home.sessions().join("a/data/archives/chat_events.1.jsonl");
+  home.append(&archive, &format!("{}\n", home.message(Some(AFTER), &page, &[("Q1", "archived")])));
+  home.send("a", AFTER, &page, &[("Q2", "first")]);
+  let expected = pairs(&[("Q1", "archived"), ("Q2", "first")]);
+  assert_eq!(answers_of(&index, &home, &page), expected);
+
+  let replacement = home.sessions().join("replacement");
+  home.append(&replacement, &format!("{}\n", home.message(Some(AFTER), &page, &[("Q2", "other")])));
+  fs::rename(&replacement, home.log("a")).expect("the log is replaced");
+  assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "archived"), ("Q2", "other")]));
+
+  fs::write(home.log("a"), "").expect("the log is shortened");
+  assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "archived")]));
+}
+
+#[test]
+fn a_line_still_being_written_is_read_once_it_is_complete() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  let index = PageAnswers::default();
+  home.send("a", AFTER, &page, &[("Q1", "whole")]);
+  let line = home.message(Some(AFTER), &page, &[("Q2", "partial")]).to_string();
+  home.append(&home.log("a"), &line[..line.len() / 2]);
+  assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "whole")]));
+
+  home.append(&home.log("a"), &format!("{}\n", &line[line.len() / 2..]));
+  assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "whole"), ("Q2", "partial")]));
 }

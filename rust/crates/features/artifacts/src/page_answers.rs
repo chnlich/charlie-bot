@@ -4,15 +4,19 @@
 //! change answered another version of the page and counts for nothing.
 //!
 //! The server serves the page without this read, and the page asks for its answers afterwards. An in-memory index
-//! holds the page answers of each log read so far and reads only what a log gained since. A log that was last written
-//! before the page is never opened.
+//! holds, for each log read so far, the page answers of the part that was needed: the end of the log back to the page's
+//! change (`log_back`). A request for an older page reads the missing part before it, and every request reads only the
+//! lines a log gained since. A log that was last written before the page is never opened.
+//!
+//! Each log has its own locks, so a request waits for another request only on a log both still have to read. At most
+//! `READ_THREADS` large reads run at a time across requests.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use anyhow::Context;
@@ -30,10 +34,14 @@ use memchr::memmem;
 use serde_json::{Value, json};
 
 use crate::artifact_view::artifact_session_id;
+use crate::log_back::{self, Walk};
 
 pub(crate) const PAGE_ANSWERS_PATH: &str = "/api/artifacts/page-answers";
-/// The threads that read the logs a lookup has not read yet. The first lookup after a start reads the most.
+/// The threads that read the logs a lookup has not read yet, and the large reads that run at once.
 const READ_THREADS: usize = 4;
+/// A read of at most this many bytes takes no turn, so a request with little left to read never queues behind the
+/// large reads of another.
+const SMALL_READ: u64 = 4 << 20;
 
 /// The option picks of one stored message.
 struct Message {
@@ -43,17 +51,76 @@ struct Message {
   picks: Vec<(String, String)>,
 }
 
-/// What the index holds of one log: the messages of its complete lines up to `consumed`.
-#[derive(Default)]
+/// What the index holds of one log: the messages of its complete lines from `start` to `consumed`.
 struct Log {
-  inode: u64,
+  start: u64,
+  /// That part holds every answer sent since any time at or after this one.
+  since: Timestamp,
   consumed: u64,
   messages: Vec<Message>,
 }
 
+/// One log file of the index. `back` is held while the part before `Log::start` is read and `front` while the part
+/// after `Log::consumed` is read; `log` itself is locked only to look at it or to add what was read.
+#[derive(Default)]
+struct Slot {
+  inode: u64,
+  back: Mutex<()>,
+  front: Mutex<()>,
+  log: Mutex<Option<Log>>,
+}
+
+impl Slot {
+  fn log(&self) -> MutexGuard<'_, Option<Log>> {
+    self.log.lock().expect("a log's mutex is not poisoned")
+  }
+
+  fn is_read(&self, len: u64, changed: Timestamp) -> bool {
+    self.log().as_ref().is_some_and(|log| log.since <= changed && log.consumed >= len)
+  }
+}
+
+/// The turns of the large reads.
+struct Turns {
+  free: Mutex<usize>,
+  freed: Condvar,
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Default for Turns {
+  fn default() -> Self {
+    Self { free: Mutex::new(READ_THREADS), freed: Condvar::new() }
+  }
+}
+
+impl Turns {
+  /// A turn for a read of up to `bytes`; a small read needs none.
+  fn take(&self, bytes: u64) -> Option<Turn<'_>> {
+    (bytes > SMALL_READ).then(|| {
+      let free = self.free.lock().expect("the turns mutex is not poisoned");
+      let mut free =
+        self.freed.wait_while(free, |free| *free == 0).expect("the turns mutex is not poisoned");
+      *free -= 1;
+      Turn(self)
+    })
+  }
+}
+
+impl Drop for Turn<'_> {
+  fn drop(&mut self) {
+    *self.0.free.lock().expect("the turns mutex is not poisoned") += 1;
+    self.0.freed.notify_one();
+  }
+}
+
 #[derive(Default)]
 pub(crate) struct PageAnswers {
-  logs: Mutex<HashMap<PathBuf, Log>>,
+  logs: Mutex<HashMap<PathBuf, Arc<Slot>>>,
+  turns: Turns,
+  /// The bytes read from all logs.
+  #[cfg(test)]
+  bytes_read: std::sync::atomic::AtomicU64,
 }
 
 impl PageAnswers {
@@ -68,34 +135,159 @@ impl PageAnswers {
       .with_context(|| format!("could not stat {}", page.display()))?;
     let logs = logs_written_since(sessions_dir, changed)?;
     let changed = Timestamp::try_from(changed).context("the page's change time is out of range")?;
-    let mut index = self.logs.lock().expect("page answers mutex is not poisoned");
-    let mut behind = Vec::new();
-    for (path, inode, len) in &logs {
-      let mut log = index.remove(path).unwrap_or_default();
-      // A replaced or shortened file is another file: it is read again from its start.
-      if log.inode != *inode || log.consumed > *len {
-        log = Log { inode: *inode, ..Log::default() };
-      }
-      behind.push((path.clone(), log, *len));
-    }
-    read_behind(&mut behind)?;
-    let mut last: BTreeMap<&str, (Timestamp, &str)> = BTreeMap::new();
-    for (path, log, _) in behind {
-      index.insert(path, log);
-    }
-    for (path, ..) in &logs {
-      for message in &index[path].messages {
+    let slots: Vec<_> = {
+      let mut index = self.logs.lock().expect("page answers mutex is not poisoned");
+      logs
+        .into_iter()
+        .map(|(path, inode, len)| {
+          let slot = index.entry(path.clone()).or_default();
+          // A replaced or shortened file is another file: it is read again.
+          let shortened = slot.log().as_ref().is_some_and(|log| log.consumed > len)
+            // Another request may have read past this listing's length; only the file's length now tells.
+            && fs::metadata(&path)
+              .is_ok_and(|now| slot.log().as_ref().is_some_and(|log| log.consumed > now.len()));
+          if slot.inode != inode || shortened {
+            *slot = Arc::new(Slot { inode, ..Slot::default() });
+          }
+          (path, Arc::clone(slot), len)
+        })
+        .collect()
+    };
+    self.read_behind(&slots, changed)?;
+    let mut last: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
+    for (_, slot, _) in &slots {
+      let log = slot.log();
+      for message in log.iter().flat_map(|log| &log.messages) {
         if message.page != page || message.at < changed {
           continue;
         }
         for (question, answer) in &message.picks {
-          if last.get(question.as_str()).is_none_or(|(at, _)| *at <= message.at) {
-            last.insert(question, (message.at, answer));
+          if last.get(question).is_none_or(|(at, _)| *at <= message.at) {
+            last.insert(question.clone(), (message.at, answer.clone()));
           }
         }
       }
     }
-    Ok(last.into_iter().map(|(question, (_, answer))| (question.into(), answer.into())).collect())
+    Ok(last.into_iter().map(|(question, (_, answer))| (question, answer)).collect())
+  }
+
+  /// Reads each log of which the index does not hold everything up to its length and back to `changed`.
+  fn read_behind(
+    &self,
+    slots: &[(PathBuf, Arc<Slot>, u64)],
+    changed: Timestamp,
+  ) -> anyhow::Result<()> {
+    let behind: Vec<_> =
+      slots.iter().filter(|(_, slot, len)| !slot.is_read(*len, changed)).collect();
+    if behind.is_empty() {
+      return Ok(());
+    }
+    let share = behind.len().div_ceil(READ_THREADS);
+    std::thread::scope(|scope| {
+      let readers: Vec<_> = behind
+        .chunks(share)
+        .map(|chunk| {
+          scope.spawn(move || {
+            chunk.iter().try_for_each(|(path, slot, len)| {
+              self.read_back(path, slot, *len, changed)?;
+              self.read_on(path, slot, *len)
+            })
+          })
+        })
+        .collect();
+      readers.into_iter().try_for_each(|reader| reader.join().expect("a log reader does not panic"))
+    })
+  }
+
+  /// Reads the part of a log that answers since `changed` need and the index does not hold yet, from its end on the
+  /// first read and from the start of the held part after that.
+  fn read_back(
+    &self,
+    path: &Path,
+    slot: &Slot,
+    len: u64,
+    changed: Timestamp,
+  ) -> anyhow::Result<()> {
+    let covered = || slot.log().as_ref().map(|log| (log.since <= changed, log.start));
+    if covered().is_some_and(|(covered, _)| covered) {
+      return Ok(());
+    }
+    let _back = slot.back.lock().expect("a log's mutex is not poisoned");
+    let end = match covered() {
+      Some((true, _)) => return Ok(()),
+      Some((false, start)) => start,
+      None => len,
+    };
+    let _turn = self.turns.take(end);
+    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let header = memmem::Finder::new(page_answer_message::HEADER_PREFIX);
+    let mut messages = Vec::new();
+    let Walk { start, end, since, read } = log_back::walk_back(&file, end, changed, |line| {
+      messages.extend(message_in(path, &header, line));
+    })
+    .with_context(|| format!("could not read {}", path.display()))?;
+    self.count_read(read);
+    messages.reverse();
+    let mut held = slot.log();
+    match held.as_mut() {
+      Some(log) => {
+        messages.append(&mut log.messages);
+        (log.start, log.since, log.messages) = (start, since, messages);
+      }
+      None => *held = Some(Log { start, since, consumed: end, messages }),
+    }
+    Ok(())
+  }
+
+  /// Adds the page answers of the complete lines after the held part. A line still being written stays unread.
+  fn read_on(&self, path: &Path, slot: &Slot, len: u64) -> anyhow::Result<()> {
+    let _front = slot.front.lock().expect("a log's mutex is not poisoned");
+    let mut consumed = slot.log().as_ref().expect("the log was read back first").consumed;
+    if consumed >= len {
+      return Ok(());
+    }
+    let _turn = self.turns.take(len - consumed);
+    let mut file =
+      File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    file.seek(SeekFrom::Start(consumed))?;
+    let mut reader = BufReader::with_capacity(1 << 20, file);
+    let header = memmem::Finder::new(page_answer_message::HEADER_PREFIX);
+    let mut messages = Vec::new();
+    let mut line = Vec::new();
+    loop {
+      line.clear();
+      let read = reader
+        .read_until(b'\n', &mut line)
+        .with_context(|| format!("could not read {}", path.display()))?;
+      self.count_read(read as u64);
+      if line.last() != Some(&b'\n') {
+        break;
+      }
+      consumed += read as u64;
+      messages.extend(message_in(path, &header, &line));
+    }
+    let mut held = slot.log();
+    let log = held.as_mut().expect("the log was read back first");
+    log.consumed = consumed;
+    log.messages.append(&mut messages);
+    Ok(())
+  }
+
+  fn count_read(&self, _bytes: u64) {
+    #[cfg(test)]
+    self.bytes_read.fetch_add(_bytes, std::sync::atomic::Ordering::Relaxed);
+  }
+}
+
+/// The page answer that the log line holds, if any.
+fn message_in(path: &Path, header: &memmem::Finder<'_>, line: &[u8]) -> Option<Message> {
+  header.find(line)?;
+  match chat_events::decode_line(line) {
+    Ok(event) => message_of(&event),
+    Err(error) => {
+      tracing::warn!(path = %path.display(), %error, "page_answers_line_unreadable");
+      None
+    }
   }
 }
 
@@ -120,52 +312,6 @@ fn logs_written_since(
     }
   }
   Ok(logs)
-}
-
-/// Reads each log that is longer than what the index holds of it.
-fn read_behind(logs: &mut [(PathBuf, Log, u64)]) -> anyhow::Result<()> {
-  let mut behind: Vec<_> = logs.iter_mut().filter(|(_, log, len)| log.consumed < *len).collect();
-  if behind.is_empty() {
-    return Ok(());
-  }
-  let share = behind.len().div_ceil(READ_THREADS);
-  std::thread::scope(|scope| {
-    let readers: Vec<_> = behind
-      .chunks_mut(share)
-      .map(|chunk| {
-        scope.spawn(move || chunk.iter_mut().try_for_each(|(path, log, _)| read_on(path, log)))
-      })
-      .collect();
-    readers.into_iter().try_for_each(|reader| reader.join().expect("a log reader does not panic"))
-  })
-}
-
-/// Adds the page answers of the complete lines after `log.consumed`. A line still being written stays unread.
-fn read_on(path: &Path, log: &mut Log) -> anyhow::Result<()> {
-  let mut file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-  file.seek(SeekFrom::Start(log.consumed))?;
-  let mut reader = BufReader::with_capacity(1 << 20, file);
-  let header = memmem::Finder::new(page_answer_message::HEADER_PREFIX);
-  let mut line = Vec::new();
-  loop {
-    line.clear();
-    let read = reader
-      .read_until(b'\n', &mut line)
-      .with_context(|| format!("could not read {}", path.display()))?;
-    if line.last() != Some(&b'\n') {
-      return Ok(());
-    }
-    log.consumed += read as u64;
-    if header.find(&line).is_none() {
-      continue;
-    }
-    match chat_events::decode_line(&line) {
-      Ok(event) => log.messages.extend(message_of(&event)),
-      Err(error) => {
-        tracing::warn!(path = %path.display(), %error, "page_answers_line_unreadable")
-      }
-    }
-  }
 }
 
 /// The page answer that `event` is, when it is the user's own comment message with an option pick.

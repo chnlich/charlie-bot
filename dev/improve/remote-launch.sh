@@ -39,8 +39,8 @@
 #   - the cron task file of that parent session whose prompt_file names a direction, for prompt_file;
 #   - the kit's round-merge direction list, dev/improve/round-merge-off.txt, which names each direction whose rounds
 #     merge outside the round;
-#   - the disk sweep section of host config, `charliebot config get disk_sweep`: the age line of the improve_evidence
-#     class, which the evidence copy reads through evidence-age.sh; a read that fails or does not parse stops the launch
+#   - the disk sweep section of host config, `charliebot config get disk_sweep`: the age line of the direction's evidence
+#     root, which the evidence copy reads through evidence-age.sh; a read that fails or does not parse stops the launch
 #     before any copy;
 #   - the origin URL of this launcher's checkout, which the runner clones from;
 #   - the round's GitHub repository (HOST/OWNER/REPO), parsed from the checkout's configured origin URL;
@@ -687,9 +687,9 @@ cleanup_payload() {
 trap cleanup_payload EXIT
 # A TERM ends the launch with status 143 through the exit trap, which names the step.
 trap 'exit 143' TERM
-# The age line of the improve_evidence class, read before the first copy. A read that fails or does not parse stops the
-# launch here, and no copy starts.
-read_evidence_age_hours "$failure_dir/disk-sweep.stderr"
+# The evidence root's age line (evidence-age.sh), read before the first copy. A read that fails or does not parse stops
+# the launch here, and no copy starts.
+read_evidence_age_hours "$failure_dir/disk-sweep.stderr" "$HOME_DIR/improve/$direction/evidence"
 # The round's prompt is read once, here, from this launcher's standard input, and step 5 sends its bytes to the
 # agent with the skill roots mapped. Its settled items section goes with the launch when the prompt holds one
 # (settled-items.sh).

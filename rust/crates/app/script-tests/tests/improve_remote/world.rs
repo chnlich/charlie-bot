@@ -1308,7 +1308,7 @@ impl World {
     world.publish_member_cli("codex", LOCAL_CODEX_VERSION, LOCAL_CODEX_LINE);
     world.write_review_answer(GATEWAY_REVIEW_TYPE, 0);
     fs::write(&world.probe_answer, SYNTHETIC_PROBE_ANSWER).expect("the probe answer");
-    // The disk sweep section of a host that has no improve_evidence class yet: the launch copies as it always has.
+    // The disk sweep section of a host whose sweep lists no evidence root: the launch copies as it always has.
     world.write_disk_sweep_answer(r#"{"classes": {}}"#);
     // The live server of a launch starts with no active session: its tree is empty.
     fs::write(world.live_tree.join("roots.json"), r#"{"items": [], "next_cursor": null}"#)

@@ -509,6 +509,7 @@ mod tests {
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      worker_resume_reloads_instructions: false,
       review_image_reads: ReviewImageReads::ReadTool { per_option: false },
     };
     registry.backend_type(scripted_type("fake", traits, None))?;

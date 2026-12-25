@@ -10,6 +10,7 @@ mod api;
 mod devin_cli;
 mod export;
 mod factory;
+mod lifecycle;
 mod logins;
 mod options;
 pub(crate) mod preamble;

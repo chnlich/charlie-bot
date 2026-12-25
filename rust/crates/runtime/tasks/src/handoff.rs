@@ -27,7 +27,7 @@ use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::run_conclusion::read_run_conclusion;
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{self, RAW_LOG_NAME, RUN_EVENTS_NAME, RunRecord};
+use charliebot_store::run_records::{self, RAW_LOG_NAME, RUN_EVENTS_NAME, RunKind, RunRecord};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
 use charliebot_store::task_goal::opens_with_markdown_heading;
 use serde_json::Value;
@@ -303,14 +303,75 @@ fn summary(
     return Err(reason);
   }
   if let HandoffSource::WorkerRun { run } = source {
-    let run_dir = features.store.run_dir(&meta.id, &run.id);
-    if run_logs::existing_path(&run_dir.join(RUN_EVENTS_NAME)).is_none() {
-      return kept_conclusion_summary(&run_dir);
-    }
+    return worker_summary(features, meta, run);
   }
   let events = previous_events(features, meta, source)?;
   let goal = (meta.profile == TaskProfile::Worker).then(|| task_goal(meta));
   Ok(RunWork::collect(&events).located_in(source.full_list_log()).render(goal))
+}
+
+/// The summary of a worker run that was cut off. A run with no finished tool call (one refused before its first call)
+/// shows none of the task's work, so the done and files parts then come from the newest earlier work run that has one.
+fn worker_summary(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> Result<String, String> {
+  let goal = (meta.profile == TaskProfile::Worker).then(|| task_goal(meta));
+  let run_dir = features.store.run_dir(&meta.id, &run.id);
+  let logged = run_logs::existing_path(&run_dir.join(RUN_EVENTS_NAME)).is_some();
+  // A log that is gone and left a conclusion is a finished run's, whose conclusion says more than an earlier run's steps.
+  if !logged && let Ok(summary) = kept_conclusion_summary(&run_dir) {
+    return Ok(summary);
+  }
+  let own = if logged {
+    let events = previous_events(features, meta, &HandoffSource::WorkerRun { run })?;
+    Some(RunWork::collect(&events).located_in(FullListLog::RunEvents))
+  } else {
+    None
+  };
+  if let Some(own) = own.as_ref().filter(|own| own.has_finished_step()) {
+    return Ok(own.render(goal));
+  }
+  if let Some((earlier, work)) = earlier_work(features, meta, run)? {
+    let in_progress = own.as_ref().map_or_else(|| "none".to_string(), RunWork::in_progress);
+    let path = features.store.run_dir(&meta.id, &earlier).join(RUN_EVENTS_NAME);
+    let origin = format!(
+      "done and files are from run {earlier}, the newest earlier run with a finished step (its events log: {}); \
+       the run that was cut off finished none.",
+      path.display()
+    );
+    return Ok(work.render_parts(goal, Some(&origin), &in_progress));
+  }
+  match own {
+    Some(own) => Ok(own.render(goal)),
+    None => kept_conclusion_summary(&run_dir),
+  }
+}
+
+/// The newest work run of the task before `run` that finished a tool call, with its id.
+fn earlier_work(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> Result<Option<(String, RunWork)>, String> {
+  let records = features
+    .store
+    .list_run_records_sync(&meta.id)
+    .map_err(|error| format!("listing the task's runs: {error}"))?;
+  let earlier = records.iter().take_while(|record| record.id != run.id).collect::<Vec<_>>();
+  for record in earlier.into_iter().rev().filter(|record| record.kind == RunKind::Work) {
+    let path = features.store.run_dir(&meta.id, &record.id).join(RUN_EVENTS_NAME);
+    if run_logs::existing_path(&path).is_none() {
+      continue;
+    }
+    let events = previous_events(features, meta, &HandoffSource::WorkerRun { run: record })?;
+    let work = RunWork::collect(&events).located_in(FullListLog::RunEvents);
+    if work.has_finished_step() {
+      return Ok(Some((record.id.clone(), work)));
+    }
+  }
+  Ok(None)
 }
 
 /// The summary of a worker run whose events log is gone: the conclusion kept in its run directory.
@@ -472,18 +533,32 @@ impl RunWork {
   /// The four summary parts. The goal line is present when `goal` is. A list part over
   /// [`MAX_SUMMARY_PART_BYTES`] keeps its newest entries and states how many older ones it left out.
   fn render(&self, goal: Option<&str>) -> String {
+    self.render_parts(goal, None, &self.in_progress())
+  }
+
+  /// [`RunWork::render`] with the in-progress line given, which can come from another run than the done and files
+  /// parts. `origin` then says which run those two come from.
+  fn render_parts(&self, goal: Option<&str>, origin: Option<&str>, in_progress: &str) -> String {
     let goal_line =
       goal.map(|goal| format!("goal: {}\n", truncate(goal_line_text(goal)))).unwrap_or_default();
-    let in_progress =
-      self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
-        || self.last_text.as_deref().map(str::trim).map_or_else(|| "none".to_string(), truncate),
-        |(step, _)| format!("{} (no result yet)", truncate(step)),
-      );
+    let origin_line = origin.map(|origin| format!("{origin}\n")).unwrap_or_default();
     format!(
-      "Handoff summary:\n{goal_line}{}\nin progress: {in_progress}\n{}",
+      "Handoff summary:\n{goal_line}{origin_line}{}\nin progress: {in_progress}\n{}",
       self.done_part(),
       self.files_part()
     )
+  }
+
+  /// The newest unfinished step, else the last text the run wrote, else `none`.
+  fn in_progress(&self) -> String {
+    self.steps.iter().zip(&self.completed).rev().find(|(_, completed)| !**completed).map_or_else(
+      || self.last_text.as_deref().map(str::trim).map_or_else(|| "none".to_string(), truncate),
+      |(step, _)| format!("{} (no result yet)", truncate(step)),
+    )
+  }
+
+  fn has_finished_step(&self) -> bool {
+    self.completed.contains(&true)
   }
 
   /// The done part: one `- ` line per finished step, oldest first.
@@ -652,11 +727,52 @@ fn forced_summary_failure(_run_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::sync::Arc;
 
+  use charliebot_services::RuntimeHooks;
+  use charliebot_services::test_home::features_over;
+  use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
-  use serde_json::json;
+  use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind};
+  use serde_json::{Value, json};
 
-  use super::{FullListLog, MAX_SUMMARY_PART_BYTES, RunWork, kept_conclusion_summary};
+  use super::{
+    FullListLog, MAX_SUMMARY_PART_BYTES, RunWork, kept_conclusion_summary, worker_summary,
+  };
+  use crate::test_support::recovery_support::synthetic_run;
+
+  #[test]
+  fn a_run_refused_before_its_first_call_shows_the_earlier_runs_finished_steps() {
+    let home = tempfile::tempdir().unwrap();
+    let features = features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    let meta = SessionMetadata::new("s", "task", TaskProfile::Worker);
+    let write = |id: &str, events: &[Value]| {
+      let run = synthetic_run(&meta.id, id, RunKind::Work);
+      let dir = features.store.run_dir(&meta.id, id);
+      fs::create_dir_all(&dir).unwrap();
+      fs::write(features.store.run_metadata_path(&meta.id, id), serde_json::to_vec(&run).unwrap())
+        .unwrap();
+      let lines: String = events.iter().map(|event| format!("{event}\n")).collect();
+      fs::write(dir.join(RUN_EVENTS_NAME), lines).unwrap();
+      run
+    };
+    write(
+      "run-1",
+      &[
+        json!({"type": "tool_use", "id": "c1", "name": "exec", "input": {"command": "cargo test"}}),
+        json!({"type": "tool_result", "tool_use_id": "c1", "content": "ok"}),
+      ],
+    );
+    let refused = write("run-2", &[]);
+
+    let text = worker_summary(&features, &meta, &refused).unwrap();
+
+    assert!(
+      text.contains("done (1):\n- $ exec {\"command\": \"cargo test\"}\nin progress: none"),
+      "{text}"
+    );
+    assert!(text.contains("from run run-1"), "{text}");
+  }
 
   #[test]
   fn a_worker_run_whose_events_log_is_gone_summarizes_its_kept_conclusion() {

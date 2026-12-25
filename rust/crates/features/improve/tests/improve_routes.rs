@@ -33,6 +33,7 @@ fn register_route_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> 
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      worker_resume_reloads_instructions: false,
       review_image_reads: ReviewImageReads::None,
     },
     None,

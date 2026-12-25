@@ -205,6 +205,7 @@ backends:
         manual_compact: false,
         compact_hint: None,
         resume_reloads_instructions: true,
+        worker_resume_reloads_instructions: false,
       },
       option_model: |_| Ok(()),
       factory: Arc::new(TargetFactory),

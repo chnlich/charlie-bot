@@ -34,6 +34,8 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       traits: BackendTraits {
         // The switch helper's scan reads this line from the source; see `default_traits`.
         restart_reattach: true,
+        // Each prompt carries the instructions framed in.
+        worker_resume_reloads_instructions: true,
         ..default_traits(ResumeStyle::NativeId)
       },
       option_model,

@@ -16,7 +16,8 @@ use charliebot_services::usage::UsageSource;
 use charliebot_services::{HookError, RuntimeHooks};
 
 /// The traits of a backend type that keeps the common defaults: one process per run, restart re-attach, no family id,
-/// no manual compaction, and a resumed conversation that reloads its instructions. A type that differs sets its fields
+/// no manual compaction, and a resumed manager conversation that reloads its instructions. A resumed worker conversation
+/// is not shown to reload them until a type says so. A type that differs sets its fields
 /// over this value with struct update syntax. Each registration also spells `restart_reattach: <bool>,` on its own line
 /// in its `BackendTraits` literal: the switch helper's scan reads that line from each build's source, and this default
 /// does not appear there.
@@ -29,6 +30,7 @@ pub const fn default_traits(resume: ResumeStyle) -> BackendTraits {
     manual_compact: false,
     compact_hint: None,
     resume_reloads_instructions: true,
+    worker_resume_reloads_instructions: false,
     review_image_reads: ReviewImageReads::None,
   }
 }

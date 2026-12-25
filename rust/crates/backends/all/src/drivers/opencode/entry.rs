@@ -53,6 +53,8 @@ pub(crate) fn register_backend_type(
       traits: BackendTraits {
         // The switch helper's scan reads this line from the source; see `default_traits`.
         restart_reattach: true,
+        // Each prompt carries the instructions framed in.
+        worker_resume_reloads_instructions: true,
         ..default_traits(ResumeStyle::NativeId)
       },
       option_model: |fields| OpenCodeOption::from_fields(fields).map(|_| ()),

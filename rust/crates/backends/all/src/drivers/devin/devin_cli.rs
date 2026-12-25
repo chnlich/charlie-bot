@@ -17,8 +17,7 @@ use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionSetup, Sessi
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::foreground::devin_config::{
-  devin_session_database, devin_session_database_in, session_devin_config_path,
-  user_devin_config_path, write_devin_config,
+  devin_session_database, session_devin_config_path, user_devin_config_path, write_devin_config,
 };
 use charliebot_agents::provider_refusal;
 use charliebot_agents::transport::final_stdout;
@@ -27,6 +26,7 @@ use charliebot_services::backend::{
   Env, FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
 };
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
+use charliebot_store::devin_store;
 use charliebot_store::run_records::RAW_LOG_NAME;
 use futures_util::future::BoxFuture;
 use regex::Regex;
@@ -92,7 +92,7 @@ impl DevinBackend {
       Some(_) => bail!("{RUN_ID_KWARG} must be a string"),
     };
     let session_database = match &data_home {
-      Some(dir) => Ok(devin_session_database_in(dir)),
+      Some(dir) => Ok(devin_store::database_in(dir)),
       None => devin_session_database(),
     };
     let resume_session_id = launch.resume_session_id.filter(|id| !id.is_empty());

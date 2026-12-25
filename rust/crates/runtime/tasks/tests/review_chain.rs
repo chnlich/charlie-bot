@@ -3355,8 +3355,8 @@ async fn register_unlanded_work_and_first_review(
     ..synthetic_run(worker_id, &first_id, RunKind::Review)
   };
   stack.register(review).await?;
-  stack.record_terminal(worker_id, &first_id, RunOutcomeKind::Success).await?;
   write_events(&events_file(stack, worker_id, &first_id), events)?;
+  stack.record_terminal(worker_id, &first_id, RunOutcomeKind::Success).await?;
   Ok(first_id)
 }
 
@@ -5063,5 +5063,116 @@ async fn repo_less_review_refuses_the_work_with_a_blocked_first_line() -> anyhow
       wait_for_task_state(&stack, &worker.id, "completed").await?;
     }
   }
+  Ok(())
+}
+
+/// The events of a run that a substitute answered in part, ending with `words`.
+fn substituted_events(reason: &str, words: &str) -> Vec<Value> {
+  let call = |model: &str, id: &str| json!({"type": "assistant", "message": {"model": model, "id": id, "content": []}});
+  vec![
+    call("fake-model", "m1"),
+    json!({
+      "type": event_types::MODEL_FALLBACK_NOTICE,
+      event_types::CONFIGURED_MODEL: "fake-model",
+      event_types::SERVED_MODELS: ["substitute-model"],
+      event_types::FALLBACK_NOTICE_REASON: reason,
+    }),
+    call("substitute-model", "m2"),
+    json!({"type": "result", "subtype": "success", "result": words}),
+  ]
+}
+
+/// A manager and its repo-less implement worker, with no executor: the tests register the runs themselves.
+async fn reporting_worker() -> anyhow::Result<(Stack, String, String)> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node(
+      "worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(implement_task("write a report", None)),
+    )
+    .await?;
+  stack.dispatch.set_executor(None);
+  Ok((stack, manager.id, worker.id))
+}
+
+/// Register one run of `worker` that ended with success after writing `events`. A review reads `reviewed`.
+async fn ended_run(
+  stack: &Stack,
+  worker: &str,
+  run_id: &str,
+  reviewed: Option<&str>,
+  events: &[Value],
+) -> anyhow::Result<()> {
+  let kind = if reviewed.is_some() { RunKind::Review } else { RunKind::Work };
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    review_of_run_id: reviewed.map(str::to_string),
+    // Recovery orders the runs by their start.
+    started_at: Some(UtcDateTime::now()),
+    ..synthetic_run(worker, run_id, kind)
+  };
+  stack.register_with_task_spec(record, "write a report").await?;
+  write_events(&events_file(stack, worker, run_id), events)?;
+  stack.record_terminal(worker, run_id, RunOutcomeKind::Success).await?;
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_closing_report_notes_every_work_run_and_names_the_earlier_review() -> anyhow::Result<()>
+{
+  let (stack, manager, worker) = reporting_worker().await?;
+  let said = |words: &str| vec![json!({"type": "result", "subtype": "success", "result": words})];
+  ended_run(&stack, &worker, "work-1", None, &substituted_events("first", "implemented")).await?;
+  ended_run(&stack, &worker, "work-2", None, &said("more")).await?;
+  // A log that cannot be read: a directory in its place.
+  let unreadable = events_file(&stack, &worker, "work-2");
+  fs::remove_file(&unreadable)?;
+  fs::create_dir(&unreadable)?;
+  ended_run(&stack, &worker, "work-3", None, &substituted_events("third", "finished")).await?;
+  ended_run(&stack, &worker, "review-1", Some("work-3"), &said("Your decision: finding 1?"))
+    .await?;
+  ended_run(&stack, &worker, "review-2", Some("work-3"), &said("Landed.")).await?;
+
+  stack.node_pass(&worker).await?;
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  assert_eq!(reports.len(), 1);
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  for run_id in ["work-1", "work-3"] {
+    assert!(
+      summary.contains(&format!("in place of fake-model in the work run {run_id}.")),
+      "{summary}"
+    );
+  }
+  let command =
+    |run_id: &str| format!("charliebot session conclusion --session {worker} --run {run_id}");
+  let beside =
+    format!("{}\nEarlier review of this work: {}", command("review-2"), command("review-1"));
+  assert!(summary.contains(&beside), "{summary}");
+  assert_eq!(summary.matches(&command("review-1")).count(), 1, "{summary}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_second_report_does_not_tell_a_covered_run_again() -> anyhow::Result<()> {
+  let (stack, manager, worker) = reporting_worker().await?;
+  // The pending trigger keeps the task open after its blocked report.
+  write_pending_trigger_record(&stack, &worker)?;
+  ended_run(&stack, &worker, "work-1", None, &substituted_events("first", "BLOCKED: approve one"))
+    .await?;
+  stack.adapter.after_worker_run_for_test(&worker, "work-1", "success").await?;
+  wait_for_child_reports(&stack, &manager, 1).await?;
+  ended_run(&stack, &worker, "work-2", None, &substituted_events("second", "BLOCKED: approve two"))
+    .await?;
+  stack.adapter.after_worker_run_for_test(&worker, "work-2", "success").await?;
+  let reports = wait_for_child_reports(&stack, &manager, 2).await?;
+  let summary = reports[1]["summary"].as_str().context("the report has a summary")?;
+  assert_eq!(summary.matches("Model:").count(), 1, "{summary}");
+  assert!(summary.contains("Reason: second."), "{summary}");
   Ok(())
 }

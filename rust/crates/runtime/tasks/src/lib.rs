@@ -103,6 +103,7 @@ mod refused_turn;
 mod reopen_catch_up;
 pub mod reply_rounds;
 mod report_excerpt;
+mod report_runs;
 mod resume_refusal;
 mod resumed_inputs;
 pub mod review;

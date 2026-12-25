@@ -14,6 +14,7 @@ use crate::completion_evidence::RUN_REF_PREFIX;
 use crate::handoff::{self, HandoffNote};
 use crate::later_run::EndSource;
 use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
+use crate::report_runs::LAUNCH_WITHHELD_PREFIX;
 use crate::session_anchors;
 use crate::spawner_backends;
 use crate::worker::{self};
@@ -644,7 +645,7 @@ impl TaskExecutionAdapter {
             session_id,
             event.clone(),
             "blocked",
-            &format!("launch withheld: {reason}"),
+            &format!("{LAUNCH_WITHHELD_PREFIX}{reason}"),
             Some(&[format!("{RUN_REF_PREFIX}{run_id}")]),
             Some(parent),
           )

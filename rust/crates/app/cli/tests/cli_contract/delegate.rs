@@ -46,16 +46,18 @@ fn script_spec(section: &str) -> String {
   )
 }
 
-/// Write a config whose only backend is the `reader` option, a `cc-claude` member, and route every call through it.
-fn configure_reader(sandbox: &Sandbox, port: u16) {
+/// Write a config that routes each call through the `reader` option, a `cc-claude` member, and the worker's call
+/// through `worker`: `blind`, a member that cannot read images, or `reader`.
+fn configure_reader(sandbox: &Sandbox, port: u16, worker: &str) {
   let mut extra = String::from(
     "backends:\n  pools:\n    - {id: reader-pool, label: Reader, rule: rotate, members: [reader]}\n  calls:\n",
   );
-  for call in ["worker", "improve", "verify", "review", "cold_read", "probe", "autoname", "triage"]
-  {
+  extra += &format!("    worker: {worker}\n");
+  for call in ["improve", "verify", "review", "cold_read", "probe", "autoname", "triage"] {
     extra += &format!("    {call}: reader-pool\n");
   }
-  extra += "  options:\n    - id: reader\n      label: reader\n      type: cc-claude\n      model: reader-test\n";
+  extra += "  options:\n    - {id: reader, label: reader, type: cc-claude, model: reader-test}\n    - {id: blind, \
+            label: blind, type: charlie-code, model: blind-test}\n";
   sandbox.configure(port, &extra);
 }
 
@@ -312,6 +314,7 @@ fn test_readback_returns_none_without_the_bound_child() {
     path_text(&spec),
     "--keep-worktree",
     "0",
+    "--needs-images",
     "--request-id",
     "delegate-missing",
     "--task-type",
@@ -348,6 +351,7 @@ fn test_readback_returns_outcome_unknown_without_work_run() {
     path_text(&spec),
     "--keep-worktree",
     "0",
+    "--needs-images",
   ]));
 
   assert_eq!(finished.code, 1);
@@ -451,7 +455,7 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
     json!({"status": 200, "body": {"read": true, "findings": []}}),
     json!({"status": 200, "body": {}}),
   ]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   write_reader(&sandbox, "(1) the page timeout is 60 seconds\n(2) Inspect the layout");
   let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
@@ -483,7 +487,7 @@ fn test_a_picture_finding_with_needs_images_dispatches() {
     json!({"status": 200, "body": {"read": true, "findings": []}}),
     json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
   ]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   write_reader(&sandbox, "(1) none\n(2) Inspect the layout");
   let spec_text = script_spec("- (none)");
   sandbox.write("home/spec.md", &spec_text);
@@ -513,7 +517,7 @@ fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findi
     json!({"status": 200, "body": {"read": false, "findings": [finding]}}),
     json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
   ]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   write_reader(&sandbox, &format!("(1) {finding}\n(2) none"));
   let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
@@ -555,7 +559,7 @@ fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
     json!({"status": 200, "body": {"read": true, "findings": []}}),
     json!({"status": 200, "body": {}}),
   ]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   sandbox
     .write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
   let spec_text = script_spec("- timeout of 30 seconds | own");
@@ -584,7 +588,7 @@ fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
 fn test_a_replayed_request_starts_no_read() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
@@ -613,7 +617,7 @@ fn test_none_with_a_clean_read_dispatches() {
     json!({"status": 200, "body": {"read": true, "findings": []}}),
     json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
   ]);
-  configure_reader(&sandbox, stub.port);
+  configure_reader(&sandbox, stub.port, "blind");
   write_reader(&sandbox, "(1) none\n(2) no");
   let spec_text = script_spec("- (none)");
   sandbox.write("home/spec.md", &spec_text);
@@ -689,4 +693,82 @@ fn test_an_implement_spec_with_the_section_has_its_sources_checked() {
   assert!(message.contains("line 9"), "{message}");
   assert!(message.contains("does not exist"), "{message}");
   assert!(stub.sent().is_empty(), "a refused delegation sent {:?}", stub.routes());
+}
+
+/// An implement delegation of `SPEC` with a repository.
+fn implement_delegate(sandbox: &Sandbox, spec: &Path) -> Vec<String> {
+  let repo = sandbox.directory("home/repo");
+  let mut args = script_delegate(spec);
+  args[4] = "implement".to_string();
+  args.extend(["--repo", path_text(&repo), "--base-branch", "main"].map(str::to_string));
+  args
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_implement_spec_with_pictures_is_held_until_the_flag_is_set() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"read": true, "findings": []}}),
+    json!({"status": 200, "body": {}}),
+    json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
+  ]);
+  configure_reader(&sandbox, stub.port, "blind");
+  write_reader(&sandbox, "(1) Inspect the layout");
+  sandbox.write("home/spec.md", SPEC);
+  let mut args = implement_delegate(&sandbox, &sandbox.home().join("spec.md"));
+
+  let held = run_delegate(&sandbox, &args);
+  args.push("--needs-images".to_string());
+  let flagged = run_delegate(&sandbox, &args);
+
+  assert_eq!(held.code, 3, "{}", held.stderr);
+  assert!(held.stdout.contains("--needs-images") && held.stdout.contains("Inspect the layout"));
+  assert_eq!(flagged.code, 0, "{}", flagged.stderr);
+  assert_eq!(
+    stub.routes(),
+    [
+      "POST /api/internal/task-conditions/round",
+      "POST /api/internal/web/cold-read-check",
+      "POST /api/internal/delegate",
+    ]
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_implement_spec_dispatches_with_a_warning_when_the_read_fails() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"read": true, "findings": []}}),
+    json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
+  ]);
+  configure_reader(&sandbox, stub.port, "blind");
+  sandbox.write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\nexit 1\n");
+  sandbox.write("home/spec.md", SPEC);
+  let args = implement_delegate(&sandbox, &sandbox.home().join("spec.md"));
+
+  let finished = run_delegate(&sandbox, &args);
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert!(finished.stderr.contains("warning: dispatching without asking"), "{}", finished.stderr);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/task-conditions/round", "POST /api/internal/delegate"]
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_implement_spec_for_a_model_that_reads_images_starts_no_read() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
+  configure_reader(&sandbox, stub.port, "reader");
+  sandbox.write("home/spec.md", SPEC);
+  let args = implement_delegate(&sandbox, &sandbox.home().join("spec.md"));
+
+  let finished = run_delegate(&sandbox, &args);
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(stub.routes(), ["POST /api/internal/delegate"]);
 }

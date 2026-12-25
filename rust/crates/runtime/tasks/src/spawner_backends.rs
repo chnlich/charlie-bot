@@ -5,7 +5,7 @@ use std::fmt::{Display, Formatter};
 
 use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
 use charliebot_agents::slot_reservation::session_hold_key;
-use charliebot_agents::slot_selector::SelectionContext;
+use charliebot_agents::slot_selector::{SelectionContext, selection_pool_for_id};
 use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
 use charliebot_store::Store;
 use charliebot_store::StoreError;
@@ -247,6 +247,46 @@ fn inherited_backend_id(
     .map_err(|error| value_error(error.to_string()))
 }
 
+/// The backend id a delegation of `role` names: the requested id, its call class's target, or what the delegating
+/// session passes on. `session` is read only for the last.
+fn delegation_backend_id(
+  cfg: &CharlieBotConfig,
+  requested_backend: Option<&str>,
+  role: SubagentRole,
+  session: impl FnOnce() -> anyhow::Result<SessionMetadata>,
+) -> anyhow::Result<String> {
+  match requested_backend {
+    Some("") => Err(value_error("requested backend is required")),
+    Some(backend_id) => Ok(backend_id.to_string()),
+    None => match cfg.backends.calls.get(role.call_class()) {
+      Some(CallTarget::Backend(target)) => Ok(target.clone()),
+      None | Some(CallTarget::Session) => inherited_backend_id(cfg, &session()?),
+    },
+  }
+}
+
+/// Whether a delegation of `role` can be sent to a model that cannot read images: the option it names, or any member
+/// of the pool it names.
+pub fn may_run_without_image_reads(
+  cfg: &CharlieBotConfig,
+  pool: &BackendPool,
+  requested_backend: Option<&str>,
+  role: SubagentRole,
+  session: impl FnOnce() -> anyhow::Result<SessionMetadata>,
+) -> anyhow::Result<bool> {
+  let backend_id = delegation_backend_id(cfg, requested_backend, role, session)?;
+  let selector = pool.selector(cfg);
+  for member in selection_pool_for_id(cfg, &backend_id)?.members {
+    let option = cfg.get_backend_option(&member.backend).ok_or_else(|| {
+      value_error(format!("'{}' names no backends.options entry", member.backend))
+    })?;
+    if !selector.reads_images(option)? {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 /// The backends of one delegation: the child session's backend and the backend its work run launches on. A pool keeps
 /// its id on the child session, and the work run names the member the pool selected, so the run never names a pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,14 +387,7 @@ pub async fn resolve_requested_subagent_backend_model(
   })?;
   let excluded = verify_exclusion(cfg, store, &meta, role)?;
   let selector = pool.selector(cfg);
-  let backend_id = match requested_backend {
-    Some("") => return Err(value_error("requested backend is required")),
-    Some(backend_id) => backend_id.to_string(),
-    None => match cfg.backends.calls.get(role.call_class()) {
-      Some(CallTarget::Backend(target)) => target.clone(),
-      None | Some(CallTarget::Session) => inherited_backend_id(cfg, &meta)?,
-    },
-  };
+  let backend_id = delegation_backend_id(cfg, requested_backend, role, || Ok(meta.clone()))?;
   let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
   let mut ctx = base.clone().excluding(&excluded);
   ctx.pending_hold_key = child_session_id.map(session_hold_key);

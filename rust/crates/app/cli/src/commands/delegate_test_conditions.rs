@@ -1,27 +1,14 @@
 //! The `## Test Conditions` checks of `charliebot delegate`: the section's form, each requester quote against its named
-//! session, each current source against this host or the repository's origin, and the dispatch read of a script-run
-//! spec, which checks for uncovered test conditions and work that requires looking at a picture. The read's
-//! findings hold the dispatch: the command exits 3 and creates no task.
+//! session, and each current source against this host or the repository's origin. `delegate_dispatch_read` asks a
+//! model for the conditions the section misses.
 
-use std::fs;
 use std::path::Path;
 
-use charliebot_agents::cli_host::LazyHost;
-use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use charliebot_store::metadata::TaskType as StoreTaskType;
 use charliebot_store::requester_quotes::{quote_in_events, session_chat_events};
-use charliebot_store::task_child;
 use charliebot_store::test_conditions::{self, CurrentRef, Source, TestCondition};
-use charliebot_tasks::cold_read;
-use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
-use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
-use charliebot_tasks::task_conditions_check::{self, ROUND_PATH};
-use serde_json::{Value, json};
-
-/// The exit code of a held dispatch: the code a held web reply and a held draft exit with.
-const HELD_EXIT_CODE: i32 = 3;
 
 /// The `--help` text of a script-run's test conditions, interpolated into the delegate epilog.
 pub const HELP_TEXT: &str = r#"Test Conditions:
@@ -34,11 +21,7 @@ pub const HELP_TEXT: &str = r#"Test Conditions:
   - (none)
   charliebot delegate checks each requester quote against its session's events, each current path against this host
   (a <branch>:<path> against origin, which a task without a repo cannot use), and refuses a script-run spec without the
-  section (exit 2). One model read checks which test conditions the section misses and whether the worker must
-  inspect a screenshot, picture or rendered page. An uncovered condition or a need to inspect pictures without
-  --needs-images holds dispatch (exit 3). Each hold prints all findings and creates no task. Both kinds count
-  toward the same two holds per spec file. The third submission dispatches with the findings recorded.
-  A read that gives no answer exits 1 and creates no task."#;
+  section (exit 2). The dispatch read (below) names the test conditions that the section misses."#;
 
 /// Checks the section of a spec: its form, and each source it names. A script-run spec without the section is refused.
 /// One refusal lists every source that fails, each with the line it sits on.
@@ -118,110 +101,6 @@ fn source_failure(
       )
     }
   }
-}
-
-/// The dispatch gate of `charliebot delegate`. A replayed request returns its existing child and starts no read;
-/// any other script-run spec gets the dispatch read. `needs_images` says the command carries `--needs-images`,
-/// under which a picture finding holds nothing.
-pub fn check_dispatch(
-  lazy_host: &LazyHost,
-  home: &Path,
-  session_id: &str,
-  task_spec_file: &str,
-  task_spec: &str,
-  needs_images: bool,
-  request_id: Option<&str>,
-) -> Result<(), CliExit> {
-  let task_type = StoreTaskType::ScriptRun.as_str();
-  let replayed =
-    task_child::find_local_task_child(home, session_id, task_spec, Some(task_type), request_id)
-      .is_some();
-  if replayed {
-    return Ok(());
-  }
-  check_dispatch_read(lazy_host, session_id, Path::new(task_spec_file), task_spec, needs_images)
-}
-
-/// The dispatch read of a script-run spec. The spec file's held reads in this run decide the round: the server answers
-/// whether this submission is read, or posts with the findings of its earlier holds recorded. A read with findings
-/// records itself, prints each finding and exits 3; a read that gives no answer records its reason and exits 1.
-fn check_dispatch_read(
-  lazy_host: &LazyHost,
-  session_id: &str,
-  task_spec_path: &Path,
-  task_spec: &str,
-  needs_images: bool,
-) -> Result<(), CliExit> {
-  let target = fs::canonicalize(task_spec_path)
-    .map_err(|error| CliExit::error(format!("resolve {}: {error}", task_spec_path.display())))?;
-  let target = target.to_string_lossy().into_owned();
-  let round: Value = client::post_typed(
-    ROUND_PATH,
-    &json!({"session_id": session_id, "target": target}),
-    None,
-    &[],
-  )?;
-  if round.get("read").and_then(Value::as_bool) != Some(true) {
-    for finding in string_list(&round, "findings") {
-      eprintln!("recorded finding, dispatching anyway: {finding}");
-    }
-    return Ok(());
-  }
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let reading = match task_conditions_check::read_spec(host, task_spec, needs_images) {
-    Ok(reading) => reading,
-    Err(reason) => {
-      record(session_id, &target, UNANSWERED_READ_BACKEND, None, &[unanswered_finding(&reason)])?;
-      return Err(CliExit::error(format!(
-        "the cold read of the task spec gave no answer: {reason}"
-      )));
-    }
-  };
-  if reading.findings.is_empty() {
-    return Ok(());
-  }
-  record(session_id, &target, &reading.backend, Some(&reading.answer), &reading.findings)?;
-  for finding in &reading.findings {
-    println!("FAIL: {finding}");
-  }
-  Err(CliExit::contract(
-    json!({"error": concat!(
-      "Nothing was dispatched. Add any listed test conditions to ## Test Conditions with their sources. ",
-      "Add --needs-images if requested above. Run the command again. After two holds, ",
-      "the third submission dispatches with the findings recorded."
-    )}),
-    HELD_EXIT_CODE,
-  ))
-}
-
-/// Records one read of the spec file `target`: its backend, its answer when it gave one, and its findings.
-fn record(
-  session_id: &str,
-  target: &str,
-  backend: &str,
-  answer: Option<&str>,
-  findings: &[String],
-) -> Result<(), CliExit> {
-  let mut check = json!({
-    "session_id": session_id,
-    "name": cold_read::TASK_CONDITIONS,
-    "target": target,
-    "backend": backend,
-    "findings": findings,
-  });
-  if let Some(answer) = answer {
-    check["answer"] = json!(answer);
-  }
-  client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  Ok(())
-}
-
-fn string_list(value: &Value, field: &str) -> Vec<String> {
-  value
-    .get(field)
-    .and_then(Value::as_array)
-    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-    .unwrap_or_default()
 }
 
 #[cfg(test)]

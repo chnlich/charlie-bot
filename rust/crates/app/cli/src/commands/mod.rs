@@ -7,6 +7,7 @@ pub mod closed_task_roots;
 pub mod compaction_context;
 pub mod config;
 pub mod delegate;
+pub mod delegate_dispatch_read;
 pub mod delegate_request;
 pub mod delegate_test_conditions;
 pub mod disk_sweep;

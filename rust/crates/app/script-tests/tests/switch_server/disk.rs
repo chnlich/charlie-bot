@@ -17,6 +17,7 @@ fn sequence_sampler(world: &World, rates: &[u64]) -> String {
   format!(
     r#"disk_read_rate_mb() {{
   [ "$OLD_STOPPED" = 0 ] || return 1
+  [ -z "$HOLDER_PID" ] || return 1
   local n=0
   [ -f {counter} ] && n=$(cat {counter})
   n=$((n + 1))

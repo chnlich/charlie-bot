@@ -28,7 +28,7 @@ use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
-use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_core::inherited_listener::{USE_INHERITED_LISTENER_ENV, receive_descriptor};
 use charliebot_core::logging;
 use charliebot_core::logline;
 use charliebot_core::paging;
@@ -51,10 +51,6 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-// The launcher fixture uses the send half; this process uses only the receive half.
-#[allow(dead_code)]
-#[path = "../fd_handoff.rs"]
-mod fd_handoff;
 // This process binds the switch's port only; the test side reserves it.
 #[allow(dead_code)]
 #[path = "../port_reservation.rs"]
@@ -159,7 +155,7 @@ struct Behavior {
   caller_run_kind: String,
   /// What the server does with the version route. `answers` answers it. `silent` reads the request and holds its
   /// connection with no answer. `stops` stops this process (SIGSTOP) after `server_ready`, before it accepts any
-  /// connection, so a request waits unread in the kernel.
+  /// connection, so a request waits unread in the kernel. `boot_stops` stops before readiness.
   version_route: String,
 }
 
@@ -269,7 +265,7 @@ fn serve() -> io::Result<()> {
     TcpListener::from(owned)
   } else if let Some(name) = env::var_os(LISTENER_HANDOFF_SOCKET_ENV) {
     let stream = connect_handoff(&name)?;
-    TcpListener::from(fd_handoff::receive(&stream)?)
+    TcpListener::from(receive_descriptor(&stream)?)
   } else {
     port_reservation::listen_on(port)?
   };
@@ -279,8 +275,10 @@ fn serve() -> io::Result<()> {
       "the handed listener serves {address}, not 127.0.0.1:{port}"
     )));
   }
-  log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
-  if behavior.version_route == "stops" {
+  if behavior.version_route != "boot_stops" {
+    log(event_types::SERVER_READY_EVENT, json!({"ready_in_ms": 1}));
+  }
+  if matches!(behavior.version_route.as_str(), "stops" | "boot_stops") {
     // SAFETY: raise takes no pointer, and it signals this process alone.
     unsafe { libc::raise(libc::SIGSTOP) };
   }

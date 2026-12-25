@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_core::inherited_listener::{USE_INHERITED_LISTENER_ENV, send_descriptor};
 use charliebot_shell_harness::{
   self as harness, Env, Run, Sandbox, ScopeRecord, TempRoot, write_executable,
 };
@@ -34,10 +34,6 @@ use uuid::Uuid;
 use super::binaries;
 use super::shared_world::{git, git_identity, sha256_hex};
 
-// The launcher fixture uses the send half; the fake server binary uses only the receive half.
-#[allow(dead_code)]
-#[path = "../../src/fd_handoff.rs"]
-mod fd_handoff;
 // The test side reserves the port; the fake server binary binds it with `listen_on`.
 #[allow(dead_code)]
 #[path = "../../src/port_reservation.rs"]
@@ -242,6 +238,7 @@ impl World {
     copy_repo_file("scripts/switch/disk.sh", &scripts.join("switch/disk.sh"));
     copy_repo_file("scripts/switch/parallel.sh", &scripts.join("switch/parallel.sh"));
     copy_repo_file("scripts/switch/finish.sh", &scripts.join("switch/finish.sh"));
+    copy_repo_file("scripts/switch/holder.sh", &scripts.join("switch/holder.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
     copy_repo_file("scripts/switch/server-state.sh", &scripts.join("switch/server-state.sh"));
@@ -1664,7 +1661,7 @@ preflight
         Duration::from_secs(30),
       );
       let connection = connection.expect("the server's listener handoff connection");
-      fd_handoff::send(&connection, listener.as_fd()).expect("send the held server listener");
+      send_descriptor(&connection, listener.as_fd()).expect("send the held server listener");
     }
     wait_until(|| self.latest_log().contains("server_ready"), Duration::from_secs(30));
     let pids = self.listener_pids();

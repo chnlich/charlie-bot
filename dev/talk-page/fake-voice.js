@@ -135,7 +135,7 @@ module.exports = `
     }
     if (input?.text) {
       socket.emit({serverContent: {modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}}});
-      socket.emit({serverContent: {outputTranscription: {text: input.text.replace(/^\\[回音\\](（[^）]*）| )/, '')}}});
+      socket.emit({serverContent: {outputTranscription: {text: input.text.replace(/\\[回音\\](（[^）]*）| )?/g, '')}}});
       socket.emit({serverContent: {turnComplete: true}});
     }
     if (input?.audio?.data && socket.turn && !socket.turn.judged) {
@@ -224,7 +224,15 @@ module.exports = `
     const chat = url.pathname.match(/^\\/api\\/chat\\/([^/]+)\\/message$/);
     if (chat && method === 'POST') {
       if (state.chatDown) throw new TypeError('synthetic network failure');
-      state.chat.push({session: decodeURIComponent(chat[1]), body: JSON.parse(init.body)});
+      const body = JSON.parse(init.body);
+      state.chat.push({session: decodeURIComponent(chat[1]), body});
+      // As the server and the back do: the talk's lines show in the session, and their turn ends with a dash.
+      const talked = body.input_mode === 'talk' && state.sessions.find((x) => x.id === decodeURIComponent(chat[1]));
+      if (talked) {
+        for (const message of [{role: 'user', ...body}, {role: 'assistant', content: '-'}, {role: 'separator'}]) {
+          talked.messages.push({...message, event_index: talked.messages.length});
+        }
+      }
       return json({ok: true, event_index: 99});
     }
     return realFetch(path, init);

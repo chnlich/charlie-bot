@@ -10,7 +10,16 @@
 //
 // An answer to a line of his is told before every other waiting text: the server's news and other sessions' messages
 // wait until his answers are told.
+//
+// Waiting texts are handed to the front together, oldest first, so that a text and its correction are told as one.
+// His answers and the news never share a handover. News is held while the back has a line of his and has not finished
+// its turn for it, for TALK_TRIAL_NEWS_HOLD_MS at most.
 const TALK_REPLY_LIMIT = 60;
+// The most one handover holds, which the front tells whole (dev/talk-score/handover.mjs). A single longer text goes
+// alone.
+const TALK_TRIAL_HANDOVER_TEXTS = 8;
+const TALK_TRIAL_HANDOVER_CHARS = 750;
+const TALK_TRIAL_NEWS_HOLD_MS = 40000;
 
 function talkToldIds(storage, key) {
   try {
@@ -42,6 +51,8 @@ function talkAnswerGroups() {
       lines = lines.filter((line) => !takes(line, message.event_index));
       return lines.length < before;
     },
+    // Whether a line of his still waits for the end of its turn.
+    open: () => lines.length > 0,
     turnEnd(separator) {
       lines = lines.filter((line) => !takes(line, separator.event_index))
         .map((line) => ({received: line.received, starts: true}));
@@ -68,6 +79,12 @@ function createTalkReplies(deps, sessionId) {
   }
   // The lines this talk sends say nothing about who held the talk before it.
   const sending = new Set();
+  // Sent batches with a line of his that no poll has shown yet.
+  const unseen = new Set();
+  // Whether the newest poll showed a line of his whose turn still runs.
+  let open = false;
+  // Since when news has been held for his line, or null.
+  let heldSince = null;
   // Marked answers up to this event index were told by an earlier talk in another browser.
   let elsewhere = -1;
 
@@ -109,6 +126,7 @@ function createTalkReplies(deps, sessionId) {
       let marked = false;
       let last = null;
       for (const message of messages) {
+        unseen.delete(message.request_id);
         groups.input(message);
         if (message.role === 'assistant') {
           last = message;
@@ -124,8 +142,27 @@ function createTalkReplies(deps, sessionId) {
         marked = false;
         last = null;
       }
+      open = groups.open();
     },
-    next: () => (queue.length ? {...queue[0], again: handed.has(queue[0].index)} : null),
+    // The handover due now, or null: {items, again}. `unsent` says a line of his has not reached the back yet.
+    next(unsent = false) {
+      const waits = unsent || open || unseen.size > 0;
+      if (!waits) heldSince = null;
+      if (!queue.length) return null;
+      const {him} = queue[0];
+      if (!him && waits) {
+        heldSince ??= deps.now();
+        if (deps.now() - heldSince < TALK_TRIAL_NEWS_HOLD_MS) return null;
+      }
+      const items = [queue[0]];
+      let chars = queue[0].text.length;
+      for (const item of queue.slice(1, TALK_TRIAL_HANDOVER_TEXTS)) {
+        chars += item.text.length;
+        if (item.him !== him || chars > TALK_TRIAL_HANDOVER_CHARS) break;
+        items.push(item);
+      }
+      return {items, again: handed.has(queue[0].index)};
+    },
     handed(index) {
       handed.add(index);
       save(handedKey, handed);
@@ -140,7 +177,11 @@ function createTalkReplies(deps, sessionId) {
       handed.delete(index);
       save(handedKey, handed);
     },
-    sending: (requestId) => sending.add(requestId),
+    sending(requestId, content) {
+      sending.add(requestId);
+      if (/^User: /m.test(content)) unseen.add(requestId);
+    },
+    refused: (requestId) => unseen.delete(requestId),
     sent(requestId) {
       try {
         deps.storage?.setItem(lineKey, requestId);

@@ -107,11 +107,11 @@ test('only a finished turn after the newest talk message is told, and `-` is not
   messages = [...messages, separator(7)];
   // The talk ends before it was told: the next start finds it again.
   await first.poll();
-  assert.equal(first.next().text, 'still running');
+  assert.equal(first.next().items[0].text, 'still running');
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
-  assert.equal(second.next().text, 'still running');
-  second.told(second.next().index);
+  assert.equal(second.next().items[0].text, 'still running');
+  second.told(second.next().items[0].index);
   assert.equal(second.next(), null);
   messages = [...messages, talk(8)];
   const third = context.createTalkReplies(deps, 's');
@@ -138,8 +138,8 @@ test('a talk line that joins a turn mid-answer does not lose the first answer', 
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, answer);
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, answer);
+  replies.told(replies.next().items[0].index);
   assert.equal(replies.next(), null);
 });
 
@@ -154,10 +154,10 @@ test('two answers of one turn are told in order', async () => {
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, 'first answer');
-  replies.told(replies.next().index);
-  assert.equal(replies.next().text, 'second answer');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, 'first answer');
+  replies.told(replies.next().items[0].index);
+  assert.equal(replies.next().items[0].text, 'second answer');
+  replies.told(replies.next().items[0].index);
   assert.equal(replies.next(), null);
 });
 
@@ -173,8 +173,8 @@ test('a text before a tool call with a talk line after it is not told', async ()
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, 'the answer');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, 'the answer');
+  replies.told(replies.next().items[0].index);
   assert.equal(replies.next(), null);
 });
 
@@ -201,8 +201,8 @@ test('a talk that opens after such a turn tells what it missed', async () => {
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, 'missed one');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, 'missed one');
+  replies.told(replies.next().items[0].index);
   assert.equal(replies.next(), null);
 });
 
@@ -216,15 +216,15 @@ test('a marked answer is told at its mark, before its turn closes and before lat
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, first, 'the first answer is told before question 2 exists');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, first, 'the first answer is told before question 2 exists');
+  replies.told(replies.next().items[0].index);
   messages = [...messages, talk(40), talk(43)];
   await replies.poll();
   assert.equal(replies.next(), null);
   messages = [...messages, answered(second, 50)];
   await replies.poll();
-  assert.equal(replies.next().text, second, 'the second answer is told before the turn closes');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, second, 'the second answer is told before the turn closes');
+  replies.told(replies.next().items[0].index);
   messages = [talk(19), talk(21), answered(first, 24), answered(second, 50), answered('-', 63), separator(67),
     talk(40), talk(43)];
   await replies.poll();
@@ -238,8 +238,8 @@ test('a told answer stays told while later work moves its message in a running t
   const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
   const first = load().createTalkReplies(deps, 's');
   await first.poll();
-  assert.equal(first.next().text, 'the answer');
-  first.told(first.next().index);
+  assert.equal(first.next().items[0].text, 'the answer');
+  first.told(first.next().items[0].index);
   // A tool call with no text joins the same message and gives it that call's index.
   messages = [talk(19), {...at(31), tools: [{name: 'Bash'}]}];
   await first.poll();
@@ -260,7 +260,7 @@ test('a mark that lands by a later update of a shown message is still told', asy
   assert.equal(replies.next(), null, 'no mark yet: the running turn gives nothing');
   messages = [talk(1), {...shown, answer: 'the answer'}];
   await replies.poll();
-  assert.equal(replies.next().text, 'the answer');
+  assert.equal(replies.next().items[0].text, 'the answer');
 });
 
 test('an unmarked text of a running turn is not told', async () => {
@@ -290,8 +290,8 @@ test('a closed turn with no mark still tells its last text', async () => {
   const deps = {fetchFn: async () => json({messages, has_more: false})};
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
-  assert.equal(replies.next().text, 'the whole answer');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, 'the whole answer');
+  replies.told(replies.next().items[0].index);
   assert.equal(replies.next(), null);
 });
 
@@ -303,12 +303,12 @@ test('a reload recovers only the unheard answer even when both answers have the 
   deps.storage.setItem('charliebot-talk-trial-line-s', 'own');
   const first = load().createTalkReplies(deps, 's');
   await first.poll();
-  assert.equal(first.next().index, 24);
-  first.told(first.next().index);
+  assert.equal(first.next().items[0].index, 24);
+  first.told(first.next().items[0].index);
   const second = load().createTalkReplies(deps, 's');
   await second.poll();
-  assert.equal(second.next().index, 50);
-  second.told(second.next().index);
+  assert.equal(second.next().items[0].index, 50);
+  second.told(second.next().items[0].index);
   await second.poll();
   assert.equal(second.next(), null);
 });
@@ -320,8 +320,8 @@ test('a last text told in one talk is not told again in the next', async () => {
   const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
   const first = context.createTalkReplies(deps, 's');
   await first.poll();
-  assert.equal(first.next().text, 'the answer');
-  first.told(first.next().index);
+  assert.equal(first.next().items[0].text, 'the answer');
+  first.told(first.next().items[0].index);
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
   assert.equal(second.next(), null, 'the next talk does not repeat it');
@@ -339,7 +339,7 @@ test('an answer finished while the talk was closed is told at the next start', a
   messages = [talk(1), answered('the late answer', 5)];
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
-  assert.equal(second.next().text, 'the late answer');
+  assert.equal(second.next().items[0].text, 'the late answer');
 });
 
 test('over the front only loud speech of 0.4 s stops it, and its first sound is kept', () => {
@@ -1127,8 +1127,7 @@ function sharedSession() {
         return json({});
       },
       openSocket: () => (socket = {close() {}, send: (frame) => {
-        const text = messages.find((m) => m.answer && frame.includes(m.answer))?.answer;
-        if (text) pending.push(text);
+        pending.push(...messages.filter((m) => m.answer && frame.includes(m.answer)).map((m) => m.answer));
       }}),
       relayUrl: (path) => path,
       mic: {start: async () => {}, stop: () => {}},
@@ -1214,8 +1213,8 @@ test('a browser that refuses its record says only what finished after the newest
   const replies = context.createTalkReplies(deps, 's');
   replies.sent('line');
   await replies.poll();
-  assert.equal(replies.next().text, 'new');
-  replies.told(replies.next().index);
+  assert.equal(replies.next().items[0].text, 'new');
+  replies.told(replies.next().items[0].index);
   await replies.poll();
   assert.equal(replies.next(), null);
 });
@@ -1367,9 +1366,11 @@ const news = (index) => ({role: 'agent_message', content: 'Waiting on the user: 
 // The texts a browser would tell now, in order.
 function tellAll(replies) {
   const texts = [];
-  for (let item = replies.next(); item; item = replies.next()) {
-    texts.push(item.text);
-    replies.told(item.index);
+  for (let handover = replies.next(); handover; handover = replies.next()) {
+    for (const item of handover.items) {
+      texts.push(item.text);
+      replies.told(item.index);
+    }
   }
   return texts;
 }
@@ -1387,9 +1388,9 @@ test('his answers go before older news, in their own order, and news that arrive
   messages = [...messages, said(7, 'User: and the cactus'), answered('cactus answer', 8), separator(9),
     news(10), answered('later news', 11), separator(12)];
   await first.poll();
-  assert.equal(first.next().text, 'fern answer');
+  assert.equal(first.next().items[0].text, 'fern answer');
   // A reload in the middle keeps the order and tells nothing twice.
-  first.told(first.next().index);
+  first.told(first.next().items[0].index);
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
   assert.deepEqual(tellAll(second), ['cactus answer', 'parcel news', 'later news']);
@@ -1537,4 +1538,130 @@ test('a result answered with the skip word is told again once, then left', async
     await rig.tick();
   }
   assert.equal(rig.results.length, 2);
+});
+
+// A talk whose front has the handovers in `handed`. `pass` lets time go by in ticks of 0.5 s, `say` serves a complete
+// telling and `answer` adds a finished answer of the back to the session.
+async function handoverRig(messages = [separator(1)]) {
+  const rig = trialRig(messages);
+  await rig.start();
+  const handed = [];
+  const send = rig.sockets[0].send;
+  rig.sockets[0].send = (frame) => {
+    const text = JSON.parse(frame).realtimeInput?.text;
+    if (text) handed.push(text.split('\n').map((line) => line.replace(/^\[回音\](（[^）]*）)?/, '')));
+    send(frame);
+  };
+  const pass = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      rig.hear(0.002, 5);
+      await rig.tick();
+    }
+  };
+  let index = messages.length;
+  const add = (...added) => messages.push(...added.map((message) => ({...message, event_index: ++index})));
+  // The talk's first read of the session, before anything a test adds.
+  await pass(500);
+  return {rig, handed, pass, add,
+    answer: (text) => add(answered(text), separator()),
+    say: async () => {
+      frontTurn(rig, ['done.']);
+      await pass(1500);
+    }};
+}
+
+test('a text and its correction are handed over together, and a cut handover is told again with nothing lost', async () => {
+  const {rig, handed, pass, add, answer, say} = await handoverRig();
+  add(news(), answered('call volume'), answered('no, the media volume'), answered('the run finished'), separator());
+  await pass(1500);
+  const all = ['call volume', 'no, the media volume', 'the run finished'];
+  assert.deepEqual(handed, [all]);
+  // Cut after most of its telling: the later texts may not have been reached.
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  rig.serve({outputTranscription: {text: 'first, '}});
+  answer('a later answer');
+  await pass(1500);
+  rig.serve({interrupted: true});
+  await pass(1500);
+  assert.deepEqual(handed[1], [...all, 'a later answer']);
+  await say();
+  await pass(5000);
+  assert.equal(handed.length, 2, 'nothing is told again after it was heard');
+});
+
+test('a handover that fails twice gives up its oldest text only', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  add(news(), answered('one'), answered('two'), answered('three'), separator());
+  await pass(1500);
+  for (let i = 0; i < 3; i++) {
+    frontTurn(rig, ['略过']);
+    await pass(2000);
+  }
+  const all = ['one', 'two', 'three'];
+  assert.deepEqual(handed, [all, all, ['two', 'three'], ['two', 'three']]);
+});
+
+test('a handover that is cut again and again gives up one text for two cuts of it as the oldest', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  add(news(), answered('one'), answered('two'), answered('three'), separator());
+  await pass(1500);
+  for (let i = 0; i < 3; i++) {
+    rig.serve(rig.audio(rig.pcm(0.1)));
+    rig.serve({outputTranscription: {text: 'first, '}});
+    rig.serve({interrupted: true});
+    rig.serve({turnComplete: true});
+    await pass(2000);
+  }
+  const all = ['one', 'two', 'three'];
+  assert.deepEqual(handed, [all, all, ['two', 'three'], ['two', 'three']]);
+});
+
+test('answers and news go in separate handovers, and a long queue in several', async () => {
+  const {handed, pass, add, say} = await handoverRig();
+  add(news(), ...['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9'].map((text) => answered(text)), separator(),
+    said(0, 'User: water the fern'), answered('fern'), separator());
+  await pass(1500);
+  await say();
+  await say();
+  await say();
+  assert.deepEqual(handed, [['fern'], ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8'], ['n9']]);
+});
+
+for (const [name, end, waits] of [
+  ['is freed when the turn ends with `-`', (add) => add(answered('-'), separator()), 3000],
+  ['is freed at 40 s', () => {}, 40000],
+]) {
+  test(`news waits while his line is open and ${name}`, async () => {
+    const {handed, pass, add} = await handoverRig();
+    // A running turn answers the news, and his line waits for the next one.
+    add(news(), answered('old news'), said(0, 'User: is the fern watered'));
+    await pass(waits - 2000);
+    assert.deepEqual(handed, []);
+    add(separator());
+    end(add);
+    await pass(4000);
+    assert.deepEqual(handed, [['old news']]);
+  });
+}
+
+test('an answer to him is told at once while news is held for another line of his', async () => {
+  const {handed, pass, add} = await handoverRig();
+  add(said(0, 'User: and the cactus'), answered('cactus answer'), said(0, 'User: and the fern'), answered('-'));
+  await pass(1500);
+  assert.deepEqual(handed, [['cactus answer']]);
+});
+
+test('a line of his that has not reached the back holds news', async () => {
+  const messages = [separator(1)];
+  const {rig, handed, pass, add} = await handoverRig(messages);
+  rig.hear(0.002, 10);
+  rig.hear(0.2, 10);
+  rig.hear(0.002, 10);
+  rig.serve({inputTranscription: {text: 'is the fern watered'}});
+  frontTurn(rig, ['let me ask.']);
+  add(news(), answered('old news'), separator());
+  await pass(10000);
+  assert.deepEqual(handed, []);
+  await pass(32000);
+  assert.deepEqual(handed, [['old news']]);
 });

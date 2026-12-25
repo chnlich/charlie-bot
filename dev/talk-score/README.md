@@ -30,7 +30,10 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v20`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v21`, the transcription hints and the invented open-session status they run against.
+- `handover.mjs` — how many of the back's texts, handed over together, the front tells whole. Its conversations are
+  voice conversations. With `prompts/talk_front.md` as of 2026-12-25 it told 8 texts, 745 characters, whole in every
+  run, the largest handover tried; the page's limit is that.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -38,8 +41,8 @@ none of them.
 - `barge.mjs` — speaking over the front: the microphone holds the front's echo and room or car noise while his clip
   starts, and the page's own ears and pause cut decide what goes to the voice service; `--base <commit>` runs that
   commit's ears beside them. Its offline pass (`--offline`, free) checks that a cough, a click or the echo alone does
-  not stop the front; the rest are transcription calls. At an echo of 0.01 RMS a short opener (「行，」「不，」) stays; at
-  0.025, the loudest the page's echo gate allows for, the front's own words can reach the transcript with his.
+  not stop the front; the rest are transcription calls. At an echo of 0.021 RMS a short opener (「行，」「不，」) stays; at
+  0.053, the loudest the page's echo gate allows for, the front's own words can reach the transcript with his.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
   `judge` call class (the same model family the talk back session runs), with `prompts/talk_session.md`, an
   invented goal and the probe frame as the system prompt.
@@ -112,6 +115,10 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   them, and a result right after them, to be told whole.
 - `v20` — requests about the talk's loudness, the page's text size and opening a session, then lines that are for the
   front though they sound like thinking aloud. `score.mjs` prints outcome 6 as four counts.
+- `v21` — what the front does itself (counting, a sum, a translation, a knowledge question and its follow-up, an idea),
+  a note to keep, a question about today's weather, one about a booking of his, and a text handed over together with its
+  correction. `score.mjs` prints what it handed to the back though it can do it, what it did itself, what it answered
+  though that needs data, and the corrected text told.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

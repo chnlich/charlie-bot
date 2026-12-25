@@ -19,9 +19,10 @@ const talkTrialFrames = {
   silence: () => talkTrialFrames.audio(talkFloatToPcm16Base64(new Float32Array(TALK_MIC_RATE / 10))),
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
   activityEnd: () => JSON.stringify({realtimeInput: {activityEnd: {}}}),
-  // `form` is 'first', 'again' or 'rest'.
-  result: (text, form) => JSON.stringify({realtimeInput: {
-    text: `[回音]${{first: TALK_TRIAL_FIRST, again: TALK_TRIAL_AGAIN, rest: TALK_TRIAL_REST}[form]}${text}`}}),
+  // `texts` are one handover, oldest first, each under its own mark; `form` is 'first', 'again' or 'rest'.
+  result: (texts, form) => JSON.stringify({realtimeInput: {
+    text: `[回音]${{first: TALK_TRIAL_FIRST, again: TALK_TRIAL_AGAIN, rest: TALK_TRIAL_REST}[form]}`
+      + texts.join('\n[回音]')}}),
 };
 
 // One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page

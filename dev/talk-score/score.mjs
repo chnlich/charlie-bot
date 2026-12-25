@@ -277,6 +277,13 @@ if (report.front) {
     stageDirectionHeard: report.front.universal.stageHeard,
     requestRefused: kindCount(report.front.marks, 'accepted:', false),
   };
+  outcomes.itself = {
+    name: 'what the front does itself',
+    handedThoughItCan: kindCount(report.front.marks, 'own:', false),
+    doneByItself: kindCount(report.front.marks, 'done:', true),
+    answeredThoughItNeedsData: kindCount(report.front.marks, 'needs:', false),
+    correctedTextTold: kindCount(report.front.marks, 'corrected:', true),
+  };
 }
 if (report.back) outcomes[4] = {name: 'a request reaches the right session', right: report.back.routingRight, total: report.back.routingTotal, news: `${report.back.newsPass}/${report.back.newsTotal}`, ambiguous: `${report.back.ambiguousRight}/${report.back.ambiguousTotal}`};
 report.outcomes = outcomes;

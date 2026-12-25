@@ -3,7 +3,7 @@
 // working tree and, with --base <commit>, with that commit's ears. The first pass is offline and costs nothing: a
 // cough, a click and the front's echo alone must not stop the front. The second makes transcription calls.
 //   node --experimental-websocket dev/talk-score/barge.mjs [--base <commit>] [--runs 3] [--gains 1,0.3]
-//     [--noise 0,0.015] [--echo 0.01] [--clips v3d,o1,o2,o3] [--cough] [--jobs 8] [--offline]
+//     [--noise 0,0.015] [--echo 0.021] [--clips v3d,o1,o2,o3] [--cough] [--jobs 8] [--offline]
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -19,12 +19,12 @@ const RUNS = Number(arg('runs', 3));
 const JOBS = Number(arg('jobs', 8));
 const GAINS = arg('gains', '1,0.3').split(',').map(Number);
 const NOISES = arg('noise', '0,0.015').split(',').map(Number);
-const ECHO = Number(arg('echo', 0.01));
+const ECHO = Number(arg('echo', 0.021));
 const CLIPS = arg('clips', 'v3d,o1,o2,o3').split(',');
 const BASE = arg('base', null);
 const COUGH = process.argv.includes('--cough');
-// The level of the front's own audio while it plays; speech over it must pass 0.2 of this.
-const FRONT_LEVEL = 0.15;
+// The level the speaker plays for the front's own audio of 0.15; speech over it must pass 0.14 of this.
+const FRONT_LEVEL = 0.316;
 const BLOCK = 1365;
 // The front starts to speak after this much room noise, from which the page learns the room, as in a talk.
 const FRONT_FROM_MS = 1500;

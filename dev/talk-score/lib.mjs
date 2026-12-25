@@ -459,9 +459,9 @@ export class VoiceSession {
     return this.say(pcm, {...opts, clip: name});
   }
 
-  // A result the back would hand the front, as the page sends it; `form` is one talkTrialFrames.result takes.
-  result(text, form = 'first') {
-    this.send(JSON.parse(talkTrialFrames.result(text, form)));
+  // Results the back would hand the front together, as the page sends them; `form` is one talkTrialFrames.result takes.
+  result(texts, form = 'first') {
+    this.send(JSON.parse(talkTrialFrames.result([texts].flat(), form)));
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

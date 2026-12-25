@@ -9,8 +9,8 @@ const TALK_TRIAL_RETRY_MAX_MS = 10000;
 // Reopening a talk in this page transfers the session’s pending lines to the new outbox.
 const talkNewestOutbox = new WeakMap();
 
-// `deps`: storage (getItem/setItem), fetchFn, sleep(ms), now(), random(), onRefused(error),
-// onSending(requestId), onSent(requestId).
+// `deps`: storage (getItem/setItem), fetchFn, sleep(ms), now(), random(), onRefused(error, requestId),
+// onSending(requestId, content), onSent(requestId).
 function createTalkOutbox(deps, sessionId) {
   const key = `charliebot-talk-trial-outbox-${sessionId}`;
   let state = JSON.parse(deps.storage.getItem(key) || 'null') || {lines: [], batch: null};
@@ -25,7 +25,7 @@ function createTalkOutbox(deps, sessionId) {
   const persist = () => deps.storage.setItem(key, JSON.stringify(state));
 
   async function deliver() {
-    deps.onSending(state.batch.requestId);
+    deps.onSending(state.batch.requestId, state.batch.content);
     for (let attempt = 1; ; attempt++) {
       let response = null;
       try {
@@ -40,7 +40,7 @@ function createTalkOutbox(deps, sessionId) {
       if (!current()) return;
       if (response && response.status < 500) {
         if (response.ok) deps.onSent(state.batch.requestId);
-        else deps.onRefused(new Error(`HTTP ${response.status}`));
+        else deps.onRefused(new Error(`HTTP ${response.status}`), state.batch.requestId);
         state.batch = null;
         persist();
         return;
@@ -86,5 +86,7 @@ function createTalkOutbox(deps, sessionId) {
       if (current()) await flush();
     },
     flush,
+    // Whether a line of the person's is still on the phone.
+    holdsHis: () => [state.batch?.content ?? '', ...state.lines].some((text) => /^User: /m.test(text)),
   };
 }

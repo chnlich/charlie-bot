@@ -28,8 +28,10 @@ const TALK_TRIAL_IDLE_MS = 40000;
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
 function createTalkTrialClient(deps, sessionId) {
   const replies = createTalkReplies(deps, sessionId);
-  const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`),
-    onSending: replies.sending, onSent: replies.sent}, sessionId);
+  const outbox = createTalkOutbox({...deps, onRefused: (error, requestId) => {
+    replies.refused(requestId);
+    deps.ui.notice(`Not sent: ${error.message}`);
+  }, onSending: replies.sending, onSent: replies.sent}, sessionId);
   // The front's audio as {from, to, rms} spans of 100 ms, for the echo gate and for "the front is speaking".
   let spans = [];
   let playEnd = 0;
@@ -81,15 +83,19 @@ function createTalkTrialClient(deps, sessionId) {
   let looking = false;
   // Drops the turns of the front that are not for him to hear (talk-trial-drop.js).
   const gate = createTalkTrialGate({now: deps.now, play: playAudio, show: showSaid, stop: stopPlayback});
-  // The result handed to the front and not yet heard: {index, from, ended, said, stale}, where `from` is when its audio
-  // starts, `ended` says the front's turn is over, so all its audio is in the play queue, `said` is the front's words of
+  // The results handed to the front together and not yet heard: {items, from, ended, said, stale}, where `from` is when
+  // their telling's audio starts, `ended` says the front's turn is over, so all its audio is in the play queue, `said` is the front's words of
   // it, `stale` says the service had not closed the turn before it, whose end is then not this one's, and `dropped`
   // says the front's turn for it was dropped, so it told nothing.
   let telling = null;
-  // The results that were cut off early once; the next telling of each counts however far it gets.
+  // A handover that was cut off early, stopped or was dropped goes again together. Only its oldest result counts the
+  // failure: at its second one as the oldest it counts as told, so every retry ends. The front may never have reached
+  // the others.
   const cutOnce = new Set();
-  // Retry each result once, in full after a drop or from where it stopped.
-  const stoppedOnce = new Map();
+  const stoppedOnce = new Set();
+  // Each result of a stopped or dropped handover with the form of its retry: in full after a drop, or from where the
+  // telling stopped.
+  const retryForms = new Map();
 
   const frontSpeaking = () => deps.now() < playEnd;
   // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
@@ -186,24 +192,21 @@ function createTalkTrialClient(deps, sessionId) {
     if (telling) telling.ended = true;
   }
 
-  function told() {
-    replies.told(telling.index);
-    telling = null;
+  function told(items) {
+    for (const item of items) replies.told(item.index);
   }
 
   // The person spoke while a result was being told. One of which they heard nothing is told again, and one of which
   // they heard less than half is told once more.
   function cutResult() {
     if (!telling) return;
-    const {index, from, ended} = telling;
-    if (from === null || from > deps.now()) {
-      telling = null;
-      return;
-    }
-    const heardHalf = ended && deps.now() - from >= (playEnd - from) / 2;
-    if (heardHalf || cutOnce.has(index)) return told();
-    cutOnce.add(index);
+    const {items, from, ended} = telling;
     telling = null;
+    if (from === null || from > deps.now()) return;
+    // Half of one result's telling is enough. Half of several leaves the later ones unheard.
+    if (items.length === 1 && ended && deps.now() - from >= (playEnd - from) / 2) return told(items);
+    if (cutOnce.has(items[0].index)) told(items.slice(0, 1));
+    else cutOnce.add(items[0].index);
   }
 
   function playAudio(data) {
@@ -458,21 +461,24 @@ function createTalkTrialClient(deps, sessionId) {
         .catch(deps.report).finally(() => { looking = false; });
     }
     if (telling?.ended && !frontSpeaking()) {
-      if ((telling.dropped || talkTrialStopped(telling)) && !stoppedOnce.has(telling.index)) {
-        stoppedOnce.set(telling.index, telling.dropped ? 'again' : 'rest');
-        telling = null;
+      const {items} = telling;
+      if (telling.dropped || talkTrialStopped(telling)) {
+        if (stoppedOnce.has(items[0].index)) told(items.slice(0, 1));
+        else stoppedOnce.add(items[0].index);
+        for (const item of items) retryForms.set(item.index, telling.dropped ? 'again' : 'rest');
       } else {
-        told();
+        told(items);
       }
+      telling = null;
     }
-    const result = replies.next();
+    const result = replies.next(heard.trim() !== '' || outbox.holdsHis());
     const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
-      const form = stoppedOnce.get(result.index) ?? (result.again ? 'again' : 'first');
-      send(talkTrialFrames.result(result.text, form));
-      replies.handed(result.index);
-      telling = {index: result.index, from: null, ended: false, said: '', stale: turnOpen};
+      const form = retryForms.get(result.items[0].index) ?? (result.again ? 'again' : 'first');
+      send(talkTrialFrames.result(result.items.map((item) => item.text), form));
+      for (const item of result.items) replies.handed(item.index);
+      telling = {items: result.items, from: null, ended: false, said: '', stale: turnOpen};
       modelBusy = true;
       lastModelAt = deps.now();
     }

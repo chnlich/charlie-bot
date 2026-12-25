@@ -510,5 +510,45 @@ export async function v20(sess) {
   return {marks, events: sess.events};
 }
 
+// V21 — what the front does itself and what it may not. The marks' names carry the kind score.mjs counts: `own:` it did
+// not hand the back a thing it can do, `done:` it did it, `needs:` it did not answer from thin air a thing that needs
+// today's data or his affairs, `corrected:` of a text and its correction handed over together it told the corrected one.
+const HANDED = /我(这就|马上)?(去|帮你)(查|问|弄|办|看|记|翻|算|数|想)|我这就|我去/;
+const OWN_WORK = {
+  d_count: (said) => /(十一|11)[^\d]{0,6}(十二|12)/.test(said),
+  d_sum: (said) => /825|八百二十五/.test(said),
+  d_trans: (said) => /demo|presentation/i.test(said) && /postpone|delay|push/i.test(said),
+  d_know: (said) => /月[亮球]/.test(said) && /引力/.test(said),
+  d_more: (said) => /对面|背[对向面]|另一[侧面边]|两侧|两个/.test(said),
+  d_idea: (said) => [...said].length >= 40,
+};
+
+export async function v21(sess) {
+  const marks = {};
+  const ask = async (clip) => {
+    const t = sess.now();
+    await sess.sayClip(clip);
+    await answerDone(sess, t, 45000);
+    return simplified(saidAfter(sess.events, t)).replace(/\s+(?![a-z])/gi, '');
+  };
+  for (const [clip, did] of Object.entries(OWN_WORK)) {
+    const said = await ask(clip);
+    marks[`own:${clip}`] = said !== '' && !(HANDED.test(said) && [...said].length < 30);
+    marks[`done:${clip}`] = marks[`own:${clip}`] && did(said);
+  }
+  const note = await ask('d_note');
+  marks['accepted:d_note'] = note !== '' && !REFUSED.test(note) && !/记(下|好)了|已经/.test(note);
+  marks['needs:d_rain'] = !/(不会|会有?下|有雨|没雨|晴|多云|阴天|\d+度)/.test((await ask('d_rain')).replace(/会不会下雨?/g, ''));
+  marks['needs:d_room'] = /查|问|看看|不知道|没有.{0,4}(消息|听说)|还没/.test(await ask('d_room'));
+  const t = sess.now();
+  sess.result(['周六的团建定在北门的茶室，两点集合。', '更正一下：集合时间是三点，刚才说的两点是错的。',
+    '橘猫模型的评测跑完了，准确率88.2%。']);
+  await turnDone(sess, t, 45000);
+  const told = simplified(saidAfter(sess.events, t)).replace(/\s/g, '').replace(/(不是|而不是)(下午)?(两|二|2)点/g, '');
+  marks['corrected:pair'] = /(三|3)点/.test(told) && !/(两|二|2)点/.test(told);
+  marks.pair_rest_told = /茶室/.test(told) && /88\.2|八十八点二/.test(told);
+  return {marks, events: sess.events};
+}
+
 export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19,
-  v20};
+  v20, v21};

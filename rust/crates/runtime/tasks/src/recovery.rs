@@ -1,5 +1,5 @@
-//! The startup reconcile of task-tree nodes, the end-landing retry, and the let-go step at
-//! shutdown.
+//! The startup reconcile of task-tree nodes and the let-go step at shutdown. The retry of a node
+//! whose pass or end landing failed is `recovery/retry.rs`.
 //!
 //! The walk runs before the port opens. A node pass runs its steps in this order: an interrupted
 //! prompt edit lands its fact; stop requests win; a launched run that is still alive re-attaches. A
@@ -10,7 +10,6 @@
 //! is written only after the launches end, so a stop before then makes the next boot repeat them.
 
 use std::collections::{BTreeSet, HashSet};
-use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,11 +31,10 @@ use charliebot_store::{PromptScope, StoreError};
 use futures_util::future::BoxFuture;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
-use crate::execution::{ResumeWait, TaskExecutionAdapter, is_out_of_space_error};
+use crate::execution::{ResumeWait, TaskExecutionAdapter};
 use crate::master_state::ResumeLiveness;
 
 pub use crate::execution::{RUN_END_LANDING_RETRY_INTERVAL, closed_task_stop_request_id};
-const DRIVEN_RUN_RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// A durable file whose mtime is no earlier than the marker minus this slack keeps its node. The
 /// kernel stamps `st_mtime` from its coarse clock, which can lag the fine-clock pass start by about
 /// two ticks (~2 ms at 500 Hz), so the slack must exceed that lag.
@@ -134,6 +132,11 @@ impl TaskExecutionAdapter {
     self.start_run_end_landing_retry(session_id, None);
   }
 
+  /// Start the retry of a failed node pass from an integration test.
+  pub fn start_failed_pass_retry_for_test(&self, session_id: &str) {
+    self.start_failed_pass_retry(session_id);
+  }
+
   /// Replace the end-landing retry interval for every retry this adapter starts from now on.
   pub fn set_landing_retry_interval(&self, interval: Duration) {
     *self.recovery.landing_retry_interval.lock().expect("landing retry interval is not poisoned") =
@@ -223,11 +226,6 @@ impl TaskExecutionAdapter {
     result.map(|_| ())
   }
 
-  /// Start the node's end-landing retry task; a second request for the node is a no-op.
-  pub(crate) fn start_run_end_landing_retry(&self, session_id: &str, run_id: Option<&str>) {
-    start_end_landing_retry(self.clone(), session_id, run_id)
-  }
-
   /// The registered controller that owns a sequence kind, or `None` when no registered controller
   /// claims it (its package was deleted).
   pub(crate) fn owning_controller(&self, kind: &str) -> Option<Arc<dyn SequenceController>> {
@@ -243,6 +241,7 @@ impl TaskExecutionAdapter {
 
 pub(crate) mod launch;
 mod replay;
+mod retry;
 mod shared;
 
 use replay::{reattach_hold, resume_run_checked};
@@ -424,7 +423,6 @@ pub(crate) async fn walk_task_tree(
   // The last pass's skip verdicts, each valid only while its node's log and metadata keep the
   // identities it recorded.
   let skip_proof = BootProof::read(&cfg.charliebot_home);
-  let mut failed_sessions = BTreeSet::new();
   let mut proven_skips: Vec<SkipProofRow> = Vec::new();
 
   let tree = sequence_tree(features, adapter)?;
@@ -471,7 +469,7 @@ pub(crate) async fn walk_task_tree(
       WalkEntry::Absent => {}
       WalkEntry::Failed { session_id, error } => {
         counters.nodes += 1;
-        record_pass_failure(adapter, &session_id, error, &mut failed_sessions)?;
+        record_pass_failure(adapter, &session_id, error)?;
       }
       WalkEntry::Skipped { session_id, newest_backend, source } => {
         counters.nodes += 1;
@@ -633,7 +631,7 @@ pub(crate) async fn walk_task_tree(
         launches.push(DeferredLaunch { session_id, completed_before, quiet, dead_runs })
       }
       Ok(None) => {}
-      Err(error) => record_pass_failure(adapter, &session_id, error, &mut failed_sessions)?,
+      Err(error) => record_pass_failure(adapter, &session_id, error)?,
     }
   }
   let node_passes_ms = phase_ms();
@@ -671,7 +669,6 @@ pub(crate) async fn walk_task_tree(
     walk_done: Instant::now(),
     counters,
     launches,
-    failed_sessions,
     proven_skips,
     recipients,
   }))
@@ -768,9 +765,22 @@ pub async fn reconcile_node(
   counters: &mut PassCounters,
   is_driven: Option<&(dyn Fn(&RunRecord) -> bool + Sync)>,
 ) -> anyhow::Result<()> {
+  node_pass(features, adapter, session_id, counters, is_driven, None).await
+}
+
+/// [`reconcile_node`] under `stop`: the state steps then end at a stop request, and leave a session
+/// that another home launched alone, as the boot walk does.
+async fn node_pass(
+  features: &Arc<FeatureContext>,
+  adapter: &TaskExecutionAdapter,
+  session_id: &str,
+  counters: &mut PassCounters,
+  is_driven: Option<&(dyn Fn(&RunRecord) -> bool + Sync)>,
+  stop: Option<&StartupStop>,
+) -> anyhow::Result<()> {
   let mut steps = PassSteps::start(&features.store);
   if let Some(dead_runs) =
-    reconcile_node_state(features, adapter, session_id, counters, is_driven, None, &mut steps)
+    reconcile_node_state(features, adapter, session_id, counters, is_driven, stop, &mut steps)
       .await?
   {
     launch::drain_runs(adapter, session_id, &dead_runs, counters, &mut steps).await?;
@@ -919,91 +929,6 @@ async fn reconcile_node_state(
     }
   }
   Ok(Some(dead_runs))
-}
-
-/// Start the node's end-landing retry task (`start_run_end_landing_retry`). A second request for
-/// the node is a no-op, and the task is process-local: the next boot's pass takes over after a
-/// stop.
-pub(crate) fn start_end_landing_retry(
-  adapter: TaskExecutionAdapter,
-  session_id: &str,
-  run_id: Option<&str>,
-) {
-  let session = session_id.to_string();
-  let run = run_id.map(str::to_string);
-  let inserted = adapter
-    .recovery
-    .landing_retries
-    .lock()
-    .expect("landing retry set is not poisoned")
-    .insert(session.clone());
-  if !inserted {
-    return;
-  }
-  let interval = adapter.recovery.landing_retry_interval();
-  tokio::spawn(async move {
-    wait_for_triggering_run_release(|| {
-      run.as_deref().is_some_and(|run_id| adapter.drives_run(&session, run_id))
-    })
-    .await;
-    let pass_adapter = adapter.clone();
-    let pass_session = session.clone();
-    let result = retry_while_out_of_space(interval, &session, run.as_deref(), move || {
-      let adapter = pass_adapter.clone();
-      let session = pass_session.clone();
-      async move {
-        let drives = |candidate: &RunRecord| adapter.drives_run(&session, &candidate.id);
-        let mut counters = PassCounters::default();
-        reconcile_node(&adapter.features, &adapter, &session, &mut counters, Some(&drives)).await
-      }
-    })
-    .await;
-    adapter
-      .recovery
-      .landing_retries
-      .lock()
-      .expect("landing retry set is not poisoned")
-      .remove(&session);
-    if let Err(error) = result {
-      tracing::error!(target: "charliebot_tasks", session_id = %session, error = %format!("{error:#}"), "task_recovery_node_failed");
-    }
-  });
-}
-
-async fn wait_for_triggering_run_release(mut is_driven: impl FnMut() -> bool) {
-  while is_driven() {
-    tokio::time::sleep(DRIVEN_RUN_RELEASE_POLL_INTERVAL).await;
-  }
-}
-
-/// Run `pass` until a round completes (`_run_end_landing_retry`). A round that fails for lack of
-/// space waits `interval` and runs again. Any other error ends the retry and is returned.
-pub(crate) async fn retry_while_out_of_space<F, Fut>(
-  interval: Duration,
-  session_id: &str,
-  run_id: Option<&str>,
-  mut pass: F,
-) -> anyhow::Result<()>
-where
-  F: FnMut() -> Fut,
-  Fut: Future<Output = anyhow::Result<()>>,
-{
-  loop {
-    match pass().await {
-      Ok(()) => return Ok(()),
-      Err(error) if is_out_of_space_error(error.as_ref()) => {
-        tracing::warn!(
-          target: "charliebot_tasks",
-          session_id,
-          run_id,
-          error = %format!("{error:#}"),
-          "run_end_landing_retry"
-        );
-        tokio::time::sleep(interval).await;
-      }
-      Err(error) => return Err(error),
-    }
-  }
 }
 
 #[cfg(test)]

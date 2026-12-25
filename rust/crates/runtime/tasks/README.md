@@ -193,7 +193,8 @@ task. It then cancels the queue's consumers: a turn whose record is durable deta
 - `recovery::replay::repair_end_metadata`
 - `recovery::let_go_step`
 - `TaskExecutionAdapter::let_go_launches`
-- `recovery::start_end_landing_retry`, `retry_while_out_of_space`, `RUN_END_LANDING_RETRY_INTERVAL`
+- `TaskExecutionAdapter::start_run_end_landing_retry`, `start_failed_pass_retry` (private `recovery/retry.rs`),
+  `RUN_END_LANDING_RETRY_INTERVAL`
 
 The replay steps live in `recovery/replay.rs`, and the helpers that the node pass and the launches share live in
 `recovery/shared.rs`. `recovery/launch.rs` imports the names it uses and does not glob `recovery`, so the module graph

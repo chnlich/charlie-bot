@@ -26,8 +26,9 @@ impl TaskExecutionAdapter {
       .contains(session_id)
   }
 
-  /// Replace the set with the boot marker's at the start of a boot pass.
+  /// Replace the set with the boot marker's at the start of a boot pass, and empty the failed set the pass fills.
   pub(crate) fn replace_refused_nodes(&self, refused: BTreeSet<String>) {
+    self.recovery.failed_nodes.lock().expect("failed node set is not poisoned").clear();
     *self.recovery.refused_nodes.lock().expect("refused node set is not poisoned") = refused;
   }
 
@@ -81,15 +82,41 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
-  /// Write a finished boot pass's marker, with the refused set this process holds.
+  /// Write a finished boot pass's marker, with the failed and refused sets this process holds.
   pub(crate) fn write_pass_marker(
     &self,
     home: &Path,
     pass_started_at: UtcDateTime,
-    failed_sessions: &BTreeSet<String>,
   ) -> anyhow::Result<()> {
     let refused = self.recovery.refused_nodes.lock().expect("refused node set is not poisoned");
-    write_boot_recovery_marker(home, pass_started_at, failed_sessions, &refused)
+    let failed = self.recovery.failed_nodes.lock().expect("failed node set is not poisoned");
+    write_boot_recovery_marker(home, pass_started_at, &failed, &refused)
+  }
+
+  /// Record a failed node pass for the next boot.
+  pub(crate) fn mark_failed_node(&self, session_id: &str) {
+    let mut failed = self.recovery.failed_nodes.lock().expect("failed node set is not poisoned");
+    failed.insert(session_id.to_string());
+  }
+
+  /// Drop a node whose retry succeeded from the failed set, and from the marker on disk when it names it.
+  pub(crate) fn clear_failed_node(&self, session_id: &str) -> anyhow::Result<()> {
+    // The refused set's lock serializes every marker write.
+    let refused = self.recovery.refused_nodes.lock().expect("refused node set is not poisoned");
+    self.recovery.failed_nodes.lock().expect("failed node set is not poisoned").remove(session_id);
+    let cfg =
+      self.features.config.get().context("reading the configuration for the boot marker")?;
+    if let Some(mut marker) = read_boot_recovery_marker(&cfg.charliebot_home)?
+      && marker.failed_sessions.remove(session_id)
+    {
+      write_boot_recovery_marker(
+        &cfg.charliebot_home,
+        marker.pass_started_at,
+        &marker.failed_sessions,
+        &refused,
+      )?;
+    }
+    Ok(())
   }
 
   /// Record that a node's failure is an upstream refusal. A change is written through to the boot marker; a boot whose

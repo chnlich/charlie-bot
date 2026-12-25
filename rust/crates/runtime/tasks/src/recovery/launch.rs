@@ -7,7 +7,6 @@
 //! launches, leaves the marker unwritten, and the next boot repeats the pass as it does after a
 //! crash.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,7 +42,6 @@ pub(crate) struct PassTail {
   pub(crate) walk_done: Instant,
   pub(crate) counters: PassCounters,
   pub(crate) launches: Vec<DeferredLaunch>,
-  pub(crate) failed_sessions: BTreeSet<String>,
   pub(crate) proven_skips: Vec<SkipProofRow>,
   /// The report recipients that no node pass covers, scanned once the port is open.
   pub(crate) recipients: Vec<String>,
@@ -120,7 +118,6 @@ pub(crate) async fn run(
     walk_done,
     mut counters,
     launches,
-    mut failed_sessions,
     proven_skips,
     recipients,
   } = tail;
@@ -147,7 +144,7 @@ pub(crate) async fn run(
       .await;
       launch_steps.add(&timer.steps);
       if let Err(error) = result {
-        record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?;
+        record_pass_failure(adapter, &launch.session_id, error)?;
         continue;
       }
     }
@@ -176,7 +173,7 @@ pub(crate) async fn run(
     match has_waiting_work(adapter, &launch.session_id) {
       Ok(true) => waiting.push(launch),
       Ok(false) => history.push(launch),
-      Err(error) => record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?,
+      Err(error) => record_pass_failure(adapter, &launch.session_id, error)?,
     }
   }
   let mut quiet_wait_ms = 0;
@@ -213,7 +210,7 @@ pub(crate) async fn run(
     .await;
     launch_steps.add(&timer.steps);
     if let Err(error) = result {
-      record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?;
+      record_pass_failure(adapter, &launch.session_id, error)?;
     }
   }
   if stop.is_cancelled() {
@@ -221,9 +218,9 @@ pub(crate) async fn run(
   }
   let launch_ms = launch_started.elapsed().as_millis() as u64;
   // The marker advances for every node that the pass completed. A node that failed with another
-  // error stays in `failed_sessions`, so the next boot runs its full pass again. A refused node
+  // error stays in the failed set until a retry succeeds, so the next boot runs its full pass again. A refused node
   // stays in the refused set, which the next boot skips.
-  adapter.write_pass_marker(&home, started_at, &failed_sessions)?;
+  adapter.write_pass_marker(&home, started_at)?;
   match features.store.end_boot_lifecycle_pass() {
     Ok(carried) => {
       if let Err(error) = BootProof::write(&home, &proven_skips, &carried) {
@@ -384,21 +381,23 @@ async fn drain_dead_run(
 }
 
 /// Records one node's failed pass. An upstream refusal goes to the refused set, which the next boot
-/// skips; any other failure takes a full pass on the next boot. An out-of-space failure enters the
-/// end-landing retry.
+/// skips; any other failure takes a full pass on the next boot and is tried again while the server
+/// runs. An out-of-space failure is tried at once, as the end of a run out of space is.
 pub(crate) fn record_pass_failure(
   adapter: &TaskExecutionAdapter,
   session_id: &str,
   error: anyhow::Error,
-  failed_sessions: &mut BTreeSet<String>,
 ) -> anyhow::Result<()> {
   let text = format!("{error:#}");
   tracing::error!(target: "charliebot_tasks", session_id = %session_id, error = %text, "task_recovery_node_failed");
-  if !adapter.record_node_failure(session_id, &text)? {
-    failed_sessions.insert(session_id.to_string());
+  if adapter.record_node_failure(session_id, &text)? {
+    return Ok(());
   }
+  adapter.mark_failed_node(session_id);
   if is_out_of_space_error(error.as_ref()) {
     adapter.start_run_end_landing_retry(session_id, None);
+  } else {
+    adapter.start_failed_pass_retry(session_id);
   }
   Ok(())
 }

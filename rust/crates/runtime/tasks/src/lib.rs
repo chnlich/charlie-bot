@@ -104,6 +104,7 @@ mod reopen_catch_up;
 pub mod reply_rounds;
 mod report_excerpt;
 mod resume_refusal;
+mod resumed_inputs;
 pub mod review;
 mod review_overlap;
 mod review_supersession;

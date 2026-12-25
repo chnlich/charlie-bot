@@ -449,22 +449,17 @@ test('a reader mid-chat in Everything comes back to Everything at the same messa
   try {
     await page.evaluate(GATE_WARM);
     await page.evaluate(`setChatView('everything')`);
-    await untilPage(page, `Chat.activeTurnEngineFor(document.getElementById('messages')).captureReadingAnchor() !== null`,
-      'the Everything list to draw');
-    const held = await page.evaluate(`(() => {
-      const messages = document.getElementById('messages');
-      messages.scrollTop = Math.round((messages.scrollHeight - messages.clientHeight) * 0.35);
-      messages.dispatchEvent(new Event('scroll'));
-      const engine = Chat.activeTurnEngineFor(messages);
-      return {view: engine.view, anchor: engine.captureReadingAnchor()};
-    })()`);
-    assert.equal(held.view, 'everything');
-    assert.ok(held.anchor !== null);
-
+    const id = store.messages[5].id;
+    const row = `document.getElementById('messages').querySelector('[data-message-id="${id}"]')`;
+    await untilPage(page, `${row}?.offsetHeight > 0`, 'the Everything-only message to draw');
+    await page.evaluate(`${row}.scrollIntoView({block: 'start'})`);
+    // The row moves before the scroll handler releases the bottom pin.
+    const engine = "Chat.activeTurnEngineFor(document.getElementById('messages'))";
+    await untilPage(page, `${engine}.readingPlace().readingAnchor?.id === ${JSON.stringify(id)}`,
+      'the reader to reach the Everything-only message');
     await switchThroughMark(page, fixture.requests);
-    await untilPage(page, `(() => { const e = Chat.activeTurnEngineFor(document.getElementById('messages'));`
-      + ` const a = e.captureReadingAnchor(); return e.view === 'everything' && a !== null`
-      + ` && a.id === ${JSON.stringify(held.anchor.id)}; })()`, 'the Everything view and its place to restore');
+    await untilPage(page, `${engine}.view === 'everything' && `
+      + `${engine}.captureReadingAnchor()?.id === ${JSON.stringify(id)}`, 'the Everything view and its place to restore');
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
     fixture.server.close();

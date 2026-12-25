@@ -451,18 +451,22 @@
       // A genuine scroll re-declares the reading position by itself. A sticky
       // restore target from an earlier update must not fight it.
       this.pendingAnchor = null;
+      // A clamp moves the position up only as far as the new bottom. An upward move that ends above it is the
+      // reader's, even when the content also shrank since the engine last looked: the height recorded then can
+      // be a few pixels stale by the time the reader's scroll arrives.
+      const movedUp = prev != null && top < prev - 0.5;
+      const clamped = movedUp && (shrank || rangeClamp) && top >= max - 1;
       // The deferred follow yields to the reader: any genuine scroll event
       // clears it. The browser clamping an out-of-range position over shrunk
       // content is not the reader's motion and keeps it — the same ruling the
       // pin intent below applies.
-      if (!((shrank || rangeClamp) && prev != null && top < prev - 0.5)) this.followNextTurn = false;
+      if (!clamped) this.followNextTurn = false;
       // Pin intent follows the user's motion, not the 150px geometry band.
       // Any upward scroll stops the follow (a 100px wheel-up from the bottom
       // sits inside the band but is still reading). Only a downward scroll
-      // that reaches the band re-arms it. An upward event over shrunk content
-      // is the browser clamping an out-of-range position after an update —
-      // the reported mount-time unpin — and says nothing about the user's wheel.
-      if (prev != null && top < prev - 0.5 && !(shrank || rangeClamp)) {
+      // that reaches the band re-arms it. A clamp after an update — the reported
+      // mount-time unpin — says nothing about the user's wheel.
+      if (movedUp && !clamped) {
         this.pinnedIntent = false;
         if (typeof showScrollToBottom === 'function') showScrollToBottom();
       } else if (prev != null && top > prev + 0.5 && this.isPinned()) {

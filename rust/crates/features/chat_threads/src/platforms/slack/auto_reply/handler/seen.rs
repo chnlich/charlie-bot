@@ -1,4 +1,4 @@
-//! Mark open rows up to a week old when the operator posts an answer or reacts to a covered message.
+//! Mark open rows whose last covered message is up to a week old when the operator posts an answer or reacts to a covered message.
 //! After the search answers are marked, each run takes one turn from the session's in-memory queue.
 //! A turn reads one paged history or thread. With no open rows there is no conversation read.
 //! A restart begins a fresh round.
@@ -18,7 +18,8 @@ use super::log::{self, Key, Log, Outcome, Record};
 use super::place;
 use super::posts;
 
-/// A row is looked at for this many seconds after its record time.
+/// A row is looked at for this many seconds after its last covered message. A thread row's record time is its thread's
+/// root, which can be older by any amount.
 const SEEN_WITHIN_SECS: i64 = 7 * 24 * 3600;
 
 /// Marks each open row the operator has answered, and returns one news line per mark written.
@@ -64,7 +65,7 @@ fn open_records(log: &Log, now: SlackTs) -> Vec<&Record> {
     .filter(|record| {
       is_open(log, record)
         && !log.is_seen(&record.key())
-        && now.secs_since(record.ts) <= SEEN_WITHIN_SECS
+        && now.secs_since(record.last()) <= SEEN_WITHIN_SECS
     })
     .collect()
 }

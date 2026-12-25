@@ -2,18 +2,21 @@
 //! after the message the reply answers. An operator's post counts whether a person or an automatic reply wrote it. A
 //! post that only @-mentions the CharlieBot bot is an instruction to the bot, so it does not count.
 //!
-//! The conversation of a thread reply is its thread, and in a direct message or group direct message the top level from
-//! the answered message on too. The conversation of a top-level reply is the top level from the answered message on, the
-//! thread of the answered message, and the threads of the later top-level messages of its writer.
+//! The conversation of a top-level reply is the top level from the answered message on, the thread of the answered
+//! message, and the sibling threads: those of the writer's earlier top-level messages in the burst that holds the answered
+//! message (`auto_reply::burst_read`), and of the writer's later top-level messages. The conversation of a thread reply
+//! is its thread. In a direct message or group direct message it also holds the top level from the answered message on,
+//! and the sibling threads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use charliebot_services::draft::{AnswerVerdict, Held, OperatorPost};
 use chrono::Utc;
 use serde_json::Value;
 
-use super::auto_reply::message;
+use super::auto_reply::burst_read;
+use super::auto_reply::message::{self, MessageRef};
 use super::auto_reply::reader::SlackReader;
 use super::auto_reply::ts::SlackTs;
 
@@ -33,20 +36,36 @@ pub async fn check(
   let (in_conversation, messages) = match thread {
     Some(root) => {
       let mut messages = reader.thread(channel, root).await?;
-      let found = find(&messages, answered)?.is_some();
-      if found && is_direct(reader, channel).await? {
-        messages.extend(reader.history(channel, answered, now()).await?);
+      let asked = find(&messages, answered)?.cloned();
+      if let Some(asked) = &asked
+        && is_direct(reader, channel).await?
+      {
+        let top = reader.history(channel, answered, now()).await?;
+        let reference = MessageRef {
+          channel: channel.to_string(),
+          ts: answered,
+          thread_ts: (root != answered).then_some(root),
+        };
+        let mut others = sibling_threads(reader, &reference, asked, &top, true).await?;
+        others.remove(&root);
+        messages.extend(top);
+        for other in others {
+          messages.extend(reader.thread(channel, other).await?);
+        }
       }
-      (found, messages)
+      (asked.is_some(), messages)
     }
     None => {
       let top = reader.history(channel, answered, now()).await?;
       let asked = find(&top, answered)?;
       let found = asked.is_some();
-      let threads = match asked {
-        Some(asked) => threads_to_read(&top, asked, answered)?,
-        None => Vec::new(),
-      };
+      let mut threads = BTreeSet::new();
+      if let Some(asked) = asked {
+        let reference = MessageRef { channel: channel.to_string(), ts: answered, thread_ts: None };
+        // A top-level message's burst reads the same in a channel and in a direct message.
+        threads = sibling_threads(reader, &reference, asked, &top, false).await?;
+        threads.insert(answered);
+      }
       let mut messages = top;
       for root in threads {
         messages.extend(reader.thread(channel, root).await?);
@@ -99,24 +118,39 @@ async fn is_direct(reader: &SlackReader, channel: &str) -> Result<bool> {
   Ok(channel.starts_with('D') || message::is_direct(&reader.channel(channel).await?))
 }
 
-/// The threads a top-level reply reads: the answered message's, and those of the later top-level messages in `top` of the
-/// person who wrote `asked`, when Slack reports replies on them.
-fn threads_to_read(top: &[Value], asked: &Value, answered: SlackTs) -> Result<Vec<SlackTs>> {
-  let mut roots = vec![answered];
+/// The sibling threads of the answered message `asked`, at `reference`, when Slack reports replies on their messages.
+/// `top` is the top level from the answered message on. The burst is read as of the answered message, which is all that
+/// its earlier messages depend on. `direct` is as `burst_read::read` takes it.
+async fn sibling_threads(
+  reader: &SlackReader,
+  reference: &MessageRef,
+  asked: &Value,
+  top: &[Value],
+  direct: bool,
+) -> Result<BTreeSet<SlackTs>> {
+  let mut roots = BTreeSet::new();
   let Some(asker) = message::user(asked) else {
     return Ok(roots);
   };
   for message in top {
     let ts = message::ts(message)?;
-    if ts > answered
-      && message::user(message) == Some(asker)
-      && message::reply_root(message)?.is_none()
-      && message::has_replies(message)
-    {
-      roots.push(ts);
+    if ts > reference.ts && message::user(message) == Some(asker) && has_thread(message)? {
+      roots.insert(ts);
+    }
+  }
+  if let Some(burst) = burst_read::read(reader, reference, reference.ts, direct).await? {
+    for (ts, message) in &burst.messages {
+      if *ts < reference.ts && has_thread(message)? {
+        roots.insert(*ts);
+      }
     }
   }
   Ok(roots)
+}
+
+/// Whether a message is a top-level one with replies.
+fn has_thread(message: &Value) -> Result<bool> {
+  Ok(message::reply_root(message)?.is_none() && message::has_replies(message))
 }
 
 /// Whether `text` mentions the bot and no other user. Slack writes a mention as `<@U...>` or `<@U...|label>`.

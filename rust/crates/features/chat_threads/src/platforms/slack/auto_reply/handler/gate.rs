@@ -129,6 +129,7 @@ async fn check_draft(
     run.pipeline.operator_id(),
     &burst,
     place::direct(reply_to.place),
+    |_| Ok(true),
   )
   .await?;
   if let Some((ts, _)) = posts.iter().find(|(_, text)| is_posted_body(text, &draft.body)) {
@@ -188,8 +189,8 @@ pub async fn post_interim(
 }
 
 /// Whether the interim sentence may go out now: the place allows automatic sends, the burst still reads as it did, the
-/// operator has put no emoji on it and posted nothing after it (the sentence already posted counts as a post, so it is
-/// not posted twice), and the conversation has room under the daily cap. The sentence does not count toward the cap.
+/// operator has put no emoji on it, no post of the operator would hold the answer in `check_draft`, the sentence is not
+/// already posted, and the conversation has room under the daily cap. The sentence does not count toward the cap.
 async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<bool> {
   if !automatic_allowed(run, place)? {
     return Ok(false);
@@ -207,21 +208,26 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   // was for another burst. The minute allows for the gap between this host's clock and Slack's. A run handles a burst
   // once, so a sentence that this run posted was for another burst too.
   let earliest_own = burst.last.ts.plus_secs(INTERIM_AFTER_SECS - 60);
-  let answers = operator_answer::answers_after(
+  let operator_name = run.pipeline.operator_display_name();
+  // Every post that is not an interim sentence holds, as in `check_draft`. An interim sentence in a thread or a direct
+  // message holds too; at channel level only this burst's own does.
+  let posts = operator_answer::operator_posts_after(
     slack,
     run.pipeline.operator_id(),
     &fresh,
     place::direct(place),
     |post| {
       Ok(
-        is_interim(message::text(post)?, run.pipeline.operator_display_name())
-          && message::ts(post)? >= earliest_own
-          && !post["ts"].as_str().is_some_and(|ts| posts::is_run_interim(run, &burst.channel, ts)),
+        !is_interim(message::text(post)?, operator_name)
+          || (message::ts(post)? >= earliest_own
+            && !post["ts"]
+              .as_str()
+              .is_some_and(|ts| posts::is_run_interim(run, &burst.channel, ts))),
       )
     },
   )
   .await?;
-  if !answers.is_empty() {
+  if !posts.is_empty() {
     return Ok(false);
   }
   Ok(automatic_today(run, &burst.channel).await? < AUTOMATIC_PER_DAY)

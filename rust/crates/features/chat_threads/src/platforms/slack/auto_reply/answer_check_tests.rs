@@ -30,6 +30,9 @@ const GUEST_ASKER: &str = "U_TEST_GUEST";
 const EARLIER: &str = "1765440000.000100";
 /// The asker's next top-level message, after the proposal.
 const NEXT_ASK: &str = "1765500000.000100";
+/// The asker's second message of the proposal's burst, and a reply between the two.
+const EARLY_REPLY: &str = "1765450060.000100";
+const SECOND_ASK: &str = "1765450120.000100";
 /// A timestamp that no message of the fixtures has.
 const UNKNOWN: &str = "1765999999.000100";
 
@@ -240,6 +243,67 @@ async fn a_direct_reply_with_no_operator_post_in_its_conversation_sends() {
   .await;
   for thread in [None, Some(ts(PROPOSAL))] {
     let verdict = check(&reader, BOT, DM, thread, ts(PROPOSAL)).await.expect("the DM reads");
+    assert_eq!(verdict, AnswerVerdict::Send, "{thread:?}");
+  }
+}
+
+#[tokio::test]
+async fn a_top_level_reply_is_held_by_an_answer_in_the_thread_of_the_askers_previous_message() {
+  let reader = reader_over(world(vec![
+    message(CHANNEL, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+    message(CHANNEL, SECOND_ASK, COLLEAGUE, "and the budget"),
+    thread_reply(CHANNEL, ANSWER_1212, PROPOSAL, OPERATOR, "both are ready"),
+  ]))
+  .await;
+  let verdict =
+    check(&reader, BOT, CHANNEL, None, ts(SECOND_ASK)).await.expect("the channel reads");
+  assert_eq!(held_texts(&verdict), ["both are ready"]);
+}
+
+#[tokio::test]
+async fn a_direct_thread_reply_is_held_by_an_answer_in_the_thread_of_a_sibling_message() {
+  for channel in [DM, GROUP] {
+    // The answer stands under the next message, then under the previous one.
+    for (answered, other) in [(PROPOSAL, SECOND_ASK), (SECOND_ASK, PROPOSAL)] {
+      let reader = reader_over(world(vec![
+        message(channel, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+        message(channel, SECOND_ASK, COLLEAGUE, "and the budget"),
+        thread_reply(channel, ANSWER_1212, other, OPERATOR, "both are ready"),
+      ]))
+      .await;
+      let verdict = check(&reader, BOT, channel, Some(ts(answered)), ts(answered))
+        .await
+        .expect("the conversation reads");
+      assert_eq!(held_texts(&verdict), ["both are ready"], "{channel} {answered}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn a_channel_thread_reply_ignores_posts_in_the_askers_other_threads() {
+  let reader = reader_over(world(vec![
+    message(CHANNEL, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+    message(CHANNEL, SECOND_ASK, COLLEAGUE, "and the budget"),
+    thread_reply(CHANNEL, ANSWER_1212, PROPOSAL, OPERATOR, "under the first"),
+    thread_reply(CHANNEL, ANSWER_1215, SECOND_ASK, COLLEAGUE, "thanks"),
+  ]))
+  .await;
+  let verdict = check(&reader, BOT, CHANNEL, Some(ts(SECOND_ASK)), ts(SECOND_ASK))
+    .await
+    .expect("the thread reads");
+  assert_eq!(verdict, AnswerVerdict::Send);
+}
+
+#[tokio::test]
+async fn a_post_in_an_earlier_messages_thread_before_the_answered_message_holds_nothing() {
+  let reader = reader_over(world(vec![
+    message(DM, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+    thread_reply(DM, EARLY_REPLY, PROPOSAL, OPERATOR, "yes"),
+    message(DM, SECOND_ASK, COLLEAGUE, "and the budget"),
+  ]))
+  .await;
+  for thread in [None, Some(ts(SECOND_ASK))] {
+    let verdict = check(&reader, BOT, DM, thread, ts(SECOND_ASK)).await.expect("the DM reads");
     assert_eq!(verdict, AnswerVerdict::Send, "{thread:?}");
   }
 }

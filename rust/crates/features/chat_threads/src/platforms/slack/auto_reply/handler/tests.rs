@@ -45,6 +45,7 @@ use super::super::tests::{
 use super::super::ts::SlackTs;
 use super::context::Run;
 use super::log::{Key, Log, Outcome, Record};
+use charliebot_core::auto_reply_row::RowReason;
 use charliebot_services::AutoReplyStatus;
 
 use super::{HANDLER, Status, gate, guard, log, run_at};
@@ -622,9 +623,9 @@ async fn an_emoji_that_arrives_while_the_decision_runs_or_before_the_send_stops_
   assert!(sending.posted().is_empty());
 }
 
-#[tokio::test]
-async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
-  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(2100)])).await;
+/// Calls the interim sentence's check outside a run's decision, in one run, for each public-channel message sent `agos`
+/// seconds before the clock.
+async fn post_interim_in_one_run(harness: &Harness, agos: &[i64]) {
   let cfg = harness.features.config.get().expect("the config reads");
   let pipeline = Pipeline::open_with(
     &cfg,
@@ -647,30 +648,51 @@ async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
     interims: Default::default(),
     handled: Mutex::default(),
   };
-  let reference = MessageRef {
-    channel: PUBLIC_CHANNEL.to_string(),
-    ts: ts_ago(2100).parse().expect("the ts parses"),
-    thread_ts: None,
-  };
-  let burst = burst_read::read(pipeline.slack(), &reference, run.now, false)
-    .await
-    .expect("the burst reads")
-    .expect("the message is a person's");
-  let interim = || gate::post_interim(&run, &burst, ReplyPlace::PublicChannel, Language::English);
+  for &ago in agos {
+    let reference = MessageRef {
+      channel: PUBLIC_CHANNEL.to_string(),
+      ts: ts_ago(ago).parse().expect("the ts parses"),
+      thread_ts: None,
+    };
+    let burst = burst_read::read(pipeline.slack(), &reference, run.now, false)
+      .await
+      .expect("the burst reads")
+      .expect("the message is a person's");
+    gate::post_interim(&run, &burst, ReplyPlace::PublicChannel, Language::English)
+      .await
+      .expect("the interim check runs");
+  }
+}
 
+#[tokio::test]
+async fn an_operator_post_that_would_hold_the_answer_holds_the_interim_sentence() {
+  let interim = fixed_text::marked(fixed_text::checking(Language::English), OPERATOR_NAME);
+  // A post that does not name the asker, and this burst's own sentence from an earlier run.
+  for (text, ago) in [("thanks, all", 100), (interim.as_str(), 30)] {
+    let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(2101)])).await;
+    let post = operator_post(PUBLIC_CHANNEL, ago, text);
+    harness.slack.world.lock().expect("the world is not poisoned").messages.push(post);
+    post_interim_in_one_run(&harness, &[2101]).await;
+    assert!(harness.posted().is_empty(), "{text}");
+  }
+}
+
+#[tokio::test]
+async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(2100)])).await;
   react(
     &mut harness.slack.world.lock().expect("the world is not poisoned"),
     &ts_ago(2100),
     OPERATOR,
   );
-  interim().await.expect("the interim check runs");
+  post_interim_in_one_run(&harness, &[2100]).await;
   assert!(harness.posted().is_empty());
   react(
     &mut harness.slack.world.lock().expect("the world is not poisoned"),
     &ts_ago(2100),
     OTHER_PERSON,
   );
-  interim().await.expect("the interim check runs");
+  post_interim_in_one_run(&harness, &[2100]).await;
   assert_eq!(harness.posted().len(), 1);
 }
 
@@ -919,7 +941,7 @@ async fn an_interim_sentence_waits_for_room_under_the_daily_cap() {
   let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(2101)])).await;
   {
     let mut world = harness.slack.world.lock().expect("the world is not poisoned");
-    for ago in [300, 250, 200] {
+    for ago in [2400, 2300, 2200] {
       let text = marked(&format!("earlier reply {ago}"));
       world.messages.push(operator_post(PUBLIC_CHANNEL, ago, &text));
     }
@@ -1043,10 +1065,9 @@ async fn two_askers_in_one_channel_each_get_the_interim_in_one_run() {
   let users = &mut slack.world.get_mut().expect("the world is not poisoned").users;
   let colleague = users[COLLEAGUE].clone();
   users.insert(second.to_string(), colleague);
-  slack.hold_material_search.store(true, Ordering::SeqCst);
   let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
-  let news = harness.run().await;
-  assert_eq!(harness.posted().iter().filter(|post| is_interim(post)).count(), 2, "{news}");
+  post_interim_in_one_run(&harness, &[2102, 2101]).await;
+  assert_eq!(harness.posted().iter().filter(|post| is_interim(post)).count(), 2);
 }
 
 #[tokio::test]
@@ -2748,4 +2769,63 @@ async fn a_failed_audience_read_leaves_no_post_or_record_and_the_next_run_answer
     .insert(COLLEAGUE.into(), user);
   harness.run().await;
   assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(2101)));
+}
+
+/// Writes a sensitive row whose record time is `ts` and that covers the message at `covered`.
+async fn write_row(harness: &Harness, ts: &str, covered: &str) -> Key {
+  let covered: SlackTs = covered.parse().expect("the ts parses");
+  log::write_skipped(
+    &harness.features,
+    &harness.slack.session,
+    log::SkippedRow {
+      channel: PUBLIC_CHANNEL,
+      ts: ts.parse().expect("the ts parses"),
+      asker: COLLEAGUE,
+      text: "what are the release notes?",
+      place: ReplyPlace::PublicChannel,
+      reason: RowReason::Sensitive,
+      covered: &[covered],
+    },
+  )
+  .await
+  .expect("the row writes");
+  (PUBLIC_CHANNEL.to_string(), covered)
+}
+
+#[tokio::test]
+async fn a_thread_row_is_marked_seen_by_its_last_covered_messages_age_not_its_roots() {
+  const DAY: i64 = 24 * 3600;
+  let (root, covered) = (ts_ago(8 * DAY), ts_ago(2 * DAY));
+  for by_emoji in [false, true] {
+    let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(Vec::new())).await;
+    {
+      let mut world = harness.slack.world.lock().expect("the world is not poisoned");
+      world.messages.push(message(PUBLIC_CHANNEL, &root, OTHER_PERSON, "an old thread"));
+      world.messages.push(thread_reply(PUBLIC_CHANNEL, &covered, &root, COLLEAGUE, "notes?"));
+      if by_emoji {
+        react(&mut world, &covered, OPERATOR);
+      } else {
+        let ts = ts_ago(3600);
+        world.messages.push(thread_reply(PUBLIC_CHANNEL, &ts, &root, OPERATOR, "attached"));
+      }
+    }
+    let key = write_row(&harness, &root, &covered).await;
+    harness.run().await;
+    assert!(harness.log().is_seen(&key), "by emoji: {by_emoji}");
+  }
+}
+
+#[tokio::test]
+async fn a_row_whose_last_covered_message_is_over_a_week_old_is_left_alone() {
+  let covered = ts_ago(8 * 24 * 3600);
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(Vec::new())).await;
+  {
+    let mut world = harness.slack.world.lock().expect("the world is not poisoned");
+    world.messages.push(message(PUBLIC_CHANNEL, &covered, COLLEAGUE, "notes?"));
+    react(&mut world, &covered, OPERATOR);
+    world.messages.push(operator_post(PUBLIC_CHANNEL, 3600, "attached"));
+  }
+  let key = write_row(&harness, &covered, &covered).await;
+  harness.run().await;
+  assert!(!harness.log().is_seen(&key));
 }

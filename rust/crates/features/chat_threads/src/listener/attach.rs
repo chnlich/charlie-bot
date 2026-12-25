@@ -53,9 +53,9 @@ async fn place_of_link(
   Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, detail))
 }
 
-/// The waiting inputs of `session_id` that came from the place `key` on `platform`: the stored inputs no round has
-/// claimed yet, whose platform block names the place.
-fn waiting_inputs_of_place(
+/// The waiting inputs a removal withdraws from `session_id`: the stored inputs no round has claimed yet, whose platform
+/// block names the place `key` on `platform`. A summons names no place, so it stays and the session answers it.
+fn withdrawn_inputs_of_place(
   handles: &Handles,
   session_id: &str,
   platform: &str,
@@ -119,7 +119,7 @@ async fn release_listener(
   kind: &'static str,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
-  let waiting = waiting_inputs_of_place(handles, session_id, held.platform, held.key)?;
+  let waiting = withdrawn_inputs_of_place(handles, session_id, held.platform, held.key)?;
   let place = ReleasedPlace {
     platform: held.platform,
     key: held.key,
@@ -237,7 +237,8 @@ pub async fn attach(
   let scope = scope_of(features, name, &place.key)?;
   let (moved_from, moved) = match holder {
     Some(file) => {
-      let moved = waiting_inputs_of_place(handles, &file.session_id, name, &place.key)?;
+      let moved =
+        listener_move::waiting_inputs_of_place(handles, &file.session_id, name, &place.key)?;
       let moving = PlaceMove {
         platform: name,
         key: &place.key,

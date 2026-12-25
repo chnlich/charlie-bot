@@ -11,7 +11,7 @@ use charliebot_core::RepoRoot;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
@@ -21,7 +21,9 @@ use crate::channel_harness::{ChannelHome, read_points};
 use crate::listener::arrival;
 use crate::listener::attach;
 use crate::platforms::discord::discord_client::DiscordClient;
-use crate::platforms::discord::discord_listener::{handle_message_create, listener_adapter};
+use crate::platforms::discord::discord_listener::{
+  handle_message_create, listener_adapter, summon_session_id as discord_summon_session_id,
+};
 use crate::platforms::discord::driver::DiscordDriver;
 use crate::platforms::discord::test_support as discord_test;
 use crate::platforms::discord::thread_contract::DISCORD;
@@ -29,7 +31,7 @@ use crate::platforms::slack::driver::SlackDriver;
 use crate::platforms::slack::listener_intake::{catch_up_session, handle_message};
 use crate::platforms::slack::slack_listener::handle_app_mention;
 use crate::platforms::slack::test_support::{FakeApi, Home, recent_ts};
-use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
+use crate::platforms::slack::thread_adapter::{SlackThreadAdapter, summon_session_id};
 use crate::platforms::slack::thread_contract::SLACK;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry;
@@ -908,4 +910,110 @@ async fn the_reply_guidance_names_the_thread_only_when_a_bare_reply_would_be_ref
 
     assert_eq!(guidance.contains(&format!("--thread {root}")), two_places, "{guidance}");
   }
+}
+
+fn pending(home: &ChannelHome, session_id: &str) -> usize {
+  home.handles.tasks.dispatch.pending_inputs(session_id).expect("the pending inputs read").len()
+}
+
+#[tokio::test]
+async fn a_move_whose_copy_fails_keeps_the_message_waiting_and_moves_it_once_on_retry() {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = listening(&api, &[&place]).await;
+  home.plain_session("s-next").await;
+  assert_eq!(
+    take(&home, &api, &place.message(&recent_ts(1), "hello").0).await.as_deref(),
+    Some(SESSION)
+  );
+  let fault = charliebot_store::write_faults::inject_chat_append_fault(
+    &home.features.store,
+    "agent_message",
+    &["s-next"],
+    1,
+    28,
+  );
+  let link = place.link();
+  let move_it = || attach::attach(&home.handles, "s-next", &link, Some("slack"), true, false);
+
+  assert!(move_it().await.is_err());
+  drop(fault);
+  assert_eq!(pending(&home, SESSION), 1);
+  assert!(home.events(SESSION).iter().all(|event| event["type"] != "listener_moved"));
+  assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, SESSION);
+
+  move_it().await.expect("the retry moves the place");
+  assert_eq!(pending(&home, SESSION), 0);
+  assert_eq!(pending(&home, "s-next"), 1);
+  assert_eq!(inputs_with(&home, "s-next", "hello").len(), 1);
+}
+
+/// Starts a run that holds the session busy, so an input admitted next stays waiting.
+fn occupy(home: &ChannelHome, session_id: &str) {
+  home.launch_run(session_id, "busy", &[], &UtcDateTime::now().to_str());
+}
+
+/// Moves the place to one session and on to a second: the waiting summons follows both times.
+async fn assert_summons_follows(home: &ChannelHome, source: &str, link: &str, platform: &str) {
+  assert_eq!(pending(home, source), 1, "the summons waits");
+  let mut from = source;
+  for to in ["s-next", "s-third"] {
+    home.plain_session(to).await;
+    let moved = attach::attach(&home.handles, to, link, Some(platform), true, false)
+      .await
+      .expect("the place moves");
+    assert_eq!(moved["moved_messages"], 1, "{to}");
+    assert_eq!((pending(home, from), pending(home, to)), (0, 1), "{to}");
+    from = to;
+  }
+}
+
+#[tokio::test]
+async fn a_waiting_slack_mention_follows_its_thread() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  let root = recent_ts(1);
+  let source = summon_session_id(TEAM, FIRST, &root);
+  let origin = json!({"team_id": TEAM, "channel_id": FIRST, "thread_ts": root});
+  home.origin_session(&SLACK, &source, origin).await;
+  occupy(&home, &source);
+  let mention = json!({
+    "type": "app_mention", "user": "U_ALLOWED", "channel": FIRST, "ts": root, "text": "<@U_BOT> help",
+  });
+  api.set_thread_messages(vec![mention.clone()]);
+  handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+
+  let link = Place { channel: FIRST, root: Some(root.clone()) }.link();
+  assert_summons_follows(&home, &source, &link, "slack").await;
+}
+
+#[tokio::test]
+async fn a_waiting_discord_mention_inside_a_thread_follows_the_thread() {
+  let home = discord_test::Home::new_with_slack().await;
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  home.fake().channel_objects.insert(
+    DISCORD_THREAD.to_string(),
+    json!({"id": DISCORD_THREAD, "type": 11, "name": "release", "parent_id": PARENT, "guild_id": GUILD}),
+  );
+  let source = discord_summon_session_id(GUILD, DISCORD_THREAD);
+  let origin = json!({"guild_id": GUILD, "parent_channel_id": PARENT, "thread_id": DISCORD_THREAD});
+  home.origin_session(&DISCORD, &source, origin).await;
+  occupy(&home, &source);
+  let mention = json!({
+    "id": discord_test::recent_snowflake(1), "channel_id": DISCORD_THREAD, "guild_id": GUILD,
+    "content": "help", "type": 0, "mentions": [{"id": BOT_USER}], "timestamp": "2099-01-01T00:00:00Z",
+    "author": {"id": discord_test::ALLOWED_USER, "username": "allowed", "bot": false},
+  });
+  home.fake().channels.insert(DISCORD_THREAD.to_string(), vec![mention.clone()]);
+  let settings =
+    Settings { https_proxy: None, no_proxy: Some("127.0.0.1".to_string()), cert_file: None };
+  let http = http_client::client(&settings).expect("the HTTP client builds");
+  let client = DiscordClient::new(http, home.api.clone(), discord_test::TEST_TOKEN.to_string());
+  handle_message_create(&mention, &home.handles, Arc::new(client), BOT_USER).await.unwrap();
+
+  let link = format!("https://discord.com/channels/{GUILD}/{DISCORD_THREAD}");
+  assert_summons_follows(&home, &source, &link, "discord").await;
 }

@@ -10,6 +10,9 @@
 //!
 //! The caller holds the store's control guard for the whole transfer, so a message that arrives during a move lands in
 //! one session only.
+//!
+//! The two sessions' logs are separate files, so the copies are on disk before the record that confirms the inputs is
+//! written. A failed copy or a crash leaves the inputs pending in the old session.
 
 use charliebot_core::event_types;
 use serde_json::{Value, json};
@@ -56,16 +59,18 @@ pub async fn release_waiting_inputs(
     event_types::LISTENER_TO_SESSION_NAME: place.to.map(|(_, name)| name),
     event_types::INPUT_IDS: input_ids,
   });
-  let mut appended = Vec::with_capacity(inputs.len() + 1);
-  appended.push(store.append_chat_event_locked(guard, from_session, record)?);
+  let mut copies = Vec::with_capacity(inputs.len());
   if let Some((to, _)) = place.to {
     for input in inputs {
       let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
       if store.stored_event_sync(to, id)?.is_some() {
         continue;
       }
-      appended.push(store.append_chat_event_locked(guard, to, input.clone())?);
+      copies.push(store.append_chat_event_locked(guard, to, input.clone())?);
     }
+    guard.wait_appends_durable(&store.chat_events_path(to)).await?;
   }
+  let mut appended = vec![store.append_chat_event_locked(guard, from_session, record)?];
+  appended.append(&mut copies);
   Ok(appended)
 }

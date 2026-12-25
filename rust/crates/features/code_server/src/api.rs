@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::response::Response;
-use charliebot_compat::routing::get_only;
+use charliebot_compat::routing::post_only;
 use charliebot_compat::{extract, responses};
 use charliebot_core::config::{CharlieBotConfig, PathsConfig, SectionModel};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
@@ -41,7 +41,7 @@ const START_FAILURE_DETAIL: &str = "failed to start code-server";
 
 /// The `/api/code-server` router, with the feature context as its state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
-  Router::new().route(ROUTE, get_only(open)).with_state(Arc::clone(features))
+  Router::new().route(ROUTE, post_only(open)).with_state(Arc::clone(features))
 }
 
 pub(crate) fn matches(path: &str) -> bool {

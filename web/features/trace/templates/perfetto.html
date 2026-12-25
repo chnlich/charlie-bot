@@ -104,7 +104,8 @@
     }
 
     async function downloadTrace() {
-      const resp = await fetch(traceUrl);
+      const options = traceUrl.startsWith('/perfetto/merged?') ? {headers: {'X-Trace-Viewer': '1'}} : {};
+      const resp = await fetch(traceUrl, options);
       if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${traceTitle}`);
 
       const total = Number(resp.headers.get('Content-Length') || 0);

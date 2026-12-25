@@ -271,6 +271,26 @@ test('artifact pages and served files keep page script off the login', {skip: !S
     .map((f) => !!f.contentDocument?.body?.children.length)`);
   operatorPages.forEach((src, i) => console.log(`outcome framed ${src.split('?')[0]}: ${framed[i] ? 'loads' : 'refused'}`));
 
+  const open = '/api/code-server/open';
+  fs.writeFileSync(path.join(artifacts, 'passive.html'), `<img src="${open}">`);
+  const start = server.log().length;
+  await goto(page, fileUrl(path.join(artifacts, 'passive.html')));
+  await sleep(500);
+  const passive = server.log().slice(start).split('\n').filter((line) => line.includes(`path=${open}`))
+    .map((line) => Number(line.match(/status=(\d+)/)[1]));
+  console.log('outcome passive open:', passive);
+  if (!REPORT_ONLY) assert.deepEqual(passive, [401]);
+
+  otherPages['/open.html'] = `<form method="post" action="${server.origin}${open}"></form>
+<script>document.forms[0].submit()</script>`;
+  const formStart = server.log().length;
+  await goto(page, `${otherHost}/open.html`);
+  await sleep(500);
+  const submitted = server.log().slice(formStart).split('\n').filter((line) => line.includes(`path=${open}`))
+    .map((line) => Number(line.match(/status=(\d+)/)[1]));
+  console.log('outcome other-origin open:', submitted);
+  if (!REPORT_ONLY) assert.deepEqual(submitted, [401]);
+
   // A form post and a ping at the draft send route: from another origin, and by a ping link on an artifact page.
   const send = `/api/sessions/${server.sessionId}/drafts/d1/send`;
   otherPages['/form.html'] = `<form method="post" action="${server.origin}${send}"></form>
@@ -307,8 +327,7 @@ test('artifact pages and served files keep page script off the login', {skip: !S
   }
 
   assert.deepEqual(framed, [false, false, false], 'no operator page loads in a frame of an artifact page');
-  // The gate refuses a ping. The form carries the login, and the send route refuses its content type.
-  assert.deepEqual(sends, {'other-origin-form': [415], 'other-origin-ping': [401], 'artifact-ping': [401]});
+  assert.deepEqual(sends, {'other-origin-form': [401], 'other-origin-ping': [401], 'artifact-ping': [401]});
 
   // The line, the isolated view and the copy control.
   const own = path.join(artifacts, 'own.html');

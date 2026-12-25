@@ -186,6 +186,21 @@ async fn the_viewer_titles_a_local_trace_by_its_file_name_not_its_encoded_url() 
 }
 
 #[tokio::test]
+async fn only_an_explicit_viewer_fetch_can_merge_with_a_cookie() {
+  let harness = Harness::new();
+  let uri = format!("/perfetto/merged?trace={}", harness.trace("trace_a.json").display());
+  for (viewer, expected) in [(false, StatusCode::FORBIDDEN), (true, StatusCode::OK)] {
+    let mut request = Request::builder().uri(&uri).header("cookie", "session=test");
+    if viewer {
+      request = request.header("x-trace-viewer", "1");
+    }
+    let response =
+      harness.router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), expected);
+  }
+}
+
+#[tokio::test]
 async fn the_merged_route_resolves_trace_and_dir_in_both_forms() {
   let harness = Harness::new();
   let trace_a = harness.trace("trace_a.json").display().to_string();

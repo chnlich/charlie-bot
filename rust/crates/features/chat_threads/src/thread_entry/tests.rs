@@ -184,6 +184,46 @@ async fn thread_event_reads_share_the_store_snapshot() {
   assert!(Arc::ptr_eq(&first, &second), "both calls hold the same event allocation");
 }
 
+async fn thread_with_missing_record(home: &Home) -> Arc<dyn ThreadAdapter> {
+  home.thread_session("s1", origin()).await;
+  let summon = home
+    .append(
+      "s1",
+      json!({"type": event_types::AGENT_MESSAGE, "content": FAKECHAT.summon_line,
+             "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "100"}}),
+    )
+    .await;
+  let finish = json!({
+    "type": event_types::RUN_FINISHED, "run_id": "lost", "input_event_ids": [summon["id"]]
+  });
+  home.append("s1", finish).await;
+  FakeAdapter::with_thread(&[("100", "summon")])
+}
+
+#[tokio::test]
+async fn reply_succeeds_with_a_missing_record() {
+  let home = Home::new();
+  let adapter = thread_with_missing_record(&home).await;
+  post_reply_with_request_id(&adapter, &home.handles, "s1", "the answer", Some("reply-run"))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn ack_succeeds_with_a_missing_record() {
+  let home = Home::new();
+  let adapter = thread_with_missing_record(&home).await;
+  let ack = ack_messages(&adapter, &home.handles, "s1", None, &["100".to_string()]).await.unwrap();
+  assert_eq!(ack, json!({"acked": 1, "read_point_id": "100"}));
+}
+
+#[tokio::test]
+async fn a_missing_record_does_not_make_a_received_summon_lost() {
+  let home = Home::new();
+  let adapter = thread_with_missing_record(&home).await;
+  assert_eq!(backfill_lost_summons(&adapter, &home.handles).await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
   let home = Home::new();

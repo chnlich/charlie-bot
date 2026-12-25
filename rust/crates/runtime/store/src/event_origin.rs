@@ -10,7 +10,7 @@ use charliebot_core::event_types::{CLONE_START, EventFields, MASTER_DONE, RUN_FI
 
 use crate::event_types::ChatEvent;
 use crate::metadata::PARENT_SESSION_ID;
-use crate::run_records::{RunRecord, run_not_found_in_task_text};
+use crate::run_records::RunRecord;
 use crate::{CompactValue, Store, StoreError, StoreResult};
 
 /// The writer of each of `events`, in order, where `events` is the log of `session_id` or a suffix of it.
@@ -36,15 +36,19 @@ pub(crate) fn writers<'a, E: Borrow<ChatEvent>>(
 ///
 /// A fork cut inside `writer`'s own copied history leaves `writer`'s marker behind, so `writers` stops one session
 /// short. `writer`'s log still holds the marker, so a `writer` without the record is asked who wrote the event there.
-pub(crate) fn copied_run(store: &Store, writer: &str, run_id: &str) -> StoreResult<RunRecord> {
+pub(crate) fn copied_run(
+  store: &Store,
+  writer: &str,
+  run_id: &str,
+) -> StoreResult<Option<RunRecord>> {
   let mut writer = writer.to_string();
   loop {
     if let Some(run) = store.read_run_sync(&writer, run_id)? {
-      return Ok(run);
+      return Ok(Some(run));
     }
     writer = match earlier_writer(store, &writer, run_id)? {
       Some(source) => source,
-      None => return Err(StoreError::not_found(run_not_found_in_task_text(run_id, &writer))),
+      None => return Ok(None),
     };
   }
 }
@@ -158,17 +162,20 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_missing_copied_run_is_reported_in_the_session_that_wrote_the_event() {
+  async fn clones_keep_inputs_from_a_missing_record() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
     let first = create_node(&store, "first", None, TaskProfile::Manager).await;
-    end_turn(&store, &first.id, "lost-run").await;
+    for kind in [MASTER_DONE, RUN_FINISHED] {
+      let event = json!({"type": kind, "run_id": "lost-run", "input_event_ids": [kind]});
+      store.append_chat_event(&first.id, event).await.unwrap();
+    }
     let second = store.fork_session(&first.id, None, None).await.unwrap();
     let third = store.fork_session(&second.id, None, None).await.unwrap();
 
-    let error = received(&store, &third.id).unwrap_err();
-
-    assert_eq!(error.status_code(), Some(404));
-    assert_eq!(error.to_string(), run_not_found_in_task_text("lost-run", &first.id));
+    for session in [second, third] {
+      let expected = HashSet::from([MASTER_DONE.to_string(), RUN_FINISHED.to_string()]);
+      assert_eq!(received(&store, &session.id).unwrap(), expected);
+    }
   }
 }

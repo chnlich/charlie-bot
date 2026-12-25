@@ -1,5 +1,5 @@
 //! The conditions check of a finished script-run task: the tasks it applies to, the first lines its conclusion may begin
-//! with, and the delivery that each conclusion gives the work run.
+//! with, and the summary each conclusion gives the work run's completion.
 //!
 //! The check run's rules say that it changes no file, commits nothing, reruns no script and starts no other run
 //! (`RunKind::ConditionsCheck`). In code it has no landing path and no fix round: its end is judged here, never by the
@@ -25,15 +25,6 @@ pub enum Verdict {
   UnlistedOnly,
 }
 
-/// What the work run reports once its check has ended.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Delivery {
-  /// The work run completes, with this summary.
-  Complete(String),
-  /// The work run is blocked, with this summary.
-  Blocked(String),
-}
-
 /// Whether a task's work run gets a conditions check: a script-run task whose spec lists at least one test condition.
 pub fn requires_check(task: Option<&TaskSpec>) -> Result<bool, String> {
   let Some(task) = task else {
@@ -52,17 +43,15 @@ pub fn verdict_of(conclusion: &str) -> Option<Verdict> {
   }
 }
 
-/// The work run's delivery given its check. `judgment` is the verdict with the conclusion it came from, or the reason
-/// the check gave none. `fallback_note` says the check ran on the work run's backend, when it did.
-pub fn delivery(
-  judgment: Result<(Verdict, &str), String>,
-  fallback_note: Option<&str>,
-) -> Delivery {
+/// The summary the work run completes with, given its check: every verdict completes the run, and the summary is
+/// the check's conclusion — a mismatch's table names the rows that differ. `judgment` is the verdict with the
+/// conclusion it came from, or the reason the check gave none. `fallback_note` says the check ran on the work run's
+/// backend, when it did. The completion's own gates still apply: a missing expected output reports the task blocked.
+pub fn delivery(judgment: Result<(Verdict, &str), String>, fallback_note: Option<&str>) -> String {
   let note = fallback_note.map(|note| format!("\n\n{note}")).unwrap_or_default();
   match judgment {
-    Ok((Verdict::Mismatch, conclusion)) => Delivery::Blocked(format!("{conclusion}{note}")),
-    Ok((_, conclusion)) => Delivery::Complete(format!("{conclusion}{note}")),
-    Err(reason) => Delivery::Complete(format!("{NOT_CHECKED}\n{reason}{note}")),
+    Ok((_, conclusion)) => format!("{conclusion}{note}"),
+    Err(reason) => format!("{NOT_CHECKED}\n{reason}{note}"),
   }
 }
 
@@ -108,18 +97,18 @@ mod tests {
   }
 
   #[test]
-  fn a_match_completes_and_a_mismatch_blocks_with_the_conclusion() {
+  fn every_verdict_completes_with_the_conclusion() {
     assert_eq!(
       delivery(Ok((Verdict::AllMatch, "CONDITIONS: all match\nrows")), None),
-      Delivery::Complete("CONDITIONS: all match\nrows".to_string())
+      "CONDITIONS: all match\nrows"
     );
     assert_eq!(
       delivery(Ok((Verdict::UnlistedOnly, "CONDITIONS: unlisted only\nlist")), None),
-      Delivery::Complete("CONDITIONS: unlisted only\nlist".to_string())
+      "CONDITIONS: unlisted only\nlist"
     );
     assert_eq!(
       delivery(Ok((Verdict::Mismatch, "CONDITIONS: mismatch\nrow")), None),
-      Delivery::Blocked("CONDITIONS: mismatch\nrow".to_string())
+      "CONDITIONS: mismatch\nrow"
     );
   }
 
@@ -127,7 +116,7 @@ mod tests {
   fn a_check_without_a_verdict_completes_the_work_as_not_checked() {
     assert_eq!(
       delivery(Err("the check run ended failed".to_string()), None),
-      Delivery::Complete("CONDITIONS: not checked\nthe check run ended failed".to_string())
+      "CONDITIONS: not checked\nthe check run ended failed"
     );
   }
 
@@ -136,7 +125,7 @@ mod tests {
     let note = "The check ran on the work run's backend: no other backend was selectable.";
     assert_eq!(
       delivery(Ok((Verdict::AllMatch, "CONDITIONS: all match")), Some(note)),
-      Delivery::Complete(format!("CONDITIONS: all match\n\n{note}"))
+      format!("CONDITIONS: all match\n\n{note}")
     );
   }
 }

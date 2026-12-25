@@ -284,7 +284,7 @@ impl TaskExecutionAdapter {
       self.record_empty_verify_verdict(meta, run).await?;
     }
     if run.kind == RunKind::ConditionsCheck {
-      return self.after_conditions_check_run(meta, run, durable_outcome).await;
+      return self.after_conditions_check_run(meta, run, durable_outcome, source).await;
     }
     if run.kind == RunKind::Review {
       return self
@@ -315,7 +315,7 @@ impl TaskExecutionAdapter {
       if self.completion.pause_delivery(session_id, &run.id)?.is_some() {
         return Ok(());
       }
-      return self.start_conditions_check(meta, run).await;
+      return self.start_conditions_check(meta, run, source).await;
     }
     if durable_outcome == RunOutcomeKind::Success.as_str() {
       if spawner_prompt::reviewer_run_follows(meta.task.as_ref()) {

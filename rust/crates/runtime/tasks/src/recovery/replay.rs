@@ -260,6 +260,15 @@ pub(super) async fn replay_followups_with_records(
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);
     if run.kind == RunKind::Work {
       counters.followups += 1;
+      // A declared stop takes the worker's chain, as its live end does: that chain sends the blocker report and starts
+      // no review and no delivery. `after_run_finished` runs first for the saved close requests.
+      if outcome == RunOutcomeKind::Success
+        && crate::worker_blocker::read_report(&store.run_dir(session_id, &run.id))?.is_some()
+      {
+        completion.after_run_finished(session_id, &run.id).await?;
+        adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
+        continue;
+      }
       if task_type == Some(TaskType::ColdRead) {
         // The execution layer owns a cold-read run's delivery, and `after_cold_read_run` decides
         // whether the attempt still takes a retry; the generic completion skips this task type. An

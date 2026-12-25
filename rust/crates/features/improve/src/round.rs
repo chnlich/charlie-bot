@@ -1,4 +1,4 @@
-//! A round after its first run: the runs that continue it until it leaves no pending trigger.
+//! A round after its first run: the runs that continue it until it declares a stop or leaves no pending trigger.
 //!
 //! A round's worker waits for a job by registering a trigger and ending its turn. The round then stays open. When the
 //! trigger fires, an iteration run that claims the trigger's input continues the round in the same conversation and
@@ -104,6 +104,11 @@ pub(crate) async fn follow(
             }
           }
         } else if succeeded && may_wait {
+          if charliebot_tasks::worker_blocker::read_report(&tree.run_dir(spec.child_id, &run.id))?
+            .is_some()
+          {
+            break;
+          }
           let Some(since) = since else { break };
           let Some(inputs) = wait_for_fire(launcher, since).await? else { break };
           let mut member = (previous, run.model.clone());

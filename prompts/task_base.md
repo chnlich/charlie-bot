@@ -63,7 +63,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 
 <!-- section: worker_runtime_guards -->
 ## Worker Runtime Guards
-- **Waiting on a user-only action**: when a worker run waits on an action that only the user can take, the run ends with a blocker report. The report starts with `BLOCKED:` and names the action; the manager that receives the report carries the wait.
+- **Waiting on a user-only action**: when a worker run waits on an action that only the user can take, the run ends with a blocker report. The report starts with `BLOCKED:` and names the action; the manager that receives the report carries the wait. A run that only waits for its own trigger, with no action for the user, ends with a plain status line, without `BLOCKED:`.
 - **Background jobs**: a job that must outlive its foreground command moves into the session cgroup that `CHARLIEBOT_SESSION_CGROUP` names, so the session's memory and process limits cover it.
 
 <!-- section: profile_home -->

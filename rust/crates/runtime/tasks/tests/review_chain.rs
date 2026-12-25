@@ -5012,3 +5012,56 @@ async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Re
   assert!(stack.run_records(&worker.id)?.iter().all(|run| run.kind != RunKind::ConditionsCheck));
   Ok(())
 }
+
+/// A review of a task without a repository decides by its first line: `BLOCKED:` ends the task blocked with the
+/// review's words, anything else completes it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn repo_less_review_refuses_the_work_with_a_blocked_first_line() -> anyhow::Result<()> {
+  for (verdict, outcome) in
+    [("BLOCKED: the edit drops the schedule", "blocked"), ("Verdict: clean", "completed")]
+  {
+    let stack = Stack::start_with(
+      vec![
+        script_option("fake", &result_script("implemented")),
+        script_option("fake2", &result_script(verdict)),
+      ],
+      vec!["fake".to_string(), "fake2".to_string()],
+    )
+    .await?;
+    set_access_key(&stack)?;
+    let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+    let worker = stack
+      .node(
+        "worker",
+        Some(&manager.id),
+        TaskProfile::Worker,
+        Some(implement_task("write a report", None)),
+      )
+      .await?;
+    stack.dispatch.set_executor(None);
+    let guard = ProcessGroupGuard::new();
+    queue_and_launch_work(&stack, &worker.id, "run-work", "write a report").await?;
+    assert_eq!(
+      wait_for_run(&stack, &guard, &worker.id, "run-work").await?,
+      RunOutcomeKind::Success
+    );
+    let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
+    wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?;
+    let prompt = fs::read_to_string(
+      stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"),
+    )?;
+    assert!(prompt.contains("`BLOCKED: <defect>`"), "the context asks for the first line");
+    let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["outcome"], outcome, "{verdict}");
+    if outcome == "blocked" {
+      let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+      assert!(summary.contains(verdict), "{summary}");
+      assert_ne!(stack.store().task_state(&worker.id)?, "completed");
+    } else {
+      wait_for_task_state(&stack, &worker.id, "completed").await?;
+    }
+  }
+  Ok(())
+}

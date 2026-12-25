@@ -27,6 +27,7 @@ use charliebot_tasks::completion::RUN_REF_PREFIX;
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
 use charliebot_tasks::handoff::HandoffSource;
 use charliebot_tasks::task_runtime::TaskRuntime;
+use charliebot_tasks::worker_blocker;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
@@ -725,6 +726,19 @@ async fn reconcile_bound_firing(
   let Some(last_position) = executed.last().copied() else { return Ok(BoundaryState::Finished) };
   let last_run = &by_position[&last_position];
   let last_outcome = tree.terminal_outcome(&events, &last_run.id);
+  // A step that declared a stop ends the chain: no later step runs and the leaf does not close as completed.
+  if last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())
+    && let Some(report) = worker_blocker::read_report(&tree.run_dir(leaf_id, &last_run.id))?
+  {
+    let summary = format!(
+      "Scheduled task '{}' stopped at step '{}'; no later step ran.\n\n{report}",
+      task.name, steps[last_position].name
+    );
+    deliver_boundary_report(tree, leaf_id, parent.id.as_str(), task, firing, Blocked, &summary)
+      .await?;
+    tree.completion().archive_unsuccessful_worker(leaf_id, &last_run.id, Blocked.as_str()).await?;
+    return Ok(BoundaryState::Finished);
+  }
   if last_position + 1 < steps.len()
     && last_outcome.as_deref() == Some(RunOutcomeKind::Success.as_str())
     && last_run.exit_code == Some(0)
@@ -1095,6 +1109,9 @@ fn names_for_binding(tasks: &[ScheduledTaskConfig], session_id: &str) -> Vec<Str
 }
 
 #[cfg(test)]
+mod stop_tests;
+
+#[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
   use std::path::Path;
@@ -1120,6 +1137,7 @@ mod tests {
   use charliebot_services::Late;
   use charliebot_tasks::task_runtime::TaskRuntime;
 
+  use super::stop_tests::two_step_leaf;
   use super::{
     CronBinding, CronSequenceController, last_saturday_1am_utc, redrive_firing, register_step_run,
     row_schedule_fields, switch_failed_step,
@@ -1616,68 +1634,7 @@ mod tests {
   async fn recovered_step_runs_pin_each_configured_prompt_before_chaining() {
     let (_home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
-    let parent = manager(&features, "synthetic-step-spec-parent").await.unwrap();
-    let leaf = features
-      .store
-      .create_task(
-        CreateTask {
-          request_id: "synthetic-step-spec-leaf".to_string(),
-          task_parent_id: Some(parent.id.clone()),
-          profile: TaskProfile::Worker,
-          task: Some(TaskSpec {
-            goal: "synthetic scheduled steps".to_string(),
-            repo_path: None,
-            base_branch: None,
-            task_type: None,
-            keep_worktree: false,
-            cold_read: None,
-            approver: TaskApprover::User,
-            improve_host: None,
-            needs_images: false,
-            force_push_branch: None,
-          }),
-          name: Some("Synthetic scheduled steps".to_string()),
-          backend: Some("synthetic".to_string()),
-          group: None,
-          session_id: None,
-        },
-        TaskCaller::System,
-        Map::new(),
-      )
-      .await
-      .unwrap();
-    let task = ScheduledTaskConfig {
-      name: "synthetic-step-task".to_string(),
-      cron: "0 3 * * *".to_string(),
-      prompt_file: None,
-      repo: None,
-      timezone: "America/Los_Angeles".to_string(),
-      enabled: true,
-      allow_failure: false,
-      session_id: Some(parent.id.clone()),
-      mode: Some(TaskMode::Worker),
-      prompt: None,
-      handler: None,
-      handler_args: None,
-      steps: Some(vec![
-        StepConfig {
-          name: "select".to_string(),
-          prompt_file: None,
-          prompt: Some(task_spec_markdown("Select candidates.")),
-          backend: None,
-          distinct_backend_from: None,
-        },
-        StepConfig {
-          name: "review".to_string(),
-          prompt_file: None,
-          prompt: Some(task_spec_markdown("Review the diff.")),
-          backend: None,
-          distinct_backend_from: None,
-        },
-      ]),
-      improve_host: None,
-      requires: None,
-    };
+    let (_, leaf, task) = two_step_leaf(&features).await;
     let adapter = Arc::clone(&tasks.adapter);
     let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
 

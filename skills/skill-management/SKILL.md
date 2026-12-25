@@ -56,7 +56,8 @@ info: hostnames, local paths, GPU specs, or per-host ports and IPs. Host-specifi
 X is local-host only" is flagged in the repo-level skill, so that workers on any host see it.
 
 Repo-level skills stay free of session-specific debug artifacts: dated transcripts, internal task IDs, specific bug
-strings, and phrasing that reads like a `LESSONS.md` entry — workers cannot see `$CHARLIEBOT_HOME/LESSONS.md`. Shared
+strings, and phrasing that reads like a `LESSONS.md` entry — an incident is a dated record of one instance, and
+`$CHARLIEBOT_HOME/LESSONS.md` holds it. Shared
 skills hold static principles; a finding enters one only after its debug is closed and the lesson reads as a generic
 rule; tentative observations stay in `LESSONS.md` or the session transcript.
 

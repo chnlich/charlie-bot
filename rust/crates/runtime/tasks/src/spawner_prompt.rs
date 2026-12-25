@@ -197,6 +197,10 @@ pub const SHARED_RULES_SECTION: &str = "shared_rules";
 /// session cgroup of a background job (`WORKER_RUNTIME_GUARDS_SECTION`).
 pub const WORKER_RUNTIME_GUARDS_SECTION: &str = "worker_runtime_guards";
 
+/// The section that has a worker search the host's past incidents (`LESSONS_SECTION`). The manager's rule is in
+/// `prompts/master.md`.
+pub const LESSONS_SECTION: &str = "lessons";
+
 /// The section that names the session (`SESSION_INFO_SECTION`).
 pub const SESSION_INFO_SECTION: &str = "session_info";
 

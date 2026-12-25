@@ -228,6 +228,21 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   assert.ok(feed(0.2).lead.every((samples) => Math.abs(samples[0]) < 0.25));
 });
 
+test('speech over the front ends in a car once the front is quiet', () => {
+  const context = load();
+  let playing = null;
+  const ears = context.createTalkEars(() => playing);
+  let now = 0;
+  const feed = (level) => ears.feed(chunk(level), (now += 100)).event;
+  for (let i = 0; i < 20; i++) feed(0.015);
+  playing = 0.15;
+  for (let i = 0; i < 4; i++) feed(0.3);
+  assert.equal(ears.speaking(), true);
+  playing = null;
+  for (let i = 0; i < 5; i++) feed(0.3);
+  assert.ok([0.015, 0.015, 0.015, 0.015, 0.015, 0.015].map(feed).includes('end'));
+});
+
 test('a long pause inside the speech loses only its middle, and the quiet around the speech goes out whole', () => {
   const pause = load().createTalkTrialPause();
   // The samples sent for `blocks` blocks of 100 ms.

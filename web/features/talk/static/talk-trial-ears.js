@@ -65,15 +65,21 @@ function createTalkEars(output) {
       keep(samples, ms, nowMs);
       const echo = output(nowMs - ms - TALK_TRIAL_ECHO_TAIL_MS, nowMs);
       const threshold = echo === null ? null : Math.max(echo * TALK_TRIAL_ECHO_GAIN, TALK_TRIAL_MIN_RMS);
+      // The front has been told to stop. Once its echo is gone, the detector takes the speech over, since it knows the
+      // room's noise: a car's is louder than the least level of speech over the front.
+      if (overFront && threshold === null) {
+        detector.resume(runLast);
+        overFront = false;
+        runStart = null;
+        openStart = null;
+      }
       if (speaking && !overFront) {
         const event = detector.feed(samples, nowMs) === 'end' ? 'end' : null;
         if (event === 'end') speaking = false;
         return {event, lead: [], loudAt: detector.lastLoudAt()};
       }
-      if (speaking && overFront) {
-        // The front has been told to stop; once its echo is gone the detector takes over at the usual level.
-        const loud = threshold === null ? rms >= TALK_TRIAL_MIN_RMS : rms >= threshold;
-        if (loud) runLast = nowMs;
+      if (speaking) {
+        if (rms >= threshold) runLast = nowMs;
         if (nowMs - runLast > TALK_TRIAL_END_MS) {
           speaking = false;
           overFront = false;

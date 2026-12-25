@@ -28,7 +28,9 @@ Text that enters model context follows skill writing-style, genre model-text.
 Admission is judged at curation time, with evidence, over staged candidates. The store admits three kinds of entry, and
 only these:
 
-1. A ruling or preference the user stated, when a capable model does not follow it by default.
+1. A ruling or preference the user stated, when a capable model does not follow it by default. A wish that the user
+   states in several requests is a standing wish: that the user names it in each request is evidence for the candidate
+   and never by itself a reason to reject it.
 2. A mechanism or fact whose rediscovery would cost a real investigation and that still reads true a month from now.
 3. A host, cluster, or account level pointer that cannot be guessed and has no owning document.
 

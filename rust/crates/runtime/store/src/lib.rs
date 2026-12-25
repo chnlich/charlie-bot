@@ -73,6 +73,7 @@ mod listing_corpus_state;
 pub mod live_append;
 mod loading_marks;
 mod lock;
+pub mod mention_names;
 pub mod message_events;
 pub mod message_utils;
 pub mod metadata;

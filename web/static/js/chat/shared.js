@@ -414,8 +414,9 @@ function inboundWriterHtml(msg, platform) {
     + '</span><span class="text-slate-500">&middot;</span>';
 }
 
-// The names behind the mention ids in posted replies and received messages, keyed `<platform>:<user id>`. An inbound platform message pairs
-// its writer's name (from_session_name) with the id its block holds, so the page learns a name from each one it loads.
+// The names behind the mention ids in posted replies and received messages, keyed `<platform>:<user id>`. An inbound
+// platform message pairs its writer's name (from_session_name) with the id its block holds, and a page answer's
+// mention_names adds the pairs from history the page has not loaded.
 const mentionNames = new Map();
 
 function noteMentionName(msg) {
@@ -427,7 +428,13 @@ function noteMentionName(msg) {
   if (name && name !== id) mentionNames.set(platform + ':' + id, name);
 }
 
-// What a mention of `id` reads as: @name, or @someone for an id no loaded message names.
+// The pairs a page answer carries for its replies' mentions (`mention_names`, keyed as mentionNames), read from the
+// whole history. An answer whose replies need no name carries none.
+function noteMentionNames(names) {
+  for (const [key, name] of Object.entries(names ?? {})) mentionNames.set(key, name);
+}
+
+// What a mention of `id` reads as: @name, or @someone for an id that nothing loaded names.
 function mentionLabel(id, platform) {
   return '@' + (mentionNames.get(platform + ':' + id) ?? 'someone');
 }
@@ -553,6 +560,7 @@ const CHAT_ONLY = {
   inboundUpdateLabel,
   inboundWriterHtml,
   noteMentionName,
+  noteMentionNames,
   mentionNamesHtml,
   mentionNamesText,
   messageFieldText,

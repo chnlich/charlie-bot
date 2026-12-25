@@ -302,6 +302,7 @@ async function loadOlderIfNeeded(container, isContinuation) {
     }
 
     const sentinel = document.getElementById('load-more-sentinel');
+    Chat.noteMentionNames(data.mention_names);
 
     if (engine) {
       // Incremental per-page ingestion: store prepend + boundary-span

@@ -437,11 +437,13 @@ fn events_range_page(
   let before = usize::try_from(before.max(0)).unwrap_or(usize::MAX);
   let (messages, start, has_more) =
     events_range_messages(store, session_id, archive_offset, live_events, before, limit)?;
-  Ok(json!({
+  let mut page = json!({
     "messages": messages,
     (api::HAS_MORE_FIELD): has_more,
     (api::NEXT_BEFORE_FIELD): start,
-  }))
+  });
+  store.insert_mention_names(session_id, &mut page, &["messages"])?;
+  Ok(page)
 }
 
 async fn session_transcript(

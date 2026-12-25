@@ -52,7 +52,7 @@ impl Store {
 
   /// Visit the lines of one NDJSON file from byte `end` back to its start, newest first, parsing a line only when it
   /// contains `needle`.
-  fn visit_lines_containing<T>(
+  pub(crate) fn visit_lines_containing<T>(
     &self,
     path: &Path,
     end: u64,

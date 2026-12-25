@@ -27,6 +27,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
   registry.config_section(config::section())?;
+  registry.waiting_list(status_record::holds_waiting)?;
   registry.session_news(crate::session_news::reader())?;
   registry.register_page_answer_close(crate::status::page_answer::close())?;
   registry.metadata_slot_with_validator(

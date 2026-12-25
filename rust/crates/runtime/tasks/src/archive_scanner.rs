@@ -2,15 +2,19 @@
 
 use std::sync::{Arc, Mutex};
 
+use charliebot_core::event_types;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
+use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
+use serde_json::json;
 use tokio::task::JoinHandle;
 
+use crate::archive_gate;
 use crate::completion::ArchiveAuthority;
 use crate::session_archive::{
   self, ArchiveMode, SCAN_INTERVAL, deadline_after, latest_activity, mode_of,
@@ -25,6 +29,8 @@ fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
 
 /// One scanner round: archive each due active `ttl` session whose subtree is idle and has no unfinished work. A `self`
 /// session never closes by elapsed time: its close waits for the user or for its own archive request.
+///
+/// A due session that only approved open plans hold gets one wake for each deadline that passes, so it can settle them.
 ///
 /// Deferred archives are expected and logged as `ttl_archive_deferred`; corrupt metadata and store failures stop the
 /// round so the service's log records them.
@@ -66,11 +72,52 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
       Ok(_) => {}
       Err(error @ StoreError::Conflict(_)) => {
         tracing::info!(session_id = %meta.id, error = %error, "ttl_archive_deferred");
+        if let StoreError::Conflict(blockers) = &error {
+          wake_for_plans(runtime, &meta.id, deadline, blockers).await?;
+        }
       }
       Err(error) => return Err(error),
     }
   }
   Ok(archived)
+}
+
+/// Wake `session_id` when every blocker of its due close is one of its own approved open plans. The input id names the
+/// session and the deadline, so a repeated round or a restarted server admits nothing new. The run the wake starts
+/// moves the idle clock, so a plan that stays open brings the next wake one idle period later.
+async fn wake_for_plans(
+  runtime: &TaskRuntime,
+  session_id: &str,
+  deadline: UtcDateTime,
+  blockers: &[String],
+) -> StoreResult<()> {
+  // An unreadable registry is one of the blockers, and it wakes nobody.
+  let Ok(plans) = archive_gate::plan_holds(&runtime.features, session_id) else {
+    return Ok(());
+  };
+  if plans.is_empty() || !blockers.iter().all(|blocker| plans.contains(blocker)) {
+    return Ok(());
+  }
+  let message = format!(
+    "Your session passed its idle close date and stays open because of these approved plans:\n{}\nSettle each plan \
+     with `charliebot plan close`. When a plan waits for the user, store that question as a Waiting on you item with \
+     `charliebot web status set` instead.",
+    plans.join("\n")
+  );
+  let input_id = format!("ttl-plan-wake-{session_id}-{}", deadline.to_str());
+  let fields = json!({ (event_types::INPUT_ID): input_id });
+  match runtime
+    .dispatch
+    .admit_input(session_id, event_types::SCHEDULED_TRIGGER, &message, ACTOR_SYSTEM, fields)
+    .await
+  {
+    Ok(_) => {}
+    // The user or an agent archived the session after the gate read it.
+    Err(StoreError::Archived(_)) => return Ok(()),
+    Err(error) => return Err(error),
+  }
+  runtime.dispatch.dispatch_pending(session_id).await?;
+  Ok(())
 }
 
 /// The service that runs the archive scanner while the server is ready.

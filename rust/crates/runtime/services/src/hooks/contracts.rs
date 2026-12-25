@@ -155,6 +155,10 @@ pub const PLAN_REGISTRY_FILE: &str = "plans.json";
 /// has none.
 pub type PlanRegistryFn = fn(&Path) -> anyhow::Result<Option<Vec<Value>>>;
 
+/// Whether the session's stored Waiting on you list holds an item, whatever its kind. An unreadable stored status is
+/// an error that names the session.
+pub type WaitingListFn = fn(&SessionMetadata) -> anyhow::Result<bool>;
+
 /// The reader of one session's `/plans` answer: a `{"plans": [...], "errors": [...]}` body.
 /// `read` takes the session directory and the session id. `files` names the session-directory
 /// files the answer reads, so a bootstrap memo moves when one of them changes.

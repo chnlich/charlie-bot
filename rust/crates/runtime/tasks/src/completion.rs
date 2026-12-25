@@ -682,9 +682,10 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       let subtree = self.subtree_ids(session_id)?;
-      archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes)
-        .await?;
-      let mut blockers = self.archive_run_blockers(&subtree)?;
+      let mut blockers =
+        archive_gate::commit_gate_for(store, &self.dispatcher()?, &meta, &subtree, ttl_minutes)
+          .await?;
+      blockers.extend(self.archive_run_blockers(&subtree)?);
       blockers.extend(bindings.blockers(&subtree));
       if matches!(authority, ArchiveAuthority::Agent { .. }) {
         blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);
@@ -728,7 +729,7 @@ impl TaskCompletion {
         return Ok(Vec::new());
       }
       subtree = self.subtree_ids(session_id)?;
-      archive_gate::commit_gate_for(
+      let mut blockers = archive_gate::commit_gate_for(
         store,
         &self.dispatcher()?,
         &target_meta,
@@ -736,7 +737,7 @@ impl TaskCompletion {
         ttl_minutes,
       )
       .await?;
-      let mut blockers = self.archive_run_blockers(&subtree)?;
+      blockers.extend(self.archive_run_blockers(&subtree)?);
       blockers.extend(bindings.blockers(&subtree));
       if matches!(authority, ArchiveAuthority::Agent { .. }) {
         blockers.extend(plan_close_gate::archive_blockers(&self.features, &subtree)?);

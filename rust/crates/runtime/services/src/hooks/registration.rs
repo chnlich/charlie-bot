@@ -6,7 +6,7 @@ use super::contracts::{
   ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim,
   PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment,
   ServeTransport, SessionPathRemovalFn, TemplateGlobalScope, UsageResolverConstructor,
-  WorktreeRemovalFn,
+  WaitingListFn, WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
   BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext,
@@ -330,6 +330,21 @@ impl RuntimeHooks {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no plan registry"))
+  }
+
+  /// The registration of the reader of the stored Waiting on you list, which the idle close reads.
+  pub fn waiting_list(&mut self, read: WaitingListFn) -> Result<(), HookError> {
+    self.waiting_list.insert_single("waiting_list", read)
+  }
+
+  /// The registered Waiting on you list reader; a server with none fails rather than closing a session that waits.
+  pub fn waiting_list_reader(&self) -> anyhow::Result<WaitingListFn> {
+    self
+      .waiting_list
+      .values()
+      .next()
+      .copied()
+      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no Waiting on you list reader"))
   }
 
   /// Registers the reader of a session's `/plans` answer, which the bootstrap answer carries.

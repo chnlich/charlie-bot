@@ -43,6 +43,11 @@ pub use crate::completion_evidence::{
   SPEC_REF_PREFIX, SequenceCloseOutcome,
 };
 
+enum LandingProof {
+  TaskRecord,
+  SequencePush,
+}
+
 /// The task close answer's field names. The completion owner writes them, the routes re-emit them, and the CLI reads
 /// them, so each name is spelled once, here.
 pub const CLOSED_EVENT_ID_FIELD: &str = "closed_event_id";
@@ -438,6 +443,7 @@ impl TaskCompletion {
     &self,
     meta: &SessionMetadata,
     evidence: &CompletionEvidence,
+    proof: LandingProof,
   ) -> StoreResult<Vec<String>> {
     let mut blockers = Vec::new();
     let claims = self.landing_claims(evidence);
@@ -445,10 +451,14 @@ impl TaskCompletion {
       return Ok(blockers);
     }
     let records = self.store().list_run_records_sync(&meta.id)?;
-    let landing_record = crate::land::read_landing_record(&self.store().session_dir(&meta.id))
-      .map_err(|error| {
-        StoreError::new(format!("cannot read the task landing record: {error:#}"))
-      })?;
+    let landing_record = match proof {
+      LandingProof::TaskRecord => {
+        crate::land::read_landing_record(&self.store().session_dir(&meta.id)).map_err(|error| {
+          StoreError::new(format!("cannot read the task landing record: {error:#}"))
+        })?
+      }
+      LandingProof::SequencePush => None,
+    };
     let mut fallback_repo = meta.task.as_ref().and_then(|task| task.repo_path.clone());
     if fallback_repo.is_none() {
       fallback_repo = records.iter().find_map(|run| run.repo_path.clone());
@@ -460,25 +470,29 @@ impl TaskCompletion {
         ));
         continue;
       };
-      if let Some(reason) = crate::completion_landing::record_mismatch(
-        meta,
-        &records,
-        landing_record.as_ref(),
-        &branch,
-        &commit,
-      ) {
-        blockers
-          .push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
-        continue;
-      }
-      let (landed, reason) = crate::branch_delivery::claim_published(
-        meta,
-        landing_record.as_ref(),
-        Path::new(&repo),
-        &branch,
-        &commit,
-      )
-      .await;
+      let (landed, reason) = match proof {
+        LandingProof::SequencePush => {
+          let target = crate::review_text::review_landing_target(&branch);
+          crate::git::git_verify_commit_landed(Path::new(&repo), &target, &commit).await
+        }
+        LandingProof::TaskRecord => {
+          let record = landing_record.as_ref();
+          if let Some(reason) =
+            crate::completion_landing::record_mismatch(meta, &records, record, &branch, &commit)
+          {
+            (false, reason)
+          } else {
+            crate::branch_delivery::claim_published(
+              meta,
+              record,
+              Path::new(&repo),
+              &branch,
+              &commit,
+            )
+            .await
+          }
+        }
+      };
       if !landed {
         blockers
           .push(format!("landing evidence unverified in {repo}: {branch}@{commit}: {reason}"));
@@ -494,7 +508,7 @@ impl TaskCompletion {
     succeeding_run_ids: Option<&HashSet<String>>,
   ) -> StoreResult<Vec<String>> {
     let mut blockers = self.evidence_blockers_with_success(meta, evidence, succeeding_run_ids)?;
-    blockers.extend(self.landing_blockers(meta, evidence).await?);
+    blockers.extend(self.landing_blockers(meta, evidence, LandingProof::TaskRecord).await?);
     Ok(blockers)
   }
 
@@ -986,7 +1000,7 @@ impl TaskCompletion {
     };
     let meta = self.store().load_task_meta(session_id).await?;
     let mut blockers = blockers;
-    blockers.extend(self.landing_blockers(&meta, evidence).await?);
+    blockers.extend(self.landing_blockers(&meta, evidence, LandingProof::TaskRecord).await?);
     Ok(blockers)
   }
 
@@ -1916,7 +1930,9 @@ impl TaskCompletion {
       return Err(StoreError::conflict(sorted_unique(blockers)));
     }
     if completing {
-      let blockers = self.verified_evidence_blockers(&pre_meta, evidence, None).await?;
+      let mut blockers = self.evidence_blockers(&pre_meta, evidence)?;
+      blockers
+        .extend(self.landing_blockers(&pre_meta, evidence, LandingProof::SequencePush).await?);
       if !blockers.is_empty() {
         return Err(StoreError::conflict(sorted_unique(blockers)));
       }

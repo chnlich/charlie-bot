@@ -2053,6 +2053,26 @@ async fn sequence_completion_requires_proven_run_and_empty_delivery_is_cancelled
   fs::write(run_dir.join("report.md"), "Iteration completed.").unwrap();
   h.register_record(iteration_run(&proven.id, "run-iter-1")).await;
   h.finish(&proven.id, "run-iter-1", RunOutcomeKind::Success).await;
+  let dir = tempfile::tempdir().unwrap();
+  let repo = dir.path().join("repo");
+  synthetic_git_repo(&repo);
+  assert!(git(&repo, &["clone", "--bare", ".", "../origin"]).status.success());
+  assert!(git(&repo, &["remote", "add", "origin", "../origin"]).status.success());
+  assert!(git(&repo, &["commit", "--allow-empty", "-m", "local only"]).status.success());
+  let mut unpublished = evidence("local work", &["loop:1"], &["run-iter-1"]);
+  unpublished.landing = Some(LandingEvidence {
+    branch: "main".into(),
+    commit: String::from_utf8(git(&repo, &["rev-parse", "HEAD"]).stdout).unwrap().trim().into(),
+    repo_path: Some(repo.to_string_lossy().into_owned()),
+  });
+  let refused = h
+    .completion
+    .close_sequence_child(&proven.id, "unpublished", SequenceCloseOutcome::Completed, &unpublished)
+    .await;
+  assert!(
+    matches!(refused, Err(StoreError::Conflict(blockers)) if blockers.iter().any(|b| b.contains("ancestry")))
+  );
+
   let result = h
     .completion
     .close_sequence_child(

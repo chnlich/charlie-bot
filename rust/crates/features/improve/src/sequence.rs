@@ -157,6 +157,7 @@ pub async fn create_improve_child(
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      needs_images: false,
       force_push_branch: None,
     }),
     name: Some(format!("Improve loop {loop_id}")),

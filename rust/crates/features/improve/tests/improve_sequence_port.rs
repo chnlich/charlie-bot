@@ -306,6 +306,7 @@ impl LoopHarness {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          needs_images: false,
           force_push_branch: None,
         }),
       )
@@ -502,6 +503,7 @@ async fn create_keyed_improve_child(
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: Some("improve-host".to_string()),
+      needs_images: false,
       force_push_branch: None,
     }),
     name: Some(format!("Improve loop {loop_id}")),
@@ -1194,6 +1196,7 @@ async fn improve_children_keep_the_requested_or_session_backend() -> anyhow::Res
     SubagentRole::Improve,
     &test_pool(),
     None,
+    false,
   )
   .await?;
   assert_eq!(subagent.session_backend, "other");
@@ -1221,6 +1224,7 @@ async fn improve_children_keep_the_requested_or_session_backend() -> anyhow::Res
     SubagentRole::Improve,
     &test_pool(),
     None,
+    false,
   )
   .await?;
   assert_eq!(subagent.session_backend, "fake");
@@ -1426,6 +1430,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        needs_images: false,
         force_push_branch: None,
       }),
     )

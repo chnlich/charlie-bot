@@ -262,6 +262,7 @@ async fn a_fire_whose_failed_turn_already_started_its_bound_round_is_not_retried
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          needs_images: false,
           force_push_branch: None,
         }),
         name: Some(format!("{TASK} round")),

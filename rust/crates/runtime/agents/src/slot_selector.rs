@@ -49,11 +49,11 @@ pub const REASON_CREDENTIALS_ABSENT: &str = "credentials_absent";
 /// The reason code of a login that no usage reading has measured, when the selection requires a measured login.
 pub const REASON_UNMEASURED: &str = "unmeasured";
 
-/// The reason code of an option whose review runs cannot read images, when the selection requires that they can.
-pub const REASON_NO_IMAGE_READS: &str = "review_needs_image_reads";
+/// The reason code for skipping an option that cannot read images.
+pub const REASON_NO_IMAGE_READS: &str = "needs_image_reads";
 
-/// The reason an option gives when its review runs cannot read images and the selection requires that they can.
-pub const REVIEW_NEEDS_IMAGE_READS: &str = "review requires image reads";
+/// The reason shown when the run needs images and the option cannot read them.
+pub const NEEDS_IMAGE_READS: &str = "run requires image reads";
 
 /// The reason code of a member whose backend type has no member kind the improve launcher accepts, when the selection
 /// requires one.
@@ -80,8 +80,7 @@ pub struct SelectionContext {
   /// The key of the pending hold this selection writes on the slot it takes, when the caller launches that slot under the
   /// same key. The selection leaves out the pending hold of its own key, so a dispatch never penalizes its own launch.
   pub pending_hold_key: Option<String>,
-  /// When set, an option whose review runs cannot read images is left out. A reviewer must read the screenshots that a
-  /// review checks, so a reviewer selection sets it.
+  /// Reviews and work that needs images leave out options that cannot read them.
   pub require_image_reads: bool,
   /// When set, a member whose backend type has no member kind the improve launcher accepts is left out: the check a
   /// keyed improve round's member selection and the `improve_review` resolution share.
@@ -105,7 +104,7 @@ impl SelectionContext {
     }
   }
 
-  /// The selection that also leaves out the options whose review runs cannot read images, when `required` is set.
+  /// The selection that also leaves out the options that cannot read images, when `required` is set.
   pub fn with_image_reads(mut self, required: bool) -> Self {
     self.require_image_reads = required;
     self
@@ -291,9 +290,9 @@ impl<'a> SlotSelector<'a> {
     self.registry.account_provider_for(&option.backend_type)
   }
 
-  /// Whether a review run of `option` can read images: its type declares the read, and an option of a type that
+  /// Whether a run of `option` can read images: its type declares the read, and an option of a type that
   /// declares a per-option switch reads images unless the switch is false.
-  fn reads_review_images(&self, option: &BackendOption) -> anyhow::Result<bool> {
+  pub fn reads_images(&self, option: &BackendOption) -> anyhow::Result<bool> {
     let registration = self
       .registry
       .backend_type_of(&option.backend_type)
@@ -679,8 +678,8 @@ impl<'a> SlotSelector<'a> {
     if ctx.excluded_options.contains(&slot.option_id) || ctx.excluded_slots.contains(&slot) {
       return Ok(Err(left_out(&slot, "excluded by caller", "excluded", None)));
     }
-    if ctx.require_image_reads && !self.reads_review_images(option)? {
-      return Ok(Err(left_out(&slot, REVIEW_NEEDS_IMAGE_READS, REASON_NO_IMAGE_READS, None)));
+    if ctx.require_image_reads && !self.reads_images(option)? {
+      return Ok(Err(left_out(&slot, NEEDS_IMAGE_READS, REASON_NO_IMAGE_READS, None)));
     }
     let provider = self.provider_of(option);
     let buckets = self.buckets(&slot)?;

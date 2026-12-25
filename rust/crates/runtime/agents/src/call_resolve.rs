@@ -319,6 +319,40 @@ mod tests {
     }
   }
 
+  #[test]
+  fn stored_work_requires_image_reads_only_when_requested() {
+    use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec};
+
+    let (home, cfg) = load(
+      "backends:
+  options:
+    - {id: blind, label: B, type: synthetic, model: b, enable_review_image_reads: false}
+    - {id: reader, label: R, type: synthetic, model: r}
+  pools:
+    - {id: work, label: Work, rule: rotate, members: [blind, reader]}
+  calls:
+    worker: work
+",
+    );
+    let ledger = Arc::new(QuotaLedger::open(home.path()));
+    let pool = crate::backend_pool::BackendPool::new(
+      Arc::new(synthetic_registry()),
+      Arc::clone(&ledger),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
+    );
+    let mut meta = SessionMetadata::new("child", "Child", TaskProfile::Worker);
+    meta.backend = "work".to_string();
+    let pick = |meta: &SessionMetadata| crate::model_pool::turn_member(&pool, &cfg, meta).unwrap();
+    meta.task = Some(serde_json::from_str::<TaskSpec>(r#"{"goal":"read"}"#).unwrap());
+    assert_eq!(pick(&meta).as_deref(), Some("blind"));
+    meta.set_extra(crate::model_pool::POOL_MEMBER_FIELD, serde_json::json!("blind"));
+    meta.task.as_mut().unwrap().needs_images = true;
+    assert_eq!(pick(&meta).as_deref(), Some("reader"));
+    hold_out(&ledger, "reader", None);
+    assert_eq!(pick(&meta), None);
+  }
+
   /// An `improve_review` target with no accepted member is refused: a single unsupported option, and a pool whose
   /// every member lacks a member kind.
   #[test]

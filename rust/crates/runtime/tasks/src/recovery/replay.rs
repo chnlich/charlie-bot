@@ -823,10 +823,10 @@ pub async fn repair_end_metadata(
   if raw_path.is_file() {
     let cfg =
       adapter.features.config.get().context("reading the configuration for a metadata repair")?;
-    let option = adapter.resolve_run_backend(&cfg, run)?;
     let meta = adapter.features.store.get_session(session_id).await?.with_context(|| {
       format!("run {} repairs end metadata but session {session_id} has no metadata", run.id)
     })?;
+    let option = adapter.resolve_run_backend(&cfg, &meta, run)?;
     let log_dir = raw_path.parent().context("run raw log has no parent directory")?;
     let translate = master_run::build_fresh_translate(
       &adapter.features,

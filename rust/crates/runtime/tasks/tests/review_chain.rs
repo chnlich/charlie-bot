@@ -229,6 +229,7 @@ fn edit_task(goal: &str, repo: &Path) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   }
 }
@@ -248,6 +249,7 @@ fn implement_task(goal: &str, repo: Option<&Path>) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   }
 }
@@ -689,6 +691,7 @@ async fn check_without_used_members_keeps_the_session_backend_fallback() -> anyh
     &stack.cfg,
     &selector,
     CallClass::Verify,
+    false,
     review::ReviewScope {
       route: None,
       worker_backend: "fake",
@@ -870,6 +873,7 @@ async fn repo_review_context_carries_the_delegated_spec() -> anyhow::Result<()> 
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   let worker = stack.node("worker", None, TaskProfile::Worker, Some(spec)).await?;
@@ -4285,11 +4289,8 @@ async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_n
   else {
     anyhow::bail!("a retry with no image reader left selected a backend");
   };
-  assert!(reason.contains("- blind: review requires image reads"), "{reason}");
-  assert!(
-    reason.contains("- blind_worker: writer backend; review requires image reads"),
-    "{reason}"
-  );
+  assert!(reason.contains("- blind: run requires image reads"), "{reason}");
+  assert!(reason.contains("- blind_worker: writer backend; run requires image reads"), "{reason}");
   assert!(reason.contains("- reader: failed reviewer"), "{reason}");
   Ok(())
 }
@@ -4311,8 +4312,8 @@ async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member(
   else {
     anyhow::bail!("a review with no image reader selected a backend");
   };
-  assert!(reason.contains("- blind: review requires image reads"), "{reason}");
-  assert!(reason.contains("- worker: writer backend; review requires image reads"), "{reason}");
+  assert!(reason.contains("- blind: run requires image reads"), "{reason}");
+  assert!(reason.contains("- worker: writer backend; run requires image reads"), "{reason}");
   Ok(())
 }
 

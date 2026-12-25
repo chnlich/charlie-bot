@@ -538,6 +538,7 @@ async fn test_missing_cmd_wakes_as_watch_failed() {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          needs_images: false,
           force_push_branch: None,
         }),
         name: Some("Synthetic trigger test".to_string()),

@@ -63,6 +63,7 @@ async fn node(
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   Ok(
@@ -1899,6 +1900,7 @@ async fn delegate_closed_child_returns_409_and_launches_nothing() -> anyhow::Res
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          needs_images: false,
           force_push_branch: None,
         }),
         name: None,
@@ -2013,6 +2015,10 @@ async fn delegate_replay_with_the_same_request_id_and_spec_returns_the_open_chil
   assert_eq!(status, StatusCode::OK, "{first}");
   assert_launched_in_pool(&stack, &guard, &first, BACKEND_ID).await?;
 
+  let mut changed = body.clone();
+  changed["needs_images"] = json!(true);
+  let (status, refused) = post_delegate(&router, changed).await?;
+  assert_eq!(status, StatusCode::CONFLICT, "{refused}");
   let (replay_status, replay) = post_delegate(&router, body).await?;
   assert_eq!(replay_status, StatusCode::OK, "{replay}");
   assert_eq!(replay["session_id"], first["session_id"]);
@@ -2351,4 +2357,52 @@ async fn sources_outside_the_repository_and_repo_less_script_runs_still_delegate
     settle_runs(&stack, &text(&response, "session_id")?).await?;
   }
   Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn image_work_skips_blind_members_at_dispatch_and_after_quota() -> anyhow::Result<()> {
+  use recovery_support::{script_option, script_option_without_image_reads};
+
+  let spent = json!({
+    "type": "result", "subtype": "success", "is_error": true, "api_error_status": 402,
+    "result": "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance",
+  });
+  let fail = format!("printf '%s\\n' '{spent}'; exit 1");
+  let stack = Stack::start_with(
+    vec![
+      script_option("parent", &result_script("noted")),
+      script_option_without_image_reads("blind", &result_script("unexpected")),
+      script_option("first", &fail),
+      script_option("second", &fail),
+    ],
+    ["blind", "first", "second"].map(str::to_string).to_vec(),
+  )
+  .await?;
+  stack.write_access_key()?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, "parent").await?;
+  user_message(&stack, &manager.id, "Take off. Ship the feature.").await?;
+  let router = routes::routes(&stack.tasks);
+  let mut body = verify_body(&manager.id);
+  body["task_type"] = json!("script-run");
+  body["needs_images"] = json!(true);
+  let (status, refused) = post_delegate(&router, with_backend(body.clone(), "blind")).await?;
+  assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+  let detail = text(&refused, "detail")?;
+  assert!(detail.contains("blind") && detail.contains("image"), "{detail}");
+
+  let (status, response) = post_delegate(&router, body).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  let child = text(&response, "session_id")?;
+  assert!(session_of(&stack, &child).await?.needs_images());
+  settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+  let runs = stack.run_records(&child)?;
+  assert_eq!(runs.len(), 2, "{runs:?}");
+  let first = runs.iter().find(|run| run.retry_of_run_id.is_none()).unwrap();
+  let second = runs.iter().find(|run| run.retry_of_run_id.as_ref() == Some(&first.id)).unwrap();
+  assert_eq!(first.backend.as_deref(), Some("first"));
+  assert_eq!(second.backend.as_deref(), Some("second"));
+  let meta = session_of(&stack, &child).await?;
+  assert!(charliebot_agents::model_pool::turn_member(&stack.pool, &stack.cfg, &meta)?.is_none());
+  settle_runs(&stack, &manager.id).await
 }

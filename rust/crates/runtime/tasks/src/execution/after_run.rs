@@ -455,6 +455,7 @@ impl TaskExecutionAdapter {
       CallClass::ColdRead,
       &tried,
       &pool,
+      meta.needs_images(),
     )
     .await?;
     if let Some((backend, model, _tried)) = selection {

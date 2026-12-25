@@ -40,7 +40,10 @@ pub const FIRST_ASSIGNMENT_REASON: &str = "first_assignment";
 /// start and its retries choose a member the launcher runs.
 pub fn session_selection(meta: &SessionMetadata, now: UtcDateTime) -> SelectionContext {
   let keyed = meta.improve_host().is_some();
-  SelectionContext::new(now).with_keyed(keyed).with_member_kind(keyed)
+  SelectionContext::new(now)
+    .with_keyed(keyed)
+    .with_member_kind(keyed)
+    .with_image_reads(meta.needs_images())
 }
 
 /// One member change a turn start made.

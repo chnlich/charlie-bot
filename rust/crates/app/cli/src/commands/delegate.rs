@@ -85,7 +85,7 @@ Bound task (--bound-task <name>):
   --note adds a session note under the prompt; the task must name a repo.
   The prompt or the note declares `## Expected Outputs`, or the server answers 400.
   Refused with --bound-task:
-  - --task-spec-file, --keep-worktree, --task-type, --repo, --base-branch, --backend, --request-id
+  - --task-spec-file, --keep-worktree, --task-type, --repo, --base-branch, --backend, --needs-images, --request-id
   The server answers 409 while a round of the task is in flight or the host awaits login approval.
 
 Force push (--force-push-branch <branch>):
@@ -147,12 +147,13 @@ Backend selection (--backend):
   )
 }
 
-const LONG_OPTIONS: [&str; 11] = [
+const LONG_OPTIONS: [&str; 12] = [
   "session",
   "repo",
   "task-spec-file",
   "base-branch",
   "backend",
+  "needs-images",
   "keep-worktree",
   "request-id",
   "task-type",
@@ -199,6 +200,12 @@ struct DelegateCli {
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
   )]
   backend: Option<String>,
+  #[arg(
+    long,
+    help = "Set when the task must look at screenshots or pictures.",
+    conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
+  )]
+  needs_images: bool,
   #[arg(
     long,
     required_unless_present = task_routes::DELEGATE_BOUND_TASK_FIELD,
@@ -374,6 +381,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     session_id: &session_id,
     description: &task_spec,
     keep_worktree,
+    needs_images: cli.needs_images,
     task_type,
     invocation: DelegateInvocation {
       task_type,
@@ -491,10 +499,10 @@ fn partition_arguments(args: &[OsString]) -> (Vec<OsString>, Vec<String>) {
       continue;
     }
     if is_known_long_option(&argument) {
-      let has_inline_value = argument.contains('=');
+      let takes_value = !"--needs-images".starts_with(argument.as_ref());
       known.push(args[index].clone());
       index += 1;
-      if !has_inline_value && index < args.len() {
+      if takes_value && !argument.contains('=') && index < args.len() {
         known.push(args[index].clone());
         index += 1;
       }

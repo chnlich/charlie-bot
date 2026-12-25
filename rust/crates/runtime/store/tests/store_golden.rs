@@ -1154,6 +1154,7 @@ async fn delegate_a_task_spec_into_the_same_node_run_and_spec_bytes() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   let store = make_store(&shared_home);

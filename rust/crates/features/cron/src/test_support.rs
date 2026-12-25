@@ -916,6 +916,7 @@ async fn task_manager(
             cold_read: None,
             approver: TaskApprover::User,
             improve_host: None,
+            needs_images: false,
             force_push_branch: None,
           }),
           name: Some("Synthetic cron manager".to_string()),

@@ -2,7 +2,7 @@
 //! session. A clone of a manager source is a sibling at the source's task-tree position. An elone replaces a manager
 //! source in place. The child takes over the source's decomposition edge and subtree, the source closes archived, and
 //! the scheduled bindings of the source move to the child. An elone of a worker source is an ordinary fork, and its
-//! source only archives.
+//! source only archives. Both elones give the child the source's stored status (`history_spawn`).
 
 use std::collections::HashSet;
 
@@ -154,7 +154,7 @@ impl Store {
     let guard = self.control_lock_after_tree_index()?.await?;
     let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
-    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
+    let prepared = self.settle_take_over(prepared, &spec, &fresh, &waiting).await?;
     let mut completed = Vec::new();
     let result = self.replace_source(&guard, source, prepared, callbacks, &mut completed).await;
     if let Err(error) = &result {
@@ -285,7 +285,7 @@ impl Store {
     let guard = self.control_lock().await;
     let fresh = self.read_metadata_fresh(parent_id)?.ok_or_else(session_not_found)?;
     let waiting = places.waiting_place_inputs(parent_id)?;
-    let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
+    let prepared = self.settle_take_over(prepared, &spec, &fresh, &waiting).await?;
     let meta = self.commit_history_spawn(prepared).await?;
     places.move_places_locked(&guard, parent_id, &meta.id).await?;
     self.archive_source(parent_id, &meta.id).await?;
@@ -455,12 +455,12 @@ pub(crate) mod tests {
     json!({"type": event_types::USER, "actor": "user", "source_session_id": session_id, "content": content})
   }
 
-  async fn append_user(store: &Store, session_id: &str, content: &str) {
+  pub(crate) async fn append_user(store: &Store, session_id: &str, content: &str) {
     store.append_chat_event(session_id, user_event(session_id, content)).await.unwrap();
   }
 
   /// The session directories under the home, the set a refused fork or elone must leave unchanged.
-  fn session_dirs(store: &Store) -> Vec<PathBuf> {
+  pub(crate) fn session_dirs(store: &Store) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = fs::read_dir(store.config().sessions_dir())
       .unwrap()
       .map(|entry| entry.unwrap().path())

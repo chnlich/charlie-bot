@@ -63,8 +63,8 @@ pub(crate) fn fold_click_message(
   Ok(())
 }
 
-/// The `Answer` records of a user event's `answered_items` field: one per item id the server computed for a complete
-/// page answer. A malformed field names no record, so a hand-edited log cannot close an item it does not list.
+/// The `Answer` records of an event's `answered_items` field: one per item id the server computed for a complete
+/// page answer, or, on a take-over's `clone_start` marker, per item the replaced session had closed. A malformed field names no record, so a hand-edited log cannot close an item it does not list.
 pub(crate) fn answered_item_clicks(event: &ChatEvent) -> StoreResult<Vec<ClickRecord>> {
   let Some(items) = event.get(event_types::ANSWERED_ITEMS).and_then(CompactValue::as_array) else {
     return Ok(Vec::new());

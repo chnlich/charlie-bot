@@ -214,6 +214,10 @@ dispatches the successor's run after the call returns.
 The source's pending triggers do not move: they are cancelled with the source. The elone route reads them before the call,
 and the bootstrap prompt names each one (message, what it waited for, latest fire time) for the successor to register again.
 
+Both elone paths also give the successor the source's stored `web_status`, as it stands under the control lock. The
+`clone_start` marker names the items the source had closed in `answered_items`, so they stay closed. A clone
+starts without a status.
+
 ## Task errors (S3)
 
 Every task-tree refusal is a `StoreError` variant. The shared route mapping (`task_errors::task_http_error`) sets the

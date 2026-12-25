@@ -332,6 +332,9 @@ const EXCEPTIONS = [
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic · it', CHAT_TEXT_REASON],
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session synthetic · it', CHAT_TEXT_REASON],
   ]),
+  ...byFile('rust/crates/runtime/store/src/session_take_over_tests.rs', [
+    ['[Status · Waiting on you]\\n1. ▸ Waiting on you · session {session_id} · item {}', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/runtime/store/src/status_facts.rs', [
     ['[Status · Waiting on you]\\n1. ▸ Waiting on you · session status-facts-equivalence', CHAT_TEXT_REASON],
   ]),

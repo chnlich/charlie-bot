@@ -6,12 +6,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use charliebot_cli_common::draft::{DRAFT_ID, REPLACES};
-use charliebot_core::event_types::{CLONE_START, DRAFT_REGISTERED, DRAFT_SENT, DRAFT_WITHDRAWN};
+use charliebot_core::event_types::{
+  CLONE_START, DRAFT_FAILED, DRAFT_REGISTERED, DRAFT_SENT, DRAFT_WITHDRAWN,
+};
 
 use crate::event_origin;
 use crate::{ChatEvent, ChatEventHistory, CompactValue, Store, StoreResult};
 
-/// The logs one caller has read, by session.
+/// The event types a draft log holds: a draft's state, and the fork markers that name its source.
+const DRAFT_LOG_TYPES: [&str; 5] =
+  [DRAFT_REGISTERED, DRAFT_SENT, DRAFT_FAILED, DRAFT_WITHDRAWN, CLONE_START];
+
+/// The logs one caller has read, by session, each holding its draft events alone.
 pub type DraftLogs = HashMap<String, Arc<ChatEventHistory>>;
 
 impl Store {
@@ -110,7 +116,7 @@ impl Store {
     if let Some(history) = logs.get(session_id) {
       return Ok(Arc::clone(history));
     }
-    let history = Arc::new(self.load_all_facts_view_sync(session_id)?);
+    let history = Arc::new(self.load_typed_facts_view_sync(session_id, &DRAFT_LOG_TYPES)?);
     logs.insert(session_id.to_string(), Arc::clone(&history));
     Ok(history)
   }

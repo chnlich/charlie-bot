@@ -13,6 +13,9 @@ use crate::metadata::PARENT_SESSION_ID;
 use crate::run_records::RunRecord;
 use crate::{CompactValue, Store, StoreError, StoreResult};
 
+/// The event types a reader of finished turns needs: the turn ends, and the fork marker that names their writer.
+pub(crate) const FINISHED_TURN_TYPES: [&str; 3] = [MASTER_DONE, RUN_FINISHED, CLONE_START];
+
 /// The writer of each of `events`, in order, where `events` is the log of `session_id` or a suffix of it.
 pub(crate) fn writers<'a, E: Borrow<ChatEvent>>(
   session_id: &'a str,
@@ -71,7 +74,7 @@ pub(crate) fn copied_run(
 
 /// The source that the log of `session_id` copied the end of run `run_id` from, when it did copy it.
 fn earlier_writer(store: &Store, session_id: &str, run_id: &str) -> StoreResult<Option<String>> {
-  let history = store.load_all_facts_view_sync(session_id)?;
+  let history = store.load_typed_facts_view_sync(session_id, &FINISHED_TURN_TYPES)?;
   let mut events = history.iter();
   let ends_run = |event: &ChatEvent| {
     matches!(event.get("type").and_then(CompactValue::as_str), Some(MASTER_DONE | RUN_FINISHED))

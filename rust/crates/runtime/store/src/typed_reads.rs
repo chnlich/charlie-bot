@@ -1,0 +1,128 @@
+//! Reads of a session's events by type, for a reader that uses a few types of a long log.
+//!
+//! A line whose first bytes prove another type is skipped unparsed, and nothing read here enters the event cache, so
+//! the log's other events cost no parse and no memory. An event list that is already cached is filtered instead.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use charliebot_core::off_worker::off_worker;
+use memchr::memchr_iter;
+
+use crate::events::{ChatEventHistory, open_fact_file, type_head_verdict};
+use crate::lock::lock;
+use crate::ndjson;
+use crate::store::CachedChatEvents;
+use crate::{ChatEvent, CompactValue, SharedChatEvent, Store, StoreResult};
+
+/// The bytes of a line's head that [`type_head_verdict`] reads.
+const HEAD_BYTES: usize = 256;
+
+impl Store {
+  /// The live log's events whose type is in `types`, in log order: [`Store::load_chat_events_shared_sync`] filtered.
+  pub fn load_typed_events_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+  ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
+    let cache_entry = self.events_cache_entry(session_id);
+    let cache = lock(&cache_entry, "session event cache mutex");
+    Ok(Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?))
+  }
+
+  /// The archived and live events whose type is in `types`, in log order: [`Store::load_all_facts_view_sync`]
+  /// filtered. Like it, the archived part ends at the archive offset.
+  pub fn load_typed_facts_view_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+  ) -> StoreResult<ChatEventHistory> {
+    let cache_entry = self.events_cache_entry(session_id);
+    let cache = lock(&cache_entry, "session event cache mutex");
+    let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
+    let offset = self.read_archive_offset(session_id)?;
+    let mut remaining = offset;
+    let mut archived = Vec::new();
+    if remaining > 0 {
+      off_worker(|| -> StoreResult<()> {
+        for path in self.archive_paths(session_id)?.iter() {
+          // An unreadable archive contributes nothing, as in the full read.
+          match scan_typed(path, types, remaining.saturating_add(1), &mut archived) {
+            // The offset counts parsed events. If extra lines exist, a malformed line can
+            // shift the boundary, so use the original parser to locate it.
+            Ok(lines) if lines > remaining => {
+              archived = self.load_archive_range(session_id, 0, offset)?;
+              archived.retain(|event| has_type(event, types));
+              break;
+            }
+            Ok(lines) => remaining -= lines,
+            Err(error) => {
+              tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
+            }
+          }
+        }
+        Ok(())
+      })?;
+    }
+    Ok(ChatEventHistory { archived, live })
+  }
+
+  fn typed_live_events(
+    &self,
+    session_id: &str,
+    cached: Option<&CachedChatEvents>,
+    types: &[&str],
+  ) -> StoreResult<Vec<SharedChatEvent>> {
+    if let Some(cached) = cached {
+      return Ok(
+        cached.events.iter().filter(|event| has_type(event, types)).map(Arc::clone).collect(),
+      );
+    }
+    let mut events = Vec::new();
+    off_worker(|| scan_typed(&self.chat_events_path(session_id), types, usize::MAX, &mut events))?;
+    Ok(events)
+  }
+}
+
+fn has_type(event: &ChatEvent, types: &[&str]) -> bool {
+  event.get("type").and_then(CompactValue::as_str).is_some_and(|kind| types.contains(&kind))
+}
+
+/// Push the events of `types` among the first `limit` non-blank lines of `path` to `events`, and return how many such
+/// lines it visited. A missing file holds none.
+fn scan_typed(
+  path: &Path,
+  types: &[&str],
+  limit: usize,
+  events: &mut Vec<SharedChatEvent>,
+) -> StoreResult<usize> {
+  let Some(map) = open_fact_file(path)? else { return Ok(0) };
+  let bytes: &[u8] = &map;
+  let ends = memchr_iter(b'\n', bytes).chain([bytes.len()]);
+  let mut start = 0;
+  let mut lines = 0;
+  for end in ends {
+    if lines == limit {
+      break;
+    }
+    let line = &bytes[start.min(end)..end];
+    start = end + 1;
+    if line.iter().all(u8::is_ascii_whitespace) {
+      continue;
+    }
+    lines += 1;
+    if type_head_verdict(&line[..line.len().min(HEAD_BYTES)], types) == Some(false) {
+      continue;
+    }
+    if let Some(event) = ndjson::parse_line_compact(line)
+      && has_type(&event, types)
+    {
+      events.push(Arc::new(event));
+    }
+  }
+  Ok(lines)
+}
+
+#[cfg(test)]
+#[path = "typed_reads_tests.rs"]
+mod tests;

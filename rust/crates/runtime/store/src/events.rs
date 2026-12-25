@@ -35,8 +35,8 @@ pub(crate) const WHOLE_LOG_LOGGED_BYTES: u64 = 1_000_000;
 
 /// Archived event values plus the live history's shared cache, traversed without cloning live events.
 pub struct ChatEventHistory {
-  archived: Vec<SharedChatEvent>,
-  live: Arc<Vec<SharedChatEvent>>,
+  pub(crate) archived: Vec<SharedChatEvent>,
+  pub(crate) live: Arc<Vec<SharedChatEvent>>,
 }
 
 impl ChatEventHistory {

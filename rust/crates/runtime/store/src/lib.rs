@@ -146,6 +146,7 @@ mod tree_index_renew;
 mod tree_index_states;
 mod tree_page_locks;
 pub mod trigger_files;
+mod typed_reads;
 mod unbuilt_checkpoint_log;
 mod undelivered;
 #[cfg(test)]

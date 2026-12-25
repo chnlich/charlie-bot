@@ -91,11 +91,22 @@ impl Log {
   }
 }
 
+/// The event types [`read`] folds, and the fork marker that `copied_draft_outcomes` reads.
+const LOG_TYPES: [&str; 7] = [
+  event_types::DRAFT_REGISTERED,
+  event_types::DRAFT_SENT,
+  event_types::DRAFT_WITHDRAWN,
+  event_types::AUTO_REPLY_SKIPPED,
+  event_types::AUTO_REPLY_SEEN,
+  event_types::AUTO_REPLY_HELD,
+  event_types::CLONE_START,
+];
+
 /// Reads the handler's records from `session`'s log.
 pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
   let history = features
     .store
-    .load_all_facts_view_sync(session)
+    .load_typed_facts_view_sync(session, &LOG_TYPES)
     .context("read the session log for the auto-reply")?;
   // A successor session carries its source's drafts, whose outcomes the source holds.
   let copied = features

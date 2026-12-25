@@ -482,6 +482,9 @@ mod tests {
       received_by_finished_turns(&store, session_id, &events).expect("the received ids read");
     assert_eq!(received, HashSet::from(["resumed-input".to_string()]));
 
+    let invalid = [events[0].clone(), delivered("resumed-input", "resumed-run", "invalid")];
+    assert!(received_by_finished_turns(&store, session_id, &invalid).is_err());
+
     // A master_done written before the run id existed contributes its recorded input ids alone.
     let legacy = [event(json!({"type": MASTER_DONE, "input_event_ids": ["legacy-input"]}))];
     let received =

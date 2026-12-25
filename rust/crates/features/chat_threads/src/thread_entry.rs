@@ -92,6 +92,7 @@ use crate::thread_event::REPLY_THREAD;
 pub use crate::thread_message::{IdKey, IdOrdering, ThreadMessage, unread_after};
 
 mod ack;
+mod backfill_read;
 pub use ack::ack_messages;
 mod file_links;
 pub use crate::reply_event::operator_only_note;
@@ -1172,9 +1173,7 @@ pub async fn backfill_lost_summons(
     }
     {
       let _session_guard = session_lock_for(&meta.id).lock_owned().await;
-      let chat_events = load_chat_events(features, &meta.id).await?;
-      let received =
-        reply_order::received_by_finished_turns(&features.store, &meta.id, &chat_events)?;
+      let (chat_events, received) = backfill_read::read(features, &meta.id).await?;
       let lost = lost_summons(platform, &chat_events, &received);
       for event in &lost {
         let summon_id = event_id(event).to_string();

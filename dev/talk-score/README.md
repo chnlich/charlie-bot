@@ -35,6 +35,11 @@ none of them.
   sent. Each of its conversations is a voice conversation.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
   several volumes. These are transcription calls, counted apart from the voice conversations.
+- `barge.mjs` — speaking over the front: the microphone holds the front's echo and room or car noise while his clip
+  starts, and the page's own ears and pause cut decide what goes to the voice service; `--base <commit>` runs that
+  commit's ears beside them. Its offline pass (`--offline`, free) checks that a cough, a click or the echo alone does
+  not stop the front; the rest are transcription calls. At an echo of 0.01 RMS a short opener (「行，」「不，」) stays; at
+  0.025, the loudest the page's echo gate allows for, the front's own words can reach the transcript with his.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
   `judge` call class (the same model family the talk back session runs), with `prompts/talk_session.md`, an
   invented goal and the probe frame as the system prompt.

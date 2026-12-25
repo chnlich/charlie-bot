@@ -34,6 +34,13 @@ pub use worktree_add::{
   git_add_detached_worktree, git_add_worktree, git_attach_worktree, git_create_worktree,
   git_remove_detached_worktree, git_worktree_unchanged,
 };
+#[cfg(feature = "test-hooks")]
+mod test_hooks;
+#[cfg(feature = "test-hooks")]
+pub use test_hooks::{
+  GitRemoteTimeoutOverride, GitWriteTimeoutOverride, override_git_remote_attempt_timeouts,
+  override_git_write_timeout, subprocess_git_remote_attempt_timeout, subprocess_git_write_timeout,
+};
 mod worktree_archive;
 
 /// Timeout for worktree creation and other write-class git subprocesses.
@@ -58,59 +65,6 @@ const WORKTREE_RETRY_BACKOFF_S: f64 = 0.1;
 
 /// `ref: refs/heads/` — the symref prefix `git ls-remote --symref` reports the default branch with.
 const SYMREF_PREFIX: &str = "ref: refs/heads/";
-
-// Test hooks (`test-hooks` feature, dev-dependency only): the remote hook keeps the
-// hung-remote tests under a second, and a test that hangs a write sets its own write limit.
-// Production builds keep the limits above. The git program override that routes these
-// subprocesses through a test's script lives in `charliebot_core::git`, which spawns them.
-
-/// The write-class limit a test set in place of the hook value; `None` keeps the hook value.
-#[cfg(feature = "test-hooks")]
-static GIT_WRITE_TIMEOUT_OVERRIDE: Mutex<Option<Duration>> = Mutex::new(None);
-
-/// Holds a write-limit override; dropping it restores the hook value, even when the test panics.
-#[cfg(feature = "test-hooks")]
-pub struct GitWriteTimeoutOverride;
-
-#[cfg(feature = "test-hooks")]
-impl Drop for GitWriteTimeoutOverride {
-  fn drop(&mut self) {
-    *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned") = None;
-  }
-}
-
-/// Replaces the write-class limit until the returned guard drops.
-#[cfg(feature = "test-hooks")]
-pub fn override_git_write_timeout(limit: Duration) -> GitWriteTimeoutOverride {
-  *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned") =
-    Some(limit);
-  GitWriteTimeoutOverride
-}
-
-/// The test-build write-class limit: 10 s, the limit the tests already give correct git writes under load. A test
-/// that hangs a write on purpose sets a shorter one with [`override_git_write_timeout`].
-#[cfg(feature = "test-hooks")]
-const TEST_HOOK_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The test-build remote limit: 300 ms, which keeps the hung-remote tests under a second.
-#[cfg(feature = "test-hooks")]
-fn test_hook_git_remote_timeout() -> Duration {
-  Duration::from_millis(300)
-}
-
-/// The write-class limit: the test-build value unless a test replaced it with [`override_git_write_timeout`].
-#[cfg(feature = "test-hooks")]
-pub fn subprocess_git_write_timeout() -> Duration {
-  let limit =
-    *GIT_WRITE_TIMEOUT_OVERRIDE.lock().expect("git write timeout override is not poisoned");
-  limit.unwrap_or(TEST_HOOK_GIT_WRITE_TIMEOUT)
-}
-
-/// The per-attempt remote limit; the test-build value keeps the hung-remote tests under a second.
-#[cfg(feature = "test-hooks")]
-pub fn subprocess_git_remote_attempt_timeout() -> Duration {
-  test_hook_git_remote_timeout()
-}
 
 #[cfg(not(feature = "test-hooks"))]
 fn subprocess_git_write_timeout() -> Duration {

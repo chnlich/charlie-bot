@@ -4,9 +4,9 @@
 //! real `git`. A test that needs a hung or failing git writes a
 //! `/bin/sh` script (no execute bit) that intercepts one verb and delegates every other
 //! command to `/usr/bin/git`, and routes the module's subprocesses through it via the
-//! crate's `test-hooks` program override. The hook values shrink the per-attempt remote limit to
-//! 300 ms so the hung-remote cases stay fast. The write limit is 10 s; a test that hangs a
-//! worktree add sets its own shorter one.
+//! crate's `test-hooks` program override. The hook limits of a remote attempt and of a write are
+//! 10 s, so a loaded machine does not cut a correct call. A test that hangs a call sets
+//! [`HUNG_LIMIT`] for that call, so it stays fast.
 //!
 //! Tests of one binary run concurrently, and the program override is process-global, so
 //! every test holds [`GIT_TEST_LOCK`] for its whole body.
@@ -26,6 +26,11 @@ use charliebot_tasks::land_queue::merge::claim_of_entry;
 use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
 
 static GIT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The limit of a call that a test hangs on purpose.
+const HUNG_LIMIT: Duration = Duration::from_millis(300);
+/// The limit of a call that must succeed in a test that also hangs one.
+const SUCCESS_LIMIT: Duration = Duration::from_secs(10);
 
 use charliebot_core::test_support::LogCapture;
 
@@ -208,7 +213,10 @@ stdout_line='{stdout}'
 if [ -n "$verb" ]; then
   case "$*" in
     (*"$verb"*)
-      n=$(( $(cat "$calls" 2>/dev/null || echo 0) + 1 ))
+      # Builtins only: a hung attempt must record itself before its limit cuts it, and a fork is slow on a loaded host.
+      n=0
+      if [ -f "$calls" ]; then read -r n < "$calls"; fi
+      n=$((n + 1))
       echo "$n" > "$calls"
       if [ "$hangs" -ge "$n" ]; then exec sleep 30; fi
       if [ "$fails" -ge "$n" ]; then
@@ -391,8 +399,6 @@ exec "$real" "$@"
 #[ignore = "integration"]
 async fn local_equals_origin_uses_origin_tip() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's add must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let expected = git_out(&repo.main_checkout, &["rev-parse", "feature"]);
 
@@ -435,8 +441,6 @@ async fn a_base_only_the_local_repository_holds_resolves_unpublished() {
 #[ignore = "integration"]
 async fn local_behind_origin_starts_from_origin_tip() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's add must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let origin_tip = commit(&repo.seed, "advance.txt", "advance\n", "advance origin");
   git(&repo.seed, &["push", "origin", "feature"]);
@@ -511,8 +515,6 @@ async fn merge_base_unexpected_exit_code_raises() {
 #[ignore = "integration"]
 async fn worktree_add_retries_a_transient_config_lock() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's adds must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let expected = git_out(&repo.main_checkout, &["rev-parse", "feature"]);
   let fake = FakeGit::new(&FakeGitOptions {
@@ -543,9 +545,6 @@ async fn worktree_add_retries_a_transient_config_lock() {
 #[ignore = "integration"]
 async fn concurrent_worktree_adds_in_one_repo_never_overlap() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // Each timed add runs the probe's 0.1 s sleep before a real git call, which leaves a short write limit little
-  // time for git. The explicit 10 s limit keeps a loaded host from timing out an add.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let overlap_dir = repo.tmp().join("overlap");
   fs::create_dir(&overlap_dir).expect("overlap directory is created");
@@ -605,8 +604,6 @@ async fn concurrent_worktree_adds_in_one_repo_never_overlap() {
 #[ignore = "integration"]
 async fn worktree_add_persistent_lock_error_raises_after_three_retries() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's adds must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let fake = FakeGit::new(&FakeGitOptions {
     verb: "worktree add",
@@ -645,8 +642,6 @@ async fn worktree_add_persistent_lock_error_raises_after_three_retries() {
 #[ignore = "integration"]
 async fn worktree_add_non_lock_failure_raises_immediately() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's add must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RepoFixture::create();
   let fake = FakeGit::new(&FakeGitOptions {
     verb: "worktree add",
@@ -681,8 +676,6 @@ async fn worktree_add_non_lock_failure_raises_immediately() {
 #[ignore = "integration"]
 async fn baseless_launch_starts_at_remote_default_tip() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // An add on a loaded host can outlast a short write limit; this test's add must finish under 10 s.
-  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(Duration::from_secs(10));
   let repo = RemoteDefaultRepo::create();
   let origin_tip = commit(&repo.seed, "advance.txt", "advance\n", "advance origin main");
   git(&repo.seed, &["push", "origin", "main"]);
@@ -719,6 +712,8 @@ async fn baseless_launch_starts_at_remote_default_tip() {
 #[ignore = "integration"]
 async fn remote_op_hung_first_attempt_succeeds_on_retry() {
   let _guard = GIT_TEST_LOCK.lock().await;
+  let _remote_timeouts =
+    charliebot_tasks::git::override_git_remote_attempt_timeouts(&[HUNG_LIMIT, SUCCESS_LIMIT]);
   let dir = tempfile::tempdir().expect("temporary directory is available");
   let sha = "a".repeat(40);
   let fake = FakeGit::new(&FakeGitOptions {
@@ -752,6 +747,7 @@ async fn remote_op_hung_first_attempt_succeeds_on_retry() {
 #[ignore = "integration"]
 async fn remote_op_failing_every_attempt_returns_timeout_error() {
   let _guard = GIT_TEST_LOCK.lock().await;
+  let _remote_timeouts = charliebot_tasks::git::override_git_remote_attempt_timeouts(&[HUNG_LIMIT]);
   let dir = tempfile::tempdir().expect("temporary directory is available");
   let fake = FakeGit::new(&FakeGitOptions {
     verb: "fetch",
@@ -831,9 +827,8 @@ async fn remote_op_failing_every_attempt_returns_last_stderr() {
 #[ignore = "integration"]
 async fn worktree_add_keeps_the_write_limit() {
   let _guard = GIT_TEST_LOCK.lock().await;
-  // The add hangs; this test sets 300 ms itself because the test-build write limit is 10 s.
-  let _write_timeout =
-    charliebot_tasks::git::override_git_write_timeout(Duration::from_millis(300));
+  // The add hangs.
+  let _write_timeout = charliebot_tasks::git::override_git_write_timeout(HUNG_LIMIT);
   let repo = RepoFixture::create();
   let _fake = FakeGit::new(&FakeGitOptions {
     verb: "worktree add",
@@ -868,6 +863,7 @@ async fn worktree_add_keeps_the_write_limit() {
 #[ignore = "integration"]
 async fn ls_remote_takes_the_attempt_limit() {
   let _guard = GIT_TEST_LOCK.lock().await;
+  let _remote_timeouts = charliebot_tasks::git::override_git_remote_attempt_timeouts(&[HUNG_LIMIT]);
   let repo = RepoFixture::create();
   let _fake = FakeGit::new(&FakeGitOptions {
     verb: "ls-remote",
@@ -906,6 +902,9 @@ async fn ls_remote_takes_the_attempt_limit() {
 #[ignore = "integration"]
 async fn fetch_takes_the_attempt_limit() {
   let _guard = GIT_TEST_LOCK.lock().await;
+  // The ls-remote before the fetch must succeed; the three fetch attempts hang.
+  let _remote_timeouts =
+    charliebot_tasks::git::override_git_remote_attempt_timeouts(&[SUCCESS_LIMIT, HUNG_LIMIT]);
   let repo = RepoFixture::create();
   commit(&repo.seed, "advance.txt", "advance\n", "advance origin");
   git(&repo.seed, &["push", "origin", "feature"]); // local feature is now behind: the resolution fetches

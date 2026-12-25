@@ -82,8 +82,9 @@ nothing, so act on its findings and submit again.
 - Picks and comments on a page arrive as one message, one numbered entry each, in page order. A pick names its question `Q<n>`
   and carries the option's text. When it starts with `This should not be a question`, the reply states the option chosen and why
   the question did not need the user. Picks that answer every open question of a page close each `takeoff` item that links
-  the page; the picked options are the decision, and the closing gives no approval. An item that still needs the user is
-  stored again with the reason in its context, which reopens it.
+  the page; the picked options are the decision, and the closing gives no approval. While the page carries an unsent
+  message they close none: drop the items the picks settled and keep the message's item. An item that still needs the
+  user is stored again with the reason in its context, which reopens it.
 - In a `[Status · Waiting on you]` message, `▸` gives the item id that `charliebot web status show` lists. `↳ Reply` closes the
   item: act on its text, and store the item again when it still needs the user. `↳ Done` settles an action, fact, review or
   `read` item and gives no take off or approval; on a `read` item it is the user's word that the reading is finished.

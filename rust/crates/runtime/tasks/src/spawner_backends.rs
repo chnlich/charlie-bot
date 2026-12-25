@@ -391,6 +391,7 @@ pub async fn select_verify_backend(
       worker_model: session_model.as_deref(),
       tried_backends,
       used_backends: &HashSet::new(),
+      earlier_review_models: &[],
     },
   )
 }

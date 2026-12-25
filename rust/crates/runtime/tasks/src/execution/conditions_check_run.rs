@@ -55,7 +55,7 @@ impl TaskExecutionAdapter {
     guard.release().await?;
     // Reviewer selection probes the backends, which is slow work: it runs outside the lock.
     let (backend, model, _tried) =
-      match self.select_reviewer(session_id, work_run, &[], &used_backends).await? {
+      match self.select_reviewer(session_id, work_run, &[], &used_backends, &[]).await? {
         ReviewerBackendDecision::Selected(selection) => selection,
         ReviewerBackendDecision::Unavailable { reason } => {
           let reason = format!("no reviewer backend could run the check: {reason}");

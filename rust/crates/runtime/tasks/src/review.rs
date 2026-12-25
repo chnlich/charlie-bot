@@ -4,9 +4,13 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use charliebot_agents::backend_pool::BackendRoute;
+use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
-use charliebot_core::config::{BackendOption, CallClass, CallTarget, CharlieBotConfig};
+use charliebot_core::config::{
+  BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling,
+};
 use charliebot_core::event_types::ERROR;
+use charliebot_core::model_id::model_key;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_conclusion::read_worker_summary_file;
 use charliebot_store::run_event_scan::visit_events_from_end;
@@ -94,10 +98,19 @@ pub struct ReviewScope<'a> {
   pub worker_model: Option<&'a str>,
   pub tried_backends: &'a [String],
   pub used_backends: &'a HashSet<String>,
+  /// The models of the reviews of earlier rounds of this change; empty for a first review.
+  pub earlier_review_models: &'a [String],
 }
 
 /// Select a reviewer using `backends.calls.review`, or the worker session's route when that call target is unset or
-/// names `session`. Prefer a selectable backend the worker session has not used. If none is available, try the
+/// names `session`.
+///
+/// A second review takes another model first. When the author and every review of an earlier round ran on one model
+/// (logins and effort levels of a model are one model), take a member of the review target that runs another model,
+/// is paid by subscription, reads images and is in the healthy tier with the reservations counted. A first review, and
+/// a second review with no such member, choose as follows.
+///
+/// Prefer a selectable backend the worker session has not used. If none is available, try the
 /// worker's backend first, then another selectable member already used by the worker session. Never select a backend
 /// that already failed this work run's review. Return a diagnostic when no candidate is selectable.
 pub fn select_reviewer_backend(
@@ -105,7 +118,14 @@ pub fn select_reviewer_backend(
   selector: &SlotSelector<'_>,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<ReviewerBackendDecision> {
-  let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends } = scope;
+  let ReviewScope {
+    route,
+    worker_backend,
+    worker_model,
+    tried_backends,
+    used_backends,
+    earlier_review_models,
+  } = scope;
 
   let target = match cfg.backends.calls.get(CallClass::Review) {
     Some(CallTarget::Backend(backend)) => Some(ReviewTarget::Backend(backend)),
@@ -116,6 +136,25 @@ pub fn select_reviewer_backend(
   let mut excluded = vec![worker_backend.to_string()];
   excluded.extend(used_backends.iter().cloned());
   excluded.extend(tried_backends.iter().cloned());
+
+  if let Some(target) = target
+    && let Some(option) = other_model_reviewer(
+      cfg,
+      selector,
+      target,
+      worker_backend,
+      worker_model,
+      earlier_review_models,
+      tried_backends,
+    )?
+  {
+    return Ok(ReviewerBackendDecision::Selected(reviewer_selection(
+      option,
+      tried_backends,
+      worker_backend,
+      worker_model,
+    )?));
+  }
 
   if let Some(target) = target
     && let Some(option) = target.select(selector, &excluded)?
@@ -152,6 +191,57 @@ pub fn select_reviewer_backend(
 
   let reason = reviewer_unavailable_reason(cfg, selector, target, worker_backend, tried_backends)?;
   Ok(ReviewerBackendDecision::Unavailable { reason })
+}
+
+/// The second review's member on another model than the one all earlier runs of the change used, under the terms
+/// [`select_reviewer_backend`] states. `None` for a first review, for earlier runs on several models, and when no
+/// member qualifies. It peeks, so a pool's rotate position stays where the usual choice expects it.
+fn other_model_reviewer(
+  cfg: &CharlieBotConfig,
+  selector: &SlotSelector<'_>,
+  target: ReviewTarget<'_>,
+  worker_backend: &str,
+  worker_model: Option<&str>,
+  earlier_review_models: &[String],
+  tried_backends: &[String],
+) -> anyhow::Result<Option<BackendOption>> {
+  let author_model = worker_model
+    .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
+    .and_then(model_key);
+  let Some(author_model) = author_model else { return Ok(None) };
+  if earlier_review_models.is_empty()
+    || earlier_review_models.iter().any(|model| model_key(model) != Some(author_model))
+  {
+    return Ok(None);
+  }
+  let mut excluded = tried_backends.to_vec();
+  excluded.extend(target.members(cfg).into_iter().filter(|member| {
+    cfg
+      .get_backend_option(member)
+      .and_then(|option| model_key(&option.model))
+      .is_none_or(|model| model == author_model)
+  }));
+  loop {
+    let ctx = reviewer_context(&excluded);
+    let choice = match target {
+      ReviewTarget::Backend(backend) => selector.peek(backend, &ctx)?.choice,
+      ReviewTarget::Route(backends) => {
+        let mut choice = None;
+        for backend in backends {
+          choice = selector.peek(backend, &ctx)?.choice;
+          if choice.is_some() {
+            break;
+          }
+        }
+        choice
+      }
+    };
+    let Some(choice) = choice else { return Ok(None) };
+    if choice.billing == Some(PoolBilling::Subscription) && choice.tier == Tier::Healthy {
+      return Ok(Some(choice.option));
+    }
+    excluded.push(choice.option.id);
+  }
 }
 
 /// The selection of a reviewer at the moment, with the option ids `excluded` left out. A reviewer must read the
@@ -276,7 +366,8 @@ pub fn select_checker_backend(
   needs_images: bool,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<Option<ReviewerBackendSelection>> {
-  let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends } = scope;
+  let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends, .. } =
+    scope;
   let caller = class.key();
   let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
   let worker_fallback = || -> anyhow::Result<_> {
@@ -341,4 +432,163 @@ pub(crate) fn read_worker_error_file(worker_log_path: &Path) -> anyhow::Result<O
     worker_error_from_events_log(std::slice::from_ref(&event))
   })?;
   Ok(error)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use charliebot_agents::backend_pool::BackendPool;
+  use charliebot_services::account_usage::{
+    AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
+  };
+  use charliebot_services::backend::{BackendTraits, Env, ResumeStyle, ReviewImageReads};
+  use charliebot_services::{HookError, RuntimeHooks};
+
+  use super::*;
+  use crate::test_support::recovery_support::scripted_type;
+
+  /// One login per option. The login of option `b` is `FILL` spent for the week.
+  struct Readings<const FILL: u8>;
+
+  impl<const FILL: u8> AccountProvider for Readings<FILL> {
+    fn provider_id(&self) -> &'static str {
+      "fake"
+    }
+
+    fn accounts_for_option(
+      &self,
+      _cfg: &CharlieBotConfig,
+      _option: &BackendOption,
+    ) -> anyhow::Result<Vec<ProviderAccount>> {
+      Ok(vec![ProviderAccount { label: "main".to_string(), config_dir: None }])
+    }
+
+    fn quota_buckets(
+      &self,
+      _cfg: &CharlieBotConfig,
+      option: &BackendOption,
+      _label: Option<&str>,
+    ) -> anyhow::Result<Vec<charliebot_core::slot::QuotaBucketKey>> {
+      Ok(option_bucket(option))
+    }
+
+    fn read_usage(
+      &self,
+      _cfg: &CharlieBotConfig,
+      option: &BackendOption,
+      _label: &str,
+      _now: UtcDateTime,
+    ) -> anyhow::Result<Option<AccountUsageReading>> {
+      let used = if option.id == "b" { f64::from(FILL) / 100.0 } else { 0.0 };
+      Ok(Some(AccountUsageReading {
+        sampled_at: None,
+        windows: vec![QuotaWindowReading {
+          utilization: used,
+          resets_at: Some(UtcDateTime::parse("2099-01-01T00:00:00Z")?),
+          window_minutes: Some(10080),
+          scope: "*".to_string(),
+        }],
+        last_event_at: None,
+        credentials_present: true,
+        token_ttl_seconds: None,
+      }))
+    }
+
+    fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+      Ok(Env::new())
+    }
+  }
+
+  fn register<const FILL: u8>(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+    let traits = BackendTraits {
+      resume: ResumeStyle::CliFlag,
+      restart_reattach: false,
+      preassigned_session_id: false,
+      family_prefix: None,
+      manual_compact: false,
+      compact_hint: None,
+      resume_reloads_instructions: true,
+      review_image_reads: ReviewImageReads::ReadTool { per_option: false },
+    };
+    registry.backend_type(scripted_type("fake", traits, None))?;
+    registry.account_provider("fake", Arc::new(Readings::<FILL>))
+  }
+
+  /// The reviewer that the pool of `a1`, `a2`, `a3` (model `m-a`) and `b` (model `m-b`) gives a review of a run of
+  /// `a1`, after reviews on `tried` that ran `earlier`.
+  fn reviewer<const FILL: u8>(
+    b_billing: &str,
+    tried: &[&str],
+    earlier: &[&str],
+  ) -> anyhow::Result<String> {
+    let option = |id: &str, model: &str, billing: &str| {
+      format!("    - {{id: {id}, label: {id}, type: fake, model: '{model}', billing: {billing}}}\n")
+    };
+    let config = format!(
+      "backends:\n  options:\n{}{}{}{}  pools:\n    - id: p\n      label: P\n      rule: priority\n      members: \
+       [a1, a2, a3, b]\n  calls:\n    review: p\n",
+      option("a1", "m-a", "subscription"),
+      option("a2", "m-a", "subscription"),
+      option("a3", "m-a[1m]", "subscription"),
+      option("b", "m-b", b_billing),
+    );
+    let home = tempfile::tempdir()?;
+    std::fs::write(home.path().join("config.yaml"), config)?;
+    std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n")?;
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.review", register::<FILL>)?;
+    let cfg = registry.load_config(home.path())?;
+    let registry = Arc::new(registry);
+    let pool = BackendPool::new(
+      Arc::clone(&registry),
+      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
+      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::default(),
+    );
+    let tried = tried.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let earlier = earlier.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut used = tried.iter().cloned().collect::<HashSet<_>>();
+    used.insert("a1".to_string());
+    let decision = select_reviewer_backend(
+      &cfg,
+      &pool.selector(&cfg),
+      ReviewScope {
+        route: None,
+        worker_backend: "a1",
+        worker_model: Some("m-a"),
+        tried_backends: &tried,
+        used_backends: &used,
+        earlier_review_models: &earlier,
+      },
+    )?;
+    let ReviewerBackendDecision::Selected((backend, _, _)) = decision else {
+      anyhow::bail!("no reviewer: {decision:?}")
+    };
+    Ok(backend)
+  }
+
+  #[test]
+  fn a_second_review_takes_another_model_after_reviews_on_the_authors() -> anyhow::Result<()> {
+    assert_eq!(reviewer::<0>("subscription", &["a2"], &["m-a"])?, "b");
+    Ok(())
+  }
+
+  #[test]
+  fn a_second_review_keeps_the_usual_choice_without_a_healthy_subscription_member()
+  -> anyhow::Result<()> {
+    // Near full, out of quota, and pay-as-you-go.
+    assert!(reviewer::<95>("subscription", &["a2"], &["m-a"])?.starts_with('a'));
+    assert!(reviewer::<100>("subscription", &["a2"], &["m-a"])?.starts_with('a'));
+    assert!(reviewer::<0>("payg", &["a2"], &["m-a"])?.starts_with('a'));
+    Ok(())
+  }
+
+  #[test]
+  fn a_first_review_and_a_review_after_another_model_choose_as_usual() -> anyhow::Result<()> {
+    // `b` is half spent, so the usual ranking puts an `a` option ahead of it.
+    assert!(reviewer::<50>("subscription", &[], &[])?.starts_with('a'));
+    assert!(reviewer::<50>("subscription", &["a2"], &["m-b"])?.starts_with('a'));
+    Ok(())
+  }
 }

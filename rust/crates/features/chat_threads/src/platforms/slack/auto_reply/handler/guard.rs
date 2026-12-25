@@ -1,6 +1,6 @@
 //! The in-process claim on a burst. Two runs in one server process never work on the same burst at once: the second run
-//! skips the burst while the first holds it. The claim is the handler's only state outside the session log and the
-//! config, and it lives only as long as the process.
+//! skips the burst while the first holds it. The claim and the emoji check queue live only
+//! as long as the process.
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};

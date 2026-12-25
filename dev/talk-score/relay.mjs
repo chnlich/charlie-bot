@@ -56,7 +56,7 @@ async function converse(run) {
       return fetch(BASE + url, {...init, headers: {...init.headers, ...AUTH}});
     },
     openSocket: (url) => {
-      const ws = new WebSocket(url, {headers: AUTH});
+      const ws = new WebSocket(url);
       const send = ws.send.bind(ws);
       ws.send = (frame) => {
         if (frame.includes('"activityEnd"')) log('end', {});
@@ -71,7 +71,8 @@ async function converse(run) {
       ws.addEventListener('close', (close) => log('close', {message: `${close.code} ${close.reason}`}));
       return ws;
     },
-    relayUrl: (url) => BASE.replace(/^http/, 'ws') + url,
+    // The socket routes take the access key as `?token=`, as the page sends it.
+    relayUrl: (url) => `${BASE.replace(/^http/, 'ws')}${url}?token=${encodeURIComponent(authValue.replace(/^Bearer /, ''))}`,
     mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
     playback: {
       // 24 kHz PCM16: 48 bytes a millisecond.

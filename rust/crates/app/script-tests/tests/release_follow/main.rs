@@ -19,6 +19,17 @@ use world::{World, until};
 const PASSED: &str = "post-switch checks passed";
 const BUDGET: (&str, &str) = ("CHARLIEBOT_RELEASE_FOLLOW_WAIT_S", "1");
 
+/// The switch log of a switch that stopped a server, as far as the min-gap reads it.
+const STOPPED: &str = "2026-01-01 00:00:00.000 switch: stopping the old server, pid 1\n";
+
+/// The switch log of the busy-disk refusal, with the line a caller's wrapper appends after the switch's last one.
+const DISK_REFUSAL: &str = "\
+2026-01-01 00:00:00.000 switch: preflight passed: rust a -> rust b
+2026-01-01 00:15:00.000 switch: the root disk stayed busy for 900s; one more sample window names the heaviest readers
+2026-01-01 00:15:10.000 switch: preflight failed: disk check failed before the stop
+initiator: session s1 switch_rc=1
+";
+
 /// The UTC HHMM `in_quiet_window` reads, `offset_s` from now.
 fn hhmm(offset_s: i64) -> u32 {
   let epoch =
@@ -272,7 +283,7 @@ fn a_target_early_in_the_min_gap_switches_when_the_gap_ends() {
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
   // The newest switch log says the last switch began 3594 s ago: the 60-minute gap ends in about 6 s.
-  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3594))), "old\n")
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3594))), STOPPED)
     .expect("the old switch log");
   world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
   let follower = world.start("f", &["--min-gap", "60"]);
@@ -703,7 +714,7 @@ fn other_holds_add_up_across_a_planned_wait() {
   let mut world = World::new();
   let target = world.land_green("fix(x): one", "rust/a.rs");
   // The newest switch log says the last switch began 3592 s ago: the 60-minute gap ends in about 8 s.
-  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3592))), "old\n")
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3592))), STOPPED)
     .expect("the old switch log");
   world.set("locked", "");
   world.env.insert(BUDGET.0.to_string(), "6".to_string());
@@ -781,4 +792,55 @@ fn improve_loops_after_a_switch() {
   follower.says(PASSED);
   follower.terminate();
   assert_eq!(follower.end().0, 0);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_busy_disk_refusal_waits_and_takes_the_newest_commit() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("refusal_log", DISK_REFUSAL);
+  // The refused switch's log is the only one: it must not start the 60-minute gap.
+  let follower = world.start("f", &["--min-gap", "60"]);
+  follower.says("nothing was stopped; switch log ");
+  let newer = world.land_green("fix(x): two", "rust/b.rs");
+  until("the newer install", || world.calls("release").contains(&newer));
+  fs::remove_file(world.state.join("refusal_log")).expect("quiet the disk");
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().last(), Some(&format!("rust {newer}")));
+  // Only the switch that happened was checked.
+  assert_eq!(world.calls("page"), ["/", "/?session=s1"]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn busy_disk_refusals_past_the_busy_budget_exit_5() {
+  // The host reads quiet between the refusals, and the everything-else budget of 1 s does not apply.
+  let (code, last, switches) = stops(
+    &[("refusal_log", DISK_REFUSAL), ("refusal_sleep", "1")],
+    &[
+      BUDGET,
+      ("CHARLIEBOT_RELEASE_FOLLOW_BUSY_S", "3"),
+      ("CHARLIEBOT_RELEASE_FOLLOW_BUSY_NOTE_S", "1"),
+    ],
+  );
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("root disk stayed busy"), "{last}");
+  // The switches' own run time fills the budget: waits of one poll each would take many more of them.
+  assert!((2..=3).contains(&switches), "{switches}: {last}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_refusal_other_than_a_busy_disk_exits_3_at_once() {
+  let stopped = format!("{STOPPED}{DISK_REFUSAL}");
+  let unread = DISK_REFUSAL.replace("the root disk stayed busy for", "cannot read the disk for");
+  let foreign = DISK_REFUSAL.replace(" switch: ", " tool: ");
+  let other = format!("{DISK_REFUSAL}2026-01-01 00:16:00.000 switch: preflight failed: no pane\n");
+  for log in [stopped, unread, foreign, other] {
+    let (code, last, switches) = stops(&[("refusal_log", &log)], &[]);
+    assert_eq!((code, switches), (3, 1), "{log}: {last}");
+  }
 }

@@ -6,8 +6,9 @@
 #
 # A manager session holds it with `charliebot session trigger --cmd`, for at most 7 days. It holds no state of its
 # own: every pass reads main, the check results and the live release again. --min-gap starts at most one switch per
-# MINUTES minutes, counted from the newest switch log; 0 means no limit, and it is the default. --exclude-from SHA
-# skips SHA and every commit that holds it, green or not; the commit must be known and the flag is given once.
+# MINUTES minutes, counted from the start of the newest switch that stopped a server; 0 means no limit, and it is the
+# default. --exclude-from SHA skips SHA and every commit that holds it, green or not; the commit must be known and the
+# flag is given once.
 # --dry-run prints what one pass would do and exits 0; it reads main in a temporary clone and writes no release
 # logs.
 #
@@ -45,6 +46,13 @@
 # new server's, is a failed check. No hold guards the daily backup: a restart during its run is made up at the
 # next start and the archive stays whole.
 #
+# A switch that refuses because the root disk stayed busy is a busy host, not a failure. That holds only when
+# switch-server.sh exits 1, the old release is still current and answers, and the switch's own log lines say that its
+# disk wait ran out, end with `preflight failed: disk check failed before the stop` and stop no server. The follower
+# then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S, and a
+# quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no check after
+# a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
+#
 # Waits come in three kinds. Planned waits — the min-gap, the daily window and the render window — count toward
 # no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
 # one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — reads that
@@ -57,8 +65,8 @@
 #
 # Stop conditions and their sources:
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
-#     3, a caller refusal, a failed checkout or install, or a Rollback-step trailer in live..target (the refusal
-#     names the commit and the required step);
+#     3 (the busy-disk refusal above excepted), a caller refusal, a failed checkout or install, or a Rollback-step
+#     trailer in live..target (the refusal names the commit and the required step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
 #     taken over before it exits 0 or 8. Exits 5 and 6 are also 4: the new release serves and a check failed.
@@ -368,7 +376,9 @@ installed() { [ -f "$RELEASES_DIR/$1/charliebot-server" ]; }
 gap_remaining() {
   local newest began
   (( MIN_GAP_MIN )) || return
-  newest=$(find "$LOG_DIR" -maxdepth 1 -name 'switch_*.log' -printf '%f\n' | sort | tail -n 1)
+  # A switch that stopped no server, such as a refused one, starts no gap.
+  newest=$(find "$LOG_DIR" -maxdepth 1 -name 'switch_*.log' -exec grep -al ' switch: stopping the old server' {} + \
+    | sed 's|.*/||' | sort | tail -n 1)
   if [[ $newest =~ ^switch_([0-9]{8})_([0-9]{2})([0-9]{2})([0-9]{2})\.log$ ]]; then
     began=$(date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" +%s)
     echo $((began + MIN_GAP_MIN * 60 - $(date +%s)))
@@ -441,9 +451,21 @@ install_release() {
   finish 3 "release.sh of $1 exited $rc: $(one_line "$out")"
 }
 
-# switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held.
+# disk_refused: the switch log shows the busy-disk refusal. Only lines with the switch's own stamp and prefix are
+# read, so text that another tool prints into the log cannot pass for it.
+disk_refused() {
+  local lines
+  [ -f "$SWITCH_LOG" ] || return 1
+  lines=$(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+ switch: ' "$SWITCH_LOG") || return 1
+  [[ $(tail -n 1 <<< "$lines") == *" switch: preflight failed: disk check failed before the stop" ]] \
+    && grep -q ' switch: the root disk stayed busy for ' <<< "$lines" \
+    && ! grep -q ' switch: stopping the old server' <<< "$lines"
+}
+
+# switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held, 2 refused for a busy disk.
 switch_to() {
-  local dir out="$WORK/switch.out" rc=0 pending
+  local dir out="$WORK/switch.out" rc=0 pending before
+  before=$(live_sha)
   dir=$(make_checkout "$1") || finish 3 "cannot build a clean checkout of $1"
   say "switching the live server to $1"
   in_checkout "$dir" "$SWITCH_TIMEOUT_S" scripts/switch-server.sh rust "$1" > "$out" 2>&1 || rc=$?
@@ -461,6 +483,10 @@ switch_to() {
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1
+      if [ "$rc" = 1 ] && [ "$(live_sha)" = "$before" ] && disk_refused && server_answers; then
+        rm -rf -- "$dir"
+        return 2
+      fi
       [ "$(live_sha)" != "$1" ] \
         || finish 4 "the switch to $1 exited $rc but $1 serves: $(one_line "$out")"
       finish 3 "the switch to $1 did not go live (exit $rc): $(one_line "$out")" ;;
@@ -657,6 +683,8 @@ CHECKED=0
 OTHER_MS=0
 BUSY_MS=0
 BUSY_NOTED=0
+# 1 from a busy-disk refusal to the end of its stretch: BUSY_MS then survives a quiet host.
+REFUSED=0
 CHARGE=""
 MARK_MS=0
 # The installed target that has not switched yet, and how long its install took.
@@ -683,7 +711,7 @@ charge() {
 }
 
 # end_stretch: a switch, or no target, ends both limited stretches.
-end_stretch() { OTHER_MS=0 BUSY_MS=0 BUSY_NOTED=0 CHARGE="" PENDING=""; }
+end_stretch() { OTHER_MS=0 BUSY_MS=0 BUSY_NOTED=0 REFUSED=0 CHARGE="" PENDING=""; }
 
 # limited_pause KIND SPENT_MS BUDGET_S REASON: exit 5 once the budget is spent, else pause toward its end.
 limited_pause() {
@@ -782,9 +810,13 @@ while :; do
     busy_wait "$holds"
     continue
   fi
-  BUSY_MS=0
-  BUSY_NOTED=0
-  [ "$CHARGE" != busy ] || CHARGE=""
+  if (( REFUSED )); then
+    charge
+  else
+    BUSY_MS=0
+    BUSY_NOTED=0
+    [ "$CHARGE" != busy ] || CHARGE=""
+  fi
   server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
   if disk_reason=$(disk_hold); then
     other_wait "target $TARGET waits: $disk_reason"
@@ -808,9 +840,17 @@ while :; do
   fi
   LOOPS_BEFORE=$(loops_snapshot)
   CHECKED=0
-  if switch_to "$TARGET"; then
-    end_stretch
-  else
-    other_wait "target $TARGET waits: the host release lock is held"
-  fi
+  charge
+  began=$(now_ms)
+  rc=0
+  switch_to "$TARGET" || rc=$?
+  case $rc in
+    0) end_stretch ;;
+    1) other_wait "target $TARGET waits: the host release lock is held" ;;
+    2)
+      # The install had its switch, so a newer target does not count it as overtaken.
+      REFUSED=1 PENDING=""
+      BUSY_MS=$((BUSY_MS + $(now_ms) - began))
+      busy_wait "the switch refused, the root disk stayed busy and nothing was stopped; switch log $SWITCH_LOG" ;;
+  esac
 done

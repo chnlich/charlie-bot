@@ -287,6 +287,7 @@ pub fn read_plans_tolerant(plans_path: &Path, session_id: &str) -> Result<PlansR
 
 /// The registry document, read as UTF-8 text and parsed as JSON, or the failure that decides the read's answer.
 pub(crate) fn load_registry(plans_path: &Path) -> Result<Value, String> {
+  charliebot_core::read_tally::note(plans_path);
   let bytes = fs::read(plans_path).map_err(|error| os_error_text(&error, plans_path))?;
   decode_registry(&bytes)
 }

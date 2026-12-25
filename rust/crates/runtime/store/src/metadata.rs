@@ -959,6 +959,7 @@ pub(crate) fn decode_metadata(text: &str) -> Result<Value, serde_json::Error> {
 /// A metadata file's text: the file opened and read whole. A missing file is `Err` with `NotFound`, so the caller
 /// decides whether that means no document.
 pub(crate) fn read_metadata_text(path: &Path) -> Result<String, MetadataReadError> {
+  charliebot_core::read_tally::note(path);
   std::fs::read_to_string(path).map_err(MetadataReadError::Io)
 }
 

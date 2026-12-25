@@ -139,6 +139,7 @@ impl BootProof {
   /// file other than an absence is logged rather than failing the boot: the proof only saves work.
   pub fn read(home: &Path) -> Self {
     let path = boot_skip_proof_path(home);
+    charliebot_core::read_tally::note(&path);
     let raw = match std::fs::read(&path) {
       Ok(raw) => raw,
       Err(error) if error.kind() == ErrorKind::NotFound => {

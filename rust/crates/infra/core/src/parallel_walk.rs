@@ -4,7 +4,7 @@
 //! touches only its own session's files. The walk maps those reads across threads and applies the results in the
 //! items' order, so its verdicts and its first error are the ones a sequential walk gives.
 
-use crate::io_ledger;
+use crate::{io_ledger, read_pace};
 use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -86,9 +86,11 @@ fn claim_until<T: Sync, R: Send>(
   let next = AtomicUsize::new(0);
   let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
   let category = io_ledger::current();
+  let deadline = read_pace::deadline();
   std::thread::scope(|scope| {
     for _ in 0..workers {
       scope.spawn(|| {
+        read_pace::set_deadline(deadline);
         io_ledger::inherit(category, || {
           around(&mut || {
             loop {

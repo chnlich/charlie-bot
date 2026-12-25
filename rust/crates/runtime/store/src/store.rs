@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Instant;
 
@@ -546,6 +546,8 @@ pub struct Store {
   pub(crate) scan_flights: ScanFlights,
   /// The sessions whose fact checkpoint could not be built, each logged once.
   pub(crate) unbuilt_checkpoints: UnbuiltCheckpointLog,
+  /// Set by [`Store::stop_checkpoint_writes`]; a scan then writes no checkpoint.
+  pub(crate) checkpoint_writes_stopped: AtomicBool,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
   /// still hold.
   pub(crate) tree_page_memo: StdMutex<Option<CachedTreePage>>,
@@ -680,6 +682,7 @@ impl Store {
       tree_index_flight: Arc::new(TreeIndexFlight::new()),
       scan_flights: ScanFlights::default(),
       unbuilt_checkpoints: UnbuiltCheckpointLog::default(),
+      checkpoint_writes_stopped: AtomicBool::new(false),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
       write_faults: Arc::default(),

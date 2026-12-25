@@ -67,6 +67,8 @@ impl FileIdentity {
   /// The identity of the file at `path`, or None when no file is there.
   pub(crate) fn read(path: &Path) -> StoreResult<Option<Self>> {
     use std::os::unix::fs::MetadataExt;
+    // The switch's prewarm paces its stats too: on a cold volume each one is a disk read.
+    charliebot_core::read_pace::wait();
     match fs::metadata(path) {
       Ok(metadata) => Ok(Some(Self {
         inode: metadata.ino(),

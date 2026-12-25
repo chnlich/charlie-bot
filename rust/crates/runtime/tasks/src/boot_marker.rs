@@ -24,6 +24,7 @@ pub(crate) struct BootMarker {
 /// in full. Other read errors, such as a permission error, propagate.
 pub(crate) fn read_boot_recovery_marker(home: &Path) -> anyhow::Result<Option<BootMarker>> {
   let path = boot_recovery_marker_path(home);
+  charliebot_core::read_tally::note(&path);
   let raw = match std::fs::read(&path) {
     Ok(raw) => raw,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),

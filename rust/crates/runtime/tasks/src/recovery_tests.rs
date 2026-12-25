@@ -1896,12 +1896,13 @@ async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
     )
     .expect("the session's log stats")
     .expect("both files exist");
-    let reason = match boot_skip_check(features, &session_id, &meta, &boot_marker, Some(&source))
-      .expect("the skip check reads")
-    {
-      SkipCheck::Keep(reason) => Some(reason),
-      SkipCheck::Skip { .. } => None,
-    };
+    let reason =
+      match boot_skip_check(&features.store, &session_id, &meta, &boot_marker, Some(&source))
+        .expect("the skip check reads")
+      {
+        SkipCheck::Keep(reason) => Some(reason),
+        SkipCheck::Skip { .. } => None,
+      };
 
     assert_eq!(reason, expected, "a durable file {before:?} before the marker");
   }
@@ -1958,7 +1959,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
   let meta =
     features.store.load_meta(&session_id).await.expect("the meta loads").expect("the node exists");
   let check = |source: SkipProofSource| {
-    boot_skip_check(features, &session_id, &meta, &marker, Some(&source))
+    boot_skip_check(&features.store, &session_id, &meta, &marker, Some(&source))
       .expect("the skip check reads")
   };
   let source = |session_dir: &std::path::Path| {
@@ -2013,7 +2014,7 @@ async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata
   std::fs::write(&plain_file, b"").expect("the plain file writes");
   assert!(
     matches!(
-      examine_session_dir(features, &plain_file, None, &BootProof::default()),
+      examine_session_dir(&features.store, &plain_file, None, &BootProof::default()),
       Ok(WalkEntry::Absent)
     ),
     "a plain file in the sessions directory is no node"
@@ -2022,7 +2023,7 @@ async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata
   std::fs::create_dir_all(&empty).expect("the empty directory exists");
   assert!(
     matches!(
-      examine_session_dir(features, &empty, None, &BootProof::default()),
+      examine_session_dir(&features.store, &empty, None, &BootProof::default()),
       Ok(WalkEntry::Absent)
     ),
     "a directory without a metadata file is no node"
@@ -2032,7 +2033,7 @@ async fn the_skip_check_takes_existence_and_the_proof_identity_from_one_metadata
   assert!(
     matches!(
       examine_session_dir(
-        features,
+        &features.store,
         &features.store.session_dir(&session_id),
         None,
         &BootProof::default()
@@ -2072,7 +2073,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   // The verdict the node's own files give, and what that check reads.
   let tails = features.store.task_state_tail_read_count();
   let runs = features.store.run_record_read_count();
-  let own = match boot_skip_check(features, &session_id, &meta, &marker, Some(&source))
+  let own = match boot_skip_check(&features.store, &session_id, &meta, &marker, Some(&source))
     .expect("the skip check reads")
   {
     SkipCheck::Keep(reason) => {
@@ -2093,7 +2094,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   let proof = BootProof::read(home.path());
   let tails = features.store.task_state_tail_read_count();
   let runs = features.store.run_record_read_count();
-  match examine_session_dir(features, &session_dir, Some(&marker), &proof)
+  match examine_session_dir(&features.store, &session_dir, Some(&marker), &proof)
     .expect("the session is examined")
   {
     WalkEntry::Skipped { newest_backend, .. } => {
@@ -2120,7 +2121,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
     .await
     .expect("the synthetic event appends");
   let tails = features.store.task_state_tail_read_count();
-  match examine_session_dir(features, &session_dir, Some(&marker), &proof)
+  match examine_session_dir(&features.store, &session_dir, Some(&marker), &proof)
     .expect("the session is examined")
   {
     WalkEntry::Skipped { newest_backend, .. } => assert_eq!(newest_backend, own),
@@ -2140,7 +2141,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   std::fs::remove_file(charliebot_core::home::boot_skip_proof_path(home.path()))
     .expect("the proof is removed");
   let missing = BootProof::read(home.path());
-  match examine_session_dir(features, &session_dir, Some(&marker), &missing)
+  match examine_session_dir(&features.store, &session_dir, Some(&marker), &missing)
     .expect("the session is examined")
   {
     WalkEntry::Skipped { .. } => {}
@@ -2153,7 +2154,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   .expect("the torn proof writes");
   let torn = BootProof::read(home.path());
   assert!(torn.served(&session_id, &source).is_none(), "a torn row serves nothing");
-  match examine_session_dir(features, &session_dir, Some(&marker), &torn)
+  match examine_session_dir(&features.store, &session_dir, Some(&marker), &torn)
     .expect("the session is examined")
   {
     WalkEntry::Skipped { .. } => {}
@@ -2175,7 +2176,7 @@ async fn a_skip_proof_serves_its_verdict_only_while_the_node_keeps_its_identitie
   .expect("the session's log stats")
   .expect("both files exist");
   assert_eq!(stale.served(&session_id, &changed), None, "a row of other identities serves nothing");
-  match examine_session_dir(features, &session_dir, Some(&marker), &stale)
+  match examine_session_dir(&features.store, &session_dir, Some(&marker), &stale)
     .expect("the session is examined")
   {
     WalkEntry::Skipped { .. } => {}

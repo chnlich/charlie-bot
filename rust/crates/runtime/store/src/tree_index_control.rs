@@ -10,15 +10,6 @@ use crate::{ControlGuard, Store, StoreResult};
 const TREE_INDEX_WARM_RETRIES: usize = 3;
 
 impl Store {
-  /// Request a refresh before taking the lock for a subtree operation.
-  #[track_caller]
-  pub fn control_lock_after_tree_rebuild(
-    &self,
-  ) -> StoreResult<impl Future<Output = StoreResult<ControlGuard>> + Send + '_> {
-    self.invalidate_tree_index();
-    self.control_lock_after_tree_index()
-  }
-
   /// Warm the index before queueing. A writer ahead of us can discard the snapshot or leave
   /// marks whose merge would wait for a background walk. Release the lock before retrying.
   ///

@@ -156,13 +156,14 @@ impl Store {
     expected: Option<Arc<TreeIndex>>,
     should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    let cause = self.tree_rebuild_cause();
     let timer = RebuildTimer::start(&self.tree_index_flight);
     let Some(built) = build_tree_index_until(self, should_stop)? else {
       return Ok(None);
     };
     #[cfg(test)]
     self.tree_index_flight.run_walk_hook()?;
-    timer.finish(&self.tree_index_flight, built.index.metas.len(), &built.times);
+    timer.finish(&self.tree_index_flight, cause, built.index.metas.len(), &built.times);
     if should_stop() {
       return Ok(None);
     }
@@ -187,8 +188,19 @@ impl Store {
         sessions_dir: built.sessions_dir,
         sweep_cursor: 0,
       });
+      slot.rebuild_cause = None;
     }
     Ok(Some(index))
+  }
+
+  /// Why the walk that starts now is a full build.
+  fn tree_rebuild_cause(&self) -> &'static str {
+    let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+    match (slot.rebuild_cause, &slot.cached) {
+      (Some(cause), _) => cause,
+      (None, None) => "no_snapshot",
+      (None, Some(_)) => "renewal_declined",
+    }
   }
 
   /// Start one background refresh of a stale index, or report that one is in flight, or that the store has no handle to
@@ -395,6 +407,10 @@ mod tests {
     let text = logs.text();
     assert!(text.contains("task_tree_index_rebuilt"), "the rebuild logs its line: {text}");
     assert!(text.contains("waiters=1"), "the line counts the one caller that waited: {text}");
+    assert!(
+      text.contains("cause=\"invalidate_requested\""),
+      "the line names the invalidation: {text}"
+    );
   }
 
   #[tokio::test]

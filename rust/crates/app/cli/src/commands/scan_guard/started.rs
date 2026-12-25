@@ -1,6 +1,7 @@
 //! The walk over the simple commands that a Bash command runs on this host, for the rules that need each command's words
 //! and directory. It follows `cd`, `bash -c` and `eval` texts, a shell's stdin, and a script that the command writes and
-//! then starts, and it replaces each variable that the text sets to a fixed value. The remote text of an ssh call is not
+//! then starts, and it replaces each variable that the text sets to a fixed value, and in a script or `-c` text each
+//! argument of the call. The remote text of an ssh call is not
 //! read. A command that the shell lexer cannot read gives no commands.
 
 use std::ops::ControlFlow;
@@ -8,6 +9,7 @@ use std::ops::ControlFlow;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 
 use super::command::{self as words, base_name};
+use super::params::{Params, shell_text_args};
 use super::tmp_env::normalize;
 use super::vars::Vars;
 use super::written::Written;
@@ -107,6 +109,7 @@ impl<F> Walk<'_, F> {
       vec![false; raw.len()]
     };
     let home = self.home;
+    shell.vars.params.at_line(command.line);
     let mut here = shell.clone();
     for target in &invocation.chdir {
       here.dir = cd(&here, target, true, home);
@@ -115,8 +118,10 @@ impl<F> Walk<'_, F> {
       .iter()
       .zip(&quoted)
       .flat_map(|(word, quoted)| {
-        let values = here.vars.expand(word, *quoted, home);
-        if values.is_empty() { vec![word.clone()] } else { values }
+        let fields = here.vars.fields(word, *quoted, home);
+        fields
+          .into_iter()
+          .flat_map(|values| if values.is_empty() { vec![word.clone()] } else { values })
       })
       .collect();
     let env: Vec<(String, String)> = invocation
@@ -146,8 +151,17 @@ impl<F> Walk<'_, F> {
       shell.dir = dir;
       return None;
     }
+    // The arguments that a script or shell text gets from the words of this command, from position `from` on.
+    let args = |from: usize| -> Vec<Vec<String>> {
+      let words = raw.iter().zip(&quoted).skip(from);
+      words.flat_map(|(word, quoted)| here.vars.fields(word, *quoted, home)).collect()
+    };
     if let Some(started) = started {
       let mut inner = if started.sourced { here.clone() } else { here.child() };
+      // A sourced script without arguments sees those of its caller.
+      if !started.sourced || started.args_from < raw.len() {
+        inner.vars.params = Params::new(args(started.args_from), started.body());
+      }
       inner.vars.merge(started.written_vars());
       inner.vars.set_env(&invocation.env, home);
       let found = self.text(started.body(), inner);
@@ -160,17 +174,25 @@ impl<F> Walk<'_, F> {
       return Some(found);
     }
     // A text that the outer shell expands sees every variable; `eval` runs in the outer shell itself.
-    let inner = if name == "eval" || command.expansions.iter().any(|quoted| *quoted) {
-      here.clone()
-    } else {
-      here.child()
-    };
+    let expanded = command.expansions.iter().any(|quoted| *quoted);
+    let mut inner = if name == "eval" || expanded { here.clone() } else { here.child() };
     if let Some(text) = words::nested_text(raw) {
+      // The outer shell fills `$1` of a text that it expands, so its own arguments stay.
+      if let Some(from) = shell_text_args(raw)
+        && !(expanded && here.vars.params.args().is_some())
+      {
+        inner.vars.params = Params::new(args(from), &text);
+      }
       return self.text(&text, inner);
     }
     match command.stdin.as_deref() {
       Some(script) if words::SHELLS.contains(&name) => {
-        let inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        let mut inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        if let Some(from) = shell_text_args(raw)
+          && !(command.heredoc_expansions && here.vars.params.args().is_some())
+        {
+          inner.vars.params = Params::new(args(from), script);
+        }
         self.text(script, inner)
       }
       _ => None,

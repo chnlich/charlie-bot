@@ -271,7 +271,8 @@ enum Reach {
 }
 
 /// What the absolute `path` holds of the session store at `store`: the store, a parent of it, or a whole session folder.
-/// A trailing `*` below a session folder takes the folder, and a bare `*` in place of the folder takes the store.
+/// A trailing `*` below a session folder takes the folder. In place of the folder, a wildcard that starts with a literal
+/// part of a session id takes one session, and any other takes the store.
 fn reaches(path: &str, store: &str) -> Option<Reach> {
   let split = |text: &str| -> Vec<String> {
     text.split('/').filter(|part| !part.is_empty()).map(str::to_string).collect()
@@ -296,7 +297,7 @@ fn reaches(path: &str, store: &str) -> Option<Reach> {
   Some(match parts.len().cmp(&store.len()) {
     Ordering::Less => Reach::Parent,
     Ordering::Equal => Reach::Store,
-    Ordering::Greater if matches!(parts[store.len()].as_str(), "*" | "**") => Reach::Store,
+    Ordering::Greater if parts[store.len()].starts_with(['*', '?', '[']) => Reach::Store,
     Ordering::Greater => Reach::Session,
   })
 }

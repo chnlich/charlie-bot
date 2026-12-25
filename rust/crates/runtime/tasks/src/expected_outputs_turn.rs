@@ -7,6 +7,7 @@ use anyhow::Context;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::{layout, trigger_files};
 use futures_util::future::BoxFuture;
 
 use crate::expected_outputs::{self, TURN_END_CHECK};
@@ -50,8 +51,11 @@ impl TurnContribution for ExpectedOutputsTurn {
   }
 }
 
-/// Blocks the turn while the run's declared outputs are missing, and passes otherwise. A turn whose exit is not judged
-/// passes: a failed run gets no handback, and the close settles its outputs as it always has.
+/// Blocks the turn while the run's declared outputs are missing and the session has no pending trigger, and passes
+/// otherwise. A worker with a pending trigger is waiting for its wake, so its turn ends and the close, which pauses on
+/// the same trigger count, stays the gate. An unreadable trigger file counts as not pending, so a read error cannot
+/// pass the check. A turn whose exit is not judged passes: a failed run gets no handback, and the close settles its
+/// outputs as it always has.
 async fn check_outputs(
   features: &FeatureContext,
   input: &TurnInput,
@@ -62,6 +66,10 @@ async fn check_outputs(
   let store = &features.store;
   // A task that is no longer open was cancelled or closed, and its run gets no handback.
   if store.task_state(&input.session_id)? != "open" {
+    return Ok(CheckResult::Pass);
+  }
+  let triggers_dir = layout::triggers_dir(&store.session_dir(&input.session_id));
+  if trigger_files::pending_trigger_state(triggers_dir).0 > 0 {
     return Ok(CheckResult::Pass);
   }
   let meta = store.load_meta(&input.session_id).await?.with_context(|| {

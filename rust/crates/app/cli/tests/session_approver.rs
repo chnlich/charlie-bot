@@ -1,4 +1,4 @@
-//! The `session set-approver` and `session create --approver` process tests. Each runs the built `charliebot` against a
+//! The `session set-approver`, `session set-brief` and `session create --approver` process tests. Each runs the built `charliebot` against a
 //! stub internal API on 127.0.0.1 and reads the request the CLI sent.
 
 use std::fs;
@@ -143,6 +143,11 @@ impl Sandbox {
 
   /// Run `charliebot session ARGS` and return its exit code and stderr.
   fn run(&self, args: &[&str]) -> (Option<i32>, String) {
+    self.run_as(None, args)
+  }
+
+  /// [`Sandbox::run`] inside the run of `session_id`.
+  fn run_as(&self, session_id: Option<&str>, args: &[&str]) -> (Option<i32>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .arg("session")
       .args(args)
@@ -151,6 +156,7 @@ impl Sandbox {
       .env("CHARLIEBOT_HOME", &self.home)
       .env("HOME", self.root.path())
       .env("PATH", "/usr/bin:/bin")
+      .envs(session_id.map(|id| ("CHARLIEBOT_SESSION_ID", id)))
       .stdin(Stdio::null())
       .output()
       .expect("the CLI starts");
@@ -188,6 +194,23 @@ fn set_approver_patches_the_task_with_the_approver() {
   assert_eq!(requests[0].method, "PATCH");
   assert_eq!(requests[0].path, format!("/api/sessions/{TASK_ID}"));
   assert_eq!(requests[0].body, json!({"approver": "parent"}));
+}
+
+#[test]
+#[ignore = "integration"]
+fn set_brief_patches_the_calling_session_and_an_empty_file_removes_the_brief() {
+  let stub = StubApi::start();
+  let sandbox = Sandbox::new(stub.port);
+  for (text, sent) in [("goal\n", json!("goal\n")), ("\n", Value::Null)] {
+    fs::write(sandbox.root.path().join("brief.md"), text).expect("the brief file is written");
+
+    let (code, stderr) = sandbox.run_as(Some(TASK_ID), &["set-brief", "--file", "brief.md"]);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let request = stub.requests().pop().expect("a request was sent");
+    assert_eq!(request.path, format!("/api/sessions/{TASK_ID}"));
+    assert_eq!(request.body, json!({"subtree_prompt": sent}));
+  }
 }
 
 #[test]

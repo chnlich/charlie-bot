@@ -728,7 +728,8 @@ async fn project_wake_groups_old_items_and_stopped_teams_by_lead() {
     let pending = home.handles.tasks.dispatch.pending_inputs(&lead).unwrap();
     assert_eq!(pending.len(), 1);
     let content = pending[0].get("content").unwrap().as_str().unwrap();
-    assert_eq!(content.lines().count(), 2);
+    assert_eq!(content.lines().count(), 3);
+    assert!(content.starts_with("project-wake: "));
     assert!(content.contains(&lead) && content.contains(&child));
     assert!(content.contains("ship") && !content.contains("later"));
     assert!(content.contains(&charliebot_store::waiting_item_id::item_id("choose", "", "")));

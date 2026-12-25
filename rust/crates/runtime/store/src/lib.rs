@@ -77,7 +77,9 @@ mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
 mod page_links;
+pub mod project_brief;
 pub mod projection;
+mod prompt_change;
 mod read_memos;
 mod recovery_idle;
 pub mod reply_order;
@@ -168,6 +170,7 @@ pub use message_utils::{
 };
 pub use ndjson::encode_line;
 pub use projection::MessageProjection;
+pub use prompt_change::PromptScope;
 pub use run_records::{
   RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome,
   RunOutcomeKind, RunPage, RunRecord, SequenceRef, StopRequest, StopResult,
@@ -182,7 +185,7 @@ pub use streaming::{
 };
 pub use task_reparent::{AGENT_REPARENT_SCOPE_REFUSAL, CALLER_SESSION_ID_FIELD};
 pub use task_tree::{
-  AGENT_CREATE_SCOPE_REFUSAL, CreateTask, NodeFacts, PatchTask, PromptScope, StructuralBlockers,
+  AGENT_CREATE_SCOPE_REFUSAL, CreateTask, NodeFacts, PatchTask, StructuralBlockers,
   TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller, TaskFacts, TaskState, TaskTreeActivity,
   TaskTreePage, TaskTreeRow, TaskTreeSnapshot, is_staging_name, staging_dir_name, task_spec_hash,
 };

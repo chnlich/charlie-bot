@@ -597,7 +597,7 @@ fn acting_command_regex() -> &'static Regex {
   REGEX.get_or_init(|| {
     Regex::new(concat!(
       r"\bcharliebot\s+delegate\b",
-      r"|\bcharliebot\s+session\s+(?:send|create|cancel|archive|set-approver|retry|reparent|acknowledge|conclusion-backfill)\b",
+      r"|\bcharliebot\s+session\s+(?:send|create|cancel|archive|set-approver|set-brief|retry|reparent|acknowledge|conclusion-backfill)\b",
       r"|\bcharliebot\s+slack\s+(?:reply|auto-?reply|ack|listen|request|draft)\b",
       r"|\bcharliebot\s+github\s+draft\b",
       r"|\bcharliebot\s+discord\s+(?:reply|listen)\b",

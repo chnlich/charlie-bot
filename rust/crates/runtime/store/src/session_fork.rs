@@ -147,6 +147,7 @@ impl Store {
       event_index: Some(event_index),
       backend,
       name_prefix: "E",
+      replaces_source: true,
     };
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
@@ -272,8 +273,13 @@ impl Store {
     backend: Option<&str>,
     places: &dyn ElonePlaces,
   ) -> StoreResult<SessionMetadata> {
-    let spec =
-      HistorySpawnSpec { parent_id, event_index: Some(event_index), backend, name_prefix: "E" };
+    let spec = HistorySpawnSpec {
+      parent_id,
+      event_index: Some(event_index),
+      backend,
+      name_prefix: "E",
+      replaces_source: true,
+    };
     let waiting = places.waiting_place_inputs(parent_id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
     let guard = self.control_lock().await;
@@ -299,7 +305,9 @@ impl Store {
     name_prefix: &str,
     left_out: &HashSet<String>,
   ) -> StoreResult<SessionMetadata> {
-    let spec = HistorySpawnSpec { parent_id, event_index, backend, name_prefix };
+    // The one caller is the clone, so the child stands beside its source.
+    let spec =
+      HistorySpawnSpec { parent_id, event_index, backend, name_prefix, replaces_source: false };
     let prepared = self.prepare_history_spawn(&spec, left_out).await?;
     self.commit_history_spawn(prepared).await
   }
@@ -327,7 +335,7 @@ fn log_spawn(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::fs;
   use std::path::PathBuf;
 
@@ -402,7 +410,7 @@ mod tests {
   }
 
   /// An elone at event index 0 whose source owes no close report and listens to no place.
-  async fn elone(store: &Store, id: &str) -> StoreResult<SessionMetadata> {
+  pub(crate) async fn elone(store: &Store, id: &str) -> StoreResult<SessionMetadata> {
     store.elone_session(id, 0, None, &NoRedelivery, &NoRedelivery, &NoRedelivery).await
   }
 
@@ -677,9 +685,11 @@ mod tests {
       create_with_goal(&store, "source", Some(&root.id), TaskProfile::Manager, "feature").await;
     let source_child =
       create_node(&store, "source-child", Some(&source.id), TaskProfile::Manager).await;
+    let rule = store.store_prompt_body("the user's rule").unwrap();
+    let subtree_ref = rule.clone();
     store
       .mutate_fresh(&source.id, false, true, |meta| {
-        meta.subtree_prompt_ref = Some("sha-subtree".to_string());
+        meta.subtree_prompt_ref = Some(subtree_ref);
         meta.node_prompt_ref = Some("sha-node".to_string());
         meta.group = Some("quant".to_string());
         Ok(true)
@@ -694,7 +704,7 @@ mod tests {
     assert_eq!(fresh.profile, TaskProfile::Manager);
     assert_eq!(fresh.task.as_ref().map(|task| task.goal.as_str()), Some("feature"));
     assert_eq!(fresh.group.as_deref(), Some("quant"));
-    assert_eq!(fresh.subtree_prompt_ref.as_deref(), Some("sha-subtree"));
+    assert_eq!(fresh.subtree_prompt_ref, Some(rule));
     assert_eq!(fresh.node_prompt_ref.as_deref(), Some("sha-node"));
     assert_eq!(fresh.parent_session_id.as_deref(), Some(source.id.as_str()));
     assert!(store.child_ids(&clone.id).unwrap().is_empty());

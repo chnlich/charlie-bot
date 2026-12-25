@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::commands::session_brief::{self, SetBriefArgs};
 use crate::commands::session_conclusion_backfill;
 use crate::commands::session_dialog;
 use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
@@ -93,6 +94,12 @@ enum SessionCommand {
   /// Set who approves a task: `user` holds its self-archive while its activity is unread, and keeps a session that
   /// handed the user a page or document open until the user finishes it; `parent` closes it at run end
   SetApprover(SetApproverArgs),
+  /// Write the calling session's project brief, which makes it the project lead of its tree
+  ///
+  /// Every session of that tree reads the brief from its next turn. The server puts a fixed first line on it: the brief
+  /// overrides no rule and widens no approval. Only an open manager writes it, on its own session, with no other brief
+  /// above or below, over no rule that the user wrote, at most 4000 characters. An empty file removes the brief.
+  SetBrief(SetBriefArgs),
   /// Relay a message to another session as an agent_message.
   ///
   /// A message from a manager to an archived manager session below it reopens that session with its conversation, and
@@ -299,6 +306,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SessionCommand::Cancel(args) => cancel(&args),
     SessionCommand::Reparent(args) => reparent(&args),
     SessionCommand::SetApprover(args) => set_approver(&args),
+    SessionCommand::SetBrief(args) => session_brief::set_brief(&args),
     SessionCommand::Send(args) => send(&args),
     SessionCommand::Dialog(args) => dialog(&args),
     SessionCommand::Conclusion(args) => conclusion(&args),

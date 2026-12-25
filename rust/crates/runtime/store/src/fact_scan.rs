@@ -42,13 +42,12 @@ use crate::fact_checkpoint::{
 use crate::lock::lock;
 use crate::ndjson;
 use crate::page_links::FoldSession;
+use crate::prompt_change::{PromptScope, newest_prompt_change};
 use crate::request_probe;
 use crate::run_facts::RunFacts;
 use crate::scan_flight::ScanTarget;
 use crate::scanned_facts::{FoldBooking, ScannedLiveFacts};
-use crate::task_tree::{
-  NodeState, PromptScope, fold_appended_history, fold_scanned_history, newest_prompt_change,
-};
+use crate::task_tree::{NodeState, fold_appended_history, fold_scanned_history};
 use crate::task_tree_state::{
   CachedNodeFacts, CachedNodeState, CachedRunFactsAt, LivePromptChanges, NodeFacts, NodeFactsKey,
   NodeStateKey, SealedPromptChanges,

@@ -127,6 +127,7 @@ const WRITE_VERBS: &[&[&str]] = &[
   &["session", "cancel"],
   &["session", "reparent"],
   &["session", "set-approver"],
+  &["session", "set-brief"],
   &["delegate"],
   &["taste", "add"],
   &["taste", "mark"],

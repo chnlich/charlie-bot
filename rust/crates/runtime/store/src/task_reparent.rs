@@ -7,7 +7,8 @@
 //! another line's attached session. The move keeps each moved session's subtree rules word for word, because the user
 //! alone sets the rules that a session reads. Only the chain above the moved task changes, so the check compares the
 //! old chain with the new one below their shared prefix. A rule the new chain adds refuses the move. One rule the old
-//! chain drops moves onto the moved task (the carry) when that task holds no subtree rule of its own.
+//! chain drops moves onto the moved task (the carry) when that task holds no subtree rule of its own. A project brief
+//! (`project_brief`) is outside these rules: no move carries it, and none is refused for adding or dropping it.
 
 use std::path::Path;
 
@@ -19,7 +20,7 @@ use crate::cron_binding;
 use crate::task_tree_state::{
   TreeIndex, ancestor_ids, index_meta, task_below_caller, within_caller_subtree,
 };
-use crate::{StoreError, StoreResult};
+use crate::{Store, StoreError, StoreResult};
 
 /// The refusal for an agent reparent outside the caller's own subtree.
 pub const AGENT_REPARENT_SCOPE_REFUSAL: &str = "an agent may only reparent within its own subtree: the task must be below the caller's task, and the new parent must be the caller's task or below it";
@@ -67,6 +68,7 @@ pub(crate) fn check_agent_scope(
 /// one rule onto a task without its own. Each subtree rule applies to its holder and every node below it. The old
 /// chain (root to old parent) and the new chain (root to new parent) therefore differ only below their shared prefix.
 pub(crate) fn prompt_check(
+  store: &Store,
   index: &TreeIndex,
   session_id: &str,
   new_parent: &str,
@@ -77,8 +79,8 @@ pub(crate) fn prompt_check(
   new_chain.reverse();
   new_chain.push(new_parent.to_string());
   let shared = old_chain.iter().zip(&new_chain).take_while(|(old, new)| old == new).count();
-  let added = rule_holders(index, &new_chain[shared..])?;
-  let dropped = rule_holders(index, &old_chain[shared..])?;
+  let added = rule_holders(store, index, &new_chain[shared..])?;
+  let dropped = rule_holders(store, index, &old_chain[shared..])?;
 
   let mut blockers: Vec<String> = added
     .iter()
@@ -105,11 +107,18 @@ pub(crate) fn prompt_check(
   Ok((blockers, carried))
 }
 
-/// The subtree rules that the nodes of one chain segment hold, in chain order.
-fn rule_holders(index: &TreeIndex, chain: &[String]) -> StoreResult<Vec<CarriedRule>> {
+/// The subtree rules that the nodes of one chain segment hold, in chain order. A project brief is not one of them.
+fn rule_holders(
+  store: &Store,
+  index: &TreeIndex,
+  chain: &[String],
+) -> StoreResult<Vec<CarriedRule>> {
   let mut rules = Vec::new();
   for id in chain {
-    if let Some(reference) = index_meta(index, id)?.subtree_prompt_ref.as_deref() {
+    let meta = index_meta(index, id)?;
+    if let Some(reference) = meta.subtree_prompt_ref.as_deref()
+      && !store.project_brief(meta)?
+    {
       rules.push(CarriedRule { reference: reference.to_string(), from_session_id: id.clone() });
     }
   }
@@ -152,7 +161,7 @@ mod tests {
   use super::*;
   use crate::metadata::{SessionMetadata, TaskProfile, TaskSpec};
   use crate::task_tree::tests::{archive_node, create_node, make_store, queued_run};
-  use crate::{PatchTask, Store, StructuralBlockers, TaskCaller};
+  use crate::{PatchTask, StructuralBlockers, TaskCaller};
 
   const OPERATOR_REFUSAL: &str = "task metadata mutations require operator credentials";
 
@@ -449,15 +458,6 @@ mod tests {
         profile: None,
         task: Some(Some(TaskSpec::default())),
         subtree_prompt: None,
-        node_prompt: None,
-        approver: None,
-      },
-      PatchTask {
-        name: None,
-        task_parent_id: parent.clone(),
-        profile: None,
-        task: None,
-        subtree_prompt: Some(Some("rule\n".to_string())),
         node_prompt: None,
         approver: None,
       },

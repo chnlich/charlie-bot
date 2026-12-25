@@ -16,6 +16,12 @@ The declared terms are every factual claim the page or draft hand-over message s
 Verify each claim against its evidence and cited source location, recompute each derived number
 from its cited source, and read each current system value back from the system that holds it.
 
+Compare each thing the page rests on (branch, model and size, cluster, login, folder, deadline, holder) with today's
+value and its newest sign of use: a running job, the holder's last run, the latest notice.
+
+Count each number that a script produced again from the raw records for its largest case, not from the script's own
+output, and name in the report what the script leaves out.
+
 On an understanding page, walk through the result from start to finish as each named user. Report every user and
 every difficulty the table misses, including anyone who would see or use a result described as having no users.
 

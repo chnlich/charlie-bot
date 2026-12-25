@@ -717,6 +717,49 @@ function trialRig(messages = [], {voice} = {}) {
   };
 }
 
+test('a ready socket with nothing sent for 40 s gets one silent frame, outside the person\'s speech only', async () => {
+  const rig = trialRig();
+  const silence = JSON.stringify({realtimeInput: {audio: {
+    data: Buffer.alloc(3200).toString('base64'), mimeType: 'audio/pcm;rate=16000'}}});
+  const silences = () => rig.sockets.flatMap((ws) => ws.sent).filter((frame) => frame === silence).length;
+  const pass = async (ms) => {
+    rig.clock.t += ms;
+    await rig.tick();
+  };
+  await rig.client.start();
+  await settle();
+  await pass(100000);
+  assert.equal(silences(), 0, 'none before the setup');
+  rig.emit({setupComplete: {}});
+  await pass(39999);
+  assert.equal(silences(), 0);
+  await pass(1);
+  await pass(100);
+  assert.equal(silences(), 1);
+  await pass(39900);
+  assert.equal(silences(), 2, 'one every 40 s');
+  rig.hear(0.002, 10);
+  rig.hear(0.2, 5);
+  await pass(100000);
+  assert.equal(silences(), 2, 'none between the start and the end mark');
+  rig.hear(0.002, 5);
+  assert.equal(countMark(rig, 'activityEnd'), 1);
+  await pass(39000);
+  assert.equal(silences(), 2, 'the speech put the next one off');
+  await pass(1000);
+  assert.equal(silences(), 3);
+  rig.sockets[0].onclose({reason: 'the connection dropped'});
+  await settle();
+  await pass(100000);
+  assert.equal(silences(), 3, 'none after the socket closed');
+  rig.emit({setupComplete: {}});
+  await pass(40000);
+  assert.equal(silences(), 4, 'the next socket gets its own');
+  rig.client.stop();
+  await pass(100000);
+  assert.equal(silences(), 4, 'none with Talk off');
+});
+
 for (const gap of [600, 800, 1000]) {
   test(`a noise ${gap} ms after the words keeps the whole held answer`, async () => {
     const rig = trialRig();

@@ -76,6 +76,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/tabs.js",
   "js/usage.js",
   "js/utils.js",
+  "js/artifact-link.js",
   "js/view-requests.js",
   "js/websocket-handlers.js",
   "js/websocket.js",

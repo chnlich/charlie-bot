@@ -102,7 +102,7 @@ pub fn application_route_links(text: &str, port: u16) -> Vec<String> {
 }
 
 /// `text` with each artifact-page link of this server stamped to answer to `session`. A section the link names moves
-/// into the stamp, in the form `stampViewingSessionFragment` (web/static/js/utils.js) states.
+/// into the stamp, in the form `stampViewingSessionFragment` (web/static/js/artifact-link.js) states.
 pub(super) fn stamp_pages(text: &str, public_url: Option<&str>, session: &str) -> String {
   use std::sync::LazyLock;
 

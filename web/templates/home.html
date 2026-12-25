@@ -119,15 +119,13 @@
     {% for s in services %}<a href="{{ s.url }}">{{ s.name }} <span class="{{ 'up' if s.up else 'down' }}">{{ 'up' if s.up else 'down' }}</span></a>{% endfor %}
   </nav>
 </div>
-<script src="/static/js/utils.js?v={{ static_asset_version|urlencode }}" defer></script>
+<script>{% include 'js/artifact-link.js' %}</script>
 <script>
-  // An artifact link carries the session it is read from, by the status panel's own rule (utils.js).
-  document.addEventListener('DOMContentLoaded', function () {
-    for (const a of document.querySelectorAll('a[data-artifact-session]')) {
-      const stamped = waitingPageLink(a.getAttribute('href'), a.dataset.artifactSession);
-      if (stamped) a.setAttribute('href', stamped);
-    }
-  });
+  // An artifact link carries the session it is read from, by the status panel's own rule (artifact-link.js).
+  for (const a of document.querySelectorAll('a[data-artifact-session]')) {
+    const stamped = waitingPageLink(a.getAttribute('href'), a.dataset.artifactSession);
+    if (stamped) a.setAttribute('href', stamped);
+  }
 </script>
 </body>
 </html>

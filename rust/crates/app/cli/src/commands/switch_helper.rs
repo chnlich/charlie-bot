@@ -16,6 +16,7 @@ mod common;
 mod cron_prompts;
 mod delegation_removal;
 mod home;
+mod listener_holder;
 mod live_runs;
 mod prewarm;
 mod prior_record;
@@ -66,6 +67,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "delegation-remove" => delegation_removal::remove(rest),
     "probe-backend" => probe_backend::main(rest),
     "prewarm-checkpoints" => prewarm::main(rest),
+    "hold-listener" => listener_holder::hold(rest),
+    "take-listener" => listener_holder::take(rest),
     other => Err(CliExit::usage(format!("unknown switch helper {other:?}. {}", common::USAGE))),
   }
 }

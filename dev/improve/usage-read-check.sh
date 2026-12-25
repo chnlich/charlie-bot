@@ -122,11 +122,11 @@ backends:
       label: Synthetic
       type: cc-claude
       model: synthetic-model-fable
-    - id: synthetic-opus
+    - id: claude-synthetic-second
       label: Synthetic Opus
       type: cc-claude
       model: synthetic-model-opus
-    - id: synthetic-fable
+    - id: claude-synthetic-third
       label: Synthetic Fable
       type: cc-claude
       model: synthetic-model-fable

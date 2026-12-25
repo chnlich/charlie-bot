@@ -78,6 +78,8 @@ quick-edit that would alter a page stops and reports that.
 - Judge glossary probes against the page's declared reader model. Expect repeated probe rounds on real pages.
 
 ## Git Conventions
+- When a change writes a stored record the live release cannot read, add a `Rollback-step: <text>` commit
+  trailer describing the recovery step, and ask for it in review.
 - Commit frequently with descriptive messages
 - Format: `type(scope): description` (feat, fix, refactor, test, docs)
 - Make atomic commits (one logical change per commit)

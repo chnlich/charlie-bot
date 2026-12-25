@@ -37,6 +37,9 @@
 // The capture waits up to 60 s for the page's load event. LIVE_SHOT_LOAD_TIMEOUT_MS sets another limit in whole
 // milliseconds; a value that is not one exits 2 before Chrome starts.
 //
+// LIVE_SHOT_FAIL_ON_PAGE_ERROR=1 fails the capture when the page raises an uncaught script error, for a caller whose
+// page must run clean; unset, the capture keeps its picture-only checks.
+//
 // Failure: the message goes to stderr and the process exits 1, so the capture stage reports the failure. A refused
 // input profile names its error class, InputProfileRefused, with the size and both readings. A page whose load event
 // does not come in time names how long the capture waited and how many requests were still open. A passing capture
@@ -81,6 +84,7 @@ if (!/^[1-9][0-9]*$/.test(loadTimeoutText)) {
   process.exit(2);
 }
 const LOAD_TIMEOUT_MS = Number(loadTimeoutText);
+const FAIL_ON_PAGE_ERROR = process.env.LIVE_SHOT_FAIL_ON_PAGE_ERROR === '1';
 
 function chromeBinary() {
   const candidates = [];
@@ -238,6 +242,10 @@ async function capture(browser, url) {
   };
   browser.cdp.on('Network.loadingFinished', settledRequest);
   browser.cdp.on('Network.loadingFailed', settledRequest);
+  const pageErrors = [];
+  browser.cdp.on('Runtime.exceptionThrown', (message) => {
+    if (message.sessionId === sessionId) pageErrors.push(message.params.exceptionDetails);
+  });
   try {
     await page.send('Page.enable');
     await page.send('Page.setLifecycleEventsEnabled', { enabled: true });
@@ -269,6 +277,11 @@ async function capture(browser, url) {
     await sleep(1000);
     const gateStatus = await gateProbeStatus(url);
     refuseNonAppPage(statuses.get(loaderId), await renderedPageFacts(page.send), gateStatus);
+    if (FAIL_ON_PAGE_ERROR && pageErrors.length > 0) {
+      const first = pageErrors[0];
+      const detail = first?.exception?.description ?? first?.text ?? 'unknown error';
+      throw new Error(`the page raised an uncaught script error: ${String(detail).split('\n')[0]}`);
+    }
     const readings = await checkInputProfile(page.send, size);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     return { png: Buffer.from(data, 'base64'), readings };

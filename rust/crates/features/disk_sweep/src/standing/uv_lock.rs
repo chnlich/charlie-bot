@@ -1,7 +1,7 @@
 //! The uv cache lock. `uv cache prune` and `uv cache clean` take the cache's `.lock` exclusively, and a running `uv` takes
 //! it shared, so a long-running `uv run` holds it for as long as it runs. The `rebuildable` class never waits for the
 //! lock. It names the holders of a locked cache and skips the cache for the run. A removal takes the lock exclusively
-//! without waiting, and reads the file's link count again under it.
+//! without waiting, and reads the link counts of what it removes again under it.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
@@ -11,7 +11,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::age::is_gone;
+use walkdir::WalkDir;
+
+use super::age::{self, is_gone};
 
 /// The lock file uv keeps in its cache directory. It is uv's lock, never a cache file, so no class selects it.
 pub(super) const LOCK_FILE_NAME: &str = ".lock";
@@ -23,19 +25,21 @@ pub(super) struct Hold {
   _file: File,
 }
 
-/// What the cache lock allows for one unlinked file of the cache.
+/// What the cache lock allows for one unlinked entry of the cache.
 pub(super) enum Admit {
-  /// The lock is held exclusively and the file has one link: the file may be removed while the hold lives.
+  /// The lock is held exclusively and no file of the entry has a second link: the entry may be removed while the hold
+  /// lives.
   Admitted(Hold),
   /// Another process holds the cache's lock.
   LockHeld,
-  /// An environment links the file.
+  /// A file of the entry has a second hard link, as an environment makes it.
   Linked,
-  /// The file is gone.
+  /// The entry is gone.
   Gone,
 }
 
-/// Takes the lock of the uv cache `cache_root` exclusively without waiting, then reads the link count of `path` under it.
+/// Takes the lock of the uv cache `cache_root` exclusively without waiting, then reads the link counts of `path` under it.
+/// The symbolic links that reach `path` are not read again: `uv` creates a link only to what it has just written.
 /// The lock file is created when it is absent, as uv creates it.
 pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
   let lock_path = cache_root.join(LOCK_FILE_NAME);
@@ -53,12 +57,34 @@ pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
     }
     return Err(error).with_context(|| format!("locking {}", lock_path.display()));
   }
+  Ok(match has_second_link(path)? {
+    Some(false) => Admit::Admitted(Hold { _file: file }),
+    Some(true) => Admit::Linked,
+    None => Admit::Gone,
+  })
+}
+
+/// Whether a file at or under `path` has a second hard link, or `None` when nothing is at `path`. Symbolic links are not
+/// followed. A directory's own link count counts its subdirectories, so it is not read.
+pub(super) fn has_second_link(path: &Path) -> Result<Option<bool>> {
   match fs::symlink_metadata(path) {
-    Ok(metadata) if metadata.nlink() == 1 => Ok(Admit::Admitted(Hold { _file: file })),
-    Ok(_) => Ok(Admit::Linked),
-    Err(error) if is_gone(&error) => Ok(Admit::Gone),
-    Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+    Ok(metadata) if !metadata.is_dir() => return Ok(Some(metadata.nlink() > 1)),
+    Ok(_) => {}
+    Err(error) if is_gone(&error) => return Ok(None),
+    Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   }
+  for entry in WalkDir::new(path).min_depth(1) {
+    let Some(entry) = age::walked(entry)? else {
+      continue;
+    };
+    let Some(metadata) = age::own_metadata(&entry)? else {
+      continue;
+    };
+    if !metadata.is_dir() && metadata.nlink() > 1 {
+      return Ok(Some(true));
+    }
+  }
+  Ok(Some(false))
 }
 
 /// The pids that hold the lock of the uv cache `cache_root`, read from the kernel's lock table. The list is empty when the

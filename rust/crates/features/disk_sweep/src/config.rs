@@ -167,7 +167,7 @@ pub struct ClassConfig {
   /// Unset, the class's default applies (see [`ClassName::default_days`]).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub days: Option<u64>,
-  /// `rebuildable`: the uv cache directory whose files no environment links are selected.
+  /// `rebuildable`: the uv cache directory whose entries no environment links are selected.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub uv_cache: Option<PathBuf>,
   /// `rebuildable`: the headless Chrome cache directory whose profile directories are selected.

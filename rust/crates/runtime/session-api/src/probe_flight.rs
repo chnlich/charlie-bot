@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use charliebot_core::env_switch;
 use charliebot_store::sidebar_state::TASK_TREE_ACTIVITY;
@@ -38,6 +39,26 @@ struct Flights {
   running: Mutex<HashMap<PathBuf, (Inputs, Arc<Flight>)>>,
 }
 
+/// How one `shared` call ended in the flight, for the slow-request line's slowest row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FlightTiming {
+  /// `true` when this call ran the probe as the flight's leader, `false` when it joined a flight another call
+  /// led. A caller that joined a flight whose verdict it could not reuse probed again itself and still reports
+  /// `led: false`; its `waited` covers only the join. With `USE_SHARED_SIDEBAR_PROBES` off every call probes
+  /// alone and reports `led: true`.
+  pub led: bool,
+  /// Wall time the call waited on the flight's result. A leader waits none.
+  pub waited: Duration,
+}
+
+/// The answer of one `shared` call: the probe's result and how the call ended in the flight.
+pub(crate) struct SharedProbe {
+  /// The session probe's snapshot, or the error it returned.
+  pub result: StoreResult<Map<String, Value>>,
+  /// Whether this call led the flight or waited on another's, and how long it waited.
+  pub timing: FlightTiming,
+}
+
 /// Ends the leader's flight on a return or an unwind, and wakes its waiters.
 struct Leader<'a> {
   flights: &'a Flights,
@@ -64,13 +85,14 @@ impl Flights {
     key: PathBuf,
     inputs: Inputs,
     probe: impl FnOnce() -> StoreResult<Map<String, Value>>,
-  ) -> StoreResult<Map<String, Value>> {
+  ) -> SharedProbe {
     let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((seen, flight)) = running.get(&key)
       && *seen == inputs
     {
       let flight = Arc::clone(flight);
       drop(running);
+      let wait_started = Instant::now();
       let result = flight.result.lock().unwrap_or_else(PoisonError::into_inner);
       let result = flight
         .done
@@ -78,18 +100,23 @@ impl Flights {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .flatten();
+      let timing = FlightTiming { led: false, waited: wait_started.elapsed() };
       return match result {
-        Some(snapshot) if !judged_running(&snapshot) => Ok(snapshot),
-        _ => probe(),
+        Some(snapshot) if !judged_running(&snapshot) => {
+          SharedProbe { result: Ok(snapshot), timing }
+        }
+        _ => SharedProbe { result: probe(), timing },
       };
     }
     let flight = Arc::new(Flight::default());
     running.insert(key.clone(), (inputs, Arc::clone(&flight)));
     drop(running);
     let mut leader = Leader { flights: self, key, flight, result: None };
-    let snapshot = probe()?;
-    leader.result = Some(snapshot.clone());
-    Ok(snapshot)
+    let result = probe();
+    if let Ok(snapshot) = &result {
+      leader.result = Some(snapshot.clone());
+    }
+    SharedProbe { result, timing: FlightTiming { led: true, waited: Duration::ZERO } }
   }
 }
 
@@ -98,15 +125,19 @@ fn judged_running(snapshot: &Map<String, Value>) -> bool {
     == Some("running")
 }
 
-/// The session's probe: `probe`'s result, or that of a probe already running over the same inputs.
+/// The session's probe: `probe`'s result, or that of a probe already running over the same inputs, with how
+/// the call ended in the flight.
 pub(crate) fn shared(
   store: &Store,
   session_id: &str,
   signature: &[Value],
   probe: impl FnOnce() -> StoreResult<Map<String, Value>>,
-) -> StoreResult<Map<String, Value>> {
+) -> SharedProbe {
   if !env_switch::on_unless_off(USE_SHARED_SIDEBAR_PROBES) {
-    return probe();
+    return SharedProbe {
+      result: probe(),
+      timing: FlightTiming { led: true, waited: Duration::ZERO },
+    };
   }
   let inputs = Inputs {
     signature: signature.to_vec(),
@@ -126,8 +157,12 @@ mod tests {
 
   use super::*;
 
-  /// Run a leader held open while a second reader with `waiter_marks` arrives. Returns the probes run.
-  fn probes_of_two_readers(waiter_marks: u64, work_state: &str) -> usize {
+  /// Run a leader held open while a second reader with `waiter_marks` arrives. Returns the probes run and
+  /// each reader's flight timing, the leader's first.
+  fn probes_of_two_readers(
+    waiter_marks: u64,
+    work_state: &str,
+  ) -> (usize, FlightTiming, FlightTiming) {
     let flights = &Flights::default();
     let probes = &AtomicUsize::new(0);
     let probe = move || {
@@ -164,19 +199,33 @@ mod tests {
         thread::sleep(Duration::from_millis(1));
       }
       release.send(()).unwrap();
-      assert_eq!(leader.join().unwrap().unwrap(), waiter.join().unwrap().unwrap());
-    });
-    probes.load(Ordering::SeqCst)
+      let leader = leader.join().unwrap();
+      let waiter = waiter.join().unwrap();
+      assert_eq!(leader.result.unwrap(), waiter.result.unwrap());
+      (probes.load(Ordering::SeqCst), leader.timing, waiter.timing)
+    })
   }
 
   #[test]
   fn concurrent_readers_of_one_history_compute_one_probe() {
-    assert_eq!(probes_of_two_readers(0, "idle"), 1);
+    let (probes, leader, waiter) = probes_of_two_readers(0, "idle");
+    assert_eq!(probes, 1);
+    assert!(leader.led && leader.waited.is_zero(), "{leader:?}");
+    assert!(!waiter.led && !waiter.waited.is_zero(), "{waiter:?}");
   }
 
   #[test]
   fn a_reader_that_saw_a_newer_mark_or_a_running_verdict_probes_itself() {
-    assert_eq!(probes_of_two_readers(1, "idle"), 2);
-    assert_eq!(probes_of_two_readers(0, "running"), 2);
+    let (probes, leader, waiter) = probes_of_two_readers(1, "idle");
+    assert_eq!(probes, 2);
+    // Other inputs never join: the second reader leads a flight of its own.
+    assert!(leader.led && leader.waited.is_zero(), "{leader:?}");
+    assert!(waiter.led && waiter.waited.is_zero(), "{waiter:?}");
+
+    let (probes, leader, waiter) = probes_of_two_readers(0, "running");
+    assert_eq!(probes, 2);
+    // Same inputs: the second reader waits on the flight, cannot reuse a running verdict, and probes again.
+    assert!(leader.led && leader.waited.is_zero(), "{leader:?}");
+    assert!(!waiter.led && !waiter.waited.is_zero(), "{waiter:?}");
   }
 }

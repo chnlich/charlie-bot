@@ -72,6 +72,17 @@ pub struct RequestProbe {
   pub sidebar_rows_probed: Option<usize>,
   /// Bytes of live logs the process read while the rows were probed, other threads' reads included.
   pub sidebar_history_bytes: Option<u64>,
+  /// The slowest probed row's flight outcome: `true` when its caller led the probe's flight, `false`
+  /// when it waited on another's.
+  pub sidebar_probe_led: Option<bool>,
+  /// The slowest row's wait on another caller's probe flight.
+  pub sidebar_probe_flight_wait: Option<Duration>,
+  /// The slowest row's `probe_session` steps, when its caller ran the probe.
+  pub sidebar_probe_triggers: Option<Duration>,
+  pub sidebar_probe_contributions: Option<Duration>,
+  pub sidebar_probe_task_tree: Option<Duration>,
+  /// The slowest row's probing thread CPU time, beside `sidebar_probe_max`'s wall time.
+  pub sidebar_probe_cpu: Option<Duration>,
   /// The sequence controllers' row fields.
   pub sequence_fields: Option<Duration>,
   /// Reading each row's inputs and rendering the body.

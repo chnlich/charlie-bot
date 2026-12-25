@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 use crate::listener_overlay;
 use crate::probe_flight;
+use crate::sidebar_probe;
 
 pub use charliebot_store::sidebar_state::{
   DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
@@ -182,14 +183,10 @@ pub(crate) fn resolve_sidebar_state(
   let bytes_before = store.history_work().file_read_bytes;
   let probes_started = Instant::now();
   let timed_probes = spread_across_threads(&selected, |session_id| {
-    let started = Instant::now();
-    let probed = probe_flight::shared(store, session_id, &signatures[session_id], || {
-      probe_session(store, registry, session_id)
-    });
-    (started.elapsed(), probed)
+    sidebar_probe::probe_row(store, registry, session_id, &signatures[session_id])
   });
   let probes_wall = probes_started.elapsed();
-  let probe_max = timed_probes.iter().map(|(elapsed, _)| *elapsed).max();
+  let probe_max = timed_probes.iter().map(|row| row.wall).max();
   note(|probe| {
     probe.sidebar_signatures = Some(signatures_wall);
     probe.sidebar_probes = Some(probes_wall);
@@ -197,7 +194,8 @@ pub(crate) fn resolve_sidebar_state(
     probe.sidebar_rows_probed = Some(selected.len());
     probe.sidebar_history_bytes = Some(store.history_work().file_read_bytes - bytes_before);
   });
-  let probed = timed_probes.into_iter().map(|(_, probed)| probed);
+  sidebar_probe::note_slowest_probe(&timed_probes);
+  let probed = timed_probes.into_iter().map(|row| row.result);
   let indexed_probes = probed.enumerate();
   for (index, result) in indexed_probes {
     let session_id = &selected[index];
@@ -486,9 +484,10 @@ fn schedule_sidebar_sweep(
     let selected_ids: Vec<String> =
       selected.iter().map(|(session_id, _)| session_id.clone()).collect();
     for (session_id, signature) in selected {
-      match probe_flight::shared(&store, &session_id, &signature, || {
-        probe_session(&store, &registry, &session_id)
-      }) {
+      let shared = probe_flight::shared(&store, &session_id, &signature, || {
+        sidebar_probe::probe(&store, &registry, &session_id)
+      });
+      match shared.result {
         Ok(snapshot) => {
           charliebot_store::sidebar_state::store_snapshot_entry(&session_id, snapshot);
           charliebot_store::sidebar_state::store_probe_signature(&session_id, signature);
@@ -578,45 +577,6 @@ where
       .flat_map(|handle| handle.join().expect("a sidebar probe worker does not panic"))
       .collect()
   })
-}
-
-fn probe_session(
-  store: &Store,
-  registry: &RuntimeHooks,
-  session_id: &str,
-) -> StoreResult<Map<String, Value>> {
-  let session_dir = store.session_dir(session_id);
-  let triggers_dir = layout::triggers_dir(&session_dir);
-  let (pending_count, next_trigger) =
-    charliebot_store::trigger_files::pending_trigger_state(&triggers_dir);
-  let (sidebar_count, _) = charliebot_store::trigger_files::sidebar_trigger_state(&triggers_dir);
-  let mut pending_plan_approval = false;
-  let mut waiting_items = false;
-  for contribution in registry.sidebar_contributions() {
-    for (name, value) in contribution.row_flags(store, session_id) {
-      match name {
-        HAS_PENDING_PLAN_APPROVAL => pending_plan_approval |= value,
-        HAS_WAITING_ITEMS => waiting_items |= value,
-        // A contribution may name a flag that this row does not show, so other names are skipped.
-        _ => {}
-      }
-    }
-  }
-  let activity = store.task_tree_activity(session_id)?;
-  let mut snapshot = Map::new();
-  snapshot.insert(HAS_PENDING_TRIGGER.to_string(), Value::Bool(pending_count > 0));
-  snapshot.insert(PENDING_TRIGGER_COUNT.to_string(), Value::from(sidebar_count));
-  snapshot.insert(
-    NEXT_TRIGGER_AT.to_string(),
-    next_trigger.map_or(Value::Null, |value| json!(value.to_str())),
-  );
-  snapshot.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(pending_plan_approval));
-  snapshot.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting_items));
-  snapshot.insert(
-    TASK_TREE_ACTIVITY.to_string(),
-    json!([activity.has_running_tasks, activity.work_state]),
-  );
-  Ok(snapshot)
 }
 
 fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> Vec<Value> {
@@ -904,7 +864,8 @@ mod tests {
     .await;
     let triggers = layout::triggers_dir(&features.store.session_dir(&login_only.id));
     write_pending_trigger(&triggers, "login.json", r#"[{"kind":"login","name":"rancher"}]"#);
-    let snapshot = probe_session(&features.store, &features.hooks, &login_only.id).unwrap();
+    let snapshot =
+      crate::sidebar_probe::probe(&features.store, &features.hooks, &login_only.id).unwrap();
     assert_eq!(snapshot.get(HAS_PENDING_TRIGGER), Some(&Value::Bool(true)));
     assert_eq!(snapshot.get(PENDING_TRIGGER_COUNT), Some(&Value::from(0)));
 
@@ -918,7 +879,8 @@ mod tests {
     let triggers = layout::triggers_dir(&features.store.session_dir(&mixed.id));
     write_pending_trigger(&triggers, "login.json", r#"[{"kind":"login","name":"rancher"}]"#);
     write_pending_trigger(&triggers, "pid.json", r#"[{"kind":"local_pid","pid":42}]"#);
-    let snapshot = probe_session(&features.store, &features.hooks, &mixed.id).unwrap();
+    let snapshot =
+      crate::sidebar_probe::probe(&features.store, &features.hooks, &mixed.id).unwrap();
     assert_eq!(snapshot.get(HAS_PENDING_TRIGGER), Some(&Value::Bool(true)));
     assert_eq!(snapshot.get(PENDING_TRIGGER_COUNT), Some(&Value::from(1)));
   }

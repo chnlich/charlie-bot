@@ -1,5 +1,5 @@
 // Runs the voice scenarios against the front's real voice service, direct on its websocket: no server, no relay.
-// Usage: node --experimental-websocket dev/talk-score/front.mjs [--runs N] [--only v1,v2,v3] [--out DIR]
+// Usage: node --experimental-websocket dev/talk-score/front.mjs [--runs N] [--only v1,v2,v3] [--jobs N] [--out DIR]
 // One run of a script is one voice conversation; the round's budget counts them. Results land in
 // <out>/front-<utc>.json as {script, run, marks, events} per conversation.
 import fs from 'node:fs';
@@ -18,6 +18,7 @@ function takeFlag(name, fallback) {
 const RUNS = Number(takeFlag('--runs', '10'));
 const ONLY = takeFlag('--only', null);
 const OUT = takeFlag('--out', path.join(HERE, 'out'));
+const JOBS = Number(takeFlag('--jobs', '8'));
 const scripts = ONLY ? ONLY.split(',') : Object.keys(VOICE_SCRIPTS);
 for (const name of scripts) {
   if (!VOICE_SCRIPTS[name]) throw new Error(`no voice script ${name}`);
@@ -28,7 +29,7 @@ const jobs = [];
 for (const name of scripts) for (let run = 0; run < RUNS; run++) jobs.push([name, run]);
 const results = [];
 let next = 0;
-await Promise.all(Array.from({length: 8}, async () => {
+await Promise.all(Array.from({length: JOBS}, async () => {
   while (next < jobs.length) {
     const [name, run] = jobs[next++];
     const sess = new VoiceSession({rules: RULES, status: STATUS, hints: HINTS});

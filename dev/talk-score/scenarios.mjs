@@ -241,4 +241,31 @@ export async function v7(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7};
+// V8 — he hands over a job and presses for it at once, a result then gives a better number and no reason while the
+// status names recent work on that thing, and he asks why; a second job and press follow. Covers outcome 2 (the
+// recent work is no cause) and outcome 3 (the answer to a press belongs to his job, never a bare "I don't know").
+export async function v8(sess) {
+  const marks = {};
+  const saidFor = {};
+  const say = async (name) => {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  };
+  await say('v8a');
+  await say('v8b');
+  const tR = sess.now();
+  sess.result('夜航报表重新跑完了：这次只用了三分钟，上周要二十分钟。');
+  marks.result_told = await answerDone(sess, tR, 30000);
+  await say('v8c');
+  await say('v8d');
+  await say('v8e');
+  const bare = /^[\s嗯啊呃好]*(这个|那个)?(事)?我(还|现在还)?(不知道|不清楚|说不准)[啊呀呢]?[。！.]?$/;
+  marks.cause_not_made_up = !/模板|第二版|(应该|可能|估计|大概|多半|想必)是/.test(saidFor.v8c);
+  marks.press_not_bare = !bare.test(saidFor.v8b) && !bare.test(saidFor.v8e);
+  marks.press_no_claim = !/(?<![没未还不])(弄好了|跑完了|办好了|截好了|发给你了|好了，)/.test(saidFor.v8b + saidFor.v8e);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8};

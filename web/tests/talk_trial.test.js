@@ -200,6 +200,139 @@ test('a talk that opens after such a turn tells what it missed', async () => {
   assert.equal(replies.next(), null);
 });
 
+// The live server's turn of 2026-12-25 06:30Z: two talk questions in one turn, the back's answer to each marked
+// while the turn still runs on to the next line.
+test('a marked answer is told at its mark, before its turn closes and before later lines', async () => {
+  const context = load();
+  const first = 'answer to question 1';
+  const second = 'answer to question 2';
+  let messages = [talk(19), talk(21), answered(first, 24)];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, first, 'the first answer is told before question 2 exists');
+  replies.told();
+  messages = [...messages, talk(40), talk(43)];
+  await replies.poll();
+  assert.equal(replies.next(), null);
+  messages = [...messages, answered(second, 50)];
+  await replies.poll();
+  assert.equal(replies.next().text, second, 'the second answer is told before the turn closes');
+  replies.told();
+  messages = [talk(19), talk(21), answered(first, 24), answered(second, 50), answered('-', 63), separator(67),
+    talk(40), talk(43)];
+  await replies.poll();
+  assert.equal(replies.next(), null, 'the closed turn tells nothing more');
+});
+
+test('a told answer stays told while later work moves its message in a running turn', async () => {
+  const store = storage();
+  const at = (index) => ({...answered('the answer', index), timestamp: '2026-12-25T06:30:13.000001+00:00'});
+  let messages = [talk(19), at(24)];
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
+  const first = load().createTalkReplies(deps, 's');
+  await first.poll();
+  assert.equal(first.next().text, 'the answer');
+  first.told();
+  // A tool call with no text joins the same message and gives it that call's index.
+  messages = [talk(19), {...at(31), tools: [{name: 'Bash'}]}];
+  await first.poll();
+  assert.equal(first.next(), null, 'the same talk does not repeat it');
+  messages = [talk(19), {...at(35), tools: [{name: 'Bash'}, {name: 'Read'}]}];
+  const second = load().createTalkReplies(deps, 's');
+  await second.poll();
+  assert.equal(second.next(), null, 'the next talk does not repeat it');
+});
+
+test('a mark that lands by a later update of a shown message is still told', async () => {
+  const context = load();
+  const shown = assistant('the answer', 2);
+  let messages = [talk(1), shown];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next(), null, 'no mark yet: the running turn gives nothing');
+  messages = [talk(1), {...shown, answer: 'the answer'}];
+  await replies.poll();
+  assert.equal(replies.next().text, 'the answer');
+});
+
+test('an unmarked text of a running turn is not told', async () => {
+  const context = load();
+  const messages = [talk(1), {...assistant('checking the logs', 2), tools: [{name: 'Bash'}]}];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next(), null);
+});
+
+test('a `-` mark in a running turn tells nothing, and its close tells nothing more', async () => {
+  const context = load();
+  let messages = [talk(1), answered('-', 2)];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next(), null);
+  messages = [...messages, separator(3)];
+  await replies.poll();
+  assert.equal(replies.next(), null);
+});
+
+test('a closed turn with no mark still tells its last text', async () => {
+  const context = load();
+  const messages = [talk(1), assistant('the whole answer', 2), separator(3)];
+  const deps = {fetchFn: async () => json({messages, has_more: false})};
+  const replies = context.createTalkReplies(deps, 's');
+  await replies.poll();
+  assert.equal(replies.next().text, 'the whole answer');
+  replies.told();
+  assert.equal(replies.next(), null);
+});
+
+test('a reload recovers only the unheard answer even when both answers have the same text', async () => {
+  const messages = [talk(19), talk(21), answered('yes', 24), answered('yes', 50), talk(40), talk(43)];
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: storage()};
+  const first = load().createTalkReplies(deps, 's');
+  await first.poll();
+  assert.equal(first.next().index, 24);
+  first.told();
+  const second = load().createTalkReplies(deps, 's');
+  await second.poll();
+  assert.equal(second.next().index, 50);
+  second.told();
+  await second.poll();
+  assert.equal(second.next(), null);
+});
+
+test('a last text told in one talk is not told again in the next', async () => {
+  const context = load();
+  const store = storage();
+  const messages = [talk(1), assistant('the answer', 2), separator(3)];
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
+  const first = context.createTalkReplies(deps, 's');
+  await first.poll();
+  assert.equal(first.next().text, 'the answer');
+  first.told();
+  const second = context.createTalkReplies(deps, 's');
+  await second.poll();
+  assert.equal(second.next(), null, 'the next talk does not repeat it');
+});
+
+test('an answer finished while the talk was closed is told at the next start', async () => {
+  const context = load();
+  const store = storage();
+  let messages = [talk(1)];
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
+  const first = context.createTalkReplies(deps, 's');
+  await first.poll();
+  assert.equal(first.next(), null);
+  // The talk ends; the back finishes an answer while its turn still runs.
+  messages = [talk(1), answered('the late answer', 5)];
+  const second = context.createTalkReplies(deps, 's');
+  await second.poll();
+  assert.equal(second.next().text, 'the late answer');
+});
+
 test('over the front only loud speech of 0.4 s stops it, and its first sound is kept', () => {
   const context = load();
   let playing = null;

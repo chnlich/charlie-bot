@@ -127,6 +127,47 @@ fn test_unlaunched_run_token_refuses() {
   assert!(!finished.stderr.is_empty(), "the refusal names its reason on stderr");
 }
 
+#[test]
+#[ignore = "integration"]
+fn test_query_takes_one_entry_as_topic_slug() {
+  let sandbox = Sandbox::new();
+  write_store(&sandbox);
+  sandbox.write(
+    "home/memory/entries/beta/other.md",
+    "---\nscope: user\ntopic: beta\naudience: master\ntitle: Other Entry\n---\nother body\n",
+  );
+  write_worker_session(&sandbox, "query-run", LAUNCHED_RUN, "");
+  let query = |args: &[&str]| run(&mut sandbox.charliebot(&[&["memory", "query"], args].concat()));
+
+  let one = query(&["--topic", "beta/other"]);
+  assert_eq!(one.code, 0, "{}", one.stderr);
+  assert!(
+    one.stdout.contains("other body") && !one.stdout.contains("worker body"),
+    "{}",
+    one.stdout
+  );
+
+  let mixed =
+    query(&["--topic", "beta", "--topic", "beta/other", "--topic", "beta/other", "--index"]);
+  assert_eq!(mixed.code, 0, "{}", mixed.stderr);
+  assert_eq!(mixed.stdout.lines().count(), 2, "{}", mixed.stdout);
+
+  for unknown in ["beta/absent", "absent", "absent/other"] {
+    let refused = query(&["--topic", unknown]);
+    assert_eq!(refused.code, 1, "{}", refused.stderr);
+    assert!(refused.stdout.is_empty() && refused.stderr.contains(unknown), "{}", refused.stderr);
+  }
+
+  // The run token's worker audience does not read the master entry.
+  let outside = query_with_token(&sandbox, ACTIVE_TOKEN, &["--topic", "beta/other"]);
+  assert_eq!(outside.code, 0, "{}", outside.stderr);
+  assert!(
+    !outside.stdout.contains("Other Entry") && !outside.stdout.contains("other body"),
+    "{}",
+    outside.stdout
+  );
+}
+
 /// The environment of a proposal commit: git reads no system config and the home is the sandbox's own.
 fn proposal_commit(sandbox: &Sandbox, path: &str) -> Finished {
   let message = sandbox.root().join("m");

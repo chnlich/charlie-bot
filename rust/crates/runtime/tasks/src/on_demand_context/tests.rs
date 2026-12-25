@@ -254,6 +254,24 @@ fn memory_topics_and_entry_triggers_match_as_whole_words() {
 }
 
 #[test]
+fn the_operators_name_triggers_no_source_while_the_other_triggers_do() {
+  let tree = Tree::new();
+  let views =
+    [memory_view("demo-topic", "travel-rules", "Trips that Dana books with `railpass`", "Body.")];
+  let key = "memory:demo-topic/travel-rules";
+
+  let mut catalog = tree.catalog(&views);
+  matcher::remove_operator_name(&mut catalog, None);
+  assert_eq!(matched_keys(&catalog, "ask DANA"), [key]);
+
+  matcher::remove_operator_name(&mut catalog, Some("dana Reed"));
+  assert!(matched_keys(&catalog, "ask DANA Reed").is_empty());
+  for signals in ["renew the railpass", "open travel-rules", "the demo-topic notes"] {
+    assert_eq!(matched_keys(&catalog, signals), [key], "{signals}");
+  }
+}
+
+#[test]
 fn skills_match_by_their_name_and_repo_skills_need_their_repo() {
   let tree = Tree::new();
   let catalog = tree.catalog(&[]);
@@ -1030,6 +1048,8 @@ fn a_tool_read_opens_the_source_it_names_and_a_read_source_is_neither_due_nor_un
     read: read_indices(&catalog, &[ToolRead::Skill("synthetic-skill".to_string())]),
   };
   assert_eq!(due_keys(&catalog, &recorded), [DOC, MEMORY]);
+  let one_entry = [ToolRead::MemoryTopic("demo-topic/alpha".to_string())];
+  assert_eq!(read_indices(&catalog, &one_entry), BTreeSet::from([1]));
   let lines = unread_lines(&catalog, FIXTURE_SIGNALS, &recorded);
   assert!(!unread_has(&lines, SKILL));
 }

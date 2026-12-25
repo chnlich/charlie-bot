@@ -20,6 +20,16 @@ pub fn words_of(signals: &str) -> HashSet<String> {
     .collect()
 }
 
+/// Take the words of the operator's configured name out of every item's match triggers. The operator's name appears in
+/// turns about any subject, so it names no source. Topics, repositories and ranking tokens keep it.
+pub fn remove_operator_name(catalog: &mut Catalog, operator_name: Option<&str>) {
+  let Some(name) = operator_name else { return };
+  let words = words_of(name);
+  for item in &mut catalog.items {
+    item.match_triggers.retain(|trigger| !words.contains(trigger));
+  }
+}
+
 /// The indices of the catalog items that the signal text names, in catalog order.
 ///
 /// A repository document matches its repository. A memory entry matches when its topic or one of its match triggers is a

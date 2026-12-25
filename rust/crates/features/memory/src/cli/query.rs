@@ -21,7 +21,7 @@ use crate::store_root;
 
 #[derive(Args)]
 pub(super) struct QueryArgs {
-  /// Topic to match (repeatable), for full text or with `--index`. It must exist in the vocabulary.
+  /// A topic, or `<topic>/<slug>` for one entry (repeatable).
   #[arg(long, action = ArgAction::Append)]
   topic: Vec<String>,
   /// Only entries whose audience contains this value.
@@ -67,35 +67,38 @@ pub(super) fn query(args: &QueryArgs) -> Result<(), CliExit> {
   };
   let store =
     crate::memory::load_store(&memory_dir).map_err(|error| CliExit::error(error.to_string()))?;
-  let unknown: Vec<&str> = args
-    .topic
-    .iter()
-    .map(String::as_str)
-    .filter(|topic| !store.topics.contains_key(*topic))
-    .collect();
-  if !unknown.is_empty() {
-    for value in unknown {
-      let topic_hint = value
-        .split_once('/')
-        .map(|(topic, _)| topic)
-        .filter(|topic| store.topics.contains_key(*topic));
-      match topic_hint {
-        Some(topic) => error_line(&format!(
-          "error: unknown topic: {value} (index lines are topic/slug; try --topic {topic})"
-        )),
-        None => error_line(&format!("error: unknown topic: {value}")),
-      }
+  // A value without `/` names a topic, and `<topic>/<slug>` names one entry.
+  let mut wanted_topics = BTreeSet::new();
+  let mut wanted_ids = BTreeSet::new();
+  let mut refused = false;
+  for value in args.topic.iter().map(String::as_str) {
+    let topic = value.split_once('/').map_or(value, |(topic, _)| topic);
+    if !store.topics.contains_key(topic) {
+      error_line(&format!("error: unknown topic: {value}"));
+      refused = true;
+    } else if topic == value {
+      wanted_topics.insert(value);
+    } else if store.entries.iter().any(|entry| entry.id() == value) {
+      wanted_ids.insert(value);
+    } else {
+      error_line(&format!(
+        "error: unknown entry: {value} (list its topic with `charliebot memory query --topic {topic} --index`)"
+      ));
+      refused = true;
     }
+  }
+  if refused {
     process::exit(1);
   }
-  let wanted: BTreeSet<&str> = args.topic.iter().map(String::as_str).collect();
   let residents = crate::memory::resident_topic_names(&store);
-  // An empty `wanted` is the `--index` form over every topic: the full-text form always names a topic above.
+  // No `--topic` value is the `--index` form over every topic: the full-text form always names one.
   let mut matched: Vec<_> = store
     .entries
     .iter()
     .filter(|entry| {
-      wanted.is_empty() || entry.topic.as_deref().is_some_and(|topic| wanted.contains(topic))
+      args.topic.is_empty()
+        || entry.topic.as_deref().is_some_and(|topic| wanted_topics.contains(topic))
+        || wanted_ids.contains(entry.id().as_str())
     })
     .filter(|entry| audience.is_none_or(|value| crate::memory::audience_allows(entry, value)))
     .filter(|entry| {

@@ -2004,6 +2004,11 @@ impl TaskCompletion {
     {
       tracing::warn!(target: "charliebot_tasks", session_id, parent = parent_id, report = ?report.get("id"), error = %error, "sequence_close_parent_wake_failed");
     }
+    // A closed task's pending triggers go with it: none may wake the ended sequence.
+    let failures = self.cancel_worker_triggers(session_id).await.failures;
+    if !failures.is_empty() {
+      tracing::warn!(target: "charliebot_tasks", session_id, failures = %failures.join("; "), "sequence_close_trigger_cancel_failed");
+    }
     Ok((
       200,
       json!({"session_id": session_id, CLOSED_EVENT_ID_FIELD: close_event.get("id").map(CompactValue::to_value)}),

@@ -357,6 +357,9 @@ struct OutputCheck {
   declaration_missing: bool,
 }
 
+/// The result ref of a sequence close that names the check report which confirmed the sequence's target.
+pub const TARGET_CHECK_REF_PREFIX: &str = "target-check:";
+
 /// Check the work runs of a successfully completed sequence before closing its child.
 pub async fn assess_sequence(
   store: &Store,
@@ -394,6 +397,15 @@ pub async fn assess_sequence(
     summary.push_str(&format!("\n\n{}", additional.summary));
   }
   blockers.extend(additional.blockers);
+  // The assessment replaces the sequence's own text, so the report that ended the sequence at its target is named
+  // again.
+  if let Some(report) =
+    evidence.result_refs.iter().find_map(|r| r.strip_prefix(TARGET_CHECK_REF_PREFIX))
+  {
+    summary = format!(
+      "The loop ended at its target: the check confirmed it, check report {report}.\n\n{summary}"
+    );
+  }
   evidence.summary = summary;
   let outcome = if blockers.is_empty() { outcome } else { SequenceCloseOutcome::Blocked };
   Ok((outcome, evidence))

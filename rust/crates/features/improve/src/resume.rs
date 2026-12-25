@@ -30,6 +30,7 @@ use crate::reentry::{self, Resume};
 use crate::sequence::{
   self, IMPROVE_COMPLETED, IMPROVE_FAILED, IMPROVE_ITERATION_COMPLETED, IMPROVE_STOPPED, LoopSpec,
 };
+use crate::target_check;
 
 /// The switch helper reads this line in the target release's tree: a release that holds it takes over running loops,
 /// so a restart to that release need not wait for them (`switch_helper/scan.rs`).
@@ -314,14 +315,14 @@ async fn resume_point(
     let text =
       std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     if let Some(fallback) = text.strip_prefix(RUNNER_FALLBACK_REPORT_MARKER) {
-      summaries.push(fallback.to_string());
+      summaries.push(target_check::with_check_report(fallback, &loop_dir, iteration)?);
       continue;
     }
     let index = (iteration - 1) as usize;
     let (before, after) = (&starts[index], &starts[index + 1]);
     let commits = commit_count(Path::new(&state.repo_path), before, after).await;
     let validity = judgment::iter_report_validity(&path, iteration, commits)?;
-    summaries.push(if validity.is_valid() {
+    let summary = if validity.is_valid() {
       take_chars(&text, 500)
     } else {
       judgment::invalid_iteration_summary(
@@ -332,7 +333,8 @@ async fn resume_point(
         after,
         &path,
       )
-    });
+    };
+    summaries.push(target_check::with_check_report(&summary, &loop_dir, iteration)?);
   }
   Ok(Resume {
     taken_over: true,

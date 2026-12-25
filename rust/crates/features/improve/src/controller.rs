@@ -21,7 +21,8 @@ use crate::LOG_TARGET;
 use crate::command::{self, LoopStatus};
 use crate::resume;
 use crate::sequence::{
-  SEQUENCE_KIND, close_ended_loop_child, improve_close_request_id, is_improve_child_request,
+  SEQUENCE_KIND, close_ended_loop_child, improve_child_id, improve_close_request_id,
+  is_improve_child_request,
 };
 
 /// The improve controller. It keeps no loop state: the iteration context is composed by the runner, which holds the
@@ -102,6 +103,25 @@ impl SequenceController for ImproveSequenceController {
 
   fn owns_session(&self, _meta: &SessionMetadata) -> bool {
     false
+  }
+
+  fn holds_trigger_inputs(
+    &self,
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
+    let Some(parent) = meta.task_parent_id.as_deref() else { return Ok(false) };
+    let loops = command::loops_dir_of(&cfg.sessions_dir().join(parent));
+    if !loops.is_dir() {
+      return Ok(false);
+    }
+    for entry in std::fs::read_dir(&loops)? {
+      let loop_id = entry?.file_name().to_str().and_then(|name| name.parse::<i64>().ok());
+      if loop_id.is_some_and(|loop_id| improve_child_id(parent, loop_id) == meta.id) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
   }
 
   fn continues_outside_stop(&self) -> bool {

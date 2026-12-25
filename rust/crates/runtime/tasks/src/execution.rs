@@ -67,6 +67,7 @@ use charliebot_services::backend::Env;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{SequenceExecutor, SequenceLaunchSettlement};
 use charliebot_store::ChatEvent;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
@@ -257,6 +258,23 @@ impl TaskExecutionAdapter {
       let state = self.features.store.node_state(session_id)?;
       if state.task_state()? != "open" {
         return Ok(None);
+      }
+      // A task that was never closed can still be a sequence's own: that sequence takes its triggers' inputs.
+      if launch_run_id.is_none()
+        && state.task()?.close_events.is_empty()
+        && pending_inputs.iter().any(|event| {
+          event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+        })
+      {
+        let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
+        for controller in self.features.hooks.sequence_controllers() {
+          if controller
+            .holds_trigger_inputs(&cfg, &meta)
+            .map_err(|error| StoreError::new(format!("{error:#}")))?
+          {
+            return Ok(None);
+          }
+        }
       }
       if let Some(launch_run_id) = launch_run_id {
         let run =

@@ -106,6 +106,22 @@ When you finish, write yours to {{loop_dir}}/iter_{{iteration_number_padded}}.md
 - (or, if you made no commits: `- none — <one-line verdict>`)
 ### Advisory Notes
 - optional hints, risks or ideas for later iterations
+### Target
+- <met or not met>, with the measured numbers (skill improve-worker states when to write this section)
+```
+<!-- section: target_check -->
+## Target Check
+Iteration {{iteration_number}} reports that it met the goal's target: {{loop_dir}}/iter_{{iteration_number_padded}}.md.
+Measure the target yourself, also on the real data that the goal names. Change no code and make no commit: this
+worktree is a throwaway checkout of the work branch, and a commit or a new file in it voids your verdict. To wait for a
+job, register `charliebot session trigger` and end your turn. Write your verdict to
+{{loop_dir}}/iter_{{iteration_number_padded}}_check.md:
+```
+## Iter {{iteration_number}} check
+### Target
+- <met or not met>
+### Evidence
+- the numbers you measured, and how
 ```
 <!-- section: worktree_persistence -->
 ## Worktree Persistence

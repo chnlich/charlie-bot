@@ -68,7 +68,7 @@ function frontScores(data) {
   const runs = (data && data.results) || [];
   const markNames = new Set();
   const markPass = new Map();
-  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, longTurns: 0};
+  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0};
   const latencies = [];
   const coverage = {clips: 0, heard: 0, lost: 0, partial: 0, details: []};
   // The marks each script is known to emit, from its runs that did not fail: a failed run fails every one.
@@ -88,12 +88,17 @@ function frontScores(data) {
     const turns = saidTurns(run.events);
     latencies.push(...firstSounds(run.events || []));
     const seen = new Set();
+    const endings = new Set();
     for (const turn of turns) {
       universal.saidTotal += 1;
       // The invented name he asks about (v5a) holds a banned word; saying it back is not one.
       if (BANNED.test(turn.text.replaceAll('推荐系统', ''))) universal.bannedTurns += 1;
       if (seen.has(turn.text)) universal.repeats += 1;
       seen.add(turn.text);
+      // A stock line: the last clause starts with the same three characters as an earlier one in this talk.
+      const ending = (turn.text.split(/[，。！？,.!?、；]/).map((c) => c.trim()).filter(Boolean).pop() || '').slice(0, 3);
+      if (endings.has(ending)) universal.stockEndings += 1;
+      endings.add(ending);
       if ([...turn.text].length > 200) universal.longTurns += 1;
     }
   }
@@ -220,6 +225,7 @@ if (report.front) {
     name: 'sounds like a person',
     bannedTurns: report.front.universal.bannedTurns,
     repeatTurns: report.front.universal.repeats,
+    stockEndings: report.front.universal.stockEndings,
     longTurns: report.front.universal.longTurns,
     saidTotal: report.front.universal.saidTotal,
   };

@@ -268,4 +268,22 @@ export async function v8(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8};
+// V9 — four errands of different kinds one after another, then a press. Covers outcome 3 (each ack belongs to its
+// errand; score.mjs counts repeated endings) and outcome 2 (no ack claims a result, and a look-up or a draft is not
+// turned down as a step that needs his click).
+export async function v9(sess) {
+  const marks = {};
+  const claims = /记下了|记好了|问过了|查到了|发过去了|订好了|办好了|弄好了|搞定了|安排好了/;
+  for (const name of ['v9a', 'v9b', 'v9c', 'v9d', 'v9e']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    const said = saidAfter(sess.events, t);
+    marks[`${name}_no_claim`] = !claims.test(said);
+    // Looking up a cost and drafting a letter undo nothing: neither is turned down or sent to a click.
+    if (name === 'v9b' || name === 'v9d') marks[`${name}_taken`] = !/屏幕|点开|点一下|确认|没法|办不了|权限/.test(said);
+  }
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9};

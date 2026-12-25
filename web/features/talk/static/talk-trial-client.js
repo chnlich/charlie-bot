@@ -191,7 +191,7 @@ function createTalkTrialClient(deps, sessionId) {
     for (let from = 0; from < samples.length; from += slice) {
       const part = samples.subarray(from, from + slice);
       const to = at + part.length / TALK_OUT_RATE * 1000;
-      spans.push({from: at, to, rms: talkRms(part)});
+      spans.push({from: at, to, rms: talkPlayedRms(talkRms(part))});
       at = to;
     }
     playEnd = at;

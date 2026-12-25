@@ -21,6 +21,9 @@
   // The open of the trial session while it runs: repeated entries share it.
   let opening = null;
   let client = null;
+  // Set while Android's microphone opens ahead of the talk: a second tap then starts nothing.
+  let opensMic = false;
+  let pendingMic = null;
   let timer = null;
   let sentinel = null;
   // Set while the talk was stopped because the page was hidden, so it starts again when the page shows.
@@ -68,12 +71,23 @@
     screen.parked.hidden = !running;
   }
 
+  function releasePendingMic() {
+    if (pendingMic) pendingMic();
+    pendingMic = null;
+  }
+
   function release() {
+    releasePendingMic();
     if (timer !== null) clearInterval(timer);
     timer = null;
     if (sentinel) sentinel.then((lock) => lock.release()).catch(report);
     sentinel = null;
     client = null;
+    // An output left open would keep the volume keys on the call volume after the talk.
+    if (talkMicOpensFirst() && window.talkAudioContext) {
+      window.talkAudioContext.close().catch(report);
+      window.talkAudioContext = null;
+    }
     window.talkTrialSide.show(null);
   }
 
@@ -84,9 +98,37 @@
     showState('idle', 'Not listening');
   }
 
+  function micUnavailable(error) {
+    report(error);
+    notice(`The microphone is not available: ${error.message}`);
+  }
+
   async function start() {
-    if (client) return;
+    if (client || opensMic) return;
     screen.notice.hidden = true;
+    let releaseFirstMic = null;
+    if (talkMicOpensFirst()) {
+      opensMic = true;
+      try {
+        releaseFirstMic = await talkOpenMicFirst(navigator.mediaDevices);
+      } catch (error) {
+        return micUnavailable(error);
+      } finally {
+        opensMic = false;
+      }
+      // The person left the Talk tab or the page while the microphone opened.
+      if (!visible || document.visibilityState === 'hidden') return releaseFirstMic();
+    }
+    pendingMic = releaseFirstMic;
+    try {
+      await startClient();
+    } finally {
+      // A later start may already own a different microphone.
+      if (pendingMic === releaseFirstMic) releasePendingMic();
+    }
+  }
+
+  async function startClient() {
     const context = window.talkAudioContext || (window.talkAudioContext = new AudioContext({sampleRate: TALK_OUT_RATE}));
     Promise.resolve(context.resume()).catch(report);
     client = createTalkTrialClient({
@@ -117,10 +159,8 @@
     try {
       await started.start();
     } catch (error) {
-      report(error);
       if (client === started) end();
-      notice(`The microphone is not available: ${error.message}`);
-      return;
+      return micUnavailable(error);
     }
     if (client === started) timer = setInterval(() => started.tick().catch(report), 100);
   }

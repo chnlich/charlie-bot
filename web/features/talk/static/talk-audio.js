@@ -198,8 +198,23 @@ function talkPreBuffer(speechKeepMs) {
   };
 }
 
+// The model speaks at about -22 dBFS, too quiet for a phone. The page plays it louder: a fixed gain, then a limiter that
+// holds the peaks below full scale. Measured on 8 recorded replies: 8 dB louder, no clipped sample.
+const TALK_LOUD_GAIN = 2.5;
+const TALK_LIMITER = {threshold: -8, knee: 0, ratio: 20, attack: 0.002, release: 0.15};
+
+// The level the speaker plays for model audio of level `rms`: a fit to the gain and limiter above, measured per 100 ms.
+function talkPlayedRms(rms) {
+  return 4 * rms / (1 + 6 * rms);
+}
+
 // Plays the model's audio through `audioContext` (an AudioContext at TALK_OUT_RATE). `stop` ends everything queued at once.
 function talkPlayback(audioContext) {
+  const loud = audioContext.createGain();
+  loud.gain.value = TALK_LOUD_GAIN;
+  const limiter = audioContext.createDynamicsCompressor();
+  for (const [name, value] of Object.entries(TALK_LIMITER)) limiter[name].value = value;
+  loud.connect(limiter).connect(audioContext.destination);
   let sources = [];
   let endsAt = 0;
   return {
@@ -209,7 +224,7 @@ function talkPlayback(audioContext) {
       buffer.copyToChannel(samples, 0);
       const source = audioContext.createBufferSource();
       source.buffer = buffer;
-      source.connect(audioContext.destination);
+      source.connect(loud);
       const startAt = Math.max(audioContext.currentTime, endsAt);
       source.start(startAt);
       endsAt = startAt + buffer.duration;
@@ -242,6 +257,22 @@ function talkScriptCapture(context, source, onChunk) {
     processor.onaudioprocess = null;
     processor.disconnect();
   };
+}
+
+// The microphone's processing. On an Android phone with a canceller of its own, echo cancellation puts the phone in call
+// mode while the microphone is open.
+const TALK_MIC_AUDIO = {echoCancellation: true, noiseSuppression: true, autoGainControl: true};
+
+// Android's Chrome fixes an output's kind when it opens. In call mode the volume keys move the call volume, but an output
+// opened before the microphone plays at the media volume, so the keys do nothing to the voice. One opened after it is
+// call sound: on the loudspeaker or the connected headset, at the volume the keys move. So on Android the microphone
+// opens before any output of the talk.
+const talkMicOpensFirst = () => /Android/.test(navigator.userAgent);
+
+// Opens the microphone ahead of the talk's outputs. Answers its release, to call once talkMic has its own stream.
+async function talkOpenMicFirst(mediaDevices) {
+  const stream = await mediaDevices.getUserMedia({audio: TALK_MIC_AUDIO});
+  return () => stream.getTracks().forEach((track) => track.stop());
 }
 
 // The microphone with echo cancellation requested. `onChunk(samples, rate)` gets each block of samples the browser
@@ -283,9 +314,7 @@ function talkMic(mediaDevices, audioContextFactory, prepare = null) {
       try {
         const attach = prepare ? await prepare(own) : talkScriptCapture;
         if (startedAt !== stops) return;
-        const opened = await mediaDevices.getUserMedia({
-          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
-        });
+        const opened = await mediaDevices.getUserMedia({audio: TALK_MIC_AUDIO});
         if (startedAt !== stops) {
           for (const track of opened.getTracks()) track.stop();
           return;

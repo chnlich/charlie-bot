@@ -20,7 +20,8 @@ module.exports = `
     // handed. The first message about an ended utterance goes out firstMs after its end mark, and an activity
     // start that lands before it is lost, as the real service's is. The trial's look: a test sets news to
     // {item, sentence}, and the next look hands the item to the trial session, whose turn ends with the
-    // sentence. A number in echoDb plays what the page plays into the microphone too, this many dB down.
+    // sentence. A number in echoDb plays the front's audio into the microphone too, this many dB below the level
+    // the speaker plays it at (talkPlayedRms).
     // playedAt holds when the page started each block of front audio, and parts how many answer parts it sent.
     trialOpens: 0, looks: 0, news: null, micContext: null,
     front: {delayMs: 500, answerMs: 1000, firstMs: 100, echoDb: null, utterances: 0, parts: 0},
@@ -43,7 +44,8 @@ module.exports = `
     return btoa(binary);
   };
 
-  // What the speaker plays reaches the microphone too, state.front.echoDb down.
+  // What the speaker plays reaches the microphone too, state.front.echoDb down. The argument is the front's audio before
+  // the page makes it louder.
   function echo(played) {
     const context = state.micContext;
     const buffer = context.createBuffer(1, played.length, played.sampleRate);
@@ -52,7 +54,9 @@ module.exports = `
     source.__echo = true;
     source.buffer = buffer;
     const gain = context.createGain();
-    gain.gain.value = 10 ** (state.front.echoDb / 20);
+    const samples = played.getChannelData(0);
+    const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+    gain.gain.value = 10 ** (state.front.echoDb / 20) * talkPlayedRms(rms) / rms;
     source.connect(gain).connect(state.micDestination);
     source.start();
   }

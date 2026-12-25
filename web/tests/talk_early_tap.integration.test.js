@@ -146,10 +146,28 @@ async function startServer(
   };
 }
 
+// Logs, in `window.__order`, each microphone request and each audio context in the order the page makes them. The
+// fake microphone makes a context of its own after its request is logged.
+const RECORD_ORDER = `if (location.href.startsWith('http')) {
+  const order = window.__order = [];
+  const Real = window.AudioContext;
+  window.AudioContext = class extends Real {
+    constructor(...args) {
+      super(...args);
+      order.push('context');
+    }
+  };
+  const open = navigator.mediaDevices.getUserMedia;
+  navigator.mediaDevices.getUserMedia = (constraints) => {
+    order.push('mic');
+    return open(constraints);
+  };
+}`;
+
 // A page on the served document at one size, with the voice fakes in place before its scripts run. `sessions` is the
 // task tree the talk polls and `pageSession` the session whose reads pass through to the server, as browser-check
 // seeds them.
-async function openPage(chrome, base, size, {url, sessions = [], pageSession = null} = {}) {
+async function openPage(chrome, base, size, {url, sessions = [], pageSession = null, userAgent = null} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId: cdpSession} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -164,6 +182,10 @@ async function openPage(chrome, base, size, {url, sessions = [], pageSession = n
     window.__fake.pageSession = ${JSON.stringify(pageSession)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed});
+  if (userAgent) {
+    await page.send('Emulation.setUserAgentOverride', {userAgent});
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: RECORD_ORDER});
+  }
   await page.send('Page.navigate', {url});
   return {page, targetId};
 }
@@ -392,10 +414,11 @@ const TRIAL_STATE = `document.getElementById('talk-trial')?.dataset.key`;
 const trialParts = () => renderTalkParts({talkSession: CHIEF_SESSION, trialSession: TRIAL_SESSION});
 
 // A page on an ordinary session with a trial configured. `run(page, server)` gets it before any tap.
-async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, ...serverOptions}, run) {
+async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAgent, ...serverOptions}, run) {
   const server = await startServer({parts: trialParts(), ...serverOptions});
   const {page, targetId} = await openPage(chrome, server.base, size,
-    {url: server.base + address, sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
+    {url: server.base + address, userAgent,
+      sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
   try {
     if (!serverOptions.holdDocument) {
       await until(() => page.evaluate(`document.readyState === 'complete' && typeof openTalkTab === 'function'
@@ -484,6 +507,85 @@ test('a blocked microphone shows the notice and the button', async () => {
     await until(() => page.evaluate(`document.getElementById('talk-trial-notice')?.hidden === false`), 'the notice');
     assert.equal(await page.evaluate(`document.getElementById('talk-trial-toggle').textContent`), 'Start talking');
   });
+});
+
+const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) '
+  + 'Chrome/130.0.0.0 Mobile Safari/537.36';
+const LIVE_STREAMS = `window.__fake.micStreams.filter((stream) => stream.getTracks()
+  .some((track) => track.readyState === 'live')).length`;
+const PHONE = SIZES.find((size) => size.touch);
+
+test('on Android End releases the first stream while the second microphone request is pending', async () => {
+  await withTrialPage(PHONE, {userAgent: ANDROID}, async (page) => {
+    await page.evaluate(`(() => {
+      const open = navigator.mediaDevices.getUserMedia;
+      let requests = 0;
+      navigator.mediaDevices.getUserMedia = async (constraints) => {
+        if (++requests === 2) await new Promise((resolve) => { window.finishRequest = resolve; });
+        return open(constraints);
+      };
+    })()`);
+    await tapSelector(page, '#btn-talk', true);
+    await until(() => page.evaluate('!!window.finishRequest'), 'the second microphone request');
+    assert.equal(await page.evaluate(LIVE_STREAMS), 1);
+    await tapSelector(page, '#talk-trial-toggle', true);
+    assert.equal(await page.evaluate(LIVE_STREAMS), 0);
+    await page.evaluate('window.finishRequest()');
+    await until(() => page.evaluate(`window.__fake.micStreams.length === 2 && ${LIVE_STREAMS} === 0`),
+      'the late stream to stop');
+  });
+});
+
+test('on Android the microphone opens before any audio context, and the output closes with the talk', async () => {
+  await withTrialPage(PHONE, {userAgent: ANDROID}, async (page) => {
+    await tapSelector(page, '#btn-talk', true);
+    await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the trial to listen', 60000);
+    const order = await page.evaluate('window.__order');
+    assert.equal(order[0], 'mic', `${order}`);
+    await until(() => page.evaluate(`${LIVE_STREAMS} === 1`), 'one live microphone stream');
+    await page.evaluate(`window.__output = window.talkAudioContext; true`);
+    assert.equal(await page.evaluate('window.__output.state'), 'running');
+    await tapSelector(page, '#talk-trial-toggle', true);
+    await until(() => page.evaluate(`window.__output.state === 'closed'`), 'the output to close');
+    assert.equal(await page.evaluate(LIVE_STREAMS), 0, 'every track stopped');
+    assert.equal(await page.evaluate('window.talkAudioContext'), null);
+  });
+});
+
+test('on Android a refused microphone shows the notice and the button, and a second start works', async () => {
+  await withTrialPage(PHONE, {userAgent: ANDROID}, async (page) => {
+    await page.evaluate(`window.__fake.micBlocked = true`);
+    await tapSelector(page, '#btn-talk', true);
+    await until(() => page.evaluate(`document.getElementById('talk-trial-notice')?.hidden === false`), 'the notice');
+    assert.equal(await page.evaluate(`document.getElementById('talk-trial-toggle').textContent`), 'Start talking');
+    assert.deepEqual(await page.evaluate('window.__order'), ['mic'], 'no audio context for a refused microphone');
+    await page.evaluate(`window.__fake.micBlocked = false`);
+    await tapSelector(page, '#talk-trial-toggle', true);
+    await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the trial to listen', 60000);
+    await until(() => page.evaluate(`${LIVE_STREAMS} === 1`), 'one live microphone stream');
+  });
+});
+
+test('on Android without a trial, a second start reuses the first output context', async () => {
+  const server = await startServer({parts: renderTalkParts()});
+  const {page, targetId} = await openPage(chrome, server.base, PHONE,
+    {url: `${server.base}/?session=${SESSION_ID}`, userAgent: ANDROID, sessions: sessions(), pageSession: SESSION_ID});
+  try {
+    await until(() => page.evaluate(`document.readyState !== 'loading' && typeof openTalkTab === 'function'
+      && document.getElementById('btn-talk')?.getClientRects().length > 0`), 'the ready page with its Talk button');
+    await tapSelector(page, '#btn-talk', true);
+    await assertListening(page);
+    await page.evaluate(`window.__output = window.talkAudioContext; true`);
+    await tapSelector(page, '#talk-toggle', true);
+    await until(() => page.evaluate(`document.getElementById('talk-main').hidden`), 'the talk to end');
+    await tapSelector(page, '#talk-toggle', true);
+    await until(() => page.evaluate(`!document.getElementById('talk-main').hidden`), 'the second talk');
+    assert.equal(await page.evaluate('window.__output?.state'), 'running');
+    assert.equal(await page.evaluate('window.__output === window.talkAudioContext'), true);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
 });
 
 // The person says words for 0.6 s, stays quiet `pause` seconds and says 0.6 s more, half as loud so that the audio the

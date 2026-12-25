@@ -10,9 +10,11 @@ const TALK_TRIAL_END_MS = 400;
 const TALK_TRIAL_HOLD_MS = 1350;
 // Speech over the front must last this long, unbroken, to stop it.
 const TALK_TRIAL_BARGE_MS = 400;
-// The echo is taken to reach the microphone at most this far below the front's own output level: 0.2 is -14 dB.
+// The echo is taken to reach the microphone at most this far below the level the speaker plays: 0.14 is -17 dB.
 // Speech over the front must be louder than that.
-const TALK_TRIAL_ECHO_GAIN = 0.2;
+// Measured with 57 spoken clips: the front's echo stops nothing up to 16 dB below, and speech of 0.06 RMS or louder
+// still cuts in.
+const TALK_TRIAL_ECHO_GAIN = 0.14;
 // Speech over the front is at least this loud (samples in [-1, 1]), however quiet the front is.
 const TALK_TRIAL_MIN_RMS = 0.01;
 // The echo lasts this long after the front's audio: the speaker and microphone delay.

@@ -2,6 +2,10 @@
 # follows one boot's cold-read burst, about 36 s, so a sample responds within it.
 DISK_QUIET_MB="${CHARLIEBOT_SWITCH_DISK_QUIET_MB:-40}"
 DISK_WAIT_S="${CHARLIEBOT_SWITCH_DISK_WAIT_S:-900}"
+# Before the stop, `some avg60` of /proc/pressure/io must be below this.
+DISK_PRESSURE_LIMIT=25
+# The SECONDS value that ends every disk wait of this switch (start_disk_bound).
+DISK_WAIT_END=""
 DISK_SAMPLE_S="${CHARLIEBOT_SWITCH_DISK_SAMPLE_S:-10}"
 DISK_REPORT_TOP="${CHARLIEBOT_SWITCH_DISK_REPORT_TOP:-10}"
 DISKSTATS="${CHARLIEBOT_SWITCH_DISKSTATS:-/proc/diskstats}"
@@ -241,19 +245,60 @@ report_heavy_readers() {
   fi
 }
 
-# With before-stop, also require some avg60 below 25. A low read rate can hide stalled I/O.
-# wait_for_quiet_disk: samples the root disk's read rate and returns once it is at or below DISK_QUIET_MB, up to
-# DISK_WAIT_S. It logs every sample, so the operator sees why a switch waits. The /proc and session-cgroup walks serve
-# only the heavy-reader report, so they run on the timeout path alone: a gate that finds the disk quiet costs one disk
-# sample and no walk. On timeout it takes one more sample window with the walks around it, reports the heaviest session
-# cgroups and processes over that window, and returns 1; no server is touched here.
+# start_disk_bound: the first wait of a switch starts DISK_WAIT_S, which all its waits share. A wait that runs in the
+# background cannot set it for its parent, so the parent calls this first.
+start_disk_bound() {
+  [ -n "$DISK_WAIT_END" ] || DISK_WAIT_END=$((SECONDS + DISK_WAIT_S))
+}
+
+# report_disk_timeout DIR: the bound is used up. One more sample window, with the walks around it in DIR, names the
+# heaviest readers. Returns 1 when that window cannot be sampled.
+report_disk_timeout() {
+  local dir=$1
+  log "the root disk stayed busy for ${DISK_WAIT_S}s;" \
+    "one more sample window names the heaviest readers"
+  session_rbytes_table > "$dir/cgroups.before" || true
+  process_io_table > "$dir/procs.before" || true
+  if ! disk_read_rate_mb > /dev/null; then
+    log "cannot read the root disk's read rate from $DISKSTATS"
+    return 1
+  fi
+  session_rbytes_table > "$dir/cgroups.after" || true
+  process_io_table > "$dir/procs.after" || true
+  report_heavy_readers "$dir"
+}
+
+# wait_again_before_stop: the last reading, between the live runs' second read and the old server's stop, since that
+# read can take long on a busy disk. It returns 1 when `some avg60` is below the limit: stop now. Otherwise it waits
+# as before the stop and returns 0, so the caller reads the live runs again. It ends the switch once the bound is used
+# up, also when each wait passes and the reading after the next read is high again.
+wait_again_before_stop() {
+  local pressure dir
+  pressure="$(io_pressure_some_avg60)" || fail "cannot read some avg60 from $PROC_ROOT/pressure/io"
+  [ "$pressure" -ge "$DISK_PRESSURE_LIMIT" ] || return 1
+  log "io pressure some avg60 $pressure after the live runs were read; the stop waits for the root disk again"
+  if [ "$SECONDS" -ge "$DISK_WAIT_END" ]; then
+    dir="$(mktemp -d)" || fail "cannot make a work directory for the disk preflight"
+    report_disk_timeout "$dir"
+    rm -rf "$dir"
+    fail "disk check failed before the stop"
+  fi
+  wait_for_quiet_disk before-stop || fail "disk check failed before the stop"
+}
+
+# With before-stop, also require some avg60 below DISK_PRESSURE_LIMIT. A low read rate can hide stalled I/O.
+# wait_for_quiet_disk: samples the root disk's read rate and returns once it is at or below DISK_QUIET_MB, up to the
+# switch's shared bound (start_disk_bound). It logs every sample, so the operator sees why a switch waits. The /proc and
+# session-cgroup walks serve only the heavy-reader report, so they run on the timeout path alone: a gate that finds the
+# disk quiet costs one disk sample and no walk. On timeout it takes one more sample window with the walks around it,
+# reports the heaviest session cgroups and processes over that window, and returns 1; no server is touched here.
 wait_for_quiet_disk() {
-  local dir end rate pressure=0 detail
+  local dir rate pressure=0 detail
   dir="$(mktemp -d)" || {
     log "cannot make a work directory for the disk preflight"
     return 1
   }
-  end=$((SECONDS + DISK_WAIT_S))
+  start_disk_bound
   while :; do
     rate="$(disk_read_rate_mb)"
     if [ "$?" -ne 0 ]; then
@@ -270,7 +315,7 @@ wait_for_quiet_disk() {
       }
       detail=", io pressure some avg60 $pressure"
     fi
-    if [ "$rate" -le "$DISK_QUIET_MB" ] && [ "$pressure" -lt 25 ]; then
+    if [ "$rate" -le "$DISK_QUIET_MB" ] && [ "$pressure" -lt "$DISK_PRESSURE_LIMIT" ]; then
       log "root disk read ${rate} MB/s over ${DISK_SAMPLE_S}s, at or below ${DISK_QUIET_MB} MB/s${detail}; proceeding"
       rm -rf "$dir"
       return 0
@@ -278,19 +323,8 @@ wait_for_quiet_disk() {
     if [ -z "$detail" ]; then detail=", above ${DISK_QUIET_MB} MB/s"; fi
     log "waiting for the root disk: ${rate} MB/s read over ${DISK_SAMPLE_S}s${detail};" \
       "up to ${DISK_WAIT_S}s"
-    if [ "$SECONDS" -ge "$end" ]; then
-      log "the root disk stayed busy for ${DISK_WAIT_S}s;" \
-        "one more sample window names the heaviest readers"
-      session_rbytes_table > "$dir/cgroups.before" || true
-      process_io_table > "$dir/procs.before" || true
-      if ! disk_read_rate_mb > /dev/null; then
-        log "cannot read the root disk's read rate from $DISKSTATS"
-        rm -rf "$dir"
-        return 1
-      fi
-      session_rbytes_table > "$dir/cgroups.after" || true
-      process_io_table > "$dir/procs.after" || true
-      report_heavy_readers "$dir"
+    if [ "$SECONDS" -ge "$DISK_WAIT_END" ]; then
+      report_disk_timeout "$dir"
       rm -rf "$dir"
       return 1
     fi

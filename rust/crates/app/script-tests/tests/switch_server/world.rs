@@ -707,6 +707,16 @@ exit 0
     self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::DuringRescan)
   }
 
+  /// [`World::switch_forward_with_gap_run`] where `disk_stub` decides when `$GAP_RECORD` lands in `$GAP_DIR`, if ever.
+  pub fn switch_forward_with_disk_run(
+    &self,
+    gap_run: &str,
+    gap_record: &Path,
+    launch_output: &str,
+  ) -> Run {
+    self.switch_forward_with_gap(gap_run, gap_record, launch_output, GapStart::DiskStub)
+  }
+
   fn switch_forward_with_gap(
     &self,
     gap_run: &str,
@@ -723,6 +733,7 @@ exit 0
       match start {
         GapStart::BeforeRescan => "before_rescan",
         GapStart::DuringRescan => "during_rescan",
+        GapStart::DiskStub => "disk_stub",
       }
       .to_string(),
     );
@@ -768,16 +779,18 @@ live_capture_stage() { :; }
 prewarm_checkpoints() {
   if [ "$GAP_START" = during_rescan ]; then
     touch "$GAP_TRIGGER"
-  else
+  elif [ "$GAP_START" = before_rescan ]; then
     mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"
   fi
 }
 sync_skills() { :; }
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
+DISK_STUB
 switch_forward
-"#;
+"#
+    .replace("DISK_STUB", &self.disk_stub);
     let mut command = harness::command("bash", &env);
-    command.args(["-c", script, "bash"]).arg(repo_switch()).arg(&self.rust_sha);
+    command.args(["-c", &script, "bash"]).arg(repo_switch()).arg(&self.rust_sha);
     harness::run(&mut command)
   }
 
@@ -2448,6 +2461,8 @@ enum GapStart {
   BeforeRescan,
   /// On the second read's first registration read, so the run starts while the re-scan is walking the home.
   DuringRescan,
+  /// When `disk_stub` copies the record, or never.
+  DiskStub,
 }
 
 /// The git the switch's re-scan reads through, in place of the real one. The first `ls-tree` after the trigger file

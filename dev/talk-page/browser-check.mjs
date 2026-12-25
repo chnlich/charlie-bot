@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 import {configuredSessionId, renderedPage} from './talk-session.mjs';
 
 const require = createRequire(import.meta.url);
@@ -109,11 +110,11 @@ async function say(page, id, source, said) {
 const SPEECH_CHUNK = Buffer.from(Int16Array.from({length: 480}, (_, i) => (i % 2 ? 3000 : -3000)).buffer).toString('base64');
 
 // The first open session of the synthetic home other than the configured default, through the server's own tree route
-// with the login cookie. The page opens it; the Talk tab's sends must still reach the configured default session.
+// with the access key. The page opens it; the Talk tab's sends must still reach the configured default session.
 async function openSessionId() {
   if (!ACCESS_KEY) throw new Error('TALK_ACCESS_KEY must hold the access key of the server home');
   const response = await fetch(`${base}/api/sessions/tree?limit=200`,
-    {headers: {cookie: `charliebot_access_key=${ACCESS_KEY}`}});
+    {headers: {authorization: `Bearer ${ACCESS_KEY}`}});
   if (!response.ok) throw new Error(`the session tree answered ${response.status}`);
   const body = await response.json();
   const row = body.items.find((item) => item.task_state === 'open' && item.id !== CONFIGURED_SESSION);
@@ -128,9 +129,10 @@ async function newPage(chrome, tokenFails) {
   const page = new Page(chrome.cdp, sessionId, targetId);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
-  // The server's login is its access key, sent as the login cookie. The key is read from the environment, not the code.
+  // The page's navigation logs in with the login cookie, derived from the access key. The key is read from the
+  // environment, not the code.
   if (!ACCESS_KEY) throw new Error('TALK_ACCESS_KEY must hold the access key of the server home');
-  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: ACCESS_KEY, url: base});
+  await page.send('Network.setCookie', {name: LOGIN_COOKIE_NAME, value: loginCookieValue(ACCESS_KEY), url: base, httpOnly: true});
   await page.send('Emulation.setDeviceMetricsOverride', {...VIEW, deviceScaleFactor: 1, mobile: TOUCH});
   await page.send('Emulation.setTouchEmulationEnabled', {enabled: TOUCH});
   // The seed is set before the page's scripts run, so the session list and the page's first poll see these sessions.

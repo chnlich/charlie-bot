@@ -1028,8 +1028,8 @@ fn compact_facts(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::auth::ACCESS_KEY_COOKIE;
   use crate::composition::{PAGE_STATE, composed_app_at};
+  use crate::login_cookie;
   use crate::routes::asset_version::ASSET_VERSION_HEADER;
   use crate::routes::page_memos::PageBodyMemo;
   use axum::body::to_bytes;
@@ -1508,7 +1508,8 @@ mod tests {
       .uri(path)
       .header(header::ACCEPT, "text/html,application/xhtml+xml");
     if let Some(key) = key {
-      request = request.header(header::COOKIE, format!("{ACCESS_KEY_COOKIE}={key}"));
+      request = request
+        .header(header::COOKIE, format!("{}={}", login_cookie::NAME, login_cookie::value(key)));
     }
     request.body(Body::empty()).expect("the request builds")
   }
@@ -1772,7 +1773,10 @@ mod tests {
         .uri(path)
         .header(header::ACCEPT, "text/html")
         .header(header::ACCEPT_ENCODING, "gzip")
-        .header(header::COOKIE, format!("{ACCESS_KEY_COOKIE}={TEST_ACCESS_KEY}"))
+        .header(
+          header::COOKIE,
+          format!("{}={}", login_cookie::NAME, login_cookie::value(TEST_ACCESS_KEY)),
+        )
         .body(Body::empty())
         .expect("the request builds")
     };

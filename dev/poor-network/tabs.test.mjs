@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 import { arrivedBytes, routeBytes } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
 import { Tab, Tabs, sleep } from './tabs.mjs';
@@ -318,7 +319,9 @@ test('opening a tab sets the access key cookie on the page origin', async () => 
   const cookies = browserCalls.filter((call) => call.method === 'Storage.setCookies');
   assert.deepEqual(cookies, [{
     method: 'Storage.setCookies',
-    params: {cookies: [{name: 'charliebot_access_key', value: 'key-123', url: 'https://front.test'}]},
+    params: {cookies: [
+      {name: LOGIN_COOKIE_NAME, value: loginCookieValue('key-123'), url: 'https://front.test', httpOnly: true},
+    ]},
   }]);
 });
 

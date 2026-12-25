@@ -179,22 +179,21 @@ impl Browser {
     Self { child, cdp, session }
   }
 
-  /// Loads `path` of the server at `base` under `access_key`, and returns once the page has settled. The cookie opens
-  /// the navigations; the key in localStorage is what the page's own requests send, as the page reads it from its
-  /// origin. The events from here on are the page's: `events` returns them.
+  /// Loads `path` of the server at `base` under `access_key`, and returns once the page has settled. The key in
+  /// localStorage is what the page's own requests send, as the page reads it from its origin, and the login cookie the
+  /// server answers it with opens the navigations. The events from here on are the page's: `events` returns them.
   pub fn open(&mut self, base: &str, path: &str, access_key: &str) {
-    self.cdp.call(
-      Some(&self.session),
-      "Network.setCookie",
-      json!({"name": "charliebot_access_key", "value": access_key, "url": base}),
-    );
     // A static file runs no page script. The root page renders a session view and opens its socket before the key is
     // in localStorage, and that socket's refusal would land in the page's error classes.
     self.navigate(&format!("{base}/static/css/styles.css"));
     self.cdp.call(
       Some(&self.session),
       "Runtime.evaluate",
-      json!({"expression": format!("localStorage.setItem('charliebot_access_key', {});", json!(access_key))}),
+      json!({"expression": format!(
+        "localStorage.setItem('charliebot_access_key', {key}); \
+         fetch('/api/auth/status', {{headers: {{Authorization: 'Bearer ' + {key}}}}}).then((r) => r.status)",
+        key = json!(access_key),
+      ), "awaitPromise": true}),
     );
     self.cdp.queued.clear();
     self.navigate(&format!("{base}{path}"));

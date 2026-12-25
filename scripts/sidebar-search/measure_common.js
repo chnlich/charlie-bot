@@ -21,6 +21,7 @@
 'use strict';
 
 const fs = require('fs');
+const { LOGIN_COOKIE_NAME, loginCookieValue } = require('../login_cookie');
 const { LIMIT_T_S, limitFor } = require('./limits');
 const { recordNetwork, decodedTotal, wireBytesIn, wireTotal } = require('./wire_bytes');
 
@@ -109,8 +110,9 @@ async function openPage(baseUrl, { accessKey = '', sessionId = '' } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   if (accessKey) {
     await context.addCookies([{
-      name: 'charliebot_access_key',
-      value: accessKey,
+      name: LOGIN_COOKIE_NAME,
+      value: loginCookieValue(accessKey),
+      httpOnly: true,
       domain: base.hostname,
       path: '/',
       secure: base.protocol === 'https:',

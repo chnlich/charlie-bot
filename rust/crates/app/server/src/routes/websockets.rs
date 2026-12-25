@@ -2,8 +2,8 @@
 //!
 //! A request whose `Connection` tokens include `upgrade` and whose `Upgrade` is
 //! `websocket` goes to the WebSocket protocol, outside the HTTP middleware: no auth gate, no request log, no
-//! gzip. An unknown path, or a route whose `token` query parameter fails the WebSocket check, closes before
-//! accepting, which the protocol answers as a bare 403. Each package registers its path, so the
+//! gzip. An unknown path, an `Origin` that is not this server's own, or a `token` query parameter that is not the key closes
+//! before accepting, which the protocol answers as a bare 403. Each package registers its path, so the
 //! registry's `websocket_match` is the one owner of the set: a path no package registers closes here.
 
 use std::sync::Arc;
@@ -50,6 +50,18 @@ pub async fn gate(State(state): State<Arc<AppState>>, request: Request, next: Ne
       return forbidden();
     }
   };
+  if request.headers().contains_key(header::ORIGIN) {
+    let config = match state.config() {
+      Ok(config) => config,
+      Err(error) => {
+        tracing::error!(error = %error, "{}", REQUEST_EXCEPTION_EVENT);
+        return forbidden();
+      }
+    };
+    if !auth::websocket_origin_allowed(request.headers(), config.server.public_url.as_deref()) {
+      return forbidden();
+    }
+  }
   match auth::websocket_authorized(request.uri().query(), key.as_deref()) {
     Ok(true) => {}
     Ok(false) => return forbidden(),
@@ -185,11 +197,19 @@ mod tests {
   }
 
   async fn handshake(address: SocketAddr, path: &str) -> (BufReader<TcpStream>, u16) {
+    handshake_with(address, path, "").await
+  }
+
+  async fn handshake_with(
+    address: SocketAddr,
+    path: &str,
+    headers: &str,
+  ) -> (BufReader<TcpStream>, u16) {
     let stream = TcpStream::connect(address).await.expect("connect to loopback server");
     let mut stream = BufReader::new(stream);
     let request = format!(
       "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
-       Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+       Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{headers}\r\n"
     );
     stream.get_mut().write_all(request.as_bytes()).await.expect("write the websocket request");
     let mut status = String::new();
@@ -266,6 +286,22 @@ mod tests {
 
     let (_socket, status) = handshake(address, "/ws/terminal?token=synthetic-key").await;
     assert_eq!(status, 403);
+
+    let cookie = crate::login_cookie::value("synthetic-key");
+    let (_socket, status) = handshake(address, &format!("/ws/test/x?token={cookie}")).await;
+    assert_eq!(status, 403);
+
+    for (origin, expected) in [
+      (format!("http://{address}"), 101),
+      (format!("https://{address}"), 101),
+      ("http://127.0.0.1:1".to_string(), 403),
+      ("null".to_string(), 403),
+    ] {
+      let (_socket, status) =
+        handshake_with(address, "/ws/test/x?token=synthetic-key", &format!("Origin: {origin}\r\n"))
+          .await;
+      assert_eq!(status, expected, "{origin}");
+    }
 
     server.abort();
     let _ = server.await;

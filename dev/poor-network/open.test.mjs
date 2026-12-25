@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 import { chromeBinary, launchBrowser } from './chrome.mjs';
 import {
   assetVersionOf, assertOpenTarget, failIfNavigatedAfter, hostInterference, openCpuRecord, openMeasuredTab,
@@ -384,9 +385,9 @@ self.addEventListener('fetch', (event) => {
   })());
 });`;
 
-// The trial server's gate for the page: the API takes the key as a bearer or as the access-key cookie, as the server does.
+// The trial server's gate for the page: the API takes the key as a bearer or as the login cookie, as the server does.
 function warmServer() {
-  const cookie = `charliebot_access_key=${WARM_ACCESS_KEY}`;
+  const cookie = `${LOGIN_COOKIE_NAME}=${loginCookieValue(WARM_ACCESS_KEY)}`;
   return http.createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://127.0.0.1');
     const send = (type, body) => {

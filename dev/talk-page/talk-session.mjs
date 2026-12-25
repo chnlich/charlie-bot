@@ -4,9 +4,9 @@
 // from the page the server serves, so no check names a session of its own.
 // ---------------------------------------------------------------------------
 
-// The server's page at a path, read with the login cookie.
+// The server's page at a path, read with the access key.
 export async function renderedPage(base, accessKey, pathAndQuery) {
-  const response = await fetch(`${base}${pathAndQuery}`, {headers: {cookie: `charliebot_access_key=${accessKey}`}});
+  const response = await fetch(`${base}${pathAndQuery}`, {headers: {authorization: `Bearer ${accessKey}`}});
   if (!response.ok) throw new Error(`${pathAndQuery} answered ${response.status}`);
   return response.text();
 }

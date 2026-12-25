@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 
 const require = createRequire(import.meta.url);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -235,7 +236,7 @@ const HOOKS = `
 
 // Reads the synthetic home's sessions through the server's own routes, with the login the page uses.
 async function api(pathname) {
-  const response = await fetch(BASE + pathname, {headers: {cookie: `charliebot_access_key=${KEY}`}});
+  const response = await fetch(BASE + pathname, {headers: {authorization: `Bearer ${KEY}`}});
   if (!response.ok) throw new Error(`${pathname} answered ${response.status}`);
   return response.json();
 }
@@ -585,7 +586,7 @@ async function main() {
   const page = new Page(chrome.cdp, sessionId, targetId);
   await page.send('Page.enable');
   await page.send('Runtime.enable');
-  await page.send('Network.setCookie', {name: 'charliebot_access_key', value: KEY, url: BASE});
+  await page.send('Network.setCookie', {name: LOGIN_COOKIE_NAME, value: loginCookieValue(KEY), url: BASE, httpOnly: true});
   await page.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: HOOKS});
   const results = [];

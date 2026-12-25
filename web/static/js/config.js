@@ -1,11 +1,9 @@
 // ---------------------------------------------------------------------------
 // Auth: global fetch wrapper to attach Bearer token and handle 401s
 // ---------------------------------------------------------------------------
-// The access key's one browser name: the localStorage key the fetch wrapper and
-// the WS token read, and the cookie name a top-level navigation authenticates
-// with. The server middleware reads the cookie by the same name
-// (rust/crates/app/server/src/auth.rs); the served login page keeps its own
-// literal because it is HTML, not this file.
+// The localStorage key that holds the access key, which the fetch wrapper and the WS token read. A top-level
+// navigation authenticates with the login cookie instead: the server sets it on the answer to a request that carries
+// the key, and no page script reads or writes it (rust/crates/app/server/src/login_cookie.rs).
 const ACCESS_KEY_NAME = 'charliebot_access_key';
 
 // The one reader of the access key for request auth: the fetch wrapper below and
@@ -95,39 +93,21 @@ function hideAuthOverlay() {
   if (el) el.style.display = 'none';
 }
 
-// Mirror the localStorage key into a cookie so top-level browser navigations
-// (which carry no Authorization header) authenticate. localStorage stays the
-// source of truth for the fetch wrapper / WS; the cookie only serves navigations.
-// SameSite=Strict closes the CSRF surface cookie auth would otherwise open;
-// Secure is appropriate since the server is reached only over HTTPS (Tailscale).
-function writeAccessCookie(key) {
-  // Secure only on https: a loopback-HTTP deployment cannot set Secure cookies,
-  // and without the cookie every top-level navigation would 401 back to the
-  // login page.
-  const secure = location.protocol === 'https:' ? '; Secure' : '';
-  document.cookie = ACCESS_KEY_NAME + '=' + key + '; path=/; SameSite=Strict' + secure;
-}
-
 function submitAccessKey() {
   const input = document.getElementById('auth-key-input');
   const key = (input && input.value || '').trim();
   if (!key) return;
   localStorage.setItem(ACCESS_KEY_NAME, key);
-  writeAccessCookie(key);
-  // Reload so all connections use the new key. If invalid, 401 will re-show the overlay.
   hideAuthOverlay();
-  location.reload();
+  // This request carries the key, so its answer sets the login cookie. The reload then puts the key on all
+  // connections. If the key is wrong, a 401 shows the overlay again.
+  const reload = () => location.reload();
+  fetch('/api/auth/status').then(reload, reload);
 }
 
 function initAuth() {
   if (typeof AUTH_ENABLED === 'undefined' || !AUTH_ENABLED) return;
-  const key = localStorage.getItem(ACCESS_KEY_NAME);
-  if (key) {
-    // Already-authenticated users get the cookie automatically so navigations start passing.
-    writeAccessCookie(key);
-  } else {
-    showAuthOverlay();
-  }
+  if (!localStorage.getItem(ACCESS_KEY_NAME)) showAuthOverlay();
 }
 
 // ---------------------------------------------------------------------------

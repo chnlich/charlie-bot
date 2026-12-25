@@ -5,10 +5,11 @@
 
 import zlib from 'node:zlib';
 
+import {LOGIN_COOKIE_NAME, loginCookieValue} from '../../scripts/login_cookie.js';
 import { INTERCEPT_PATTERNS } from './assets.mjs';
 import { OTHER_SESSION_RECORD, SERVICE_WORKER_RECORD, clickRecord } from './byte-records.mjs';
 import { BrowserTeardownError } from './chrome.mjs';
-import { ACCESS_KEY_NAME, pageAccessScript } from './page-access.mjs';
+import { pageAccessScript } from './page-access.mjs';
 import { redactTokenText } from './netlog-redact.mjs';
 import { ABORTED_ERROR, initiatorFunctionOf, lifecycleOf, workerPathOf } from './worker-records.mjs';
 
@@ -876,8 +877,8 @@ export class Tabs {
       .sort((left, right) => left.at - right.at);
   }
 
-  // Opens a tab, with the access key as its cookie and in its page's memory (page-access.mjs) and, for `local` CDN files,
-  // the intercepted CDN patterns.
+  // Opens a tab, with the login cookie, the access key in its page's memory (page-access.mjs) and, for `local` CDN
+  // files, the intercepted CDN patterns.
   // `initScript`, when given, runs in each document of the tab before the page's own scripts. A background tab opens
   // hidden, so a scenario's other tabs never take the active state from the tab it shows.
   async open(name, initScript = null, { background = false } = {}) {
@@ -906,10 +907,12 @@ export class Tabs {
     // Authorization header never leaves the page, so the offline shell's cache stores no credential. The script runs
     // before each document's own scripts.
     await page.send('Page.addScriptToEvaluateOnNewDocument', { source: pageAccessScript(this.#accessKey) });
-    // The server reads the key of a page's HTTP requests from this cookie, the chat page's navigation included: a document
-    // request carries no page script's state, so the cookie is the page's only HTTP credential.
+    // The server reads the login of a page's HTTP requests from this cookie, the chat page's navigation included: a
+    // document request carries no page script's state, so the cookie is the page's only HTTP credential.
     await this.#browser.send('Storage.setCookies', {
-      cookies: [{name: ACCESS_KEY_NAME, value: this.#accessKey, url: this.#origin}],
+      cookies: [
+        {name: LOGIN_COOKIE_NAME, value: loginCookieValue(this.#accessKey), url: this.#origin, httpOnly: true},
+      ],
     });
     if (initScript !== null) {
       await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });

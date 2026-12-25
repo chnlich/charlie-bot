@@ -424,15 +424,15 @@ async function evaluate(page, expression) {
 }
 
 async function openUrl(page, url) {
-  // The page's initAuth reads the access key from localStorage and mirrors it into a cookie, so both
-  // go in the way the page itself writes them; every navigation after the first then carries the key.
+  // The page reads the access key from localStorage, and the server answers a request that carries it with the
+  // login cookie, which every navigation after the first then carries.
   await page.send('Page.navigate', { url: baseUrl + '/' });
   await sleep(500);
   await evaluate(page, \`localStorage.setItem('charliebot_access_key', \${JSON.stringify(accessKey)});
-    document.cookie = 'charliebot_access_key=' + \${JSON.stringify(accessKey)} + '; path=/; SameSite=Strict';\`);
+    fetch('/api/auth/status', {headers: {Authorization: 'Bearer ' + \${JSON.stringify(accessKey)}}}).then(r => r.status)\`);
   const auth = await evaluate(page,
     "fetch('/api/auth/status').then(r => r.text().then(t => r.status + ' ' + t)).catch(e => 'ERR ' + e)");
-  console.log(\`auth: \${auth}, cookie bytes: \${(await evaluate(page, 'document.cookie')).length}\`);
+  console.log(\`auth: \${auth}\`);
   await page.send('Page.navigate', { url });
   await sleep(2500);
 }

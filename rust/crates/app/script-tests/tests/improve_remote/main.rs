@@ -2871,13 +2871,17 @@ fn status_change_time(path: &Path) -> (i64, i64) {
   (metadata.ctime(), metadata.ctime_nsec())
 }
 
-/// The `improve_evidence` section that `charliebot config get disk_sweep` prints once the class is written, with its
-/// age line at 168 hours and its enabled switch as given.
-fn improve_evidence_section(enabled: bool) -> String {
+/// The evidence root of the launch's direction, as a disk sweep class lists it.
+fn evidence_root() -> String {
+  format!("~/improve/{DIRECTION}/evidence")
+}
+
+/// The section that `charliebot config get disk_sweep` prints once a class lists the evidence root, with its age line
+/// at 168 hours.
+fn improve_evidence_section() -> String {
   json!({"classes": {"improve_evidence": {
-    "roots": ["~/improve/perf/evidence"],
+    "roots": [evidence_root()],
     "unchanged_hours": 168,
-    "enabled": enabled,
   }}})
   .to_string()
 }
@@ -2912,7 +2916,7 @@ fn write_old_round(world: &World) {
 #[ignore = "integration"]
 fn an_evidence_round_past_the_age_line_stays_absent_after_the_copy() {
   let world = World::new();
-  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  world.write_disk_sweep_answer(&improve_evidence_section());
   write_old_round(&world);
 
   let run = world.run(&world.env());
@@ -2929,7 +2933,7 @@ fn an_evidence_round_past_the_age_line_stays_absent_after_the_copy() {
 #[ignore = "integration"]
 fn an_interrupted_copy_inside_the_age_line_completes_on_the_next_launch() {
   let world = World::new();
-  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  world.write_disk_sweep_answer(&improve_evidence_section());
   let remote = remote_round(&world, "20261101T090000Z");
   fs::create_dir_all(&remote).expect("the recent round's evidence directory");
   let files = [
@@ -2989,7 +2993,11 @@ fn a_failing_disk_sweep_read_stops_the_launch_before_any_copy() {
 fn an_unparsable_disk_sweep_section_stops_the_launch_before_any_copy() {
   let sections = [
     "not json at all".to_string(),
-    json!({"classes": {"improve_evidence": {"unchanged_hours": "a week"}}}).to_string(),
+    json!({"classes": {"improve_evidence": {
+      "roots": [evidence_root()],
+      "unchanged_hours": "a week",
+    }}})
+    .to_string(),
   ];
   for section in sections {
     let world = World::new();
@@ -3017,55 +3025,92 @@ fn an_unparsable_disk_sweep_section_stops_the_launch_before_any_copy() {
   }
 }
 
-#[test]
-#[ignore = "integration"]
-fn an_absent_improve_evidence_class_copies_every_round_as_today() {
+/// Launch over an old round and a fresh one with `section` as the disk sweep section, and assert that the fresh round
+/// arrives and that the old round arrives exactly when `old_arrives`.
+fn assert_old_round_copy(section: &serde_json::Value, old_arrives: bool) {
   let world = World::new();
-  world.write_disk_sweep_answer("{}");
+  world.write_disk_sweep_answer(&section.to_string());
   write_old_round(&world);
+  let fresh = remote_round(&world, "20261102T090000Z");
+  fs::create_dir_all(&fresh).expect("the fresh round's evidence directory");
+  fs::write(fresh.join("measure.txt"), "fresh\n").expect("the fresh round's evidence");
 
   let run = world.run(&world.env());
 
-  assert_eq!(run.code, 0, "{}", run.describe());
-  let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
+  assert_eq!(run.code, 0, "{section}:\n{}", run.describe());
   assert_eq!(
-    fs::read_to_string(&copied).expect("the old round arrived"),
-    "measurement\n",
-    "{}",
+    fs::read_to_string(world.local_evidence().join("20261102T090000Z/measure.txt"))
+      .unwrap_or_else(|error| panic!("{section}: the fresh round: {error}\n{}", run.describe())),
+    "fresh\n"
+  );
+  assert_eq!(
+    world.local_evidence().join("20261101T090000Z/measure.txt").is_file(),
+    old_arrives,
+    "{section}:\n{}",
     run.describe()
   );
 }
 
 #[test]
 #[ignore = "integration"]
-fn a_disabled_improve_evidence_class_copies_every_round_as_today() {
-  let world = World::new();
-  world.write_disk_sweep_answer(
-    &json!({"classes": {"improve_evidence": {
-      "roots": ["~/improve/perf/evidence"],
-      "enabled": false,
-    }}})
-    .to_string(),
-  );
-  write_old_round(&world);
+fn a_class_of_any_name_that_lists_the_evidence_root_sets_the_age_line() {
+  let section = json!({"classes": {"tmp": {
+    "roots": ["/tmp", "~/scripts", format!("{}/", evidence_root())],
+    "unchanged_hours": 24,
+  }}});
+  assert_old_round_copy(&section, false);
+}
 
-  let run = world.run(&world.env());
+#[test]
+#[ignore = "integration"]
+fn evidence_roots_that_no_class_lists_copy_every_round_as_today() {
+  assert_old_round_copy(&json!({}), true);
+  let other_direction = json!({"classes": {"improve_evidence": {
+    "roots": ["~/improve/other/evidence"],
+    "unchanged_hours": 24,
+  }}});
+  assert_old_round_copy(&other_direction, true);
+}
 
-  assert_eq!(run.code, 0, "{}", run.describe());
-  let copied = world.local_evidence().join("20261101T090000Z/measure.txt");
-  assert_eq!(
-    fs::read_to_string(&copied).expect("the old round arrived"),
-    "measurement\n",
-    "{}",
-    run.describe()
-  );
+#[test]
+#[ignore = "integration"]
+fn an_evidence_root_listed_only_by_a_disabled_class_copies_every_round_as_today() {
+  let section = json!({"classes": {"improve_evidence": {
+    "roots": [evidence_root()],
+    "enabled": false,
+  }}});
+  assert_old_round_copy(&section, true);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_smallest_hours_among_the_listing_classes_set_the_age_line() {
+  // The round is ten days old: only the 24 hours of the middle class covers it.
+  let section = json!({"classes": {
+    "improve_evidence": {"roots": [evidence_root()], "unchanged_hours": 720},
+    "scripts_dirs": {"roots": [evidence_root()], "unchanged_hours": 24},
+    "tmp": {"roots": [evidence_root()], "unchanged_hours": 480},
+  }});
+  assert_old_round_copy(&section, false);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_class_that_does_not_list_the_evidence_root_cannot_stop_the_launch() {
+  let section = json!({"classes": {
+    "pkg_caches": {"roots": ["~/.cache"]},
+    "task_worktrees": {},
+    "tmp": {"roots": [evidence_root()], "unchanged_hours": 24},
+    "transcripts": {"roots": ["~/.claude"], "enabled": "no", "unchanged_hours": "a week"},
+  }});
+  assert_old_round_copy(&section, false);
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_round_whose_newest_entry_is_inside_the_age_line_is_copied_whole() {
   let world = World::new();
-  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  world.write_disk_sweep_answer(&improve_evidence_section());
   let round = remote_round(&world, "20261101T090000Z");
   fs::create_dir_all(&round).expect("the round's evidence directory");
   fs::write(round.join("old.txt"), "old\n").expect("the round's old file");
@@ -3270,7 +3315,7 @@ fn the_newest_round_is_listed_and_copied_on_every_launch() {
 #[ignore = "integration"]
 fn an_aged_round_is_not_listed_by_later_launches() {
   let world = World::new();
-  world.write_disk_sweep_answer(&improve_evidence_section(true));
+  world.write_disk_sweep_answer(&improve_evidence_section());
   write_old_round(&world);
   let stamp = "20261101T090000Z";
 

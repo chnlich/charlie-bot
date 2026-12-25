@@ -1,49 +1,48 @@
-# The age line of the improve_evidence class and the rounds of a remote evidence tree that the line covers.
+# The age line of this host's evidence root and the rounds of a remote evidence tree that the line covers.
 #
-# The disk sweep (class 7) deletes a round from this host once the round's whole tree has been unchanged for longer than
-# the class's unchanged_hours. A copy-back of such a round would bring back what the sweep deletes, so the evidence copy
-# (evidence-copy.sh) skips it. The line is read from host config here and kept nowhere else.
+# The disk sweep deletes a round from this host once the round's whole tree has been unchanged for longer than the
+# unchanged_hours of a class whose roots list the evidence root. A copy-back of such a round would bring back what the
+# sweep deletes, so the evidence copy (evidence-copy.sh) skips it. The line is read from host config here and kept
+# nowhere else.
 #
 # Sourced, not run: this file defines functions and runs nothing. remote-launch.sh sources it for
 # read_evidence_age_hours, and the evidence copy's bash -c sources it for filter_rounds_within_line, because the copy's
 # remote calls run in that shell.
 
-# read_evidence_age_hours <stderr file>: set evidence_age_hours to the age line, in hours, of the improve_evidence class
-# in `charliebot config get disk_sweep`. It stays empty when no class deletes evidence: the section has no such class,
-# or the class's enabled switch is false (true when the key is absent, as disk_sweep reads it). A disabled class needs
-# no age value. A failed read, a section that does not parse and an enabled class's value that is not a whole number
-# of hours each stop the launch through fail, before any copy. The command's stderr goes to the file, and fail quotes
-# its first lines.
+# read_evidence_age_hours <stderr file> <evidence root>: set evidence_age_hours to the age line, in hours, that
+# `charliebot config get disk_sweep` gives the evidence root. A class counts when its roots list that directory (a
+# leading `~` is $HOME, a trailing slash makes no difference) and its enabled switch is not false (true when the key is
+# absent, as disk_sweep reads it). The class's name decides nothing. Several counting classes give their smallest
+# unchanged_hours, because the first class to delete a round decides. No counting class leaves the line empty. A failed
+# read, a section that does not parse, and a listing class whose switch is not true or false, or whose counting value is
+# not a whole number of hours, each stop the launch through fail, before any copy. A class that does not list the
+# directory stops nothing, whatever it holds. The command's stderr goes to the file, and fail quotes its first lines.
 read_evidence_age_hours() {
-  local errors=$1 json record enabled hours
+  local errors=$1 evidence_root=$2 json
   evidence_age_hours=
   json=$(charliebot config get disk_sweep 2>"$errors") \
     || fail 1 'charliebot config get disk_sweep failed, so no evidence was copied:' "$(head -n 5 -- "$errors")"
-  record=$(jq -r '
+  evidence_age_hours=$(jq -r --arg home "$HOME" --arg evidence_root "$evidence_root" '
+    def directory: if . == "~" or startswith("~/") then $home + .[1:] else . end | sub("/+$"; "");
     if type != "object" then error("the output is not a JSON object") else . end
-    | .classes.improve_evidence as $class
-    | if $class == null then "absent"
-      elif ($class | type) != "object" then error("classes.improve_evidence is not an object")
-      else
-        ($class | if has("enabled") then .enabled else true end) as $enabled
-        | if ($enabled | type) != "boolean" then error("classes.improve_evidence.enabled is not true or false")
-          elif $enabled == false then "false"
-          else
-            $class.unchanged_hours as $hours
-            | if ($hours | type) != "number" or $hours < 0 or $hours != ($hours | floor) then
-                error("classes.improve_evidence.unchanged_hours is not a whole number of hours")
-              else "true \($hours)" end
-          end
-      end' <<<"$json" 2>"$errors") \
+    | (if .classes == null then {}
+       elif (.classes | type) != "object" then error("classes is not an object")
+       else .classes end)
+    | [ to_entries[]
+        | .key as $name
+        | .value
+        | select(type == "object" and (.roots | type) == "array")
+        | select(any(.roots[]; type == "string" and directory == ($evidence_root | directory)))
+        | (if has("enabled") then .enabled else true end) as $enabled
+        | if ($enabled | type) != "boolean" then error("classes.\($name).enabled is not true or false") else . end
+        | select($enabled)
+        | .unchanged_hours
+        | if type != "number" or . < 0 or . != floor then
+            error("classes.\($name).unchanged_hours is not a whole number of hours")
+          else . end
+      ]
+    | min // ""' <<<"$json" 2>"$errors") \
     || fail 1 'the disk_sweep section does not parse, so no evidence was copied:' "$(head -n 5 -- "$errors")"
-  if [[ $record == absent ]]; then
-    return 0
-  fi
-  read -r enabled hours <<<"$record"
-  if [[ $enabled == false ]]; then
-    return 0
-  fi
-  evidence_age_hours=$hours
 }
 
 # filter_rounds_within_line <ages file> <listing file> <cutoff seconds> <cutoff nanoseconds>: print the listing without

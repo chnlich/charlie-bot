@@ -71,7 +71,7 @@ async fn the_start_call_over_32_000_sessions() {
       .expect("metadata");
     fs::write(store.chat_events_path(&id), "").expect("the log writes");
   }
-  store.enable_tree_index_background_refresh();
+  store.enable_background_refresh();
   let app = features
     .hooks
     .routers()

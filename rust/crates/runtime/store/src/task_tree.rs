@@ -2420,14 +2420,14 @@ impl Store {
     Ok(self.tree_index_until(&mut never_stop)?.expect("the no-stop task index build completes"))
   }
 
-  /// Let a read that finds the task-tree index past its TTL serve the cached snapshot while a background thread
-  /// rebuilds it.
+  /// Let a read that finds the task-tree index past its TTL, or the session list's disk check due, serve what memory
+  /// holds while a background thread does the disk work.
   ///
-  /// A rebuild walks every session of the home, so on the production-sized home it outlasts the request that
-  /// triggers it. The server installs this handle once, after it wraps the store in its `Arc`. A store without the
-  /// handle keeps rebuilding on the reading thread.
-  pub fn enable_tree_index_background_refresh(self: &Arc<Self>) {
-    let _ = self.tree_index_self.set(Arc::downgrade(self));
+  /// Both walk every session of the home, so on the production-sized home they outlast the request that triggers
+  /// them. The server installs this handle once, after it wraps the store in its `Arc`. A store without the handle
+  /// does both on the reading thread.
+  pub fn enable_background_refresh(self: &Arc<Self>) {
+    let _ = self.self_handle.set(Arc::downgrade(self));
   }
 
   /// Age the cached index past its TTL, so the next read takes the stale path. Test builds and the `test-hooks` feature

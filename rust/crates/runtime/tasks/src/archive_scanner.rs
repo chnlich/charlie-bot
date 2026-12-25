@@ -44,8 +44,13 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
   let ttl_minutes = session_archive::ttl_minutes(&config);
   let active = features.store.list_sessions_readonly(SessionStatus::Active)?;
   let mut archived = 0;
-  for meta in active {
-    if mode_of(&meta)? != ArchiveMode::Ttl {
+  for listed in active {
+    if mode_of(&listed)? != ArchiveMode::Ttl {
+      continue;
+    }
+    // The close is decided from the file: a listed row can lag an edit another process made.
+    let Some(meta) = features.store.read_metadata_fresh(&listed.id)? else { continue };
+    if meta.status != SessionStatus::Active || mode_of(&meta)? != ArchiveMode::Ttl {
       continue;
     }
     let subtree = subtree_of(&features.store, &meta.id)?;

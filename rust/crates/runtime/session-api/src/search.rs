@@ -2007,6 +2007,7 @@ mod tests {
     assert_eq!(content_hits.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["carrier"]);
 
     write_session(&store, "named", "needle name", SessionStatus::Archived, "2026-08-01T12:02:00Z");
+    store.invalidate_cache("named");
     let all_hits = search_sessions(&store, "needle").unwrap().rows;
     assert_eq!(
       all_hits.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(),

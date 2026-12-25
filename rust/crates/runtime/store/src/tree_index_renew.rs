@@ -210,7 +210,7 @@ mod tests {
     let a = create_node(&store, "renew-read-a", None, TaskProfile::Manager).await;
     let before = served_index(&store);
     rename_on_disk(&store, &a.id, "renamed during the merge");
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     let (reached, released) = hold_merge(&store);
     store.expire_tree_index_for_test();
 
@@ -259,7 +259,7 @@ mod tests {
     let (moved, own) =
       if a.id < b.id { (a.id.clone(), b.id.clone()) } else { (b.id.clone(), a.id.clone()) };
     rename_on_disk(&store, &moved, "renamed by another process");
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     let (reached, released) = hold_merge(&store);
     store.expire_tree_index_for_test();
 

@@ -108,8 +108,12 @@ pub(crate) async fn archive_legacy(
   old_by_task: &HashMap<String, Vec<Arc<SessionMetadata>>>,
 ) -> anyhow::Result<()> {
   if let Some(sessions) = old_by_task.get(task_name) {
-    for session in sessions {
-      if session.status == SessionStatus::Active {
+    for listed in sessions {
+      // The close is decided from the file: a listed row can lag an edit another process made.
+      let Some(session) = features.store.read_metadata_fresh(&listed.id)? else { continue };
+      if session.status == SessionStatus::Active
+        && session.extra.get(SCHEDULED_TASK).and_then(Value::as_str) == Some(task_name)
+      {
         features.store.archive_session(&session.id).await?;
       }
     }

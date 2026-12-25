@@ -2855,3 +2855,66 @@ async fn a_restart_during_a_check_runs_the_check_once() -> anyhow::Result<()> {
   assert_eq!(loop_status(&harness)?, LoopStatus::Completed);
   Ok(())
 }
+
+/// An iteration that declares a stop reports `blocked` with the worker's words, and the loop still runs to its end.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_iteration_that_declares_a_stop_reports_blocked() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![
+      recovery_support::result_script("BLOCKED: approve the login"),
+      recovery_support::result_script("second words"),
+    ],
+  )
+  .await?;
+
+  harness.finish_loop(harness.start_loop(2)).await;
+
+  let reports = harness.iteration_reports();
+  assert_eq!(reports.len(), 2);
+  assert_eq!(reports[0]["outcome"], "blocked");
+  assert!(reports[0]["summary"].as_str().is_some_and(|text| text.contains("approve the login")));
+  assert_eq!(reports[1]["outcome"], "success");
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_declared_stop_with_a_pending_trigger_ends_the_round_or_check() -> anyhow::Result<()> {
+  for (check, restart) in [(false, false), (true, false), (true, true)] {
+    let dir = tempfile::tempdir()?;
+    let mut scripts = Vec::new();
+    if check {
+      scripts.push(round_report(dir.path(), 1, "", "met"));
+    }
+    scripts.push(waiting_round(dir.path()).replace("done", "BLOCKED: approve the login"));
+    let mut harness = target_loop(dir.path(), scripts).await?;
+    if restart {
+      let reached = charliebot_improve::crash_point::arm("final_reported", 1);
+      let task = harness.start_loop(1);
+      tokio::time::timeout(Duration::from_secs(30), reached).await??;
+      harness.track_processes();
+      drop(task);
+      harness.restart(0).await?;
+    } else {
+      harness.finish_loop(harness.start_loop(1)).await;
+    }
+    closed(&harness).await?;
+    assert_eq!(final_report_events(&harness), 1);
+    assert_eq!(harness.scripts.builds().len(), if check { 2 } else { 1 });
+    if check {
+      assert_eq!(loop_status(&harness)?, LoopStatus::Blocked, "restart={restart}");
+      let close = child_close_facts(&harness.events(&harness.child.id)).remove(0);
+      assert!(close.to_string().contains("approve the login"), "{close}");
+    } else {
+      let reports = harness.iteration_reports();
+      assert_eq!(reports.len(), 1);
+      assert_eq!(reports[0]["outcome"], "blocked");
+      assert!(reports[0]["summary"].as_str().unwrap().contains("approve the login"));
+    }
+  }
+  Ok(())
+}

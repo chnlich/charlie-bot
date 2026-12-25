@@ -9246,3 +9246,77 @@ async fn a_follow_up_after_a_changed_rule_resumes_only_where_the_type_reloads_in
   }
   Ok(())
 }
+
+/// The report outcomes `manager_id` holds, after the node's queued deliveries settle.
+async fn settled_outcomes(stack: &Stack, manager_id: &str) -> anyhow::Result<Vec<Value>> {
+  settle_until(|| Ok(!stack.child_reports(manager_id)?.is_empty())).await?;
+  settle_node(stack, manager_id).await?;
+  Ok(stack.child_reports(manager_id)?.iter().map(|report| report["outcome"].clone()).collect())
+}
+
+/// How a work run of `declared_stop_case` ends.
+#[derive(Clone, Copy, PartialEq)]
+enum WorkEnd {
+  Live,
+  /// Live, with a trigger of the task's own still pending.
+  LiveWithTrigger,
+  /// The end is recorded and no follow-up ran, so the startup replay delivers it.
+  Unreported,
+}
+
+async fn declared_stop_case(
+  task_type: TaskType,
+  end: WorkEnd,
+  report: &str,
+  expected: &str,
+) -> anyhow::Result<()> {
+  let scripts = Scripts::new(
+    std::iter::once(result_script(report)).chain(vec![result_script("noted"); 3]).collect(),
+  );
+  let stack = scripted_stack(&scripts).await?;
+  let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", Some(task_type))))
+    .await?;
+  register_run(&stack, work_run(&worker.id, "run-work", None), "do the work").await?;
+  if end == WorkEnd::LiveWithTrigger {
+    let triggers_dir = stack.store().session_dir(&worker.id).join("triggers");
+    std::fs::create_dir_all(&triggers_dir)?;
+    let trigger = json!({"id": "pending", "session_id": worker.id, "fire_at": "2030-01-01T00:00:00Z",
+      "message": "poll the login", "created_at": "2026-11-19T00:00:00Z", "status": "pending"});
+    std::fs::write(triggers_dir.join("pending.json"), trigger.to_string())?;
+  }
+  if end == WorkEnd::Unreported {
+    let run_dir = stack.store().run_dir(&worker.id, "run-work");
+    std::fs::create_dir_all(&run_dir)?;
+    std::fs::write(run_dir.join(charliebot_store::run_conclusion::REPORT_FILE_NAME), report)?;
+    stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
+    stack.boot().await?;
+  } else {
+    stack.adapter.launch(&worker.id, "run-work")?;
+    assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
+  }
+  let case = format!("{task_type:?} {report}");
+  assert_eq!(settled_outcomes(&stack, &manager.id).await?, vec![json!(expected)], "{case}");
+  let completed = stack.store().task_state(&worker.id)? == "completed";
+  assert_eq!(completed, expected == "completed", "{case}");
+  stack.boot().await?;
+  assert_eq!(settled_outcomes(&stack, &manager.id).await?, vec![json!(expected)], "replay: {case}");
+  Ok(())
+}
+
+/// A successful work run that declares a stop reaches its manager as one `blocked` report, for every task type that
+/// closes without a review; an ordinary report still completes the task.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_declared_stop_is_reported_blocked_and_never_closed_completed() -> anyhow::Result<()> {
+  for task_type in [TaskType::QuickEdit, TaskType::ScriptRun, TaskType::Verify] {
+    // A verify report with no `RESULT:` trailer also cools its backend, which would hold the manager's turn.
+    let blocked = "BLOCKED: approve the login\nRESULT: 1 mismatch (0 approval)";
+    declared_stop_case(task_type, WorkEnd::Live, blocked, "blocked").await?;
+    declared_stop_case(task_type, WorkEnd::Unreported, blocked, "blocked").await?;
+    declared_stop_case(task_type, WorkEnd::Live, "Done.\nRESULT: clean", "completed").await?;
+  }
+  declared_stop_case(TaskType::QuickEdit, WorkEnd::LiveWithTrigger, "BLOCKED: approve", "blocked")
+    .await
+}

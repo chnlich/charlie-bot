@@ -12,7 +12,7 @@ use charliebot_core::str_methods::{self, take_chars};
 use charliebot_store::control_events;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunOutcomeKind;
-use charliebot_tasks::{git, prompts, spawner_prompt};
+use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
 
 use crate::judgment::iteration_blocker;
 use crate::launch::{Launcher, Pin, register_iteration_run};
@@ -94,6 +94,7 @@ fn refuse_verdict(path: &Path, reason: &str) -> anyhow::Result<()> {
 pub(crate) enum CheckEnd {
   Confirmed(PathBuf),
   NotConfirmed,
+  DeclaredStop(String),
   /// The check's backend has no quota left under the loop's rules: the loop is blocked.
   Blocked(String),
   StoppedAgain,
@@ -230,6 +231,10 @@ async fn judge(
       return Ok(CheckEnd::NotConfirmed);
     }
     return Ok(blocker.map_or(CheckEnd::NotConfirmed, CheckEnd::Blocked));
+  }
+  if let Some(declared) = worker_blocker::read_report(&tree.run_dir(spec.child_id, run_id))? {
+    refuse_verdict(report, "its run declared a blocker")?;
+    return Ok(CheckEnd::DeclaredStop(declared));
   }
   if !reports_met(report)? {
     return Ok(CheckEnd::NotConfirmed);

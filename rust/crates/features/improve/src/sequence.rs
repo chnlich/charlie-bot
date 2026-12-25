@@ -13,7 +13,7 @@
 //! `improve:<loop id>:iter:<n>`). A replayed admission or finalization never duplicates either. That is what lets a
 //! restarted server go on with a running loop (`resume`): it runs the newest iteration's steps again.
 //!
-//! A round that waits for a job stays open until a run of it leaves no pending trigger (`round`). A round that reports
+//! A round waits for its job until it declares a stop or has no pending trigger (`round`). A round that reports
 //! its goal's target as met starts a check, and a confirmed target ends the loop (`target_check`).
 //!
 //! An end writes its final report first and its terminal status after it, so a restart between the two finds the
@@ -46,7 +46,7 @@ use charliebot_store::{
 use charliebot_tasks::completion::{RUN_REF_PREFIX, SequenceCloseOutcome};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::expected_outputs::TARGET_CHECK_REF_PREFIX;
-use charliebot_tasks::{git, prompts, spawner_prompt};
+use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
 use serde_json::{Map, Value, json};
 
 use crate::LOG_TARGET;
@@ -395,6 +395,7 @@ async fn run_loop(
   };
 
   let mut next_pool_member = None;
+  let mut blocker_status = LoopStatus::Failed;
   // The members this round left for a token shortage or a dead attempt. Such a member records nothing out, and the
   // round's other attempts keep off it. The round ends with its judgment, which starts the next round's state.
   let mut round = RoundAttempts::default();
@@ -684,6 +685,11 @@ async fn run_loop(
           break;
         }
         CheckEnd::NotConfirmed => {}
+        CheckEnd::DeclaredStop(reason) => {
+          blocker_status = LoopStatus::Blocked;
+          progress.blocked = Some((iteration, reason, String::new()));
+          break;
+        }
         CheckEnd::Blocked(reason) => {
           progress.blocked = Some((iteration, reason, String::new()));
           break;
@@ -733,7 +739,7 @@ async fn run_loop(
   crash_point::reach("landed", spec.iterations).await;
   let mut state = state;
   if let Some((iteration, reason, _)) = &progress.blocked {
-    state.status = LoopStatus::Failed;
+    state.status = blocker_status;
     state.blocked_iteration = Some(*iteration);
     state.blocked_reason = Some(reason.clone());
   } else if stopped_by_user {
@@ -767,8 +773,13 @@ async fn run_loop(
     build_summary_payload(payload_type, &progress.goal, &progress.previous_summaries);
   if let Some((iteration, reason, summary)) = &progress.blocked {
     payload.insert("blocked_iteration".to_string(), json!(iteration));
-    payload.insert("reason".to_string(), json!(reason));
-    payload.insert("blocked_summary".to_string(), json!(take_chars(summary, 500)));
+    if status == LoopStatus::Blocked {
+      // Recovery treats a reason without a withheld launch as a failed loop.
+      payload.insert("blocked_summary".to_string(), json!(reason));
+    } else {
+      payload.insert("reason".to_string(), json!(reason));
+      payload.insert("blocked_summary".to_string(), json!(take_chars(summary, 500)));
+    }
   }
   if let Some(report) = &progress.target_check {
     payload.insert("target_check_report".to_string(), json!(report.to_string_lossy()));
@@ -1024,13 +1035,21 @@ async fn deliver_iteration_report(
     judgment.report_path.display()
   ));
   let result_refs = vec![format!("loop:{}", spec.loop_id), format!("{RUN_REF_PREFIX}{}", run.id)];
+  // An iteration that declared a stop reports `blocked` in the worker's own words; the loop goes on.
+  let declared = worker_blocker::read_report(&tree.run_dir(spec.child_id, &run.id))?;
+  let (outcome, body) = match &declared {
+    Some(report) => {
+      (SequenceCloseOutcome::Blocked.as_str(), format!("{}\n\n{report}", judgment.summary))
+    }
+    None => (outcome, judgment.summary.clone()),
+  };
   tree
     .dispatch()
     .deliver_child_report(
       spec.child_id,
       json!({"id": format!("improve-iteration:{finished_id}")}).into(),
       outcome,
-      &format!("{header}\n\n{}", judgment.summary),
+      &format!("{header}\n\n{body}"),
       Some(result_refs.as_slice()),
       Some(&parent),
     )
@@ -1199,10 +1218,10 @@ async fn loop_close_verdict(
   // The blocked iteration the controller recorded. A failed state the controller never stamped falls back to the
   // quota-blocked iteration that the records still prove.
   let mut blocked_iter: Option<(i64, String)> = None;
-  if state.status == LoopStatus::Failed {
+  if matches!(state.status, LoopStatus::Failed | LoopStatus::Blocked) {
     if let Some(reason) = &state.blocked_reason {
       blocked_iter = Some((state.blocked_iteration.unwrap_or(0), reason.clone()));
-    } else {
+    } else if state.status == LoopStatus::Failed {
       for (run, outcome) in &terminal {
         if outcome == RunOutcomeKind::Success.as_str() {
           continue;
@@ -1232,6 +1251,10 @@ async fn loop_close_verdict(
       state.work_branch,
       state.base_branch.as_deref().unwrap_or_default()
     ),
+    LoopStatus::Failed | LoopStatus::Blocked if blocked_iter.is_some() => {
+      let (iteration, reason) = blocked_iter.as_ref().expect("a blocked iteration is present");
+      landing::blocked_loop_summary(*iteration, reason)
+    }
     LoopStatus::Blocked => format!(
       "Improve loop ran {iteration_count} iteration(s) on branch {}; the goal is not proven and the sequence delivered no landing. Decide whether to land the branch, continue iterating, or close the task.",
       state.work_branch
@@ -1239,10 +1262,6 @@ async fn loop_close_verdict(
     LoopStatus::Stopped => format!(
       "Improve loop stopped by user after {iteration_count} iteration(s); evidence retained on the loop's task, no further iterations will run."
     ),
-    LoopStatus::Failed if blocked_iter.is_some() => {
-      let (iteration, reason) = blocked_iter.as_ref().expect("a blocked iteration is present");
-      landing::blocked_loop_summary(*iteration, reason)
-    }
     LoopStatus::Failed => "Improve loop failed.".to_string(),
     LoopStatus::Interrupted => {
       "Improve loop interrupted by a server restart; the loop is NOT resumed automatically."

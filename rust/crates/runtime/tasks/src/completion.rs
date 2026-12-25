@@ -2291,6 +2291,14 @@ impl TaskCompletion {
     if meta.profile != TaskProfile::Worker || run.kind != RunKind::Work {
       return Ok(());
     }
+    // A declared stop belongs to the blocker report (`report_declared_blocker_to_parent`): no task type closes it here.
+    if crate::worker_blocker::read_report(&self.store().run_dir(session_id, run_id))
+      .map_err(|error| StoreError::new(error.to_string()))?
+      .is_some()
+    {
+      tracing::info!(target: "charliebot_tasks", session_id, run_id, "worker_delivery_declared_blocker");
+      return Ok(());
+    }
     if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::Implement)) {
       tracing::info!(target: "charliebot_tasks", session_id, run_id, "worker_delivery_awaits_review");
       return Ok(());

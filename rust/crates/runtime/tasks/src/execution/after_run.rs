@@ -832,6 +832,15 @@ impl TaskExecutionAdapter {
       self.cleanup_worktree_if_delivered(session_id, &work_run).await?;
       return Ok(());
     }
+    // A review of a task without a repository has no landing to decide with: its declared stop refuses the work. The
+    // report goes out whatever the task waits for, as a work run's does.
+    if work_run.repo_path.as_deref().is_none_or(str::is_empty) {
+      let run_dir = self.features.store.run_dir(session_id, &run.id);
+      if let Some(verdict) = crate::worker_blocker::read_report(&run_dir)? {
+        let head = format!("review run {} refused work run {}", run.id, work_run.id);
+        return self.report_blocked_review(session_id, run, &work_run, &head, &verdict).await;
+      }
+    }
     let completion = Arc::clone(&self.completion);
     if completion.pause_delivery(session_id, &run.id)?.is_some() {
       return Ok(());

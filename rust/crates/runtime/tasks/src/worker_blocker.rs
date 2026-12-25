@@ -5,7 +5,7 @@
 use std::path::Path;
 
 /// Read the run conclusion when its first line declares a blocking action.
-pub(crate) fn read_report(run_dir: &Path) -> anyhow::Result<Option<String>> {
+pub fn read_report(run_dir: &Path) -> anyhow::Result<Option<String>> {
   let Some(conclusion) = charliebot_store::run_conclusion::read_run_conclusion(run_dir)? else {
     return Ok(None);
   };

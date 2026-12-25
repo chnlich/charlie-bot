@@ -144,7 +144,9 @@ pub fn repo_less_review_task_context(
     "## Context\n\
 This task changed host paths directly; it has no repository, so there is no diff to read and\n\
 nothing to merge or push. Review the CURRENT state of the paths the work report lists. The Commit rule does not\n\
-apply here: repair each blocking defect by editing the named path in place, and report every other finding.\n\n\
+apply here: repair each blocking defect by editing the named path in place, and report every other finding.\n\
+When a blocking defect stays after your repairs, begin your final report with `BLOCKED: <defect>`. Use that first\n\
+line in no other case.\n\n\
 ### Task spec (acceptance tests included)\n{spec_text}{later}\n\n\
 ### Work report (every created, modified and deleted path, and each acceptance test's result)\n{report}\n\n\
 {}",

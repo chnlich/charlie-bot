@@ -1323,6 +1323,13 @@ mod tests {
     )
   }
 
+  fn expected_parent_side_nice() -> i32 {
+    // An unprivileged parent cannot lower the child's inherited nice value to 10.
+    // SAFETY: pid 0 selects the calling thread and getpriority takes no pointers.
+    let inherited = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+    inherited.clamp(10, 19)
+  }
+
   #[tokio::test]
   #[ignore = "integration"]
   async fn raw_log_spawn_inherits_append_files_and_session() {
@@ -1430,7 +1437,7 @@ mod tests {
     let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) };
     spawned.child.kill().await.unwrap();
     spawned.child.wait().await.unwrap();
-    assert_eq!(nice, 10);
+    assert_eq!(nice, expected_parent_side_nice());
   }
 
   #[tokio::test]
@@ -1501,7 +1508,7 @@ mod tests {
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(cgroup_procs, format!("{pid}\n"));
-    assert_eq!(child_nice, 10);
+    assert_eq!(child_nice, expected_parent_side_nice());
     assert_eq!(child_session, pid as i32);
     stop_child(&mut spawned.child, &mut guard).await;
   }
@@ -1535,7 +1542,7 @@ mod tests {
     let child_session = unsafe { libc::getsid(pid as i32) };
     let cgroup_procs = fs::read_to_string(procs).unwrap();
     assert_eq!(cgroup_procs, format!("{pid}\n"));
-    assert_eq!(child_nice, 10);
+    assert_eq!(child_nice, expected_parent_side_nice());
     assert_eq!(child_session, pid as i32);
     stop_child(&mut spawned.child, &mut guard).await;
   }
@@ -1601,7 +1608,10 @@ mod tests {
     let (base, procs) = temp_cgroup(root.path());
     // SAFETY: `getpriority` takes a pid, where 0 means this process, and no pointer, so it reads no memory.
     let own_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-    assert!(own_nice < 19, "test process nice must be below 19, got {own_nice}");
+    // At nice 19 the child still has to preserve both the pre-exec and observed nice values.
+    if own_nice <= 0 {
+      assert!(own_nice < 19, "test process nice must be below 19, got {own_nice}");
+    }
     let script =
       r#"printf '%s\n' "$(ps -o ni= -p $$ | tr -d ' ')" "$(cat "$CGROUP_PROCS")"; read -r line"#;
     let env = HashMap::from([

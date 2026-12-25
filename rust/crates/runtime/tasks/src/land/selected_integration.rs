@@ -15,7 +15,8 @@
 //! a time. The base round's tree comes from a smaller set of slots; a run that finds none free leaves the script its
 //! temporary tree. One more lock in the session directory lets one run of the session go at a time, so a second asker
 //! waits for the first one's verdict. The script process inherits these locks, so they last as long as it does, also
-//! when the process that started it exits first.
+//! when the process that started it exits first. Making a slot takes one more lock of the pool: git fails when a
+//! `git worktree prune` or `add` of the same repository runs beside another.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -47,6 +48,8 @@ const ERROR_LOG_NAME: &str = "selected-integration-last-error.log";
 /// How much of the log's end a warning about an `error` result quotes.
 const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
+/// The lock in the pool that one run at a time holds while it prunes and adds worktrees.
+const WORKTREE_LOCK_NAME: &str = "worktree-admin.lock";
 /// The directory under the home's state directory that holds every repository's pool.
 const POOL_DIR_NAME: &str = "selected-integration";
 const HEAD_SLOTS: usize = 4;
@@ -239,11 +242,13 @@ async fn run_once(
     return Ok(None);
   };
   let base_slot = take_slot(&target.pool_dir, "base-slot", BASE_SLOTS, Instant::now()).await?;
+  if !check_out(target, &tree, deadline).await? {
+    return Ok(None);
+  }
   let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
   if remaining == 0 {
     return Ok(None);
   }
-  check_out(&target.repo, &tree, &target.sha).await?;
   // A result without a verdict from an earlier run would read as this run's.
   match std::fs::remove_file(&result_path) {
     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -341,20 +346,25 @@ async fn take_slot(
   }
 }
 
-/// Puts the slot at `tree` on `sha` with no untracked file left, and keeps the ignored ones. `git checkout` rewrites
-/// only the files that differ, so the build host rebuilds only those. A slot that cannot be moved is made again.
-async fn check_out(repo: &Path, tree: &Path, sha: &str) -> anyhow::Result<()> {
+/// Puts the slot at `tree` on the head with no untracked file left, and keeps the ignored ones. `git checkout` rewrites
+/// only the files that differ, so the build host rebuilds only those. A slot that cannot be moved is made again. `false`
+/// when another run still holds the lock for that at `deadline`.
+async fn check_out(target: &Target, tree: &Path, deadline: Instant) -> anyhow::Result<bool> {
+  let Target { repo, sha, pool_dir, .. } = target;
   if tree.join(GIT_DIR_NAME).exists() {
     let checkout = ["checkout", "-q", "--force", "--detach", sha];
     let (moved, _, err) = git::git_stdout(tree, &checkout, GIT_WRITE_TIMEOUT, "git checkout").await;
     if moved
       && git::git_stdout(tree, &["clean", "-q", "-ffd"], GIT_WRITE_TIMEOUT, "git clean").await.0
     {
-      return Ok(());
+      return Ok(true);
     }
     tracing::warn!(target: "charliebot_tasks", tree = %tree.display(), error = %err,
       "selected_integration_tree_remade");
   }
+  let Some(_worktree_lock) = lock(&pool_dir.join(WORKTREE_LOCK_NAME), deadline).await? else {
+    return Ok(false);
+  };
   if tree.exists() {
     std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
   }
@@ -370,7 +380,7 @@ async fn check_out(repo: &Path, tree: &Path, sha: &str) -> anyhow::Result<()> {
   )
   .await;
   anyhow::ensure!(ok, "git worktree add --detach {path} {sha} failed: {err}");
-  Ok(())
+  Ok(true)
 }
 
 /// The paths of one run of the script.
@@ -666,22 +676,26 @@ mod tests {
     fs::write(first.repo.join(".git/info/exclude"), "warm\n").unwrap();
     let body = format!(
       "echo \"$PWD $(test -e warm && echo warm || echo cold)\" >>'{}'; touch warm\n\
-       until [ -e '{}' ]; do read -r -t 0.05 <> <(:) || true; done",
+       until [ -e '{}' ]; do sleep 0.05; done",
       ran_in.display(),
       gate.display()
     );
     let program = stub(root.path(), &body, "not_ready");
     let second = Target { session_dir: root.path().join("session-2"), ..first.clone() };
-    let both = async {
-      tokio::join!(run_once(&first, &program, RUN_BUDGET), run_once(&second, &program, RUN_BUDGET))
+    let budget = Duration::from_secs(30);
+    // The stubs wait for the gate, so a run that ends opens it: the other run's stub then ends too.
+    let run = async |target: &Target| {
+      let result = run_once(target, &program, budget).await;
+      fs::write(&gate, "").unwrap();
+      result
     };
     let release = async {
-      while lines(&ran_in).len() < 2 {
-        tokio::time::sleep(STOP_POLL).await;
-      }
+      let started = until(|| lines(&ran_in).len() >= 2 || gate.exists());
+      // A timeout opens the gate too, and the assertions below then report what the runs did.
+      let _ = tokio::time::timeout(budget, started).await;
       fs::write(&gate, "").unwrap();
     };
-    let ((one, two), ()) = tokio::join!(both, release);
+    let (one, two, ()) = tokio::join!(run(&first), run(&second), release);
     one.unwrap().unwrap();
     two.unwrap().unwrap();
     let slot = |index: usize| first.pool_dir.join(format!("head-slot-{index}"));
@@ -690,7 +704,7 @@ mod tests {
     assert_eq!(seen, [0, 1].map(|index| format!("{} cold", slot(index).display())));
 
     let third = Target { session_dir: root.path().join("session-3"), ..first.clone() };
-    run_once(&third, &program, RUN_BUDGET).await.unwrap().unwrap();
+    run_once(&third, &program, budget).await.unwrap().unwrap();
     assert_eq!(lines(&ran_in).pop().unwrap(), format!("{} warm", slot(0).display()));
   }
 }

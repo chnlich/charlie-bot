@@ -7,7 +7,7 @@ use charliebot_core::config::SectionValue;
 use serde_yaml::Value;
 
 use crate::backup::config::{BackupConfig, NAME, ResticSettings, section};
-use crate::backup::exclude_patterns;
+use crate::backup::{SelectedPath, exclude_patterns};
 
 fn parse(yaml: &str) -> BackupConfig {
   let raw: Value = serde_yaml::from_str(yaml).expect("the test YAML parses");
@@ -63,6 +63,28 @@ fn the_section_dumps_its_configured_values() {
   assert_eq!(dumped["repository"], serde_json::json!("dir:/repo"));
   assert_eq!(dumped["password_file"], serde_json::json!("/key"));
   assert_eq!(NAME, "backup");
+}
+
+#[test]
+fn selected_paths_validate_and_build_literal_patterns() {
+  let home = Path::new("/synthetic/home");
+  let selected = |given: &str| SelectedPath::new(home, given).unwrap();
+
+  assert_eq!(selected("config.yaml").pattern, "/config.yaml");
+  assert_eq!(selected("sessions/s1").pattern, "/sessions/s1");
+  assert_eq!(selected("weird[1].txt").pattern, "/weird\\[1\\].txt");
+  assert_eq!(selected("star*file.txt").pattern, "/star\\*file.txt");
+  assert_eq!(selected("back\\slash.txt").pattern, "/back\\\\slash.txt");
+  assert_eq!(selected("a/./b").pattern, "/a/b");
+  assert_eq!(selected("./a").pattern, "/a");
+  assert_eq!(selected("dir/").pattern, "/dir");
+  assert_eq!(selected(".").pattern, "");
+  assert_eq!(selected(".").absolute, home);
+  assert_eq!(selected("a/b").absolute, home.join("a/b"));
+
+  for refused in ["", "/absolute", "../escape", "a/../b"] {
+    assert!(SelectedPath::new(home, refused).is_err(), "{refused} is refused");
+  }
 }
 
 #[test]

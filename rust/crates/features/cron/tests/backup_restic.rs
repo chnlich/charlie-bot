@@ -161,6 +161,172 @@ fn backup_and_restore_round_trip() {
 
 #[test]
 #[ignore = "integration"]
+fn restore_paths_brings_back_only_the_named_file_and_directory() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir_all(home.join("sessions/s1")).unwrap();
+  fs::create_dir_all(home.join("sessions/s1-old")).unwrap();
+  fs::create_dir_all(home.join("deep/nested")).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  fs::write(home.join("deep/nested/config.yaml"), "nested: {}\n").unwrap();
+  fs::write(home.join("sessions/s1/metadata.json"), "s1-meta\n").unwrap();
+  fs::write(home.join("sessions/s1/extra.bin"), [0, 1, 2, 255]).unwrap();
+  fs::write(home.join("sessions/s1-old/stale"), "old\n").unwrap();
+  fs::write(home.join("notes.txt"), "notes\n").unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+
+  fixture
+    .settings
+    .restore_paths(
+      &home,
+      "latest",
+      &target,
+      &["config.yaml".to_string(), "sessions/s1".to_string()],
+    )
+    .expect("the named paths restore");
+
+  assert_eq!(fs::read(target.join("config.yaml")).unwrap(), b"server: {}\n");
+  assert_eq!(fs::read(target.join("sessions/s1/metadata.json")).unwrap(), b"s1-meta\n");
+  assert_eq!(fs::read(target.join("sessions/s1/extra.bin")).unwrap(), [0, 1, 2, 255]);
+  // The same-named file at another depth, the name-prefix neighbour and every unnamed path stay out.
+  assert_eq!(
+    tree(&target),
+    [
+      "config.yaml",
+      "sessions",
+      "sessions/s1",
+      "sessions/s1/extra.bin",
+      "sessions/s1/metadata.json",
+    ]
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn restore_paths_treats_glob_characters_as_literal() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir_all(home.join("glob[0]")).unwrap();
+  fs::create_dir_all(home.join("glob0")).unwrap();
+  fs::write(home.join("weird[1].txt"), "bracket\n").unwrap();
+  fs::write(home.join("weird1.txt"), "class decoy\n").unwrap();
+  fs::write(home.join("weird2.txt"), "class decoy\n").unwrap();
+  fs::write(home.join("star*file.txt"), "star\n").unwrap();
+  fs::write(home.join("starXfile.txt"), "star decoy\n").unwrap();
+  fs::write(home.join("starfile.txt"), "star decoy\n").unwrap();
+  fs::write(home.join("plain?.txt"), "question\n").unwrap();
+  fs::write(home.join("line\nbreak"), "newline").unwrap();
+  fs::write(home.join("plainA.txt"), "question decoy\n").unwrap();
+  fs::write(home.join("back\\slash.txt"), "backslash\n").unwrap();
+  fs::write(home.join("glob[0]/inner.txt"), "glob dir\n").unwrap();
+  fs::write(home.join("glob0/inner.txt"), "glob dir decoy\n").unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+
+  fixture
+    .settings
+    .restore_paths(
+      &home,
+      "latest",
+      &target,
+      &[
+        "weird[1].txt".to_string(),
+        "star*file.txt".to_string(),
+        "plain?.txt".to_string(),
+        "line\nbreak".to_string(),
+        "back\\slash.txt".to_string(),
+        "glob[0]".to_string(),
+      ],
+    )
+    .expect("the literal paths restore");
+
+  assert_eq!(
+    tree(&target),
+    [
+      "back\\slash.txt",
+      "glob[0]",
+      "glob[0]/inner.txt",
+      "line\nbreak",
+      "plain?.txt",
+      "star*file.txt",
+      "weird[1].txt",
+    ]
+  );
+  assert_eq!(fs::read(target.join("weird[1].txt")).unwrap(), b"bracket\n");
+  assert_eq!(fs::read(target.join("glob[0]/inner.txt")).unwrap(), b"glob dir\n");
+}
+
+#[test]
+#[ignore = "integration"]
+fn restore_paths_fails_when_the_snapshot_lacks_a_named_path() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  fs::create_dir_all(home.join("sessions/s1")).unwrap();
+  fs::write(home.join("sessions/s1/metadata.json"), "{}\n").unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+
+  let error = fixture
+    .settings
+    .restore_paths(&home, "latest", &target, &["sessions/nope".to_string()])
+    .expect_err("the snapshot does not hold the path");
+  assert!(format!("{error:#}").contains("sessions/nope"), "{error:#}");
+  assert!(tree(&target).is_empty(), "a missing path writes nothing");
+
+  let error = fixture
+    .settings
+    .restore_paths(
+      &home,
+      "latest",
+      &target,
+      &["config.yaml".to_string(), "sessions/nope".to_string()],
+    )
+    .expect_err("a missing path fails even beside an existing one");
+  assert!(format!("{error:#}").contains("sessions/nope"), "{error:#}");
+  assert!(tree(&target).is_empty(), "the check runs before anything is written");
+}
+
+#[test]
+fn restore_paths_refuses_bad_paths_before_opening_the_repository() {
+  // The repository and password file do not exist: a refusal that names `--path` proves the check ran first.
+  let settings = ResticSettings {
+    repository: "/nonexistent/repo".to_string(),
+    password_file: PathBuf::from("/nonexistent/key"),
+  };
+  let home = Path::new("/synthetic/home");
+  let target = Path::new("/synthetic/target");
+  for value in ["", "/absolute/path", "../escape", "a/../b"] {
+    let error = settings
+      .restore_paths(home, "latest", target, &[value.to_string()])
+      .expect_err("the path is refused");
+    assert!(format!("{error:#}").contains("--path"), "{value}: {error:#}");
+  }
+
+  let error = settings
+    .restore_paths(
+      home,
+      "latest",
+      target,
+      &["./config.yaml".to_string(), "a//b".to_string(), ".".to_string()],
+    )
+    .expect_err("the unreachable repository fails the run");
+  assert!(!format!("{error:#}").contains("--path"), "{error:#}");
+}
+
+#[test]
+#[ignore = "integration"]
 fn an_unreachable_repository_fails_with_the_reason_and_writes_nothing() {
   let root = tempfile::tempdir().unwrap();
   let home = root.path().join("home");

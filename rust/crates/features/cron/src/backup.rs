@@ -122,6 +122,24 @@ impl ResticSettings {
   /// A preflight, then `restic restore` of `snapshot` into the empty directory `target`. The selection is the
   /// snapshot's subtree of `home`, so the target holds the home's contents rather than the home path.
   pub fn restore(&self, home: &Path, snapshot: &str, target: &Path) -> anyhow::Result<()> {
+    self.restore_paths(home, snapshot, target, &[])
+  }
+
+  /// [`Self::restore`] narrowed to `paths`: each value names a file or directory relative to `home`, and the
+  /// target receives only those, at the same relative places as in the home. A value that is absolute, empty or
+  /// holds a `..` part is refused before the repository opens, and a value the snapshot does not hold fails
+  /// before the restore writes, so the target stays empty.
+  pub fn restore_paths(
+    &self,
+    home: &Path,
+    snapshot: &str,
+    target: &Path,
+    paths: &[String],
+  ) -> anyhow::Result<()> {
+    let selections = paths
+      .iter()
+      .map(|given| SelectedPath::new(home, given))
+      .collect::<anyhow::Result<Vec<_>>>()?;
     let program = self.preflight()?;
     if !target.is_dir() {
       bail!("the restore target {} is not a directory", target.display());
@@ -131,17 +149,58 @@ impl ResticSettings {
     if entries.next().is_some() {
       bail!("the restore target {} is not empty", target.display());
     }
+    let snapshot = if selections.is_empty() {
+      snapshot.to_owned()
+    } else {
+      self.check_selected(&program, snapshot, &selections)?
+    };
     let selection = format!("{snapshot}:{}", home.display());
-    let output = self
-      .command(&program)
-      .arg("restore")
-      .arg(&selection)
-      .arg("--target")
-      .arg(target)
-      .output()
-      .with_context(|| format!("running {}", program.display()))?;
+    let mut command = self.command(&program);
+    command.arg("restore").arg(&selection).arg("--target").arg(target);
+    // A selection naming `home` itself has no pattern: the include-less restore of the `home` subfolder is
+    // already the whole home, which `--path .` asks for.
+    if selections.iter().all(|selected| !selected.pattern.is_empty()) {
+      for selected in &selections {
+        command.arg("--include").arg(&selected.pattern);
+      }
+    }
+    let output = command.output().with_context(|| format!("running {}", program.display()))?;
     checked(output, "restic restore")?;
     Ok(())
+  }
+
+  /// Restic succeeds on unmatched includes. Check all names first and pin the snapshot in case
+  /// another backup changes `latest` before restore starts.
+  fn check_selected(
+    &self,
+    program: &Path,
+    snapshot: &str,
+    selections: &[SelectedPath],
+  ) -> anyhow::Result<String> {
+    let mut command = self.command(program);
+    command.args(["ls", "--json", snapshot]);
+    for selected in selections {
+      command.arg(&selected.absolute);
+    }
+    let output = command.output().with_context(|| format!("running {}", program.display()))?;
+    let output = checked(output, "restic ls")?;
+    let mut records =
+      serde_json::Deserializer::from_slice(&output.stdout).into_iter::<serde_json::Value>();
+    let header = records.next().context("restic ls omitted the snapshot")??;
+    let id = header["id"].as_str().context("restic ls omitted the snapshot ID")?;
+    let mut missing: std::collections::HashSet<_> =
+      selections.iter().map(|selected| selected.absolute.as_path()).collect();
+    for record in records {
+      if let Some(path) = record?["path"].as_str() {
+        missing.remove(Path::new(path));
+      }
+    }
+    for selected in selections {
+      if missing.contains(selected.absolute.as_path()) {
+        bail!("--path {} is not in snapshot {snapshot}", selected.given);
+      }
+    }
+    Ok(id.to_owned())
   }
 
   /// `restic cat config` as the repository check. `retry_lock` is the `--retry-lock` value: a backup's check waits
@@ -189,6 +248,65 @@ pub(crate) fn run_snapshot(features: &FeatureContext) -> anyhow::Result<String> 
     cfg.charliebot_home.display(),
     settings.repository
   ))
+}
+
+/// One `--path` value after validation: `given` is the value as passed, `absolute` the snapshot path it names
+/// below `home`, and `pattern` the `--include` pattern that selects exactly it — empty when the value names
+/// `home` itself, which selects the whole subfolder.
+struct SelectedPath {
+  given: String,
+  absolute: PathBuf,
+  pattern: String,
+}
+
+impl SelectedPath {
+  fn new(home: &Path, given: &str) -> anyhow::Result<SelectedPath> {
+    if given.is_empty() {
+      bail!("--path is empty; name a file or directory relative to the profile home");
+    }
+    if Path::new(given).is_absolute() {
+      bail!("--path {given} is absolute; name a path relative to the profile home");
+    }
+    let mut parts = Vec::new();
+    for part in given.split('/') {
+      match part {
+        "" | "." => {}
+        ".." => {
+          bail!("--path {given} contains a '..' part; name a path relative to the profile home")
+        }
+        name => parts.push(name),
+      }
+    }
+    // `components` drops a trailing separator or `.` segments, so `absolute` has the cleaned form `restic ls`
+    // prints.
+    let mut absolute: PathBuf = home.components().map(|part| part.as_os_str()).collect();
+    for &part in &parts {
+      absolute.push(part);
+    }
+    let pattern = if parts.is_empty() {
+      String::new()
+    } else {
+      format!(
+        "/{}",
+        parts.iter().map(|part| escape_include_pattern(part)).collect::<Vec<_>>().join("/")
+      )
+    };
+    Ok(SelectedPath { given: given.to_string(), absolute, pattern })
+  }
+}
+
+/// `name` as one component of a restic include pattern that matches only that literal name: `filepath.Match`
+/// gives `*`, `?`, `[` and `\` a meaning, so each is preceded by `\`. `]` is escaped too, which matches the same
+/// literal `]`.
+fn escape_include_pattern(name: &str) -> String {
+  let mut escaped = String::with_capacity(name.len());
+  for ch in name.chars() {
+    if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
+      escaped.push('\\');
+    }
+    escaped.push(ch);
+  }
+  escaped
 }
 
 /// The output of a restic call, or the reason restic gave for failing.

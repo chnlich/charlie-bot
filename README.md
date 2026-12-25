@@ -195,7 +195,7 @@ release. By workflow:
 - `charliebot disk-sweep list` — print the disk-sweep candidates, the guard that keeps each path, and the action for each; it removes nothing, and it refuses a `run_files` configuration until the session path removal hook is registered
 - `charliebot closed-task-roots` — print each local root whose task sessions are all closed; it removes nothing
 - `charliebot gc-trash` — inspect and purge the quarantined worktree trash
-- `charliebot backup restore` — restore one snapshot of the profile home into an empty directory
+- `charliebot backup restore` — restore one snapshot of the profile home into an empty directory; repeatable `--path` limits the restore to home-relative files and directories
 
 `charliebot --help` lists every subcommand the binary carries, including the internal hooks and
 script helpers this page leaves out.

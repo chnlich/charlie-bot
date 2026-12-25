@@ -18,7 +18,7 @@ struct BackupCli {
 
 #[derive(Subcommand)]
 enum BackupVerb {
-  /// Restore one snapshot into an empty directory
+  /// Restore one snapshot into an empty directory, or only the paths `--path` names
   Restore {
     /// Snapshot id, or `latest`
     #[arg(long)]
@@ -26,6 +26,9 @@ enum BackupVerb {
     /// The empty directory the snapshot restores into
     #[arg(long)]
     target: PathBuf,
+    /// A file or directory relative to the profile home; restore only the named paths, repeat for several
+    #[arg(long)]
+    path: Vec<String>,
   },
 }
 
@@ -40,7 +43,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   };
   let cli =
     BackupCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
-  let BackupVerb::Restore { snapshot, target } = cli.verb;
+  let BackupVerb::Restore { snapshot, target, path } = cli.verb;
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let cfg = &host.cfg;
   let settings = cfg
@@ -48,7 +51,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     .settings(&cfg.charliebot_home)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   settings
-    .restore(&cfg.charliebot_home, &snapshot, &target)
+    .restore_paths(&cfg.charliebot_home, &snapshot, &target, &path)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   println!("Restored snapshot {snapshot} into {}", target.display());
   Ok(())

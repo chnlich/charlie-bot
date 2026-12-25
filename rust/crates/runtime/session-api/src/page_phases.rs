@@ -1,4 +1,4 @@
-//! The phase timings one chat-page build reports in its `page_load_phases` event.
+//! The phase timings a chat-page build or a bootstrap request reports in its phases event.
 //!
 //! The server route owns the spawn and response halves and the render, memo and compression fields the page
 //! builder fills; the session store's listing and detail helpers fill the data-read fields their memos know.
@@ -37,6 +37,8 @@ pub struct PagePhases {
   pub bootstrap_memo_hit: Option<bool>,
   /// The bootstrap payload build on a memo miss.
   pub bootstrap_build_ms: Option<u64>,
+  /// The payload's live-state insert, JSON serialization and entity tag on a memo miss.
+  pub bootstrap_body_ms: Option<u64>,
   /// Byte length of the bootstrap text the page carries.
   pub bootstrap_bytes: Option<u64>,
 

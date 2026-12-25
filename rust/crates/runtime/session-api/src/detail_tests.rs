@@ -420,6 +420,65 @@ async fn a_repeat_bootstrap_serves_its_body_until_an_event_moves_the_projection(
   assert_eq!(after, fresh, "the rebuilt body matches a fresh payload");
 }
 
+/// A bootstrap request leaves one `bootstrap_phases` event per request: the spawn, live-state, payload and
+/// compression phases, the memo states and the byte counts — and no session content.
+#[tokio::test]
+async fn a_bootstrap_request_leaves_a_bootstrap_phases_event() {
+  let recorded = RecordedEvents::default();
+  let _capture = install_events(Arc::new(recorded.clone()));
+  let (_home, handles) = feature_context();
+  let meta = crate::test_support::create_node(
+    &handles.features.store,
+    "phases-bootstrap",
+    None,
+    TaskProfile::Manager,
+  )
+  .await;
+  handles
+    .features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": "a question for the phases"}))
+    .await
+    .unwrap();
+
+  let built = bootstrap_body(&handles, &meta.id, false).await;
+  let held = bootstrap_body(&handles, &meta.id, false).await;
+  assert_eq!(held, built, "the memo hit answers with the built response");
+
+  let events = recorded.events();
+  let phases = events
+    .iter()
+    .filter(|event| event.get("message").is_some_and(|name| name == "bootstrap_phases"))
+    .collect::<Vec<_>>();
+  assert_eq!(phases.len(), 2, "each request leaves one event: {events:?}");
+  for name in [
+    "session_id",
+    "spawn_queue_ms",
+    "blocking_return_ms",
+    "total_blocking_ms",
+    "live_state_ms",
+    "bootstrap_inputs_ms",
+    "bootstrap_memo_wait_ms",
+    "bootstrap_memo_hit",
+    "bootstrap_build_ms",
+    "bootstrap_body_ms",
+    "bootstrap_bytes",
+    "compression_ms",
+    "encoding",
+    "identity_bytes",
+    "compressed_bytes",
+    "error",
+  ] {
+    assert!(phases[0].contains_key(name), "the event has no {name} field: {:?}", phases[0]);
+  }
+  // The recorder debug-formats every field, so the id arrives quoted.
+  assert_eq!(phases[0]["session_id"], format!("\"{}\"", meta.id));
+  assert_eq!(phases[0]["bootstrap_memo_hit"], "Some(false)", "a fresh session misses the memo");
+  assert_eq!(phases[0]["error"], "None");
+  assert_eq!(phases[0]["encoding"], "Some(\"identity\")");
+  assert_eq!(phases[1]["error"], "None");
+}
+
 /// The page bootstrap memo serves the text it built until an event moves the projection, then rebuilds it.
 ///
 /// The text is the payload's Jinja `tojson` bytes, so a page that substitutes it carries the bytes the template's

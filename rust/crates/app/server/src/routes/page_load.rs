@@ -124,6 +124,7 @@ mod tests {
       bootstrap_memo_wait_ms: Some(7),
       bootstrap_memo_hit: Some(false),
       bootstrap_build_ms: Some(8),
+      bootstrap_body_ms: Some(81),
       bootstrap_bytes: Some(9_001),
       sidebar_rows_ms: Some(10),
       sidebar_signatures_ms: Some(30),

@@ -1,7 +1,9 @@
 //! The bootstrap route's body memo: one session's JSON body, its kept compressed form per coding, and the wire size of
-//! the untrimmed payload. The payload is built under the memo's lock; the compression runs with the lock released.
+//! the untrimmed payload. The payload build and the compression run with the memo's lock released, so one session's slow
+//! build holds no other session's request.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
 
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
@@ -18,6 +20,7 @@ use crate::detail::bootstrap_payload::{
   PageBootstrapKey, build_bootstrap_payload, page_bootstrap_inputs,
 };
 use crate::detail::live_state::LiveState;
+use crate::page_phases::PagePhases;
 
 /// One body-memo entry: the payload key, the JSON body and its entity tag, its kept compressed form when built, and the
 /// wire bytes the untrimmed payload takes.
@@ -44,7 +47,7 @@ struct BootstrapBodyMemo {
 static BOOTSTRAP_BODY_MEMO: LazyLock<BootstrapBodyMemo> = LazyLock::new(BootstrapBodyMemo::default);
 
 /// The bootstrap payload's response bytes for `meta`, the selected content coding, the untrimmed wire size, and the
-/// identity body's entity tag, from this module's memo. See [`bootstrap_body`].
+/// identity body's entity tag, from this module's memo when every payload input still holds its value.
 pub(super) fn cached_bootstrap_body(
   store: &Store,
   hooks: &RuntimeHooks,
@@ -52,38 +55,41 @@ pub(super) fn cached_bootstrap_body(
   meta: &SessionMetadata,
   encoding: ResponseEncoding,
   live: &LiveState,
+  mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  bootstrap_body(&BOOTSTRAP_BODY_MEMO, store, hooks, cfg, meta, encoding, live)
-}
-
-/// The bootstrap payload's response bytes for `meta`, the selected content coding, the untrimmed wire size, and the
-/// identity body's entity tag, from `memo` when every payload input still holds its value.
-fn bootstrap_body(
-  memo: &BootstrapBodyMemo,
-  store: &Store,
-  hooks: &RuntimeHooks,
-  cfg: &Arc<CharlieBotConfig>,
-  meta: &SessionMetadata,
-  encoding: ResponseEncoding,
-  live: &LiveState,
-) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
-  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live)?;
+  let memo = &BOOTSTRAP_BODY_MEMO;
+  let inputs_started = Instant::now();
+  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live);
+  PagePhases::record_lap(phases.as_deref_mut(), inputs_started, |p| &mut p.bootstrap_inputs_ms);
+  let inputs = inputs?;
+  let wait_started = Instant::now();
   let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
+  PagePhases::record_lap(phases.as_deref_mut(), wait_started, |p| &mut p.bootstrap_memo_wait_ms);
   let matches_cached = match (&inputs, entry.as_ref()) {
     (Some(inputs), Some(cached)) => cached.key.matches(inputs),
     _ => false,
   };
+  if inputs.is_some() {
+    PagePhases::note(phases.as_deref_mut(), |p| p.bootstrap_memo_hit = Some(matches_cached));
+  }
   let (plain, untrimmed, tag, held) = if matches_cached {
     let cached = entry.as_ref().expect("matched entry exists");
     (cached.body.clone(), cached.untrimmed, cached.tag.clone(), true)
   } else {
-    let mut payload = build_bootstrap_payload(store, hooks, cfg, meta)?;
+    drop(entry);
+    let build_started = Instant::now();
+    let payload = build_bootstrap_payload(store, hooks, cfg, meta);
+    PagePhases::record_lap(phases.as_deref_mut(), build_started, |p| &mut p.bootstrap_build_ms);
+    let mut payload = payload?;
+    let body_started = Instant::now();
     // The live state follows the trim: it is state, not message tail, so the message budget does not count it.
     live.insert_into(payload.value.as_object_mut().expect("the bootstrap payload is an object"));
     let body = Bytes::from(charliebot_compat::json::fast_json_bytes(&payload.value));
     let untrimmed = payload.untrimmed_wire_bytes;
     let tag = entity_tag(&body);
+    PagePhases::record_lap(phases.as_deref_mut(), body_started, |p| &mut p.bootstrap_body_ms);
     let held = inputs.is_some();
+    entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");
     if let Some(inputs) = &inputs {
       *entry = Some(BodyMemoEntry {
         key: PageBootstrapKey::from_inputs(inputs),
@@ -95,13 +101,24 @@ fn bootstrap_body(
     }
     (body, untrimmed, tag, held)
   };
+  PagePhases::note(phases.as_deref_mut(), |p| {
+    p.bootstrap_bytes = Some(plain.len() as u64);
+    p.identity_bytes = Some(plain.len() as u64);
+  });
   let Some(coding) = encoding.compressed() else {
+    PagePhases::note(phases, |p| p.encoding = Some("identity"));
     return Ok((plain, None, untrimmed, tag));
   };
+  let compress_started = Instant::now();
   let bytes = kept_bootstrap_form(memo, entry, &plain, coding, held, |body| match coding {
     CompressedEncoding::Gzip => gzip_level_one(body),
     CompressedEncoding::Zstd => zstd_request_body(body),
     CompressedEncoding::Brotli => brotli_form::fast_body(body),
+  });
+  PagePhases::record_lap(phases.as_deref_mut(), compress_started, |p| &mut p.compression_ms);
+  PagePhases::note(phases, |p| {
+    p.encoding = Some(coding.content_encoding());
+    p.compressed_bytes = Some(bytes.len() as u64);
   });
   Ok((bytes, Some(coding), untrimmed, tag))
 }

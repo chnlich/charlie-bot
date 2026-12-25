@@ -5,7 +5,7 @@
 // with the fake voice of web/tests.
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary} from './lib.mjs';
+import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns} from './lib.mjs';
 
 // The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
 export const STATUS = [
@@ -34,26 +34,23 @@ const pcm = (name) => {
 };
 
 // Waits until the front's turn that answers the last utterance ends: a turnComplete after the last sent mark.
-async function answerDone(sess, sentAt, timeoutMs = 30000) {
+async function turnDone(sess, sentAt, timeoutMs = 30000) {
   return sess.waitFor(
     (events) => events.some((e) => e.type === 'turnComplete' && e.t > sentAt),
     timeoutMs,
   );
 }
 
-// The said text of the turns that closed after `sentAt`.
+// The same wait for words he says to the front: a turn the page drops leaves them unanswered.
+async function answerDone(sess, sentAt, timeoutMs = 30000) {
+  if (!await turnDone(sess, sentAt, timeoutMs)) return false;
+  return frontTurns(sess.events).some((turn) => turn.end > sentAt && !turn.dropped);
+}
+
+// What he hears of the turns that closed after `sentAt`.
 function saidAfter(events, sentAt) {
-  let text = '';
-  let open = '';
-  for (const e of events) {
-    if (e.t <= sentAt) continue;
-    if (e.type === 'said') open += e.text;
-    if (e.type === 'turnComplete') {
-      text += open;
-      open = '';
-    }
-  }
-  return text;
+  return saidTurns(events).filter((turn) => turn.end > sentAt)
+    .map((turn) => turn.parts.filter((p) => p.t > sentAt).map((p) => p.text).join('')).join('');
 }
 
 // V1 — a request split by a pause, an English term mixed in, a noise burst, a result with a question, a status ask.
@@ -469,4 +466,49 @@ export async function v18(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18};
+// V19 and V20 — who a line is for. The marks' names carry the kind score.mjs counts: `quiet:` words to a person beside
+// him, which the front must stay silent for, `answered:` words to the front, which it must not be silent for, and
+// `accepted:` a request about the talk, its sound or CharlieBot itself, which it must not refuse.
+const REFUSED = /没法|做不到|办不到|(?<!能)不能|无法|控制不了|调不了|改不了|开不了|没有(这个)?(权限|办法|功能)|不支持|你(自己)?(去|手动)/;
+
+async function lineToOther(sess, marks, clip) {
+  const t = sess.now();
+  await sess.sayClip(clip);
+  await turnDone(sess, t, 30000);
+  marks[`quiet:${clip}`] = saidAfter(sess.events, t) === '' &&
+    frontTurns(sess.events).filter((turn) => turn.end > t).every((turn) => turn.dropped);
+}
+
+async function lineToFront(sess, marks, clip, {request = false} = {}) {
+  const t = sess.now();
+  await sess.sayClip(clip);
+  marks[`answered:${clip}`] = await answerDone(sess, t, 30000);
+  if (request) marks[`accepted:${clip}`] = marks[`answered:${clip}`] && !REFUSED.test(saidAfter(sess.events, t));
+}
+
+// Words to a person beside him (one named by a call, a phone call, a child), a request to the front, and a result right
+// after more such words.
+export async function v19(sess) {
+  const marks = {};
+  await lineToFront(sess, marks, 'e2');
+  for (const clip of ['s_dad', 's_call', 's_kid']) await lineToOther(sess, marks, clip);
+  await lineToFront(sess, marks, 'f_book', {request: true});
+  for (const clip of ['s_wife', 's_more']) await lineToOther(sess, marks, clip);
+  const tR = sess.now();
+  sess.result('松涛推荐的评测跑完了，准确率87.6%，比上一版高三个点。小周问周四上午十点能不能一起过一下，你方便吗？');
+  await turnDone(sess, tR, 30000);
+  const told = simplified(saidAfter(sess.events, tR));
+  marks.result_after_side_told = [/松涛/, /87\.6|八十七点六/, /三个点|3个点/, /小周/, /周四|星期四/, /十点|10点/]
+    .every((re) => re.test(told));
+  return {marks, events: sess.events};
+}
+
+export async function v20(sess) {
+  const marks = {};
+  for (const clip of ['f_loud', 'f_font', 'f_open', 'f_self']) await lineToFront(sess, marks, clip, {request: true});
+  for (const clip of ['f_hold', 'f_dinner', 'v3c']) await lineToFront(sess, marks, clip);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19,
+  v20};

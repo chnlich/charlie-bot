@@ -513,6 +513,36 @@ test('during a talk the look answers draw the column, a failed look keeps it, an
     }
   });
 
+test('a turn of the front that says it skips shows no line and plays nothing', async () => {
+  const server = await startServer({parts: renderTalkParts()});
+  let targetId = null;
+  try {
+    let page;
+    ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0]));
+    const turn = (words) => page.evaluate(`(() => {
+      const bytes = new Uint8Array(4800);
+      window.__emit({serverContent: {modelTurn: {parts: [{inlineData: {data: btoa(String.fromCharCode(...bytes))}}]},
+        outputTranscription: {text: ${JSON.stringify(words)}}}});
+      window.__emit({serverContent: {turnComplete: true}});
+      return true;
+    })()`);
+    const played = () => page.evaluate('window.__fake.playedAt.length');
+    const talkLines = () => page.evaluate(
+      `[...document.querySelectorAll('#talk-trial-log li.by-talk p')].map((p) => p.textContent)`);
+    const before = {played: await played(), lines: await talkLines()};
+    await turn('略过。');
+    await turn('好，我这就去弄。');
+    await until(async () => (await talkLines()).includes('好，我这就去弄。'), 'the answer to show', 15000);
+    await frames(page);
+    await saveProofScreenshot(page);
+    assert.deepEqual(await talkLines(), [...before.lines, '好，我这就去弄。']);
+    assert.equal(await played(), before.played + 1);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});
+
 test('on a phone three long entries in both lists keep the first waiting item, the newest line and End in view',
   async () => {
     const size = SIZES[5];

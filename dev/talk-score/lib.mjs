@@ -15,6 +15,10 @@ const CONFIG = path.join(process.env.CHARLIEBOT_HOME || path.join(os.homedir(), 
 const talkTrialFrames = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
   'static', 'talk-trial-frames.js'), 'utf8')}\ntalkTrialFrames`);
 
+// The page's own drop rule: a turn of the front it drops is one he never hears.
+const talkTrialEndVerdict = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
+  'static', 'talk-trial-drop.js'), 'utf8')}\ntalkTrialEndVerdict`);
+
 // The smallest YAML reader the score set needs: nested `key:` maps down to a scalar, for the dotted paths of
 // config.yaml. Lists and comments are not walked.
 function yamlGet(text, dotted) {
@@ -186,24 +190,34 @@ export function parseJson(text) {
   }
 }
 
-// The front's said turns of one conversation: the transcription between turnComplete marks, with when its first and
-// last words came.
-export function saidTurns(events) {
+// The front's turns of one conversation, split at the turnComplete marks: {text, parts, start, end, dropped}. `parts`
+// are the transcription's messages with when each came, `start` is when the first came, `end` when the turn closed
+// (null while it is open), and `dropped` says the page would drop the turn. Turns with no words and no audio are left
+// out.
+export function frontTurns(events) {
   const turns = [];
-  let open = null;
+  let parts = [];
+  let audio = false;
+  const close = (end) => {
+    const text = parts.map((p) => p.text).join('');
+    if (text || audio) {
+      turns.push({text: text.trim(), parts, start: parts[0]?.t ?? end, end,
+        dropped: talkTrialEndVerdict(text, audio) === 'drop'});
+    }
+    parts = [];
+    audio = false;
+  };
   for (const e of events || []) {
-    if (e.type === 'said') {
-      open ||= {text: '', start: e.t};
-      open.text += e.text;
-    }
-    if (e.type === 'turnComplete' && open) {
-      if (open.text.trim()) turns.push({text: open.text.trim(), start: open.start});
-      open = null;
-    }
+    if (e.type === 'said') parts.push({t: e.t, text: e.text});
+    if (e.type === 'audio') audio = true;
+    if (e.type === 'turnComplete') close(e.t);
   }
-  if (open?.text.trim()) turns.push({text: open.text.trim(), start: open.start});
+  close(null);
   return turns;
 }
+
+// The turns he hears words in.
+export const saidTurns = (events) => frontTurns(events).filter((turn) => !turn.dropped && turn.text);
 
 const CLIP_TEXTS = JSON.parse(fs.readFileSync(path.join(HERE, 'clips.json'), 'utf8'));
 

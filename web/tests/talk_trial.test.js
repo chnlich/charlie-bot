@@ -7,13 +7,16 @@ const vm = require('node:vm');
 const {readPackageStatic} = require('./lib/static_sources');
 const {createTalkVoice} = require('./lib/talk_voice');
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-telling.js',
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-telling.js', 'talk-trial-drop.js',
   'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
+// Compiled once: a test that builds several clients would spend most of its time limit compiling them again.
+const SCRIPTS = MODULES.map((name) => new vm.Script(readPackageStatic('features', 'talk', name), {filename: name}));
+
 function load() {
   const context = vm.createContext({console, URLSearchParams, btoa, atob, TextDecoder});
-  for (const name of MODULES) vm.runInContext(readPackageStatic('features', 'talk', name), context, {filename: name});
+  for (const script of SCRIPTS) script.runInContext(context);
   return context;
 }
 
@@ -400,9 +403,12 @@ test('the echo gate follows the played level: an echo 17 dB below it stops nothi
   const rig = trialRig();
   await rig.start();
   rig.hear(0.002, 20);
-  const played = load().talkPlayedRms(0.1);
+  const played = rig.context.talkPlayedRms(0.1);
   const below = (db) => played * 10 ** (-db / 20);
-  for (let i = 0; i < 90; i++) rig.serve(rig.audio(rig.pcm(0.1)));
+  const block = rig.audio(rig.pcm(0.1));
+  for (let i = 0; i < 90; i++) rig.serve(block);
+  // The answer's words: without them its audio is held for a moment (talk-trial-drop.js).
+  rig.serve({outputTranscription: {text: 'said.'}});
   // 0.14 is 17.08 dB.
   rig.hear(below(17.2), 20);
   assert.equal(countMark(rig, 'activityStart'), 0);
@@ -517,6 +523,7 @@ test('the front\'s answer stays one line when the person\'s line ends while it s
   hear(0.2, 10);
   hear(0.002, 10);
   serve({serverContent: {inputTranscription: {text: 'question'}}});
+  serve({serverContent: {modelTurn: {parts: [{inlineData: {data: ''}}]}}});
   serve({serverContent: {outputTranscription: {text: 'half '}}});
   clock.t += 3000;
   await client.tick();
@@ -583,7 +590,8 @@ for (const cause of ['the person speaks over it', 'the connection drops', 'the t
     assert.equal(results.length, 2);
     for (const text of results) assert.match(text, /^\[回音\]（[^）]+）answer$/);
     assert.notEqual(results[1], results[0]);
-    serve({serverContent: {outputTranscription: {text: 'said.'}, turnComplete: true}});
+    serve({serverContent: {modelTurn: {parts: [{inlineData: {data: ''}}]}, outputTranscription: {text: 'said.'},
+      turnComplete: true}});
     await tick();
     await tick();
     assert.equal(results.length, 2);
@@ -674,7 +682,7 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
 // A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket. With
 // `voice` — a createTalkVoice result or a factory for one per socket — the fake voice takes what the page sends
 // and `deliver` hands the page what it emits.
-function trialRig(messages = [], {voice} = {}) {
+function trialRig(messages = [], {voice, posted = []} = {}) {
   const context = load();
   const results = [];
   const clock = {t: 0};
@@ -686,8 +694,11 @@ function trialRig(messages = [], {voice} = {}) {
   let onChunk = null;
   const client = context.createTalkTrialClient({
     storage: storage(),
-    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
-      : {messages: [...messages], has_more: false}),
+    fetchFn: async (path, init) => {
+      if (path.startsWith('/api/chat')) posted.push(JSON.parse(init.body).content);
+      return json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+        : {messages: [...messages], has_more: false});
+    },
     openSocket: () => {
       const v = voice ? (typeof voice === 'function' ? voice() : voice) : null;
       if (v) voices.push(v);
@@ -715,7 +726,7 @@ function trialRig(messages = [], {voice} = {}) {
     for (const frame of socket.voice.poll(clock.t)) socket.onmessage({data: JSON.stringify(frame)});
   };
   return {
-    clock, played, shown, results, sockets, voices, client,
+    clock, context, played, shown, results, sockets, voices, client,
     pcm: (level) => context.talkFloatToPcm16Base64(chunk(level)),
     audio: (data) => ({modelTurn: {parts: [{inlineData: {data}}]}}),
     serve: (content) => socket.onmessage({data: JSON.stringify({serverContent: content})}),
@@ -1141,7 +1152,8 @@ function sharedSession() {
         const text = pending.shift();
         said.push(text);
         socket.onmessage({data: JSON.stringify(
-          {serverContent: {outputTranscription: {text: `heard ${said.length}.`}, turnComplete: true}})});
+          {serverContent: {modelTurn: {parts: [{inlineData: {data: ''}}]},
+            outputTranscription: {text: `heard ${said.length}.`}, turnComplete: true}})});
       }
     }
     client.stop();
@@ -1439,7 +1451,90 @@ test('news he spoke over waits for the answer to what he then asked, and follows
   rig.serve({outputTranscription: {text: 'sure.'}, turnComplete: true});
   await pass(1500);
   assert.match(handed[1], /fern answer/);
-  rig.serve({outputTranscription: {text: 'done.'}, turnComplete: true});
+  frontTurn(rig, ['done.']);
   await pass(1500);
   assert.match(handed[2], /parcel news/);
+});
+
+// The front's turn as the service sends it: its words in `parts` beside its audio, then the turn's end. `audio` false
+// sends a transcript with no audio, `words` empty sends audio with no transcript.
+function frontTurn(rig, parts, {audio = true} = {}) {
+  if (audio) rig.serve(rig.audio(rig.pcm(0.1)));
+  for (const text of parts) rig.serve({outputTranscription: {text}});
+  rig.serve({turnComplete: true});
+}
+
+const heardFromHim = async (rig) => {
+  rig.hear(0.002, 10);
+  rig.hear(0.2, 10);
+  rig.hear(0.002, 15);
+  rig.serve({inputTranscription: {text: 'his words'}});
+};
+
+test('a turn of the front that says it skips, or acts out a direction, is not played, shown or posted', async () => {
+  const forms = ['略过。', '略过 ---', '（略过）', '«略过»', '*(静音)*', '（没有说话）', '（保持安静）', '……（保持安静，等他把话说完）',
+    '\u200b\u200b', '略过 --- The user is speaking to someone else', '略過。'];
+  // One talk takes every form in turn; simulated speech costs the most here, so he speaks only around them.
+  const posted = [];
+  const rig = trialRig([], {posted});
+  await rig.start();
+  const turns = forms.flatMap((form) => [[form], [...form]]);
+  await heardFromHim(rig);
+  for (const parts of turns) {
+    frontTurn(rig, parts);
+    assert.equal(rig.played.length, 0, parts.join(''));
+  }
+  frontTurn(rig, ['好的。'], {audio: false});
+  assert.deepEqual(rig.shown, ['You: his words'], 'no line of a dropped turn');
+  // Speech right after the dropped turn is answered.
+  await heardFromHim(rig);
+  frontTurn(rig, ['好的。']);
+  assert.equal(rig.played.length, 1);
+  assert.equal(rig.shown.at(-1), 'Talk: 好的。');
+  rig.client.stop();
+  await settle();
+  // Both of his lines are posted, and of the front only the answer.
+  const lines = posted.join('\n').split('\n');
+  assert.equal(lines.filter((line) => line === 'User: his words').length, 2);
+  assert.deepEqual(lines.filter((line) => line.startsWith('Voice:')), ['Voice: 好的。']);
+});
+
+test('an answer that only contains the skip word, or whose transcript is late or missing, is played', async () => {
+  const rig = trialRig();
+  await rig.start();
+  await heardFromHim(rig);
+  for (const parts of [['这一步可以略过。'], [...'略微快了一点。']]) {
+    const before = rig.played.length;
+    frontTurn(rig, parts);
+    assert.equal(rig.played.length, before + 1);
+    assert.equal(rig.shown.at(-1), `Talk: ${parts.join('')}`);
+  }
+  const shown = [...rig.shown];
+  const played = rig.played.length;
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  rig.hear(0.002, 1);
+  assert.equal(rig.played.length, played, 'held for its transcript');
+  rig.hear(0.002, 2);
+  assert.equal(rig.played.length, played + 1, 'no longer than 300 ms');
+  // A transcript that then says to skip silences it and leaves no line.
+  rig.serve({outputTranscription: {text: '略过'}});
+  rig.serve({turnComplete: true});
+  assert.deepEqual(rig.shown, shown);
+});
+
+test('a result answered with the skip word is told again once, then left', async () => {
+  const rig = await tellingRig();
+  frontTurn(rig, ['略过']);
+  for (let i = 0; i < 4; i++) {
+    rig.hear(0.002, 5);
+    await rig.tick();
+  }
+  assert.equal(rig.results.length, 2);
+  assert.match(rig.results[1], /把下面这段讲给/);
+  frontTurn(rig, ['略过']);
+  for (let i = 0; i < 40; i++) {
+    rig.hear(0.002, 5);
+    await rig.tick();
+  }
+  assert.equal(rig.results.length, 2);
 });

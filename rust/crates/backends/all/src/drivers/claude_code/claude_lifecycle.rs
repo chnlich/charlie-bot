@@ -15,7 +15,7 @@ use charliebot_core::event_types;
 use charliebot_services::backend::{
   BackendLifecycle, CLAUDE_ACCOUNT_FIELD, CLAUDE_ACCOUNT_KWARG, CLAUDE_SESSION_ID_FIELD,
   EXTRA_FLAGS_BACKEND_KWARG, FallbackDetector, IdleArmContext, Launch, LaunchContext, LaunchKind,
-  LaunchRefused, LaunchWatch, MemberFailure, ReattachHold, WorkerIdleArmContext,
+  LaunchRefused, LaunchWatch, MemberFailure, ReattachHold, SideFork, WorkerIdleArmContext,
 };
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata, UtcDateTime};
 use charliebot_store::run_records::RunKind;
@@ -28,6 +28,7 @@ use super::claude_idle_startup;
 use super::claude_idle_worker;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
+use super::claude_side_fork::ClaudeSideFork;
 use super::token_renewal;
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata,
@@ -383,6 +384,10 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
+  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
+    Some(Arc::new(ClaudeSideFork))
+  }
+
   fn holds_native_conversation(
     &self,
     cfg: &CharlieBotConfig,

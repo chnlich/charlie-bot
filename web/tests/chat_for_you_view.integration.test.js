@@ -37,15 +37,6 @@ function loadPageModules(context) {
   runStaticModules(context, chatModules());
 }
 
-// A click on a round button. A button whose markup names an inline handler runs it. The explain button names none: its
-// click reaches the document's delegated click listeners, which find the button by its class (`.class` selectors only).
-function pressButton(rig, button) {
-  if (button.onclick) return button.onclick();
-  const target = {closest: (selector) => (button.className.split(/\s+/).includes(selector.slice(1)) ? button : null)};
-  for (const listener of rig.documentListeners.get('click') || []) listener({target});
-  return undefined;
-}
-
 function appendButtonMarkup(parent, html, context) {
   const buttons = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
   let match;
@@ -107,9 +98,6 @@ function loadRoundActionModules(context, wsHandlers) {
     context, {filename: 'templates/js/sidebar/modals.js'});
   context.AbortController = AbortController;
   loadScripts(context, ['view-requests.js']);
-  vm.runInContext(readPackageStatic('features', 'explain', 'explain-button.js'), context,
-    {filename: 'explain-button.js'});
-  vm.runInContext(readPackageStatic('features', 'explain', 'explain.js'), context, {filename: 'explain.js'});
 }
 
 function forYouRig(
@@ -150,7 +138,6 @@ function forYouRig(
     platform: {isMobile: false, onChange() {}},
     fetch: async (url, options = {}) => {
       fetchCalls.push({url, options});
-      if (String(url).includes('/explain?upto=')) return new Promise(() => {});
       return {ok: true, status: 200, json: async () => ({id: 'new-session', round_ratings: {}})};
     },
     document: {
@@ -388,7 +375,7 @@ test('one finished round puts its button group in the last reply bubble of that 
   assert.equal(group.dataset.roundId, 'round-s');
   assert.equal(replyOfGroup(group).dataset.messageId, 'round-r2', 'the group rides the last reply');
   assert.ok(group.parentElement.classList.contains('bubble-time-row'), 'the group sits in the time row');
-  assert.equal(buttonsOf(group).length, 5);
+  assert.equal(buttonsOf(group).length, 4);
 
   // The first reply of the round carries no group: one round, one group, on the last reply.
   const firstReply = rig.root.querySelector('[data-message-id="round-r1"]');
@@ -443,7 +430,7 @@ test('For-you and Everything use the same round buttons and action boundaries', 
   const separatorGroup = separatorLine.querySelector('.round-buttons');
   assert.ok(separatorGroup, 'the Everything separator hosts the round group');
   assert.deepEqual(buttonInventory(forYouGroup), buttonInventory(separatorGroup));
-  assert.equal(buttonsOf(separatorGroup).length, 5);
+  assert.equal(buttonsOf(separatorGroup).length, 4);
   assert.deepEqual(buttonsOf(separatorGroup).slice(-2).map((button) => button.dataset.roundRatingEvent), [
     'round-s', 'round-s',
   ]);
@@ -456,7 +443,7 @@ test('For-you and Everything use the same round buttons and action boundaries', 
       : separatorLineFor(rig.root, separatorMessage.event_index).querySelector('.round-buttons');
     const button = buttonsOf(group).find((candidate) => candidate.getAttribute('title') === title);
     assert.ok(button, `${title} exists in ${view}`);
-    pressButton(rig, button);
+    button.onclick();
     assert.equal(rig.modalElements.get('session-action-modal-overlay').classList.contains('flex'), true);
     const firstRequest = rig.fetchCalls.length;
     await rig.context.submitSessionActionModal();
@@ -468,7 +455,7 @@ test('For-you and Everything use the same round buttons and action boundaries', 
     };
   }
 
-  for (const title of ['Clone to here', 'Elon-e: retry with a fresh perspective', 'Explain this round with a chosen model']) {
+  for (const title of ['Clone to here', 'Elon-e: retry with a fresh perspective']) {
     assert.deepEqual(await actionRequest('foryou', title), await actionRequest('everything', title));
   }
 });
@@ -481,8 +468,7 @@ test('Everything separator HTML carries the round group and no label', () => {
   }), 'sess-fy');
   const hash = crypto.createHash('sha256').update(html).digest('hex');
 
-  // The hash moves with the explain button's markup: it names its round in data attributes, and its click is delegated.
-  assert.equal(hash, '54e62f66acbdcc428ed917afdb02ad453bb9764cbf4500b9f4d9704a19926f06');
+  assert.equal(hash, '37f69874bf6f6f7a3873dc9926c756dcfa445152f2c2379bf306c85a7002b70c');
   assert.doesNotMatch(html, /response complete/);
   assert.doesNotMatch(html, /separator-label/);
   assert.equal((html.match(/\bseparator-hairline\b/g) || []).length, 2, 'both hairlines stay');
@@ -520,9 +506,8 @@ test('run_end separator HTML is unchanged; ordinary shapes drop only the label',
       '1244e816f399c551fc1dfc1b81668b21fb409b146f66c32bb3c7dfbdb2f712dc'],
     [eMsg('separator', 'noidx-s', '', {thinking_seconds: 4}),
       '1c538b99203e41f01e23b06ea3bf2315842dcbe9c4cf5783e9a89b78fba3b972'],
-    // The explain button's markup, as above, is the only change in this shape.
     [eMsg('separator', 'nosec-s', '', {event_index: 705}),
-      '2559971d6c87bc7635cc0714d555e60200734d6ac526930eb9aac485c441db6d'],
+      '24d9979aca36ded3f3ef9bda1c2005743706576facd3e8c396899cadfcb6ba4e'],
   ];
   for (const [msg, expected] of shapes) {
     const html = rig.context.renderMessage(msg, 'sess-fy');
@@ -1004,7 +989,7 @@ test('a For-you live round adds only its rows, and a reader at the bottom ends t
       'the reader is at the bottom');
 });
 
-test('rating and Explain state repaint the round group each view places', async () => {
+test('rating state repaints the round group each view places', async () => {
   const messages = replyRound();
   const rig = forYouRig(messages, {view: 'everything'});
   settle(rig.timers);
@@ -1029,8 +1014,6 @@ test('rating and Explain state repaint the round group each view places', async 
   await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
   assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_down')
       .classList.contains('text-red-400'), true);
-  rig.wsHandlers.get('explain_status')({upto: 701, state: 'ready', backend: 'test'});
-  assert.equal(buttonsOf(group).find((button) => button.classList.contains('explain-toggle')).dataset.explainState, 'ready');
 
   rig.engine.setView('everything');
   settle(rig.timers);
@@ -1040,10 +1023,8 @@ test('rating and Explain state repaint the round group each view places', async 
   assert.equal(reopenedSeparator, cachedSeparator, 'the fold restores the cached separator node');
   assert.equal(buttonsOf(reopenedSeparator).find((button) => button.dataset.roundRating === 'thumbs_down')
       .classList.contains('text-red-400'), true);
-  assert.equal(buttonsOf(reopenedSeparator).find((button) => button.classList.contains('explain-toggle')).dataset.explainState, 'ready');
 
   await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_up');
-  rig.wsHandlers.get('explain_status')({upto: 701, state: 'pending', backend: 'test'});
   assert.equal(buttonsOf(reopenedSeparator).find((button) => button.dataset.roundRating === 'thumbs_up')
       .classList.contains('text-green-400'), true);
 
@@ -1053,7 +1034,6 @@ test('rating and Explain state repaint the round group each view places', async 
   assert.notEqual(regrouped, group, 'For you rebuilds the group it places');
   assert.equal(buttonsOf(regrouped).find((button) => button.dataset.roundRating === 'thumbs_up')
       .classList.contains('text-green-400'), true);
-  assert.equal(buttonsOf(regrouped).find((button) => button.classList.contains('explain-toggle')).dataset.explainState, 'pending');
 });
 
 test('a refused round rating shows the server refusal above the composer and leaves the rating unchanged', async () => {
@@ -1077,83 +1057,6 @@ test('a refused round rating shows the server refusal above the composer and lea
   assert.equal(toasts[0].options.aboveComposer, true, 'the toast sits above the composer');
   assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_up')
       .classList.contains('text-green-400'), false);
-});
-
-test('an Explain click in For you opens the panel below the bubble and marks the bubble button pending', async () => {
-  const rig = forYouRig(replyRound());
-  const group = roundGroupFor(rig.root, 701);
-  const replyNode = replyOfGroup(group);
-  const explain = buttonsOf(group).find((button) => button.classList.contains('explain-toggle'));
-  pressButton(rig, explain);
-  await rig.context.submitSessionActionModal();
-  rig.wsHandlers.get('explain_status')({upto: 701, state: 'pending', backend: 'test'});
-
-  const slot = replyNode.nextElementSibling;
-  assert.ok(slot && slot.classList.contains('for-you-panel-slot'), 'the panel slot follows the reply');
-  assert.equal(slot.previousElementSibling, replyNode, 'the panel lays out below the bubble');
-  const panel = slot.querySelector('.explain-panel');
-  assert.ok(panel, 'the slot holds the open panel');
-  assert.equal(buttonsOf(group).find((button) => button.classList.contains('explain-toggle')).dataset.explainState,
-      'pending', 'the pending state paints on the bubble button');
-});
-
-test('a For-you panel survives the Everything round trip, and closing it drops the slot', async () => {
-  const rig = forYouRig(replyRound());
-  const group = roundGroupFor(rig.root, 701);
-  const replyNode = replyOfGroup(group);
-  pressButton(rig, buttonsOf(group).find((button) => button.classList.contains('explain-toggle')));
-  await rig.context.submitSessionActionModal();
-  const slot = replyNode.nextElementSibling;
-  assert.ok(slot && slot.classList.contains('for-you-panel-slot'));
-
-  rig.engine.setView('everything');
-  settle(rig.timers);
-  assert.equal(rig.root.querySelectorAll('.for-you-panel-slot').length, 0,
-      'Everything shows no For-you panel slot');
-  assert.ok(separatorLineFor(rig.root, 701).querySelector('.round-buttons'),
-      'the separator keeps its own group');
-  assert.equal(rig.root.querySelectorAll('.round-buttons').length, 1,
-      'the round keeps one group in Everything, and the bubble carries none');
-
-  rig.engine.setView('foryou');
-  settle(rig.timers);
-  assert.equal(rig.root.querySelectorAll('.round-buttons').length, 1,
-      'the return puts the one group back, in the bubble');
-  assert.equal(replyOfGroup(roundGroupFor(rig.root, 701)), replyNode,
-      'the group rides the reply bubble again');
-  const slotBack = replyNode.nextElementSibling;
-  assert.equal(slotBack, slot, 'the cached slot returns with the reply');
-  assert.ok(slotBack.querySelector('.explain-panel'), 'the panel is still open');
-
-  // A second confirm on the open panel re-fetches in place; the slot holds one
-  // panel and no empty slot takes a row gap.
-  pressButton(rig, buttonsOf(roundGroupFor(rig.root, 701)).find((button) => button.classList.contains('explain-toggle')));
-  await rig.context.submitSessionActionModal();
-  assert.equal(replyNode.nextElementSibling.querySelectorAll('.explain-panel').length, 1);
-
-  // Dropping the slot (the panel-close path) removes it from the list and the
-  // cache, so later projections place no gap.
-  rig.engine.dropForYouPanelSlot('round-s');
-  assert.ok(replyNode.nextElementSibling.classList.contains('hidden'),
-      'the dropped slot leaves the list, the hidden holder following the reply');
-  rig.engine.reproject('resize');
-  settle(rig.timers);
-  assert.equal(rig.root.querySelectorAll('.for-you-panel-slot').length, 0, 'the dropped slot stays dropped');
-});
-
-test('a generation that completes while Everything is shown reads ready on the bubble button', () => {
-  const rig = forYouRig(replyRound());
-  rig.engine.setView('everything');
-  settle(rig.timers);
-  rig.wsHandlers.get('explain_status')({upto: 701, state: 'ready', backend: 'test'});
-  assert.equal(buttonsOf(separatorLineFor(rig.root, 701).querySelector('.round-buttons'))
-      .find((button) => button.classList.contains('explain-toggle')).dataset.explainState, 'ready');
-
-  rig.engine.setView('foryou');
-  settle(rig.timers);
-  const group = roundGroupFor(rig.root, 701);
-  assert.equal(buttonsOf(group).find((button) => button.classList.contains('explain-toggle')).dataset.explainState,
-      'ready', 'the group For you places reads the current Explain state');
 });
 
 test('an older page can supply the reply for a separator already loaded', () => {
@@ -1419,7 +1322,7 @@ test('an older head reply carries its round end, and its button group draws at f
   const group = roundGroupFor(rig.root, 701);
   assert.ok(group, 'the older reply draws its round group at first load');
   assert.equal(replyOfGroup(group).dataset.messageId, 'hr1', 'the group rides the older reply');
-  assert.equal(buttonsOf(group).length, 5);
+  assert.equal(buttonsOf(group).length, 4);
   const plain = forYouRig(fixture());
   assert.equal(rig.root.querySelectorAll('.round-buttons').length,
     plain.root.querySelectorAll('.round-buttons').length + 1, 'the head round adds one group');

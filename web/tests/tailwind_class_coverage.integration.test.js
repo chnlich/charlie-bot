@@ -42,8 +42,6 @@ function loadChatContext(elements) {
   // The voice package registers the badge a dictated message's bubble carries.
   context.Chat.registerInputMode('voice', '&#127908; Voice');
   loadScripts(context, ['chat/rendering.js']);
-  // The explain package's separator button.
-  context.Chat.registerSeparatorButton(() => '<button class="explain-toggle p-0.5 text-slate-500" title="Explain this round with a chosen model"></button>');
   return context;
 }
 

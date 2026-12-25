@@ -240,7 +240,7 @@
 }
 .for-you-empty-action:hover { color: #bfdbfe; background-color: rgba(37, 99, 235, 0.32); }
 .turn-collapse:hover { color: #cbd5e1; }
-/* A round's controls — clone, Elon-e, explain, the two ratings and Collapse — draw a 14 px glyph in a
+/* A round's controls — clone, Elon-e, the two ratings and Collapse — draw a 14 px glyph in a
    2 px pad. That is an 18 px box, under the 24 px pointer floor. Each takes a 24 px box with its glyph
    centred. The separator row grows 6 px and keeps its hairlines. */
 .round-buttons > button,

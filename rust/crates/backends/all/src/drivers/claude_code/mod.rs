@@ -19,6 +19,7 @@ pub mod claude_metadata;
 mod claude_pinned;
 pub mod claude_pool;
 pub mod claude_relay;
+pub mod claude_side_fork;
 mod claude_streamed_usage;
 mod cli_lock;
 mod cli_reason;

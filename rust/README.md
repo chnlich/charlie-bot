@@ -218,7 +218,6 @@ rust/
 - `diff_view` — the `/diff` page and the `/api/git` routes it calls
 - `disk_sweep` — the daily handler and its delete stage, the `task_worktrees` cleanup and its safety checks, the `disk_sweep:` config section, the standing classes that section's `classes` names (`standing/`: selection, guards, and the per-path delete; the reference guard keeps each path a pending trigger, the host config, a cron file, a systemd unit or a crontab names, the `transcripts` class keeps each transcript a session resumes, `closed_transcripts` deletes a transcript whose owners all closed their task, once it is idle for `days` (default 14), an archived owner not counting as closed, `run_files` deletes a closed or archived session's run files `days` after its close (default 30), keeping the run record, the report, findings and conclusion files, and `rebuildable` deletes git-ignored pixi and build trees, unlinked uv cache files and Chrome profile caches idle for `days` (default 7), never selecting the uv cache's root files or its `git-v0` directory, while a uv cache whose lock a process holds is skipped for the run, each holder kept as a `lock` row that `disk-sweep list` and the scheduled run's summary name, and each unlinked uv file is removed only under that lock, taken without waiting; `run_files` deletes through the session path removal hook and the sweep refuses to select it while the hook is unregistered; the other classes delete through the sweep's own removal), the per-path records, and the read-only `disk-sweep list` verb
 - `drafts` — the approval card of a message or publication in the operator's name, and the operator-only send route
-- `explain` — the explain button's routes and their background generation
 - `failure_triage` — the failure-triage scan: failed runs and error logs grouped by signature, judged in code and by one model one-shot
 - `files` — the file server at `/absolute_filepath/{path}`
 - `google` — the `charliebot google` command group: the account table, the consent and code exchange, and the authenticated requests
@@ -226,6 +225,7 @@ rust/
 - `host_auth` — the host login status table at `/host-auth`
 - [`improve`](crates/features/improve/README.md) — the improve loop: `charliebot improve start` runs an iterative worker loop on the task tree as one sequence
 - `memory` — the labeled-entry memory store's server half and its turn contribution
+- `side_question` — a side question asked beside a running manager session, answered by a read-only fork of its conversation
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution
 - `terminal` — the `/ws/terminal` route and its per-profile tmux and PTY relay
 - `trace` — the Perfetto trace viewer and the merged-trace cache

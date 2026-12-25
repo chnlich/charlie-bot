@@ -7,7 +7,7 @@ use super::contracts::{
   HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused, LaunchWatch,
   ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
   PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
-  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SudoIsPendingFn,
+  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork, SudoIsPendingFn,
   TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
@@ -698,6 +698,11 @@ pub trait FallbackDetector: Send {
 /// A backend type's lifecycle (`backend_lifecycle.BackendLifecycle`). The defaults serve a type with no login pool:
 /// one process per run, its conversation resumed as held.
 pub trait BackendLifecycle: Send + Sync {
+  /// The side question fork of this backend, or `None` when its conversations cannot be forked.
+  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
+    None
+  }
+
   /// Plans the first process of the run, or refuses it.
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {

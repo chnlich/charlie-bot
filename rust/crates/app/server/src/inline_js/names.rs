@@ -94,7 +94,7 @@ pub const COMPRESSED: &[&str] = &[
   "diff_tray_bar.js",
   "diff_view/delivery-diff-link.js",
   "drafts/draft-cards.js",
-  "explain/explain-button.js",
+  "side_question/side-question-open.js",
   "voice/voice-events.js",
   "js/comment_post.js",
   "js/concurrency-badge.js",

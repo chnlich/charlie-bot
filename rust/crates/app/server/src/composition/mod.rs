@@ -113,7 +113,7 @@ mod tests {
     "features.cron",
     "features.diag",
     "features.diff_view",
-    "features.explain",
+    "features.side_question",
     "features.host_auth",
     "features.terminal",
     "features.trace",

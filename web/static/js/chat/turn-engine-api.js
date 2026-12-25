@@ -2,7 +2,7 @@
   const Chat = globalThis.Chat;
   const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
   const {
-    VIEW_EVERYTHING, VIEW_FOR_YOU, registered, setChildren, isStable, separatorPanels, activeEngines,
+    VIEW_EVERYTHING, VIEW_FOR_YOU, registered, setChildren, isStable, activeEngines,
     supportsTurnEngine, TurnEngine, MAX_WINDOW_TURNS
   } = Chat.turnEngineParts;
   // Re-orders a pending tail's entries in place, where its received inputs' receipts put them.
@@ -127,8 +127,6 @@
         const roundEnd = roundEnds.get(entry);
         if (!roundEnd) continue;
         this.attachRoundButtons(entry, roundEnd);
-        const slot = this.forYouPanelSlots.get(String(roundEnd.id));
-        if (slot) children.push(slot);
       }
       if (newSince && newSince.kind === 'icon') children.push(this.newSinceMarkNode());
       children.push(this.forYouHolderNode());
@@ -140,7 +138,7 @@
     },
     // Hangs the round's button group on the reply bubble's time row. The
     // attach recomputes from the reply and the round-end event on every
-    // projection. The group is rebuilt from the current rating and Explain state;
+    // projection. The group is rebuilt from the current rating state;
     // the page's group stays when its markup is the same.
     attachRoundButtons(entry, roundEnd) {
       if (!entry.node) return;
@@ -160,32 +158,6 @@
     forYouEmptyNode() {
       if (!this.forYouEmpty) this.forYouEmpty = registered.forYouRules.buildEmptyLine();
       return this.forYouEmpty;
-    },
-    // The panel slot of one round: the block container after the round's last
-    // reply that holds an open separator panel below the bubble, at the list's
-    // full column width. The cache keeps the slot (panel included) while the
-    // panel is open. A view switch wipes the container, and the projections
-    // that follow find the slot again. Closing the panel drops the slot.
-    forYouPanelSlot(replyNode, roundId) {
-      const key = String(roundId);
-      let slot = this.forYouPanelSlots.get(key);
-      if (!slot) {
-        slot = document.createElement('div');
-        slot.className = 'for-you-panel-slot';
-        slot.dataset.roundId = key;
-        this.forYouPanelSlots.set(key, slot);
-      }
-      if (slot.previousElementSibling !== replyNode) {
-        replyNode.parentNode.insertBefore(slot, replyNode.nextSibling);
-      }
-      return slot;
-    },
-    dropForYouPanelSlot(roundId) {
-      const key = String(roundId);
-      const slot = this.forYouPanelSlots.get(key);
-      if (!slot) return;
-      slot.remove();
-      this.forYouPanelSlots.delete(key);
     },
     forYouHolderNode() {
       if (!this.forYouHolder) {
@@ -881,58 +853,9 @@
         this.reproject('nsteps');
       }
     },
-    notePanelToggle(kind, btn) {
-      if (!this.alive || !btn.closest) return;
-      const wrap = btn.closest('.turn-wrap');
-      if (!wrap || !wrap.dataset.turnKey) return;
-      const sep = btn.closest('.separator-line');
-      const open = Boolean(
-        sep && sep.nextElementSibling && sep.nextElementSibling.classList.contains(kind.panelClass));
-      const openPanels = this.state(wrap.dataset.turnKey).openPanels;
-      if (open) openPanels.add(kind.panelClass);
-      else openPanels.delete(kind.panelClass);
-    },
   });
   for (const d of Object.values(methods)) d.enumerable = false;
   Object.defineProperties(TurnEngine.prototype, methods);
-  // ---------------------------------------------------------------------------
-  // Separator panels: a package's panel that opens right after a turn's
-  // separator line. A package registers its kind ({panelClass, toggleSelector,
-  // toggle(btn, sessionId, eventIndex)}) when its script loads. It opens and
-  // closes the panel through the tracked toggle it gets back. After the toggle
-  // runs, the active engine records the panel's open state, and it reopens the
-  // panel when the turn re-materializes.
-  // ---------------------------------------------------------------------------
-  function registerSeparatorPanel(kind) {
-    if (!kind || !kind.panelClass || !kind.toggleSelector || typeof kind.toggle !== 'function') {
-      throw new Error('Invalid separator panel registration');
-    }
-    if (separatorPanels.some((known) => known.panelClass === kind.panelClass)) {
-      throw new Error('Duplicate separator panel: ' + kind.panelClass);
-    }
-    separatorPanels.push(kind);
-    return function togglePanelTracked(btn, sessionId, eventIndex) {
-      const result = kind.toggle.apply(this, arguments);
-      const container = document.getElementById('messages');
-      const engine = activeEngines().get(container);
-      if (engine) engine.notePanelToggle(kind, btn);
-      return result;
-    };
-  }
-  Chat.registerSeparatorPanel = registerSeparatorPanel;
-
-  // The For-you panel slot (TurnEngine.forYouPanelSlot): a package's panel
-  // toggle reaches the active engine's slot cache through these two calls. No
-  // mounted engine means no list to place a slot in, so the slot is null.
-  Chat.forYouPanelSlot = function(replyNode, roundId) {
-    const engine = activeEngines().get(document.getElementById('messages'));
-    return engine ? engine.forYouPanelSlot(replyNode, roundId) : null;
-  };
-  Chat.dropForYouPanelSlot = function(roundId) {
-    const engine = activeEngines().get(document.getElementById('messages'));
-    if (engine) engine.dropForYouPanelSlot(roundId);
-  };
-
   // The For-you rules (chat/for-you.js) register once when that script loads.
   // The projection reads them from here, so this file names no later file.
   function registerForYouRules(rules) {

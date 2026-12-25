@@ -396,10 +396,8 @@ const EXCEPTIONS = [
   ...byFile('web/features/diff_view/templates/diff.html', [
     ['<span>Loading files…</span>', PROSE_REASON],
   ]),
-  ...byFile('web/features/explain/static/explain.js', [
-    ['"explain-body text-slate-500 text-xs">Loading explanation…</div>\';', PROSE_REASON],
-    ['if (pending) return \'Explaining with \' + escapeHtml(label) + \'…\';', PROSE_REASON],
-    ['div class="text-slate-500 text-xs">Generating explanation…</div>\';', PROSE_REASON],
+  ...byFile('web/features/side_question/static/side-question.js', [
+    ['working.append(el(\'span\', \'\', \'Working…\'), button(\'Stop\', () => running.controller.abort()));', PROSE_REASON],
   ]),
   ...byFile('web/features/slack_auto_reply/templates/slack_auto_reply.html', [
     ['setResult(row, \'Posting the sentence to Slack…\', false);', PROSE_REASON],

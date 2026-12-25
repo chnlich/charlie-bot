@@ -165,9 +165,8 @@
     };
   }
 
-  // The registries the engine and the page scripts share. Each keeps its state in one object or const array, so every
-  // part of the engine reads the same value. The register functions below write them.
-  const separatorPanels = [];
+  // The registry the engine and the page scripts share: one object, so every part of the engine reads the same value.
+  // The register functions below write it.
   const registered = {forYouRules: null, projectionCheck: null, newSince: null, olderSeek: null};
   class TurnEngine {
     constructor(container, sessionId, view) {
@@ -184,11 +183,6 @@
       // streaming output off the list.
       this.forYouEmpty = null;
       this.forYouHolder = null;
-      // The For-you panel slots (one block container per round, holding an
-      // open separator panel below the round's last reply), keyed by the
-      // round id. A slot exists while its panel is open. The cache is what
-      // keeps the panel across a view switch.
-      this.forYouPanelSlots = new Map();
       // The For-you rows before the first screen (the bootstrap's older_for_you), oldest first. They sit outside
       // `entries`: Everything projects the store alone, so these rows never show there. For you shows them above the
       // store's rows until an older page brings the same message into the store (prependMessages). A head reply
@@ -311,7 +305,7 @@
     state(key) {
       let state = this.registry.get(key);
       if (!state) {
-        state = {override: null, nStepsExpanded: false, openPanels: new Set()};
+        state = {override: null, nStepsExpanded: false};
         this.registry.set(key, state);
       }
       return state;
@@ -554,22 +548,8 @@
       if (seg.rowSpec.foldCount > 0 && this.effectiveNStepsExpanded(seg)) {
         wrap.querySelectorAll('.turn-fold-bar').forEach((bar) => Chat.setTurnFoldExpanded(bar, true));
       }
-      this.restoreSeparatorPanels(seg);
       this.stats.segmentMaterializations++;
       return wrap;
-    }
-
-    restoreSeparatorPanels(seg) {
-      const state = this.registry.get(seg.key);
-      if (!state || !state.openPanels.size) return;
-      const eventIndex = seg.separatorEntry.msg.event_index;
-      if (eventIndex == null) throw new Error('panel-open turn without separator event_index');
-      separatorPanels.forEach((kind) => {
-        if (!state.openPanels.has(kind.panelClass)) return;
-        const btn = seg.separatorEntry.node.querySelector(kind.toggleSelector);
-        if (!btn) throw new Error(kind.toggleSelector + ' button missing on separator');
-        kind.toggle(btn, this.sessionId, eventIndex);
-      });
     }
 
     buildPlaceholder(seg) {
@@ -642,6 +622,6 @@
 
   Chat.turnEngineParts = {
     SCROLL_QUIET_MS, VIEW_FOR_YOU, WINDOW_MARGIN_SCREENS, MAX_WINDOW_TURNS, registered, activeEngines,
-    VIEW_EVERYTHING, setChildren, isStable, separatorPanels, supportsTurnEngine, TurnEngine
+    VIEW_EVERYTHING, setChildren, isStable, supportsTurnEngine, TurnEngine
   };
 })();

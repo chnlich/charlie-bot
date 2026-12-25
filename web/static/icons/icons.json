@@ -38,7 +38,7 @@
   "attachment": { "lucide": "paperclip" },
   "voice": { "lucide": "mic" },
   "open": { "lucide": "arrow-up-right" },
-  "explain": { "lucide": "lightbulb" },
+  "side-question": { "lucide": "message-circle-question-mark" },
   "resize": { "lucide": "grip-horizontal" },
   "more": { "lucide": "ellipsis" },
   "send": { "lucide": "arrow-up" },

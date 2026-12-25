@@ -40,7 +40,9 @@ use crate::run_support::{
   extra_flags_of, read_stderr_tail, route_resume_session, stream_event_channel,
   subprocess_buffer_bytes,
 };
+use live_record::LiveRecord;
 
+mod live_record;
 mod turn_launch;
 mod watchdog;
 use crate::spawner_backends;
@@ -540,6 +542,7 @@ fn turn_context_state(
 
 struct TurnProcess<'a> {
   item: &'a mut WorkItem,
+  live: LiveRecord,
   /// The prompt of this run's processes that no relay replaces: the turn-end continuation, else the run's own prompt.
   continuation: Option<String>,
   features: Arc<FeatureContext>,
@@ -610,11 +613,16 @@ impl TurnProcess<'_> {
     if let Some(notice) = self.notices.as_mut().and_then(|detector| detector.observe(&event)) {
       (self.item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
     }
+    self.live.observe(&event);
     let mut cc_session_id =
       self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
+    let known = cc_session_id.is_some();
     handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id)
       .await?;
     *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
+    if !known {
+      self.live.record();
+    }
     Ok(())
   }
 
@@ -686,6 +694,8 @@ impl RunProcess for TurnProcess<'_> {
             launch,
           );
         }
+        self.live.account_label = launch.account_label.clone();
+        self.live.record();
         let (extra_flags, resume_session_id) =
           build_extra_flags(&self.features, &self.option, launch, self.item)?;
         let mut launch_args = LaunchArgs {
@@ -979,8 +989,10 @@ pub(crate) async fn run_cc(
   let cancelled = Arc::new(Mutex::new(None));
   let relay_count = Arc::new(AtomicUsize::new(0));
   let session_id = metadata.id.clone();
+  let live = LiveRecord::new(&tracking, item, &option, &cc_session_id)?;
   let mut process = TurnProcess {
     item,
+    live,
     continuation,
     features: Arc::clone(&features),
     option: option.clone(),
@@ -1223,6 +1235,8 @@ pub(crate) async fn resume_cc(
     &log_dir,
     subprocess_buffer_bytes(&cfg)?,
   );
+  let live_record = Arc::new(LiveRecord::new(&tracking, item, &option, &callback_cc_session_id)?);
+  live_record.record();
   let resume_meta = metadata.clone();
   let resume_run_id = item.task_run.run_id.clone();
   let resume_silence = watchdog::resumed_turn_watch_for_manager(
@@ -1323,6 +1337,7 @@ pub(crate) async fn resume_cc(
     translate_stream(raw)
   };
   let mut handle_follow_event = move |event| {
+    let live = Arc::clone(&live_record);
     let tracker = Arc::clone(&stream_tracker);
     let callbacks = stream_callbacks.clone();
     let features = Arc::clone(&stream_features);
@@ -1357,12 +1372,14 @@ pub(crate) async fn resume_cc(
         &event,
       )
       .map_err(|error| std::io::Error::other(error.to_string()))?;
+      live.observe(&event);
       let mut cc_session_id_value =
         cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
       handle_event(&features, &callbacks, &session_id, event.clone(), &mut cc_session_id_value)
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
       *cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id_value;
+      live.record();
       events.lock().expect("resume event mutex is not poisoned").push(event);
       if input_fifo && handler_state.as_ref().is_some_and(|state| state.turn_status().is_some()) {
         handler_stopped_after_turn.store(true, Ordering::Release);
@@ -1541,12 +1558,14 @@ pub(crate) async fn resume_cc(
       };
       let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
       let env = build_master_env(item);
+      let live = LiveRecord::new(&tracking, item, &option, &callback_cc_session_id)?;
       let mut survivor = SurvivorProcess {
         observed: stream_events.lock().expect("resume event mutex is not poisoned").clone(),
         exit_code,
         stderr: stderr.clone(),
         turn: TurnProcess {
           item: &mut *item,
+          live,
           // A re-attached turn's relays carry the run's own prompt, never a turn-end continuation.
           continuation: None,
           features: Arc::clone(&features),
@@ -1687,10 +1706,11 @@ pub(crate) async fn resume_cc(
 }
 
 #[cfg(test)]
+mod side_fork_tests;
+#[cfg(test)]
 mod turn_launch_tests;
 #[cfg(test)]
 mod unresolved_turn_tests;
-
 #[cfg(test)]
 mod tests {
   use charliebot_backends::drivers::claude_code::claude_accounts;

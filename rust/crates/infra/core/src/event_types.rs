@@ -80,7 +80,7 @@ pub const MESSAGE_CONTENT_STREAMED: &str = "content_streamed";
 /// last text, so a reader can tell each finished answer of a turn that holds several.
 pub const ANSWER: &str = "answer";
 /// An event's ordinal in its session's event log: the message view and the stream frames carry it, and the fork and
-/// explain requests name the event they act on with it.
+/// requests name the event they act on with it.
 pub const EVENT_INDEX: &str = "event_index";
 pub const MASTER_DONE: &str = "master_done";
 pub const ASSISTANT_ERROR: &str = "assistant_error";

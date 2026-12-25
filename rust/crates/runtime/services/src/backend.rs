@@ -15,8 +15,9 @@ pub use crate::hooks::{
   LaunchWatch, LoginRecord, OptionModel, ReadingLimitsFn, ReattachHold, RecordAccountFn,
   RemoteLaunch, ResumeStyle, RetryAfter, ReviewImageReads, RunningTurnsFn, RuntimeHooks,
   ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs, ServeTurnResult,
-  SessionContextStateFn, Translate, TransportKind, UsageResolver, UsageResolverConstructor,
-  UsageResolverHost, ViewImageReader, WorkerIdleArmContext,
+  SessionContextStateFn, SideAnswer, SideCommand, SideFork, SideForkRequest, SideRefusal,
+  SideUsage, Translate, TransportKind, UsageResolver, UsageResolverConstructor, UsageResolverHost,
+  ViewImageReader, WorkerIdleArmContext,
 };
 pub use crate::member_failure::MemberFailure;
 use crate::midturn_delivery::DeliveryState;

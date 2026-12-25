@@ -1,0 +1,200 @@
+//! The side question fork of a Claude Code conversation: the resumed session's own launch, forked, unsaved and
+//! read-only, so it reads the conversation's prompt cache and leaves the conversation alone.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, bail};
+use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::config::BackendOption;
+use charliebot_core::event_types::IS_ERROR;
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::list_price::{self, TokenCounts};
+use charliebot_core::run_token::RUN_TOKEN_ENV;
+use charliebot_services::backend::{
+  SideAnswer, SideCommand, SideFork, SideForkRequest, SideRefusal, SideUsage,
+};
+use charliebot_services::usage::cache_write_1h_split;
+use charliebot_store::run_records::RunKind;
+use serde_json::{Map, Value, json};
+
+use super::claude_idle_run::{self, IdleProcessIdentity};
+use super::{claude_accounts, claude_compaction, login_dirs, options};
+
+/// The flags that make the resumed conversation a side fork: a new conversation id, and no transcript of its own.
+const FORK_FLAGS: [&str; 2] = ["--fork-session", "--no-session-persistence"];
+
+/// The `PreToolUse` command of a side fork: it lets `Read` through and denies every other tool. A command that fails
+/// for any reason exits 2, which Claude Code reads as a denial.
+pub const READ_ONLY_GUARD_COMMAND: &str = "charliebot read-only-guard || exit 2";
+
+pub struct ClaudeSideFork;
+
+impl SideFork for ClaudeSideFork {
+  fn command(
+    &self,
+    request: SideForkRequest<'_>,
+  ) -> anyhow::Result<Result<SideCommand, SideRefusal>> {
+    if claude_compaction::cache_expired(request.last_request_at, None) {
+      return Ok(Err(SideRefusal::CacheExpired));
+    }
+    // A login pool holds each conversation in one login's directory. A home without a pool uses the CLI's own.
+    let account = claude_accounts::account_by_label(request.cfg, request.account_label)?;
+    let transcript_dir = match &account {
+      Some(account) => account.config_dir.clone().into(),
+      None if request.cfg.accounts.claude.is_empty() => login_dirs::claude_config_dir()?,
+      None => return Ok(Err(SideRefusal::NoConversation)),
+    };
+    if claude_accounts::transcript_matches(&transcript_dir, request.native_id)?.is_empty() {
+      return Ok(Err(SideRefusal::NoConversation));
+    }
+    let account =
+      account.unwrap_or_else(|| ClaudeAccount { label: String::new(), config_dir: String::new() });
+    let identity = IdleProcessIdentity {
+      session_id: request.session_id.to_string(),
+      cc_session_id: request.native_id.to_string(),
+      run_kind: RunKind::ManagerTurn,
+    };
+    // The variables a manager turn's environment carries that the launch builder does not add.
+    let mut base_env = request.base_env.clone();
+    let home = request.cfg.charliebot_home.to_string_lossy().into_owned();
+    base_env.insert("GIT_CEILING_DIRECTORIES".to_string(), home.clone());
+    base_env.insert(CHARLIEBOT_HOME_ENV.to_string(), home);
+    let (mut argv, mut env) = claude_idle_run::build_idle_process(
+      request.registry,
+      request.cfg,
+      request.option,
+      &account,
+      identity,
+      &base_env,
+    )?;
+    env.remove(RUN_TOKEN_ENV);
+    env.remove(charliebot_core::cgroup::SESSION_CGROUP_ENV);
+    deny_all_but_read(&mut argv)?;
+    argv.extend(FORK_FLAGS.map(str::to_string));
+    Ok(Ok(SideCommand { argv, env }))
+  }
+
+  fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>> {
+    options::account(&option.type_fields).map_err(anyhow::Error::msg)
+  }
+
+  fn answer(&self, stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {
+    parse_answer(stdout, model)
+  }
+}
+
+/// Replaces the `--settings` object's `PreToolUse` hooks with the read-only guard. `disableAllHooks` is set false so a
+/// user or project setting cannot switch the guard off.
+fn deny_all_but_read(argv: &mut [String]) -> anyhow::Result<()> {
+  let index = argv.iter().position(|value| value == "--settings").context("no --settings flag")?;
+  let value = argv.get_mut(index + 1).context("--settings has no value")?;
+  let mut settings: Map<String, Value> = serde_json::from_str(value)?;
+  settings.insert("disableAllHooks".to_string(), Value::Bool(false));
+  let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
+  hooks.as_object_mut().context("the hook settings are not an object")?.insert(
+    PRE_TOOL_USE_HOOK_EVENT.to_string(),
+    json!([{"matcher": "*", "hooks": [{"type": "command", "command": READ_ONLY_GUARD_COMMAND}]}]),
+  );
+  *value = Value::Object(settings).to_string();
+  Ok(())
+}
+
+/// The token counts of one request's `usage` object.
+fn request_counts(usage: &Map<String, Value>) -> anyhow::Result<TokenCounts> {
+  let count = |name: &str| usage.get(name).and_then(Value::as_i64).unwrap_or(0);
+  let cache_write = count("cache_creation_input_tokens");
+  // Claude Code writes the one-hour cache; a usage object without the split is priced that way.
+  let cache_write_1h =
+    cache_write_1h_split(usage, cache_write, "side question")?.unwrap_or(cache_write);
+  Ok(TokenCounts {
+    input: count("input_tokens") as f64,
+    cache_read: count("cache_read_input_tokens") as f64,
+    cache_write: cache_write as f64,
+    cache_write_1h: cache_write_1h as f64,
+    output: count("output_tokens") as f64,
+  })
+}
+
+/// Reads the answer, the usage of each request and the final output count from the stream-json output.
+fn parse_answer(stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {
+  let mut requests: HashMap<String, TokenCounts> = HashMap::new();
+  let mut order = Vec::new();
+  let mut result = None;
+  for line in stdout.lines() {
+    let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+    match event["type"].as_str() {
+      Some("assistant") => {
+        let message = &event["message"];
+        if let (Some(id), Some(usage)) = (message["id"].as_str(), message["usage"].as_object()) {
+          if !requests.contains_key(id) {
+            order.push(id.to_string());
+          }
+          requests.insert(id.to_string(), request_counts(usage)?);
+        }
+      }
+      Some("result") => result = Some(event),
+      _ => {}
+    }
+  }
+  let result = result.context("the Claude process ended without a result")?;
+  let answer = result["result"].as_str().unwrap_or_default().to_string();
+  if result[IS_ERROR].as_bool() == Some(true) || answer.is_empty() {
+    bail!("Claude could not answer: {}", if answer.is_empty() { "no text" } else { &answer });
+  }
+  let mut usage = SideUsage::default();
+  for counts in requests.values() {
+    usage.cache_read += counts.cache_read as u64;
+    usage.cache_write += counts.cache_write as u64;
+    usage.input += counts.input as u64;
+  }
+  // An assistant event's output count is the one at the start of its request; the result's is the whole call's.
+  usage.output = result["usage"]["output_tokens"].as_u64().context("the result has no output")?;
+  let counts = order.iter().map(|id| requests[id]).collect::<Vec<_>>();
+  let cost_usd = price(model, &counts, usage.output as f64)?;
+  Ok(SideAnswer { answer, usage, cost_usd })
+}
+
+/// The list price of the call: each request at its own tier, with the call's output priced at the last one's.
+fn price(model: &str, requests: &[TokenCounts], output: f64) -> anyhow::Result<Option<f64>> {
+  let Some(row) = list_price::lookup(model) else { return Ok(None) };
+  let mut total = 0.0;
+  for request in requests {
+    total += row.usd(TokenCounts { output: 0.0, ..*request })?;
+  }
+  if let Some(last) = requests.last() {
+    total +=
+      row.usd(TokenCounts { output, ..*last })? - row.usd(TokenCounts { output: 0.0, ..*last })?;
+  }
+  Ok(Some(total))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn the_answer_sums_each_request_once_and_takes_the_result_output() {
+    let line = |id: &str, read: u64| {
+      json!({"type": "assistant", "message": {"id": id, "usage": {
+        "input_tokens": 2, "cache_read_input_tokens": read, "cache_creation_input_tokens": 10,
+        "output_tokens": 1}}})
+      .to_string()
+    };
+    let result = json!({"type": "result", "result": "hi", "usage": {"output_tokens": 40}});
+    let stdout = [line("a", 100), line("a", 100), line("b", 200), result.to_string()].join("\n");
+
+    let parsed = parse_answer(&stdout, "no-such-model").unwrap();
+
+    assert_eq!(parsed.answer, "hi");
+    assert_eq!(parsed.usage, SideUsage { cache_read: 300, cache_write: 20, input: 4, output: 40 });
+    assert_eq!(parsed.cost_usd, None);
+  }
+
+  #[test]
+  fn a_process_without_a_result_or_with_an_error_result_is_an_error() {
+    assert!(parse_answer("", "m").is_err());
+    let error = json!({"type": "result", "is_error": true, "result": "limit", "usage": {}});
+    assert!(parse_answer(&error.to_string(), "m").is_err());
+  }
+}

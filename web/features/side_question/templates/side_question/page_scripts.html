@@ -1,0 +1,12 @@
+{#- Side question: the "Ask aside" button and the button beside a selection are side-question-open.js, included inline so
+    the page paints them with its first render. The pane's script and style load at the first use. -#}
+<style>
+  #ask-aside, #ask-aside-selection { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    border: 1px solid #475569; color: #cbd5e1; background: transparent; }
+  #ask-aside { margin-left: auto; align-self: center; flex: none; font-size: 12px; padding: 4px 10px; border-radius: 6px; }
+  #ask-aside-selection { position: fixed; z-index: 60; font-size: 13px; padding: 7px 12px; border-radius: 8px;
+    border-color: #64748b; background: #1e293b; color: #f1f5f9; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+  #ask-aside.hidden, #ask-aside-selection.hidden { display: none; }
+</style>
+<script>const SIDE_QUESTION_OPTIONS = {{ side_question_options()|tojson }};</script>
+<script>{% include 'side_question/side-question-open.js' %}</script>

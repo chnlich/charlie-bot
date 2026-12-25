@@ -2,6 +2,7 @@
 //! for host logins and scheduled rounds, and the home-card and prompt-source types.
 
 use crate::child_env::Env;
+use crate::hooks::RuntimeHooks;
 use crate::member_failure::MemberFailure;
 use crate::midturn_delivery::{DeliveryState, ExitedProbe};
 use crate::route_claims::RouteClaims;
@@ -594,6 +595,64 @@ pub struct Launch {
   pub login_record: Option<LoginRecord>,
   /// Lifecycle-private state, such as a relay count. The runtime does not read it.
   pub private: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+/// The session conversation that a side question forks: the option and login that the conversation's run uses, so the
+/// fork sends the same cached prefix.
+pub struct SideForkRequest<'a> {
+  pub registry: Arc<RuntimeHooks>,
+  pub cfg: &'a CharlieBotConfig,
+  pub option: &'a BackendOption,
+  pub account_label: Option<&'a str>,
+  pub session_id: &'a str,
+  /// The backend's own id of the conversation.
+  pub native_id: &'a str,
+  pub base_env: &'a Env,
+  /// The time of the session's last model request, which dates the conversation's prompt cache.
+  pub last_request_at: Option<UtcDateTime>,
+}
+
+/// Why a conversation cannot be forked without paying for its whole prompt again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideRefusal {
+  NoConversation,
+  CacheExpired,
+}
+
+/// The process of one side question. The question goes to its stdin.
+pub struct SideCommand {
+  pub argv: Vec<String>,
+  pub env: Env,
+}
+
+/// The token counts of one side question, summed over its requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SideUsage {
+  pub cache_read: u64,
+  pub cache_write: u64,
+  pub input: u64,
+  pub output: u64,
+}
+
+#[derive(Debug)]
+pub struct SideAnswer {
+  pub answer: String,
+  pub usage: SideUsage,
+  /// The list price of the call, or `None` for a model without one.
+  pub cost_usd: Option<f64>,
+}
+
+/// One backend's fork of a live conversation: it reads and changes nothing, and leaves the conversation as it was.
+pub trait SideFork: Send + Sync {
+  /// The fork process, or the reason there is none.
+  fn command(
+    &self,
+    request: SideForkRequest<'_>,
+  ) -> anyhow::Result<Result<SideCommand, SideRefusal>>;
+  /// The login `option` pins its conversations to, or `None` when it runs on whichever login holds them.
+  fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>>;
+  /// The answer in the finished process's stdout.
+  fn answer(&self, stdout: &str, model: &str) -> anyhow::Result<SideAnswer>;
 }
 
 /// Folds one process's events and exit into the decision to start a next process.

@@ -25,6 +25,7 @@ pub mod memory;
 pub mod preflight_charlie_code;
 pub mod push_guard;
 pub mod read_budget;
+pub mod read_only_guard;
 pub mod release_helper;
 pub mod remaining_reminder;
 pub mod request_body;

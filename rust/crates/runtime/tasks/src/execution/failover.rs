@@ -418,7 +418,9 @@ impl TaskExecutionAdapter {
       run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
     let backend = match &route {
       Route::Own(None) if failed_on_own => return Ok(false),
-      Route::Own(None) => Some(spawner_backends::session_current_member(&cfg, meta)?),
+      Route::Own(None) => {
+        Some(spawner_backends::resolve_session_default_backend_model(&cfg, meta)?.0)
+      }
       Route::Own(Some(own)) if run.backend.as_ref() == Some(&own.member) => return Ok(false),
       Route::Own(Some(own)) => Some(own.member.clone()),
       Route::Fallback(fallback) => Some(fallback.member.clone()),

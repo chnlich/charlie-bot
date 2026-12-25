@@ -6,6 +6,7 @@ mod append_sync;
 mod archive_cursor;
 mod archive_recycle;
 mod archive_write;
+mod backend_switch;
 mod boot_lifecycle;
 pub mod boot_proof;
 mod chat_event_type;

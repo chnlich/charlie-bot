@@ -524,7 +524,7 @@ async fn run_delegation(
     // A verify leaves out the model the session runs on now. A pool id stays eligible, and its selected member leaves
     // that same model out.
     let avoided = if request.task_type == TaskType::Verify {
-      match crate::spawner_backends::session_current_member(&cfg, &session_meta) {
+      match crate::spawner_backends::session_current_member(&cfg, &features.store, &session_meta) {
         Ok(member) => Some(member),
         Err(error) => {
           return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() }));

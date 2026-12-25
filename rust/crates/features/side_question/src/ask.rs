@@ -117,7 +117,8 @@ fn conversation(
     };
     return Ok(Ok((conversation, option)));
   }
-  let (backend_id, _) = spawner_backends::resolve_session_default_backend_model(cfg, meta)?;
+  let (backend_id, _) =
+    spawner_backends::current_turn_backend_model(cfg, &tasks.features.store, meta)?;
   let Some(current) = cfg.get_backend_option(&backend_id).cloned() else {
     return Ok(Err(Refusal::NotSupported));
   };

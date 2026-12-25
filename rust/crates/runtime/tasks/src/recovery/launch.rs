@@ -1,7 +1,5 @@
-//! The launch steps of a boot pass. The walk leaves them for the port: once the port is open, the
-//! report recipients that no node pass covers are scanned, then each node drains its dead runs,
-//! replays the follow-ups its crash window lost, delivers its pending close reports and launches
-//! its pending inputs.
+//! Once the port opens, drain every unseen exit before replaying any history. Nodes with inputs
+//! or queued runs then take their own launch steps first. Other nodes replay last.
 //!
 //! Each step consumes its work under the control lock or applies it under a stable id, so a launch
 //! that a live message for the same session already served lands nothing twice. The pass writes its
@@ -125,17 +123,54 @@ pub(crate) async fn run(
   // The launches start once the port is open, so the time since the walk ended is the wait for the
   // port.
   let port_wait = walk_done.elapsed();
-  // The report checks of the launches read the recipients' seals, so the scans come before the
-  // first node.
+  let launch_started = Instant::now();
+  let mut launch_steps = StepTotals::default();
+  let launch_nodes = launches.len();
+  let mut ready = Vec::with_capacity(launch_nodes);
+  for launch in launches {
+    if stop.is_cancelled() {
+      return Ok(counters);
+    }
+    if !launch.dead_runs.is_empty() {
+      let mut timer = NodePassTimer::start(&features.store, launch.session_id.clone());
+      let result = charliebot_store::hold_tree_index_age(drain_runs(
+        adapter,
+        &launch.session_id,
+        &launch.dead_runs,
+        &mut counters,
+        &mut timer.steps,
+      ))
+      .await;
+      launch_steps.add(&timer.steps);
+      if let Err(error) = result {
+        record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?;
+        continue;
+      }
+    }
+    ready.push(launch);
+  }
+  if stop.is_cancelled() {
+    return Ok(counters);
+  }
+  // Seal report recipients after drains, which can themselves deliver child reports.
   let recipient_started = Instant::now();
   let Some(recipient_scans) = scan_recipients(&features, recipients, &stop).await? else {
     return Ok(counters);
   };
   let recipient_scan_ms = recipient_started.elapsed().as_millis() as u64;
-  let launch_started = Instant::now();
-  let mut launch_steps = StepTotals::default();
-  let launch_nodes = launches.len();
-  for launch in launches {
+  let mut history = Vec::new();
+  let mut waiting = Vec::new();
+  for launch in ready {
+    if stop.is_cancelled() {
+      return Ok(counters);
+    }
+    match has_waiting_work(adapter, &launch.session_id) {
+      Ok(true) => waiting.push(launch),
+      Ok(false) => history.push(launch),
+      Err(error) => record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?,
+    }
+  }
+  for launch in waiting.into_iter().chain(history) {
     if stop.is_cancelled() {
       return Ok(counters);
     }
@@ -150,7 +185,6 @@ pub(crate) async fn run(
       &launch.session_id,
       &mut counters,
       launch.completed_before,
-      &launch.dead_runs,
       &mut timer.steps,
     ))
     .await;
@@ -222,23 +256,56 @@ pub(crate) fn log_pass_done(
   );
 }
 
-/// The launch steps of one node pass: the dead runs drain first, so the run records read after them
-/// show the drained outcomes; then the terminal runs replay the follow-ups their crash window lost,
-/// the pending close reports deliver, the pending inputs launch and the awaited held runs restart.
-/// The run records are read when the launch starts, so it sees what live traffic wrote after the
-/// walk.
+/// Classify after drains so a manager's receipts and a child's report count. This is only a
+/// scheduling hint. Dispatch reads the inputs again under its usual claim protocol.
+fn has_waiting_work(adapter: &TaskExecutionAdapter, session_id: &str) -> anyhow::Result<bool> {
+  let store = &adapter.features.store;
+  let facts = store.node_state(session_id)?;
+  if facts.task_state()? != "open" {
+    return Ok(false);
+  }
+  let _lists = store.hold_session_run_lists(session_id);
+  if !adapter.dispatch.pending_inputs(session_id)?.is_empty() {
+    return Ok(true);
+  }
+  for run in store.list_run_records_sync(session_id)? {
+    if run.pid.is_none()
+      && !facts.runs.stop_requested(&run.id, None)
+      && facts.runs.terminal_outcome(&run.id)?.is_none()
+    {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
+pub(super) async fn drain_runs(
+  adapter: &TaskExecutionAdapter,
+  session_id: &str,
+  dead_runs: &[String],
+  counters: &mut PassCounters,
+  steps: &mut PassSteps<'_>,
+) -> anyhow::Result<()> {
+  for run_id in dead_runs {
+    if adapter.features.services.startup_stop.is_cancelled() {
+      break;
+    }
+    drain_dead_run(adapter, session_id, run_id, counters, steps).await?;
+  }
+  Ok(())
+}
+
+/// Replay before dispatch on this node. Manager replay restores receipts and checks the newest
+/// turn for close requests. Worker replay can schedule a review or retry, and sequence controllers
+/// recover queued runs before held-run adoption.
 pub(crate) async fn reconcile_node_launch(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
   session_id: &str,
   counters: &mut PassCounters,
   completed_before: Option<UtcDateTime>,
-  dead_runs: &[String],
   steps: &mut PassSteps<'_>,
 ) -> anyhow::Result<()> {
-  for run_id in dead_runs {
-    drain_dead_run(adapter, session_id, run_id, counters, steps).await?;
-  }
   let run_records = features.store.list_run_records_sync(session_id)?;
   steps.end("list_run_records");
   // The replay takes the startup stop, so a stop request ends it.
@@ -253,6 +320,9 @@ pub(crate) async fn reconcile_node_launch(
   )
   .await?;
   steps.end("replay_followups");
+  if features.services.startup_stop.is_cancelled() {
+    return Ok(());
+  }
   adapter.dispatch.recover_pending_reports(session_id).await?;
   steps.end("recover_pending_reports");
   adapter.dispatch.dispatch_pending(session_id).await?;

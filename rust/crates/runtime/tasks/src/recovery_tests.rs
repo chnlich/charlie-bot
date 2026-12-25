@@ -2161,9 +2161,8 @@ async fn a_boot_pass_serves_an_aged_tree_index_without_rebuilding_it() -> anyhow
   Ok(())
 }
 
-/// A dispatch executor that claims nothing and records each launch it is asked for. With
-/// `stop_on_launch`, its first launch also requests the stop, so the launches the boot makes after
-/// it are the ones the test forbids.
+/// Record launch requests. In the stop case, finish the batch before requesting shutdown so the
+/// next boot has a durable claim to observe.
 struct RecordingLaunches {
   features: Arc<FeatureContext>,
   stop_on_launch: bool,
@@ -2174,13 +2173,33 @@ impl crate::dispatch::DispatchExecutor for RecordingLaunches {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    pending_inputs: &'a [charliebot_store::ChatEvent],
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
     Box::pin(async move {
       self.launched.lock().expect("the launch record is not poisoned").push(session_id.to_string());
       if self.stop_on_launch {
+        let store = &self.features.store;
+        let guard = store.control_lock().await;
+        let record = RunRecord {
+          session_id: session_id.to_string(),
+          input_event_ids: pending_inputs
+            .iter()
+            .map(|event| event.get("id").unwrap().as_str().unwrap().to_string())
+            .collect(),
+          ..run("claimed", RunKind::ManagerTurn, None)
+        };
+        store.register_run_locked(&guard, session_id, record, None).await?;
+        store
+          .record_finish_locked(
+            &guard,
+            session_id,
+            "claimed",
+            RunOutcome::new(RunOutcomeKind::Success),
+          )
+          .await?;
         self.features.services.startup_stop.cancel();
+        return Ok(Some("claimed".to_string()));
       }
       Ok(None)
     })
@@ -2240,6 +2259,99 @@ async fn a_stop_during_the_launches_writes_no_marker_and_leaves_the_pass_open() 
     tasks.features.store.boot_lifecycle_pass_open(),
     "a stopped pass leaves its lifecycle pass open"
   );
+  Ok(())
+}
+
+#[tokio::test]
+async fn the_last_input_precedes_history_and_stays_claimed_across_a_stopped_pass()
+-> anyhow::Result<()> {
+  let (home, tasks) = startup_features().await;
+  let features = &tasks.features;
+  for index in 0..16 {
+    closed_worker_node(features, &format!("history-{index}"), 4).await;
+  }
+  let last =
+    synthetic_node(features, "waiting", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
+  tasks
+    .adapter
+    .dispatch
+    .admit_input(&last, charliebot_core::event_types::USER, "waiting", "user", json!({}))
+    .await?;
+  let recorder = Arc::new(RecordingLaunches {
+    features: Arc::clone(features),
+    stop_on_launch: true,
+    launched: Default::default(),
+  });
+  tasks.adapter.dispatch.set_executor(Some(recorder.clone()));
+  let PassEnd::Launch(mut tail) = walk_task_tree(features, &tasks.adapter).await? else {
+    anyhow::bail!("expected deferred launches");
+  };
+  tail.launches.sort_by_key(|node| node.session_id == last);
+  assert_eq!(tail.launches.len(), 17);
+  let stopped = launch::run(&tasks.adapter, tail).await?;
+  assert_eq!(stopped.followups, 0);
+  assert!(read_boot_recovery_marker(home.path())?.is_none());
+
+  let mut hooks = RuntimeHooks::new();
+  crate::test_support::empty_memory::register(&mut hooks)?;
+  let fresh = charliebot_services::test_home::features_over(home.path(), Arc::new(hooks));
+  let boot = crate::test_support::task_runtime_over(fresh);
+  boot.adapter.dispatch.set_executor(Some(recorder.clone()));
+  let completed = reconcile_task_tree(&boot.features, &boot.adapter).await?;
+  assert_eq!(completed.followups, 65);
+  assert!(read_boot_recovery_marker(home.path())?.is_some());
+  assert_eq!(*recorder.launched.lock().unwrap(), vec![last]);
+  Ok(())
+}
+
+/// The executor stops the pass at the waiting node. Any earlier history replay would already
+/// count, and a drain left in node order would never reach the manager behind it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn drains_and_held_runs_reach_the_waiting_batch_before_history() -> anyhow::Result<()> {
+  use crate::test_support::recovery_support::{Stack, synthetic_run};
+
+  let stack = Stack::start_with_cron_controller("exit 0").await?;
+  stack.write_access_key()?;
+  stack.dispatch.set_executor(None);
+  for index in 0..8 {
+    closed_worker_node(&stack.features, &format!("history-{index}"), 4).await;
+  }
+  let waiting = stack.node("waiting", None, TaskProfile::Manager, None).await?;
+  stack
+    .dispatch
+    .admit_input(&waiting.id, charliebot_core::event_types::USER, "waiting", "user", json!({}))
+    .await?;
+  stack
+    .register(RunRecord {
+      sequence_ref: Some(SequenceRef {
+        kind: "cron".into(),
+        owner_ref: "owner".into(),
+        position: 0,
+      }),
+      held_since: Some(UtcDateTime::now()),
+      ..synthetic_run(&waiting.id, "held", RunKind::Work)
+    })
+    .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  stack.queue_run(&manager.id, "dead", RunKind::ManagerTurn).await?;
+  stack.launch(&manager.id, "dead", UNUSED_PID, "1-424000").await?;
+  let recorder = Arc::new(RecordingLaunches {
+    features: Arc::clone(&stack.features),
+    stop_on_launch: true,
+    launched: Default::default(),
+  });
+  stack.dispatch.set_executor(Some(recorder.clone()));
+  let PassEnd::Launch(mut tail) = walk_task_tree(&stack.features, &stack.adapter).await? else {
+    anyhow::bail!("expected deferred launches");
+  };
+  tail.launches.sort_by_key(|node| (node.session_id == manager.id, node.session_id == waiting.id));
+  let stopped = launch::run(&stack.adapter, tail).await?;
+  assert_eq!(stopped.drained, 1);
+  assert_eq!(stopped.followups, 1, "only the waiting node's sequence controller ran");
+  assert_eq!(*recorder.launched.lock().unwrap(), vec![waiting.id.clone()]);
+  assert!(stack.adapter.held_runs().contains(&(waiting.id, "held".into())));
+  stack.wait_terminal(&manager.id, "dead").await?;
   Ok(())
 }
 

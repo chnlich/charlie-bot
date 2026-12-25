@@ -23,7 +23,8 @@ test('readHostState reads a ps output larger than the default 1 MiB buffer', () 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-state-test-'));
   const savedPath = process.env.PATH;
   try {
-    const output = PROCESS_LINE.repeat(Math.ceil(TWO_MIB / PROCESS_LINE.length)) + OWN_LINE + SERVE_LINE;
+    const output = PROCESS_LINE.repeat(Math.ceil(TWO_MIB / PROCESS_LINE.length))
+      + '170755      0     -1 [basename]\n' + OWN_LINE + SERVE_LINE;
     fs.writeFileSync(path.join(dir, 'ps-output.txt'), output);
     const stub = path.join(dir, 'ps');
     fs.writeFileSync(stub, '#!/bin/sh\ncat "${0%/*}/ps-output.txt"\n');

@@ -5,13 +5,17 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_cron::backup::RETENTION_ARGS;
 use charliebot_cron::backup::config::ResticSettings;
 use charliebot_cron::backup::restic_program;
+use charliebot_services::usage::{RecordKind, UsageRecord};
+use charliebot_usage_page::ledger::UsageLedger;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde_json::Value;
@@ -109,6 +113,59 @@ fn restic_command(settings: &ResticSettings) -> Command {
     .arg("--password-file")
     .arg(&settings.password_file);
   command
+}
+
+/// `git -C dir args` that must succeed; commits get a fixed identity from the environment.
+fn git(dir: &Path, args: &[&str]) -> Output {
+  const IDENTITY: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "backup-test"),
+    ("GIT_AUTHOR_EMAIL", "backup-test@example.com"),
+    ("GIT_COMMITTER_NAME", "backup-test"),
+    ("GIT_COMMITTER_EMAIL", "backup-test@example.com"),
+  ];
+  let output = charliebot_core::git::output(dir, args, IDENTITY).unwrap();
+  assert!(
+    output.status.success(),
+    "git {args:?} failed: {}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  output
+}
+
+/// One native usage record; `record_file` calls give each one a unique id and file so every call commits one usage
+/// row and one `captured_files` row together.
+fn usage_record(record_id: &str) -> UsageRecord {
+  UsageRecord {
+    record_id: record_id.to_string(),
+    kind: RecordKind::Native,
+    source: "src-a".to_string(),
+    model: "model-a".to_string(),
+    account: "acct-a".to_string(),
+    ts: "2026-01-10T08:00:00+00:00".to_string(),
+    in_fresh: 10,
+    cache_write: 2,
+    cache_write_1h: None,
+    cache_read: 3,
+    in_unsplit: 0,
+    output: 5,
+    sessions: vec!["sess-a".to_string()],
+  }
+}
+
+/// A ledger at `path` holding `count` committed files.
+fn seed_ledger(path: &Path, count: usize) -> UsageLedger {
+  let mut ledger = UsageLedger::open(path).unwrap();
+  for index in 0..count {
+    ledger
+      .record_file(
+        "host-a",
+        &format!("/logs/{index}.jsonl"),
+        &format!("sig-{index}"),
+        &[usage_record(&format!("rec-{index}"))],
+      )
+      .unwrap();
+  }
+  ledger
 }
 
 /// Every path under `root`, relative and sorted, so a case can assert that a failed run wrote nothing.
@@ -547,4 +604,234 @@ fn backup_waits_for_a_live_retention_run() {
   assert!(waited, "the backup finished while a live exclusive lock was held");
   result.unwrap();
   assert!(fixture.locks().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_memory_stores_git_history_round_trips_while_sessions_and_state_git_dirs_stay_out() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  let memory = home.join("memory");
+  fs::create_dir_all(memory.join("entries")).unwrap();
+  git(&memory, &["init"]);
+  fs::write(memory.join("entries/one.md"), "first\n").unwrap();
+  git(&memory, &["add", "."]);
+  git(&memory, &["-c", "commit.gpgsign=false", "commit", "-m", "first"]);
+  fs::write(memory.join("entries/two.md"), "second\n").unwrap();
+  git(&memory, &["add", "."]);
+  git(&memory, &["-c", "commit.gpgsign=false", "commit", "-m", "second"]);
+
+  // `.git` below sessions/ and state/ at any depth stays out; the proposal's pointer file may come in.
+  for git_dir in
+    [home.join("sessions/.git"), home.join("sessions/s1/.git"), home.join("state/deep/nested/.git")]
+  {
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+  }
+  fs::create_dir_all(home.join("memory-proposal")).unwrap();
+  fs::write(home.join("memory-proposal/.git"), "gitdir: ../memory/.git\n").unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+
+  let restored = target.join("memory");
+  let log = git(&restored, &["log", "--format=%s"]);
+  let subjects = String::from_utf8_lossy(&log.stdout);
+  assert!(subjects.contains("first") && subjects.contains("second"), "{subjects}");
+  git(&restored, &["fsck"]);
+  assert_eq!(fs::read_to_string(restored.join("entries/two.md")).unwrap(), "second\n");
+  assert!(!target.join("sessions/.git").exists());
+  assert!(!target.join("sessions/s1/.git").exists());
+  assert!(!target.join("state/deep/nested/.git").exists());
+  assert!(target.join("memory-proposal/.git").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_usage_ledger_rides_the_snapshot_as_one_consistent_copy() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  let ledger_path = home.join("usage").join("ledger.sqlite3");
+  let ledger = seed_ledger(&ledger_path, 100);
+
+  // A writer commits to the ledger all through the backup, the way the hourly usage job does, and a second
+  // connection checkpoints now and then so the live files churn the way they do on the host.
+  let stop = Arc::new(AtomicBool::new(false));
+  let writer_stop = Arc::clone(&stop);
+  let writer = thread::spawn(move || {
+    let mut ledger = ledger;
+    let checkpoint = rusqlite::Connection::open(&ledger_path).unwrap();
+    checkpoint.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut index = 1000usize;
+    let mut commits = 0usize;
+    while !writer_stop.load(Ordering::Relaxed) {
+      ledger
+        .record_file(
+          "host-a",
+          &format!("/logs/live-{index}.jsonl"),
+          &format!("live-sig-{index}"),
+          &[usage_record(&format!("live-{index}"))],
+        )
+        .unwrap();
+      index += 1;
+      commits += 1;
+      if commits.is_multiple_of(20) {
+        let _ = checkpoint.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+      }
+      thread::sleep(Duration::from_millis(1));
+    }
+    commits
+  });
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+  stop.store(true, Ordering::Relaxed);
+  let commits = writer.join().unwrap();
+  assert!(commits > 0, "the writer committed during the backup");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+
+  let usage_dir = target.join("usage");
+  assert!(usage_dir.join("ledger.sqlite3").is_file(), "the staged copy is adopted as the ledger");
+  assert!(
+    !usage_dir.join("ledger.backup.sqlite3").exists(),
+    "the staged name does not survive a restore"
+  );
+  for live in ["ledger.sqlite3-wal", "ledger.sqlite3-shm"] {
+    assert!(!usage_dir.join(live).exists(), "the live {live} is not in the snapshot");
+  }
+
+  let conn = rusqlite::Connection::open(usage_dir.join("ledger.sqlite3")).unwrap();
+  let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+  assert_eq!(integrity, "ok");
+  // Every committed file added one usage row and one captured_files row in the same transaction, so the two
+  // counts agree at every point in time; a copy taken while the files were written file by file can split them.
+  let usage_rows: i64 = conn.query_row("SELECT COUNT(*) FROM usage", [], |row| row.get(0)).unwrap();
+  let captured: i64 =
+    conn.query_row("SELECT COUNT(*) FROM captured_files", [], |row| row.get(0)).unwrap();
+  assert_eq!(usage_rows, captured);
+  assert!((100..=100 + commits as i64).contains(&usage_rows), "{usage_rows} rows");
+  drop(conn);
+
+  // The server's and `charliebot usage`'s own open path reads the restored ledger.
+  let mut opened = UsageLedger::open(usage_dir.join("ledger.sqlite3")).unwrap();
+  assert!(!opened.model_rows().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_stale_ledger_copy_is_replaced_before_the_snapshot() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  let ledger_path = home.join("usage").join("ledger.sqlite3");
+  let staged = home.join("usage").join("ledger.backup.sqlite3");
+
+  // What a killed earlier run leaves: a complete-looking copy that is not this ledger.
+  let mut stale = UsageLedger::open(&staged).unwrap();
+  stale
+    .record_file("host-a", "/logs/stale.jsonl", "stale-sig", &[usage_record("stale-0")])
+    .unwrap();
+  stale.close().unwrap();
+
+  let mut ledger = seed_ledger(&ledger_path, 3);
+  ledger
+    .record_file("host-a", "/logs/current.jsonl", "current-sig", &[usage_record("current-0")])
+    .unwrap();
+  ledger.close().unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+  assert!(!staged.exists(), "the staged copy is removed once the snapshot has read it");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+
+  let conn = rusqlite::Connection::open(target.join("usage").join("ledger.sqlite3")).unwrap();
+  let stale_rows: i64 = conn
+    .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'stale-0'", [], |row| row.get(0))
+    .unwrap();
+  let current_rows: i64 = conn
+    .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'current-0'", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(stale_rows, 0, "the stale copy must not ride the snapshot");
+  assert_eq!(current_rows, 1);
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_home_without_a_ledger_backs_up_without_one() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir_all(home.join("usage")).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  // A leftover staged file with no live ledger is removed, not snapshotted.
+  fs::write(home.join("usage").join("ledger.backup.sqlite3"), b"leftover").unwrap();
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+  assert!(!home.join("usage").join("ledger.backup.sqlite3").exists());
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("usage").join("ledger.sqlite3").exists());
+  assert!(!target.join("usage").join("ledger.backup.sqlite3").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_ledger_copy_failure_warns_and_the_rest_of_the_home_still_backs_up() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir_all(home.join("usage")).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  // A ledger file that is no database fails the copy.
+  fs::write(home.join("usage").join("ledger.sqlite3"), b"not a sqlite ledger").unwrap();
+
+  let report = fixture.settings.backup(&home).expect("the snapshot is still created");
+  assert!(
+    report.warnings.iter().any(|warning| warning.contains("usage ledger")),
+    "the result names the failed copy: {:?}",
+    report.warnings
+  );
+  assert!(!home.join("usage").join("ledger.backup.sqlite3").exists(), "no partial copy is left");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("usage").join("ledger.sqlite3").exists(), "no torn ledger is installed");
+  assert!(!target.join("usage").join("ledger.backup.sqlite3").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_damaged_memory_store_warns_and_the_home_still_backs_up() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  let memory = home.join("memory");
+  fs::create_dir_all(&memory).unwrap();
+  git(&memory, &["init"]);
+  // What an interrupted write can leave: git no longer takes the directory for a repository.
+  fs::write(memory.join(".git/HEAD"), "").unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+
+  let report = fixture.settings.backup(&home).expect("the snapshot is still created");
+  assert!(
+    report.warnings.iter().any(|warning| warning.contains("memory store")),
+    "the result names the unreadable history: {:?}",
+    report.warnings
+  );
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
 }

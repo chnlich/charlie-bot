@@ -112,7 +112,7 @@ roxmltree = "0.21"
 rustix = { version = "1", features = ["process"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rubato = "5"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled", "backup"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1", features = ["std"] }

@@ -306,6 +306,11 @@ pub fn cron_handlers_seen_path(home: &Path) -> PathBuf {
   state_dir(home).join(CRON_HANDLERS_SEEN_FILE_NAME)
 }
 
+/// The usage ledger of the profile home.
+pub fn default_ledger_path(charliebot_home: &Path) -> PathBuf {
+  charliebot_home.join("usage").join("ledger.sqlite3")
+}
+
 /// The memory store's root directory under the profile home.
 pub const MEMORY_DIR_NAME: &str = "memory";
 

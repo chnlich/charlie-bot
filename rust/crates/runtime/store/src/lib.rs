@@ -113,6 +113,7 @@ mod session_records_gen_tests;
 #[cfg(test)]
 mod session_take_over_tests;
 pub mod sidebar_state;
+pub mod sqlite_copy;
 mod status_facts;
 mod status_tree;
 mod store;

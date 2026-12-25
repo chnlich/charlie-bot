@@ -35,6 +35,10 @@ A spec's choices are precedent-checked while the spec is written, under Action B
 out with settled choices only. A task that explains, measures or reviews a deliverable starts once that deliverable
 exists, and names its URL, revision and path.
 
+The spec of a change that adds, redefines, reads or guards a kind of thing (cluster, model, login, channel, event type,
+state) lists each place outside its files, `$CHARLIEBOT_HOME` included, that lists or decides by such kinds, and whether
+the new case holds there.
+
 Cross-project work keeps one child session per project under a coordinating session that owns the shared design. Each project
 session settles its own questions with its approver.
 

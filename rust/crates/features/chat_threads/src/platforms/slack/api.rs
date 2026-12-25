@@ -526,4 +526,105 @@ mod tests {
       "the follow wake stays armed"
     );
   }
+
+  /// One agent run sends one request id for one text, whichever threads it names.
+  #[tokio::test]
+  async fn one_request_id_posts_once_in_each_thread_it_is_sent_to() {
+    const OTHER: &str = "1700000000.000200";
+    let home = Home::new();
+    let session = home.thread_session("two-threads", THREAD).await;
+    for thread in [THREAD, OTHER] {
+      home.listen_thread(&session.id, thread, Some(OTHER)).await;
+    }
+    let api = FakeApi::start(&[]).await;
+    api.set_thread_messages(
+      [THREAD, OTHER].map(|ts| json!({"user": "U_ALLOWED", "ts": ts, "text": "root"})).to_vec(),
+    );
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
+    let send = async |thread: &str| {
+      thread_entry::post_reply_to_thread(
+        &adapter,
+        &home.handles,
+        &session.id,
+        "the answer",
+        Some(thread),
+        Some("reply-run"),
+        None,
+        &[],
+        None,
+      )
+      .await
+      .unwrap()
+    };
+
+    send(THREAD).await;
+    let check = thread_entry::check_reply_to_thread(
+      &adapter,
+      &home.handles,
+      &session.id,
+      "the answer",
+      Some(OTHER),
+      Some("reply-run"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(check.get("posted"), None, "{check}");
+    assert_eq!(send(OTHER).await["posted"], true);
+    send(THREAD).await;
+
+    let threads: Vec<Value> = api.posts().iter().map(|post| post["thread_ts"].clone()).collect();
+    assert_eq!(threads, [json!(THREAD), json!(OTHER)]);
+  }
+
+  /// A session with one thread sends the same reply whether or not it names the thread. An event a release stored under
+  /// the request id alone counts for the thread it records, and for no other.
+  #[tokio::test]
+  async fn a_repeat_to_one_thread_posts_once_named_or_not_and_over_an_older_event() {
+    let home = Home::new();
+    let session = home.thread_session("one-thread", THREAD).await;
+    home.listen_thread(&session.id, THREAD, Some(THREAD)).await;
+    let api = FakeApi::start(&[]).await;
+    api.set_thread_messages(vec![json!({"user": "U_ALLOWED", "ts": THREAD, "text": "root"})]);
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
+    let send = async |thread: Option<&str>, request_id: &str| {
+      thread_entry::post_reply_to_thread(
+        &adapter,
+        &home.handles,
+        &session.id,
+        "the answer",
+        thread,
+        Some(request_id),
+        None,
+        &[],
+        None,
+      )
+      .await
+      .unwrap()
+    };
+
+    send(Some(THREAD), "reply-run").await;
+    send(None, "reply-run").await;
+    assert_eq!(api.posts().len(), 1);
+
+    home
+      .append(
+        &session.id,
+        json!({
+          "id": charliebot_store::control_events::stable_request_event_id(&session.id, "old-run"),
+          "request_id": "old-run",
+          "type": SLACK.reply_event_type,
+          "content": "the answer",
+          (SLACK.reply_event_type): {"chars": 10, "chunks": 1, (crate::thread_event::REPLY_THREAD): THREAD},
+        }),
+      )
+      .await;
+    send(None, "old-run").await;
+    assert_eq!(api.posts().len(), 1);
+  }
 }

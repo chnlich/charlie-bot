@@ -17,6 +17,7 @@ use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::reply_event::reply_receipt;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError, load_chat_events};
 use crate::thread_entry::file_links::application_route_links;
+use crate::thread_entry::repeat_key;
 use crate::thread_event::ThreadEventData;
 
 /// Whether a command-side reply needs a cold read and, when it does, the turn record the reader receives.
@@ -38,24 +39,14 @@ pub(crate) async fn check_reply_to_thread(
   let key = target_key(platform, &target.origin)?;
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let operator_only_links = application_route_links(text, config.server.port);
-  if let Some(request_id) = request_id {
-    let event_id =
-      charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-    let events = features.store.load_all_facts_view_sync(session_id)?;
-    if let Some(existing) = charliebot_store::control_events::replay_request_event(
-      events.iter(),
-      &event_id,
-      request_id,
-      platform.reply_event_type,
-      text,
-      None,
-    )? {
-      return Ok(reply_receipt(&existing, &operator_only_links, platform));
-    }
-  }
-
   let thread_id =
     (platform.listener.thread_of)(&target.origin).expect("target_key validated a thread id");
+  if let Some(request_id) = request_id
+    && let Some(existing) =
+      repeat_key::stored_reply(features, platform, session_id, request_id, &thread_id, text)?
+  {
+    return Ok(reply_receipt(&existing, &operator_only_links, platform));
+  }
   let events = load_chat_events(features, session_id).await?;
   let has_other = events.iter().any(|event| {
     let value = event.event_value();

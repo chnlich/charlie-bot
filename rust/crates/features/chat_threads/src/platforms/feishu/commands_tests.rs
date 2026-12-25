@@ -674,3 +674,71 @@ fn error_text(error: &ThreadReplyError) -> &str {
     ThreadDetail::Structured(_) => panic!("expected a text error"),
   }
 }
+
+#[tokio::test]
+async fn one_request_id_posts_once_in_each_feishu_topic_it_is_sent_to() {
+  let home = Home::new();
+  let session_id = home.thread_session(SESSION_ID, origin(), Some("1699999999000-om_seen")).await;
+  let other = json!({"tenant_key": "tenant", "chat_id": CHAT_ID, "root_id": "om_other", "thread_id": TOPIC_ID});
+  let key = (FEISHU.listener.key_of)(&other).expect("the origin names a place");
+  let read_points = [("om_other".to_string(), "1699999999000-om_seen".to_string())].into();
+  home.listen(&FEISHU, &key, &session_id, "other topic", read_points).await;
+  let stub = serve(move |request: &Recorded| {
+    if request.method == "POST" && request.target.ends_with("/reply") {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+    } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+      let root = message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "root");
+      response_items(vec![root])
+    } else if request.target.starts_with("/open-apis/im/v1/messages/om_other") {
+      let root = message("om_other", "1699999998000", CHAT_ID, Some(TOPIC_ID), None, "root");
+      response_items(vec![root])
+    } else if request.target.contains("/members") {
+      Answer::json(
+        json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+      )
+    } else {
+      list(Vec::new(), false, None)
+    }
+  })
+  .await;
+  let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
+  let send = async |thread: &str| {
+    bot
+      .post_reply_with_caller_context(
+        &session_id,
+        "the answer",
+        Some(thread),
+        Some("reply-run"),
+        None,
+        None,
+      )
+      .await
+      .unwrap()
+  };
+
+  send("om_summon").await;
+  let check = crate::thread_entry::check_reply_to_thread(
+    &bot.adapter(),
+    &home.handles,
+    &session_id,
+    "the answer",
+    Some("om_other"),
+    Some("reply-run"),
+  )
+  .await
+  .unwrap();
+  assert_eq!(check.get("posted"), None, "{check}");
+  send("om_other").await;
+  send("om_summon").await;
+
+  let requests = stub.requests.lock().expect("the request log is not poisoned");
+  let posts: Vec<(&str, &Value)> = requests
+    .iter()
+    .filter(|request| request.target.ends_with("/reply"))
+    .map(|request| (request.target.as_str(), &request.body["uuid"]))
+    .collect();
+  assert_eq!(posts.len(), 2, "{posts:?}");
+  assert!(posts[0].0.contains("om_summon") && posts[1].0.contains("om_other"), "{posts:?}");
+  // Feishu drops a second post under one uuid.
+  assert_ne!(posts[0].1, posts[1].1);
+}

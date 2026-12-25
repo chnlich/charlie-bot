@@ -46,7 +46,8 @@ impl CallerIdentity {
   /// `target` and `text`, and the start time of the run it answers.
   ///
   /// A replay of the same send carries the same id, so the reply it already posted is found again instead of
-  /// posted twice. The operator caller carries neither value, and the reply path picks its own id and creation
+  /// posted twice. A channel reply adds the thread it resolves to (`thread_entry::repeat_key`), which `target`, the
+  /// sending session there, does not name. The operator caller carries neither value, and the reply path picks its own id and creation
   /// time.
   #[allow(clippy::result_large_err)]
   pub fn reply_context(

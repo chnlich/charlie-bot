@@ -1443,3 +1443,57 @@ async fn a_reopened_session_with_a_discord_place_fails_loudly_without_a_token() 
   .expect_err("a session that listens to a Discord place cannot catch up without the bot token");
   assert!(error.to_string().contains("bot_token"), "the error names the missing token: {error}");
 }
+
+#[tokio::test]
+async fn one_request_id_posts_once_in_each_discord_thread_it_is_sent_to() {
+  const OTHER: &str = "900000000000000031";
+  let home = Home::new(true).await;
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = discord_session(&home).await;
+  for thread in [THREAD, OTHER] {
+    let key = (DISCORD.listener.key_of)(&origin(thread)).expect("the origin names a place");
+    let read_points = [(thread.to_string(), thread.to_string())].into();
+    home.listen(&DISCORD, &key, &sid, "thread", read_points).await;
+  }
+  for thread in [THREAD, OTHER] {
+    let root = json!({"id": thread, "channel_id": thread, "content": "root",
+      "author": {"id": ALLOWED_USER, "username": "synthetic-user"},
+      "timestamp": "2099-01-01T00:00:00Z", "type": 0});
+    home.fake().channels.insert(thread.to_string(), vec![root]);
+  }
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
+  let send = async |thread: &str| {
+    bot
+      .post_reply_with_caller_context(
+        &sid,
+        "the answer",
+        Some(thread),
+        Some("reply-run"),
+        None,
+        None,
+      )
+      .await
+      .unwrap()
+  };
+
+  send(THREAD).await;
+  let check = crate::thread_entry::check_reply_to_thread(
+    &bot.adapter(),
+    &home.handles,
+    &sid,
+    "the answer",
+    Some(OTHER),
+    Some("reply-run"),
+  )
+  .await
+  .unwrap();
+  assert_eq!(check.get("posted"), None, "{check}");
+  send(OTHER).await;
+  send(THREAD).await;
+
+  let threads: Vec<String> = home.fake().posts.iter().map(|post| post.0.clone()).collect();
+  assert_eq!(threads, [THREAD, OTHER]);
+}

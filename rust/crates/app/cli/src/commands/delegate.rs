@@ -38,7 +38,7 @@ use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
-use crate::commands::delegate_test_conditions;
+use crate::commands::{delegate_dispatch_read, delegate_test_conditions};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.
@@ -127,6 +127,8 @@ Requester Words:
 
 {test_conditions}
 
+{dispatch_read}
+
 Backend selection (--backend):
 
   Pass --backend only when the user or the line's goal names a backend. Omitted, the router that
@@ -144,6 +146,7 @@ Backend selection (--backend):
 "#,
     accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
     test_conditions = delegate_test_conditions::HELP_TEXT,
+    dispatch_read = delegate_dispatch_read::HELP_TEXT,
     demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS
   )
 }
@@ -366,17 +369,19 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     cli.repo.as_deref().map(Path::new),
     &home,
   )?;
-  if task_type_kind == StoreTaskType::ScriptRun {
-    delegate_test_conditions::check_dispatch(
-      lazy_host,
-      &home,
-      &session_id,
+  delegate_dispatch_read::check(
+    lazy_host,
+    &delegate_dispatch_read::Dispatch {
+      home: &home,
+      session_id: &session_id,
+      task_type: task_type_kind,
       task_spec_file,
-      &task_spec,
-      cli.needs_images,
-      cli.request_id.as_deref(),
-    )?;
-  }
+      task_spec: &task_spec,
+      backend: cli.backend.as_deref(),
+      needs_images: cli.needs_images,
+      request_id: cli.request_id.as_deref(),
+    },
+  )?;
 
   let keep_worktree =
     cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;

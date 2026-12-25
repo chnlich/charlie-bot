@@ -21,9 +21,10 @@
 //! threadreply <text_file> <turn_file>   the thread reply check's production read (thread_reply_probe_input and the
 //!                                      row's questions) through read_probe on the cold-read call class; prints the
 //!                                      answer, the backend, the failed attempts, the parsed findings, or the error
-//! spec <spec_file>                     the dispatch read of a task spec: the section's form and sources, then the
+//! spec <spec_file>                     the dispatch read of a script-run spec: the section's form and sources, then the
 //!                                      read for uncovered conditions and pictures the worker must inspect
 //!                                      without --needs-images. Creates no task and records no round
+//! pictures <spec_file>                 the dispatch read of any other task type's spec: the picture question alone
 //! remaining <list_json> <waiting_json> <turn_file>
 //!                                      the Remaining check's production input (remaining_probe_input)
 //! segments <page>                      the quoted segments of a page's opening, one per line
@@ -43,6 +44,7 @@ use charliebot_agents::cli_host::CliHost;
 use charliebot_core::config::CallClass;
 use charliebot_store::metadata::TaskType;
 use charliebot_tasks::cold_read::{self, ReplyTurn, VisibleText};
+use charliebot_tasks::task_conditions_check::Questions;
 use charliebot_tasks::{
   cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening,
   cold_read_opening_terms, cold_read_probe, cold_read_segment, cold_read_shorthand,
@@ -67,6 +69,9 @@ fn main() -> anyhow::Result<()> {
     Some("threadturn") if args.len() == 3 => thread_turn(&args[2]),
     Some("threadreply") if args.len() == 4 => thread_reply(&args[2], &args[3]),
     Some("spec") if args.len() == 3 => spec(&args[2]),
+    Some("pictures") if args.len() == 3 => {
+      read(&charliebot_cli::host::compose()?, &args[2], Questions::Pictures)
+    }
     Some("remaining") if args.len() == 5 => remaining(&args[2], &args[3], &args[4]),
     Some("segments") if args.len() == 3 => segments(&args[2]),
     Some("segment") if args.len() >= 3 => segment(&args[2..]),
@@ -76,7 +81,7 @@ fn main() -> anyhow::Result<()> {
        logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> <message_file|-> \
        <goal_file|-> | now <text_file> | \
        ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | turn <session_dir> | \
-       threadturn <events_file> | threadreply <text_file> <turn_file> | spec <spec_file> | remaining <list_json> \
+       threadturn <events_file> | threadreply <text_file> <turn_file> | spec <spec_file> | pictures <spec_file> | remaining <list_json> \
        <waiting_json> <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
     ),
   }
@@ -477,8 +482,14 @@ fn spec(spec_file: &str) -> anyhow::Result<()> {
     println!("{}", json!({"code": refusal.code, "refused": refusal.body}));
     return Ok(());
   }
+  read(&host, spec_file, Questions::ConditionsAndPictures { flag_pictures: true })
+}
+
+/// One dispatch read of a spec file, timed.
+fn read(host: &CliHost, spec_file: &str, asked: Questions) -> anyhow::Result<()> {
+  let task_spec = std::fs::read_to_string(spec_file)?;
   let started = Instant::now();
-  match charliebot_tasks::task_conditions_check::read_spec(&host, &task_spec, false) {
+  match charliebot_tasks::task_conditions_check::read_spec(host, &task_spec, asked) {
     Ok(reading) => println!(
       "{}",
       json!({

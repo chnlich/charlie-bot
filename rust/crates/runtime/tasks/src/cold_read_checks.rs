@@ -38,6 +38,8 @@ pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
 pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
 pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 pub const TASK_CONDITIONS: &str = "task_conditions";
+/// The picture question of the dispatch read: asked alone, or after the `task_conditions` question.
+pub const PICTURE_NEED_QUESTIONS_SECTION: &str = "picture_need_questions";
 pub const PLAN_CLOSE_SYSTEM_SECTION: &str = "plan_close_system_prompt";
 pub const PLAN_CLOSE_QUESTIONS_SECTION: &str = "plan_close_questions";
 pub const PLAN_CLOSE: &str = "plan_close";

@@ -111,6 +111,12 @@ fn a_rejected_rate_limit_status_is_a_blocker() {
   let blocker = judgment::quota_blocker_match(&event).expect("the match reads");
 
   assert_eq!(blocker.as_deref(), Some("rate-limit rejection (five_hour)"));
+
+  let mut on_overage = event;
+  on_overage["rate_limit_info"]["isUsingOverage"] = json!(true);
+  let blocker = judgment::quota_blocker_match(&on_overage).expect("the match reads");
+
+  assert_eq!(blocker, None);
 }
 
 #[test]

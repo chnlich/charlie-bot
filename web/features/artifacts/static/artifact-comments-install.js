@@ -191,6 +191,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       layoutColumn();
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
     }
+    // A stamped link carries its section as `&section=` (utils.js), so the scroll the browser makes for `#<name>` is
+    // made here. The second pass follows content that loads above the section.
+    function showLinkedSection() {
+      var stamped = /&section=([^&]+)/.exec(window.location.hash);
+      if (!stamped) return;
+      var show = function() {
+        var section = document.getElementById(decodeURIComponent(stamped[1]));
+        if (section) section.scrollIntoView({block: 'start'});
+      };
+      show();
+      if (document.readyState !== 'complete') window.addEventListener('load', show, {once: true});
+    }
     function installListeners() {
       document.addEventListener('mouseover', function(event) {
         if (isLayerNode(event.target)) {
@@ -250,6 +262,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     installShortcuts();
     installPicks();
     installBatchTray();
+    showLinkedSection();
     // The page's pickable forks in the shape its fixture holds: the number, the named options as
     // the page writes them, and the recommended name.
     window.__cbcPageForks = function() {

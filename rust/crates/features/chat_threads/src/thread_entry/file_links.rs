@@ -101,13 +101,17 @@ pub fn application_route_links(text: &str, port: u16) -> Vec<String> {
   routes
 }
 
+/// `text` with each artifact-page link of this server stamped to answer to `session`. A section the link names moves
+/// into the stamp, in the form `stampViewingSessionFragment` (web/static/js/utils.js) states.
 pub(super) fn stamp_pages(text: &str, public_url: Option<&str>, session: &str) -> String {
   use std::sync::LazyLock;
 
   use regex::{Captures, Regex};
 
-  static URL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"https?://[^\s<>"'|()\[\]]+"#).expect("valid message URL"));
+  // Fullwidth punctuation ends a URL: Chinese text follows a link with no space, and a section name must stop there.
+  static URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"https?://[^\s<>"'|()\[\]。，、；：！？（）「」]+"#).expect("valid message URL")
+  });
   let Some(public) = public_url else {
     return text.to_owned();
   };
@@ -116,14 +120,23 @@ pub(super) fn stamp_pages(text: &str, public_url: Option<&str>, session: &str) -
     .replace_all(text, |found: &Captures<'_>| {
       let url = &found[0];
       let link = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-      let base = link.split('#').next().unwrap_or_default();
+      let (base, fragment) = link.split_once('#').unwrap_or((link, ""));
       let path = base.split('?').next().unwrap_or_default();
       if let Some(relative) = path.strip_prefix(&prefix)
         && let Some((_, name)) = relative.rsplit_once("/artifacts/")
         && !name.contains('/')
         && name.ends_with(".html")
       {
-        format!("{base}#cbsession={session}{}", &url[link.len()..])
+        let section = match fragment.strip_prefix("cbsession=") {
+          Some(stamp) => stamp
+            .split('&')
+            .find_map(|part| part.strip_prefix("section="))
+            .unwrap_or_default()
+            .to_owned(),
+          None => fragment.replace('&', "%26").replace('+', "%2B"),
+        };
+        let section = if section.is_empty() { section } else { format!("&section={section}") };
+        format!("{base}#cbsession={session}{section}{}", &url[link.len()..])
       } else {
         url.to_owned()
       }

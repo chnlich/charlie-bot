@@ -37,8 +37,9 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
-const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
+const {iconTable, iconTableScript, readStatic, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
 const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 const {
@@ -282,6 +283,19 @@ test('the browser parser reads the shared fixture and offers a button per option
     ]);
     assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-picks textarea, .__cbc-picks input").length'), 0);
   });
+});
+
+test('a stamped link that names a section opens at it and answers to the stamped session', async () => {
+  const url = vm.runInNewContext(`${readStatic('utils.js')}\nstampViewingSessionFragment(href, session)`,
+    {href: `${PAGE_PATH}#fork-2`, session: VIEWER, Intl});
+  await withPlanPage(async (page) => {
+    await sleep(FRAME_WAIT_MS);
+    await saveProofScreenshot(page);
+    const at = await page.evaluate('(() => ({top: document.getElementById("fork-2").getBoundingClientRect().top,' +
+      ' height: innerHeight, session: window.__cbcResolveSessionId(location.hash)}))()');
+    assert.ok(at.top >= 0 && at.top < at.height / 2, `fork-2 stands at ${at.top} of ${at.height}`);
+    assert.equal(at.session, VIEWER);
+  }, {url, viewport: {width: 411, height: 830, touch: true}});
 });
 
 // The diff view opens every fold that holds a change and marks the changed leaves. A fold is an item's explainer, and

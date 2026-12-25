@@ -21,9 +21,9 @@
 # `switch-helper prewarm-checkpoints`, which builds the live home's fact checkpoints under
 # CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s), and the disk gate start, and run beside the remaining checks: check A, the
 # fetch, the cron prompt check, the backend check, the live-run scan, the launcher and weight controller checks, and
-# the two config checks, which run side by side. The gate's verdict is read last, before `preflight passed`. The switch
+# the two config checks, which run side by side. The gate's verdict ends the preflight. The switch
 # waits for the prewarm and takes the last disk sample before it stops anything; a timeout or failure of the prewarm
-# is logged and the switch goes on.
+# is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
 # The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
 # reads it back, probes a turn and checks a delegation. A refusal changes nothing and exits 1 with the refusing
@@ -311,6 +311,14 @@ done
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: $*"; }
 fail() { stop_background; log "preflight failed: $*"; exit 1; }
+
+# Older readers count this line as a switch even if a later check refuses. Keep it after the last run scan.
+preflight_passed() {
+  # Format the timestamp in Bash to avoid starting date between the final scan and SIGTERM.
+  local now=$EPOCHREALTIME
+  printf '%(%Y-%m-%d %H:%M:%S)T.%s switch: preflight passed: %s -> %s; clone at %s; pane %s; port %s\n' \
+    "${now%[.,]*}" "${now: -6:3}" "$OLD_IMPL" "$WANT" "$OLD_SHA" "$PANE" "$PORT"
+}
 
 # lab_mark NAME: one timestamped stage boundary for the release lab, which sets CHARLIEBOT_SWITCH_LAB_MARKS to time the
 # lab_mark points: the preflight, the disk gate, the stop and the start. A switch without the variable logs no lab_mark.
@@ -1165,6 +1173,8 @@ set_current() {
 stop_old() {
   record_live_runs || die "cannot refresh the run records in $HOME_DIR before the old server stops"
   [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
+  # Stopping an unready replacement reuses this function after the original server has stopped.
+  [ "$OLD_STOPPED" = 1 ] || preflight_passed
   holder_start
   log "stopping the old server, pid $LISTENER ($OLD_IMPL): SIGTERM, ${STOP_WAIT_S}s budget"
   kill -TERM "$LISTENER" 2> /dev/null
@@ -1198,7 +1208,10 @@ stop_serving() {
     tm send-keys -t "$PANE" C-c
     wait_pane_idle "$CTRL_C_WAIT_S" || die "the pane's launcher did not exit"
   fi
-  if [ -z "$pids" ]; then holder_start; fi
+  if [ -z "$pids" ]; then
+    preflight_passed
+    holder_start
+  fi
 }
 
 # install_slice_units COMMIT: installs COMMIT's slice units through install-slice-units.sh, the one owner of the
@@ -1328,7 +1341,7 @@ preflight() {
   WANT="rust $TARGET_RELEASE"
   check_release_configs
   wait_for_disk_gate
-  log "preflight passed: $OLD_IMPL -> $WANT; clone at $OLD_SHA; pane $PANE; port $PORT"
+  [ -n "$DETACHED_LOG" ] || preflight_passed
 }
 
 # back_failed: the switch back failed: the state the server is in, then exit 3.

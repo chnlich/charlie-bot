@@ -48,10 +48,11 @@
 #
 # A switch that refuses because the root disk stayed busy is a busy host, not a failure. That holds only when
 # switch-server.sh exits 1, the old release is still current and answers, and the switch's own log lines say that its
-# disk wait ran out and stop no server, ending with the refusal's `preflight failed:` line: `disk check failed before
-# the stop` after the preflight passed, or the preflight gate's `the root disk read stayed above ...` before it. The
-# old release's version read gets up to 60 s to answer, since a busy disk can hold it past the usual 5 s. The
-# follower then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S,
+# disk wait ran out before any stop. The last line must report the preflight gate's `the root disk read stayed
+# above ...` or the final sample's `disk check failed before the stop`. Older releases wrote `preflight passed`
+# before that final sample, so disk_refused accepts the refusal with or without that earlier line.
+# The old release's version read gets up to 60 s to answer, since a busy disk can hold it past the usual 5 s.
+# The follower then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S,
 # and a quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no
 # check after a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
 #

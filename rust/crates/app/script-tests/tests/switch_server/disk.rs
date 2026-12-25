@@ -323,3 +323,21 @@ fn test_pressure_at_the_limit_after_a_quiet_sample_leaves_the_server_running() {
   let prior = world.disk_command(&format!("LOG_DIR='{}'; prior_switch_log", logs.display()));
   assert_eq!(prior.stdout.trim(), moved.display().to_string(), "{}", prior.describe());
 }
+
+#[test]
+#[ignore = "integration"]
+fn test_last_disk_refusal_omits_the_pass_line() {
+  let mut world = World::new();
+  write_io_pressure(&world, 25);
+  world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "0".to_string());
+  let run = world.stubbed_preflight_flags(
+    &format!("rust {}", world.rust_sha),
+    "rust",
+    &world.rust_sha,
+    "disk_read_rate_mb() { echo 3; }\nrun_detached\nexit $?\n",
+    &["--detached", world.logs.join("switch_test.log").to_str().unwrap()],
+  );
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  assert!(run.stdout.contains("disk check failed before the stop"), "{}", world.report(&run));
+  assert!(!run.stdout.contains("switch: preflight passed: "), "{}", world.report(&run));
+}

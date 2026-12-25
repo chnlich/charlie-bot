@@ -142,6 +142,11 @@ impl ChannelHome {
     hooks
       .install_package(spec.package, |hooks| (spec.register)(hooks, &late_handles))
       .expect("the platform package registers");
+    // The idle close reads a session's plans and Waiting on you list; these homes store neither.
+    charliebot_tasks::test_support::plan_registry::register(&mut hooks)
+      .expect("the plan registry reader registers");
+    charliebot_tasks::test_support::waiting_list::register(&mut hooks)
+      .expect("the waiting list reader registers");
     if let Some((platform, base)) = spec.api_base {
       hooks.set_api_base_override(platform, base).expect("the API base override registers once");
     }

@@ -8,7 +8,8 @@ use super::contracts::{
   ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
   PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
   ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork, SudoIsPendingFn,
-  TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest, WorktreeRemovalFn,
+  TemplateGlobalScope, UsageResolverConstructor, WaitingListFn, WebSocketRequest,
+  WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
 use crate::auto_reply::AutomaticState;
@@ -169,6 +170,8 @@ pub struct RuntimeHooks {
   pub(crate) draft_platforms: HookTable<DraftPlatformFactory>,
   /// The one reader of a session's plan registry, which `features/artifacts` registers.
   pub(crate) plan_registry: HookTable<PlanRegistryFn>,
+  /// The one reader of a session's stored Waiting on you list, which `features/web_reply` registers.
+  pub(crate) waiting_list: HookTable<WaitingListFn>,
   /// The one reader of a session's `/plans` answer, which the bootstrap answer carries.
   /// `features/artifacts` registers it.
   pub(crate) plan_answer: HookTable<PlanAnswer>,

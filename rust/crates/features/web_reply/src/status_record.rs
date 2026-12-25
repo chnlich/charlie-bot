@@ -90,6 +90,11 @@ pub(crate) fn read_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebSt
   }
 }
 
+/// Whether the session's stored Waiting on you list holds an item. Every kind of item counts.
+pub fn holds_waiting(meta: &SessionMetadata) -> anyhow::Result<bool> {
+  Ok(read_stored(meta)?.is_some_and(|status| !status.waiting.is_empty()))
+}
+
 /// The status Goal text the session stores, or `None` before it sets one. An unreadable status is an error that names
 /// the session.
 pub(crate) fn stored_goal(meta: &SessionMetadata) -> anyhow::Result<Option<String>> {

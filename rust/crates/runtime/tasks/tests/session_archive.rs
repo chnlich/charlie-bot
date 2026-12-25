@@ -14,7 +14,7 @@ use charliebot_store::run_records::{RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::{CreateTask, StoreError, TaskCaller};
 use charliebot_tasks::archive_scanner;
-use charliebot_tasks::completion::{CompletionEvidence, TaskCompletion};
+use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence, TaskCompletion};
 use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::session_archive::{self, ArchiveMode, interleave, point};
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -72,6 +72,9 @@ impl Harness {
       .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &late))
       .expect("runtime tasks register");
     registry.bound_tasks(read_bound_tasks).expect("the bound tasks reader registers");
+    registry
+      .install_package("features.web_reply", charliebot_web_reply::register)
+      .expect("the web reply package registers");
     registry
       .install_package("test.thread_origin", |registry| {
         registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
@@ -988,4 +991,153 @@ async fn a_parent_approved_session_with_a_page_closes_at_the_run_end() {
   finish_and_recheck(&h, &session.id, "run-1", UtcDateTime::now()).await;
 
   assert_eq!(h.state(&session.id).await, "archived");
+}
+
+// ---------------------------------------------------------------------------
+// What waits for the user or for an approved plan holds the idle close
+// ---------------------------------------------------------------------------
+
+async fn store_waiting(h: &Harness, session_id: &str, kind: Option<&str>) {
+  let status =
+    json!({"goal": null, "now": null, "waiting": [{"text": "Decide", "link": null, "kind": kind}]});
+  let values = Map::from_iter([(event_types::WEB_STATUS.to_string(), status)]);
+  h.features
+    .store
+    .update_slot_fields(session_id, event_types::WEB_REPLY, values)
+    .await
+    .expect("the status stores");
+}
+
+/// The session's registry with one plan, approved long before `COVERED_SINCE` when `approved`, closed when `closed`.
+fn write_plan(h: &Harness, session_id: &str, approved: bool, closed: bool) {
+  let registry = json!({"plans": [{
+    "id": 4,
+    "title": "Replace the valves",
+    "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
+    "takeoff": approved.then(|| json!({"v": 1, "at": "2026-07-01T00:00:00Z"})),
+    "closed": closed.then(|| json!({"as": "abandoned", "at": "2026-07-02T00:00:00Z"})),
+  }]});
+  fs::write(h.features.store.session_dir(session_id).join("plans.json"), registry.to_string())
+    .expect("the registry writes");
+}
+
+/// A harness whose dispatcher launches nothing, so an admitted wake stays pending until a test handles it.
+fn idle_harness() -> Harness {
+  let h = Harness::new(60);
+  h.dispatcher.set_executor(None);
+  h
+}
+
+fn pending_ids(h: &Harness, session_id: &str) -> Vec<String> {
+  let pending = h.dispatcher.pending_inputs(session_id).expect("the pending inputs read");
+  pending.iter().map(|event| event["id"].as_str().expect("an input id").to_string()).collect()
+}
+
+/// Handle `id` as the turn a wake starts does.
+async fn acknowledge(h: &Harness, session_id: &str, id: &str) {
+  let handled = json!({"type": "task_input_acknowledged", "input_ids": [id]});
+  h.features.store.append_chat_event(session_id, handled).await.expect("the input is handled");
+}
+
+#[tokio::test]
+async fn a_waiting_item_of_any_kind_defers_the_idle_close_and_wakes_nobody() {
+  let h = idle_harness();
+  let question = h.create_ttl("ttl-waiting", hours_ago(2)).await;
+  store_waiting(&h, &question.id, None).await;
+  let read = h.create_ttl("ttl-waiting-read", hours_ago(2)).await;
+  store_waiting(&h, &read.id, Some("read")).await;
+  let bare = h.create_ttl("ttl-no-item", hours_ago(2)).await;
+
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&bare.id).await, "archived");
+  for session in [&question.id, &read.id] {
+    assert_eq!(h.state(session).await, "open");
+    assert!(pending_ids(&h, session).is_empty());
+  }
+
+  // The operator's archive does not wait.
+  h.completion
+    .archive_subtree(&question.id, None, "closed by hand", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .expect("the operator archives");
+  assert_eq!(h.state(&question.id).await, "archived");
+}
+
+#[tokio::test]
+async fn an_approved_open_plan_holds_the_close_with_one_wake_for_each_deadline() {
+  let h = idle_harness();
+  let session = h.create_ttl("ttl-plan", hours_ago(3)).await;
+  write_plan(&h, &session.id, true, false);
+  let unapproved = h.create_ttl("ttl-unapproved-plan", hours_ago(3)).await;
+  write_plan(&h, &unapproved.id, false, false);
+
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&unapproved.id).await, "archived");
+  assert_eq!(scan(&h).await, 0);
+  let wakes = pending_ids(&h, &session.id);
+  assert_eq!(wakes.len(), 1, "a repeated round adds no second wake: {wakes:?}");
+
+  // The wake's turn ends, the next idle period passes, and the plan is still open.
+  acknowledge(&h, &session.id, &wakes[0]).await;
+  h.finish_run_at(&session.id, "wake-run", minutes_ago(90)).await;
+  assert_eq!(scan(&h).await, 0);
+  let next = pending_ids(&h, &session.id);
+  assert_eq!(next.len(), 1);
+  assert_ne!(next, wakes);
+
+  acknowledge(&h, &session.id, &next[0]).await;
+  write_plan(&h, &session.id, true, true);
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&session.id).await, "archived");
+}
+
+#[tokio::test]
+async fn a_plan_beside_another_hold_wakes_nobody() {
+  let h = idle_harness();
+  let waiting = h.create_ttl("ttl-plan-waiting", hours_ago(2)).await;
+  write_plan(&h, &waiting.id, true, false);
+  store_waiting(&h, &waiting.id, None).await;
+  let triggered = h.create_ttl("ttl-plan-trigger", hours_ago(2)).await;
+  write_plan(&h, &triggered.id, true, false);
+  let trigger = PendingTrigger {
+    id: trigger_files::fresh_uuid(),
+    session_id: triggered.id.clone(),
+    fire_at: UtcDateTime::now(),
+    message: "wait".to_string(),
+    created_at: UtcDateTime::now(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: vec![],
+    fire_reason: None,
+    renewed_at: Vec::new(),
+  };
+  trigger_files::write_trigger(&h.features.store.session_dir(&triggered.id), &trigger).unwrap();
+
+  assert_eq!(scan(&h).await, 0);
+  for session in [&waiting.id, &triggered.id] {
+    assert_eq!(h.state(session).await, "open");
+    assert!(pending_ids(&h, session).is_empty());
+  }
+}
+
+#[tokio::test]
+async fn an_unreadable_status_or_registry_holds_its_session_and_the_round_goes_on() {
+  let h = idle_harness();
+  let status = h.create_ttl("ttl-bad-status", hours_ago(2)).await;
+  let plans = h.create_ttl("ttl-bad-plans", hours_ago(2)).await;
+  let due = h.create_ttl("ttl-due", hours_ago(2)).await;
+  fs::write(h.features.store.session_dir(&plans.id).join("plans.json"), "not json").unwrap();
+  let metadata = h.features.store.session_dir(&status.id).join("metadata.json");
+  let mut stored: Value = serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+  stored[event_types::WEB_STATUS] = json!("not a status");
+  fs::write(&metadata, stored.to_string()).unwrap();
+  let h = h.restart();
+  h.dispatcher.set_executor(None);
+
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&due.id).await, "archived");
+  for session in [&status.id, &plans.id] {
+    assert_eq!(h.state(session).await, "open", "{session}");
+    assert!(pending_ids(&h, session).is_empty());
+  }
 }

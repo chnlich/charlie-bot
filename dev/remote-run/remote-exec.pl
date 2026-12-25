@@ -841,6 +841,8 @@ sub acquire_slot {
         print STDERR "remote-exec: waiting for a build slot\n";
         $warned = 1;
       }
+      # The pre-land check sums these lines to tell slot wait from check time (land/pre_land.rs).
+      printf STDERR "remote-exec: build slot acquired after %.1f s\n", $waited if $warned || $waited >= 0.5;
       close $_ for grep { $_ != $handle } @handles;
       return ($handle, $waited, $acquired_at);
     }

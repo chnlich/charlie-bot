@@ -29,7 +29,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -5823,6 +5823,40 @@ fn a_move_off_full_slots_cleans_the_next_host_or_waits_on_the_first() {
   let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains("using build host build-a (free"), "{}", run.describe());
+}
+
+/// The pre-land check reads these two lines to tell a run's slot wait from its check time, and `run-pre-land.mjs`
+/// yields on the first.
+#[test]
+#[ignore = "integration"]
+fn a_run_reports_when_it_waits_for_a_build_slot_and_when_it_gets_one() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let base = sandbox.root().join("scripts/remote-run");
+  let held = hold_slots(&base, 4);
+  let env = remote_exec_env(&sandbox);
+  let mut run = spawn_remote_exec(&env, &payload(".", "", &["cargo", "build"]));
+  let mut stderr = BufReader::new(run.stderr.take().expect("the stderr pipe"));
+  let mut line = String::new();
+  while line != "remote-exec: waiting for a build slot\n" {
+    line.clear();
+    assert_ne!(
+      stderr.read_line(&mut line).expect("read stderr"),
+      0,
+      "the run ended without waiting"
+    );
+  }
+  drop(held);
+  let mut rest = String::new();
+  stderr.read_to_string(&mut rest).expect("read the rest of stderr");
+  let output = finish_within(run, 30);
+  assert!(output.status.success(), "{rest}");
+  assert!(
+    rest.lines().any(
+      |line| line.starts_with("remote-exec: build slot acquired after ") && line.ends_with(" s")
+    ),
+    "{rest}"
+  );
 }
 
 #[test]

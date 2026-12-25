@@ -3,12 +3,14 @@
 //! A `PreToolUse` hook rewrites the command into `charliebot foreground-call`, which runs it in a call cgroup under the
 //! session cgroup, or under the user's cgroup base when the launch names no session cgroup. A guard transient unit,
 //! outside the call cgroup, ends the call at the deadline. The call entry also masks the stored secret values out of the
-//! command's output (`masked_output`). The call entry, the guard and the hook answers live in the
-//! submodules; each backend reaches them through the re-exports below and the hook subcommand.
+//! command's output (`masked_output`), and names at the end of that
+//! output each `charliebot` command whose failure the call's exit status hides (`exit_notes`). The call entry, the guard
+//! and the hook answers live in the submodules; each backend reaches them through the re-exports below and the hook subcommand.
 
 pub mod agy_hooks;
 pub mod call;
 pub mod devin_config;
+pub mod exit_notes;
 pub mod guard;
 pub mod hook;
 

@@ -4,7 +4,7 @@
 //! usage block and exits 0; an unknown name exits 2; a vocabulary name with no dispatch arm prints
 //! the not-ported JSON error and exits 1.
 
-use charliebot_cli::{commands, host};
+use charliebot_cli::{commands, exit_note, host};
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -102,6 +102,8 @@ fn main() {
     print_help(&program);
     exit(0);
   }
+
+  exit_note::register(&args);
 
   let subcommand = args[0].to_string_lossy().into_owned();
   if !COMMANDS.contains(&subcommand.as_str()) {

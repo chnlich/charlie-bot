@@ -498,9 +498,62 @@ fn test_cmd_exit_3_writes_the_launch_record_and_the_exit_file() {
   // Stdout prints trigger_id, fire_at and the launch record's fields as one object.
   let mut expected = meta.clone();
   expected["fire_at"] = json!(FIRE_AT);
+  // The command ended at once, so the answer also says how.
+  expected["exit_code"] = json!(3);
+  expected["log_tail"] = json!([]);
   assert_eq!(out, expected);
 
   assert_eq!(wait_for_exit_code(&PathBuf::from(meta["exit_file"].as_str().expect("text"))), "3");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_answer_shows_a_command_that_ended_at_once_and_waits_five_seconds_for_one_that_runs_on()
+{
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(registering(sandbox.home.clone()));
+  sandbox.write_config(stub.port);
+  let answer = |cmd: &str| -> Value {
+    let run = sandbox.run(&["--session", "s1", "--max-wait", "60", "--message", "m", "--cmd", cmd]);
+    assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+    serde_json::from_str(&run.stdout).expect("stdout is JSON")
+  };
+
+  // A stored secret value in the log reaches the answer masked.
+  fs::write(sandbox.home.join("credentials.yaml"), "s:\n  api_key: synthetic-alpha-0123456789\n")
+    .expect("the credentials file is written");
+  let secret = answer("echo synthetic-alpha-0123456789");
+  let _secret = GroupGuard(pid_of(&secret));
+  assert_eq!(secret["log_tail"], json!(["<masked: credentials.yaml s.api_key>"]));
+
+  let missing = answer("/no/such/script.sh");
+  let _missing = GroupGuard(pid_of(&missing));
+  assert_eq!(missing["exit_code"], 127);
+  assert!(missing["log_tail"].to_string().contains("/no/such/script.sh"), "{missing}");
+
+  let started = Instant::now();
+  let running = answer("mkfifo hold; cat hold");
+  let _running = GroupGuard(pid_of(&running));
+  assert!(started.elapsed() >= Duration::from_secs(5));
+  assert!(running.get("exit_code").is_none() && running.get("log_tail").is_none(), "{running}");
+
+  // The same answer for a command on an ssh host.
+  stub_ssh_running_locally(&sandbox);
+  let run = sandbox.run(&[
+    "--session",
+    "s1",
+    "--max-wait",
+    "60",
+    "--message",
+    "m",
+    "--host",
+    "host-a",
+    "--cmd",
+    "echo far; exit 4",
+  ]);
+  assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+  let far: Value = serde_json::from_str(&run.stdout).expect("stdout is JSON");
+  assert_eq!((&far["exit_code"], &far["log_tail"]), (&json!(4), &json!(["far"])), "{}", run.stderr);
 }
 
 #[tokio::test]

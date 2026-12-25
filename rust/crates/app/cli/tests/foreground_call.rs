@@ -378,6 +378,63 @@ fn a_completed_call_removes_its_cgroup_and_passes_its_status_through() {
   assert!(session.call_dirs().is_empty(), "a finished call leaves no call cgroup");
 }
 
+/// A call of `command` that finds the built `charliebot` first on its PATH, with a scratch profile.
+fn run_charliebot_call(session: &TestSession, command: &str) -> Output {
+  let bin_dir = Path::new(env!("CARGO_BIN_EXE_charliebot")).parent().unwrap();
+  let command = format!(
+    "export PATH={}:$PATH CHARLIEBOT_HOME={} CHARLIEBOT_SESSION_ID=s1; {command}",
+    bin_dir.display(),
+    session.scratch.path().display()
+  );
+  run_call(session, &command)
+}
+
+/// The last line of the call's output, both streams.
+fn last_line(output: &Output) -> String {
+  format!("{}{}", stdout(output), stderr(output)).lines().last().unwrap_or_default().to_string()
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_call_that_hides_a_refusal_names_the_command_in_its_last_line() {
+  let session = TestSession::new("refused");
+  // A refusal through main, one by the flag parser and one by a direct exit.
+  for (command, named) in [
+    (
+      "charliebot web reply --file missing | tail -1",
+      "`charliebot web reply` ended with exit code",
+    ),
+    (
+      "charliebot web status set --bogus; true",
+      "`charliebot web status set` ended with exit code 2",
+    ),
+    ("charliebot config get no_such_key | cat", "`charliebot config get` ended with exit code 2"),
+  ] {
+    let output = run_charliebot_call(&session, command);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(last_line(&output).contains(named), "{command}: {}", last_line(&output));
+  }
+  for command in ["charliebot config get no_such_key", "charliebot delegate --bogus; true"] {
+    let output = run_charliebot_call(&session, command);
+    assert!(!stderr(&output).contains("ended with exit code"), "{command}: {}", stderr(&output));
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn parallel_calls_name_only_their_own_command() {
+  let session = TestSession::new("parallel");
+  let (first, second) = thread::scope(|scope| {
+    let first =
+      scope.spawn(|| run_charliebot_call(&session, "charliebot config get nope; sleep 2; true"));
+    let second =
+      scope.spawn(|| run_charliebot_call(&session, "charliebot web reply --bogus; sleep 2; true"));
+    (first.join().unwrap(), second.join().unwrap())
+  });
+  assert!(last_line(&first).contains("config get") && !last_line(&first).contains("web reply"));
+  assert!(last_line(&second).contains("web reply") && !last_line(&second).contains("config get"));
+}
+
 /// The `PreToolUse` answer for one Bash command: the command the agent's shell runs in its place. The hook is the
 /// `charliebot foreground-cap` entry, run as an agent run runs it, with the Claude event shape.
 fn hook_rewrite(command: &str) -> String {

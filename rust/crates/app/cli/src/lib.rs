@@ -2,6 +2,7 @@
 //! `commands::switch_helper` through this target, so the group runs the same code as the release binary.
 
 pub mod commands;
+pub mod exit_note;
 pub mod host;
 pub mod launcher;
 pub mod session_cgroup;

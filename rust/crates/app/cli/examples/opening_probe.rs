@@ -22,8 +22,8 @@
 //!                                      row's questions) through read_probe on the cold-read call class; prints the
 //!                                      answer, the backend, the failed attempts, the parsed findings, or the error
 //! spec <spec_file>                     the dispatch read of a task spec: the section's form and sources, then the
-//!                                      cold read through the functions `charliebot delegate` calls; creates no task
-//!                                      and records no round
+//!                                      read for uncovered conditions and pictures the worker must inspect
+//!                                      without --needs-images. Creates no task and records no round
 //! remaining <list_json> <waiting_json> <turn_file>
 //!                                      the Remaining check's production input (remaining_probe_input)
 //! segments <page>                      the quoted segments of a page's opening, one per line
@@ -462,9 +462,8 @@ fn thread_reply(text_file: &str, turn_file: &str) -> anyhow::Result<()> {
   Ok(())
 }
 
-/// The dispatch read of a task spec: the section's form and sources, then one cold read of the whole text, through the
-/// functions that `charliebot delegate` calls. Prints a refusal, or the answer, the backend that gave it and the parsed
-/// findings. It creates no task and records no round.
+/// Check the section and its sources, then read for uncovered conditions and pictures the worker must inspect.
+/// This simulates dispatch without `--needs-images` and records no round.
 fn spec(spec_file: &str) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let task_spec = std::fs::read_to_string(spec_file)?;
@@ -479,7 +478,7 @@ fn spec(spec_file: &str) -> anyhow::Result<()> {
     return Ok(());
   }
   let started = Instant::now();
-  match charliebot_tasks::task_conditions_check::read_spec(&host, &task_spec) {
+  match charliebot_tasks::task_conditions_check::read_spec(&host, &task_spec, false) {
     Ok(reading) => println!(
       "{}",
       json!({

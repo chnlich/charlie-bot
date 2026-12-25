@@ -92,6 +92,8 @@ A Codex-backed run that ends with `failed to record rollout items` succeeded whe
 `charliebot delegate --help` states the spec sections and their contracts. Every spec includes `## Expected Outputs`; a
 verify spec declares `- (none)`, because a verify run is read-only and its report is its conclusion.
 
+Set `--needs-images` when the worker must look at a screenshot, a picture or a rendered page.
+
 A judgment task (its deliverable comes from material the worker reads, pages and reports included) states goals: an
 enumerated change list caps the result at what the master already found. A fixed mechanical contract keeps its
 executable contract and acceptance assertions.

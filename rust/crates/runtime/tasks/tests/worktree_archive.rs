@@ -169,3 +169,154 @@ async fn archive_copy_failure_keeps_the_worktree_and_warns() {
   assert!(text.contains("worktree_archive_failed"), "{text}");
   assert!(text.contains("thread-archive"), "{text}");
 }
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_writes_tracked_patch_for_staged_and_unstaged_changes() {
+  let f = fixture();
+  // A staged change to a tracked file, an unstaged change on top of it, and a staged new binary file: the patch
+  // must give back all of them.
+  write(&f.wt.join("tracked.txt"), "tracked\nstaged\n");
+  git(&f.wt, &["add", "tracked.txt"]);
+  write(&f.wt.join("tracked.txt"), "tracked\nstaged\nunstaged\n");
+  fs::write(f.wt.join("bin.dat"), b"A\0B\0C").unwrap();
+  git(&f.wt, &["add", "bin.dat"]);
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  assert!(!f.wt.exists(), "the worktree is removed");
+  let patch = f.run_dir.join("worktree_archive/tracked.patch");
+  assert!(patch.is_file(), "tracked.patch is written");
+  // Apply the patch on the same commit in a fresh checkout of the repository.
+  let verify = f._tmp.path().join("verify");
+  let commit = String::from_utf8(
+    Command::new("git")
+      .arg("-C")
+      .arg(&f.repo)
+      .args(["rev-parse", "HEAD"])
+      .output()
+      .expect("git is installed")
+      .stdout,
+  )
+  .unwrap();
+  git(&f.repo, &["clone", "-q", &f.repo.display().to_string(), &verify.display().to_string()]);
+  git(&verify, &["checkout", "-q", commit.trim()]);
+  git(&verify, &["apply", &patch.display().to_string()]);
+  assert_eq!(
+    fs::read_to_string(verify.join("tracked.txt")).unwrap(),
+    "tracked\nstaged\nunstaged\n"
+  );
+  assert_eq!(fs::read(verify.join("bin.dat")).unwrap(), b"A\0B\0C");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_of_a_clean_tracked_tree_writes_no_tracked_patch() {
+  let f = fixture();
+  write(&f.wt.join("scratch/notes.txt"), "notes\n");
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  let archive = f.run_dir.join("worktree_archive");
+  assert!(archive.join("scratch/notes.txt").is_file());
+  assert!(!archive.join("tracked.patch").exists(), "a clean tree writes no patch");
+}
+
+/// A bare origin holding one commit, cloned into the worktree at `rel`: every commit of the clone is on the remote
+/// and its tree is clean, so the clone alone does not keep the removal.
+fn clone_pushed(f: &Fixture, rel: &str) -> PathBuf {
+  let tmp = f._tmp.path();
+  let origin = tmp.join("nested-origin.git");
+  let seed = tmp.join("nested-seed");
+  fs::create_dir_all(&seed).unwrap();
+  git(&seed, &["init", "-q", "-b", "main"]);
+  git(&seed, &["config", "user.name", "Test"]);
+  git(&seed, &["config", "user.email", "test@example.test"]);
+  fs::write(seed.join("f.txt"), "f\n").unwrap();
+  git(&seed, &["add", "."]);
+  git(&seed, &["commit", "-qm", "init"]);
+  git(&seed, &["init", "--bare", "-q", "-b", "main", &origin.display().to_string()]);
+  git(&seed, &["push", "-q", &origin.display().to_string(), "main"]);
+  let nested = f.wt.join(rel);
+  git(&f.wt, &["clone", "-q", &origin.display().to_string(), &nested.display().to_string()]);
+  git(&nested, &["config", "user.name", "Test"]);
+  git(&nested, &["config", "user.email", "test@example.test"]);
+  nested
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_keeps_a_worktree_whose_nested_clone_has_an_unpushed_commit() {
+  let f = fixture();
+  let nested = clone_pushed(&f, "vendor/repo");
+  write(&nested.join("f.txt"), "f\nlocal\n");
+  git(&nested, &["commit", "-qam", "local"]);
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+
+  let error = remove(&f).await.expect_err("an unpushed nested commit refuses the removal");
+
+  assert!(f.wt.exists(), "the worktree is kept");
+  let message = error.to_string();
+  assert!(message.contains("vendor/repo"), "{message}");
+  let text = logs.text();
+  assert!(text.contains("worktree_nested_repository_kept"), "{text}");
+  assert!(text.contains("vendor/repo"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_keeps_a_worktree_whose_added_nested_clone_has_an_unpushed_commit() {
+  let f = fixture();
+  let nested = clone_pushed(&f, "vendor/repo");
+  write(&nested.join("f.txt"), "f\nlocal\n");
+  git(&nested, &["commit", "-qam", "local"]);
+  // Once added, the clone is a gitlink of the outer index and no untracked listing names it.
+  git(&f.wt, &["add", "vendor/repo"]);
+
+  let error = remove(&f).await.expect_err("an unpushed nested commit refuses the removal");
+
+  assert!(f.wt.exists(), "the worktree is kept");
+  assert!(error.to_string().contains("vendor/repo"));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_keeps_a_worktree_whose_pushed_nested_clone_has_changes() {
+  let f = fixture();
+  let nested = clone_pushed(&f, "vendor/repo");
+  write(&nested.join("notes.txt"), "notes\n");
+
+  let error = remove(&f).await.expect_err("changes in a nested clone refuse the removal");
+
+  assert!(f.wt.exists(), "the worktree is kept");
+  assert!(error.to_string().contains("vendor/repo"));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_ignores_a_clean_pushed_nested_clone() {
+  let f = fixture();
+  clone_pushed(&f, "vendor/repo");
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  assert!(!f.wt.exists(), "the worktree is removed");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_does_not_search_a_build_directory_for_nested_repositories() {
+  let f = fixture();
+  let nested = clone_pushed(&f, "target/inner");
+  write(&nested.join("f.txt"), "f\nlocal\n");
+  git(&nested, &["commit", "-qam", "local"]);
+
+  let removed = remove(&f).await.expect("the removal succeeds");
+
+  assert!(removed);
+  assert!(!f.wt.exists(), "the worktree is removed");
+}

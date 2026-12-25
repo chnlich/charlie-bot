@@ -968,7 +968,8 @@ async fn git_worktree_remove_does_not_delete_residue_after_git_failure() {
   fs::create_dir(tmp.path().join("repo")).expect("repository directory is created");
   let wt_path = tmp.path().join("worktrees").join("charliebot-task-leftover");
   fs::create_dir_all(&wt_path).expect("worktree directory is created");
-  // A task worktree is a git checkout: the removal archives its untracked files with `git ls-files`, which needs one.
+  // A task worktree is a git checkout: the removal archives its untracked files and diffs its tracked files with
+  // `git ls-files` and `git diff HEAD`, which need a commit to diff against.
   let init = Command::new("git")
     .arg("init")
     .arg("-q")
@@ -976,6 +977,9 @@ async fn git_worktree_remove_does_not_delete_residue_after_git_failure() {
     .status()
     .expect("git is installed");
   assert!(init.success(), "git init in the leftover worktree");
+  git(&wt_path, &["config", "user.email", "test@example.com"]);
+  git(&wt_path, &["config", "user.name", "Test"]);
+  commit(&wt_path, "seed.txt", "seed\n", "seed");
   fs::write(wt_path.join("scratch.log"), "leftover\n").expect("scratch file is written");
   let _fake = FakeGit::new(&FakeGitOptions {
     verb: "worktree remove",

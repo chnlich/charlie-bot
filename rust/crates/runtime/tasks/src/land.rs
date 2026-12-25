@@ -16,7 +16,8 @@
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
 //! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing static check, format
-//! check or structure test refuses the landing and names the check.
+//! check or structure test refuses the landing and names the check. Then the head's diff-selected integration tests are
+//! read (`selected_integration`): a confirmed regression refuses the landing and names the test.
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens
@@ -132,6 +133,7 @@ mod review_gate_tests;
 pub(crate) mod review_rebase;
 #[cfg(test)]
 mod review_rebase_tests;
+pub(crate) mod selected_integration;
 mod shared;
 mod squash;
 pub(crate) mod standing;
@@ -985,6 +987,13 @@ async fn land_in(
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
   pre_land::check(&ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
+  selected_integration::check(&selected_integration::Target {
+    session_dir: ctx.session_dir.clone(),
+    repo: ctx.repo_path.clone(),
+    base_ref: base_ref.clone(),
+    sha: sha.clone(),
+  })
+  .await?;
   // The gate judges the head that is written: the rebase or squash may have brought the required list to a stale head.
   let gated = matches!(
     gate_applicability(&ctx.repo_path, &ctx.worktree, published, &sha).await?,

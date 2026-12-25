@@ -96,7 +96,8 @@ pub fn resolve_from_env(arg_session: Option<&str>) -> Result<String, CliExit> {
   resolve_process(arg_session, resolve_session_id)
 }
 
-/// The process-level entry for a read: the write entry's inputs and note, with the read rule for `--session`.
+/// The process-level entry for a read, and for a write that may name another session (`draft withdraw`): the write
+/// entry's inputs and note, with the read rule for `--session`.
 pub fn resolve_read_from_env(arg_session: Option<&str>) -> Result<String, CliExit> {
   resolve_process(arg_session, resolve_read_session)
 }

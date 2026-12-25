@@ -183,6 +183,8 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
   `gh` without waiting for a draft-card click. A message that starts a conversation with a colleague still waits for
   the click. Other such writes wait for the full draft and take off.
   A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it.
+  Withdraw a registered draft (`charliebot slack draft withdraw`, `charliebot github draft withdraw`) as soon as the
+  user decides against it or newer facts overtake it.
 - Other Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and
   shared-document edits proceed directly.

@@ -10,7 +10,7 @@
 //
 // The first draft message starts the download. Each placeholder keeps the
 // message's place in the list, and the loader hands the module the messages it
-// stood in for. The module's own renderers take the three roles over and fill
+// stood in for. The module's own renderers take the roles over and fill
 // the placeholders when it lands. A failed download drops the memo, so the next
 // draft message retries.
 (function() {
@@ -39,4 +39,5 @@
   Chat.replaceMessageRoleRenderer('draft', placeholder);
   Chat.replaceMessageRoleRenderer('draft_sent', placeholder);
   Chat.replaceMessageRoleRenderer('draft_failed', placeholder);
+  Chat.replaceMessageRoleRenderer('draft_withdrawn', placeholder);
 })();

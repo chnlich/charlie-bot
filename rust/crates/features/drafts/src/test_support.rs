@@ -28,6 +28,7 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 /// The access key the fixture's `credentials.yaml` holds.
 pub const ACCESS_KEY: &str = "synthetic-access-key";
@@ -41,6 +42,14 @@ pub enum Reply {
   Sent,
   Failed { detail: String, outcome: DraftFailureOutcome },
   Delayed { millis: u64, then: Box<Reply> },
+  Gated(Arc<Gate>),
+}
+
+/// The two signals of a held post: the platform reports that it has the message, and the test lets it succeed.
+#[derive(Default)]
+pub struct Gate {
+  pub entered: Notify,
+  pub release: Notify,
 }
 
 impl Reply {
@@ -165,8 +174,15 @@ impl DraftPlatform for SyntheticPlatform {
           match *then {
             Reply::Sent => Ok(sent()),
             Reply::Failed { detail, outcome } => Err(DraftSendFailure { detail, outcome }),
-            Reply::Delayed { .. } => unreachable!("the fixture nests one delay at most"),
+            Reply::Delayed { .. } | Reply::Gated(_) => {
+              unreachable!("a delay ends in a plain reply")
+            }
           }
+        }
+        Reply::Gated(gate) => {
+          gate.entered.notify_one();
+          gate.release.notified().await;
+          Ok(sent())
         }
       }
     })

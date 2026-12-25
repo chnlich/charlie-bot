@@ -245,6 +245,32 @@ for (const route of ['/page', '/chat']) {
   });
 }
 
+for (const route of ['/page', '/chat']) {
+  test(`${route}: a withdrawn draft shows no send button, also after a reload`, async () => {
+    await withPage(async (page, served) => {
+      served.drafts.d1 = {state: 'withdrawn'};
+      // A click on a card drawn before the withdrawal is refused and redraws it.
+      served.replies.push({status: 409, body: {detail: 'withdrawn'}});
+      await press(page, '.s');
+      for (let round = 0; round < 2; round++) {
+        await lineIs(page, /^Withdrawn\. It will not be sent\.$/);
+        assert.equal(await inCard(page, "root.querySelector('.s')"), null);
+        assert.equal(await inCard(page, "root.querySelector('.k').textContent"), 'Copy');
+        await reload(page);
+      }
+    }, {route});
+  });
+}
+
+test('/chat: the withdrawal line makes the card read its state again', async () => {
+  await withPage(async (page, served) => {
+    served.drafts.d1 = {state: 'withdrawn'};
+    await page.evaluate("window.show({role: 'draft_withdrawn', draft_id: 'd1'})");
+    await lineIs(page, /^Withdrawn/);
+    assert.equal(await inCard(page, "root.querySelector('.s')"), null);
+  }, {route: '/chat'});
+});
+
 const POST = "fetch('/api/sessions/s/drafts/d1/send',{method:'POST',headers:{'Content-Type':'application/json'}})";
 const ATTACKS = `${LINK}
 <script>${POST}</script>
@@ -390,12 +416,14 @@ test('a sandboxed frame keeps the plain link and sends nothing', async () => {
 for (const mode of ['foryou', 'everything']) {
   test(mode + ' reloads the recorded draft state', async () => {
     await withPage(async (page, served) => {
-      for (const state of ['sent', 'failed', 'unknown']) {
+      for (const state of ['sent', 'failed', 'unknown', 'withdrawn']) {
         served.drafts.d1 = {state, sent_at: new Date().toISOString(), detail: 'timeout'};
         await reload(page);
         assert.equal(await page.evaluate("Chat.activeTurnEngineFor(document.getElementById('messages')).view"), mode);
         assert.equal(await inCard(page, "root.querySelector('.chip').classList.contains('" + state + "')"), true);
-        if (state === 'sent') assert.equal(await inCard(page, "root.querySelector('.s')"), null);
+        if (state === 'sent' || state === 'withdrawn') {
+          assert.equal(await inCard(page, "root.querySelector('.s')"), null);
+        }
       }
     }, {route: '/?session=s' + (mode === 'foryou' ? '&manager' : '')});
   });

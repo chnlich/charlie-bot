@@ -1,4 +1,5 @@
-//! The draft routes: the internal one the CLI registers through and the one that sends a registered draft. The card's
+//! The draft routes: the internal one the CLI registers through, and the ones that send and withdraw a registered
+//! draft. The card's
 //! read route is mounted here from `view`.
 //!
 //! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
@@ -13,7 +14,7 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::draft::{READ_PATH, REGISTER_PATH, SEND_PATH};
+use charliebot_cli_common::draft::{READ_PATH, REGISTER_PATH, SEND_PATH, WITHDRAW_PATH};
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
@@ -35,9 +36,10 @@ use crate::registration::register_draft;
 use crate::send::send_draft;
 use crate::send_guard;
 use crate::view;
+use crate::withdraw::withdraw_draft;
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
-pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, READ_PATH, SEND_PATH];
+pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, READ_PATH, SEND_PATH, WITHDRAW_PATH];
 
 /// The state of the draft routes: the feature context, and the dispatcher that wakes a session after a send.
 #[derive(Clone)]
@@ -63,6 +65,7 @@ pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Rou
   Router::new()
     .route(REGISTER_PATH, post_only(register))
     .route(SEND_PATH, post_only(send))
+    .route(WITHDRAW_PATH, post_only(withdraw))
     .route(READ_PATH, get_only(view::route))
     .with_state(DraftsRouteState { features: Arc::clone(features), dispatch: Arc::clone(dispatch) })
 }
@@ -156,6 +159,32 @@ async fn send(
       responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url}))
     }
     Ok(SendOutcome::Held(held)) => held_response(held),
+    Err(error) => error_response(error),
+  }
+}
+
+async fn withdraw(
+  State(features): State<Arc<FeatureContext>>,
+  Path((session_id, draft_id)): Path<(String, String)>,
+  request: Request<Body>,
+) -> Response {
+  let (parts, _) = request.into_parts();
+  match features.store.get_session(&session_id).await {
+    Ok(Some(_)) => {}
+    Ok(None) => return error_response(DraftError::SessionMissing),
+    Err(error) => return error_response(DraftError::Internal(error.to_string())),
+  }
+  let caller = match caller::resolve_caller(&parts.headers, &features) {
+    Ok(caller) => caller,
+    Err(response) => return response,
+  };
+  if let Some(refusal) = send_guard::refusal(&parts.headers, &caller) {
+    return refusal;
+  }
+  match withdraw_draft(&features, &session_id, &draft_id, actor(&caller)).await {
+    Ok(()) => {
+      responses::json(StatusCode::OK, &json!({(log::DRAFT_ID): draft_id, "outcome": "withdrawn"}))
+    }
     Err(error) => error_response(error),
   }
 }

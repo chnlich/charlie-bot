@@ -88,7 +88,7 @@ async fn an_operators_send_without_a_json_content_type_posts_nothing() {
 }
 
 /// Writes the session's waiting page, with a card for each draft.
-fn write_page(features: &FeatureContext, session: &str, drafts: &[&str], extra: &str) {
+pub(crate) fn write_page(features: &FeatureContext, session: &str, drafts: &[&str], extra: &str) {
   let cards: String = drafts
     .iter()
     .map(|id| {
@@ -101,7 +101,7 @@ fn write_page(features: &FeatureContext, session: &str, drafts: &[&str], extra: 
 }
 
 /// The `answered_items` of each logged `draft_sent`, in log order.
-fn closed(features: &FeatureContext, session: &str) -> Vec<Value> {
+pub(crate) fn closed(features: &FeatureContext, session: &str) -> Vec<Value> {
   events(features, session)
     .into_iter()
     .filter(|event| event["type"] == event_types::DRAFT_SENT)

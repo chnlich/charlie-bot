@@ -1,5 +1,5 @@
 //! The close that an operator's send brings: a `takeoff` Waiting on you item of the session closes when its linked page
-//! carries the sent draft, every draft on the page is sent, and the page has no open question.
+//! carries the sent draft, every draft on the page is sent or withdrawn, and the page has no open question.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -55,7 +55,7 @@ async fn page_is_done(
     };
     if card.session_id == sent.session_id && draft_id == sent.draft_id {
       carries = true;
-    } else if !matches!(state, Some((_, DraftState::Sent { .. }))) {
+    } else if !matches!(state, Some((_, DraftState::Sent { .. } | DraftState::Withdrawn))) {
       return Ok(false);
     }
   }

@@ -146,10 +146,12 @@ async fn reacted(run: &Run<'_>, record: &Record, root: Option<SlackTs>) -> Resul
 }
 
 /// Whether a row waits for the operator: a row for the operator, a sensitive, external or undecided row, or a draft not
-/// yet sent.
+/// yet sent or withdrawn.
 fn is_open(log: &Log, record: &Record) -> bool {
   match &record.outcome {
-    Outcome::Draft { draft_id, needs_operator, .. } => *needs_operator || !log.is_sent(draft_id),
+    Outcome::Draft { draft_id, needs_operator, .. } => {
+      *needs_operator || !(log.is_sent(draft_id) || log.is_withdrawn(draft_id))
+    }
     Outcome::Skipped { reason } => {
       matches!(
         RowReason::from_stored(reason),

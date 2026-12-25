@@ -21,6 +21,7 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::ReplyArgs;
 use charliebot_cli_common::client;
 use charliebot_cli_common::credentials::unavailable;
+use charliebot_cli_common::draft::DraftAction;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::files;
@@ -70,7 +71,7 @@ enum SlackCommand {
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
   /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`
-  Draft(DraftArgs),
+  Draft(DraftCommand),
   /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
   AutoReply(AutoReplyCommand),
 }
@@ -126,6 +127,15 @@ struct AckArgs {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+struct DraftCommand {
+  #[command(subcommand)]
+  action: Option<DraftAction>,
+  #[command(flatten)]
+  register: Option<DraftArgs>,
+}
+
+#[derive(Args)]
 struct DraftArgs {
   /// Slack channel id for a channel post or thread reply
   #[arg(long, value_name = "CHANNEL")]
@@ -160,7 +170,12 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
     }
     SlackCommand::Request(args) => run_request(&args),
     SlackCommand::Download(args) => run_download(&args),
-    SlackCommand::Draft(args) => draft(&args, host),
+    SlackCommand::Draft(DraftCommand { action: Some(action), .. }) => {
+      charliebot_cli_common::draft::run(&action)
+    }
+    SlackCommand::Draft(DraftCommand { register, .. }) => {
+      draft(&register.expect("clap requires the registration arguments"), host)
+    }
     SlackCommand::AutoReply(args) => auto_reply(&args, host),
   }
 }

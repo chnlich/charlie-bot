@@ -50,11 +50,12 @@ pub enum Outcome {
   Skipped { reason: String },
 }
 
-/// The records of one session, the drafts it sent, the rows it marked seen, and the drafts it marked held. `covering`
+/// The records of one session, the drafts it sent or saw withdrawn, the rows it marked seen, and the drafts it marked held. `covering`
 /// finds the record whose decision covers a message, so an earlier burst keeps its messages covered.
 pub struct Log {
   records: Vec<Record>,
   sent: BTreeSet<String>,
+  withdrawn: BTreeSet<String>,
   seen: BTreeSet<Key>,
   held: BTreeSet<Key>,
 }
@@ -77,6 +78,10 @@ impl Log {
     self.sent.contains(draft_id)
   }
 
+  pub fn is_withdrawn(&self, draft_id: &str) -> bool {
+    self.withdrawn.contains(draft_id)
+  }
+
   pub fn is_seen(&self, key: &Key) -> bool {
     self.seen.contains(key)
   }
@@ -95,6 +100,7 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
   let mut log = Log {
     records: Vec::new(),
     sent: BTreeSet::new(),
+    withdrawn: BTreeSet::new(),
     seen: BTreeSet::new(),
     held: BTreeSet::new(),
   };
@@ -122,6 +128,9 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
       }
       Some(event_types::DRAFT_SENT) => {
         log.sent.insert(required(event, DRAFT_ID)?.to_string());
+      }
+      Some(event_types::DRAFT_WITHDRAWN) => {
+        log.withdrawn.insert(required(event, DRAFT_ID)?.to_string());
       }
       Some(event_types::AUTO_REPLY_SKIPPED) => {
         let record = Record {

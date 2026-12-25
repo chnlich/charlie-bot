@@ -9,6 +9,7 @@ use std::ffi::OsString;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
+use charliebot_cli_common::draft::{self, DraftAction};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::files;
 use charliebot_cli_common::listen::{self, ListenArgs};
@@ -28,9 +29,18 @@ struct GithubCli {
 #[derive(Subcommand)]
 enum GithubCommand {
   /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click
-  Draft(DraftArgs),
+  Draft(DraftCommand),
   /// Add a pull request link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
+}
+
+#[derive(Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+struct DraftCommand {
+  #[command(subcommand)]
+  action: Option<DraftAction>,
+  #[command(flatten)]
+  register: Option<DraftArgs>,
 }
 
 #[derive(Args)]
@@ -63,7 +73,10 @@ struct DraftArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: GithubCli = cli_args::parse("charliebot github", args);
   match cli.command {
-    GithubCommand::Draft(args) => draft(&args, host),
+    GithubCommand::Draft(DraftCommand { action: Some(action), .. }) => draft::run(&action),
+    GithubCommand::Draft(DraftCommand { register, .. }) => {
+      draft(&register.expect("clap requires the registration arguments"), host)
+    }
     GithubCommand::Listen(args) => {
       listen::listen("github", &args.link, args.move_place, args.session.as_deref())
     }

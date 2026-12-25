@@ -9,6 +9,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use serde::Serialize;
 
+use crate::read_timing::ReadTiming;
 use crate::reply_shared::WebReplyError;
 
 /// One derived Waiting on you item with the session that holds it. `status` re-exports it.
@@ -29,6 +30,7 @@ pub(super) async fn items(
   features: &FeatureContext,
   read_session: &str,
   holders: Option<&HashSet<String>>,
+  mut timing: Option<&mut ReadTiming>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
   let mut items = Vec::new();
   for (source, read) in
@@ -53,6 +55,9 @@ pub(super) async fn items(
         tracing::error!(source, error = %format!("{error:#}"), "derived_waiting_source_failed");
         items.push(failed_source_item(read_session, source, &error));
       }
+    }
+    if let Some(timing) = timing.as_mut() {
+      timing.lap(source);
     }
   }
   Ok(items)

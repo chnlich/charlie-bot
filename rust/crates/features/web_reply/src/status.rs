@@ -38,6 +38,7 @@ use crate::metadata::WaitingItem;
 use crate::now_rounds;
 use crate::plan_close_rounds;
 use crate::plan_links::{self, PlanLinks};
+use crate::read_timing::ReadTiming;
 use crate::remaining_reminder;
 use crate::remaining_rounds;
 use crate::reply;
@@ -1076,8 +1077,9 @@ async fn derived_items(
   features: &FeatureContext,
   read_session: &str,
   holders: Option<&HashSet<String>>,
+  timing: Option<&mut ReadTiming>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
-  derived_waiting::items(features, read_session, holders).await
+  derived_waiting::items(features, read_session, holders, timing).await
 }
 
 /// A derived item as the status read returns it: its holder, its text and the fields a stored item carries.
@@ -1102,8 +1104,10 @@ pub async fn read_status(
   features: &FeatureContext,
   session_id: &str,
 ) -> Result<Value, WebReplyError> {
+  let mut timing = ReadTiming::start(session_id);
   let meta = reply::require_manager_session(features, session_id).await?;
   let stored = stored_status(&meta)?;
+  timing.lap("session");
   // The exact click fold is needed only when the session stores waiting items; see has_unanswered_waiting above.
   let own_has_waiting = stored.as_ref().is_some_and(|status| !status.waiting.is_empty());
   let metadata_archived = meta.status == SessionStatus::Archived;
@@ -1120,9 +1124,10 @@ pub async fn read_status(
     }
   })
   .await?;
+  timing.lap("tree");
   let mut holders = HashSet::from([session_id.to_string()]);
   holders.extend(tree.open.iter().cloned());
-  let derived = derived_items(features, session_id, Some(&holders)).await?;
+  let derived = derived_items(features, session_id, Some(&holders), Some(&mut timing)).await?;
   let mut rows: Vec<(UtcDateTime, Value)> = Vec::new();
   for descendant in &tree.statuses {
     if descendant.status.waiting.is_empty() {
@@ -1196,6 +1201,7 @@ pub async fn read_status(
     &mut descendants,
     &mut derived_waiting,
   )?;
+  timing.lap("rows");
   let mut answer = json!({
     "session_id": session_id,
     "own_task_state": own_task_state,

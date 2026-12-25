@@ -84,6 +84,7 @@ mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
 mod page_links;
+pub mod pending_trigger_sessions;
 pub mod project_brief;
 pub mod projection;
 mod prompt_change;

@@ -1,7 +1,7 @@
 //! `charliebot memory user-digest`: the memory curator's cross-session user-message digest.
 //!
 //! One line per user message from the last 7 days: `<YYYY-MM-DD> <session-short-id> [NEW] <text>`,
-//! `NEW` marking messages from the last 24 hours. Read-only, capped at 120K characters with the
+//! `NEW` marking messages from the last 24 hours. Read-only, capped at 200K characters with the
 //! oldest lines dropped first.
 
 use std::fs;
@@ -20,7 +20,7 @@ use serde_json::Value;
 const WINDOW_S: f64 = 7.0 * 86400.0;
 const NEW_S: f64 = 86400.0;
 const TEXT_CAP: usize = 400;
-const TOTAL_CAP: usize = 120_000;
+const TOTAL_CAP: usize = 200_000;
 
 struct Digest {
   text: String,
@@ -366,9 +366,9 @@ mod tests {
   #[test]
   fn the_total_cap_drops_the_oldest_lines() {
     let fixture = Fixture::new();
-    let events: Vec<Value> = (0..400)
+    let events: Vec<Value> = (0..600)
       .map(|index| {
-        let at = DateTime::from_timestamp((now() - (400 - index) as f64 * 60.0) as i64, 0).unwrap();
+        let at = DateTime::from_timestamp((now() - (600 - index) as f64 * 60.0) as i64, 0).unwrap();
         user_event(&format!("{index:03} {}", "x".repeat(1000)), &at.to_rfc3339())
       })
       .collect();
@@ -378,7 +378,7 @@ mod tests {
     let total: usize = output.lines().map(|line| line.chars().count() + 1).sum();
 
     assert!(total <= TOTAL_CAP, "{total}");
-    assert!(output.contains("399 "), "the newest line survives");
+    assert!(output.contains("599 "), "the newest line survives");
     assert!(!output.lines().any(|line| line.contains(" 000 ")), "the oldest line is dropped");
   }
 }

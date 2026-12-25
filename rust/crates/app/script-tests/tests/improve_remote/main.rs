@@ -7488,3 +7488,19 @@ fn production_scan_fails_with_the_file_and_line_of_input_it_cannot_parse() {
     );
   }
 }
+
+#[test]
+fn usage_read_check_config_passes_the_server_backend_check() {
+  let script = fs::read_to_string(harness::repo_root().join("dev/improve/usage-read-check.sh"))
+    .expect("read the usage check");
+  let (_, body) = script.split_once("<<CONFIG\n").expect("config heredoc");
+  let (yaml, _) = body.split_once("\nCONFIG\n").expect("end of config");
+  let sandbox = Sandbox::new();
+  let home = sandbox.dir("home");
+  fs::write(home.join("config.yaml"), yaml.replace("$PORT", "18791")).unwrap();
+
+  let registry = charliebot_wiring::hooks().unwrap();
+  let cfg = registry.load_config(&home).unwrap();
+  let (_, check) = registry.startup_checks().find(|(name, _)| *name == "backend_ids").unwrap();
+  check(&registry, &cfg).unwrap();
+}

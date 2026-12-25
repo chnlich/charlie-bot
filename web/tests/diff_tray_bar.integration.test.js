@@ -156,7 +156,17 @@ test('Send posts the batch that the pending comments build, and the folded tray 
   const {page, targetId} = await openDiffPage(chrome.cdp, fixture.base, TOUCH_SIZE);
   try {
     await openFirstFile(page);
+    // What the switch after "Update now" reads of this page (release-update.js): the refs the URL filled are not
+    // typed text, an added comment is held, and a ref the user types is.
+    await page.evaluate(fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'release-update.js'), 'utf8'));
+    const held = () => page.evaluate('[typedTextHeld(document, false), window.__cbdcHasPending()]');
+    assert.notEqual(await page.evaluate('document.getElementById("head-input").value'), 'HEAD');
+    assert.deepEqual(await held(), [false, false], 'an untouched diff page holds nothing');
     await page.evaluate(`(${addCommentOnRow.toString()})(10, "first note")`);
+    assert.deepEqual(await held(), [false, true], 'the added comment is held');
+    await page.evaluate(`(() => { const head = document.getElementById('head-input'); head.focus(); head.select();
+      document.execCommand('insertText', false, 'typed-ref'); })()`);
+    assert.deepEqual(await held(), [true, true], 'typed text is held');
     // Send enables once the target session has loaded (diff_comments.js sets its disabled state); a click before
     // that does nothing, so the test waits for the enabled state instead of a fixed time.
     await until(() => page.evaluate(SEND_ENABLED), 'Send to be enabled');

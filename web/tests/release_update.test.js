@@ -243,6 +243,10 @@ const LOSSY_STATES = [
   ['a held composer action', (context) => { context.heldComposerActions = [{}]; }],
   ['a send awaiting its echo', (context) => { context.pendingUserRequestIds = new Set(['req-1']); }],
   ['a session switch in flight', (context) => { context.switching = true; }],
+  ['a side question awaiting its answer', (context) => { context.sideQuestionWaiting = () => true; }],
+  ['unsent diff comments in a side-pane frame', (context, elements, frames) => {
+    frames.push({contentDocument: {querySelectorAll: () => []}, contentWindow: {__cbdcHasPending: () => true}});
+  }],
   ['a status reply of any session', (context) => {
     context.StatusShortcuts = {holdsReplyText: () => true};
   }],
@@ -255,7 +259,7 @@ const LOSSY_STATES = [
 for (const [name, arm] of LOSSY_STATES) {
   test(`lossy state blocks the automatic switch: ${name}`, async () => {
     const page = buildPage();
-    arm(page.context, page.elements);
+    arm(page.context, page.elements, page.frames);
     page.fireMismatch('v2');
     const button = updateButton();
     page.context.releaseUpdateNow('update', button);
@@ -376,7 +380,8 @@ test('a notice rebuilt during the wait keeps the preparing state on its new butt
 
 test('text typed in a side-pane frame or another field holds the automatic switch', async () => {
   const typed = {id: '', readOnly: false, value: 'a comment', defaultValue: '', getClientRects: () => [{}]};
-  const inFrame = {contentDocument: {querySelectorAll: (selector) => (selector === 'iframe' ? [] : [typed])}};
+  const inFrame = {contentWindow: {},
+    contentDocument: {querySelectorAll: (selector) => (selector === 'iframe' ? [] : [typed])}};
   for (const hold of [(page) => page.fields.push(typed), (page) => page.frames.push(inFrame)]) {
     const page = buildPage();
     page.fireMismatch('v2');

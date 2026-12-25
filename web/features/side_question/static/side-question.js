@@ -210,6 +210,8 @@
   };
 
   globalThis.closeSideQuestion = close;
+  // The question in flight is saved only with its answer (release-update.js asks before it switches pages).
+  globalThis.sideQuestionWaiting = () => running !== null;
 
   // A switch to another session leaves the pane; its questions stay in the tab for the return.
   document.addEventListener('charliebot:active-session-changed', () => {

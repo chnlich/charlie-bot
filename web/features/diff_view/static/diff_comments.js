@@ -44,6 +44,8 @@
   commentsState.querySessionId = commentsState.querySessionId ? commentsState.querySessionId.trim() : null;
   commentsState.querySessionStatus = commentsState.querySessionId ? 'loading' : 'none';
 
+  // Pending comments live only in this page's memory (release-update.js asks before it switches pages).
+  window.__cbdcHasPending = () => commentsState.pending.length > 0;
   window.__cbdcBuildBatchMessage = buildBatchMessage;
   window.__cbdcResolveTargetSession = resolveTargetSession;
   window.__cbdcMostRecentSessionId = mostRecentSessionId;

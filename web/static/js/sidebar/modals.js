@@ -74,7 +74,7 @@ function startRename(e, id) {
   // Enter on an untouched field must keep the name. The row's name span carries
   // the full name as its title (renderSessionRowShell, kept current by
   // updateSidebarSessionName); the header's text is the name itself.
-  input.value = nameEl ? nameEl.title : valueEl.textContent;
+  input.value = input.defaultValue = nameEl ? nameEl.title : valueEl.textContent;
   input.classList.remove('hidden');
   input.focus();
   input.select();

@@ -254,11 +254,17 @@ function clearCronFormError() {
   box.classList.add('hidden');
 }
 
+// A prefill is also the field's default, so only what the user types counts as typed (release-update.js).
+function prefillCronField(id, text) {
+  const field = document.getElementById(id);
+  field.value = field.defaultValue = text;
+}
+
 // The fields of one task: its Schedule, Timezone and Enabled. The name and prompt file belong to the add view.
 function fillCronFields(task) {
-  document.getElementById('cron-name').value = task.name;
-  document.getElementById('cron-expr').value = task.cron || '';
-  document.getElementById('cron-timezone').value = task.timezone || cronDefaultTimezone();
+  prefillCronField('cron-name', task.name);
+  prefillCronField('cron-expr', task.cron || '');
+  prefillCronField('cron-timezone', task.timezone || cronDefaultTimezone());
   document.getElementById('cron-enabled').checked = task.enabled !== false;
 }
 
@@ -297,10 +303,10 @@ function openCronAdder(sessionId) {
   cronEditTasks = [];
   cronEditName = null;
   cronAddSessionId = sessionId;
-  document.getElementById('cron-name').value = '';
-  document.getElementById('cron-expr').value = '';
-  document.getElementById('cron-timezone').value = cronDefaultTimezone();
-  document.getElementById('cron-prompt-file').value = '';
+  prefillCronField('cron-name', '');
+  prefillCronField('cron-expr', '');
+  prefillCronField('cron-timezone', cronDefaultTimezone());
+  prefillCronField('cron-prompt-file', '');
   document.getElementById('cron-enabled').checked = true;
   showCronDialog('add');
 }

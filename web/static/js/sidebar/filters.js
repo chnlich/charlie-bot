@@ -382,7 +382,7 @@ function restoreSidebarFromUrl() {
   const urlQuery = params.get('q');
   if (urlQuery) {
     const searchInput = document.getElementById('sidebar-search');
-    if (searchInput) { searchInput.value = urlQuery; handleSidebarSearch(urlQuery); }
+    if (searchInput) { searchInput.value = searchInput.defaultValue = urlQuery; handleSidebarSearch(urlQuery); }
   } else if (getRestorableSidebarFilters().includes(urlFilter)) {
     switchSidebarFilter(urlFilter);
   } else {

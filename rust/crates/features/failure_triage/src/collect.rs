@@ -23,6 +23,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_core::log_dir::server_log_stamp;
+use charliebot_core::log_events;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
@@ -52,8 +53,6 @@ use crate::window::Window;
 
 /// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
 const STDERR_TAIL_BYTES: u64 = 8_000;
-/// The error line of a failed handler fire, which the scheduled-job rows cover.
-const HANDLER_ERROR_EVENT: &str = "handler_task_error";
 
 /// The window and the trees a scan reads.
 #[derive(Clone, Debug)]
@@ -509,7 +508,8 @@ fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> 
       if record.instant < options.since || record.instant >= options.until {
         continue;
       }
-      if record.level != "error" || record.event == HANDLER_ERROR_EVENT {
+      // The scheduled-job rows cover failed handler fires.
+      if record.level != "error" || record.event == log_events::HANDLER_TASK_ERROR {
         continue;
       }
       let signature = log_signature(&record.event, &record.message);

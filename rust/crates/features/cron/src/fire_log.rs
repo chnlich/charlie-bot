@@ -20,6 +20,7 @@
 
 use std::time::{Duration, Instant};
 
+use charliebot_core::log_events;
 use charliebot_services::FeatureContext;
 use serde_json::Value;
 
@@ -124,7 +125,8 @@ pub(crate) fn delivered(task: &str, due: &str, decided_at: &str, retry: bool, de
     runtime_lag_ms = delay.runtime_lag_ms,
     host_gate_ms = delay.host_gate_ms,
     tick_work_ms = delay.tick_work_ms,
-    "scheduled_fire_delivered"
+    "{}",
+    log_events::SCHEDULED_FIRE_DELIVERED
   );
 }
 

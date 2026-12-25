@@ -175,10 +175,13 @@
 # waiting after the reader ended, while 40 MB/s leaves at least 85 MB/s of the 125 MB/s volume for the boot's reads.
 # The disk can turn busy while the prewarm waits, so the move takes one more bounded sample of the same readings just
 # before it stops the old server, adding /proc/pressure/io's `some avg60` to the rate: it waits while the rate stays
-# above the threshold or the pressure reaches 25, and on timeout refuses with the old server untouched and the
-# heaviest readers named, as the gate's timeout does. The MB/s limit alone once let a switch through while `some
-# avg60` read 56 and the page was away 39 s.
-# A switch back skips the gate and the pre-stop sample: the previous release starts from a page cache the new
+# above the threshold or the pressure reaches DISK_PRESSURE_LIMIT (scripts/switch/disk.sh). The MB/s limit alone once
+# let a switch through while `some avg60` read 56 and the page was away 39 s. The second read of the live runs can
+# itself take long on a busy disk, so the pressure is read once more right before the stop; at the limit the switch
+# waits again and then reads the runs again. All waits of one switch share the bound, counted from the gate's start.
+# On timeout the switch refuses with the old server untouched and the heaviest readers named, as the gate's timeout
+# does.
+# A switch back skips the gate and the pre-stop readings: the previous release starts from a page cache the new
 # release's start has just filled, and the bound would otherwise hold a switch back for up to its 15 minutes.
 # A dry run of these readings, with no switch: source this file with any 40-hex commit and call `dry_run_disk`.
 set -uo pipefail
@@ -1171,8 +1174,14 @@ set_current() {
 }
 
 stop_old() {
-  record_live_runs || die "cannot refresh the run records in $HOME_DIR before the old server stops"
-  [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
+  # The read of the live runs that the stop follows is always the last one: a disk wait after it reads them again.
+  while :; do
+    record_live_runs || die "cannot refresh the run records in $HOME_DIR before the old server stops"
+    [ -z "$BLOCKERS" ] || die "live work appeared before the old server stopped: ${BLOCKERS//$'\n'/; }"
+    # A switch back does not wait, and neither does the stop of an unready replacement.
+    [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || break
+    wait_again_before_stop || break
+  done
   # Stopping an unready replacement reuses this function after the original server has stopped.
   [ "$OLD_STOPPED" = 1 ] || preflight_passed
   holder_start

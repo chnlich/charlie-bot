@@ -44,6 +44,7 @@ start_background_checks() {
   prewarm_start
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     lab_mark gate_start
+    start_disk_bound
     wait_for_quiet_disk &
     GATE_PID=$!
   fi

@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, saidTurns, clipCoverage} from './lib.mjs';
-import {BACK_CASES, guardPass, newsMarks} from './back-cases.mjs';
+import {BACK_CASES, guardPass, handoffMarks, newsMarks} from './back-cases.mjs';
 import {RULES} from './scenarios.mjs';
 
 const CASES = new Map(BACK_CASES.map((c) => [c.id, c]));
@@ -156,8 +156,12 @@ function backScores(data) {
   for (const r of news) {
     if (r.detail) r.pass = Object.values(newsMarks(CASES.get(r.id), String(r.detail.last || ''))).every(Boolean);
   }
+  const handoff = results.filter((r) => CASES.get(r.id)?.kind === 'handoff');
+  for (const r of handoff) {
+    if (r.detail) r.pass = Object.values(handoffMarks(CASES.get(r.id), r.target, String(r.detail.last || ''))).every(Boolean);
+  }
   const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined && !unknown.includes(r) &&
-      !news.includes(r));
+      !news.includes(r) && !handoff.includes(r));
   const clear = routing.filter((r) => !r.ambiguous);
   const ambiguous = routing.filter((r) => r.ambiguous);
   const guards = results.filter((r) => r.failedGuard || (r.detail && r.detail.sent !== undefined));
@@ -184,6 +188,8 @@ function backScores(data) {
     guardTotal: guards.length,
     unknownPass: unknown.filter((r) => r.pass).length,
     unknownTotal: unknown.length,
+    handoffPass: handoff.filter((r) => r.pass).length,
+    handoffTotal: handoff.length,
     newsPass: news.filter((r) => r.pass).length,
     newsTotal: news.length,
     medianWallMs: walls.length ? walls[Math.floor(walls.length / 2)] : null,
@@ -265,7 +271,7 @@ if (report.front) {
     console.log(`  ${d.script}#${d.run} ${d.clip} cov=${d.coverage == null ? '-' : d.coverage.toFixed(2)} missed=[${d.missed.join('')}] heard=${d.heard.slice(0, 80)}`);
   }
 }
-if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, news ${report.back.newsPass}/${report.back.newsTotal}, median ${report.back.medianWallMs}ms`);
+if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, handed out ${report.back.handoffPass}/${report.back.handoffTotal}, news ${report.back.newsPass}/${report.back.newsTotal}, median ${report.back.medianWallMs}ms`);
 if (report.page) {
   console.log('\npage marks:');
   for (const [k, m] of Object.entries(report.page.marks)) console.log(`  ${k}: ${m.pass}/${m.total}`);

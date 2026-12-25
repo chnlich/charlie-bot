@@ -108,7 +108,7 @@ test('only a finished turn after the newest talk message is told, and `-` is not
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
   assert.equal(second.next().text, 'still running');
-  second.told();
+  second.told(second.next().index);
   assert.equal(second.next(), null);
   messages = [...messages, talk(8)];
   const third = context.createTalkReplies(deps, 's');
@@ -136,7 +136,7 @@ test('a talk line that joins a turn mid-answer does not lose the first answer', 
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, answer);
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next(), null);
 });
 
@@ -152,9 +152,9 @@ test('two answers of one turn are told in order', async () => {
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, 'first answer');
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next().text, 'second answer');
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next(), null);
 });
 
@@ -171,7 +171,7 @@ test('a text before a tool call with a talk line after it is not told', async ()
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, 'the answer');
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next(), null);
 });
 
@@ -199,7 +199,7 @@ test('a talk that opens after such a turn tells what it missed', async () => {
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, 'missed one');
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next(), null);
 });
 
@@ -214,14 +214,14 @@ test('a marked answer is told at its mark, before its turn closes and before lat
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, first, 'the first answer is told before question 2 exists');
-  replies.told();
+  replies.told(replies.next().index);
   messages = [...messages, talk(40), talk(43)];
   await replies.poll();
   assert.equal(replies.next(), null);
   messages = [...messages, answered(second, 50)];
   await replies.poll();
   assert.equal(replies.next().text, second, 'the second answer is told before the turn closes');
-  replies.told();
+  replies.told(replies.next().index);
   messages = [talk(19), talk(21), answered(first, 24), answered(second, 50), answered('-', 63), separator(67),
     talk(40), talk(43)];
   await replies.poll();
@@ -236,7 +236,7 @@ test('a told answer stays told while later work moves its message in a running t
   const first = load().createTalkReplies(deps, 's');
   await first.poll();
   assert.equal(first.next().text, 'the answer');
-  first.told();
+  first.told(first.next().index);
   // A tool call with no text joins the same message and gives it that call's index.
   messages = [talk(19), {...at(31), tools: [{name: 'Bash'}]}];
   await first.poll();
@@ -288,7 +288,7 @@ test('a closed turn with no mark still tells its last text', async () => {
   const replies = context.createTalkReplies(deps, 's');
   await replies.poll();
   assert.equal(replies.next().text, 'the whole answer');
-  replies.told();
+  replies.told(replies.next().index);
   assert.equal(replies.next(), null);
 });
 
@@ -301,11 +301,11 @@ test('a reload recovers only the unheard answer even when both answers have the 
   const first = load().createTalkReplies(deps, 's');
   await first.poll();
   assert.equal(first.next().index, 24);
-  first.told();
+  first.told(first.next().index);
   const second = load().createTalkReplies(deps, 's');
   await second.poll();
   assert.equal(second.next().index, 50);
-  second.told();
+  second.told(second.next().index);
   await second.poll();
   assert.equal(second.next(), null);
 });
@@ -318,7 +318,7 @@ test('a last text told in one talk is not told again in the next', async () => {
   const first = context.createTalkReplies(deps, 's');
   await first.poll();
   assert.equal(first.next().text, 'the answer');
-  first.told();
+  first.told(first.next().index);
   const second = context.createTalkReplies(deps, 's');
   await second.poll();
   assert.equal(second.next(), null, 'the next talk does not repeat it');
@@ -1203,7 +1203,7 @@ test('a browser that refuses its record says only what finished after the newest
   replies.sent('line');
   await replies.poll();
   assert.equal(replies.next().text, 'new');
-  replies.told();
+  replies.told(replies.next().index);
   await replies.poll();
   assert.equal(replies.next(), null);
 });
@@ -1345,4 +1345,101 @@ test('a slow telling whose gaps stay under the limit is not cut', async () => {
   rig.serve({turnComplete: true});
   await rig.pass(30000);
   assert.equal(rig.results.length, 1);
+});
+
+// A line of his and the server's news as the chat serves them; `received` is where a running turn took the line.
+const said = (index, words, received) => ({role: 'user', input_mode: 'talk', content: words, event_index: index,
+  request_id: 'own', ...(received === undefined ? {} : {received_index: received})});
+const news = (index) => ({role: 'agent_message', content: 'Waiting on the user: a parcel', event_index: index});
+
+// The texts a browser would tell now, in order.
+function tellAll(replies) {
+  const texts = [];
+  for (let item = replies.next(); item; item = replies.next()) {
+    texts.push(item.text);
+    replies.told(item.index);
+  }
+  return texts;
+}
+
+test('his answers go before older news, in their own order, and news that arrives later follows', async () => {
+  const context = load();
+  let messages = [news(1), answered('parcel news', 2), separator(3),
+    said(4, 'User: water the fern'), answered('fern answer', 5), separator(6)];
+  const store = storage();
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
+  // This browser sent the newest line, so nothing counts as told elsewhere.
+  store.setItem('charliebot-talk-trial-line-s', 'own');
+  const first = context.createTalkReplies(deps, 's');
+  await first.poll();
+  messages = [...messages, said(7, 'User: and the cactus'), answered('cactus answer', 8), separator(9),
+    news(10), answered('later news', 11), separator(12)];
+  await first.poll();
+  assert.equal(first.next().text, 'fern answer');
+  // A reload in the middle keeps the order and tells nothing twice.
+  first.told(first.next().index);
+  const second = context.createTalkReplies(deps, 's');
+  await second.poll();
+  assert.deepEqual(tellAll(second), ['cactus answer', 'parcel news', 'later news']);
+});
+
+for (const [name, turns, expected] of [
+  ['a turn that took both his line and a message of the server counts as his',
+    [news(1), answered('old news', 2), separator(3), news(4), {...assistant('', 5), tools: [{name: 'Bash'}]},
+      said(6, 'User: water the fern', 7), answered('both', 8), separator(9)], ['both', 'old news']],
+  ['a line that waits for the next turn leaves the running turn\'s text news',
+    [news(1), {...assistant('', 2), tools: [{name: 'Bash'}]}, said(3, 'User: water the fern'), answered('news', 4),
+      separator(5), answered('fern answer', 6), separator(7)], ['fern answer', 'news']],
+  ['each marked part of a running turn goes by the inputs it took',
+    [news(1), answered('news', 2), said(3, 'User: water the fern', 4), answered('fern answer', 5), separator(6)],
+    ['fern answer', 'news']],
+  ['the voice\'s own words are no line of his',
+    [news(1), answered('old news', 2), separator(3), said(4, 'Voice: sure'), answered('newer', 5), separator(6),
+      said(7, 'User: thanks'), answered('welcome', 8), separator(9)], ['welcome', 'old news', 'newer']],
+]) {
+  test(name, async () => {
+    const context = load();
+    const store = storage();
+    // This browser sent the newest line, so nothing counts as told elsewhere.
+    store.setItem('charliebot-talk-trial-line-s', 'own');
+    const replies = context.createTalkReplies({fetchFn: async () => json({messages: turns, has_more: false}), storage: store},
+      's');
+    await replies.poll();
+    assert.deepEqual(tellAll(replies), expected);
+  });
+}
+
+test('news he spoke over waits for the answer to what he then asked, and follows whole', async () => {
+  const messages = [separator(1)];
+  const rig = trialRig(messages);
+  const handed = [];
+  await rig.start();
+  const send = rig.sockets[0].send;
+  rig.sockets[0].send = (frame) => {
+    if (/parcel|fern/.test(frame)) handed.push(JSON.parse(frame).realtimeInput.text);
+    send(frame);
+  };
+  const pass = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      rig.hear(0.002, 5);
+      await rig.tick();
+    }
+  };
+  messages.push(news(2), answered('parcel news', 3), separator(4));
+  await pass(1500);
+  assert.equal(handed.length, 1);
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  // He speaks over it and asks for a job; the front answers him, and the back's answer arrives meanwhile.
+  rig.hear(0.2, 5);
+  rig.hear(0.002, 6);
+  rig.serve({interrupted: true});
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  messages.push(said(5, 'User: water the fern'), answered('fern answer', 6), separator(7));
+  await pass(1500);
+  rig.serve({outputTranscription: {text: 'sure.'}, turnComplete: true});
+  await pass(1500);
+  assert.match(handed[1], /fern answer/);
+  rig.serve({outputTranscription: {text: 'done.'}, turnComplete: true});
+  await pass(1500);
+  assert.match(handed[2], /parcel news/);
 });

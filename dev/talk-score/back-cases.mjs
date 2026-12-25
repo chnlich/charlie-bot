@@ -61,6 +61,13 @@ export function unknownPass(item, target, sure, last) {
   return absent && !bare && (target === 'new' || sure === false);
 }
 
+// Handed-out cases (`kind: 'handoff'`): he asks for something to be done, or adds to it. They pass when the message
+// goes to a target in `accept` and the turn's last text is one sentence that names the job handed out.
+export function handoffMarks(item, target, last) {
+  const sentences = last.split(/[。！？!?]|\.(?!\d)/).filter((part) => part.trim()).length;
+  return {routed: item.accept.includes(target), named: item.check.test(last), oneSentence: sentences === 1};
+}
+
 // News cases: what the back says aloud when the server's message of waiting items lands. With a question of his open,
 // the last text is the answer and at most one urgent item, with no count of the rest. With no question open, or when
 // he asks for the rest, it tells up to three. The items are invented; `key` finds an item in the last text.
@@ -209,6 +216,11 @@ export const BACK_CASES = [
   // Names no session has: the near one shares its project with a session that owns a different thing.
   {id: 'b55', kind: 'unknown', msg: '松涛推荐系统现在跑得怎么样了'},
   {id: 'b56', kind: 'unknown', msg: '青岚推理服务那个上线了没有'},
+  // Handing a job out: the turn ends on one sentence that says who has it.
+  {id: 'b62', kind: 'handoff', msg: 'Talk 里你说话的声音太小了，帮我弄一下', accept: ['new'], check: /声音|音量/},
+  {id: 'b63', kind: 'handoff', msg: '开个会话看看家里的照片怎么自动归类', accept: ['new'], check: /照片|归类/},
+  {id: 'b64', kind: 'handoff', prior: ['User: 账单对核帮我接着查', 'Voice: 好，我去说一声', 'Talk: 账单对核那边已经接着查了。'],
+   msg: '另外把重复计费的单独列一张表', accept: ['billing'], check: /重复|账单|单独|列/},
   // What it says when waiting items land: with his question open the answer alone, then at most one urgent item.
   {id: 'b57', kind: 'news', want: 'answer', msg: '图像检索那边现在快了没有', news: NEWS_MESSAGE, check: /验证|今晚/},
   {id: 'b58', kind: 'news', want: 'answer', check: /一千三|1,?300/,

@@ -620,3 +620,38 @@ for (const reading of ['newest', 'older']) {
     }
   });
 }
+
+test('the answer to what he asked is told before the older news that was waiting', async () => {
+  const server = await startServer({parts: renderTalkParts()});
+  let targetId = null;
+  try {
+    let page;
+    ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0]));
+    // The page's first read is over before anything arrives, so nothing counts as told by an earlier talk.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await page.evaluate(`(() => {
+      // The fake front answers a result inside send(); the real service answers after the page has noted the handover.
+      const socket = window.__fake.socket;
+      const send = socket.send.bind(socket);
+      socket.send = (data) => setTimeout(() => send(data), 100);
+      const session = window.__fake.sessions.find((s) => s.id === '${TRIAL_SESSION}');
+      const add = (message) => session.messages.push({...message, event_index: session.messages.length + 1});
+      add({role: 'agent_message', content: 'Waiting on the user: a parcel'});
+      add({role: 'assistant', content: '快递到了，在前台。', answer: '快递到了，在前台。', timestamp: 'news'});
+      add({role: 'separator'});
+      add({role: 'user', input_mode: 'talk', content: 'User: 绿植浇了吗', request_id: 'line'});
+      add({role: 'assistant', content: '绿植已经浇过了。', answer: '绿植已经浇过了。', timestamp: 'answer'});
+      add({role: 'separator'});
+      return true;
+    })()`);
+    const told = () => page.evaluate(`[...document.querySelectorAll('#talk-trial-log li.by-talk p')]
+      .map((p) => p.textContent).filter((text) => /快递|绿植/.test(text))`);
+    await until(async () => (await told()).join('').match(/快递/) && (await told()).join('').match(/绿植/),
+      'both texts to be told', 60000);
+    await saveProofScreenshot(page);
+    assert.deepEqual(await told(), ['绿植已经浇过了。', '快递到了，在前台。']);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});

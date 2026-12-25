@@ -5,8 +5,11 @@
 // from it. When the newest talk line of the session is another one, another browser has talked since, and every answer
 // before that line counts as told.
 //
-// The browser keeps the answer last handed to the front too. One that is handed over a second time, in this talk or a
-// later one, was cut off before the listener had it.
+// The browser keeps the answers handed to the front and not yet told too. One that is handed over a second time, in
+// this talk or a later one, was cut off before the listener had it.
+//
+// An answer to a line of his is told before every other waiting text: the server's news and other sessions' messages
+// wait until his answers are told.
 const TALK_REPLY_LIMIT = 60;
 
 function talkToldIds(storage, key) {
@@ -19,6 +22,34 @@ function talkToldIds(storage, key) {
   }
 }
 
+// Which of the back's texts answer a line of his, from the events given oldest first: the inputs the turn, or its
+// marked part of a running turn, took. A turn takes a line that arrives in it at the line's `received_index`; a line
+// without one started a turn, unless another input or the back's output came first, and then it waits for the next.
+function talkAnswerGroups() {
+  let lines = [];
+  let begun = false;
+  const takes = (line, index) => (line.received != null ? line.received < index : line.starts);
+  return {
+    input(message) {
+      if (message.role === 'user' && (message.input_mode !== 'talk' || /^User: /m.test(message.content))) {
+        lines.push({received: message.received_index, starts: !begun});
+      }
+      if (message.role === 'user' || message.role === 'agent_message' || message.role === 'assistant') begun = true;
+    },
+    // Whether the answer that ends in `message` took a line of his. Each line counts for one answer.
+    answersHim(message) {
+      const before = lines.length;
+      lines = lines.filter((line) => !takes(line, message.event_index));
+      return lines.length < before;
+    },
+    turnEnd(separator) {
+      lines = lines.filter((line) => !takes(line, separator.event_index))
+        .map((line) => ({received: line.received, starts: true}));
+      begun = lines.length > 0;
+    },
+  };
+}
+
 function createTalkReplies(deps, sessionId) {
   const key = `charliebot-talk-trial-told-${sessionId}`;
   const told = talkToldIds(deps.storage, key);
@@ -26,12 +57,7 @@ function createTalkReplies(deps, sessionId) {
   const queue = [];
   let floor = null;
   const handedKey = `charliebot-talk-trial-handed-${sessionId}`;
-  let handed = null;
-  try {
-    handed = deps.storage?.getItem(handedKey) ?? null;
-  } catch {
-    // The next talk then hands a cut answer over as a new one.
-  }
+  const handed = talkToldIds(deps.storage, handedKey);
   const lineKey = `charliebot-talk-trial-line-${sessionId}`;
   // Read before this talk sends a line.
   let ownLine = null;
@@ -45,16 +71,15 @@ function createTalkReplies(deps, sessionId) {
   // Marked answers up to this event index were told by an earlier talk in another browser.
   let elsewhere = -1;
 
-  function save() {
+  function save(at, ids) {
     try {
-      const recent = [...told].slice(-TALK_REPLY_LIMIT);
-      deps.storage?.setItem(key, JSON.stringify(recent));
+      deps.storage?.setItem(at, JSON.stringify([...ids].slice(-TALK_REPLY_LIMIT)));
     } catch {
-      // Keep deduplicating in memory if the browser refuses the write.
+      // Keep the record in memory if the browser refuses the write.
     }
   }
 
-  function enqueue(message, text) {
+  function enqueue(message, text, him) {
     // A running turn's message takes the index of each tool call or thought that joins it; its timestamp stays.
     // A talk line ends that growth, so an answer finished before the line keeps an index below the line's.
     const index = message.timestamp || message.event_index;
@@ -63,10 +88,11 @@ function createTalkReplies(deps, sessionId) {
     // Recorded, so it stays told after this browser's own line becomes the newest.
     if (message.event_index <= elsewhere) {
       told.add(index);
-      save();
+      save(key, told);
       return;
     }
-    queue.push({index, text});
+    const older = him ? queue.findIndex((item) => !item.him) : -1;
+    queue.splice(older < 0 ? queue.length : older, 0, {index, text, him});
   }
 
   return {
@@ -79,38 +105,40 @@ function createTalkReplies(deps, sessionId) {
         const closed = messages.findLast((m) => m.role === 'separator');
         floor = talk?.event_index ?? (page.has_more ? -1 : closed?.event_index ?? -1);
       }
+      const groups = talkAnswerGroups();
       let marked = false;
       let last = null;
       for (const message of messages) {
+        groups.input(message);
         if (message.role === 'assistant') {
           last = message;
           // A later poll can add the mark to a message we already saw.
           if (typeof message.answer === 'string') {
             marked = true;
-            enqueue(message, message.answer.trim());
+            enqueue(message, message.answer.trim(), groups.answersHim(message));
           }
         }
         if (message.role !== 'separator') continue;
-        if (!marked && last && message.event_index > floor) enqueue(last, last.content.trim());
+        if (!marked && last && message.event_index > floor) enqueue(last, last.content.trim(), groups.answersHim(last));
+        groups.turnEnd(message);
         marked = false;
         last = null;
       }
     },
-    next: () => (queue.length ? {...queue[0], again: String(queue[0].index) === handed} : null),
-    handed() {
-      handed = String(queue[0].index);
-      try {
-        deps.storage?.setItem(handedKey, handed);
-      } catch {
-        // Keep it in memory if the browser refuses the write.
-      }
+    next: () => (queue.length ? {...queue[0], again: handed.has(queue[0].index)} : null),
+    handed(index) {
+      handed.add(index);
+      save(handedKey, handed);
     },
     // Persist only after playback. A reload must recover anything still in the queue.
-    told() {
-      const item = queue.shift();
-      if (!item) return;
-      told.add(item.index);
-      save();
+    told(index) {
+      const at = queue.findIndex((item) => item.index === index);
+      if (at < 0) return;
+      queue.splice(at, 1);
+      told.add(index);
+      save(key, told);
+      handed.delete(index);
+      save(handedKey, handed);
     },
     sending: (requestId) => sending.add(requestId),
     sent(requestId) {

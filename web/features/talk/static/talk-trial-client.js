@@ -83,10 +83,10 @@ function createTalkTrialClient(deps, sessionId) {
   // starts, `ended` says the front's turn is over, so all its audio is in the play queue, `said` is the front's words of
   // it, and `stale` says the service had not closed the turn before it, whose end is then not this one's.
   let telling = null;
-  // The index of the result that was cut off early once; its next telling counts however far it gets.
-  let cutOnce = null;
-  // The index of the result whose telling stopped in the middle: it is handed over for its rest, this once.
-  let stoppedOnce = null;
+  // The results that were cut off early once; the next telling of each counts however far it gets.
+  const cutOnce = new Set();
+  // The results whose telling stopped in the middle: each is handed over for its rest, this once.
+  const stoppedOnce = new Set();
 
   const frontSpeaking = () => deps.now() < playEnd;
   // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
@@ -163,7 +163,7 @@ function createTalkTrialClient(deps, sessionId) {
   }
 
   function told() {
-    replies.told();
+    replies.told(telling.index);
     telling = null;
   }
 
@@ -177,8 +177,8 @@ function createTalkTrialClient(deps, sessionId) {
       return;
     }
     const heardHalf = ended && deps.now() - from >= (playEnd - from) / 2;
-    if (heardHalf || cutOnce === index) return told();
-    cutOnce = index;
+    if (heardHalf || cutOnce.has(index)) return told();
+    cutOnce.add(index);
     telling = null;
   }
 
@@ -425,8 +425,8 @@ function createTalkTrialClient(deps, sessionId) {
         .catch(deps.report).finally(() => { looking = false; });
     }
     if (telling?.ended && !frontSpeaking()) {
-      if (talkTrialStopped(telling) && stoppedOnce !== telling.index) {
-        stoppedOnce = telling.index;
+      if (talkTrialStopped(telling) && !stoppedOnce.has(telling.index)) {
+        stoppedOnce.add(telling.index);
         telling = null;
       } else {
         told();
@@ -436,9 +436,9 @@ function createTalkTrialClient(deps, sessionId) {
     const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
-      const form = result.index === stoppedOnce ? 'rest' : result.again ? 'again' : 'first';
+      const form = stoppedOnce.has(result.index) ? 'rest' : result.again ? 'again' : 'first';
       send(talkTrialFrames.result(result.text, form));
-      replies.handed();
+      replies.handed(result.index);
       telling = {index: result.index, from: null, ended: false, said: '', stale: turnOpen};
       modelBusy = true;
       lastModelAt = deps.now();

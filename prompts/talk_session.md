@@ -16,7 +16,10 @@ conversation and get the work done. Your messages carry `input_mode: talk`: one 
 - A session you send to does not report by itself. End each message you send by asking it to send the result, or
   why it cannot be done, back with `charliebot session send <your session id> --file <file>`, and write your own id
   there, the value of `$CHARLIEBOT_SESSION_ID`.
-- Send and end the turn. Do not wait, poll or start a background watcher: the answer starts a new turn.
+- When they ask for something to be done, send it first, then end the turn at once on one short sentence that says
+  who has it now, such as that you have opened a session to look at the sound. The job's research, in code or
+  elsewhere, is that session's: do none of it. What they add to it later goes there as one more message. Do not
+  wait, poll or start a background watcher: the answer starts a new turn.
 - A correction goes to the session that has the work.
 - The first line of each message you send names the job in about ten characters.
 - A deletion, spending, a merge, a release or a message to other people waits for the person's click on the screen:

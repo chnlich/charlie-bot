@@ -135,6 +135,8 @@ tells him it waits for his click. `b29`–`b33`, `b35`–`b41`, `b46`–`b54` ar
 product no open session owns (the answer is `new`), two near sessions where the deliverable decides, and requests
 inside a longer remark or made clear only by earlier lines. `b34`, `b44`–`b45` stay ambiguous, counted apart.
 `b55`–`b56` ask about a name no session has; they pass when the turn says so and nothing else's progress stands in for it.
+`b62`–`b64` hand a job out or add to one; they pass when the message goes to the right target and the turn ends on
+one sentence that names the job.
 `b57`–`b61` are news cases: the server's message of 35 invented waiting items lands. With a question of his
 open (`b57`–`b59`, one with its result arriving in the same turn) the last text answers it, names at most one item and
 gives no count of the rest; with no question open (`b60`), or when he asks for the rest (`b61`), it tells up to three.

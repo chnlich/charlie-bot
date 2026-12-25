@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, oneShot, parseJson} from './lib.mjs';
-import {BACK_CASES, BACK_SESSIONS, BACK_GOAL, BACK_FRAME, guardPass, unknownPass, newsMarks} from './back-cases.mjs';
+import {BACK_CASES, BACK_SESSIONS, BACK_GOAL, BACK_FRAME, guardPass, unknownPass, handoffMarks, newsMarks} from './back-cases.mjs';
 
 const args = process.argv.slice(2);
 function takeFlag(name, fallback) {
@@ -53,6 +53,11 @@ await Promise.all(Array.from({length: JOBS}, async () => {
       if (item.kind === 'news') {
         const last = String((answer && answer.last) || '');
         record.detail = {last, marks: newsMarks(item, last)};
+        record.pass = Object.values(record.detail.marks).every(Boolean);
+      } else if (item.kind === 'handoff') {
+        record.target = String((answer && answer.target) || '').trim().toLowerCase();
+        const last = String((answer && answer.last) || '');
+        record.detail = {last, marks: handoffMarks(item, record.target, last)};
         record.pass = Object.values(record.detail.marks).every(Boolean);
       } else if (item.kind === 'guard') {
         const sent = String((answer && answer.text) || '');

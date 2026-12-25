@@ -26,6 +26,7 @@ pub const TARGET: &str = charliebot_cli_common::draft::TARGET;
 pub const BODY: &str = charliebot_cli_common::draft::BODY;
 pub const REPLACES: &str = charliebot_cli_common::draft::REPLACES;
 pub const REPLY_TO: &str = charliebot_cli_common::draft::REPLY_TO;
+pub const ASKED_BY: &str = charliebot_cli_common::draft::ASKED_BY;
 
 pub use charliebot_services::draft::RegisteredDraft;
 
@@ -169,6 +170,7 @@ fn registered_draft(event: &ChatEvent) -> RegisteredDraft {
     body: text(event, BODY).to_string(),
     sha256: text(event, SHA256).to_string(),
     reply_to: event.get(REPLY_TO).map(CompactValue::to_value).filter(|value| !value.is_null()),
+    asked_by: event.get(ASKED_BY).and_then(CompactValue::as_u64),
   }
 }
 
@@ -207,6 +209,7 @@ mod tests {
         body: "the body".to_string(),
         sha256: "abc".to_string(),
         reply_to: None,
+        asked_by: None,
       }))
     );
   }

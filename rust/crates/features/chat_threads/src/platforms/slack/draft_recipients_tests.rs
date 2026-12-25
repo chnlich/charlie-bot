@@ -168,7 +168,7 @@ fn user(display: &str, real: &str) -> (u16, Value) {
 /// The prompt of a draft read with no recipients.
 fn prompt_without_recipients(home: &Path) -> String {
   let host = host_over(home.to_path_buf(), String::new(), String::new());
-  let (_, questions) = draft_prompt_pair(&host.repo_root, &[]).unwrap();
+  let (_, questions) = draft_prompt_pair(&host.repo_root, &[], None).unwrap();
   text_probe_prompt(&host, BODY, &questions).unwrap()
 }
 
@@ -264,6 +264,44 @@ fn a_revised_auto_reply_that_passes_its_read_is_sent_without_a_click() {
     ran.routes.last().map(String::as_str),
     Some("/api/sessions/synthetic-session/drafts/d1/send")
   );
+}
+
+const ASKED_TARGET: &str = "--channel C1 --asked-by 4";
+
+fn asked_words() -> Value {
+  json!({"place": "#synthetic-room", "messages": [{"from": "operator", "text": "say the build is green", "named": true}]})
+}
+
+#[test]
+fn an_asked_message_is_sent_when_the_read_finds_the_words_ask_for_it() {
+  let sent = json!({"sender": "U-SYNTHETIC", "url": "synthetic-message"});
+  let replies = [asked_words(), json!({"unread": true}), registration(), sent];
+  let answer = "(2) none\n(6) none\n(8) they ask for it\nPASS";
+
+  let ran = run_body(AUTO_BODY, ASKED_TARGET, &replies, &[], answer);
+
+  assert_eq!(ran.code, 0, "{}", ran.stderr);
+  assert_eq!(
+    ran.routes.last().map(String::as_str),
+    Some("/api/sessions/synthetic-session/drafts/d1/send")
+  );
+  assert!(ran.prompt.contains("say the build is green"), "{}", ran.prompt);
+}
+
+#[test]
+fn an_asked_message_waits_on_its_card_when_the_read_refuses_or_cannot_run() {
+  for (answer, reason) in [
+    ("(2) none\n(6) none\n(8) the words ask for another room", "another room"),
+    ("no numbered answer", "could not run"),
+  ] {
+    let replies = [asked_words(), json!({"unread": true}), registration()];
+
+    let ran = run_body(AUTO_BODY, ASKED_TARGET, &replies, &[], answer);
+
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.routes.last().map(String::as_str), Some(REGISTER));
+    assert!(ran.stdout.contains("held") && ran.stdout.contains(reason), "{}", ran.stdout);
+  }
 }
 
 #[test]

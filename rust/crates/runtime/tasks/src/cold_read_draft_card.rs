@@ -6,19 +6,25 @@
 //! without a read; an `[AI auto reply]` body then waits for the operator's click, because nothing read the text that
 //! was held.
 //!
+//! A draft that names the operator's request (`asked_by`) is first checked by the server, which refuses an event that
+//! is not the operator's own message. The read then judges whether those words ask for this message. The draft stores
+//! the event, and is sent, only when they do. When they do not, or no read ran, the card registers without it and waits
+//! for the operator's click.
+//!
 //! The platform's command names who receives the draft. With recipients, the read also asks whether the text greets a
 //! person who is not one of them. When the command cannot name them, it prints a warning and reads the draft without
 //! that question. A draft for no particular people gets no recipients and no warning.
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
-use charliebot_cli_common::draft::{self as draft_register, AutoReply};
+use charliebot_cli_common::draft::{self as draft_register, ASKED_PATH, AutoReply};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::{client, resolve};
 use charliebot_core::config::CallClass;
 use serde_json::{Value, json};
 
 use crate::cold_read;
-use crate::cold_read_draft::{self, DRAFT_UNREAD_PATH, Recipient};
+use crate::cold_read_draft::{self, DRAFT_UNREAD_PATH, DraftAnswer, Recipient};
 use crate::cold_read_probe::{read_probe, text_probe_prompt};
 use crate::page_read::COLD_READ_CHECK_PATH;
 
@@ -38,10 +44,22 @@ pub(crate) struct DraftReading {
   pub(crate) backend: String,
   pub(crate) answer: String,
   pub(crate) findings: Vec<String>,
+  pub(crate) not_asked: Option<String>,
+}
+
+/// What one draft refers to besides its target and body.
+#[derive(Default)]
+pub struct DraftRefs<'a> {
+  /// The draft id that this one replaces.
+  pub replaces: Option<&'a str>,
+  /// The message that an auto-reply body answers.
+  pub answers: Option<&'a str>,
+  /// The event number of the operator's message that asks for an auto-reply body.
+  pub asked_by: Option<u64>,
 }
 
 /// Registers a draft card after its cold read. `platform` names the draft platform, and `target` and `body` are the
-/// validated target and the body. `answers` names the message an auto-reply body answers. `recipients` gives the people
+/// validated target and the body. An auto-reply body names one of `refs.answers` and `refs.asked_by`. `recipients` gives the people
 /// who receive the body, empty when the target is not people; it runs only when the body is read. A held body prints
 /// its findings and exits 3 without registering.
 pub fn register_draft(
@@ -49,15 +67,52 @@ pub fn register_draft(
   platform: &str,
   target: Value,
   body: String,
-  replaces: Option<&str>,
-  answers: Option<&str>,
+  refs: DraftRefs<'_>,
   recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
 ) -> Result<(), CliExit> {
+  let DraftRefs { replaces, answers, asked_by } = refs;
   let session_id = resolve::resolve_from_env(None)?;
+  // The server refuses an event that is not the operator's own message before anything else runs.
+  let request = match asked_by {
+    Some(event) => Some(client::post_typed::<_, Value>(
+      ASKED_PATH,
+      &json!({
+        (SESSION_ID): session_id,
+        (draft_register::PLATFORM): platform,
+        (draft_register::TARGET): target,
+        (draft_register::ASKED_BY): event,
+      }),
+      None,
+      &[],
+    )?),
+    None => None,
+  };
   let read_needed = read_needed(&session_id, &body)?;
+  // Why a draft that no read judged, or that the read did not find asked for, waits for the click.
+  let mut wait = (!read_needed).then(|| UNREAD_HOLD_REASON.to_string());
+  let mut not_read = None;
   let held = verdict(
     read_needed,
-    || read_draft(lazy_host, &body, recipients),
+    || match read_draft(lazy_host, &body, recipients, request.as_ref()) {
+      Ok(reading) => {
+        wait = reading.not_asked.as_ref().map(|why| {
+          format!(
+            "the cold read found that the operator's words do not ask for this message: {why}"
+          )
+        });
+        Ok(reading)
+      }
+      Err(error) if request.is_some() => {
+        not_read = Some(format!("the cold read could not run: {}", error.body));
+        Ok(DraftReading {
+          backend: String::new(),
+          answer: String::new(),
+          findings: Vec::new(),
+          not_asked: None,
+        })
+      }
+      Err(error) => Err(error),
+    },
     |reading| record_held(&session_id, &body, reading),
   )?;
   if let Some(findings) = held {
@@ -66,12 +121,12 @@ pub fn register_draft(
     }
     return Err(CliExit::contract(json!({"error": HELD_MESSAGE}), HELD_EXIT_CODE));
   }
-  let auto_reply = if read_needed {
-    AutoReply::Send { answers }
-  } else {
-    AutoReply::Hold { reason: UNREAD_HOLD_REASON }
+  let wait = not_read.or(wait);
+  let (asked_by, auto_reply) = match &wait {
+    Some(reason) => (None, AutoReply::Hold { reason }),
+    None => (asked_by, AutoReply::Send { answers }),
   };
-  draft_register::register(platform, target, body, replaces, auto_reply)
+  draft_register::register(platform, target, body, replaces, asked_by, auto_reply)
 }
 
 /// Whether the server's rounds read this submission: `unread` in the readback of the draft-unread route.
@@ -111,6 +166,7 @@ fn read_draft(
   lazy_host: &LazyHost,
   body: &str,
   recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
+  request: Option<&Value>,
 ) -> Result<DraftReading, CliExit> {
   let host = lazy_host.get().map_err(anyhow_exit)?;
   let checkout = host.repo_root.clone();
@@ -119,17 +175,17 @@ fn read_draft(
     Vec::new()
   });
   let asked = !recipients.is_empty();
-  let parse = |answer: &str| cold_read_draft::draft_findings(answer, asked);
+  let parse = |answer: &str| cold_read_draft::draft_findings(answer, asked, request.is_some());
   let (system_prompt, questions) =
-    cold_read_draft::draft_prompt_pair(&checkout, &recipients).map_err(anyhow_exit)?;
+    cold_read_draft::draft_prompt_pair(&checkout, &recipients, request).map_err(anyhow_exit)?;
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
   let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, parse)
     .map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
     return Err(CliExit::error(no_backend_message(&probe.attempts)));
   };
-  let findings = parse(&answer).map_err(anyhow_exit)?;
-  Ok(DraftReading { backend, answer, findings })
+  let DraftAnswer { findings, not_asked } = parse(&answer).map_err(anyhow_exit)?;
+  Ok(DraftReading { backend, answer, findings, not_asked })
 }
 
 /// Records one held read of the draft body, with its findings and the answer that gave them.
@@ -163,8 +219,14 @@ mod tests {
   use super::*;
 
   fn reading(answer: &str) -> Result<DraftReading, CliExit> {
-    let findings = cold_read_draft::draft_findings(answer, false).map_err(anyhow_exit)?;
-    Ok(DraftReading { backend: "probe".to_string(), answer: answer.to_string(), findings })
+    let findings =
+      cold_read_draft::draft_findings(answer, false, false).map_err(anyhow_exit)?.findings;
+    Ok(DraftReading {
+      backend: "probe".to_string(),
+      answer: answer.to_string(),
+      findings,
+      not_asked: None,
+    })
   }
 
   #[test]
@@ -191,7 +253,7 @@ mod tests {
     let answer = "(2) 开关未解释。\n(6) none";
 
     assert_eq!(
-      cold_read_draft::draft_findings(answer, false).unwrap(),
+      cold_read_draft::draft_findings(answer, false, false).unwrap().findings,
       vec!["开关未解释。".to_string()]
     );
     assert_eq!(
@@ -222,10 +284,16 @@ mod tests {
   #[test]
   fn the_probe_answers_only_the_draft_questions() {
     // Question (1) names codes and question (3) asks for decision facts; neither is a draft question.
-    assert!(cold_read_draft::draft_findings("(2) none\n(6) none", false).unwrap().is_empty());
     assert!(
-      cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none", false)
+      cold_read_draft::draft_findings("(2) none\n(6) none", false, false)
         .unwrap()
+        .findings
+        .is_empty()
+    );
+    assert!(
+      cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none", false, false)
+        .unwrap()
+        .findings
         .is_empty()
     );
   }

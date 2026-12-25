@@ -206,6 +206,8 @@ pub struct RegisteredDraft {
   pub body: String,
   pub sha256: String,
   pub reply_to: Option<Value>,
+  /// The operator's message that asked for the draft, as the registration checked it.
+  pub asked_by: Option<u64>,
 }
 
 /// One draft to register. `target` is the platform's target object as requested, and `actor` names who registers it.
@@ -216,13 +218,16 @@ pub struct NewDraft {
   pub body: String,
   pub replaces: Option<String>,
   pub reply_to: Option<ReplyTo>,
+  /// The event index of the operator's message, in the draft's session, that asks for this draft.
+  pub asked_by: Option<u64>,
   pub actor: &'static str,
 }
 
 /// Who asks for a send, and so what the send path checks before the platform send.
 pub enum Origin<'a> {
   /// An operator or an agent asks through the send route. An agent may send only a body that starts with the shared
-  /// auto-reply prefix, and the platform's [`DraftPlatform::check_answer`] decides that send with `answers`.
+  /// auto-reply prefix. A draft that stores `asked_by` rests on that message of the operator. For any other, the
+  /// platform's [`DraftPlatform::check_answer`] decides the send with `answers`.
   Caller { caller: &'a CallerIdentity, answers: Option<&'a str> },
   /// The program starts the send of a draft that has a `reply_to`. The check decides whether the draft goes out.
   Automatic(&'a dyn AutomaticSendCheck),

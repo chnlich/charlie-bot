@@ -19,6 +19,9 @@ pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 /// The route that withdraws an unsent draft.
 pub const WITHDRAW_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/withdraw";
 
+/// The route that answers whether an event is the operator's own message, with the messages around it.
+pub const ASKED_PATH: &str = "/api/internal/drafts/asked-by";
+
 /// A draft body starting with this prefix may be sent by its agent run.
 pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
 
@@ -30,6 +33,9 @@ pub const BODY: &str = "body";
 pub const REPLACES: &str = "replaces";
 /// The optional Slack message an AI reply answers. The `charliebot-drafts` package validates its shape.
 pub const REPLY_TO: &str = "reply_to";
+/// The event index of the operator's message that asked for the draft, as `session dialog` prints it. The server
+/// checks it.
+pub const ASKED_BY: &str = "asked_by";
 /// The draft's id: the registration returns it, and the send route and the draft events name it.
 pub const DRAFT_ID: &str = "draft_id";
 
@@ -68,7 +74,9 @@ pub enum AutoReply<'a> {
 
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///
-/// The server holds the send for the operator's click when the operator has posted there since the answered message.
+/// `asked_by` names the operator's message that asks for this one; the draft stores it, and the server's send rests on
+/// it. Without it, the server holds the send for the operator's click when the operator has posted there since the
+/// answered message.
 ///
 /// The caller validates the target and reads the body first: a failed validation never reaches this call, so an
 /// unparseable target registers nothing. A sent or held draft prints one readback with its card and message links.
@@ -77,32 +85,33 @@ pub fn register(
   target: Value,
   body: String,
   replaces: Option<&str>,
+  asked_by: Option<u64>,
   auto_reply: AutoReply<'_>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let post = |endpoint: &str, payload: Value| client::post(endpoint, payload, None, &[]);
-  let readback = register_draft(&session_id, platform, target, body, replaces, auto_reply, post)?;
-  print!("{}", json_out::render(&readback, None));
-  Ok(())
-}
-
-fn register_draft(
-  session_id: &str,
-  platform: &str,
-  target: Value,
-  body: String,
-  replaces: Option<&str>,
-  auto_reply: AutoReply<'_>,
-  mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
-) -> Result<Value, CliExit> {
-  let auto_send = body.starts_with(AI_AUTO_REPLY_PREFIX);
-  let payload = json!({
+  let mut payload = json!({
     (SESSION_ID): session_id,
     (PLATFORM): platform,
     (TARGET): target,
     (BODY): body,
     (REPLACES): replaces,
   });
+  if let Some(asked_by) = asked_by {
+    payload[ASKED_BY] = json!(asked_by);
+  }
+  let readback = register_draft(&session_id, payload, auto_reply, post)?;
+  print!("{}", json_out::render(&readback, None));
+  Ok(())
+}
+
+fn register_draft(
+  session_id: &str,
+  payload: Value,
+  auto_reply: AutoReply<'_>,
+  mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
+) -> Result<Value, CliExit> {
+  let auto_send = payload[BODY].as_str().is_some_and(|body| body.starts_with(AI_AUTO_REPLY_PREFIX));
   let registered = post(REGISTER_PATH, payload)?;
   if !auto_send {
     return Ok(registered);
@@ -164,6 +173,10 @@ mod tests {
 
   use super::*;
 
+  fn payload(body: impl Into<String>) -> Value {
+    json!({"session_id": "session-1", "platform": "slack", "target": {"channel": "C1"}, "body": body.into()})
+  }
+
   fn registered() -> Value {
     json!({"draft_id": "draft-1", "card": "/?session=session-1#draft-draft-1"})
   }
@@ -175,10 +188,7 @@ mod tests {
 
     let readback = register_draft(
       "session-1",
-      "slack",
-      json!({"channel": "C1"}),
-      body.clone(),
-      None,
+      payload(body.clone()),
       AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
@@ -213,10 +223,7 @@ mod tests {
 
     let readback = register_draft(
       "session-1",
-      "slack",
-      json!({"channel": "C1"}),
-      "Hello".to_string(),
-      None,
+      payload("Hello"),
       AutoReply::Send { answers: None },
       |path, payload| {
         requests.push((path.to_string(), payload));
@@ -236,10 +243,7 @@ mod tests {
 
     let error = register_draft(
       "session-1",
-      "slack",
-      json!({"channel": "C1"}),
-      format!("{AI_AUTO_REPLY_PREFIX} Hello"),
-      None,
+      payload(format!("{AI_AUTO_REPLY_PREFIX} Hello")),
       AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
@@ -269,10 +273,7 @@ mod tests {
 
     let readback = register_draft(
       "session-1",
-      "slack",
-      json!({"channel": "C1"}),
-      format!("{AI_AUTO_REPLY_PREFIX} Hello"),
-      None,
+      payload(format!("{AI_AUTO_REPLY_PREFIX} Hello")),
       AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));

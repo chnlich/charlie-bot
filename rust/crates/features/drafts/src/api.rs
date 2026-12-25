@@ -14,7 +14,9 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use charliebot_cli_common::draft::{READ_PATH, REGISTER_PATH, SEND_PATH, WITHDRAW_PATH};
+use charliebot_cli_common::draft::{
+  ASKED_PATH, READ_PATH, REGISTER_PATH, SEND_PATH, WITHDRAW_PATH,
+};
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
@@ -28,6 +30,7 @@ use charliebot_tasks::dispatch::Dispatcher;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::asked_route;
 use crate::error::{DraftError, error_response};
 use crate::log;
 use charliebot_services::draft::{Held, NewDraft, Origin, SendOutcome};
@@ -39,7 +42,8 @@ use crate::view;
 use crate::withdraw::withdraw_draft;
 
 /// The paths the draft router mounts. The registry answers the trailing-slash redirect's claim from them.
-pub const ROUTE_PATTERNS: &[&str] = &[REGISTER_PATH, READ_PATH, SEND_PATH, WITHDRAW_PATH];
+pub const ROUTE_PATTERNS: &[&str] =
+  &[REGISTER_PATH, ASKED_PATH, READ_PATH, SEND_PATH, WITHDRAW_PATH];
 
 /// The state of the draft routes: the feature context, and the dispatcher that wakes a session after a send.
 #[derive(Clone)]
@@ -65,6 +69,7 @@ pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Rou
   Router::new()
     .route(REGISTER_PATH, post_only(register))
     .route(SEND_PATH, post_only(send))
+    .route(ASKED_PATH, post_only(asked_route::route))
     .route(WITHDRAW_PATH, post_only(withdraw))
     .route(READ_PATH, get_only(view::route))
     .with_state(DraftsRouteState { features: Arc::clone(features), dispatch: Arc::clone(dispatch) })
@@ -81,6 +86,7 @@ struct RegisterBody {
   body: String,
   replaces: Option<String>,
   reply_to: Option<ReplyTo>,
+  asked_by: Option<u64>,
 }
 
 async fn register(State(features): State<Arc<FeatureContext>>, request: Request<Body>) -> Response {
@@ -97,6 +103,11 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
     Ok(model) => model,
     Err(response) => return *response,
   };
+  if model.asked_by.is_some()
+    && let Some(refusal) = asked_route::other_session(&caller, &model.session_id)
+  {
+    return error_response(refusal);
+  }
   let session_id = model.session_id.clone();
   let draft = NewDraft {
     session_id: model.session_id,
@@ -105,6 +116,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
     body: model.body,
     replaces: model.replaces.filter(|value| !value.is_empty()),
     reply_to: model.reply_to,
+    asked_by: model.asked_by,
     actor: actor(&caller),
   };
   match register_draft(&features, draft).await {

@@ -265,7 +265,7 @@ fn the_pointers_do_not_restate_the_contract() {
 }
 
 /// A new pull request opens directly with `gh` and carries neither prefix; the draft click still gates a
-/// colleague-opening message and the other user-name writes.
+/// message the user did not ask for and the other user-name writes.
 #[test]
 fn external_system_writes_opens_new_pull_requests_with_gh_and_keeps_the_click_gates() {
   let section = squeeze(&section(&repo_file("prompts/master.md"), "## External System Writes"));
@@ -276,7 +276,7 @@ fn external_system_writes_opens_new_pull_requests_with_gh_and_keeps_the_click_ga
       "is registered with `charliebot slack draft` or `charliebot github draft`",
       "A new pull request's body carries neither prefix",
       "opens directly with `gh` without waiting for a draft-card click",
-      "A message that starts a conversation with a colleague still waits for the click",
+      "A proactive message that the user did not ask for waits for the click",
       "Other such writes wait for the full draft and take off",
     ],
     "External System Writes",

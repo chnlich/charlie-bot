@@ -8,6 +8,8 @@
 //! through the [`charliebot_services::draft::DraftPlatform`] trait. A new platform adds only its own module.
 
 mod api;
+mod asked;
+mod asked_route;
 mod card;
 #[cfg(test)]
 mod card_tests;

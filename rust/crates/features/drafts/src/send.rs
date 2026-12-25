@@ -24,6 +24,7 @@ use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::Dispatcher;
 use serde_json::{Value, json};
 
+use crate::asked;
 use crate::error::DraftError;
 use crate::lock;
 use crate::log::{self, RegisteredDraft, Sendability};
@@ -62,6 +63,8 @@ pub async fn send_draft(
     }
   };
   let platform = platform(features, &draft.platform)?;
+  // Held through the post, so that two drafts of one body to one place cannot both go out.
+  let mut place_guard = None;
   let (verdict, wake) = match origin {
     Origin::Caller { caller, answers } => {
       if caller.is_operator() {
@@ -72,9 +75,23 @@ pub async fn send_draft(
             "sending a draft whose body does not start with {AI_AUTO_REPLY_PREFIX}"
           ))));
         }
-        match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
-          AnswerVerdict::Send => (Verdict::Send, false),
-          AnswerVerdict::Held(held) => return Ok(SendOutcome::Held(held)),
+        if let Some(asked_by) = draft.asked_by {
+          if caller.session_id() != Some(session_id) {
+            return Err(DraftError::NotPermitted(format!(
+              "only session {session_id} may send a draft that rests on its operator's message"
+            )));
+          }
+          asked::operator_message(features, session_id, asked_by)?;
+          place_guard = Some(lock::acquire(session_id, &asked::place_key(&draft)).await);
+          match asked::sent_before(features, session_id, &draft)? {
+            Some(reason) => (Verdict::Hold(reason), false),
+            None => (Verdict::Send, false),
+          }
+        } else {
+          match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
+            AnswerVerdict::Send => (Verdict::Send, false),
+            AnswerVerdict::Held(held) => return Ok(SendOutcome::Held(held)),
+          }
         }
       }
     }
@@ -103,7 +120,7 @@ pub async fn send_draft(
   let dispatch = Arc::clone(dispatch);
   let sessions = SendSessions { holder: session_id.to_string(), named: named.to_string() };
   let work = async move {
-    let _held = guard;
+    let _held = (guard, place_guard);
     Ok::<_, StoreError>(
       post_and_record(&features, &dispatch, &sessions, &draft, platform, posted, wake).await,
     )
@@ -325,6 +342,7 @@ mod tests {
     register_draft(
       features,
       NewDraft {
+        asked_by: None,
         session_id: session_id.to_string(),
         platform: "synthetic".to_string(),
         target: json!({"channel": "C1"}),

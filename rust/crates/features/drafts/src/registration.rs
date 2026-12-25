@@ -3,6 +3,7 @@
 //! The register route and the program's automatic drafts both run through [`register_draft`], so a draft from either
 //! origin passes the same cold-read check and the same target validation.
 
+use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 use charliebot_core::event_types;
 use charliebot_core::reply_to;
 use charliebot_core::text_repr::sha256_hex;
@@ -15,6 +16,7 @@ use charliebot_tasks::cold_read_advice;
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::asked;
 use crate::error::DraftError;
 use crate::log;
 use crate::send::platform;
@@ -59,6 +61,14 @@ pub async fn register_draft(
   }
   let target_label = platform.target_label(&target);
   let sha256 = sha256_hex(&draft.body);
+  if let Some(asked_by) = draft.asked_by {
+    if !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
+      return Err(DraftError::Invalid(format!(
+        "asked_by applies only to a body that starts with {AI_AUTO_REPLY_PREFIX}"
+      )));
+    }
+    asked::operator_message(features, &draft.session_id, asked_by)?;
+  }
   let created_at = UtcDateTime::now().to_isoformat_text();
   let draft_id = Uuid::new_v4().to_string();
   // The old card of a copied draft ends where it was registered too, before the new card can be sent.
@@ -80,6 +90,7 @@ pub async fn register_draft(
     log::REPLACES: draft.replaces,
     log::REPLY_TO: reply_to,
     log::SHA256: sha256,
+    log::ASKED_BY: draft.asked_by,
     log::CREATED_AT: created_at,
   });
   features

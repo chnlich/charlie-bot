@@ -11,9 +11,10 @@
 //! registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. For a target
 //! that is people (`--users`, or a direct message's channel id), the command reads the recipients' names
 //! (`draft_recipients`), and the cold read also holds a body that greets someone else. A body starting with `[AI auto
-//! reply]` names the message it answers with `--answers` and is sent after registration, unless the operator has posted
-//! in that conversation since that message, or the body registers at its third submission after two held reads; then
-//! the card waits for the operator's click. Other bodies wait for the click. The server sends the body from the
+//! reply]` names the message it answers with `--answers`, or the operator's request with `--asked-by`, and is sent after
+//! registration. It waits on its card instead when a read did not judge it, when the cold read finds that the
+//! operator's words do not ask for it (`--asked-by`), or when the operator has posted in that conversation since the
+//! answered message (`--answers`). Other bodies wait for the click. The server sends the body from the
 //! operator's own account.
 
 use std::ffi::OsString;
@@ -33,7 +34,7 @@ use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::{headers, resolve};
 use charliebot_core::{config, home, paths};
-use charliebot_tasks::cold_read_draft_card;
+use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
 use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
 use serde_json::{Map, Value, json};
@@ -74,8 +75,8 @@ enum SlackCommand {
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
-  /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers` and
-  /// waits for the click if its cold read held it
+  /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`, or
+  /// the operator's request with `--asked-by`, and waits for the click if its cold read held it
   Draft(DraftCommand),
   /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
   AutoReply(AutoReplyCommand),
@@ -157,10 +158,15 @@ struct DraftArgs {
   /// Draft id this one replaces, whose card loses its button
   #[arg(long, value_name = "DRAFT_ID")]
   replaces: Option<String>,
-  /// The Slack ts of the earliest message that this text answers. Required when the body
-  /// starts with `[AI auto reply]`
-  #[arg(long, value_name = "TS")]
+  /// The Slack ts of the earliest message that this text answers. A body that starts with `[AI auto reply]` takes this
+  /// or `--asked-by`
+  #[arg(long, value_name = "TS", conflicts_with = "asked_by")]
   answers: Option<String>,
+  /// The number of this session's event (`charliebot session dialog --from user` prints it) in which the operator asked for this message: typed on the web page, or posted by
+  /// the operator in a chat place. The `[AI auto reply]` body is then sent without a click, to any channel, thread or
+  /// person, when the cold read finds that those words ask for it
+  #[arg(long, value_name = "EVENT")]
+  asked_by: Option<u64>,
 }
 
 /// The Slack CLI entry point, which parses the arguments and runs one verb. Parser errors print and exit on their own
@@ -189,15 +195,18 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// target registers nothing. The body's cold read runs before the card registers.
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  let answers = answers_of(args.answers.as_deref(), &body)?;
+  let answers = answers_of(args.answers.as_deref(), args.asked_by, &body)?;
   let people = target.clone();
   cold_read_draft_card::register_draft(
     host,
     slack_config::NAME,
     target,
     body,
-    args.replaces.as_deref(),
-    answers.as_deref(),
+    DraftRefs {
+      replaces: args.replaces.as_deref(),
+      answers: answers.as_deref(),
+      asked_by: args.asked_by,
+    },
     |host| draft_recipients::recipients(host, &people),
   )
 }
@@ -910,6 +919,7 @@ mod tests {
       file: file.to_string(),
       replaces: None,
       answers: None,
+      asked_by: None,
     }
   }
 

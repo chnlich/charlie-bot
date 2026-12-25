@@ -228,8 +228,8 @@ impl DraftPlatform for SlackDraftPlatform {
     Box::pin(async move {
       let Some(answers) = answers else {
         return Err(
-          "a Slack body that starts with [AI auto reply] names the message it answers: send its \
-           timestamp as answers"
+          "a Slack body that starts with [AI auto reply] names the message it answers (--answers) or the \
+           operator's request for it (--asked-by)"
             .to_string(),
         );
       };

@@ -14,7 +14,7 @@ use charliebot_cli_common::draft::{self, DraftAction};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::files;
 use charliebot_cli_common::listen::{self, ListenArgs};
-use charliebot_tasks::cold_read_draft_card;
+use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 
@@ -93,8 +93,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
     "github",
     target,
     body,
-    args.replaces.as_deref(),
-    None,
+    DraftRefs { replaces: args.replaces.as_deref(), ..DraftRefs::default() },
     |_| Ok(Vec::new()),
   )
 }

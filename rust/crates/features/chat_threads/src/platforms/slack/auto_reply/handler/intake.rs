@@ -290,6 +290,7 @@ async fn register_and_send(
     .register(
       run.features,
       NewDraft {
+        asked_by: None,
         session_id: run.session.to_string(),
         platform: NAME.to_string(),
         target: json!({

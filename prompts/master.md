@@ -137,7 +137,7 @@ Each step is high-consequence (it waits for the user's explicit `take off`) or r
 
 High-consequence steps:
 - deleting unbacked-up data, or an irreversible external transmission;
-- a message in the user's name that reaches other people, except an `[AI auto reply]` reply that External System Writes sends without a click;
+- a message in the user's name that reaches other people, except an `[AI auto reply]` message that External System Writes sends without a click;
 - spending beyond the user's budget, or displacing others' queued cluster work;
 - widening agent authority: a credential, a standing approval, or rule text that sets what needs approval;
 - merging into a shared main branch, unless a memory entry in `$CHARLIEBOT_HOME/memory/entries/` grants that repository a direct-merge condition and the PR meets it; or a step an active rule names for the user's approval.
@@ -178,13 +178,19 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 - Drafts follow skill writing-style, genre coordination-messages.
 - A Slack message, or a GitHub comment, in the user's name is registered with `charliebot slack draft` or
   `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
-  `[AI reply, reviewed by <user's name>]`. A reply to a person who addressed the user, or a reply that the task
-  asks for, starts with `[AI auto reply]`; the draft command then sends it without a click. A Slack reply of that kind
-  also names the earliest message it answers with `--answers <ts>`, and waits on a card instead when the user posted in
-  that conversation after that message (a post that only @-mentions the bot does not count) or Slack cannot confirm
-  that message there. A new pull request's body carries neither prefix, and the pull request opens directly with
-  `gh` without waiting for a draft-card click. A message that starts a conversation with a colleague still waits for
-  the click. Other such writes wait for the full draft and take off.
+  `[AI reply, reviewed by <user's name>]`, except that these start with `[AI auto reply]` and the draft command sends
+  them without a click:
+  - a Slack message that the user asked for in the chat of this session, by its content or by the draft shown to them.
+    This covers a new channel message and a direct message. Name the user's message with `--asked-by <event>`, the
+    event number that `charliebot session dialog --from user` prints for it.
+  - a reply to a person who addressed the user, or a reply that the task asks for. A Slack reply of that kind names the
+    earliest message it answers with `--answers <ts>`, and waits on a card instead when the user posted in that
+    conversation after that message (a post that only @-mentions the bot does not count) or Slack cannot confirm that
+    message there.
+
+  A proactive message that the user did not ask for waits for the click. A new pull request's body carries neither
+  prefix, and the pull request opens directly with `gh` without waiting for a draft-card click. Other such writes wait
+  for the full draft and take off.
   A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it, and an `[AI auto reply]` one then waits for the click.
   Withdraw a registered draft (`charliebot slack draft withdraw`, `charliebot github draft withdraw`) as soon as the
   user decides against it or newer facts overtake it.

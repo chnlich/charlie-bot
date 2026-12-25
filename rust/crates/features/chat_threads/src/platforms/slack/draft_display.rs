@@ -212,6 +212,6 @@ fn push_text(parts: &mut Vec<DraftPart>, text: &mut String) {
 }
 
 /// Slack's three control-character escapes, shown as the characters they stand for.
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
   text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }

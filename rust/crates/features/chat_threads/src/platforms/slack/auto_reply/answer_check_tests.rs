@@ -8,11 +8,14 @@ use serde_json::Value;
 
 use super::super::answer_check::check;
 use super::reader::SlackReader;
-use super::tests::{COLLEAGUE, OPERATOR, SlackWorld, message, serve_slack, thread_reply};
+use super::tests::{
+  COLLEAGUE, OPERATOR, Place, SlackWorld, message, place, serve_slack, thread_reply,
+};
 use super::ts::SlackTs;
 
 const CHANNEL: &str = "C0ANSWERS";
 const DM: &str = "D0ANSWERS";
+const GROUP: &str = "G0ANSWERS";
 const BOT: &str = "U_TEST_BOT";
 const TOKEN: &str = "xoxp-answer-test-token";
 
@@ -23,7 +26,10 @@ const ANSWER_1212: &str = "1765536400.000100";
 const ANSWER_1215: &str = "1765795200.000100";
 const LATER_COLLEAGUE: &str = "1765882800.000100";
 /// A post of the operator before the proposal.
+const GUEST_ASKER: &str = "U_TEST_GUEST";
 const EARLIER: &str = "1765440000.000100";
+/// The asker's next top-level message, after the proposal.
+const NEXT_ASK: &str = "1765500000.000100";
 /// A timestamp that no message of the fixtures has.
 const UNKNOWN: &str = "1765999999.000100";
 
@@ -36,7 +42,10 @@ fn proposal() -> Value {
 }
 
 fn world(messages: Vec<Value>) -> SlackWorld {
-  SlackWorld { messages, ..Default::default() }
+  let channels = [(CHANNEL, Place::Open), (GROUP, Place::Mpim)]
+    .map(|(id, kind)| (id.to_string(), place(kind, id, None)))
+    .into();
+  SlackWorld { messages, channels, ..Default::default() }
 }
 
 async fn reader_over(world: SlackWorld) -> SlackReader {
@@ -176,6 +185,63 @@ async fn a_dm_answer_is_held_by_the_operator_at_top_level_and_in_the_thread() {
   .await;
   let verdict = check(&reader, BOT, DM, None, ts(PROPOSAL)).await.expect("the DM reads");
   assert_eq!(held_texts(&verdict), ["a top-level answer", "a thread answer"]);
+}
+
+#[tokio::test]
+async fn a_direct_thread_reply_is_held_by_the_operators_later_top_level_answer() {
+  for channel in [DM, GROUP] {
+    let reader = reader_over(world(vec![
+      message(channel, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+      message(channel, ANSWER_1212, OPERATOR, "a top-level answer"),
+    ]))
+    .await;
+    let verdict = check(&reader, BOT, channel, Some(ts(PROPOSAL)), ts(PROPOSAL))
+      .await
+      .expect("the conversation reads");
+    assert_eq!(held_texts(&verdict), ["a top-level answer"], "{channel}");
+  }
+}
+
+#[tokio::test]
+async fn a_top_level_reply_is_held_by_an_answer_in_the_thread_of_the_askers_next_message() {
+  let reader = reader_over(world(vec![
+    message(DM, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+    message(DM, NEXT_ASK, COLLEAGUE, "and the budget"),
+    thread_reply(DM, ANSWER_1212, NEXT_ASK, OPERATOR, "both are ready"),
+  ]))
+  .await;
+  let verdict = check(&reader, BOT, DM, None, ts(PROPOSAL)).await.expect("the DM reads");
+  assert_eq!(held_texts(&verdict), ["both are ready"]);
+}
+
+#[tokio::test]
+async fn a_channel_reply_ignores_posts_outside_its_conversation() {
+  let reader = reader_over(world(vec![
+    proposal(),
+    message(CHANNEL, NEXT_ASK, GUEST_ASKER, "another matter"),
+    message(CHANNEL, ANSWER_1212, OPERATOR, "a top-level post"),
+    thread_reply(CHANNEL, ANSWER_1215, NEXT_ASK, OPERATOR, "in another person's thread"),
+  ]))
+  .await;
+  let in_thread =
+    check(&reader, BOT, CHANNEL, Some(ts(PROPOSAL)), ts(PROPOSAL)).await.expect("the thread reads");
+  assert_eq!(in_thread, AnswerVerdict::Send);
+  let top = check(&reader, BOT, CHANNEL, None, ts(PROPOSAL)).await.expect("the channel reads");
+  assert_eq!(held_texts(&top), ["a top-level post"]);
+}
+
+#[tokio::test]
+async fn a_direct_reply_with_no_operator_post_in_its_conversation_sends() {
+  let reader = reader_over(world(vec![
+    message(DM, PROPOSAL, COLLEAGUE, "is the proposal ready"),
+    message(DM, NEXT_ASK, COLLEAGUE, "and the budget"),
+    thread_reply(DM, ANSWER_1212, NEXT_ASK, COLLEAGUE, "no rush"),
+  ]))
+  .await;
+  for thread in [None, Some(ts(PROPOSAL))] {
+    let verdict = check(&reader, BOT, DM, thread, ts(PROPOSAL)).await.expect("the DM reads");
+    assert_eq!(verdict, AnswerVerdict::Send, "{thread:?}");
+  }
 }
 
 #[tokio::test]

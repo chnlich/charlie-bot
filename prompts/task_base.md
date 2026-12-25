@@ -3,8 +3,9 @@
 The repository guide wins over this section where the two differ.
 - **Fail fast**: raise the error where it occurs. An explicit user choice that cannot be parsed or delivered stops with
   the error; a default applies only where the user made no choice. Guard only cases that can happen.
-- **Switches**: put an on/off switch in a config field or explicit argument rather than an environment variable; name it
-  for the feature it turns on (`enable_x`, `use_x`), give it a default, and let `0` or `false` turn it off.
+- **Settings**: a new setting or switch is a function argument, config field or command flag, and an environment variable
+  only where an outside contract requires one, which the change names. Name an on/off switch for the feature it turns on
+  (`enable_x`, `use_x`), give it a default, and let `0` or `false` turn it off.
 - **One owner**: each responsibility has one owning module, and new code that can stand alone gets its own.
 - **Optimizations**: each lives in its own module, with its switch inside the component it targets; the model file keeps
   its original form and reaches it through one-line calls.

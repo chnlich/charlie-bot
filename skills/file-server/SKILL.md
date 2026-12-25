@@ -99,6 +99,8 @@ the most useful first:
 
 - structure: a drawing of the parts with each layer's input and output shape, what changed, and which precision runs where;
 - the time or memory of each part;
+- for a kernel or a training-speed optimization: where the kernel sits on the roofline model, which steps were optimized,
+  and what headroom is left;
 - a side-by-side comparison with the baseline or the other option under the same conditions;
 - the reason for each surprising number or choice: slower than expected, at odds with an earlier page or an outside
   figure, or a part left unchanged;

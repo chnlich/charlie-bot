@@ -11,6 +11,11 @@ recommendation.
 - The user's impression of a person, or of their own work, is a fact that only the user has. On the first page, show
   the events and, in the same message, ask for the user's main impression of each person or section. Beside each
   proposed point, put what the user has already said about it.
+- When several numbers state the same result, write only the larger equivalent one: "512 GPUs", without the node count.
+- Write a form that is presented as anonymous as an anonymous text, also when the reader could guess the author. Leave
+  out what only the user could have written, such as the user's own actions, two-person calls, and "our" before the
+  user's own product.
+- When the user keeps the final texts of such forms in one document, add each later final text there too, in a new tab.
 - Hand the text to the user when the check of that exact text is back; check a later change again. A report that
   arrives while you work stays unseen until your next turn, so right before the hand-over, look for it with
   `charliebot session dialog --turns 1`.

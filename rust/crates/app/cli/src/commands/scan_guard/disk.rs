@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::release_start::releases_dir;
 
-use super::super::command::{self as words, base_name};
+use super::command::{self as words, base_name};
 
 const LIMIT: u64 = 256 * 1024;
 
@@ -75,7 +75,7 @@ impl Reviewed {
   fn load() -> Self {
     Self {
       release: releases_dir().join("current").canonicalize().ok(),
-      workspaces: super::super::checkouts::roots()
+      workspaces: super::checkouts::roots()
         .map(|roots| roots.workspaces)
         .unwrap_or_default()
         .into_iter()

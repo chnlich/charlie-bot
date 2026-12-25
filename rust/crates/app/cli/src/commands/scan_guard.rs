@@ -25,11 +25,15 @@
 //! `paths.workspace_dirs` that takes no `--no-optional-locks` or `GIT_OPTIONAL_LOCKS=0`, a virtualenv pointed into such a
 //! checkout, and a push into a branch that a local worktree has checked out. A task worktree under `paths.worktree_dir`
 //! passes all three.
+//! A fetch or pull that would cut the history of a shared clone is refused by `shallow_fetch`, and a recursive copy of
+//! the session store or a whole session folder by `bulk_copy`.
 //! A heavy scan that runs outside `charliebot scan-run` is refused by `heavy_scan`.
 
+mod bulk_copy;
 mod checkout_rules;
 mod checkouts;
 pub(crate) mod command;
+mod disk;
 mod git_call;
 mod git_locks;
 mod heavy_scan;
@@ -42,17 +46,21 @@ mod plan_write;
 mod remote_credentials;
 mod review_write;
 mod search_paths;
+mod shallow_fetch;
 mod shared_venv;
 mod shell;
 mod ssh_expand;
 mod ssh_gpu;
+mod started;
 mod substitution;
 mod tmp_delete;
 mod tmp_env;
+mod vars;
 mod verify_write;
 mod wildcard;
 mod words;
 mod worktree_add;
+mod written;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -235,6 +243,12 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
       return Ok(Some(reason));
     }
     if let Some(reason) = worktree_add::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = shallow_fetch::refusal(command, &cwd) {
+      return Ok(Some(reason));
+    }
+    if let Some(reason) = bulk_copy::refusal(command, &cwd) {
       return Ok(Some(reason));
     }
     if let Some(reason) = checkout_rules::refusal(command, &cwd) {

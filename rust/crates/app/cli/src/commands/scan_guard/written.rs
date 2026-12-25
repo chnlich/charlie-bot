@@ -1,9 +1,9 @@
-//! The files a command writes with literal text and then starts as shell scripts. The guard looks before the command
-//! runs, so such a script is not on disk yet; its text is in the command.
+//! The shell scripts that a command starts. The guard looks before the command runs, so a script that the command
+//! writes with literal text is not on disk yet and its text is in the command; any other script is read by `disk`.
 
 use std::collections::HashMap;
 
-use super::super::command::{self as words, base_name};
+use super::command::{self as words, base_name};
 use super::disk::{Disk, runs_by_shell};
 use super::vars::Vars;
 use crate::commands::shell_lexer::Command;

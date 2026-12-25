@@ -269,6 +269,14 @@ async function waitForHistory(page, text) {
     'the chat history to show the message');
 }
 
+// Waits until the chat page's composer holds `text`. A stored send's return to the composer runs behind the
+// browser's lock answer after the session render (chat/input.js recoverPendingSends), so a test that expects the
+// text waits for it here instead of reading at the render.
+async function waitForComposer(page, text) {
+  await until(() => page.evaluate(`document.getElementById("msg-input").value.includes(${literal(text)})`),
+    'the chat composer to hold the text');
+}
+
 // The release the page runs. Its scripts answer with this X-Asset-Version, as the server does.
 const STATIC_ASSET_VERSION = 'chat-page-fixture';
 
@@ -281,5 +289,6 @@ module.exports = {
   chatPageState,
   openChatPage,
   STATIC_ASSET_VERSION,
+  waitForComposer,
   waitForHistory,
 };

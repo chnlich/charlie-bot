@@ -42,7 +42,7 @@ const {iconTable, iconTableScript, ARTIFACT_COMMENTS_PARTS} = require('./lib/sta
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 const {
-  acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForHistory,
+  acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForComposer, waitForHistory,
 } = require('./chat_page.fixture');
 const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
 const {
@@ -1196,6 +1196,7 @@ test('a Send the server does not take is in the viewer session\'s chat composer 
 
     const chat = await openChatPage(cdp, origin, VIEWER);
     try {
+      await waitForComposer(chat.page, PLAN_COMMENT);
       const state = await chatPageState(chat.page, PLAN_COMMENT);
       assert.ok(state.composer.includes(PLAN_COMMENT), 'the composer holds the unsent comment');
       assert.equal(state.inHistory, false, 'the server never took the message, so the history lacks it');

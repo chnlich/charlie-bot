@@ -13,7 +13,7 @@ const path = require('node:path');
 const {after, before, test} = require('node:test');
 
 const {until} = require('./session_page_fixture');
-const {chatPageState, openChatPage, waitForHistory} = require('./chat_page.fixture');
+const {chatPageState, openChatPage, waitForComposer, waitForHistory} = require('./chat_page.fixture');
 const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
 const {
@@ -145,6 +145,7 @@ test('a Send the server does not take is in the chat composer once the tab close
 
     const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
     try {
+      await waitForComposer(chat.page, 'down note');
       const state = await chatPageState(chat.page, 'down note');
       assert.ok(state.composer.includes('down note'), 'the composer holds the unsent text');
       assert.equal(state.inHistory, false, 'the server never took the message, so the history lacks it');

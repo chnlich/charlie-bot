@@ -130,6 +130,7 @@ mod tree_index_patch_state;
 mod tree_index_prewarm;
 mod tree_index_rebuild_log;
 mod tree_index_renew;
+mod tree_index_states;
 mod tree_page_locks;
 pub mod trigger_files;
 mod unbuilt_checkpoint_log;

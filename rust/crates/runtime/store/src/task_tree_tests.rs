@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::parallel_walk;
 use serde_json::{Map, Value, json};
 
 use crate::ChatEvent;
@@ -3732,4 +3733,81 @@ async fn a_probe_does_not_wait_for_a_whole_log_load() {
     release.send(()).unwrap();
     assert!(loader.join().unwrap() > 0);
   });
+}
+
+#[tokio::test]
+async fn the_parallel_state_walk_gives_the_serial_index_verdicts() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let root = create_node(&store, "walk-root", None, TaskProfile::Manager).await;
+  for index in 0..parallel_walk::MIN_ITEMS + 6 {
+    let node =
+      create_node(&store, &format!("walk-child-{index:02}"), Some(&root.id), TaskProfile::Worker)
+        .await;
+    if index < 10 {
+      append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
+    } else if index < 15 {
+      // Only the archive records the close. The live log has a later user message.
+      fs::write(
+        store.chat_events_path(&node.id),
+        concat!(
+          "{\"id\":\"old-close\",\"type\":\"task_closed\",\"outcome\":\"completed\",",
+          "\"timestamp\":\"2025-02-01T00:00:00+00:00\"}\n",
+          "{\"id\":\"old-user\",\"type\":\"user\",\"timestamp\":\"2025-02-02T00:00:00+00:00\"}\n",
+        ),
+      )
+      .unwrap();
+      store
+        .archive_events_before(&node.id, UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+      append(&store, &node.id, json!({"type": "user", "content": "after the rotation"})).await;
+    }
+  }
+
+  let serial = make_store(home.path());
+  let index = make_store(home.path()).tree_index().unwrap();
+  assert_eq!(index.metas.len(), parallel_walk::MIN_ITEMS + 7);
+  let mut memo = HashMap::new();
+  let mut lines = HashMap::new();
+  for meta in index.metas.values() {
+    let state = serial.task_state_for_tree_index(&meta.id).unwrap();
+    let archived =
+      archived_with(&index, &meta.id, &mut memo, &mut |node| serial.task_state_fast(node)).unwrap();
+    lines.insert(meta.id.clone(), structural_line(meta, &state, archived));
+  }
+  assert_eq!(index.archive_by_id, memo);
+  assert_eq!(index.structural_lines, lines);
+  assert_eq!(index.revision, revision_of(&lines));
+  let mut expected_derived: Vec<String> = index
+    .metas
+    .values()
+    .filter(|meta| meta.status != SessionStatus::Archived && index.archive_by_id[&meta.id])
+    .map(|meta| meta.id.clone())
+    .collect();
+  expected_derived.sort();
+  assert_eq!(*index.derived_archived_ids, expected_derived);
+}
+
+#[tokio::test]
+async fn a_stop_request_interrupts_the_parallel_state_walk() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  for index in 0..parallel_walk::MIN_ITEMS + 8 {
+    create_node(&store, &format!("stop-node-{index:03}"), None, TaskProfile::Manager).await;
+  }
+
+  let stats = Arc::new(AtomicUsize::new(0));
+  *store.identity_hook.lock().unwrap() = Some(Arc::new({
+    let stats = Arc::clone(&stats);
+    move |_, stage| {
+      if stage == IdentityStage::AfterStat {
+        stats.fetch_add(1, Ordering::Relaxed);
+      }
+    }
+  }));
+  let built = build_tree_index_until(&store, &mut || stats.load(Ordering::Relaxed) >= 5).unwrap();
+  assert!(built.is_none());
+  assert!(stats.load(Ordering::Relaxed) < parallel_walk::MIN_ITEMS);
 }

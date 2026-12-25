@@ -223,7 +223,7 @@ impl TaskCompletion {
     session_id: &str,
     exclude_run_ids: &HashSet<String>,
     exclude_input_ids: &HashSet<String>,
-    should_stop: &mut impl FnMut() -> bool,
+    should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Vec<String>>> {
     if should_stop() {
       return Ok(None);

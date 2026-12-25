@@ -2953,14 +2953,17 @@ fn assert_run_files_equal(python_home: &Path, rust_home: &Path, run_id: &str, op
 
 /// `text` without the fields that the recorded Python output predates: each `claimed_at` line, which the store writes
 /// only when a claim or a registration with input ids sets it, the `charliebot_home` property of a run record, and the
-/// session metadata's `last_seen_seq`, which postdates the recording. The home property is the record's last field, so
-/// its removal also drops the comma that joins it to the field before it. Every other line is compared as written.
+/// session metadata's `last_seen_seq` and `last_viewed_at`, which postdate the recording. The home property is the
+/// record's last field, so its removal also drops the comma that joins it to the field before it. Every other line is
+/// compared as written.
 fn without_fields_the_reference_predates(text: &[u8]) -> Vec<u8> {
   let without_predated: Vec<u8> = text
     .split_inclusive(|byte| *byte == b'\n')
     .filter(|line| {
       let line = line.trim_ascii_start();
-      !line.starts_with(b"\"claimed_at\":") && !line.starts_with(b"\"last_seen_seq\":")
+      !line.starts_with(b"\"claimed_at\":")
+        && !line.starts_with(b"\"last_seen_seq\":")
+        && !line.starts_with(b"\"last_viewed_at\":")
     })
     .flatten()
     .copied()

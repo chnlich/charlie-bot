@@ -180,7 +180,6 @@ pub(crate) fn resolve_sidebar_state(
     selected.push(session_id);
   }
   charliebot_store::sidebar_state::discard_dirty(&selected);
-  let bytes_before = store.history_work().file_read_bytes;
   let probes_started = Instant::now();
   let timed_probes = spread_across_threads(&selected, |session_id| {
     sidebar_probe::probe_row(store, registry, session_id, &signatures[session_id])
@@ -192,7 +191,7 @@ pub(crate) fn resolve_sidebar_state(
     probe.sidebar_probes = Some(probes_wall);
     probe.sidebar_probe_max = probe_max;
     probe.sidebar_rows_probed = Some(selected.len());
-    probe.sidebar_history_bytes = Some(store.history_work().file_read_bytes - bytes_before);
+    probe.sidebar_history_bytes = Some(timed_probes.iter().map(|row| row.history_bytes).sum());
   });
   sidebar_probe::note_slowest_probe(&timed_probes);
   let probed = timed_probes.into_iter().map(|row| row.result);
@@ -613,6 +612,9 @@ fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> 
     .map(|entry| entry.file_name().to_string_lossy().into_owned())
     .collect();
   run_names.sort();
+  // A settled run's record moves no field of the row, so it is not stat'ed.
+  let settled = store.settled_run_ids(session_id, run_names.len());
+  run_names.retain(|name| !settled.contains(name));
   let run_signatures: Vec<Value> = run_names
     .iter()
     .filter_map(|name| {

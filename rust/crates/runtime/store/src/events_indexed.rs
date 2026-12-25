@@ -7,6 +7,7 @@
 //! with indices from another.
 
 use charliebot_core::off_worker::off_worker;
+use std::cell::Cell;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::Arc;
@@ -210,6 +211,7 @@ impl Store {
     self.log_whole_log_load(path, started, caller);
     let (events, bytes) = read?;
     self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
+    note_thread_history_bytes(bytes);
     Ok(events)
   }
 
@@ -288,6 +290,21 @@ impl Store {
     }
     Ok((events, indices))
   }
+}
+
+thread_local! {
+  static THREAD_HISTORY_BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Add to the history bytes the calling thread has read.
+pub(crate) fn note_thread_history_bytes(bytes: u64) {
+  THREAD_HISTORY_BYTES.set(THREAD_HISTORY_BYTES.get() + bytes);
+}
+
+/// The history bytes the calling thread has read, so a caller measures its own reads and not those of other threads.
+/// [`Store::history_work`] counts the whole process.
+pub fn thread_history_read_bytes() -> u64 {
+  THREAD_HISTORY_BYTES.get()
 }
 
 /// The `(line, event)` pairs of one live-log read as shared events plus each event's global index.

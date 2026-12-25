@@ -466,7 +466,7 @@ impl<'a> NodeReads<'a> {
     let runs = self
       .store
       .unsettled_runs
-      .of(session_id, records_gen, || self.store.list_run_records_sync(session_id))?;
+      .of(session_id, records_gen, || self.store.list_run_records_for_activity(session_id))?;
     let facts = if !runs.is_empty() {
       self.store.run_facts_at(session_id, identity)?
     } else {

@@ -102,6 +102,7 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     sidebar_signatures_ms = millis(probe.sidebar_signatures),
     sidebar_probes_ms = millis(probe.sidebar_probes),
     sidebar_probe_max_ms = millis(probe.sidebar_probe_max),
+    sidebar_probe_session = probe.sidebar_probe_session,
     sidebar_probe_led = probe.sidebar_probe_led,
     sidebar_probe_flight_wait_ms = millis(probe.sidebar_probe_flight_wait),
     sidebar_probe_triggers_ms = millis(probe.sidebar_probe_triggers),

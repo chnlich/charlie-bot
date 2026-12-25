@@ -627,20 +627,7 @@ impl Store {
       || {
         off_worker(|| {
           let generation = self.session_records_generation(session_id);
-          let root = self.runs_root(session_id);
-          let mut records = Vec::new();
-          for entry in read_directory(&root, true)? {
-            if !entry.file_type().map_err(|error| path_error(&entry.path(), error))?.is_dir() {
-              continue;
-            }
-            if let Some(record) =
-              self.read_run_sync(session_id, &entry.file_name().to_string_lossy())?
-            {
-              records.push(record);
-            }
-          }
-          records.sort_by_key(run_sort_key);
-          let records = Arc::new(records);
+          let records = Arc::new(self.scan_run_records(session_id, &HashSet::new())?);
           self.held_run_lists.keep_if(session_id, &records, || {
             self.session_records_generation(session_id) == generation
           });
@@ -648,6 +635,28 @@ impl Store {
         })
       },
     )
+  }
+
+  /// The session's run records on disk, sorted, without reading those of the runs `skip` names.
+  pub(crate) fn scan_run_records(
+    &self,
+    session_id: &str,
+    skip: &HashSet<String>,
+  ) -> StoreResult<Vec<RunRecord>> {
+    let mut records = Vec::new();
+    for entry in read_directory(&self.runs_root(session_id), true)? {
+      let name = entry.file_name().to_string_lossy().into_owned();
+      if skip.contains(&name)
+        || !entry.file_type().map_err(|error| path_error(&entry.path(), error))?.is_dir()
+      {
+        continue;
+      }
+      if let Some(record) = self.read_run_sync(session_id, &name)? {
+        records.push(record);
+      }
+    }
+    records.sort_by_key(run_sort_key);
+    Ok(records)
   }
 
   /// Read one node's run records while checking cancellation between directory entries and before sorting.

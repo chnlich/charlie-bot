@@ -91,11 +91,9 @@ impl FactCheckpoint {
       && self.head_sha == window_sha(live, 0)
   }
 
-  /// The checkpoint a file's bytes hold, with the byte offset where its facts line begins. It is `None` when the bytes
-  /// are not a checkpoint of this version or do not hold the sections their header names.
-  pub(crate) fn parse(bytes: &Arc<FileBytes>, decode: LineDecoder) -> Option<ParsedCheckpoint> {
-    let header_end = bytes.iter().position(|byte| *byte == b'\n')?;
-    let value: Value = serde_json::from_slice(&bytes[..header_end]).ok()?;
+  /// The fields of a checkpoint's header line, or `None` when the line is not a header of this version.
+  pub(crate) fn from_header(header: &[u8]) -> Option<Self> {
+    let value: Value = serde_json::from_slice(header).ok()?;
     let object = value.as_object()?;
     if object.get("version")?.as_u64()? != FACT_CHECKPOINT_VERSION {
       return None;
@@ -129,6 +127,14 @@ impl FactCheckpoint {
     if checkpoint.table_bytes != (checkpoint.index_events as u64) * (TABLE_ENTRY_BYTES as u64) {
       return None;
     }
+    Some(checkpoint)
+  }
+
+  /// The checkpoint a file's bytes hold, with the byte offset where its facts line begins. It is `None` when the bytes
+  /// are not a checkpoint of this version or do not hold the sections their header names.
+  pub(crate) fn parse(bytes: &Arc<FileBytes>, decode: LineDecoder) -> Option<ParsedCheckpoint> {
+    let header_end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let checkpoint = Self::from_header(&bytes[..header_end])?;
     let facts_start = header_end + 1;
     let facts_end = facts_start + bytes[facts_start..].iter().position(|byte| *byte == b'\n')?;
     let table_start = facts_end + 1;

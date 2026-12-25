@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 /// One request's wait points. `None` and zero mean the request did not reach the site.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RequestProbe {
   /// Waiting for another thread's task-tree index build or patch merge.
   pub tree_flight_wait: Option<Duration>,
@@ -70,8 +70,10 @@ pub struct RequestProbe {
   pub sidebar_probe_max: Option<Duration>,
   /// The rows probed.
   pub sidebar_rows_probed: Option<usize>,
-  /// Bytes of live logs the process read while the rows were probed, other threads' reads included.
+  /// Bytes of history the probes read on their own threads.
   pub sidebar_history_bytes: Option<u64>,
+  /// The slowest probed row's session.
+  pub sidebar_probe_session: Option<String>,
   /// The slowest probed row's flight outcome: `true` when its caller led the probe's flight, `false`
   /// when it waited on another's.
   pub sidebar_probe_led: Option<bool>,

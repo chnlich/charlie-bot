@@ -115,6 +115,7 @@ mod session_records_gen;
 mod session_records_gen_tests;
 #[cfg(test)]
 mod session_take_over_tests;
+mod settled_runs;
 pub mod sidebar_state;
 pub mod sqlite_copy;
 mod status_facts;
@@ -172,6 +173,7 @@ pub use error::{StoreError, StoreResult, path_error};
 pub use events::{
   ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange,
 };
+pub use events_indexed::thread_history_read_bytes;
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 pub use input_receipts::RECEIVED_INDEX;

@@ -33,12 +33,16 @@ pub(crate) struct ProbeSteps {
 
 /// One probed row's timing as the thread that ran it measured it, carried back to the request thread.
 pub(crate) struct RowProbe {
+  /// The probed row's session.
+  pub(crate) session_id: String,
   /// Wall time of the `probe_flight::shared` call.
   pub(crate) wall: Duration,
   /// CPU time the calling thread used over the same window.
   pub(crate) cpu: Duration,
   /// How the call ended in the probe flight.
   pub(crate) flight: probe_flight::FlightTiming,
+  /// The history bytes the probing thread read over the same window.
+  pub(crate) history_bytes: u64,
   /// Each probe step's wall time; `None` when this thread ran no probe.
   pub(crate) steps: Option<ProbeSteps>,
   /// The probe's snapshot, or its error.
@@ -59,6 +63,7 @@ pub(crate) fn probe_row(
 ) -> RowProbe {
   let started = Instant::now();
   let cpu_started = thread_cpu_time();
+  let history_bytes_before = charliebot_store::thread_history_read_bytes();
   let mut steps = ProbeSteps::default();
   let mut ran_probe = false;
   let shared = probe_flight::shared(store, session_id, signature, || {
@@ -66,9 +71,11 @@ pub(crate) fn probe_row(
     probe_steps(store, registry, session_id, &mut steps)
   });
   RowProbe {
+    session_id: session_id.to_string(),
     wall: started.elapsed(),
     cpu: thread_cpu_time().saturating_sub(cpu_started),
     flight: shared.timing,
+    history_bytes: charliebot_store::thread_history_read_bytes() - history_bytes_before,
     steps: ran_probe.then_some(steps),
     result: shared.result,
   }
@@ -83,13 +90,14 @@ pub(crate) fn probe(
   probe_steps(store, registry, session_id, &mut ProbeSteps::default())
 }
 
-/// Add the slowest row's probe flight role, flight wait, steps and thread CPU to this thread's armed
+/// Add the slowest row's session id, probe flight role, flight wait, steps and thread CPU to this thread's armed
 /// request record.
 pub(crate) fn note_slowest_probe(rows: &[RowProbe]) {
   let Some(row) = rows.iter().max_by_key(|row| row.wall) else {
     return;
   };
   note(|probe| {
+    probe.sidebar_probe_session = Some(row.session_id.clone());
     probe.sidebar_probe_led = Some(row.flight.led);
     probe.sidebar_probe_flight_wait = Some(row.flight.waited);
     probe.sidebar_probe_cpu = Some(row.cpu);
@@ -158,9 +166,11 @@ mod tests {
   fn the_probe_detail_names_a_leader_and_a_waiter() {
     let row =
       |wall_ms: u64, led: bool, waited_ms: u64, cpu_ms: u64, steps: Option<ProbeSteps>| RowProbe {
+        session_id: format!("row-{wall_ms}"),
         wall: Duration::from_millis(wall_ms),
         cpu: Duration::from_millis(cpu_ms),
         flight: probe_flight::FlightTiming { led, waited: Duration::from_millis(waited_ms) },
+        history_bytes: 0,
         steps,
         result: Ok(Map::new()),
       };
@@ -179,6 +189,7 @@ mod tests {
     // it never ran leaves the step fields unset.
     let (_, probe) =
       charliebot_store::request_probe::collect(|| note_slowest_probe(&[leader(), waiter()]));
+    assert_eq!(probe.sidebar_probe_session.as_deref(), Some("row-12"));
     assert_eq!(probe.sidebar_probe_led, Some(false));
     assert_eq!(probe.sidebar_probe_flight_wait, Some(Duration::from_millis(11)));
     assert_eq!(probe.sidebar_probe_cpu, Some(Duration::ZERO));

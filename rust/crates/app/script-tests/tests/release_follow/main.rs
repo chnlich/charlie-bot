@@ -9,13 +9,47 @@ mod world;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use world::{World, until};
 
 const PASSED: &str = "post-switch checks passed";
 const BUDGET: (&str, &str) = ("CHARLIEBOT_RELEASE_FOLLOW_WAIT_S", "1");
+
+/// The UTC HHMM `in_quiet_window` reads, `offset_s` from now.
+fn hhmm(offset_s: i64) -> u32 {
+  let epoch =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock").as_secs() as i64 + offset_s;
+  let secs = epoch.rem_euclid(86400);
+  (secs / 3600 * 100 + secs % 3600 / 60) as u32
+}
+
+/// The `switch_*.log` name timestamp `secs_ago` back, as gap_remaining parses it.
+fn switch_stamp(secs_ago: i64) -> String {
+  let epoch =
+    SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock").as_secs() as i64 - secs_ago;
+  let out = Command::new("date")
+    .args(["-d", &format!("@{epoch}"), "+%Y%m%d_%H%M%S"])
+    .output()
+    .expect("date");
+  String::from_utf8(out.stdout).expect("date").trim().to_string()
+}
+
+/// An improve loop's state and active lock under the world's CHARLIEBOT_HOME.
+fn loop_state(world: &World, sid: &str, lid: &str, status: &str, pid: i64) {
+  let home = PathBuf::from(world.env.get("CHARLIEBOT_HOME").expect("the home"));
+  let loops = home.join("sessions").join(sid).join("loops");
+  fs::create_dir_all(loops.join(lid)).expect("the loop directory");
+  fs::write(
+    loops.join(lid).join("state.json"),
+    format!("{{\"loop_id\":1,\"status\":\"{status}\",\"server_pid\":{pid}}}"),
+  )
+  .expect("the loop state");
+  fs::write(loops.join("active.lock"), format!("{lid}\n")).expect("the active lock");
+}
 
 #[ignore = "integration"]
 #[test]
@@ -107,7 +141,8 @@ fn a_second_follower_waits_for_the_first_and_switches_nothing_twice() {
   let second = world.start("second", &[]);
   fs::remove_file(world.state.join("hold")).expect("release the switch");
   first.says(PASSED);
-  assert!(second.output().is_empty(), "{}", second.output());
+  second.says("release-follow.lock");
+  assert!(!second.output().contains("installing"), "{}", second.output());
   first.terminate();
   assert_eq!(first.end().0, 0);
   second.says("no commit newer than");
@@ -150,8 +185,8 @@ fn a_failed_condition_on_the_new_version_exits_4() {
   for control in [
     ("switch_rc", "4"),
     ("switch_rc", "7"),
-    ("away", "20"),
-    ("list_ms", "11000"),
+    ("away", "40"),
+    ("list_ms", "21000"),
     ("list_failed", ""),
     ("node_rc", "1"),
     ("server_lines", remote_error),
@@ -196,23 +231,56 @@ fn a_wait_past_its_budget_exits_5() {
   let (code, last, switches) = stops(&[("locked", "")], &[BUDGET]);
   assert_eq!((code, switches), (5, 0), "{last}");
   assert!(last.contains("host release lock"), "{last}");
-  let (code, last, _) = stops(&[], &[BUDGET, ("CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX", "0")]);
+  // The busy host is its own class: the everything-else budget does not end it, its own does.
+  let (code, last, _) = stops(
+    &[],
+    &[
+      BUDGET,
+      ("CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX", "0"),
+      ("CHARLIEBOT_RELEASE_FOLLOW_BUSY_S", "1"),
+    ],
+  );
   assert_eq!(code, 5, "{last}");
+  assert!(last.contains("busy host"), "{last}");
 }
 
 #[ignore = "integration"]
 #[test]
-fn the_daily_window_counts_toward_the_wait() {
+fn planned_waits_count_toward_no_wait_budget() {
+  // The daily window holds the target; the everything-else budget of 1 s does not apply to it, and the switch
+  // goes through once the window ends.
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
+  // A window that holds now and ends within about 75 s; near midnight the end wraps, so hold to 24:00 instead.
+  let now = hhmm(0);
+  let end = hhmm(75);
+  let (start, end) = if end > now { (0, end) } else { (2358, 2400) };
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_QUIET_START".to_string(), start.to_string());
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_QUIET_END".to_string(), end.to_string());
   world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
-  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_QUIET_END".to_string(), "2400".to_string());
-  fs::write(world.logs.join("server-latest.log"), "x talk_relay_opened\n").expect("the log");
   let follower = world.start("f", &[]);
-  let (code, last) = follower.end();
-  assert_eq!(code, 5, "{last}");
-  assert!(last.contains("daily window"), "{last}");
-  assert!(world.switches().is_empty());
+  follower.says("the daily window");
+  follower.says_within(PASSED, 100);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 1);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_target_early_in_the_min_gap_switches_when_the_gap_ends() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  // The newest switch log says the last switch began 3594 s ago: the 60-minute gap ends in about 6 s.
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3594))), "old\n")
+    .expect("the old switch log");
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  let follower = world.start("f", &["--min-gap", "60"]);
+  follower.says("the min-gap");
+  follower.says_within(PASSED, 15);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 1);
 }
 
 #[ignore = "integration"]
@@ -323,11 +391,11 @@ fn a_live_release_off_main_exits_5_at_once() {
 fn a_short_read_failure_keeps_the_target_wait_count() {
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
-  fs::write(world.logs.join("server-latest.log"), "x talk_relay_opened\n").expect("the log");
+  world.set("locked", "");
   world.env.insert(BUDGET.0.to_string(), "5".to_string());
   let began = Instant::now();
   let follower = world.start("f", &[]);
-  follower.says("a live voice conversation is open");
+  follower.says("host release lock");
   // gh fails for a stretch shorter than the budget, then recovers: the target's wait count must not restart.
   world.set("gh_down", "");
   thread::sleep(Duration::from_millis(2500));
@@ -490,4 +558,227 @@ fn rollback_step_on_an_intermediate_commit_refuses_the_switch() {
   assert_eq!(code, 3, "{last}");
   assert!(last.contains(&step) && last.contains("restore records"), "{last}");
   assert!(world.switches().is_empty());
+}
+
+#[ignore = "integration"]
+#[test]
+fn exclude_from_skips_the_commit_and_every_commit_that_holds_it() {
+  let mut world = World::new();
+  let oldest = world.land_green("fix(x): one", "rust/a.rs");
+  let middle = world.land_green("fix(x): two", "rust/b.rs");
+  world.land_green("fix(x): three", "rust/c.rs");
+  let follower = world.start("f", &["--exclude-from", middle.as_str()]);
+  follower.says(PASSED);
+  follower.says("no commit newer than");
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  // The newest commit holds the excluded one, so it is skipped too: the target is the oldest.
+  assert_eq!(world.calls("release"), [oldest.as_str()]);
+  assert_eq!(world.switches(), [format!("rust {oldest}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn exclude_from_errors() {
+  let world = World::new();
+  // An unknown commit is a usage error.
+  let stray = "d".repeat(40);
+  let (code, _) = world.start("f", &["--exclude-from", stray.as_str()]).end();
+  assert_eq!(code, 2);
+  // The flag is given once.
+  let (code, _) = world.start("f", &["--exclude-from", "abc123", "--exclude-from", "def456"]).end();
+  assert_eq!(code, 2);
+  // And the value is a commit-ish.
+  let (code, _) = world.start("f", &["--exclude-from", "not-a-sha"]).end();
+  assert_eq!(code, 2);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_switch_exit_7_stops_only_on_a_broken_or_failed_capture() {
+  // A `broken` verdict stops the program.
+  let lines = "live capture stage: commit deadbeef failed: view /x broken: the page is broken\n\
+               live capture stage: commit cafebabe failed: view /y not-visible: not on the live server\n\
+               live capture stage: 2 of 2 View commit(s) failed; the others keep their captures in /x\n";
+  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
+  assert_eq!(code, 4, "{last}");
+  // A failed check — no view verdict — stops it too.
+  let lines = "live capture stage: commit deadbeef failed: capture of /x is 0 bytes\n";
+  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
+  assert_eq!(code, 4, "{last}");
+  // A dead recorded run exits 7 too when a capture also failed; `not-visible` does not excuse it.
+  let lines = "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: x\n\
+               live capture stage: commit deadbeef failed: view /y not-visible: not on the live server\n";
+  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains("recorded run died"), "{last}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn not_visible_captures_print_their_record_and_the_program_goes_on() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("switch_rc", "7");
+  world.set(
+    "capture_lines",
+    "live capture stage: commit deadbeef failed: view /?session=s1 not-visible: the session in /?session=s1 \
+     is not on the live server, so no live capture shows the change; confirm it from the screenshots its landing \
+     names\n\
+     live capture stage: 1 of 1 View commit(s) failed; the others keep their captures in /x\n",
+  );
+  let follower = world.start("f", &[]);
+  follower.says("not-visible");
+  follower.says("live-screenshots");
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 1);
+}
+
+#[ignore = "integration"]
+#[test]
+fn free_disk_under_the_hold_exits_5_and_installs_nothing() {
+  // Under 12 GiB the everything-else wait holds before the install; past its budget it exits 5.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB".to_string(), "999999".to_string());
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  let (code, last) = world.start("f", &[]).end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("free disk"), "{last}");
+  assert!(world.calls("release").is_empty());
+  assert!(world.switches().is_empty());
+  // Over it the same world switches.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 1);
+}
+
+#[ignore = "integration"]
+#[test]
+fn post_switch_values_over_the_soft_limits_are_printed_and_the_program_goes_on() {
+  // Over 15 s away or 10 s for the session list is printed; only past 30 s or 20 s does it stop.
+  for (control, value, needle) in [("away", "16", "over 15 s"), ("list_ms", "11000", "over 10 s")] {
+    let mut world = World::new();
+    world.land_green("fix(x): one", "rust/a.rs");
+    world.set(control, value);
+    let follower = world.start("f", &[]);
+    follower.says(PASSED);
+    follower.says(needle);
+    follower.terminate();
+    assert_eq!(follower.end().0, 0, "{needle}");
+  }
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_busy_host_hold_prints_once_past_30_minutes_and_keeps_its_own_budget() {
+  // A two-hour load does not end it: the everything-else budget of 1 s does not apply, and the hold's own line
+  // prints once it passes the note threshold.
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX".to_string(), "0".to_string());
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_BUSY_S".to_string(), "7200".to_string());
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_BUSY_NOTE_S".to_string(), "1".to_string());
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  let follower = world.start("f", &[]);
+  follower.says("host busy");
+  follower.says("still waiting");
+  thread::sleep(Duration::from_millis(1500));
+  assert!(world.switches().is_empty());
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+}
+
+#[ignore = "integration"]
+#[test]
+fn other_holds_add_up_across_a_planned_wait() {
+  // A held lock, the min-gap, then the held lock again. The second hold gets what the first left of the budget, and
+  // the planned wait between them takes none of it.
+  let mut world = World::new();
+  let target = world.land_green("fix(x): one", "rust/a.rs");
+  // The newest switch log says the last switch began 3592 s ago: the 60-minute gap ends in about 8 s.
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3592))), "old\n")
+    .expect("the old switch log");
+  world.set("locked", "");
+  world.env.insert(BUDGET.0.to_string(), "6".to_string());
+  let follower = world.start("f", &["--min-gap", "60"]);
+  follower.says("host release lock");
+  thread::sleep(Duration::from_secs(3));
+  fs::remove_file(world.state.join("locked")).expect("release the lock");
+  until("the install", || world.releases.join(&target).join("charliebot-server").exists());
+  follower.says("the min-gap");
+  // The switch meets the lock once the gap ends.
+  world.set("locked", "");
+  until("the switch meets the lock", || !world.switches().is_empty());
+  let held = Instant::now();
+  let (code, last) = follower.end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("host release lock"), "{last}");
+  // About 3 s of the 6 remain: a fresh count would take 6 s, and a counted gap would leave nothing.
+  let took = held.elapsed();
+  assert!(took > Duration::from_millis(1500) && took < Duration::from_millis(5000), "{took:?}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn installs_overtaken_by_newer_targets_exit_5() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("release_sleep", "2");
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  let follower = world.start("f", &[]);
+  until("the first install", || !world.calls("release").is_empty());
+  world.land_green("fix(x): two", "rust/b.rs");
+  let (code, last) = follower.end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("overtaken"), "{last}");
+  assert!(world.switches().is_empty());
+}
+
+#[ignore = "integration"]
+#[test]
+fn improve_loops_after_a_switch() {
+  // A loop the restart took over runs under the new server's pid: no fault.
+  let mut world = World::new();
+  loop_state(&world, "sess1", "loop1", "running", 111);
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("loop_status", "running");
+  world.set("loop_pid", "222");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+
+  // A loop the restart interrupted ends the program with exit 4 naming it.
+  let mut world = World::new();
+  loop_state(&world, "sess1", "loop1", "running", 111);
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("loop_status", "interrupted");
+  let (code, last) = world.start("f", &[]).end();
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains("loop1") && last.contains("sess1"), "{last}");
+
+  // A loop still running under the old server's pid is another process: exit 4.
+  let mut world = World::new();
+  loop_state(&world, "sess1", "loop1", "running", 111);
+  world.land_green("fix(x): one", "rust/a.rs");
+  let (code, last) = world.start("f", &[]).end();
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains("loop1"), "{last}");
+
+  // A loop that ended meanwhile is no fault.
+  let mut world = World::new();
+  loop_state(&world, "sess1", "loop1", "running", 111);
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("loop_status", "completed");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
 }

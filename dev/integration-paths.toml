@@ -81,6 +81,11 @@ rust = "binary_id(charliebot-server::bin/charliebot-server)"
 paths = ["rust/crates/app/script-tests/tests/switch_server/**"]
 rust = "binary_id(charliebot-script-tests::switch_server)"
 
+# The release follower drives stub release and switch scripts; its suite runs the follower for real.
+[[entry]]
+paths = ["scripts/release-follow.sh", "rust/crates/app/script-tests/tests/release_follow/**"]
+rust = "binary_id(charliebot-script-tests::release_follow)"
+
 # The mock home's `#[ignore = "integration"]` tests live in the crate's library binary: the generate and check tests,
 # and the three privacy tests that generate a whole home, each over the 0.15 s unit gate. The entry names that binary,
 # so the integration run executes those tests.

@@ -13,6 +13,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { copySessions, listTriggerNames, readTriggerRecord } from './trigger-files.mjs';
+
 const API_TIMEOUT_MS = 180000;
 const SESSIONS_PER_SESSION_LIMIT = 4;
 const RECORD_POLL_MS = 250;
@@ -145,16 +147,24 @@ function watchTarget(args, wait, pid, exitFile) {
   return target;
 }
 
+function triggerDir(sessionId) {
+  return path.join(process.env.CHARLIEBOT_HOME, 'sessions', sessionId, 'triggers');
+}
+
 // Wait until the trigger record exists, so its server-side created_at is the wait's registration time.
 async function registrationRecord(api, args, sessionId, triggerId) {
-  const file = path.join(process.env.CHARLIEBOT_HOME, 'sessions', sessionId, 'triggers', `${triggerId}.json`);
+  const dir = triggerDir(sessionId);
   const deadline = Date.now() + 10000;
   for (;;) {
-    if (fs.existsSync(file)) {
-      return jsonRead(file);
+    try {
+      return readTriggerRecord(dir, `${triggerId}.json`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
     }
     if (Date.now() > deadline) {
-      throw new Error(`trigger ${triggerId} wrote no record at ${file}`);
+      throw new Error(`trigger ${triggerId} wrote no record in ${dir}`);
     }
     await sleep(50);
   }
@@ -239,22 +249,12 @@ async function applyFaults(args, plan, t0, segment) {
   await Promise.all(tasks);
 }
 
-function triggerDir(args, sessionId) {
-  return path.join(process.env.CHARLIEBOT_HOME, 'sessions', sessionId, 'triggers');
-}
-
 function readRecords(args, sessions) {
   const records = [];
   for (const session of sessions) {
-    const dir = triggerDir(args, session.id);
-    if (!fs.existsSync(dir)) {
-      continue;
-    }
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.endsWith('.json')) {
-        continue;
-      }
-      const record = jsonRead(path.join(dir, name));
+    const dir = triggerDir(session.id);
+    for (const name of listTriggerNames(dir)) {
+      const record = readTriggerRecord(dir, name);
       records.push({ ...record, session_id: session.id });
     }
   }
@@ -265,11 +265,6 @@ function readRecords(args, sessions) {
 // schedule. A record stays pending when its job has not ended yet, which the caller's deadline covers.
 function allSettled(args, sessions) {
   return readRecords(args, sessions).every((record) => record.status !== 'pending');
-}
-
-function copyTree(source, target) {
-  fs.rmSync(target, { recursive: true, force: true });
-  fs.cpSync(source, target, { recursive: true, preserveTimestamps: true });
 }
 
 // The next segment copies these session directories back, so a turn still writing its chat log would hand over a
@@ -311,7 +306,7 @@ async function collect(api, args, plan, sessions, segment) {
     // directly under the seed home.
     const seed = path.join(runDir, 'seed', args.build, String(args.segment + 1));
     fs.mkdirSync(seed, { recursive: true });
-    copyTree(path.join(process.env.CHARLIEBOT_HOME, 'sessions'), seed);
+    copySessions(path.join(process.env.CHARLIEBOT_HOME, 'sessions'), seed);
   }
 }
 

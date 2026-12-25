@@ -162,6 +162,7 @@ function sessionControlsScript() {
     window.relativeFireIn = () => 'in 24h';
     window.dateClockMDHM = () => 'Dec 20 17:17';
     window.clockTimeHM = () => '17:17';
+    window.nextFireTime = () => '17:17';
     window.pendingTriggerCountLabel = (count) => count === 1 ? '1 pending trigger' : count + ' pending triggers';
     window.toggleMobileSidebar = () => {};
   </script>`;

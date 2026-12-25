@@ -55,7 +55,7 @@ impl Home {
     fs::write(page.with_extension("settled"), lines.join("\n")).expect("the settled lines write");
   }
 
-  /// Writes the metadata of `session`, whose parent session is `parent`. Its task names the parent node as approver
+  /// Writes the metadata of `session`, whose task parent is `parent`. Its task names the parent node as approver
   /// when `parent_approved`; a session without a task is approved by the user.
   pub fn metadata(&self, session: &str, parent: Option<&str>, parent_approved: bool) {
     let task = if parent_approved { json!({ "approver": "parent" }) } else { Value::Null };
@@ -63,7 +63,7 @@ impl Home {
       "id": session,
       "name": session,
       "profile": "manager",
-      "parent_session_id": parent,
+      "task_parent_id": parent,
       "task": task,
     });
     let dir = self.session_dir(session);

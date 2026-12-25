@@ -59,6 +59,7 @@ pub const COMPRESSED: &[&str] = &[
   "js/sidebar/modals.js",
   "js/sidebar/namespace.js",
   "js/sidebar/owed-read.js",
+  "js/sidebar/quiet-fold.js",
   "js/sidebar/render-failure.js",
   "js/sidebar/row-menu.js",
   "js/sidebar/search-rows.js",

@@ -12,10 +12,10 @@ use charliebot_agents::pool_display::{session_metadata_shown, show_display_membe
 use charliebot_core::event_types::POOL;
 use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{
-  CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, NEXT_TRIGGER_AT,
-  PENDING_TRIGGER_COUNT, ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED, SCHEDULE_FIELDS,
-  SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD, TASK_STATE,
-  THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
+  CREATED_AT_FIELD, HAS_PENDING_TRIGGER, HAS_RUNNING_TASKS, HAS_UNREAD, LAST_VIEWED_AT,
+  NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT, ROUND_RATINGS, RUN_BACKEND, SCHEDULE_ENABLED,
+  SCHEDULE_FIELDS, SCHEDULE_TASK, SCHEMA_VERSION_FIELD, SessionMetadata, TASK_PARENT_ID_FIELD,
+  TASK_STATE, THINKING_SINCE, TaskProfile, UPDATED_AT_FIELD, UtcDateTime, WORK_STATE,
 };
 use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{
@@ -753,7 +753,7 @@ pub(super) fn page_client_value(
   drop_falsy_fields(&mut value);
   if schema.carries_page_form() {
     drop_unread_fields(&mut value);
-    compact_page_fields(&mut value, row.meta.updated_at);
+    compact_page_fields(&mut value, &row.meta);
   }
   Ok(value)
 }
@@ -806,14 +806,12 @@ pub(super) fn drop_falsy_fields(value: &mut Value) {
   object.retain(|field, value| KEPT_FALSY_FIELDS.contains(&field.as_str()) || !is_falsy(value));
 }
 
-/// The fields of a page row that no page client reads: the session's creation time and its stored metadata schema
-/// version.
+/// The fields of a page row that no page client reads: the session's stored metadata schema version.
 ///
-/// The page's rows feed the sidebar and the session views under `web/static/js`, and none of them reads either
-/// field. The tree listing orders and pages by `created_at` on the server, and `schema_version` is the store's own
-/// compatibility marker. On the 7,160-session mock home the two fields are 365,160 bytes of the page's 2,347,241-byte
-/// sidebar text.
-pub(super) const UNREAD_PAGE_FIELDS: [&str; 2] = [CREATED_AT_FIELD, SCHEMA_VERSION_FIELD];
+/// The page's rows feed the sidebar and the session views under `web/static/js`, and none of them reads the field.
+/// The tree listing orders and pages by `created_at` on the server, and `schema_version` is the store's own
+/// compatibility marker. The quiet fold's clock reads `created_at`, so it stays on the row in epoch minutes.
+pub(super) const UNREAD_PAGE_FIELDS: [&str; 1] = [SCHEMA_VERSION_FIELD];
 
 /// Leave out the fields no page client reads, and an empty `round_ratings`.
 ///
@@ -839,9 +837,9 @@ fn drop_unread_fields(value: &mut Value) {
 /// state stays.
 ///
 /// The client formats a row's time with `relativeTime` at minute precision and sorts by the same instant, so epoch
-/// minutes carry everything it reads. On the 7,160-session mock home the ISO text costs 54 KB of the sidebar's
-/// compressed bytes and epoch minutes cost 25 KB.
-pub(super) fn compact_page_fields(value: &mut Value, updated_at: UtcDateTime) {
+/// minutes carry everything it reads. `created_at` and `last_viewed_at` take the same form for the quiet fold's clock. On the 7,160-session
+/// mock home the ISO text costs 54 KB of the sidebar's compressed bytes and epoch minutes cost 25 KB.
+pub(super) fn compact_page_fields(value: &mut Value, meta: &SessionMetadata) {
   let object = value.as_object_mut().expect("a session metadata value is an object");
   if object.get("status").and_then(Value::as_str) == Some("active") {
     object.remove("status");
@@ -849,10 +847,15 @@ pub(super) fn compact_page_fields(value: &mut Value, updated_at: UtcDateTime) {
   if object.get(WORK_STATE).and_then(Value::as_str) == Some("idle") {
     object.remove(WORK_STATE);
   }
-  object.insert(
-    UPDATED_AT_FIELD.to_string(),
-    Value::from(updated_at.into_inner().unix_timestamp().div_euclid(60)),
-  );
+  let epoch_minute =
+    |time: UtcDateTime| Value::from(time.into_inner().unix_timestamp().div_euclid(60));
+  object.insert(UPDATED_AT_FIELD.to_string(), epoch_minute(meta.updated_at));
+  object.insert(CREATED_AT_FIELD.to_string(), epoch_minute(meta.created_at));
+  if let Some(viewed_at) = meta.last_viewed_at
+    && object.contains_key(LAST_VIEWED_AT)
+  {
+    object.insert(LAST_VIEWED_AT.to_string(), epoch_minute(viewed_at));
+  }
 }
 
 /// Whether *value* is a value the page's client reads as falsy: null, false, zero or the empty string.

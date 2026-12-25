@@ -14,7 +14,7 @@ use crate::chat_event_type::UnnamedPass;
 use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::lock::lock;
-use crate::metadata::{HAS_UNREAD, SessionMetadata};
+use crate::metadata::{HAS_UNREAD, SessionMetadata, UtcDateTime};
 use crate::projection::MessageProjection;
 use crate::streaming::{self, SocketHandle, Subscription};
 use crate::{Store, StoreError, StoreResult};
@@ -502,6 +502,26 @@ impl Store {
         .await?;
     }
     Ok(Some(meta))
+  }
+
+  /// Stamp the time the user last viewed the session: an open that landed, or the leave of one that stayed
+  /// open. Unread state, the seen position and activity time stay untouched, so a view never moves `updated_at`
+  /// or clears content the owed-read rule still holds. A view within a minute of the stored one writes nothing:
+  /// the quiet fold's day-scale clock cannot tell the two apart, and a switch pair would otherwise write twice.
+  pub async fn record_viewed(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
+    let _guard = self.lock_for(session_id).await;
+    let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
+    let now = UtcDateTime::now();
+    let recent = meta.last_viewed_at.is_some_and(|seen| {
+      (now.into_inner().unix_timestamp() - seen.into_inner().unix_timestamp()).abs() < 60
+    });
+    if recent {
+      return Ok(Some(meta));
+    }
+    meta.last_viewed_at = Some(now);
+    self.save_metadata_locked(&mut meta, false)?;
+    self.refresh_tree_index_input(session_id)?;
+    self.read_metadata_fresh(session_id)
   }
 }
 

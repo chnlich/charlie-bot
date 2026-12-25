@@ -841,6 +841,7 @@ mod tests {
       status: SessionStatus::Archived,
       has_unread: false,
       last_seen_seq: None,
+      last_viewed_at: None,
       has_running_tasks: false,
       work_state: None,
       has_pending_trigger: false,

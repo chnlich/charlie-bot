@@ -76,6 +76,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const dotShown = ownUnread(SESSION_ID);
         // A boot is no user open: the displayed session's dot stays until a user sign reads it (owed-read.js).
         refreshSessionIndicator(SESSION_ID);
+        Sidebar.noteSessionOpened?.(SESSION_ID, false);
         beginCatchUp({
           sessionId: SESSION_ID,
           storedPosition: SESSION_BOOTSTRAP.event_count,

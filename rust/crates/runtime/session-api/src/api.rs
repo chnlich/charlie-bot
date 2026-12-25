@@ -31,6 +31,7 @@ pub const SESSIONS_SEARCH_PATH: &str = "/api/sessions/search";
 /// The per-session routes: a write, a read, a fork or a detail, each with its `{session_id}` parameter.
 pub const SESSION_BACKEND_PATH: &str = "/api/sessions/{session_id}/backend";
 pub const SESSION_READ_PATH: &str = "/api/sessions/{session_id}/read";
+pub const SESSION_VIEW_PATH: &str = "/api/sessions/{session_id}/view";
 pub const SESSION_STAR_PATH: &str = "/api/sessions/{session_id}/star";
 pub const SESSION_UNSTAR_PATH: &str = "/api/sessions/{session_id}/unstar";
 pub const SESSION_ROUND_RATE_PATH: &str = "/api/sessions/{session_id}/rounds/{round_id}/rate";

@@ -131,6 +131,7 @@ function buildSwitchHarness() {
       readPosts.push(readMatch[1]);
       return {ok: true, headers: NO_STORED_COPY, status: 200, json: async () => ({})};
     }
+    if (url.endsWith('/view') && opts.method === 'POST') return jsonResponse({});
     const chatMatch = url.match(/\/api\/chat\/([^/]+)\/message$/);
     if (chatMatch && opts.method === 'POST') {
       const body = JSON.parse(opts.body);

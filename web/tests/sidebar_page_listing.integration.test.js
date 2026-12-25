@@ -17,6 +17,9 @@ const {
 } = require('./session_context_stub');
 const { createElement } = require('./lib/dom_vm');
 
+// A row viewed just now stays out of the quiet fold, so these cases see the preview limit alone.
+const recent = (id, overrides = {}) => makeSessionMeta(id, {last_viewed_at: new Date().toISOString(), ...overrides});
+
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 // One chat page whose listing carries `initial`, with the listing route answering `full`.
@@ -52,12 +55,12 @@ function buildContext({initial, full, stored = false}) {
 const rowIds = (html) => [...html.matchAll(/id="session-([^"]+)"/g)].map((match) => match[1]);
 
 const previewRows = () => ['row-1', 'row-2', 'row-3', 'row-4', 'row-5'].map((id) => {
-  return makeSessionMeta(id);
+  return recent(id);
 });
 
 test('the page paints the rows it carries and Show all fetches the rest', async () => {
   const preview = previewRows();
-  const full = preview.concat([makeSessionMeta('row-6'), makeSessionMeta('row-7'), makeSessionMeta('row-8')]);
+  const full = preview.concat([recent('row-6'), recent('row-7'), recent('row-8')]);
   const initial = {$screen: {partial: true, counts: {'': 8}}, ...sessionColumns(preview)};
   const {context, nav, fetchRequests} = buildContext({initial, full: sessionColumns(full)});
 
@@ -82,7 +85,7 @@ test('the page paints the rows it carries and Show all fetches the rest', async 
 });
 
 test('the preview paints the rows the list height holds and hides the rest behind Show all', () => {
-  const rows = Array.from({length: 20}, (_, index) => makeSessionMeta(`row-${index + 1}`));
+  const rows = Array.from({length: 20}, (_, index) => recent(`row-${index + 1}`));
   const initial = {$screen: {partial: true, counts: {'': 20}}, ...sessionColumns(rows)};
   const {context, nav} = buildContext({initial, full: sessionColumns(rows)});
   // The sidebar's list measures 600 px: twelve 44 px rows once the group's header and the Show all line take theirs.
@@ -99,7 +102,7 @@ test('the preview paints the rows the list height holds and hides the rest behin
 });
 
 test('the open session past the preview keeps its row and Show all inside the list height', () => {
-  const rows = Array.from({length: 20}, (_, index) => makeSessionMeta(`row-${index + 1}`));
+  const rows = Array.from({length: 20}, (_, index) => recent(`row-${index + 1}`));
   const initial = {$screen: {partial: true, counts: {'': 20}}, ...sessionColumns(rows)};
   const {context, nav} = buildContext({initial, full: sessionColumns(rows)});
   // The same 600 px list: twelve 44 px rows beside the group's header and the Show all line.
@@ -118,8 +121,8 @@ test('the open session past the preview keeps its row and Show all inside the li
 });
 
 test('two groups share the list height instead of each taking a screen of it', () => {
-  const first = Array.from({length: 10}, (_, index) => makeSessionMeta(`g1-${index + 1}`, {group: 'g1'}));
-  const second = Array.from({length: 10}, (_, index) => makeSessionMeta(`g2-${index + 1}`, {group: 'g2'}));
+  const first = Array.from({length: 10}, (_, index) => recent(`g1-${index + 1}`, {group: 'g1'}));
+  const second = Array.from({length: 10}, (_, index) => recent(`g2-${index + 1}`, {group: 'g2'}));
   const rows = first.concat(second);
   const initial = {$screen: {partial: true, counts: {g1: 10, g2: 10}}, ...sessionColumns(rows)};
   const {context, nav} = buildContext({initial, full: sessionColumns(rows)});

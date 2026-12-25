@@ -174,9 +174,12 @@ pub trait ClaimEchoedInputs: Send + Sync {
 
 /// The input ids mid-turn delivery handed one Run, read from the Run's persisted `input_delivered` events. The finish
 /// claim and the close check both read them, so a delivery counts once the runtime has recorded it.
-pub fn delivered_input_ids(facts: &[ChatEvent], run_id: &str) -> HashSet<String> {
+pub fn delivered_input_ids<'a>(
+  facts: impl IntoIterator<Item = &'a ChatEvent>,
+  run_id: &str,
+) -> HashSet<String> {
   facts
-    .iter()
+    .into_iter()
     .filter(|event| {
       event.get("type").and_then(CompactValue::as_str) == Some(event_types::INPUT_DELIVERED)
     })

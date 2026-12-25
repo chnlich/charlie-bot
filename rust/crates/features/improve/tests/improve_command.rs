@@ -90,7 +90,8 @@ fn a_stopped_loop_releases_its_lock_for_a_new_loop_id() {
 #[test]
 fn an_allowed_rate_limit_event_is_no_blocker() {
   let events = [
-    json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "overageStatus": "allowed"}}),
+    // `overageStatus` states whether the login may pay for extra use, not whether the run was refused.
+    json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "overageStatus": "rejected"}}),
   ];
 
   let (blocker, _) =
@@ -98,6 +99,18 @@ fn an_allowed_rate_limit_event_is_no_blocker() {
       .expect("the judgments read");
 
   assert_eq!(blocker, None);
+}
+
+#[test]
+fn a_rejected_rate_limit_status_is_a_blocker() {
+  let event = json!({
+    "type": "rate_limit_event",
+    "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}
+  });
+
+  let blocker = judgment::quota_blocker_match(&event).expect("the match reads");
+
+  assert_eq!(blocker.as_deref(), Some("rate-limit rejection (five_hour)"));
 }
 
 #[test]

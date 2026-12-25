@@ -2351,12 +2351,6 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            field there.",
   },
   OwnerRow {
-    name: "overageStatus",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::event_types::RATE_LIMIT_OVERAGE_STATUS`; every reader of a `rate_limit_info` object \
-           names the field there.",
-  },
-  OwnerRow {
     name: "person",
     owner: "features/chat_threads",
     hint: "Use `charliebot_chat_threads::thread_read::PERSON`; every message view in a thread read names the person \

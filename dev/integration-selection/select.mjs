@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import TOML from '@iarna/toml';
 import { Minimatch } from 'minimatch';
 
@@ -28,6 +30,18 @@ const SELECTOR_DIRECTORY = 'dev/integration-selection/';
 // A node integration test file is named by its suffix. Every tracked file with that suffix is one, and a node glob in
 // the mapping may select only those files.
 const NODE_INTEGRATION_FILE = /\.integration\.test\.m?js$/;
+
+// The workspace crates, read from the manifests the checkout tracks under rust/crates. Each crate's package
+// name is literal in its manifest, so no cargo run is needed: a node-only job has no Rust toolchain.
+export function workspaceCratePackages(files, repositoryRoot) {
+  return files
+    .filter((file) => /^rust\/crates\/.+\/Cargo\.toml$/.test(file))
+    .map((file) => {
+      const manifest = TOML.parse(readFileSync(path.join(repositoryRoot, file), 'utf8'));
+      if (typeof manifest.package?.name !== 'string') throw new Error(`${file} has no literal [package] name`);
+      return { path: path.dirname(file), name: manifest.package.name };
+    });
+}
 
 export function parseIntegrationPaths(source) {
   let document;

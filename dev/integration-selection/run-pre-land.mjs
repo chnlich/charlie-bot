@@ -1,0 +1,260 @@
+// Runs the integration tests a diff selects before a landing writes main, and classifies each failure so only a
+// confirmed regression blocks: a test that fails on the head, fails again on a rerun, and passes on the merge base is
+// real. One that passes on the rerun is flaky, and one that also fails on the base is base-red; both exit 0 and are
+// recorded for telemetry.
+//
+//   node dev/integration-selection/run-pre-land.mjs [--base <ref>] [--head <sha>]
+//       [--timeout-secs <N>] [--result-file <path>]
+//
+// --head must be the checked-out commit of a clean worktree, because the head round runs the worktree. --timeout-secs
+// defaults to PRE_LAND_INTEGRATION_TIMEOUT_SECS, else 300, and bounds the whole run. With
+// `charliebot config get remote_run.hosts` set, each round (pre-land-legs.mjs) runs through dev/remote-run/run.sh;
+// without it, on this host. One round holds both legs, because run.sh locks its tree for the whole command.
+// The base round runs in a `git archive` of the merge base in a temporary directory.
+// Exit: 0 passed, empty or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
+
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
+  writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { RESULT_MARKER } from './pre-land-legs.mjs';
+
+const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
+const repositoryRoot = path.resolve(selectorDirectory, '../..');
+const STRUCTURE_BINARY_ID = 'charliebot-structure::structure';
+const RERUN_CAP_SECS = 120;
+const EXIT_CODES = {
+  passed: 0, empty: 0, failed_flaky_or_base_red: 0, failed_real: 1, timed_out: 124, error: 2,
+};
+
+const rustKey = (test) => `${test.binary} ${test.name}`;
+const nodeKey = (test) => `${test.file} > ${test.name}`;
+
+class TimedOut extends Error {}
+
+// Replaces an all() Rust selection with the directly touched crates and the binary_id entries the diff matches, and
+// returns that narrow filter. The structure binary is left to dev/check-pre-land.sh.
+export function narrowFilter(changedFiles, mapping) {
+  const terms = new Set();
+  for (const file of changedFiles) {
+    const crate = mapping.cratePackages.filter((candidate) => file.startsWith(`${candidate.path}/`))
+      .sort((left, right) => right.path.length - left.path.length)[0];
+    if (crate !== undefined) terms.add(`package(=${crate.name})`);
+    for (const entry of mapping.entries) {
+      if (entry.rust === undefined || !entry.matchers.some((matcher) => matcher.match(file))) continue;
+      for (const [term, id] of entry.rust.matchAll(/binary_id\(=?([^)]+)\)/g)) {
+        if (id !== STRUCTURE_BINARY_ID) terms.add(term);
+      }
+    }
+  }
+  return [...terms].sort().join(' + ');
+}
+
+// The selection of one diff as the first round runs it.
+export function planRounds(selection, changedFiles, mapping) {
+  const narrow = narrowFilter(changedFiles, mapping);
+  if (selection.rustFilter === 'all()') {
+    return { rustFilter: narrow, narrowFilter: '', nodeFiles: selection.nodeFiles,
+      narrowedReason: 'all() selected: running directly touched crates and mapped binaries' };
+  }
+  const filters = selection.rustFilters.filter((filter) => filter !== `binary_id(${STRUCTURE_BINARY_ID})`);
+  let rustFilter = filters.join(' + ');
+  if (rustFilter.includes(`binary_id(${STRUCTURE_BINARY_ID})`)) {
+    rustFilter = `(${rustFilter}) - binary_id(${STRUCTURE_BINARY_ID})`;
+  }
+  // Only an rdeps() filter can grow past the budget, and the head round measures it.
+  const measure = rustFilter.includes('rdeps(') && narrow !== '';
+  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles: selection.nodeFiles, narrowedReason: null };
+}
+
+// Runs the first round and, for its failures, the rerun and the base round. `runRound(request, tree)` returns the
+// legs result; `tree` is 'head' or 'base'. Fills `record` as it goes, so a stopped run keeps what it learned.
+export async function classify(plan, record, runRound, remainingSecs) {
+  if (plan.rustFilter === '' && plan.nodeFiles.length === 0) return 'empty';
+  const round = async (request, tree, cap = Infinity) => {
+    const timeoutSecs = Math.min(remainingSecs(), cap);
+    if (timeoutSecs <= 0) throw new TimedOut();
+    const result = await runRound({ ...request, timeoutSecs }, tree);
+    if (result.timedOut) throw new TimedOut();
+    if (result.error !== undefined) throw new Error(result.error);
+    return result;
+  };
+
+  const first = await round(
+    { rustFilter: plan.rustFilter, narrowFilter: plan.narrowFilter, nodeFiles: plan.nodeFiles }, 'head');
+  record.rust_filter = first.rustFilter;
+  if (first.narrowed) {
+    record.narrowed = true;
+    record.narrowed_reason = first.narrowed;
+  }
+  const failed = { rust: first.rustFailures, node: first.nodeFailures };
+  if (failed.rust.length + failed.node.length === 0) return 'passed';
+
+  const rerun = await round({ rustTests: failed.rust, nodeTests: failed.node }, 'head', RERUN_CAP_SECS);
+  const stillRust = new Set(rerun.rustFailures.map(rustKey));
+  const stillNode = new Set(rerun.nodeFailures.map(nodeKey));
+  record.flaky_failures = [
+    ...failed.rust.map(rustKey).filter((key) => !stillRust.has(key)),
+    ...failed.node.map(nodeKey).filter((key) => !stillNode.has(key)),
+  ];
+  const twice = {
+    rust: failed.rust.filter((test) => stillRust.has(rustKey(test))),
+    node: failed.node.filter((test) => stillNode.has(nodeKey(test))),
+  };
+  if (twice.rust.length + twice.node.length === 0) return 'failed_flaky_or_base_red';
+
+  const base = await round({ rustTests: twice.rust, nodeTests: twice.node, onBase: true }, 'base');
+  const red = new Set([...base.rustFailures.map(rustKey), ...base.nodeFailures.map(nodeKey)]);
+  const keys = [...twice.rust.map(rustKey), ...twice.node.map(nodeKey)];
+  record.base_red_failures = keys.filter((key) => red.has(key));
+  record.real_failures = keys.filter((key) => !red.has(key));
+  return record.real_failures.length > 0 ? 'failed_real' : 'failed_flaky_or_base_red';
+}
+
+export async function runPreLand(options, { prepare, runRound, now = Date.now }) {
+  const started = now();
+  const record = {
+    schema_version: 1, head_sha: null, base_sha: null, outcome: 'error', narrowed: false, narrowed_reason: null,
+    rust_filter: '', node_files: [], real_failures: [], flaky_failures: [], base_red_failures: [],
+    duration_ms: 0, finished_at: null,
+  };
+  const remainingSecs = () => options.timeoutSecs - Math.floor((now() - started) / 1000);
+  try {
+    const { plan, headSha, baseSha } = await prepare(options);
+    Object.assign(record, { head_sha: headSha, base_sha: baseSha, node_files: plan.nodeFiles,
+      rust_filter: plan.rustFilter, narrowed: plan.narrowedReason !== null, narrowed_reason: plan.narrowedReason });
+    record.outcome = await classify(plan, record, runRound, remainingSecs);
+  } catch (error) {
+    if (error instanceof TimedOut) {
+      record.outcome = 'timed_out';
+    } else {
+      process.stderr.write(`run-pre-land: ${error.stack}\n`);
+    }
+  }
+  record.duration_ms = now() - started;
+  record.finished_at = new Date(now()).toISOString();
+  return { record, exitCode: EXIT_CODES[record.outcome] };
+}
+
+function capture(command, args, cwd = repositoryRoot) {
+  const done = spawnSync(command, args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (done.error !== undefined) throw new Error(`${command} could not start: ${done.error.message}`);
+  if (done.status !== 0) throw new Error(`${command} ${args.join(' ')} exited ${done.status}: ${done.stderr.trim()}`);
+  return done.stdout;
+}
+
+async function prepare({ base, head }) {
+  const headSha = capture('git', ['rev-parse', '--verify', `${head}^{commit}`]).trim();
+  if (headSha !== capture('git', ['rev-parse', 'HEAD']).trim()) throw new Error(`${head} is not the checked-out commit`);
+  if (capture('git', ['status', '--porcelain']) !== '') throw new Error('the worktree has uncommitted changes');
+  const baseSha = capture('git', ['merge-base', base, headSha]).trim();
+  if (!existsSync(path.join(selectorDirectory, 'node_modules'))) {
+    capture('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], selectorDirectory);
+  }
+  const select = await import('./select.mjs');
+  const mapping = select.parseIntegrationPaths(
+    readFileSync(path.join(repositoryRoot, 'dev/integration-paths.toml'), 'utf8'));
+  const list = (args) => capture('git', args).split('\0').filter(Boolean);
+  mapping.trackedFiles = list(['ls-files', '-z']);
+  mapping.cratePackages = select.workspaceCratePackages(mapping.trackedFiles, repositoryRoot);
+  const changedFiles = list(['diff', '--name-only', '-z', '--no-renames', `${baseSha}..${headSha}`]);
+  const selection = select.selectIntegrationTests(changedFiles, mapping);
+  return { plan: planRounds(selection, changedFiles, mapping), headSha, baseSha };
+}
+
+function hasBuildHosts() {
+  const done = spawnSync('charliebot', ['config', 'get', 'remote_run.hosts'], { encoding: 'utf8' });
+  if (done.error?.code === 'ENOENT') return false;
+  return done.status === 0 && done.stdout.trim() !== '';
+}
+
+// A tree of the base commit, with the round runner copied in: the base may not hold it.
+function makeBaseTree(baseSha) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pre-land-base-'));
+  const archive = path.join(directory, '.base.tar');
+  capture('git', ['archive', '--format=tar', `--output=${archive}`, baseSha]);
+  capture('tar', ['-xf', archive, '-C', directory]);
+  rmSync(archive);
+  const runner = path.join(directory, '.pre-land');
+  mkdirSync(runner);
+  for (const file of ['pre-land-legs.mjs', 'run-filter.mjs']) {
+    copyFileSync(path.join(selectorDirectory, file), path.join(runner, file));
+  }
+  return directory;
+}
+
+// One round as a child process. The grace beyond the round's own limit covers the sync; past it the child is
+// stopped, and run.sh passes the signal on to the build host.
+function spawnRound(command, args, cwd, timeoutSecs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'] });
+    let stdout = '';
+    let expired = false;
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    const timer = setTimeout(() => {
+      expired = true;
+      child.kill('SIGTERM');
+    }, (timeoutSecs + 5) * 1000);
+    child.on('error', reject);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const line = stdout.split('\n').find((candidate) => candidate.startsWith(RESULT_MARKER));
+      if (expired) resolve({ timedOut: true });
+      else if (line === undefined) reject(new Error(`${command} exited ${code} with no result`));
+      else resolve(JSON.parse(line.slice(RESULT_MARKER.length)));
+    });
+  });
+}
+
+function writeResult(file, record) {
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(record, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+async function main() {
+  const { values } = parseArgs({ options: {
+    base: { type: 'string', default: 'origin/main' },
+    head: { type: 'string', default: 'HEAD' },
+    'timeout-secs': { type: 'string', default: process.env.PRE_LAND_INTEGRATION_TIMEOUT_SECS ?? '300' },
+    'result-file': { type: 'string' },
+  } });
+  const timeoutSecs = Number(values['timeout-secs']);
+  if (!Number.isInteger(timeoutSecs) || timeoutSecs <= 0) {
+    throw new Error(`--timeout-secs must be a positive whole number: ${values['timeout-secs']}`);
+  }
+  const remote = hasBuildHosts();
+  let baseSha;
+  let baseTree;
+  const runRound = (request, tree) => {
+    if (tree === 'base') baseTree = makeBaseTree(baseSha);
+    const cwd = tree === 'base' ? baseTree : repositoryRoot;
+    const legs = tree === 'base' ? '.pre-land/pre-land-legs.mjs' : 'dev/integration-selection/pre-land-legs.mjs';
+    const args = [legs, Buffer.from(JSON.stringify(request)).toString('base64')];
+    if (request.rustFilter || request.rustTests?.length || request.nodeFiles?.length || request.nodeTests?.length) {
+      args.push('--cargo-build');
+    }
+    return remote
+      ? spawnRound(path.join(repositoryRoot, 'dev/remote-run/run.sh'), ['node', ...args], cwd, request.timeoutSecs)
+      : spawnRound('node', args, cwd, request.timeoutSecs);
+  };
+  const { record, exitCode } = await runPreLand({ base: values.base, head: values.head, timeoutSecs }, {
+    prepare: async (options) => {
+      const prepared = await prepare(options);
+      baseSha = prepared.baseSha;
+      return prepared;
+    },
+    runRound,
+  });
+  if (baseTree !== undefined) rmSync(baseTree, { recursive: true, force: true });
+  if (values['result-file'] !== undefined) writeResult(values['result-file'], record);
+  for (const name of record.real_failures) process.stdout.write(`selected-integration failed: ${name}\n`);
+  process.stdout.write(`run-pre-land: ${record.outcome} in ${Math.round(record.duration_ms / 1000)} s\n`);
+  process.exitCode = exitCode;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

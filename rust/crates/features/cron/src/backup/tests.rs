@@ -94,7 +94,8 @@ fn exclusions_name_every_path_the_snapshot_leaves_out() {
     patterns,
     [
       "/synthetic/home/opencode".to_string(),
-      ".git".to_string(),
+      "/synthetic/home/sessions/**/.git".to_string(),
+      "/synthetic/home/state/**/.git".to_string(),
       ".claude".to_string(),
       "credentials.yaml".to_string(),
       "__pycache__".to_string(),
@@ -105,6 +106,44 @@ fn exclusions_name_every_path_the_snapshot_leaves_out() {
       "/synthetic/home/remote-runs".to_string(),
       "/synthetic/home/run/release.lock".to_string(),
       "/synthetic/home/run/release.lock.holder".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3-wal".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3-shm".to_string(),
     ]
   );
+}
+
+/// A store that changes under a snapshot gets another snapshot, and one that never holds still is reported.
+#[test]
+fn a_snapshot_is_taken_again_until_the_memory_store_holds_still() {
+  let run = |states: &[u8]| {
+    let mut states = states.iter();
+    let mut snapshots = 0;
+    let still = super::memory_store::until_still(
+      || Ok(*states.next().expect("a state per reading")),
+      || {
+        snapshots += 1;
+        Ok(())
+      },
+    )
+    .unwrap();
+    (still, snapshots)
+  };
+  assert_eq!(run(&[1, 1]), (true, 1));
+  assert_eq!(run(&[1, 2, 2]), (true, 2));
+  assert_eq!(run(&[1, 2, 3, 4]), (false, 3));
+}
+
+#[test]
+fn a_linked_usage_directory_leaves_external_files_untouched() {
+  let home = tempfile::tempdir().unwrap();
+  let outside = tempfile::tempdir().unwrap();
+  std::os::unix::fs::symlink(outside.path(), home.path().join("usage")).unwrap();
+  let (live, staged) = super::ledger::paths(home.path());
+  std::fs::write(&staged, b"external").unwrap();
+
+  super::ledger::adopt(Path::new("/synthetic/home"), home.path()).unwrap();
+  assert!(!live.exists());
+  assert!(super::ledger::stage(home.path()).is_err());
+  assert_eq!(std::fs::read(staged).unwrap(), b"external");
 }

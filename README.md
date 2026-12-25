@@ -103,7 +103,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 
 ### Operations
 
-- Scheduled home backup to the restic repository set in `backup.repository`, with a retention pass after each snapshot.
+- Scheduled home backup to the restic repository set in `backup.repository`, with a retention pass after each snapshot. The snapshot holds the memory store with its git history and leaves out `.git` below `sessions/` and `state/`. In place of the live usage ledger files it holds a copy taken at one point in time; the copy needs free space of twice the ledger's size on the home's disk, and a run that cannot make it backs up the rest and names the failure in its result.
 - Disk sweep: the `disk_sweep` handler removes only the standing classes that `disk_sweep.classes` names. Each path is checked for process use and sockets before it is deleted, and an idle-aged path is rechecked against its age; `run_files` ages from its session's close, read once per run. Each path gets one record in `$CHARLIEBOT_HOME/disk-sweep/`. The `run_files` class deletes only through the session path removal hook, so a configuration that enables it fails until the hook is registered. `closed_transcripts` and `rebuildable` delete through the sweep's own removal, with the same process check. A Devin CLI directory (`<data home>/devin/cli`) listed in the roots of `transcripts` or `closed_transcripts` has its conversations deleted by `devin rm`, so `devin` must be on the server's `PATH`; the database file keeps its size and reuses the freed pages.
 - Run-log compaction: run logs past a set age are stored compressed in place.
 
@@ -195,7 +195,7 @@ release. By workflow:
 - `charliebot disk-sweep list` — print the disk-sweep candidates, the guard that keeps each path, and the action for each; it removes nothing, and it refuses a `run_files` configuration until the session path removal hook is registered
 - `charliebot closed-task-roots` — print each local root whose task sessions are all closed; it removes nothing
 - `charliebot gc-trash` — inspect and purge the quarantined worktree trash
-- `charliebot backup restore` — restore one snapshot of the profile home into an empty directory; repeatable `--path` limits the restore to home-relative files and directories
+- `charliebot backup restore` — restore one snapshot of the profile home into an empty directory; repeatable `--path` limits the restore to home-relative files and directories (`--path usage` brings back the usage ledger)
 
 `charliebot --help` lists every subcommand the binary carries, including the internal hooks and
 script helpers this page leaves out.

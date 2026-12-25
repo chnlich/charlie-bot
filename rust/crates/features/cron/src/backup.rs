@@ -1,8 +1,11 @@
 //! The profile backup: a restic snapshot of the CharlieBot home in the configured repository, pruned by the module's
-//! retention policy.
+//! retention policy. The snapshot holds a consistent copy of the usage ledger in place of the live SQLite files, and
+//! the memory store's git history, while `.git` directories under `sessions/` and `state/` stay out.
 
 pub mod config;
 mod entry;
+pub mod ledger;
+mod memory_store;
 pub use entry::register;
 #[cfg(test)]
 mod tests;
@@ -16,7 +19,7 @@ use charliebot_core::config::{CREDENTIALS_FILENAME, SESSIONS_DIR_NAME};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::{
   CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME, PUBLISH_DIR_NAME, RELEASE_LOCK_FILE_NAME,
-  RELEASE_LOGS_DIR_NAME, REMOTE_RUNS_DIR_NAME, RUN_STATE_DIR_NAME,
+  RELEASE_LOGS_DIR_NAME, REMOTE_RUNS_DIR_NAME, RUN_STATE_DIR_NAME, STATE_DIR_NAME,
 };
 use charliebot_core::paths::PYCACHE_DIR_NAME;
 use charliebot_services::FeatureContext;
@@ -34,28 +37,33 @@ pub const RETENTION_ARGS: &[&str] =
 const RETRY_LOCK: &str = "1h";
 
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
-/// secrets file, `.git`, `.claude`, bytecode and caches are left out wherever they sit.
+/// secrets file, `.claude`, bytecode and caches are left out wherever they sit. `.git` is left out only below
+/// `sessions/` and `state/`: the memory store's `.git` is the store's only history and rides the snapshot, as does a
+/// worktree's `.git` pointer file. The live usage ledger files are left out for the staged copy `ledger` writes.
 pub fn exclude_patterns(home: &Path) -> Vec<String> {
-  let home = home.to_string_lossy();
-  vec![
+  let home_text = home.to_string_lossy();
+  let mut patterns = vec![
     // The profile's opencode store is the top-level directory only. A deeper part with the same name stays.
-    format!("{home}/{OPENCODE_DIR_NAME}"),
-    GIT_DIR_NAME.to_string(),
+    format!("{home_text}/{OPENCODE_DIR_NAME}"),
+    format!("{home_text}/{SESSIONS_DIR_NAME}/**/{GIT_DIR_NAME}"),
+    format!("{home_text}/{STATE_DIR_NAME}/**/{GIT_DIR_NAME}"),
     CLAUDE_CONFIG_DIR_NAME.to_string(),
     // CREDENTIALS_FILENAME is the profile's secrets file. It must never ride a snapshot.
     CREDENTIALS_FILENAME.to_string(),
     PYCACHE_DIR_NAME.to_string(),
     "*.pyc".to_string(),
     // Every session's thread directory and everything under it.
-    format!("{home}/{SESSIONS_DIR_NAME}/*/{THREADS_DIR_NAME}"),
+    format!("{home_text}/{SESSIONS_DIR_NAME}/*/{THREADS_DIR_NAME}"),
     // These paths were outside the profile home before they moved, so the profile snapshot leaves them out.
-    format!("{home}/{RELEASE_LOGS_DIR_NAME}"),
-    format!("{home}/{PUBLISH_DIR_NAME}"),
-    format!("{home}/{REMOTE_RUNS_DIR_NAME}"),
+    format!("{home_text}/{RELEASE_LOGS_DIR_NAME}"),
+    format!("{home_text}/{PUBLISH_DIR_NAME}"),
+    format!("{home_text}/{REMOTE_RUNS_DIR_NAME}"),
     // The lock is ephemeral; other run/ contents, including migration evidence, remain in the snapshot.
-    format!("{home}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}"),
-    format!("{home}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}.holder"),
-  ]
+    format!("{home_text}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}"),
+    format!("{home_text}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}.holder"),
+  ];
+  patterns.extend(ledger::live_file_patterns(home));
+  patterns
 }
 
 /// The restic executable on PATH.
@@ -72,6 +80,13 @@ pub struct RestoredSnapshot {
   pub time: String,
 }
 
+/// What a backup run reports besides its snapshot: the problems it hit that did not stop it, each worded so the
+/// run's result can name them to the operator.
+#[derive(Debug, Default)]
+pub struct BackupReport {
+  pub warnings: Vec<String>,
+}
+
 impl ResticSettings {
   /// The restic executable, after a preflight that asserts restic on PATH, a readable password file and a reachable
   /// repository. Nothing here writes a snapshot.
@@ -82,12 +97,61 @@ impl ResticSettings {
     Ok(program)
   }
 
-  /// A preflight, then `restic backup` with [`exclude_patterns`], then the retention pass.
-  pub fn backup(&self, home: &Path) -> anyhow::Result<()> {
+  /// A preflight, the staged usage-ledger copy, `restic backup` with [`exclude_patterns`], and the retention pass.
+  /// A ledger copy that fails is a warning on the report, not a failed backup: the snapshot of everything else
+  /// still runs, and the staged file is kept out of it.
+  pub fn backup(&self, home: &Path) -> anyhow::Result<BackupReport> {
     let program = self.backup_preflight()?;
-    let mut command = self.command(&program);
+    let mut warnings = Vec::new();
+    let mut patterns = exclude_patterns(home);
+    // A copy that failed and could not remove its partial file stays out of this snapshot: a restore would
+    // otherwise install the torn file as the ledger.
+    let staged_path = ledger::paths(home).1;
+    let staged = match ledger::stage(home) {
+      Ok(staged) => staged,
+      Err(error) => {
+        warnings.push(format!("the usage ledger copy failed: {error:#}"));
+        if staged_path.symlink_metadata().is_ok() {
+          patterns.push(staged_path.to_string_lossy().into_owned());
+        }
+        None
+      }
+    };
+    // A store git cannot read reads as no history: it must not stop the backup of everything else.
+    let mut unreadable = None;
+    let result = memory_store::until_still(
+      || {
+        Ok(memory_store::state(home).unwrap_or_else(|error| {
+          unreadable = Some(format!("the memory store's history could not be read: {error:#}"));
+          None
+        }))
+      },
+      || self.snapshot(&program, home, &patterns),
+    )
+    .and_then(|still| {
+      warnings.extend(unreadable);
+      if !still {
+        warnings.push(
+          "the memory store changed during every snapshot attempt; its history in the latest snapshot may not open"
+            .to_string(),
+        );
+      }
+      self.forget()
+    });
+    if let Some(staged) = &staged
+      && let Err(error) = ledger::cleanup(staged)
+    {
+      warnings.push(format!("the staged usage ledger copy could not be removed: {error:#}"));
+    }
+    result?;
+    Ok(BackupReport { warnings })
+  }
+
+  /// `restic backup` of `home` with `patterns` as its exclusions.
+  fn snapshot(&self, program: &Path, home: &Path, patterns: &[String]) -> anyhow::Result<()> {
+    let mut command = self.command(program);
     command.arg("--retry-lock").arg(RETRY_LOCK).arg("backup").arg(home);
-    for pattern in exclude_patterns(home) {
+    for pattern in patterns {
       command.arg("--exclude").arg(pattern);
     }
     checked(
@@ -95,7 +159,7 @@ impl ResticSettings {
       "restic backup",
     )?;
     tracing::info!(repository = %self.repository, "backup_snapshot_created");
-    self.forget()
+    Ok(())
   }
 
   /// The backup's preflight: [`Self::preflight`]'s asserts, plus a sweep of stale locks before the first command
@@ -173,6 +237,7 @@ impl ResticSettings {
     }
     let output = command.output().with_context(|| format!("running {}", program.display()))?;
     checked(output, "restic restore")?;
+    ledger::adopt(home, target)?;
     Ok(resolved)
   }
 
@@ -252,12 +317,16 @@ impl ResticSettings {
 pub(crate) fn run_snapshot(features: &FeatureContext) -> anyhow::Result<String> {
   let cfg = features.config.get()?;
   let settings = cfg.section::<BackupConfig>(config::NAME).settings(&cfg.charliebot_home)?;
-  settings.backup(&cfg.charliebot_home)?;
-  Ok(format!(
+  let report = settings.backup(&cfg.charliebot_home)?;
+  let mut message = format!(
     "restic backup of {} to {} completed",
     cfg.charliebot_home.display(),
     settings.repository
-  ))
+  );
+  for warning in report.warnings {
+    message.push_str(&format!("; warning: {warning}"));
+  }
+  Ok(message)
 }
 
 /// One `--path` value after validation: `given` is the value as passed, `absolute` the snapshot path it names

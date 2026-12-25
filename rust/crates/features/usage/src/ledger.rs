@@ -230,9 +230,7 @@ pub(crate) fn clock_stamp() -> String {
   charliebot_core::timefmt::isoformat(OffsetDateTime::now_utc())
 }
 
-pub fn default_ledger_path(charliebot_home: &Path) -> PathBuf {
-  charliebot_home.join("usage").join("ledger.sqlite3")
-}
+pub use charliebot_core::home::default_ledger_path;
 
 pub struct UsageLedger {
   path: PathBuf,

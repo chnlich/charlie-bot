@@ -15,6 +15,7 @@ use super::{
 use crate::calendar::Week;
 use crate::count::Count;
 use crate::sql;
+use charliebot_store::sqlite_copy::consistent_copy;
 
 const SOURCE: &str = "src-a";
 const HOST: &str = "host-a";
@@ -1476,4 +1477,42 @@ fn a_batch_that_reads_first_still_writes_beside_another_writer() {
     })
     .unwrap();
   assert!(ledger.last_capture_at(HOST).unwrap().is_some());
+}
+
+/// The backup's staged copy opens as the ledger it was made from: every row the source held is in it, and a file
+/// that is no database fails the copy rather than leaving a file a restore would install.
+#[test]
+fn consistent_copy_carries_every_row_and_refuses_a_non_database_source() {
+  let dir = tempfile::tempdir().unwrap();
+  let source_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(&source_path).unwrap();
+  for index in 0..3 {
+    ledger
+      .record_file(
+        HOST,
+        &format!("/logs/{index}.jsonl"),
+        &format!("sig-{index}"),
+        &[record(&format!("rec-{index}"), RecordKind::Native, &["sess-a"])],
+      )
+      .unwrap();
+  }
+  ledger.close().unwrap();
+
+  let copy_path = dir.path().join("ledger.backup.sqlite3");
+  consistent_copy(&source_path, &copy_path).unwrap();
+
+  let integrity: String = Connection::open(&copy_path)
+    .unwrap()
+    .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(integrity, "ok");
+  let mut copied = UsageLedger::open(&copy_path).unwrap();
+  assert_eq!(table_rows(&copied).len(), 1);
+  assert_eq!(copied.model_rows().unwrap()[0].calls, 3);
+  copied.close().unwrap();
+
+  let not_a_database = dir.path().join("not-a-ledger");
+  std::fs::write(&not_a_database, b"this is not sqlite").unwrap();
+  let target = dir.path().join("copy-of-nothing.sqlite3");
+  assert!(consistent_copy(&not_a_database, &target).is_err());
 }

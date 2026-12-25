@@ -23,6 +23,7 @@ use charliebot_store::requester_quotes::{
 use charliebot_store::test_conditions;
 use charliebot_tasks::delivery_mode;
 use charliebot_tasks::expected_outputs_pushable::{self, Unpushable};
+use charliebot_tasks::retired_branches;
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
@@ -72,6 +73,8 @@ fn delegate_epilog() -> String {
   --repo and --base-branch: pass both for repo tasks; omit both for repo-less tasks. verify forbids
   both. An implement naming a path in `paths.workspace_dirs` needs both. The base branch is also
   the review landing target, unless `## Delivery` `- branch` (see above) publishes the task branch.
+  A base branch that `github.retired_branches` lists for the repository is refused, --bound-task rounds too; the
+  refusal names the replacement.
   --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
   worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
@@ -313,6 +316,13 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let mut task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
   let profile = profile_config(&home)?;
+  retired_branches::check_blocking(
+    &profile.github.retired_branches,
+    cli.repo.as_deref(),
+    cli.base_branch.as_deref(),
+  )
+  .map_err(|error| CliExit::error(error.to_string()))?
+  .map_err(CliExit::usage)?;
   // The server applies the same rule. Applying it here makes every check below, and the replay readback, read the spec
   // that the server stores.
   let withheld = delegate_delivery::apply_direct_landing(

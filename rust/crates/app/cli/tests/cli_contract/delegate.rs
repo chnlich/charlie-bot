@@ -258,6 +258,47 @@ fn test_main_refuses_a_grant_on_the_default_branch_of_an_unlisted_repository() {
 
 #[test]
 #[ignore = "integration"]
+fn a_retired_base_branch_is_refused_before_the_request_is_sent() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[json!({})]);
+  sandbox.write("home/task_spec.md", SPEC);
+  let spec = sandbox.home().join("task_spec.md");
+  let repo = sandbox.home().join("repo");
+  std::fs::create_dir_all(&repo).expect("repo directory");
+  for args in
+    [&["init", "-q"][..], &["config", "remote.origin.url", "git@github.com:acme/widget.git"]]
+  {
+    let status = std::process::Command::new("git").args(args).current_dir(&repo).status();
+    assert!(status.expect("git runs").success());
+  }
+  sandbox.configure(
+    stub.port,
+    "github:\n  retired_branches:\n    acme/widget:\n      old/main: new/main\n",
+  );
+
+  let refused = run(&mut sandbox.charliebot(&[
+    "delegate",
+    "--session",
+    "s1",
+    "--repo",
+    path_text(&repo),
+    "--base-branch",
+    "origin/old/main",
+    "--task-type",
+    "quick-edit",
+    "--task-spec-file",
+    path_text(&spec),
+    "--keep-worktree",
+    "0",
+  ]));
+
+  assert_eq!(refused.code, 2, "{}", refused.stderr);
+  assert!(refused.stderr.contains("new/main"), "{}", refused.stderr);
+  assert!(stub.routes().is_empty());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_main_prints_readback_ids_when_the_response_is_lost() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[json!({"drop_after_request": true})]);

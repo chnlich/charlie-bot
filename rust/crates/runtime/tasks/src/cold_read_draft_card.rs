@@ -97,7 +97,8 @@ pub fn register_draft(
       Ok(reading) => {
         wait = reading.not_asked.as_ref().map(|why| {
           format!(
-            "the cold read found that the operator's words do not ask for this message: {why}"
+            "the cold read found that the operator's words do not ask for this message: {why} If the user asked for it \
+             in another message than the named one, name that message with --asked-by and this card with --replaces."
           )
         });
         Ok(reading)

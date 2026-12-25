@@ -7,7 +7,8 @@ use charliebot_agents::backend_pool::QUOTA_ERROR_PATTERNS;
 use charliebot_core::continued_text::{NewestText, continues_text};
 use charliebot_core::event_types::{
   API_ERROR_STATUS, ASSISTANT, ASSISTANT_ERROR, ERROR, IS_ERROR, RATE_LIMIT_EVENT, RATE_LIMIT_INFO,
-  RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE, RESULT,
+  RATE_LIMIT_IS_USING_OVERAGE, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED, RATE_LIMIT_TYPE,
+  RESULT,
 };
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, value_str};
@@ -221,14 +222,16 @@ pub fn failed_iteration_judgments_from_events(
   ))
 }
 
-/// The quota blocker an event names, or `None`: a rate-limit rejection, a refused launch flagged as quota exhausted,
+/// The quota blocker an event names, or `None`: a rate-limit rejection without paid extra use, a refused launch flagged as quota exhausted,
 /// or an error whose text holds a quota pattern.
 pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
   let event_type = event.get("type").and_then(Value::as_str);
   if event_type == Some(RATE_LIMIT_EVENT) {
     let info = event.get(RATE_LIMIT_INFO);
     let status = lowered_str(info.and_then(|info| info.get(RATE_LIMIT_STATUS)));
-    if status == RATE_LIMIT_STATUS_REJECTED {
+    // A rejected window with paid extra use running is no blocker: the run goes on.
+    let overage = info.and_then(|info| info.get(RATE_LIMIT_IS_USING_OVERAGE));
+    if status == RATE_LIMIT_STATUS_REJECTED && overage != Some(&Value::Bool(true)) {
       let rate_type = info
         .and_then(|info| info.get(RATE_LIMIT_TYPE))
         .filter(|value| !is_falsy(value))

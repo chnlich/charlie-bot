@@ -89,7 +89,7 @@ fn the_done_list_marks_a_failed_step_in_both_result_forms() {
 
     assert!(
       text.contains(
-        "done (2):\n- $ exec {\"command\": \"ok-step\"}\n- $ exec {\"command\": \"bad-step\"} (failed)\n"
+        "done (2):\n- $ exec {\"command\": \"ok-step\"}\n- $ exec {\"command\": \"bad-step\"} (ended with an error, check what took effect)\n"
       ),
       "{text}"
     );
@@ -279,7 +279,10 @@ fn a_900_command_run_summary_keeps_its_newest_steps_within_the_part_bound() {
   );
   assert!(done_label.contains(FullListLog::RunEvents.name()), "{done_label}");
   assert!(done_part.contains("synthetic-0899"), "the newest finished step stays: {done_part}");
-  assert!(done_part.ends_with("… (failed)"), "a cut step keeps its failed mark: {done_part}");
+  assert!(
+    done_part.ends_with("… (ended with an error, check what took effect)"),
+    "a cut step keeps its error mark: {done_part}"
+  );
   assert!(!text.contains("synthetic-0000"), "the oldest finished step is cut: {text}");
   assert!(
     text

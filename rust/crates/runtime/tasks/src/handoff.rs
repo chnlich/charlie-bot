@@ -580,14 +580,15 @@ impl RunWork {
     self.failed.iter().any(Option::is_some)
   }
 
-  /// The done part: one `- ` line per finished step, oldest first. A failed step ends in ` (failed)`.
+  /// The done part: one `- ` line per finished step, oldest first. A step whose result is an error says so: an error does
+  /// not show that nothing took effect, so the note asks the next run to check.
   fn done_part(&self) -> String {
     let lines = self
       .steps
       .iter()
       .zip(&self.failed)
       .filter_map(|(step, failed)| {
-        let mark = if (*failed)? { " (failed)" } else { "" };
+        let mark = if (*failed)? { " (ended with an error, check what took effect)" } else { "" };
         Some(format!("- {}{mark}", truncate(step)))
       })
       .collect::<Vec<_>>();

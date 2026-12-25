@@ -7,6 +7,8 @@
 //!   `title` and `kind` as fallbacks. Its input is `rawInput` and its id `toolCallId`.
 //! - A tool's output arrives in `content[].content.text` of `in_progress` `tool_call_update`s; the `completed` update
 //!   carries none. The dialect caches the latest text and emits it with the result, so the output is not lost.
+//! - A command's exit code arrives in `_meta.terminal_exit.exit_code` of an update that can precede the final one,
+//!   and a non-zero exit still ends `completed`.
 //! - `rawInput.command` of an `exec` call is the input after the foreground-cap hook rewrote it, a call line. The
 //!   dialect stores the command that the line carries, so readers and checks see which command ran.
 //! - `usage_update` reports each model inference twice — once bare and once with
@@ -37,6 +39,8 @@ const TOOL_NAME_META: &str = "cognition.ai/inferenceToolName";
 struct ToolCall {
   name: String,
   output: Option<String>,
+  /// The latest exit code of the call's command, which an update before the final one can report.
+  exit_code: Option<i64>,
   announced: bool,
   result_sent: bool,
 }
@@ -129,6 +133,9 @@ impl DevinDialect {
     if let Some(text) = output_text(update).filter(|text| !text.is_empty()) {
       call.output = Some(text);
     }
+    if let Some(code) = update.pointer("/_meta/terminal_exit/exit_code").and_then(Value::as_i64) {
+      call.exit_code = Some(code);
+    }
     let status = update.get("status").and_then(Value::as_str).unwrap_or_default();
     if !matches!(status, "completed" | "failed") || call.result_sent {
       return DialectOutput::default();
@@ -141,7 +148,8 @@ impl DevinDialect {
         (event_types::TOOL_USE_ID): id,
         (event_types::TOOL_NAME): call.name.clone(),
         "content": output,
-        (event_types::IS_ERROR): status == "failed",
+        // Devin reports a command that exited non-zero as `completed`.
+        (event_types::IS_ERROR): status == "failed" || call.exit_code.is_some_and(|code| code != 0),
       })],
       usage: Usage::default(),
     }
@@ -352,6 +360,19 @@ mod tests {
         .events
         .is_empty()
     );
+  }
+
+  #[test]
+  fn a_non_zero_exit_code_in_an_earlier_update_marks_the_result_an_error() {
+    let mut dialect = dialect();
+    for (id, code, is_error) in [("call-1", 1, true), ("call-2", 0, false)] {
+      let exit = json!({"toolCallId": id, "status": "in_progress",
+        "_meta": {"terminal_exit": {"exit_code": code}}});
+      dialect.update(&update("tool_call_update", exit)["params"]["update"]).unwrap();
+      let done = json!({"toolCallId": id, "status": "completed"});
+      let result = dialect.update(&update("tool_call_update", done)["params"]["update"]).unwrap();
+      assert_eq!(result.events[0]["is_error"], json!(is_error), "exit code {code}");
+    }
   }
 
   #[test]

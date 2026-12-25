@@ -1,5 +1,6 @@
 //! Publish an artifact through the configured program or directory lane.
 
+mod credentials;
 use std::ffi::OsString;
 use std::fs::{File, Permissions};
 use std::io::Read;
@@ -92,7 +93,7 @@ fn publish_parsed_for_session(
       args.artifact.display()
     )));
   }
-  refuse_unchecked_page(host, &args.artifact, session_id)?;
+  check_artifact(host, &args.artifact, session_id)?;
   let config_path = host.cfg.charliebot_home.join(CONFIG_FILENAME);
   let config = parse_config(&config_path, host.cfg.section::<Value>("publish"))?;
   publish_artifact(&args.artifact, &config, &args.lane_options)
@@ -101,7 +102,7 @@ fn publish_parsed_for_session(
 /// The pre-delivery gate of a page, before anything is copied or the publish command runs. The `shorthand-glossed`
 /// check applies to every caller. A page of the calling manager session also passes the taste gate. A path that is not
 /// a regular file passes here: each lane refuses it with its own message before it copies or runs anything.
-fn refuse_unchecked_page(
+fn check_artifact(
   host: &CliHost,
   artifact: &Path,
   session_id: Option<&str>,
@@ -111,6 +112,7 @@ fn refuse_unchecked_page(
   }
   let page = std::fs::canonicalize(artifact)
     .map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
+  credentials::check(&host.cfg.charliebot_home, artifact, &page)?;
   let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let gloss = taste
     .check_shorthand_page(&page, &host.cfg.charliebot_home)
@@ -559,6 +561,13 @@ mod tests {
     setup_directory_lane(home.path(), &lane);
     let artifact = artifact(home.path());
     let host = test_host(home.path());
+    // The page holds a short secret and a long ordinary value; neither one identifies a secret.
+    fs::write(
+      home.path().join(charliebot_core::config::CREDENTIALS_FILENAME),
+      "service:\n  password: hello\n  folder_id: synthetic-folder-0123456789\n  token: synthetic-unrelated-0123456789\n",
+    )
+    .unwrap();
+    fs::write(&artifact, "hello synthetic-folder-0123456789").unwrap();
     let raw = host.cfg.section::<Value>("publish");
     assert!(raw.get("command").is_none());
     let args = [OsString::from(artifact.display().to_string())];
@@ -567,6 +576,63 @@ mod tests {
     let url = publish_parsed_for_session(&parsed, &host, None).unwrap();
 
     assert_token_url(&url, &lane, &artifact);
+  }
+
+  #[test]
+  fn credentials_stop_both_lanes_before_delivery() {
+    use charliebot_core::config::CREDENTIALS_FILENAME;
+    use std::os::unix::fs::symlink;
+
+    const SECRET: &str = "synthetic-token-0123456789";
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let lane = home.join("publish");
+    setup_directory_lane(home, &lane);
+    let directory = test_host(home);
+    let marker = lane.join("command-ran");
+    let program = write_publish_program(home, &format!("touch '{}'\n", marker.display()));
+    fs::write(
+      home.join("config.yaml"),
+      format!("publish:\n  command: ['{}']\n", program.display()),
+    )
+    .unwrap();
+    let command = test_host(home);
+    let refused = |path: &Path, reason: &str| {
+      let args = PublishArgs { artifact: path.to_owned(), lane_options: vec![] };
+      for host in [&directory, &command] {
+        let message = publish_error_message(publish_parsed_for_session(&args, host, None));
+        assert!(message.contains(reason));
+        assert!(message.contains(path.file_name().unwrap().to_str().unwrap()));
+        assert!(!message.contains("synthetic-token"));
+        assert!(!message.contains("0123456789"));
+        assert_eq!(fs::read_dir(&lane).unwrap().count(), 1);
+        assert!(lane.join("index.html").is_file());
+      }
+    };
+
+    let page = artifact(home);
+    for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "OPENSSH PRIVATE KEY"] {
+      fs::write(&page, format!("-----BEGIN {label}-----\n{SECRET}")).unwrap();
+      refused(&page, "PEM");
+    }
+    let nested = home.join("credentials/service/key");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, "short").unwrap();
+    refused(&nested, "protected");
+    let file = home.join(CREDENTIALS_FILENAME);
+    fs::write(&file, format!("service:\n  api_key: {SECRET}\n")).unwrap();
+    refused(&file, "protected");
+    let link = home.join("alias");
+    symlink(&file, &link).unwrap();
+    refused(&link, "protected");
+    fs::write(&page, [b"\xff\0".as_slice(), SECRET.as_bytes(), b"\xfe"].concat()).unwrap();
+    refused(&page, "service.api_key");
+    fs::write(&page, "<p>clean</p>").unwrap();
+    fs::write(&file, format!("{SECRET}: [")).unwrap();
+    refused(&page, "malformed");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    refused(&page, "unreadable");
   }
 
   #[test]

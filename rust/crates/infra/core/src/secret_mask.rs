@@ -79,6 +79,13 @@ impl SecretMask {
     self.secrets.iter().map(|secret| secret.mask.as_str())
   }
 
+  /// The `section.key` of a value that `bytes` hold, or `None` when they hold none.
+  pub fn entry_in(&self, bytes: &[u8]) -> Option<&str> {
+    let found = self.matcher.as_ref()?.find(bytes)?;
+    let mask = &self.secrets[found.pattern().as_usize()].mask;
+    mask.strip_prefix(MASK_PREFIX)?.strip_suffix('>')
+  }
+
   /// `bytes` with each value masked, or `None` when they hold none.
   pub fn mask_bytes(&self, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut pending = bytes.to_vec();

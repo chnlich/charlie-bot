@@ -86,6 +86,8 @@ pub trait PageForksReader: Send + Sync {
   fn open_fork_numbers(&self, page: &Path) -> anyhow::Result<Vec<Option<String>>>;
   /// The normalized text of each line of the page's settled block (`details#settled`), in page order.
   fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>>;
+  /// The `span.fn` number and normalized question of each numbered fork of `page`, resolved or open, in page order.
+  fn numbered_questions(&self, page: &Path) -> anyhow::Result<Vec<(String, String)>>;
   /// The answers the approver marked on the page's resolved forks, in page order.
   fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>>;
 }

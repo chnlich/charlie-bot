@@ -4,8 +4,7 @@
 //! close is stored. Every failure of the page check closes nothing and never rejects the message: the caller logs the
 //! reason and admits the message exactly as today.
 //!
-//! The rule, in the order it reads: the message's first line is `[Artifact comments · <page path>] (<count>)`; a pick
-//! is an entry whose reference is exactly `Q<n>`; the candidates are the session's own stored `takeoff` items whose
+//! The rule, in the order it reads: the message has the form `charliebot_core::page_answer_message` reads; the candidates are the session's own stored `takeoff` items whose
 //! link resolves to that page; the page is read from disk at that moment and the answer is complete when the page has
 //! at least one open question and this one message picks every open question. "Open" follows the resolved-fork
 //! contract through the registry's page-forks reader, so an open question with no number counts as unanswered.
@@ -14,8 +13,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use charliebot_compat::file_urls;
-use charliebot_core::paths;
 use charliebot_core::waiting_kind::TAKEOFF;
+use charliebot_core::{page_answer_message, paths};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageAnswerClose;
 use futures_util::future::BoxFuture;
@@ -33,11 +32,11 @@ pub(crate) async fn answered_items(
   session_id: &str,
   content: &str,
 ) -> anyhow::Result<Vec<String>> {
-  let Some(page_reference) = answer_page(content) else {
+  let Some(page_reference) = page_answer_message::page(content) else {
     return Ok(Vec::new());
   };
   // The header's page path resolves the way an item link does: a host file path, its query and fragment dropped.
-  let Ok(Some(page_path)) = file_urls::host_file(Some(&page_reference)) else {
+  let Ok(Some(page_path)) = file_urls::host_file(Some(page_reference)) else {
     return Ok(Vec::new());
   };
   let page = paths::realpath(&page_path);
@@ -53,7 +52,8 @@ pub(crate) async fn answered_items(
   if candidates.is_empty() {
     return Ok(Vec::new());
   }
-  let references = entry_references(content);
+  let references: HashSet<String> =
+    page_answer_message::entries(content).into_iter().map(|entry| entry.reference).collect();
   let numbers = open_fork_numbers(features, page).await?;
   let complete = !numbers.is_empty()
     && numbers
@@ -147,19 +147,6 @@ fn into_anyhow(error: WebReplyError) -> anyhow::Error {
   }
 }
 
-/// The page path of a page-answer message's first line, `[Artifact comments · <page path>] (<count>)`, or `None` when
-/// the first line has another shape.
-fn answer_page(content: &str) -> Option<String> {
-  let line = content.lines().next()?;
-  let rest = line.strip_prefix("[Artifact comments · ")?;
-  let (path, count) = rest.rsplit_once("] (")?;
-  let count = count.strip_suffix(')')?;
-  if count.parse::<usize>().is_err() {
-    return None;
-  }
-  (!path.is_empty()).then(|| path.to_string())
-}
-
 /// The session's own stored `takeoff` items whose link resolves to `page`.
 fn candidates<'a>(items: &'a [WaitingItem], page: &Path) -> Vec<&'a WaitingItem> {
   items.iter().filter(|item| takeoff_page(item).is_some_and(|path| path == page)).collect()
@@ -174,80 +161,4 @@ async fn open_fork_numbers(
   let reader = features.hooks.page_forks()?;
   let read = tokio::task::spawn_blocking(move || reader.open_fork_numbers(&page));
   read.await.map_err(|error| anyhow::anyhow!("the page-forks read stopped: {error}"))?
-}
-
-/// The reference of every entry of a page-answer message: the text after each `N. ▸ ` marker and its continuation
-/// lines, up to the first `↳` answer line. A pick is an entry whose reference is exactly `Q<n>`; a comment, also one
-/// anchored inside a question, reconstructs to a longer reference and never equals one.
-fn entry_references(content: &str) -> HashSet<String> {
-  let mut references = HashSet::new();
-  let mut current: Option<Vec<String>> = None;
-  let mut in_answer = false;
-  for line in content.lines().skip(1) {
-    if let Some((number, reference)) = line.split_once(". ▸ ")
-      && number.parse::<usize>().is_ok_and(|number| number > 0)
-    {
-      if let Some(lines) = current.take() {
-        references.insert(lines.join("\n"));
-      }
-      current = Some(vec![reference.to_string()]);
-      in_answer = false;
-      continue;
-    }
-    let Some(lines) = current.as_mut() else {
-      continue;
-    };
-    if !in_answer && line.starts_with("   ↳ ") {
-      in_answer = true;
-    } else if !in_answer && line.starts_with("   ") {
-      lines.push(line[3..].to_string());
-    }
-  }
-  if let Some(lines) = current {
-    references.insert(lines.join("\n"));
-  }
-  references
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn the_header_names_the_page_only_in_the_comment_form() {
-    assert_eq!(
-      answer_page("[Artifact comments · /absolute_filepath/tmp/p.html] (2)\n\n1. ▸ Q1\n   ↳ a"),
-      Some("/absolute_filepath/tmp/p.html".to_string())
-    );
-    assert_eq!(answer_page("[Artifact comments · /p] (0)"), Some("/p".to_string()));
-    assert_eq!(answer_page("hello\n[Artifact comments · /p] (1)"), None);
-    assert_eq!(answer_page("[Artifact comments · /p] (x)"), None);
-    assert_eq!(answer_page("[Artifact comments · /p] (1) trailing"), None);
-    assert_eq!(answer_page("[Artifact comments · ] (1)"), None);
-    assert_eq!(answer_page("[Status · Waiting on you]"), None);
-    assert_eq!(answer_page(""), None);
-  }
-
-  #[test]
-  fn a_pick_reference_is_exactly_q_and_a_comment_reference_is_not() {
-    let content = "[Artifact comments · /p] (4)\n\n1. ▸ Q1\n   ↳ Keep it\n\n\
-      2. ▸ Q2 \"Question 2?\"\n   ↳ a comment anchored in a question\n\n\
-      3. ▸ Section › Q3\n   ↳ another comment\n\n\
-      4. ▸ Q4\n   ↳ This should not be a question, take the default";
-    let references = entry_references(content);
-    assert!(references.contains("Q1"), "{references:?}");
-    assert!(references.contains("Q4"), "{references:?}");
-    assert!(!references.contains("Q2"), "an anchored comment is no pick: {references:?}");
-    assert!(references.contains("Section › Q3"), "{references:?}");
-    assert!(!references.contains("Q3"), "a section comment is no pick: {references:?}");
-    assert_eq!(references.len(), 4, "{references:?}");
-  }
-
-  #[test]
-  fn a_multiline_reference_reconstructs_with_newlines() {
-    let content =
-      "[Artifact comments · /p] (1)\n\n1. ▸ Q1 \"head\"\n   \"quoted\n   line\"\n   ↳ note";
-    let references = entry_references(content);
-    assert!(references.contains("Q1 \"head\"\n\"quoted\nline\""), "{references:?}");
-  }
 }

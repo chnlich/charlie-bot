@@ -1,5 +1,5 @@
-//! The `taste-cited` check: every choice precedent a page cites must be an active row of the taste store, unless the
-//! sentence or parenthetical that cites it names the precedent's historical status. The scan reads the page's visible
+//! The `taste-cited` check: every choice precedent a page cites must be an active or covered row of the taste store,
+//! unless the sentence or parenthetical that cites it names the precedent's historical status. The scan reads the page's visible
 //! text (no `style`, `script`, `pre` or `svg` text, no attribute values) with a character-boundary scanner, so it needs
 //! no regex dependency.
 
@@ -53,7 +53,7 @@ impl CitationReport {
     if self.cited.is_empty() {
       (true, "no citations".to_owned())
     } else if self.failures.is_empty() {
-      (true, format!("{} citation(s) active", self.cited.len()))
+      (true, format!("{} citation(s) pass", self.cited.len()))
     } else {
       (false, self.failures.join("; "))
     }
@@ -98,23 +98,22 @@ fn check_visible(text: &str, taste: &Store) -> CitationReport {
         report.failures.push(format!("{row} is not in the taste table"));
         continue;
       }
-      Some(RowStatus::Active) => continue,
+      Some(RowStatus::Active | RowStatus::Covered(_)) => continue,
       Some(status) => status,
     };
     if annotated(text, found.start, found.end) {
       continue;
     }
     report.failures.push(match status {
-      RowStatus::Covered(entry) => {
-        format!("{row} is covered by {entry} and is cited without a historical note")
-      }
       RowStatus::Superseded(newer) => {
         format!("{row} is superseded by {newer} and is cited without a historical note")
       }
       RowStatus::Retracted(reason) => {
         format!("{row} is retracted ({reason}) and is cited without a historical note")
       }
-      RowStatus::Active => unreachable!("an active row passes before the annotation check"),
+      RowStatus::Active | RowStatus::Covered(_) => {
+        unreachable!("a standing row passes before the annotation check")
+      }
     });
   }
   report
@@ -396,10 +395,7 @@ mod tests {
 
   #[test]
   fn an_unannotated_historical_citation_fails_with_its_target() {
-    assert_eq!(
-      failures("<p>T3 applies here.</p>"),
-      vec!["T3 is covered by memory entry and is cited without a historical note".to_owned()]
-    );
+    assert!(failures("<p>T3 applies here.</p>").is_empty(), "a covered row is still a precedent");
     assert_eq!(
       failures("<p>Use T5 for this.</p>"),
       vec!["T5 is superseded by T6 and is cited without a historical note".to_owned()]
@@ -421,12 +417,12 @@ mod tests {
   #[test]
   fn an_english_note_inside_a_longer_word_is_no_annotation() {
     assert_eq!(
-      failures("<p>We discovered that T3 applies here.</p>"),
-      vec!["T3 is covered by memory entry and is cited without a historical note".to_owned()]
+      failures("<p>We discovered that T5 applies here.</p>"),
+      vec!["T5 is superseded by T6 and is cited without a historical note".to_owned()]
     );
     assert_eq!(
-      failures("<p>The uncovered gap needs T3.</p>"),
-      vec!["T3 is covered by memory entry and is cited without a historical note".to_owned()]
+      failures("<p>The uncovered gap needs T5.</p>"),
+      vec!["T5 is superseded by T6 and is cited without a historical note".to_owned()]
     );
   }
 

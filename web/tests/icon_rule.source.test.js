@@ -242,16 +242,19 @@ const EXCEPTIONS = [
     ['"1. ▸ \\"Keep the phone status toggle sticky while scrolling\\"\\n",', CHAT_TEXT_REASON],
     ['"   ↳ 这一条为什么要改？先说明理由再动手。"', CHAT_TEXT_REASON],
   ]),
-  ...byFile('rust/crates/features/web_reply/src/status/page_answer.rs', [
+  ...byFile('rust/crates/infra/core/src/page_answer_message.rs', [
     ['line.split_once(". ▸ ")', CHAT_TEXT_REASON],
-    ['line.starts_with("   ↳ ")', CHAT_TEXT_REASON],
+    ['line.strip_prefix("   ↳ ")', CHAT_TEXT_REASON],
     ['tmp/p.html] (2)\\n\\n1. ▸ Q1\\n   ↳ a', CHAT_TEXT_REASON],
-    ['/p] (4)\\n\\n1. ▸ Q1\\n   ↳ Keep it', CHAT_TEXT_REASON],
-    ['2. ▸ Q2 \\"Question 2?\\"\\n   ↳ a comment anchored', CHAT_TEXT_REASON],
-    ['3. ▸ Section › Q3\\n   ↳ another comment', CHAT_TEXT_REASON],
-    ['4. ▸ Q4\\n   ↳ This should not be a question', CHAT_TEXT_REASON],
-    ['references.contains("Section › Q3")', BREADCRUMB_REASON],
-    ['1. ▸ Q1 \\"head\\"\\n   \\"quoted', CHAT_TEXT_REASON],
+    ['/p] (3)\\n\\n1. ▸ Q1\\n   ↳ Keep it', CHAT_TEXT_REASON],
+    ['2. ▸ Q2 \\"head\\"\\n   \\"quoted\\n   ↳ first', CHAT_TEXT_REASON],
+    ['entry("Section › Q3", "c"),', BREADCRUMB_REASON],
+  ]),
+  ...byFile('rust/crates/features/taste/src/line_answers.rs', [
+    ['1. ▸ Q1\\n   ↳ stdout\\n\\n2. ▸ Q2', CHAT_TEXT_REASON],
+    ['1. ▸ Q2\\n   ↳ regional', CHAT_TEXT_REASON],
+    ['1. ▸ Q1\\n   ↳ x', CHAT_TEXT_REASON],
+    ['1. ▸ Q2\\n   ↳ agent', CHAT_TEXT_REASON],
   ]),
   ...byFile('rust/crates/features/web_reply/src/status/tests.rs', [
     ['us · Waiting on you]\\n1. ▸ Waiting on you · session {session_id} ·', CHAT_TEXT_REASON],

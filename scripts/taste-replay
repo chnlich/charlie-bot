@@ -149,12 +149,13 @@ chosen_is_an_option() {
   jq -e "$CHOSEN_IS_AN_OPTION_PROGRAM" > /dev/null <<< "$1"
 }
 
-# The rows of a domain as JSON lines: its active rows, or the rows active at a moment when one is given.
+# The rows of a domain as JSON lines: its active rows, or the rows active at a moment when one is given. Today's query
+# also prints covered rows, which the replay leaves out.
 query_rows() {
   if [[ $# -ge 2 ]]; then
     "$CLI" taste query --domain "$1" --as-of "$2" --json
   else
-    "$CLI" taste query --domain "$1" --json
+    "$CLI" taste query --domain "$1" --json | jq -c 'select(.status != "covered")'
   fi
 }
 

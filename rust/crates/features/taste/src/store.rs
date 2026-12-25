@@ -249,23 +249,9 @@ impl Store {
     text
   }
 
-  /// The active rows of `domain`, or the known domains when it holds none.
-  pub fn query_domain(&self, domain: &str) -> Result<Vec<&Row>, String> {
-    let rows: Vec<&Row> =
-      self.active_rows().into_iter().filter(|row| row.domain == domain).collect();
-    if !rows.is_empty() {
-      return Ok(rows);
-    }
-    let known = self.active_domains();
-    Err(unknown_domain(domain, known.iter().map(String::as_str).collect()))
-  }
-
-  /// The active rows of `domain` and its covered rows, each with its covering entry. It fails for a domain that
-  /// holds neither, listing the domains that hold either.
-  pub fn query_domain_with_covered(
-    &self,
-    domain: &str,
-  ) -> Result<(Vec<&Row>, Vec<CoveredRow<'_>>), String> {
+  /// The active rows of `domain` and its covered rows, each with its covering entry, each group by numeric id. It fails
+  /// for a domain that holds neither, listing the domains that hold either.
+  pub fn query_domain(&self, domain: &str) -> Result<(Vec<&Row>, Vec<CoveredRow<'_>>), String> {
     let mut active = self.active_rows();
     let mut covered = self.covered_rows();
     let known: BTreeSet<&str> = active
@@ -279,6 +265,8 @@ impl Store {
     }
     active.retain(|row| row.domain == domain);
     covered.retain(|(row, _)| row.domain == domain);
+    active.sort_by_key(|row| id_number(row));
+    covered.sort_by_key(|(row, _)| id_number(row));
     Ok((active, covered))
   }
 
@@ -326,6 +314,11 @@ impl Store {
       .filter(|row| !retracted.contains(row.id.as_str()))
       .collect()
   }
+}
+
+/// The number of a stored row's `T<n>` id.
+fn id_number(row: &Row) -> Option<u64> {
+  row.id.strip_prefix('T').and_then(|number| number.parse().ok())
 }
 
 fn unknown_domain(domain: &str, known: BTreeSet<&str>) -> String {
@@ -906,8 +899,10 @@ mod tests {
     let store = load_store(dir.path()).unwrap();
     let active: Vec<&str> = store.active_rows().iter().map(|row| row.id.as_str()).collect();
     assert!(active.is_empty(), "{active:?}");
-    let error = store.query_domain("work/code-review").expect_err("no active row remains");
-    assert!(error.contains("unknown domain"), "{error}");
+    let (active, covered) =
+      store.query_domain("work/code-review").expect("the covered row keeps the domain known");
+    assert!(active.is_empty(), "{active:?}");
+    assert_eq!(covered.len(), 1, "{covered:?}");
     assert!(store.index_text().is_empty());
   }
 

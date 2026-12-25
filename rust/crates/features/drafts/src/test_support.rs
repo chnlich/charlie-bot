@@ -281,6 +281,10 @@ impl PageForksReader for MarkedForks {
     Ok(Vec::new())
   }
 
+  fn numbered_questions(&self, _page: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    Ok(Vec::new())
+  }
+
   fn approver_answers(&self, _page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {
     Ok(Vec::new())
   }

@@ -4648,6 +4648,12 @@ fn a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_roun
     "cat /proc/self/cgroup; sleep 600 & echo leftover=$!".to_string(),
   );
   env.insert("FAKE_CLAUDE_GUARDED_OUTPUT".to_string(), call_output.display().to_string());
+  // A process the round leaves in its scope keeps the unit active past the round's end, so the memory report's
+  // settle wait polls it until ROUND_MEMORY_SETTLE_SECONDS. The report is a diagnostic the test does not read; the
+  // bound keeps the proof's own waits, the call's cgroup and the leftover's end, at their own pace.
+  let hook = world.sandbox.root().join("settle-hook.sh");
+  fs::write(&hook, "export ROUND_MEMORY_SETTLE_SECONDS=5\n").expect("the settle hook");
+  env.insert("FAKE_SSH_BASH_ENV".to_string(), hook.display().to_string());
   let run = world.run(&env);
   for tmpdir in [format!("/tmp/improve-{direction}"), format!("/tmp/improve-{direction}-tmp")] {
     if Path::new(&tmpdir).exists() {

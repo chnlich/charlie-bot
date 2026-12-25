@@ -11,9 +11,11 @@
 //!
 //! A `kill` that can reach a process the agent did not start is refused too:
 //!
-//! - A command that reads a parent pid and runs a `kill`. The parent reads are `$PPID` and `${PPID}`, a `ps`
-//!   output format with a `ppid` column, and `PPid` read from a `/proc/<pid>/status` file. An orphan's parent
-//!   can be the user's service manager, so the pid can name it.
+//! - A command that runs a `kill` and has a word that holds `ppid`, in any case of its letters, such as `$PPID`, a
+//!   `ps` `ppid` column, or `PPid` searched for in a `/proc/<pid>/status` file. An orphan's parent can be the user's
+//!   service manager, so the pid can name it. The `ps` option `--ppid` selects the children of a pid, so it is no
+//!   such word. A parent pid read from field 4 of `/proc/<pid>/stat` is a known gap: another field of that file,
+//!   the start time, is a right check before a `kill`.
 //! - A `kill` whose operand is `-1`, with or without a signal and with or without `--`: it signals every
 //!   process of the user. `kill -1 <pid>` sends SIGHUP to one pid and passes.
 //! - A `kill` whose operand is a literal pid whose `/proc/<pid>/cmdline` names `systemd --user`. A pid that
@@ -82,7 +84,7 @@ enum OptionKind {
 }
 
 /// The refusal. It leads with the working alternative, the PID the caller recorded when it started the process.
-const DENY_REASON: &str = "Kill the PID you recorded instead: start the process, keep `pid=$!`, and run `kill \"$pid\"`. A `kill` of `-1` signals every process of the user, and a parent pid read at run time — `$PPID`, a `ps` `ppid` column, or `PPid` in `/proc/<pid>/status` — can name the user's service manager, because an orphan's parent can be the user's service manager. To match by name, scope `pkill` or `pgrep` with `-P <parent pid>`, `-g <process group>`, `-s <session id>` or `--cgroup <path>`; `killall` has no scope. Scope `ps` by `-p`, `-q`, `--ppid` or `--sid` when its output feeds a kill. An unscoped match also ends other sessions' jobs and watch triggers.";
+const DENY_REASON: &str = "Kill the PID you recorded instead: start the process, keep `pid=$!`, and run `kill \"$pid\"`. A `kill` of `-1` signals every process of the user, and a parent pid read at run time can name the user's service manager, because an orphan's parent can be the user's service manager, so a `kill` beside a word that holds `ppid` in any case (`$PPID`, a `ps` `ppid` column, `PPid` of `/proc/<pid>/status`) is refused; the `ps --ppid` option is allowed. To match by name, scope `pkill` or `pgrep` with `-P <parent pid>`, `-g <process group>`, `-s <session id>` or `--cgroup <path>`; `killall` has no scope. Scope `ps` by `-p`, `-q`, `--ppid` or `--sid` when its output feeds a kill. An unscoped match also ends other sessions' jobs and watch triggers.";
 
 /// Read one agent hook event and emit a deny decision when its Bash command ends processes by name or pattern.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
@@ -120,7 +122,6 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
   let mut scan_unscoped = false;
   let mut kill_seen = false;
   let mut kill_armed = false;
-  let mut ps_ppid = false;
   let mut ssh_argument = false;
   for invocation in &found {
     let words = match invocation {
@@ -135,7 +136,6 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
     let args = &words[1..];
     if base_name(&words[0]) == "ps" {
       scan_unscoped |= !ps_scoped(args);
-      ps_ppid |= ps_outputs_ppid(args);
       continue;
     }
     let Some(killer) = killer_named(&words[0]) else { continue };
@@ -163,7 +163,7 @@ fn refuses_with_proc(command: &str, cmdline: impl Fn(u32) -> Option<String>) -> 
   if (scan_unscoped && kill_seen) || (ssh_argument && kill_armed && names_scan) {
     return true;
   }
-  if kill_armed && (ps_ppid || reads_parent_pid_text(command)) {
+  if kill_armed && reads_parent_pid_text(command) {
     return true;
   }
   // Behind a wrapper, a remote command whose own command name is unknown, such as `"$SCRIPT"`, is unreadable, and the
@@ -285,118 +285,18 @@ fn no_signal(text: &str) -> bool {
   name == "EXIT" || (!name.is_empty() && name.bytes().all(|byte| byte == b'0'))
 }
 
-/// Whether the command text reads a parent pid outside a `ps` format: `$PPID` or `${PPID}`, or `PPid` read from
-/// a `/proc/<pid>/status` file.
+/// Whether a word of the command holds `ppid`, in any case of its letters, other than as the `ps` option `--ppid`.
 fn reads_parent_pid_text(command: &str) -> bool {
   let Ok(found) = commands(command) else {
     return true;
   };
-  let mut status_path = false;
-  let mut ppid_field = false;
-  for simple in &found {
-    for word in simple.words.iter().chain(simple.redirects.iter().map(|redirect| &redirect.target))
-    {
-      if reads_ppid_variable(word) {
-        return true;
-      }
-      status_path |= is_proc_status_path(word);
-      ppid_field |= word.contains("PPid");
-    }
-  }
-  status_path && ppid_field
-}
-
-/// Whether a word reads `$PPID` or `${PPID...}`, not a longer name such as `$PPIDX`.
-fn reads_ppid_variable(word: &str) -> bool {
-  word.match_indices("PPID").any(|(at, _)| {
-    let before = &word[..at];
-    (before.ends_with('$') || before.ends_with("${") || before.ends_with("${!"))
-      && !word[at + 4..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-  })
-}
-
-/// Whether a word names a `/proc/<pid>/status` file, with anything between `proc` and `status`. The word can be a
-/// whole command text, such as a shell's `-c` argument, so more text can follow the path.
-fn is_proc_status_path(word: &str) -> bool {
-  let Some(at) = word.find("proc/") else { return false };
-  let rest = &word[at + "proc".len()..];
-  rest.match_indices("/status").any(|(at, path)| {
-    !rest[at + path.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-  })
-}
-
-/// Whether a `ps` invocation's output format selects the `ppid` column: an `-o`, bare `o`, `-O` or `--format`
-/// argument that names it.
-fn ps_outputs_ppid(args: &[String]) -> bool {
-  let mut i = 0;
-  while i < args.len() {
-    let arg = args[i].as_str();
-    i += 1;
-    if arg == "--" {
-      break;
-    }
-    if let Some(long) = arg.strip_prefix("--") {
-      let (name, attached) =
-        long.split_once('=').map_or((long, None), |(name, value)| (name, Some(value)));
-      if name == "format" {
-        let format = match attached {
-          Some(value) => Some(value),
-          None => {
-            i += 1;
-            args.get(i - 1).map(String::as_str)
-          }
-        };
-        if format.is_some_and(format_names_ppid) {
-          return true;
-        }
-      } else if attached.is_none() && PS_LONG_ARGUMENT_OPTIONS.contains(&name) {
-        i += 1;
-      }
-      continue;
-    }
-    let is_dash = arg.starts_with('-') && arg.len() > 1;
-    let cluster = if is_dash { &arg[1..] } else { arg };
-    let mut chars = cluster.chars();
-    while let Some(letter) = chars.next() {
-      let rest = chars.as_str();
-      let takes_next = rest.is_empty();
-      if letter == 'o' || (is_dash && letter == 'O') {
-        // Each takes the rest of its cluster, or the next word, as the output format.
-        let format = if takes_next {
-          i += 1;
-          args.get(i - 1).map(String::as_str)
-        } else {
-          Some(rest)
-        };
-        if format.is_some_and(format_names_ppid) {
-          return true;
-        }
-        break;
-      }
-      // A letter that takes an argument consumes the rest of its cluster, or the next word when it ends the
-      // cluster, so a later letter is never read as an option.
-      let takes_argument = if is_dash {
-        matches!(letter, 'p' | 'q') || PS_ARGUMENT_OPTIONS.contains(&letter)
-      } else {
-        matches!(letter, 'p' | 'q' | 't' | 'U' | 'O' | 'k')
-      };
-      if takes_argument {
-        if takes_next {
-          i += 1;
-        }
-        break;
-      }
-    }
-  }
-  false
-}
-
-/// Whether a `ps` output format names the `ppid` column, as `pid,ppid` or `ppid=` does, case-insensitively.
-fn format_names_ppid(format: &str) -> bool {
-  let lower = format.to_ascii_lowercase();
-  lower.match_indices("ppid").any(|(at, _)| {
-    !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphabetic())
-      && !lower[at + 4..].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+  found.iter().any(|simple| {
+    simple.words.iter().chain(simple.redirects.iter().map(|redirect| &redirect.target)).any(
+      |word| {
+        let lower = word.to_ascii_lowercase();
+        lower.match_indices("ppid").any(|(at, _)| !lower[..at].ends_with("--"))
+      },
+    )
   })
 }
 
@@ -790,25 +690,32 @@ mod tests {
       "kill $PPID; sleep 1",
       "bash -c 'p=$(grep PPid /proc/5/status); kill $p'",
       "eval 'grep PPid /proc/5/status; kill 5'",
+      "cd /proc/$x && kill $(grep PPid status | cut -f2)",
+      r#"d=/proc/$x; p=$(awk '/^PPid/{print $2}' $d/status); kill "$p""#,
+      "kill $(grep -i ppid /proc/$x/status | cut -f2)",
     ] {
       assert!(refuses(command), "{command}");
     }
   }
 
-  /// A parent-pid read with no `kill`, and a `kill` that sends no signal, pass.
+  /// A parent-pid read with no `kill` that sends a signal, and a `kill` without such a word, pass.
   #[test]
   fn passes_a_parent_pid_read_without_a_kill_and_a_kill_that_sends_no_signal() {
     for command in [
       "p=$PPID; echo $p",
       "echo $PPID; ps -p 1 -o pid=",
       "awk '/PPid/{print $2}' /proc/1/status",
+      "cd /proc/$x && grep PPid status | cut -f2",
+      r#"d=/proc/$x; p=$(awk '/^PPid/{print $2}' $d/status); kill -0 "$pid""#,
+      "grep -i ppid /proc/$x/status | cut -f2",
+      r#"kill "$bg""#,
       "cat /proc/1/status; kill 5",
       "ps -o pid= -p 123; kill $x",
       "ps --ppid 123 -o pid=; kill $children",
+      "bash -c 'kill $(ps --ppid=123 -o pid=)'",
       "p=$PPID; kill -0 $p",
       "p=$PPID; kill -l",
       "kill -0 $PPID",
-      "p=$PPIDX; kill $p",
     ] {
       assert!(!refuses(command), "{command}");
     }

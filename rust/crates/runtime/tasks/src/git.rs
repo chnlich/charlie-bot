@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +22,8 @@ use futures_util::future::BoxFuture;
 use ignore::WalkBuilder;
 use serde_json::{Map, Value};
 
+mod base_error;
+pub use base_error::BaseBranchResolutionError;
 mod landed;
 pub(crate) use landed::{
   change_patch_id, git_verify_branch_landed, origin_repo_info, remote_url_is_github,
@@ -96,26 +97,6 @@ pub struct BaseResolution {
   /// land.
   pub published: bool,
 }
-
-/// Raised when a `--base-branch` value is ambiguous or unresolvable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BaseBranchResolutionError {
-  message: String,
-}
-
-impl BaseBranchResolutionError {
-  fn new(message: impl Into<String>) -> Self {
-    Self { message: message.into() }
-  }
-}
-
-impl Display for BaseBranchResolutionError {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    formatter.write_str(&self.message)
-  }
-}
-
-impl std::error::Error for BaseBranchResolutionError {}
 
 pub(crate) fn trimmed(bytes: &[u8]) -> String {
   String::from_utf8_lossy(bytes).trim().to_string()
@@ -439,9 +420,12 @@ pub async fn resolve_base_branch(
     )
     .await;
     if !ok {
-      return Err(BaseBranchResolutionError::new(format!(
-        "base commit {raw} not found in repo: {err}"
-      )));
+      let message = format!("base commit {raw} not found in repo: {err}");
+      return Err(if err.starts_with("git cat-file timed out") {
+        BaseBranchResolutionError::unanswered(message)
+      } else {
+        BaseBranchResolutionError::new(message)
+      });
     }
     return Ok(BaseResolution {
       canonical: raw.to_string(),
@@ -484,7 +468,7 @@ pub async fn resolve_base_branch(
     )
     .await;
     if !ok {
-      return Err(BaseBranchResolutionError::new(format!(
+      return Err(BaseBranchResolutionError::unanswered(format!(
         "cannot reach origin to resolve base branch {}: {ls_err}. \
          Retry when the remote is reachable, or pass a full commit SHA to pin the base.",
         text_repr::str_repr(branch)
@@ -504,14 +488,14 @@ pub async fn resolve_base_branch(
   let remote_sha = if Some(&remote_tip) != local_remote_sha.as_ref() {
     let (fetched, fetch_err) = git_fetch(repo_path, REMOTE_NAME, branch).await;
     if !fetched {
-      return Err(BaseBranchResolutionError::new(format!(
+      return Err(BaseBranchResolutionError::unanswered(format!(
         "git fetch origin {branch} failed: {fetch_err}"
       )));
     }
     match git_rev_parse_optional(repo_path, &origin_tracking_ref(branch)).await {
       Some(sha) => sha,
       None => {
-        return Err(BaseBranchResolutionError::new(format!(
+        return Err(BaseBranchResolutionError::unanswered(format!(
           "{REMOTE_NAME}/{branch} listed by ls-remote but missing after fetch in {}",
           repo_path.display()
         )));
@@ -544,7 +528,7 @@ pub async fn resolve_base_branch(
       let merge_base = match merge_base {
         Ok(proc) => proc,
         Err(_) => {
-          return Err(BaseBranchResolutionError::new(format!(
+          return Err(BaseBranchResolutionError::unanswered(format!(
             "git merge-base --is-ancestor {local_sha} {remote_sha} timed out after {}s in {}",
             secs_text(SUBPROCESS_GIT_READ_TIMEOUT_ASYNC),
             repo_path.display()
@@ -573,6 +557,15 @@ pub async fn resolve_base_branch(
           });
         }
         1 => {
+          if is_shallow_repository(repo_path).await {
+            return Err(BaseBranchResolutionError::new(format!(
+              "local {branch} ({}) reads as diverged from {REMOTE_NAME}/{branch} ({}), but this repository is a \
+               shallow clone: its history is cut, so git may not see that the local branch is only behind. \
+               Pass {REMOTE_NAME}/{branch} to start from the remote.",
+              &local_sha[..12],
+              &remote_sha[..12]
+            )));
+          }
           return Err(BaseBranchResolutionError::new(format!(
             "local {branch} ({}) differs from {REMOTE_NAME}/{branch} ({}). \
              A local base must match its remote exactly: push the local commits, \
@@ -583,7 +576,7 @@ pub async fn resolve_base_branch(
           )));
         }
         code => {
-          return Err(BaseBranchResolutionError::new(format!(
+          return Err(BaseBranchResolutionError::unanswered(format!(
             "git merge-base --is-ancestor {local_sha} {remote_sha} failed with exit code \
              {code} in {}: {}",
             repo_path.display(),
@@ -627,6 +620,18 @@ async fn unpublished_branch_resolution(
     detail: format!("local branch {branch} at {} (no matching origin branch)", &local_sha[..12]),
     published: false,
   })
+}
+
+/// Whether the repository's history is cut. A failed read says no, which leaves the ordinary diverged text.
+async fn is_shallow_repository(repo_path: &Path) -> bool {
+  let (ok, out, _) = git_stdout(
+    repo_path,
+    &["rev-parse", "--is-shallow-repository"],
+    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+    "git rev-parse",
+  )
+  .await;
+  ok && out == "true"
 }
 
 /// Whether *raw* is exactly 40 lowercase hex digits.

@@ -641,6 +641,65 @@ async fn a_retired_base_branch_is_refused_at_dispatch() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A base that the launch would refuse is refused with the launch's text and creates no child. Every base that the
+/// launch accepts is admitted, and so is one that origin does not answer for.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_base_branch_the_launch_would_refuse_is_refused_at_dispatch() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let (repo, origin) = init_repo_with_origin(dir.path())?;
+  let task_branch = "charliebot/task-1796000000-abcdef12";
+  synthetic_git(&repo, &["push", "-q", "origin", &format!("main:refs/heads/{task_branch}")])?;
+  // Local `ahead` holds a commit that origin lacks, and local `behind` lacks one that origin holds.
+  synthetic_git(&repo, &["push", "-q", "origin", "main:refs/heads/ahead"])?;
+  synthetic_git(&repo, &["branch", "behind", "main"])?;
+  synthetic_git(&repo, &["switch", "-q", "-c", "ahead"])?;
+  synthetic_git(&repo, &["commit", "-q", "--allow-empty", "-m", "local only"])?;
+  synthetic_git(&repo, &["push", "-q", "origin", "ahead:refs/heads/behind"])?;
+  let tip = synthetic_git(&repo, &["rev-parse", "origin/ahead"])?;
+  synthetic_git(&repo, &["branch", "unpublished", "main"])?;
+  let scripts = Scripts::new(vec![result_script("done"); 5]);
+  let stack = stack_with(&scripts, &[BACKEND_ID], &[BACKEND_ID]).await?;
+  let manager = node(&stack, "pm", None, TaskProfile::Manager, BACKEND_ID).await?;
+  let router = routes::routes(&stack.tasks);
+  let body = |base: &str| {
+    let mut body = delegate_body(&manager.id, &repo, "implement");
+    body["description"] = json!(task_spec_markdown(&format!("## Goal\n\nwork on {base}")));
+    body["base_branch"] = json!(base);
+    body
+  };
+
+  let unknown = format!("the landing base of task branch {task_branch} is unknown");
+  let refused = [
+    ("ahead", "pass origin/ahead"),
+    (task_branch, unknown.as_str()),
+    ("unpublished", "Publish unpublished to origin"),
+  ];
+  for (base, reason) in refused {
+    let (status, response) = post_delegate(&router, body(base)).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert!(text(&response, "detail")?.contains(reason), "{response}");
+  }
+  assert!(stack.store().child_ids(&manager.id)?.is_empty());
+
+  for base in ["behind", "origin/ahead", tip.as_str(), "origin/main"] {
+    let mut accepted = body(base);
+    // A commit is no landing target, so that dispatch is one that never lands.
+    if base == tip {
+      accepted["task_type"] = json!("quick-edit");
+    }
+    let (status, response) = post_delegate(&router, accepted).await?;
+    assert_eq!(status, StatusCode::OK, "{base}: {response}");
+    settle_runs(&stack, &text(&response, "session_id")?).await?;
+  }
+
+  std::fs::rename(&origin, dir.path().join("gone.git"))?;
+  let (status, response) = post_delegate(&router, body("ahead")).await?;
+  assert_eq!(status, StatusCode::OK, "{response}");
+  settle_runs(&stack, &text(&response, "session_id")?).await?;
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn implement_spec_naming_a_web_path_is_refused_until_it_names_its_demo() -> anyhow::Result<()>

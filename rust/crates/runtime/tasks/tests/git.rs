@@ -474,6 +474,39 @@ async fn local_behind_origin_starts_from_origin_tip() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_shallow_clone_that_reads_as_diverged_says_its_history_is_cut() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  let shallow = repo.tmp().join("shallow");
+  let url = format!("file://{}", repo.tmp().join("origin.git").display());
+  git(
+    repo.tmp(),
+    &["clone", "--depth", "1", "--branch", "feature", &url, &shallow.display().to_string()],
+  );
+  commit(&repo.seed, "advance.txt", "advance\n", "advance origin");
+  git(&repo.seed, &["push", "origin", "feature"]);
+  // A second shallow fetch brings the new tip without the commit between it and the local branch.
+  git(&repo.seed, &["commit", "--allow-empty", "-m", "advance again"]);
+  git(&repo.seed, &["push", "origin", "feature"]);
+  git(&shallow, &["fetch", "--depth", "1", "origin", "feature"]);
+
+  let error = git_create_worktree(
+    &shallow,
+    "feature",
+    "charliebot/task-shallow",
+    &repo.tmp().join("wt-shallow"),
+    None,
+  )
+  .await
+  .expect_err("git cannot see that the local branch is behind");
+
+  let message = error.to_string();
+  assert!(message.contains("shallow"), "{message}");
+  assert!(message.contains("origin/feature"), "{message}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn merge_base_unexpected_exit_code_raises() {
   let _guard = GIT_TEST_LOCK.lock().await;
   let repo = RepoFixture::create();

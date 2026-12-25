@@ -38,11 +38,11 @@ use charliebot_store::run_records::RunKind;
 use serde_json::json;
 
 use super::*;
-use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_idle_compaction;
 use crate::drivers::claude_code::claude_idle_compaction::IdleCompaction;
 use crate::drivers::claude_code::claude_idle_run::RunFn;
 use crate::drivers::claude_code::claude_pool::{self, Placement};
+use crate::drivers::claude_code::login_windows::account_bucket;
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
 use crate::drivers::claude_code::{event_types, turn_contribution};

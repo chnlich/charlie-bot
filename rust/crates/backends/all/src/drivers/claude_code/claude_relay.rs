@@ -410,8 +410,8 @@ mod tests {
   use charliebot_core::config::BackendOption;
   use charliebot_services::account_usage::ALL_MODELS;
 
-  use crate::drivers::claude_code::account_provider::account_bucket;
   use crate::drivers::claude_code::login_dirs;
+  use crate::drivers::claude_code::login_windows::account_bucket;
   use crate::drivers::claude_code::test_support::PoolFixture;
 
   use super::*;

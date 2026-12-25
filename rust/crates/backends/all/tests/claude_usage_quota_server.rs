@@ -25,7 +25,7 @@ use charliebot_backends::drivers::claude_code::usage_quota::{
 };
 use charliebot_backends::shared::quota::PanelAccount;
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
@@ -541,4 +541,69 @@ fn renewed_credentials() -> String {
     r#"{{"claudeAiOauth":{{"accessToken":"tok-new","refreshToken":"ref-new","expiresAt":{},"scopes":["user:inference"]}}}}"#,
     now_ms() + 28_800_000
   )
+}
+
+#[test]
+fn a_reading_newer_than_a_quota_hold_takes_the_hold_off_the_panel() {
+  let fixture = Fixture::new(FRESH, vec![], StubCli::Refuses);
+  let account = fixture.account("invite-1");
+  let now = UtcDateTime::now();
+  let ago = |minutes| UtcDateTime::from(now.into_inner() - time::Duration::minutes(minutes));
+  let hold = QuotaBucketKey::Account {
+    provider: "claude".into(),
+    account: "invite-1".into(),
+    scope: ALL_MODELS.into(),
+  };
+  fixture.ledger.record(hold, CooldownReason::QuotaError, "synthetic", None, ago(2)).unwrap();
+  let listed = |sampled: UtcDateTime| {
+    charliebot_backends::drivers::claude_code::claude_accounts::observe_usage_panel(
+      &fixture.state,
+      "invite-1",
+      &json!({"fetched_at": sampled.to_str(), "windows": [{"utilization": 0.0, "window_minutes": 10080}]}),
+    );
+    let mut entry = Map::new();
+    account.annotate(&mut entry, now).unwrap();
+    entry.contains_key("cooldowns")
+  };
+
+  assert!(listed(ago(3)), "a reading from before the refusal leaves the hold");
+  assert!(!listed(ago(1)), "a newer reading with use left lifts it");
+}
+
+#[ignore = "integration"]
+#[test]
+fn the_provider_reads_a_logins_usage_on_demand_with_one_request() {
+  let fixture = Fixture::new(FRESH, vec![(200, PANEL)], StubCli::Refuses);
+  let cfg = fixture.pool_config();
+  let mut registry = RuntimeHooks::new();
+  let host = fixture.host();
+  let http = Arc::try_unwrap(fixture.http()).ok().unwrap();
+  registry
+    .install_package("backends.claude_code", |hooks| {
+      charliebot_backends::drivers::claude_code::register_with_host(hooks, host, http).map(|_| ())
+    })
+    .unwrap();
+  let provider = registry.account_provider_for("cc-claude").unwrap();
+
+  let read = provider.refresh_usage(&cfg, "invite-1").expect("claude logins are read on demand");
+  fixture.with_claude(|| block_on(read)).unwrap();
+
+  assert_eq!(fixture.requests("/usage").len(), 1);
+  let option = BackendOption {
+    id: "claude".to_string(),
+    label: "claude".to_string(),
+    model: "claude-fable-5-1".to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "cc-claude".to_string(),
+    type_fields: Default::default(),
+    visible: true,
+  };
+  let stored = provider.read_usage(&cfg, &option, "invite-1", UtcDateTime::now()).unwrap().unwrap();
+  let used = stored.windows.iter().map(|window| window.utilization).collect::<Vec<_>>();
+  assert_eq!(
+    used,
+    [0.12, 0.34],
+    "the read is stored where the provider's reading comes from: {stored:?}"
+  );
 }

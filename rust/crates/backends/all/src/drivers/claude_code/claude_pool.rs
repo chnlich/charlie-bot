@@ -19,8 +19,8 @@ use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::backend::MemberFailure;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
-use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_accounts::{self, ClaudeAccountState, Rejection};
+use crate::drivers::claude_code::login_windows::account_bucket;
 use crate::drivers::claude_code::{claude_compaction, claude_metadata};
 
 /// The pool a Claude lifecycle places its runs through. The startup step binds it once the owners exist.

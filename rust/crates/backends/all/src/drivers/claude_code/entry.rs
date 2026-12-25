@@ -23,7 +23,7 @@ use crate::drivers::claude_code::factory::ClaudeCodeFactory;
 use crate::drivers::claude_code::options::option_model;
 use crate::drivers::claude_code::turn_contribution::ClaudeCodeTurnContribution;
 use crate::drivers::claude_code::usage_logs::ClaudeLogs;
-use crate::drivers::claude_code::usage_quota::QuotaHttp;
+use crate::drivers::claude_code::usage_quota::{QuotaAccounts, QuotaHttp};
 use crate::drivers::claude_code::{
   ClaudeHost, USAGE_SOURCE, claude_child_env, claude_config, claude_option_reading_limits,
   claude_reading_limits, options,
@@ -59,6 +59,9 @@ pub fn register_with_state(
   state: Arc<ClaudeAccountState>,
 ) -> Result<Arc<ClaudeCodeLifecycle>, HookError> {
   let lifecycle = Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
+  let quota = Arc::new(QuotaAccounts::new(Arc::clone(&state), Arc::new(http)));
+  let accounts =
+    ClaudeAccounts::new(Arc::clone(&state)).with_usage_reads(host.clone(), Arc::clone(&quota));
   register_type(
     registry,
     TypeRegistration {
@@ -75,7 +78,7 @@ pub fn register_with_state(
       factory: Arc::new(ClaudeCodeFactory),
       lifecycle: Some(Arc::clone(&lifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: true,
-      account_provider: Some(Arc::new(ClaudeAccounts::new(Arc::clone(&state)))),
+      account_provider: Some(Arc::new(accounts)),
       usage_resolver: None,
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
@@ -85,7 +88,7 @@ pub fn register_with_state(
         native_input: NativeInput::Inclusive,
         native_scope: NativeScope::PerRun,
         native_cache_read: NativeCacheRead::CachedTokens,
-        implementation: Some(Arc::new(ClaudeLogs::new(host, Arc::clone(&state), Arc::new(http)))),
+        implementation: Some(Arc::new(ClaudeLogs::with_quota(host, quota))),
       }),
     },
   )?;

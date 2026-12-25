@@ -13,6 +13,7 @@ pub mod event_builders;
 pub mod fake_probe;
 pub mod foreground;
 pub mod gh_wrapper;
+pub mod hold_release;
 pub mod launch_loop;
 pub mod local_work_guard;
 pub mod model_pool;
@@ -42,6 +43,7 @@ pub mod tool_less_pool;
 pub mod transport;
 pub mod upstream_refusal;
 pub mod usage;
+pub mod usage_refresh;
 
 pub use backend_types::build_backend;
 pub use entry::register;

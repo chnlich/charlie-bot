@@ -338,7 +338,8 @@ pub fn check_review_reads(
     return Ok(());
   }
   bail!(
-    "the review record {} shows no read of {} in {}; the review must read each screenshot the PR body names",
+    "the review record {} shows no read of {} in {}; the review must read each screenshot the PR body names. Open each \
+     named file with your own image read in this same run, then repeat the call. This is no blocker",
     record.display(),
     unread.join(", "),
     dir.display()
@@ -1082,6 +1083,10 @@ mod tests {
       .to_string();
 
     assert!(refusal.contains("shows no read of b.png"), "{refusal}");
+    assert!(
+      refusal.contains("in this same run, then repeat the call. This is no blocker"),
+      "{refusal}"
+    );
   }
 
   #[test]

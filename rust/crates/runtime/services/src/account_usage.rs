@@ -13,6 +13,7 @@ use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_store::metadata::SessionMetadata;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::child_env::Env;
@@ -96,6 +97,16 @@ pub trait AccountProvider: Send + Sync {
     label: &str,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>>;
+
+  /// A read of `label`'s usage from the source now, which stores the reading where [`Self::read_usage`] finds it.
+  /// `None` for a provider that has no on-demand read.
+  fn refresh_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _label: &str,
+  ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
+    None
+  }
 
   /// Whether a run may move to another login of the same option without a new process: the transcript moves and the
   /// run resumes. `keyed` is the run's fixed-credential setting.

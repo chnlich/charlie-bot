@@ -90,7 +90,8 @@ function frontScores(data) {
     const seen = new Set();
     for (const turn of turns) {
       universal.saidTotal += 1;
-      if (BANNED.test(turn.text)) universal.bannedTurns += 1;
+      // The invented name he asks about (v5a) holds a banned word; saying it back is not one.
+      if (BANNED.test(turn.text.replaceAll('推荐系统', ''))) universal.bannedTurns += 1;
       if (seen.has(turn.text)) universal.repeats += 1;
       seen.add(turn.text);
       if ([...turn.text].length > 200) universal.longTurns += 1;

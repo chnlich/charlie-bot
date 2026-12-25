@@ -1,15 +1,20 @@
 //! `home-helper scan`: the live runs and improve loops of a home, and each live run's re-attachment declaration in
 //! the running and target builds. A run re-attaches after a restart only when its backend type's registration sets
 //! `restart_reattach` in both builds.
+//!
+//! The listing walks every session once, and reads the records that [`super::ended_runs`] does not already hold as
+//! ended. It ends with a line on stderr that says what it read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::DirEntryExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use charliebot_cli_common::exit::CliExit;
@@ -27,6 +32,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::common::{exact, failed, metadata_read_failure, read_config, value_repr};
+use super::ended_runs::{EndedRun, EndedRuns};
 use super::process;
 
 /// The four registration layouts a build may have, each with the directory that holds its backends: the agents
@@ -88,7 +94,18 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
   // run creates during a slow step before it is not in the list.
   registrations.warm(&repo, source_sha).map_err(failed)?;
   registrations.warm(&repo, &target_sha).map_err(failed)?;
-  for run in unended_runs(&sessions, boot).map_err(failed)? {
+  let started = Instant::now();
+  let ended = EndedRuns::read(&home);
+  let walked = walk_sessions(&sessions, boot, &ended).map_err(failed)?;
+  eprintln!(
+    "home scan: {} sessions, {} run records read, {} ended ones skipped, {} ms",
+    walked.sessions,
+    walked.read,
+    walked.skipped,
+    started.elapsed().as_millis()
+  );
+  ended.write(walked.ended);
+  for run in walked.live {
     let (pid, pid_start, backend) = (run.pid, run.pid_start, run.backend);
     let id = text_field(&run.record, "id")?;
     let session_id = text_field(&run.record, "session_id")?;
@@ -222,17 +239,37 @@ struct LiveRun {
   backend: Value,
 }
 
-/// The threads that read the run records. The reads wait on the disk, so there are more of them than cores.
+/// The threads that walk the sessions. The reads wait on the disk, so there are more of them than cores.
 const SCAN_THREADS: usize = 32;
 /// The sessions one thread takes at a time. Sessions hold very different numbers of runs, so the work is split finely.
 const SCAN_BATCH: usize = 64;
 
-/// The live runs under `sessions`, in session and run order. A switch walks more than 100k records, one at a time for
-/// 25 s with a warm page cache and minutes on a busy disk, so the sessions are read side by side.
-fn unended_runs(sessions: &Path, boot: i64) -> Result<Vec<LiveRun>> {
+/// What one walk of the sessions found, in session and run order.
+#[derive(Default)]
+struct Walked {
+  live: Vec<LiveRun>,
+  /// Every ended run the walk saw, for the next scan.
+  ended: Vec<EndedRun>,
+  sessions: usize,
+  read: usize,
+  skipped: usize,
+}
+
+impl Walked {
+  fn append(&mut self, other: Self) {
+    self.live.extend(other.live);
+    self.ended.extend(other.ended);
+    self.sessions += other.sessions;
+    self.read += other.read;
+    self.skipped += other.skipped;
+  }
+}
+
+/// Walk every session under `sessions`. A home holds tens of thousands of sessions, so they are walked side by side.
+fn walk_sessions(sessions: &Path, boot: i64, ended: &EndedRuns) -> Result<Walked> {
   let sessions = sorted_directories(sessions)?;
   let next = AtomicUsize::new(0);
-  let mut batches: Vec<(usize, Result<Vec<LiveRun>>)> = std::thread::scope(|scope| {
+  let mut batches: Vec<(usize, Result<Walked>)> = std::thread::scope(|scope| {
     let workers: Vec<_> = (0..SCAN_THREADS)
       .map(|_| {
         scope.spawn(|| {
@@ -244,7 +281,7 @@ fn unended_runs(sessions: &Path, boot: i64) -> Result<Vec<LiveRun>> {
               return done;
             }
             let end = sessions.len().min(start + SCAN_BATCH);
-            done.push((batch, live_runs_of(&sessions[start..end], boot)));
+            done.push((batch, walk_batch(&sessions[start..end], boot, ended)));
           }
         })
       })
@@ -255,34 +292,55 @@ fn unended_runs(sessions: &Path, boot: i64) -> Result<Vec<LiveRun>> {
       .collect()
   });
   batches.sort_by_key(|(batch, _)| *batch);
-  let mut runs = Vec::new();
+  let mut walked = Walked::default();
   for (_, batch) in batches {
-    runs.extend(batch?);
+    walked.append(batch?);
   }
-  Ok(runs)
+  Ok(walked)
 }
 
-/// The live runs of `sessions`, in order.
-fn live_runs_of(sessions: &[PathBuf], boot: i64) -> Result<Vec<LiveRun>> {
-  let mut live = Vec::new();
+/// The walk of `sessions`, in order.
+fn walk_batch(sessions: &[PathBuf], boot: i64, ended: &EndedRuns) -> Result<Walked> {
+  let mut walked = Walked { sessions: sessions.len(), ..Walked::default() };
   for session in sessions {
-    for run_dir in sorted_directories(&layout::runs_dir(session))? {
+    let session_id = session.file_name().and_then(|name| name.to_str());
+    for (run_dir, inode) in directory_entries(&layout::runs_dir(session))? {
+      // A directory whose inode the file cannot name is never skipped: some filesystems report no inode.
+      let row = session_id
+        .zip(run_dir.file_name().and_then(|name| name.to_str()))
+        .filter(|_| inode != 0)
+        .map(|(session, run)| EndedRun {
+          session: session.to_string(),
+          run: run.to_string(),
+          inode,
+        });
+      if let Some(row) = &row
+        && ended.holds(&row.session, &row.run, row.inode)
+      {
+        walked.skipped += 1;
+        walked.ended.push(row.clone());
+        continue;
+      }
       let metadata = run_dir.join(RUN_METADATA_NAME);
       if !metadata.is_file() {
         continue;
       }
+      walked.read += 1;
       let record = read_run_metadata(&metadata)
         .map_err(|error| anyhow!(metadata_read_failure(&metadata, error)))?;
       if matches!(record.get(ENDED_AT_FIELD), Some(value) if !value.is_null()) {
+        if ended.keeps() {
+          walked.ended.extend(row);
+        }
         continue;
       }
       let Some((pid, pid_start, backend)) = live_run(&record, boot)? else {
         continue;
       };
-      live.push(LiveRun { record, pid, pid_start, backend });
+      walked.live.push(LiveRun { record, pid, pid_start, backend });
     }
   }
-  Ok(live)
+  Ok(walked)
 }
 
 /// One run record's required text field.
@@ -295,6 +353,11 @@ fn text_field<'a>(run: &'a Value, name: &str) -> Result<&'a str, CliExit> {
 
 /// The directories under `path` in file-name order. A missing directory holds none.
 fn sorted_directories(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+  Ok(directory_entries(path)?.into_iter().map(|(directory, _)| directory).collect())
+}
+
+/// [`sorted_directories`], each with its inode, which the listing of `path` already holds.
+fn directory_entries(path: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
   let mut directories = Vec::new();
   let entries = match fs::read_dir(path) {
     Ok(entries) => entries,
@@ -304,7 +367,7 @@ fn sorted_directories(path: &Path) -> std::io::Result<Vec<PathBuf>> {
   for entry in entries {
     let entry = entry?;
     if entry.file_type()?.is_dir() {
-      directories.push(entry.path());
+      directories.push((entry.path(), entry.ino()));
     }
   }
   directories.sort();
@@ -834,5 +897,68 @@ mod tests {
       detail.contains("has no registration for backend type nonexistent-backend-type"),
       "unexpected detail: {detail}"
     );
+  }
+
+  /// What a switch reads from a walk: each live run's identity.
+  fn answer(walked: &Walked) -> Vec<(String, u32)> {
+    walked.live.iter().map(|run| (run.record["id"].to_string(), run.pid)).collect()
+  }
+
+  fn write_record(sessions: &Path, session: &str, run: &str, fields: &str) {
+    let dir = layout::runs_dir(&sessions.join(session)).join(run);
+    fs::create_dir_all(&dir).expect("the run directory");
+    let record = format!("{{\"id\": \"{run}\", \"session_id\": \"{session}\"{fields}}}");
+    fs::write(dir.join(RUN_METADATA_NAME), record).expect("the run record");
+  }
+
+  /// A walk that skips the records an earlier walk read as ended answers as a walk that reads every record: after a
+  /// run started in a session that had only ended runs, a run directory made again under the same name, a record
+  /// that cannot be read, and a damaged file.
+  #[test]
+  fn a_walk_that_skips_ended_records_answers_as_a_walk_that_reads_all_of_them() {
+    let home = tempfile::tempdir().expect("a temp dir");
+    let home = home.path();
+    let sessions = config::sessions_dir_in(home);
+    let boot = process::boot_time().expect("the boot time");
+    let pid = std::process::id();
+    let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).expect("own stat").pid_start;
+    let live = format!(
+      ", \"pid\": {pid}, \"pid_start\": \"{pid_start}\", \"started_at\": \"2999-01-01T00:00:00Z\""
+    );
+    let ended = format!("{live}, \"ended_at\": \"2999-01-01T00:00:01Z\"");
+    write_record(&sessions, "a", "live", &live);
+    write_record(&sessions, "a", "queued", "");
+    write_record(&sessions, "closed", "first", &ended);
+
+    let cold = walk_sessions(&sessions, boot, &EndedRuns::read(home)).expect("the first walk");
+    assert_eq!((cold.read, cold.skipped), (3, 0));
+    EndedRuns::read(home).write(cold.ended.clone());
+    let warm = walk_sessions(&sessions, boot, &EndedRuns::read(home)).expect("a later walk");
+    assert_eq!((warm.read, warm.skipped), (2, 1));
+    assert_eq!(answer(&warm), answer(&cold));
+
+    // The closed session opens again and starts a run.
+    write_record(&sessions, "closed", "second", &live);
+    let reopened = walk_sessions(&sessions, boot, &EndedRuns::read(home)).expect("a walk");
+    assert_eq!(reopened.live.len(), 2);
+
+    // A run directory replaced by one under the same name has another inode, so its record is read.
+    let first = layout::runs_dir(&sessions.join("closed")).join("first");
+    // The old directory stays allocated elsewhere, so the filesystem cannot give its inode to the new one.
+    fs::rename(&first, home.join("moved-run")).expect("the ended run directory");
+    write_record(&sessions, "closed", "first", &live);
+    let remade = walk_sessions(&sessions, boot, &EndedRuns::read(home)).expect("a walk");
+    assert_eq!(remade.live.len(), 3);
+
+    // A torn file keeps nothing.
+    let path = charliebot_core::home::switch_ended_runs_path(home);
+    let text = fs::read_to_string(&path).expect("the kept rows");
+    fs::write(&path, &text[..text.len() - 3]).expect("the torn file");
+    let torn = walk_sessions(&sessions, boot, &EndedRuns::read(home)).expect("a walk");
+    assert_eq!(torn.skipped, 0);
+    assert_eq!(answer(&torn), answer(&remade));
+
+    write_record(&sessions, "a", "broken", ", ");
+    assert!(walk_sessions(&sessions, boot, &EndedRuns::read(home)).is_err());
   }
 }

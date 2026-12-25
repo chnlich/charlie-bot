@@ -15,6 +15,7 @@ mod api;
 mod common;
 mod cron_prompts;
 mod delegation_removal;
+mod ended_runs;
 mod home;
 mod listener_holder;
 mod live_runs;

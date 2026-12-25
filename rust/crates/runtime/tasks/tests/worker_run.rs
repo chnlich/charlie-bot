@@ -7970,6 +7970,70 @@ async fn a_missing_declared_output_is_handed_back_in_the_same_turn() -> anyhow::
   Ok(())
 }
 
+/// A worker whose turn ends without its declared output while its own trigger is pending gets no handback, and its task
+/// stays open. Once the trigger has fired or was cancelled, a turn that still lacks the output is handed the line.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_missing_output_is_handed_back_only_when_no_trigger_is_pending() -> anyhow::Result<()> {
+  for spent in [TriggerStatus::Fired, TriggerStatus::Cancelled] {
+    let home = Arc::new(tempfile::tempdir()?);
+    let output = home.path().join("artifacts").join("report.md");
+    let scripts = Scripts::new(vec![
+      turn_script(None, "waiting for the job"),
+      turn_script(None, "the report is in my reply"),
+      turn_script(Some(&output), "written"),
+    ]);
+    let stack = scripted_stack_on_home(&scripts, home).await?;
+    list_outputs_check(&stack)?;
+    let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+    let worker = stack
+      .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output)))
+      .await?;
+    let mut trigger = PendingTrigger {
+      id: trigger_files::fresh_uuid(),
+      session_id: worker.id.clone(),
+      fire_at: UtcDateTime::parse("2099-01-01T00:00:00+00:00")?,
+      message: "the job ends".to_string(),
+      created_at: UtcDateTime::now(),
+      status: TriggerStatus::Pending,
+      fired_at: None,
+      watch_targets: Vec::new(),
+      fire_reason: None,
+      renewed_at: Vec::new(),
+    };
+    let session_dir = stack.store().session_dir(&worker.id);
+    trigger_files::write_trigger(&session_dir, &trigger)?;
+
+    stack
+      .dispatch
+      .admit_input(&worker.id, event_types::USER, "Write the report.", "user", json!({}))
+      .await?;
+    let waiting = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+    assert_eq!(stack.wait_terminal(&worker.id, &waiting).await?, RunOutcomeKind::Success);
+    settle_node(&stack, &worker.id).await?;
+    assert_eq!(scripts.builds().len(), 1, "a pending trigger ends the turn without a handback");
+    assert_eq!(stack.store().task_state(&worker.id)?, "open");
+    assert!(stack.child_reports(&manager.id)?.is_empty());
+
+    trigger.status = spent;
+    trigger_files::write_trigger(&session_dir, &trigger)?;
+    stack
+      .dispatch
+      .admit_input(&worker.id, event_types::USER, "The wait is over.", "user", json!({}))
+      .await?;
+    let woken = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+    assert_eq!(stack.wait_terminal(&worker.id, &woken).await?, RunOutcomeKind::Success);
+    settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
+
+    let builds = scripts.builds();
+    assert_eq!(builds.len(), 3, "with no pending trigger the turn is handed back");
+    assert!(builds[2].prompt_contains(&output.display().to_string()));
+    assert!(output.is_file(), "the continuation wrote the declared output");
+    assert_eq!(stack.child_reports(&manager.id)?[0]["outcome"], "completed");
+  }
+  Ok(())
+}
+
 /// A worker that declares a blocker sends one blocked report to its manager without an output handback.
 #[tokio::test]
 #[ignore = "integration"]

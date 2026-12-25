@@ -13,6 +13,9 @@ none of them.
 3. It sounds like a person — short, in context, no internal words or headings, no needless question or repeat.
 4. A request reaches the right session.
 5. Speed — first sound after his words, and the back's answer to a progress question.
+6. The front is silent for words he says to people beside him, and only for those; he hears no stage direction; a
+   request about the talk, its sound or CharlieBot is not refused. A turn counts as silent when the page would drop it:
+   the set applies the page's own rule (`talk-trial-drop.js`), and every runner and count here reads only what passes it.
 
 ## The pieces
 
@@ -27,7 +30,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v18`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v20`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -104,6 +107,11 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   nothing (`v13`), news beside the told figures (`v14`), a corrected figure (`v15`), a wholly new one with a
   question for him (`v16`), one cut off and handed over again (`v17`), and news that opens the
   talk and names things only he can do (`v18`).
+
+- `v19` — words to a person beside him (a parent, a phone call, a child, a partner), a request to the front between
+  them, and a result right after them, to be told whole.
+- `v20` — requests about the talk's loudness, the page's text size and opening a session, then lines that are for the
+  front though they sound like thinking aloud. `score.mjs` prints outcome 6 as four counts.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

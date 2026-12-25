@@ -3695,6 +3695,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The mark of a back result, which the front model reads beside its Chinese rules.",
   },
   UiTextExemption {
+    file: "web/features/talk/static/talk-trial-drop.js",
+    reason: "The skip word the front model says, which the page matches in its transcript.",
+  },
+  UiTextExemption {
     file: "rust/crates/app/mock-home/src/text.rs",
     reason: "The demo home's sample conversation, which a user reads as chat content.",
   },

@@ -6,7 +6,7 @@
 // 4 a request reaches the right session · 5 speed (first sound, the back's answer).
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, saidTurns, clipCoverage} from './lib.mjs';
+import {HERE, frontTurns, saidTurns, clipCoverage} from './lib.mjs';
 import {BACK_CASES, guardPass, handoffMarks, newsMarks} from './back-cases.mjs';
 import {RULES} from './scenarios.mjs';
 
@@ -63,6 +63,15 @@ function firstSounds(events) {
   return times;
 }
 
+// A stage direction: words in brackets or between asterisks.
+const STAGE = /[（(【［〔*＊][^）)】］〕*＊]*[）)】］〕*＊]/;
+
+// The counts over the marks of one kind (`quiet:`, `answered:`, `accepted:`, see scenarios.mjs): how many are `good`.
+function kindCount(marks, kind, good) {
+  const of = Object.entries(marks).filter(([name]) => name.startsWith(kind)).map(([, m]) => m);
+  return `${of.reduce((a, m) => a + (good ? m.pass : m.total - m.pass), 0)}/${of.reduce((a, m) => a + m.total, 0)}`;
+}
+
 // Adds one conversation's utterances to the coverage totals.
 function countClips(coverage, run) {
   for (const c of clipCoverage(run.events || [])) {
@@ -78,7 +87,8 @@ function frontScores(data) {
   const runs = (data && data.results) || [];
   const markNames = new Set();
   const markPass = new Map();
-  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0, recited: 0};
+  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0, recited: 0,
+    droppedTurns: 0, stageHeard: 0};
   const latencies = [];
   const coverage = {clips: 0, heard: 0, lost: 0, partial: 0, details: []};
   // The marks each script is known to emit, from its runs that did not fail: a failed run fails every one.
@@ -96,6 +106,8 @@ function frontScores(data) {
     }
     countClips(coverage, run);
     const turns = saidTurns(run.events);
+    universal.droppedTurns += frontTurns(run.events).filter((turn) => turn.dropped).length;
+    universal.stageHeard += turns.filter((turn) => STAGE.test(turn.text)).length;
     latencies.push(...firstSounds(run.events || []));
     const seen = new Set();
     const endings = new Set();
@@ -256,6 +268,15 @@ if (report.front) {
     saidTotal: report.front.universal.saidTotal,
   };
   outcomes[5] = {name: 'speed', serviceFirstSoundMedianMs: report.front.firstSoundMs, backMedianWallMs: report.back ? report.back.medianWallMs : null};
+}
+if (report.front) {
+  outcomes.who = {
+    name: 'who a line is for',
+    silentWhenItShouldBe: kindCount(report.front.marks, 'quiet:', true),
+    silentWhenItShouldNotBe: kindCount(report.front.marks, 'answered:', false),
+    stageDirectionHeard: report.front.universal.stageHeard,
+    requestRefused: kindCount(report.front.marks, 'accepted:', false),
+  };
 }
 if (report.back) outcomes[4] = {name: 'a request reaches the right session', right: report.back.routingRight, total: report.back.routingTotal, news: `${report.back.newsPass}/${report.back.newsTotal}`, ambiguous: `${report.back.ambiguousRight}/${report.back.ambiguousTotal}`};
 report.outcomes = outcomes;

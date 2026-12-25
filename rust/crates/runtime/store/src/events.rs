@@ -294,6 +294,22 @@ impl Store {
     })
   }
 
+  /// The live events and the `archive_offset` that together name one history, read under the session's event-cache
+  /// lock, which a recycle holds while it moves lines.
+  ///
+  /// The lock is released on return, so a caller reads the archives without it. Archive files only grow, so the first
+  /// `archive_offset` events stay the same, and a status read does not wait for an archive parse that takes seconds.
+  #[track_caller]
+  fn live_events_with_archive_offset(
+    &self,
+    session_id: &str,
+  ) -> StoreResult<(Arc<Vec<SharedChatEvent>>, usize)> {
+    let cache_entry = self.events_cache_entry(session_id);
+    let mut cache = lock(&cache_entry, "session event cache mutex");
+    let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
+    Ok((live, self.read_archive_offset(session_id)?))
+  }
+
   /// Read archived facts and the live events, sharing the live cache when no archive is present.
   ///
   /// Cached events are stored form — the cache keeps no read-time `event_index` stamp — so fact history
@@ -303,10 +319,7 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    let archive_offset = self.read_archive_offset(session_id)?;
+    let (live, archive_offset) = self.live_events_with_archive_offset(session_id)?;
     if archive_offset == 0 {
       return Ok(live);
     }
@@ -322,10 +335,7 @@ impl Store {
   #[track_caller]
   pub fn load_all_facts_view_sync(&self, session_id: &str) -> StoreResult<ChatEventHistory> {
     self.history_work.event_history_views.fetch_add(1, Ordering::Relaxed);
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    let archive_offset = self.read_archive_offset(session_id)?;
+    let (live, archive_offset) = self.live_events_with_archive_offset(session_id)?;
     let archived = if archive_offset == 0 {
       Vec::new()
     } else {
@@ -567,6 +577,10 @@ impl Store {
       lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
     }
     request_probe::note(|probe| probe.history_reads += 1);
+    #[cfg(test)]
+    if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
+      hook();
+    }
     match ndjson::read_file_compact(path) {
       Ok(events) => {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());

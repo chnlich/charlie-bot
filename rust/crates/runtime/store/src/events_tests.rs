@@ -319,6 +319,60 @@ async fn a_log_read_on_a_worker_leaves_the_runtime_running_other_tasks() {
   );
 }
 
+/// An archive parse of a long history takes seconds. A status read asks for the session's live history, which must not
+/// wait for that parse.
+#[test]
+fn a_status_read_does_not_wait_for_an_archive_parse() {
+  type Read = fn(&Store, &str);
+  let reads: [(&str, Read); 3] = [
+    ("shared facts", |store, id| {
+      store.load_all_facts_shared_sync(id).unwrap();
+    }),
+    ("facts view", |store, id| {
+      store.load_all_facts_view_sync(id).unwrap();
+    }),
+    // The stray line makes the typed scan fall back to the full archive parse, which runs the hook.
+    ("typed view", |store, id| {
+      store.load_typed_facts_view_sync(id, &["user"]).unwrap();
+    }),
+  ];
+  for (name, read) in reads {
+    let (_home, store) = make_test_store();
+    let session_id = "synthetic-archived";
+    let live = store.chat_events_path(session_id);
+    let archives = crate::layout::archives_dir(&store.session_dir(session_id));
+    std::fs::create_dir_all(&archives).unwrap();
+    std::fs::write(&live, "{\"id\": \"live\", \"type\": \"user\"}\n").unwrap();
+    std::fs::write(
+      archives.join("chat_events.2026-W01.jsonl"),
+      "{\"id\": \"old\", \"type\": \"user\"}\nnot json\n{\"id\": \"later\", \"type\": \"user\"}\n",
+    )
+    .unwrap();
+    let mut meta =
+      SessionMetadata::new(session_id, "archived", crate::metadata::TaskProfile::Manager);
+    meta.archive_offset = 1;
+    std::fs::write(store.metadata_path(session_id), meta.to_json_string(&[], true)).unwrap();
+    store.load_chat_events_shared_sync(session_id).unwrap();
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
+      entered_tx.send(()).unwrap();
+      release_rx.lock().unwrap().recv().unwrap();
+    }));
+    let (status_tx, status_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+      scope.spawn(|| read(&store, session_id));
+      entered_rx.recv_timeout(Duration::from_secs(5)).expect("the read parses the archive");
+      scope.spawn(|| status_tx.send(store.live_history(session_id).map(|_| ())).unwrap());
+      let status = status_rx.recv_timeout(Duration::from_secs(2));
+      release_tx.send(()).unwrap();
+      status.unwrap_or_else(|_| panic!("{name}: the status read waited for the parse")).unwrap();
+    });
+  }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
   for append_first in [true, false] {

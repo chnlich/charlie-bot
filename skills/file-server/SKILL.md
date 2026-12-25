@@ -31,6 +31,9 @@ as its one line of stdout and exits 0. When it exits non-zero, `charliebot publi
 configures one lane: `publish.command`, or the pair `publish.dir` and `publish.public_base_url`; the host skill that
 installs the program documents its lane options.
 
+Where the host's publish skill documents audience options, give them after `--` to name who can open the page, and make a
+page that serves the operator alone private.
+
 Share external reader links only through `charliebot publish`. Slack, Discord, and Feishu replies that carry a file-server
 URL are refused with HTTP 422, which names the URL and the publish command. The one exception, a Slack conversation whose
 only members are the operator and the bot, is set out in the Delivery section of the reply-format instructions. Those URLs

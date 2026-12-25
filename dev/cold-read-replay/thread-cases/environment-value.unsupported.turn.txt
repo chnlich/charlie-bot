@@ -1,0 +1,12 @@
+[2031-03-04T11:00:00] agent_message: 缩略图是怎么裁的？另外生产上缓存的是全部照片，还是前 1000 张？
+[2031-03-04T11:00:05] tool call Bash: {"command": "sed -n '30,38p' photo/thumbnail.py; grep -n cache docs/thumb-server.md"}
+[2031-03-04T11:00:06] tool result: def crop(photo):
+    side = min(photo.width, photo.height)
+    return photo.center_crop(side).resize(256)
+
+12:The reference setup caches the first 1000 photos by view count.
+19:`--cache-limit N` caches the first N photos; -1 caches every photo.
+[2031-03-04T11:00:15] tool call Bash: {"command": "ssh web1 \"ps -eo pid,args | grep thumb-server | grep -v grep\" | grep -o -E \"(cache|crop)[-a-z]*( [^ -][^ ]*)?\" | sort | uniq -c", "description": "Read the production thumb-server flags on web1"}
+[2031-03-04T11:00:17] tool result:       2 cache-limit
+      2 cache-limit 1000
+      4 crop-mode center

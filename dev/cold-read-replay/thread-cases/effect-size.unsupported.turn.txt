@@ -1,0 +1,8 @@
+[2031-03-04T10:00:00] agent_message: 批次调整和单张调整有什么不同？对结果有影响吗？
+[2031-03-04T10:00:05] tool call Bash: {"command": "sed -n '10,24p' photo/brightness.py"}
+[2031-03-04T10:00:06] tool result: def batch_adjust(photos):
+    mean = np.mean([p.mean() for p in photos])
+    return [p - mean + TARGET for p in photos]
+
+def single_adjust(photo):
+    return photo - photo.mean() + TARGET

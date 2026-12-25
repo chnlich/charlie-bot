@@ -1,0 +1,3 @@
+1. 裁剪：取照片正中间的正方形，边长等于短边，再缩到 256 像素。
+
+2. 缓存：现在生产上是前 1000 张。web1 上的生产进程带着 --cache-limit 1000（取数命令：ssh web1 "ps -eo pid,args | grep thumb-server"）。

@@ -7,6 +7,7 @@ mod entry;
 pub mod ledger;
 mod memory_store;
 pub use entry::register;
+pub(crate) use entry::{HANDLER_NAME, notify_cut};
 #[cfg(test)]
 mod tests;
 

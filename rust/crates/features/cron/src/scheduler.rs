@@ -346,8 +346,7 @@ impl CronScheduler {
         false,
       )
       .await?;
-    self.record_bound_fire(session, task, now, None).await?;
-    self.update_status(&session.id, &task.name, "failed").await
+    self.record_bound_fire(session, task, now, "failed").await
   }
 
   /// Starts a due handler fire as its own task, so the tick loop does not wait for the handler. Returns `false` when
@@ -632,10 +631,10 @@ impl CronScheduler {
       }
       let late = delay.as_ref().and_then(FireDelay::late_sentence);
       let Some(run_handler) = self.features.hooks.scheduled_handler_named(handler) else {
-        self.record_bound_fire(&session, &task, now, Some("failed")).await?;
+        self.record_bound_fire(&session, &task, now, "failed").await?;
         anyhow::bail!("Unknown handler: {handler:?}");
       };
-      self.record_bound_fire(&session, &task, now, Some("running")).await?;
+      self.record_bound_fire(&session, &task, now, "running").await?;
       let args = task.handler_args.clone().unwrap_or_default();
       let (status, event) = match run_handler(Arc::clone(&self.features), args).await {
         // An empty summary is a fire with nothing to report, so it posts no row to the bound session.
@@ -681,7 +680,7 @@ impl CronScheduler {
         StepMember::Exhausted(message) => {
           fire_log::refused_if(scheduled, &task.name, &firing, &isoformat_text(&now)?, &message);
           self.post_fire_error(&session, &message, true).await?;
-          self.record_bound_fire(&session, &task, now, Some("failed")).await?;
+          self.record_bound_fire(&session, &task, now, "failed").await?;
           return Ok(TaskRunResult { session_id: session.id, thread_id: None });
         }
       };
@@ -690,7 +689,7 @@ impl CronScheduler {
     let (leaf, run, first_prompt) = self
       .register_steps_work(&task, &session, &firing, session_backend, &backend, model.as_deref())
       .await?;
-    self.record_bound_fire(&session, &task, now, None).await?;
+    self.record_bound_fire(&session, &task, now, "delivered").await?;
     if scheduled {
       let delay = FireDelay::decided(parse_instant(&firing)?, None, &timing);
       fire_log::delivered(&task.name, &firing, &isoformat_text(&now)?, false, &delay);
@@ -889,24 +888,18 @@ impl CronScheduler {
     Ok(meta)
   }
 
-  /// Records a fire on the bound session's slot in one update: its time, its cron and, when the path sets one, its
-  /// status. An admitted fire passes `delivered`, so the slot never pairs the fire's time with an earlier status.
-  /// `None` leaves the status to the path's own update.
+  /// Records a fire on the bound session's slot in one update: its time, its cron and its status, so the slot never
+  /// pairs the fire's time with an earlier status. An admitted prompt fire and a started steps run are `delivered`.
   async fn record_bound_fire(
     &self,
     session: &SessionMetadata,
     task: &ScheduledTaskConfig,
     now: DateTime<Utc>,
-    last_run_status: Option<&str>,
+    last_run_status: &str,
   ) -> anyhow::Result<()> {
     let timezone = task.timezone.parse::<Tz>()?;
     let now = isoformat_text(&now.with_timezone(&timezone))?;
-    let values = match last_run_status {
-      Some(status) => {
-        json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron, LAST_RUN_STATUS: status})
-      }
-      None => json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron}),
-    };
+    let values = json!({LAST_SCHEDULED_RUN: now, LAST_SCHEDULED_CRON: task.cron, LAST_RUN_STATUS: last_run_status});
     update_task_slot(&self.features, &session.id, &task.name, values).await?;
     Ok(())
   }

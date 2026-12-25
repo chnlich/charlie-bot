@@ -13,9 +13,9 @@ use tokio::sync::Notify;
 use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::scheduler::{CronScheduler, RunError};
 use crate::test_support::{
-  LOW_DISK_FLOOR_GIB, aborted_first_handler_started, feature_context,
+  LOW_DISK_FLOOR_GIB, OWNER_DM_FAILS_FILE, aborted_first_handler_started, feature_context,
   feature_context_with_disk_floor, feature_context_with_repo_root, gated_handler_started,
-  release_gated_handler, release_slow_handler, write_task,
+  owner_dms, release_gated_handler, release_slow_handler, write_task,
 };
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
@@ -513,48 +513,64 @@ async fn a_task_naming_a_removed_handler_loads_and_only_its_own_fires_fail() {
 }
 
 /// A handler slot still `running` at the server start belongs to a run that a crash cut off: it becomes `failed` with
-/// one row, and a second start adds none.
+/// one row and the session unread, and a second start adds none. A cut backup alone also DMs the host owner, once, and a
+/// DM that cannot be sent changes none of the rest.
 #[tokio::test]
 async fn a_run_cut_off_by_a_crash_is_recorded_failed_once() {
-  let (home, tasks) = feature_context();
-  let features = Arc::clone(&tasks.features);
-  let task_path = write_task(
-    home.path(),
-    "cut-sweep",
-    &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
-  );
-  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
-  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await.unwrap();
-  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
-  let session_id = binding["session_id"].as_str().unwrap();
-  features
-    .store
-    .update_slot_entry_fields(
-      session_id,
-      "cron",
-      TASK_SCHEDULE_SLOTS,
+  for (handler, sender_fails, dms) in
+    [("synthetic_handler", false, 0), ("backup", false, 1), ("backup", true, 1)]
+  {
+    let (home, tasks) = feature_context();
+    let features = Arc::clone(&tasks.features);
+    let task_path = write_task(
+      home.path(),
       "cut-sweep",
-      json!({LAST_RUN_STATUS: "running", LAST_SCHEDULED_RUN: "2026-01-05T09:17:00+00:00"})
-        .as_object()
-        .unwrap()
-        .clone(),
-    )
-    .await
-    .unwrap();
+      &json!({"cron":"17 * * * *","handler":handler,"enabled":true,"timezone":"UTC"}),
+    );
+    if sender_fails {
+      std::fs::write(home.path().join(OWNER_DM_FAILS_FILE), "").unwrap();
+    }
+    let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+    scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await.unwrap();
+    let binding: Value =
+      serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+    let session_id = binding["session_id"].as_str().unwrap();
+    features
+      .store
+      .update_slot_entry_fields(
+        session_id,
+        "cron",
+        TASK_SCHEDULE_SLOTS,
+        "cut-sweep",
+        json!({LAST_RUN_STATUS: "running", LAST_SCHEDULED_RUN: "2026-01-05T09:17:00+00:00"})
+          .as_object()
+          .unwrap()
+          .clone(),
+      )
+      .await
+      .unwrap();
+    assert!(!features.store.get_session(session_id).await.unwrap().unwrap().has_unread);
 
-  for _ in 0..2 {
-    CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).fail_cut_handler_runs().await;
+    for _ in 0..2 {
+      CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).fail_cut_handler_runs().await;
+      // The DM is sent on a task of its own.
+      tokio::task::yield_now().await;
+    }
+
+    let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+    assert_eq!(task_status(&meta, "cut-sweep"), Some(json!("failed")));
+    assert!(meta.has_unread, "handler = {handler}");
+    let events = features.store.load_chat_events_sync(session_id).unwrap();
+    let rows = events
+      .iter()
+      .filter(|event| event["type"].as_str() == Some(charliebot_core::event_types::ASSISTANT_ERROR))
+      .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1, "{events:?}");
+    let text = rows[0]["content"].as_str().unwrap();
+    assert!(text.contains("cut-sweep") && text.contains("2026-01-05T09:17:00+00:00"), "{text}");
+    assert_eq!(handler_result_count(&features, session_id), 0, "the job is not run again");
+    let sent = owner_dms(home.path());
+    assert_eq!(sent.len(), dms, "handler = {handler}: {sent:?}");
+    assert!(sent.iter().all(|dm| dm.contains("2026-01-05T09:17:00+00:00")), "{sent:?}");
   }
-
-  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
-  assert_eq!(task_status(&meta, "cut-sweep"), Some(json!("failed")));
-  let events = features.store.load_chat_events_sync(session_id).unwrap();
-  let rows = events
-    .iter()
-    .filter(|event| event["type"].as_str() == Some(charliebot_core::event_types::ASSISTANT_ERROR))
-    .collect::<Vec<_>>();
-  assert_eq!(rows.len(), 1, "{events:?}");
-  let text = rows[0]["content"].as_str().unwrap();
-  assert!(text.contains("cut-sweep") && text.contains("2026-01-05T09:17:00+00:00"), "{text}");
-  assert_eq!(handler_result_count(&features, session_id), 0, "the job is not run again");
 }

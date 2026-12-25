@@ -1,20 +1,23 @@
 //! The handler runs that a crash of the server or the host cut off. A handler run lives in the server process, so a
 //! slot that reads `running` at the server start belongs to a run that no longer exists.
 
+use std::sync::Arc;
+
 use charliebot_core::event_types;
 use charliebot_store::metadata::{LAST_RUN_STATUS, LAST_SCHEDULED_RUN};
 use serde_json::json;
 
 use super::{CronScheduler, task_slot_string};
+use crate::backup;
 use crate::config::ScheduledTaskConfig;
 use crate::error_chain::chain_text;
 use crate::fire_runs::FireRunKind;
 use crate::loader;
 
 impl CronScheduler {
-  /// Records each cut handler run as failed, with one error row in the bound session. The job is not run again. The
-  /// server start calls this before the first tick. A task that cannot be read or written is logged, and the others are
-  /// still recorded.
+  /// Records each cut handler run as failed, with one error row in the bound session, which turns unread; a cut backup
+  /// also sends the host owner a DM. The job is not run again. The server start calls this before the first tick. A task
+  /// that cannot be read or written is logged, and the others are still recorded.
   pub(crate) async fn fail_cut_handler_runs(&self) {
     let snapshot = self
       .features
@@ -60,6 +63,14 @@ impl CronScheduler {
         json!({"type": event_types::ASSISTANT_ERROR, "content": content}),
       )
       .await?;
-    self.update_status(&session.id, &task.name, "failed").await
+    self.update_status(&session.id, &task.name, "failed").await?;
+    // After the status write, so a later start, which no longer finds `running`, sends no second DM. On a task of its
+    // own, so the server start does not wait on the chat platform.
+    if task.handler.as_deref() == Some(backup::HANDLER_NAME) {
+      let features = Arc::clone(&self.features);
+      tokio::spawn(async move { backup::notify_cut(&features, &started).await });
+    }
+    self.features.store.mark_unread(&session.id).await?;
+    Ok(())
   }
 }

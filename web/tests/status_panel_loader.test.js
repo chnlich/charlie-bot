@@ -105,12 +105,15 @@ test('a web session with nothing to count and a hidden panel asks for nothing', 
   assert.deepEqual(Array.from(rig.downloadCalls), [], 'no badge and no open panel need no panel code');
 });
 
-test('a status whose only waiting items are the reader\'s own asks for nothing', () => {
-  const rig = loadPage();
+test('a status whose only waiting items carry the old user-act tier starts the download', () => {
   const userActOnly = {updated_at: '2026-01-01T00:00:00Z', waiting: [{tier: 'user-act', title: 'Approve'}]};
-  rig.context.openSessionStatusPanel({...manager, web_status: userActOnly}, []);
-  rig.context.observeWebStatusMessages([{role: 'web_status', web_status: userActOnly}]);
-  assert.deepEqual(Array.from(rig.downloadCalls), [], 'the badge counts no item of the reader\'s own act');
+  const opened = loadPage();
+  opened.context.openSessionStatusPanel({...manager, web_status: userActOnly}, []);
+  assert.equal(opened.downloadCalls.length, 1);
+  const live = loadPage();
+  live.context.openSessionStatusPanel({...manager, web_status: noWaitingStatus}, []);
+  live.context.observeWebStatusMessages([{role: 'web_status', web_status: userActOnly}]);
+  assert.equal(live.downloadCalls.length, 1);
 });
 
 test('a live status that adds a waiting item starts the download', () => {

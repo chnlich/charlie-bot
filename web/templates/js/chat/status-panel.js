@@ -72,12 +72,9 @@
   }
 
   // The status has an item to count on the toggle, so its badge belongs on the
-  // first screen and the module that paints it starts now. The module's badge
-  // counts the items that are not the reader's own act, so a status of those
-  // alone shows no badge and asks for nothing.
+  // first screen and the module that paints it starts now.
   function needsBadge(status) {
-    return !!(status && Array.isArray(status.waiting)
-      && status.waiting.some((item) => item.tier !== 'user-act'));
+    return !!(status && Array.isArray(status.waiting) && status.waiting.length);
   }
 
   // The session remembers the Status view from an earlier open: the panel is

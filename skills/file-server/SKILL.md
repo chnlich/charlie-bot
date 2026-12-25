@@ -122,7 +122,9 @@ Where the data does not exist, one line on the page says so. An addition that th
   drawn figure that shows the change, one worked example the reader can check by hand, and every choice with its
   options, demos, recommendation, and tradeoff open. On an explain page, the GRAMMAR comment of
   `prompts/explain_template.html` sets the figures and examples instead. A result page, explain pages included, also
-  takes the figures of "Result Pages".
+  takes the figures of "Result Pages". On a debug, explain, understanding, or fix-selection page about a problem, the
+  conclusion says first, in plain words, whether an existing mechanism is broken, with what that does to the user, or a
+  capability is missing. A broken mechanism stays outside every fold.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
   candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`

@@ -54,6 +54,34 @@ pub(crate) async fn archive_worktree_files(
   .await
 }
 
+/// What [`archive_worktree_files`] will do with the worktree at `wt_path`, for a report that goes out before the
+/// removal. It writes `tracked.patch` into the archive under `run_dir` when the tracked files have changes, and returns
+/// its path; it copies no other file. An error is why the removal will keep the worktree. A copy that fails during the
+/// removal itself is not foreseen.
+pub(crate) async fn preview_worktree_archive(
+  wt_path: &Path,
+  run_dir: &Path,
+  thread_id: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+  let archivable = list_archivable(wt_path).await?;
+  let patch = tracked_diff(wt_path).await?;
+  refuse_nested_repository_work(wt_path, &archivable.nested, thread_id).await?;
+  let wt = wt_path.to_path_buf();
+  let dest = run_dir.join(WORKTREE_ARCHIVE_DIR_NAME);
+  tokio::task::spawn_blocking(move || {
+    plan_files(&wt, &archivable.files, patch.len(), WORKTREE_ARCHIVE_CAP_BYTES)?;
+    if patch.is_empty() {
+      return Ok(None);
+    }
+    fs::create_dir_all(&dest)
+      .with_context(|| format!("create {} for the worktree archive", dest.display()))?;
+    reconcile_patch(&dest, &patch)?;
+    Ok(Some(dest.join(TRACKED_PATCH_NAME)))
+  })
+  .await
+  .expect("archive preview task completes")
+}
+
 async fn archive_with_cap(
   wt_path: &Path,
   archive_dir: &Path,
@@ -243,20 +271,16 @@ fn reconcile_patch(dest: &Path, patch: &[u8]) -> anyhow::Result<()> {
   })
 }
 
-/// Copy the listed files into `dest` and keep the tracked diff as `tracked.patch`. Sizes are summed and checked
-/// against `cap_bytes` before the first write, so an over-cap archive writes nothing. `dest` is created only when
-/// a file is copied or the diff is not empty.
-fn copy_files(
+/// Each listed file with whether it is a symbolic link (copied as a link) or a regular file, and the archive's size
+/// with the patch. An entry that is neither, and a size over `cap_bytes`, keep the worktree.
+fn plan_files<'a>(
   wt: &Path,
-  listed: &[PathBuf],
-  patch: &[u8],
-  dest: &Path,
+  listed: &'a [PathBuf],
+  patch_len: usize,
   cap_bytes: u64,
-  thread_id: &str,
-) -> anyhow::Result<()> {
-  // Each planned entry is a relative path and whether it is a symbolic link (copied as a link) or a regular file.
-  let mut planned: Vec<(&PathBuf, bool)> = Vec::with_capacity(listed.len());
-  let mut total: u64 = patch.len() as u64;
+) -> anyhow::Result<(Vec<(&'a PathBuf, bool)>, u64)> {
+  let mut planned = Vec::with_capacity(listed.len());
+  let mut total = patch_len as u64;
   for relative in listed {
     let source = wt.join(relative);
     let meta = fs::symlink_metadata(&source)
@@ -277,6 +301,21 @@ fn copy_files(
       wt.display()
     );
   }
+  Ok((planned, total))
+}
+
+/// Copy the listed files into `dest` and keep the tracked diff as `tracked.patch`. Sizes are summed and checked
+/// against `cap_bytes` before the first write, so an over-cap archive writes nothing. `dest` is created only when
+/// a file is copied or the diff is not empty.
+fn copy_files(
+  wt: &Path,
+  listed: &[PathBuf],
+  patch: &[u8],
+  dest: &Path,
+  cap_bytes: u64,
+  thread_id: &str,
+) -> anyhow::Result<()> {
+  let (planned, total) = plan_files(wt, listed, patch.len(), cap_bytes)?;
   if listed.is_empty() && patch.is_empty() {
     return reconcile_patch(dest, patch);
   }

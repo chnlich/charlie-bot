@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::config::{ConfigSection, SectionModel};
+use charliebot_core::config::{CharlieBotConfig, ConfigSection, SectionModel};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 use charliebot_core::paths::PYVENV_CFG_NAME;
@@ -221,6 +221,12 @@ impl From<Marker> for String {
 
 fn enabled_by_default() -> bool {
   true
+}
+
+/// The days the `run_files` class keeps a closed session's run files, or `None` while the config does not run it.
+pub(crate) fn run_files_retention_days(cfg: &CharlieBotConfig) -> Option<u64> {
+  let class = cfg.section::<DiskSweepConfig>(NAME).classes.get(&ClassName::RunFiles)?;
+  class.enabled.then(|| class.days.or(ClassName::RunFiles.default_days())).flatten()
 }
 
 /// The registered `disk_sweep:` config section.

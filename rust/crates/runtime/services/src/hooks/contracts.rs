@@ -266,6 +266,9 @@ pub type WorktreeRemovalFn = crate::worktree_removal::WorktreeRemovalFn;
 /// The removal of one path in a closed session's storage, which the session runtime registers.
 pub type SessionPathRemovalFn = crate::session_path_removal::SessionPathRemovalFn;
 
+/// The days a closed session's run files last under `config`, or `None` while nothing removes them.
+pub type RunFilesRetentionFn = fn(&charliebot_core::config::CharlieBotConfig) -> Option<u64>;
+
 /// The context limits of one reading kind. `declared_window` is `None` when the reading carries the window itself;
 /// `compact_reserve` is `None` when the compaction point is unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

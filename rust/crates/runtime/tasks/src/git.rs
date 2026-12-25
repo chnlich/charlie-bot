@@ -43,7 +43,7 @@ pub use test_hooks::{
   GitRemoteTimeoutOverride, GitWriteTimeoutOverride, override_git_remote_attempt_timeouts,
   override_git_write_timeout, subprocess_git_remote_attempt_timeout, subprocess_git_write_timeout,
 };
-mod worktree_archive;
+pub(crate) mod worktree_archive;
 
 /// Timeout for worktree creation and other write-class git subprocesses.
 #[cfg(not(feature = "test-hooks"))]

@@ -21,6 +21,7 @@ use crate::{
 /// for a task whose `handler` names it.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(config::section())?;
+  registry.run_files_retention(config::run_files_retention_days)?;
   registry.scheduled_handler("disk_sweep", run_handler)
 }
 

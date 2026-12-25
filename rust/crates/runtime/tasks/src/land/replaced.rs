@@ -1,7 +1,7 @@
 //! The verdict of a commit's check that GitHub replaced before the check started.
 //!
-//! A push that arrives while an older push of the same workflow still waits for a runner replaces that older run: GitHub
-//! cancels it before any job starts. A person may cancel a run as well. Such a run holds no verdict of its commit, so
+//! GitHub cancels a push run before any job starts when a concurrency group that keeps one pending run takes a newer
+//! push, or when a `queue: max` group already holds 100 pending runs. A person may cancel a run as well. Such a run holds no verdict of its commit, so
 //! the verdict of its check comes from the later commits of main (`settle`). The walk reads them oldest first and stops
 //! at the first one that holds a push run of the check which no replacement cancelled: that run is the verdict, and the
 //! walk waits on it while it has not concluded. A later commit with no push run of the check, such as one whose
@@ -286,5 +286,13 @@ mod tests {
       panic!("the verdict waits on the run of c2");
     };
     assert_eq!(commit, "c2");
+  }
+
+  /// A push run that waits for its turn in a `queue: max` group has no conclusion: it is pending, not replaced.
+  #[test]
+  fn a_queued_push_run_is_pending_and_not_replaced() {
+    let waiting = [run(CHECK, "push", 1, None, None)];
+    assert!(expectation().replaced_on_main(&waiting).is_empty());
+    assert!(!expectation().pending_on_main(&waiting).is_empty());
   }
 }

@@ -779,8 +779,12 @@ const STATUS_JOBS: [&str; 1] = ["screenshots-status"];
 
 /// The dependency jobs of the required aggregates: no required check names them, because each aggregate merges or
 /// gates on their results and fails unless they succeeded (see the tests below).
-const DEPENDENCY_JOBS: [&str; 3] =
-  ["rust-integration-shard", "node-integration-selected", "node-integration-support"];
+const DEPENDENCY_JOBS: [&str; 4] = [
+  "rust-integration-build",
+  "rust-integration-shard",
+  "node-integration-selected",
+  "node-integration-support",
+];
 
 /// The jobs that neither gate reads: `contract-check` holds `improve/*` pull request bodies to their `## Evidence`
 /// section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
@@ -858,7 +862,13 @@ fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one
   let doc: serde_yaml::Value =
     serde_yaml::from_str(&content).expect("the integration workflow parses");
   let job = &doc["jobs"]["rust-integration"];
-  assert_eq!(job["needs"].as_str(), Some("rust-integration-shard"));
+  let needs: Vec<&str> = job["needs"]
+    .as_sequence()
+    .expect("rust-integration needs is a list")
+    .iter()
+    .map(|need| need.as_str().expect("a needs entry is a job key"))
+    .collect();
+  assert_eq!(needs, ["rust-integration-build", "rust-integration-shard"]);
   let condition = job["if"].as_str().unwrap_or_default();
   assert!(condition.contains("always()"), "rust-integration has no always(): {condition}");
 }
@@ -883,7 +893,7 @@ fn the_required_node_job_waits_for_the_split_jobs_and_runs_after_a_failed_one() 
   assert!(condition.contains("always()"), "node-integration has no always(): {condition}");
 }
 
-/// The gate's dependency closure reads the real workflows: the required aggregates `need` the shard and split jobs, so
+/// The gate's dependency closure reads the real workflows: the required aggregates `need` the build, shard and split jobs, so
 /// a cancelled one is rerun for its aggregate; no other job is a dependency.
 #[test]
 fn the_gate_reads_the_needs_of_the_required_aggregates() {
@@ -903,6 +913,7 @@ fn the_gate_reads_the_needs_of_the_required_aggregates() {
   let expectation =
     Expectation::of(&required, &jobs).expect("the required checks run on landing events");
   for (check, dep) in [
+    ("rust-integration", "rust-integration-build"),
     ("rust-integration", "rust-integration-shard"),
     ("rust-integration", "rust-integration-shard (2)"),
     ("node-integration", "node-integration-selected"),

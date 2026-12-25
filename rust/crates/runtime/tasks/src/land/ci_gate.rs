@@ -362,8 +362,8 @@ where
 }
 
 /// The push jobs that have no check run because their run has not started them: a push run that
-/// waits for its turn in main's concurrency group, or that a newer push cancelled, before any of its
-/// jobs started. Only its workflow run shows such a job, so each job that the run's workflow file
+/// waits for its turn in a concurrency group of main's pushes, or that was cancelled (by GitHub or a person) before any
+/// of its jobs started. Only its workflow run shows such a job, so each job that the run's workflow file
 /// declares and that its check suite holds no check run of is a row with the run's own conclusion,
 /// `None` while it waits and `cancelled` once cancelled, and with the run's id and jobs URL. `replaced`
 /// reads a cancelled row as replaced. A waiting row has no conclusion, so the watch counts it as

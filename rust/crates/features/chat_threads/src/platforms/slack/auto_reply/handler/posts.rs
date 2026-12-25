@@ -64,3 +64,14 @@ pub(super) fn posted_in(run: &Run<'_>, channel: &str) -> usize {
     .filter(|posted| posted.as_str() == channel)
     .count()
 }
+
+/// Records the link of an interim sentence that this run posted.
+pub(super) fn note_interim(run: &Run<'_>, link: String) {
+  run.interims.lock().expect("the interim links are not poisoned").insert(link);
+}
+
+/// Whether the post at `ts` in `channel` is an interim sentence that this run posted.
+pub(super) fn is_run_interim(run: &Run<'_>, channel: &str, ts: &str) -> bool {
+  let link = charliebot_core::slack_permalink::message_link(channel, ts);
+  run.interims.lock().expect("the interim links are not poisoned").contains(&link)
+}

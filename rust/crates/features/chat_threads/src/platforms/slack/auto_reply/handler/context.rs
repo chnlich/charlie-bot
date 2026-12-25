@@ -3,12 +3,12 @@
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use anyhow::Result;
 use charliebot_services::FeatureContext;
 use serde_json::Value;
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 use super::super::pipeline::Pipeline;
 use super::super::ts::SlackTs;
@@ -27,6 +27,8 @@ pub(super) struct Run<'a> {
   pub(super) bot_user: OnceCell<Result<String, String>>,
   /// The channels of the automatic replies this run posted (`posts::note_posted`).
   pub(super) posted: Mutex<Vec<String>>,
+  /// The links of the interim sentences this run posted (`posts::note_interim`).
+  pub(super) interims: Mutex<HashSet<String>>,
   /// The search's trigger messages.
   pub(super) triggers: &'a [Value],
   /// The messages, each by channel and time, that the run has dealt with: a later trigger among them is left alone.

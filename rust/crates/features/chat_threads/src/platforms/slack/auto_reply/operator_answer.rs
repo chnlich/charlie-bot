@@ -39,7 +39,10 @@ pub async fn first_answer(
   direct: bool,
 ) -> Result<Option<(SlackTs, String)>> {
   let mut answers = Vec::new();
-  for (ts, text) in posts_after(slack, operator, burst, read, true, direct).await? {
+  for (ts, text) in
+    posts_after(slack, operator, burst, read, |post| names_asker(post, &burst.asker), direct)
+      .await?
+  {
     if !fixed_text::is_ai_reply(&text) {
       answers.push((ts, text));
     }
@@ -54,8 +57,18 @@ pub async fn answers_after(
   operator: &str,
   burst: &Burst,
   direct: bool,
+  is_own_interim: impl Fn(&Value) -> Result<bool>,
 ) -> Result<Vec<(SlackTs, String)>> {
-  posts_after(slack, operator, burst, burst, true, direct).await
+  // The interim sentence at channel level has no mention to pair it with the asker.
+  posts_after(
+    slack,
+    operator,
+    burst,
+    burst,
+    |post| Ok(names_asker(post, &burst.asker)? || is_own_interim(post)?),
+    direct,
+  )
+  .await
 }
 
 /// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week:
@@ -68,7 +81,7 @@ pub async fn operator_posts_after(
   burst: &Burst,
   direct: bool,
 ) -> Result<Vec<(SlackTs, String)>> {
-  posts_after(slack, operator, burst, burst, false, direct).await
+  posts_after(slack, operator, burst, burst, |_| Ok(true), direct).await
 }
 
 async fn posts_after(
@@ -76,7 +89,7 @@ async fn posts_after(
   operator: &str,
   burst: &Burst,
   read: &Burst,
-  paired_only: bool,
+  include_channel_post: impl Fn(&Value) -> Result<bool>,
   direct: bool,
 ) -> Result<Vec<(SlackTs, String)>> {
   let after = burst.last.ts;
@@ -85,7 +98,7 @@ async fn posts_after(
   match burst.place {
     BurstPlace::TopLevel => {
       for reply in slack.history(&burst.channel, after, until).await? {
-        if !paired_only || direct || names_asker(&reply, &burst.asker)? {
+        if direct || include_channel_post(&reply)? {
           replies.push(reply);
         }
       }

@@ -8,7 +8,8 @@ use charliebot_core::reply_to::{Kind as ReplyKind, Place, ReplyTo};
 use charliebot_services::draft::{NewDraft, Origin, SendOutcome};
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use serde_json::{Value, json};
-use tokio::time::{Duration, timeout};
+use tokio::sync::Notify;
+use tokio::time::{Duration, sleep};
 
 use super::super::burst::{MessageGone, WAIT_SECS};
 use super::super::burst_read::{self, Burst};
@@ -35,7 +36,12 @@ use crate::platforms::slack::config::NAME;
 /// The news a trigger's burst adds to the run, or None when the run leaves the burst alone. `known` is the session log as
 /// the run began; a record it holds is never lost, so a skip made on it is safe. What the run itself reads or writes is
 /// in `Run::handled`.
-pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Result<Option<String>> {
+pub async fn decide_trigger(
+  run: &Run<'_>,
+  known: &Log,
+  trigger: &Value,
+  news: &mut Vec<String>,
+) -> Result<Option<String>> {
   let trigger_ts = message::ts(trigger)?;
   if run.now.secs_since(trigger_ts) < WAIT_SECS || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS {
     return Ok(None);
@@ -80,7 +86,7 @@ pub async fn decide_trigger(run: &Run<'_>, known: &Log, trigger: &Value) -> Resu
   if let Some(record) = log.covering(&burst.channel, burst.last.ts) {
     return retry_unsent(run, &log, record, burst.last.ts).await;
   }
-  match decide_and_write(run, &log, &burst).await {
+  match decide_and_write(run, &log, &burst, news).await {
     Ok(line) => Ok(line),
     Err(error) => {
       if run.age_now(burst.last.ts)? >= NO_REPLY_ROW_AFTER_SECS {
@@ -165,7 +171,12 @@ fn covered_since(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<bool> {
   }))
 }
 
-async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<Option<String>> {
+async fn decide_and_write(
+  run: &Run<'_>,
+  before: &Log,
+  burst: &Burst,
+  news: &mut Vec<String>,
+) -> Result<Option<String>> {
   let slack = run.pipeline.slack();
   let place = place::of(&slack.channel(&burst.channel).await?)?;
   let direct = place::direct(place);
@@ -176,7 +187,7 @@ async fn decide_and_write(run: &Run<'_>, before: &Log, burst: &Burst) -> Result<
     return answered_row(run, burst, place).await.map(Some);
   }
   let language = fixed_text::language_of(&burst.text()?);
-  let Some(decided) = decide_with_interim(run, burst, place, language).await? else {
+  let Some(decided) = decide_with_interim(run, burst, place, language, news).await? else {
     bail!("the burst's last message {} is a bot's post", burst.last.ts);
   };
   let Decided { burst: read_again, decision } = decided;
@@ -213,28 +224,44 @@ async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst, direct: bool) -> R
   )
 }
 
-/// The decision of a burst. Within an hour of the burst's last message, the interim sentence goes out once when the
-/// decision is not ready by the interim time, and the decision is waited for in full.
+/// Post once while the decision is pending, as soon as the burst is 35 minutes old and the
+/// classifier calls for a reply to an internal sender. At one hour the window closes.
 async fn decide_with_interim(
   run: &Run<'_>,
   burst: &Burst,
   place: Place,
   language: Language,
+  news: &mut Vec<String>,
 ) -> Result<Option<Decided>> {
-  let pending = run.pipeline.decide(&burst.last, run.now, Timing::Live, place::direct(place));
+  let reply_due = Notify::new();
+  let pending = run.pipeline.decide_with_notice(
+    &burst.last,
+    run.now,
+    Timing::Live,
+    place::direct(place),
+    Some(&reply_due),
+  );
   tokio::pin!(pending);
   let age = run.age_now(burst.last.ts)?;
   if age >= SEND_WITHIN_SECS {
     return pending.await;
   }
   let wait = u64::try_from((INTERIM_AFTER_SECS - age).max(0))?;
-  match timeout(Duration::from_secs(wait), pending.as_mut()).await {
-    Ok(decided) => decided,
-    Err(_elapsed) => {
-      gate::post_interim(run, burst, place, language).await?;
-      pending.await
+  let due = async {
+    if wait > 0 {
+      sleep(Duration::from_secs(wait)).await;
     }
+    reply_due.notified().await;
+  };
+  tokio::select! {
+    biased;
+    decided = &mut pending => return decided,
+    () = due => {}
   }
+  if gate::post_interim(run, burst, place, language).await? {
+    news.push(format!("{} {}: interim sent", burst.channel, record_ts(burst)));
+  }
+  pending.await
 }
 
 /// Registers a decided burst's draft, then sends it by itself when the burst is under an hour old and its place allows

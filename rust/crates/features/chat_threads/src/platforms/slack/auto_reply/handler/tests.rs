@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -31,6 +31,7 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, OnceCell};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::super::burst_read;
@@ -89,6 +90,8 @@ struct Slack {
   counter: AtomicU64,
   /// The next post is accepted by Slack but answered with an error: a stop between the post and the log write.
   fail_next_post_response: AtomicBool,
+  fail_material_search: AtomicBool,
+  slow_audience: AtomicBool,
   /// The next conversation read is answered 429 with this many seconds of Retry-After.
   rate_limit_next_conversation_read: Mutex<Option<u64>>,
   /// Every conversation history and replies read is answered 429, with a wait too long for the run, while the flag is
@@ -271,6 +274,13 @@ async fn handle(
     let refused = json!({"ok": false, "error": "ratelimited"});
     return (StatusCode::TOO_MANY_REQUESTS, headers, Json(refused)).into_response();
   }
+  if method == "users.info" && slack.slow_audience.swap(false, Ordering::SeqCst) {
+    // Let an already due timer fire while the audience is still unknown.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+  }
   if method == "search.messages" {
     let text = query.get("query").map(String::as_str).unwrap_or_default();
     if slack.hold_material_search.load(Ordering::SeqCst) && is_material_query(text) {
@@ -279,6 +289,9 @@ async fn handle(
       // posts no interim sentence; the test then fails on its posts.
       let _posted =
         tokio::time::timeout(Duration::from_secs(5), slack.interim_posted.notified()).await;
+    }
+    if is_material_query(text) && slack.fail_material_search.swap(false, Ordering::SeqCst) {
+      return Json(json!({"ok": false, "error": "internal_error"})).into_response();
     }
     let injection = if is_material_query(text) {
       slack.during_decision.lock().expect("the slot is not poisoned").take()
@@ -351,6 +364,15 @@ impl Harness {
 
   /// A harness whose models answer as `script` says.
   async fn start_with(script: Script, places: Option<&[&str]>, bound: bool, slack: Slack) -> Self {
+    Self::start_responding(responder(script), places, bound, slack).await
+  }
+
+  async fn start_responding(
+    respond: Arc<charliebot_agents::test_scripted::Responder>,
+    places: Option<&[&str]>,
+    bound: bool,
+    slack: Slack,
+  ) -> Self {
     let session = slack.session.clone();
     let dir = tempfile::tempdir().expect("the test home exists");
     fs::write(dir.path().join("config.yaml"), config_yaml(places)).expect("the config writes");
@@ -372,7 +394,7 @@ impl Harness {
       .install_package("features.drafts", |hooks| charliebot_drafts::register(hooks, &drafts_tasks))
       .expect("the drafts package registers");
     let record = Arc::new(ScriptRecord::default());
-    register_scripted_types(&mut hooks, responder(script), Arc::clone(&record))
+    register_scripted_types(&mut hooks, respond, Arc::clone(&record))
       .expect("the scripted backend registers");
     hooks.config_section(config::section()).expect("the slack section registers");
     hooks
@@ -617,6 +639,7 @@ async fn an_emoji_before_the_interim_point_stops_the_interim_sentence() {
     bot_user: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
     triggers: &[],
+    interims: Default::default(),
     handled: Mutex::default(),
   };
   let reference = MessageRef {
@@ -957,12 +980,50 @@ async fn a_decision_over_35_minutes_posts_the_interim_sentence_once_and_then_the
   // that sentence, so the decision is still pending when the interim time comes, and the run never races the timer.
   let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(2101)])).await;
   harness.slack.hold_material_search.store(true, Ordering::SeqCst);
-  harness.run().await;
+  let news = harness.run().await;
+  let key = format!("{PUBLIC_CHANNEL} {}", ts_ago(2101));
+  assert_eq!(news, format!("{key}: interim sent\n{key}: sent"));
   let posted = harness.posted();
   assert_eq!(posted.len(), 2, "the interim sentence, then the answer");
   assert!(is_interim(&posted[0]));
   assert!(fixed_text::is_ai_reply(posted[1]["text"].as_str().expect("the post has text")));
   assert!(!is_interim(&posted[1]));
+}
+
+#[tokio::test]
+async fn another_bursts_earlier_interim_in_the_channel_does_not_stop_this_one() {
+  let slack = Slack::with_asks(vec![mention(2101)]);
+  // Posted when the burst under test was 2001 seconds old, so it was for another asker.
+  let other = fixed_text::marked(fixed_text::checking(Language::English), OPERATOR_NAME);
+  slack.world.lock().expect("the world is not poisoned").messages.push(operator_post(
+    PUBLIC_CHANNEL,
+    100,
+    &other,
+  ));
+  slack.hold_material_search.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  let posted = harness.posted();
+  assert_eq!(posted.len(), 2, "the interim sentence, then the answer");
+  assert!(is_interim(&posted[0]));
+}
+
+#[tokio::test]
+async fn two_askers_in_one_channel_each_get_the_interim_in_one_run() {
+  let second = "U_SECOND";
+  let public = place(Place::Open, PUBLIC_CHANNEL, Some("test-room"));
+  let text = format!("<@{OPERATOR}> where is the rollout plan?");
+  let ts = ts_ago(2102);
+  let ask_of_second =
+    (message(PUBLIC_CHANNEL, &ts, second, &text), search_match(&public, &ts, second, &text));
+  let mut slack = Slack::with_asks(vec![mention(2101), ask_of_second]);
+  let users = &mut slack.world.get_mut().expect("the world is not poisoned").users;
+  let colleague = users[COLLEAGUE].clone();
+  users.insert(second.to_string(), colleague);
+  slack.hold_material_search.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  let news = harness.run().await;
+  assert_eq!(harness.posted().iter().filter(|post| is_interim(post)).count(), 2, "{news}");
 }
 
 #[tokio::test]
@@ -2533,4 +2594,135 @@ async fn a_long_burst_that_slack_refuses_for_over_an_hour_gets_one_undecided_row
     3,
     "one refused burst read, and the seen pass's emoji check tries the open row's history once a run, refused too"
   );
+}
+
+async fn assert_silent_burst(slack: Slack, script: Script, expected: &str) {
+  slack.slow_audience.store(true, Ordering::SeqCst);
+  let harness = Harness::start_with(script, DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert!(harness.posted().is_empty());
+  let key = (PUBLIC_CHANNEL.to_string(), ts_ago(2101).parse().expect("the ts parses"));
+  let log = harness.log();
+  let record = record_of(&log, &key).expect("the skipped burst gets a row");
+  assert!(matches!(&record.outcome, Outcome::Skipped { reason } if reason == expected));
+}
+
+#[tokio::test]
+async fn an_external_asker_gets_no_interim() {
+  let mut slack = Slack::with_asks(vec![mention(2101)]);
+  slack
+    .world
+    .get_mut()
+    .expect("the world is not poisoned")
+    .users
+    .get_mut(COLLEAGUE)
+    .expect("the asker exists")["team_id"] = json!("T_OTHER");
+  assert_silent_burst(slack, Script::answering(true), "external").await;
+}
+
+#[tokio::test]
+async fn an_unknown_audience_gets_no_interim() {
+  let mut slack = Slack::with_asks(vec![mention(2101)]);
+  let channel = slack
+    .world
+    .get_mut()
+    .expect("the world is not poisoned")
+    .channels
+    .get_mut(PUBLIC_CHANNEL)
+    .expect("the channel exists");
+  channel.as_object_mut().expect("a channel object").remove("is_ext_shared");
+  assert_silent_burst(slack, Script::answering(true), "external").await;
+}
+
+#[tokio::test]
+async fn a_sensitive_message_gets_no_interim() {
+  assert_silent_burst(Slack::with_asks(vec![mention(2101)]), Script::sensitive(), "sensitive")
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_needing_no_reply_gets_no_interim() {
+  assert_silent_burst(Slack::with_asks(vec![mention(2101)]), Script::no_reply(), "no_reply").await;
+}
+
+#[tokio::test]
+async fn a_failed_classifier_leaves_no_post_or_record_and_the_next_run_answers() {
+  let first = AtomicBool::new(true);
+  let answer = responder(Script::answering(true));
+  let respond = Arc::new(move |call: &charliebot_agents::test_scripted::ScriptedCall| {
+    if first.swap(false, Ordering::SeqCst) {
+      anyhow::bail!("classifier unavailable");
+    }
+    answer(call)
+  });
+  let slack = Slack::with_asks(vec![mention(2101)]);
+  let harness = Harness::start_responding(respond, DEFAULT_PLACES, true, slack).await;
+  assert!(harness.run().await.is_empty());
+  assert!(harness.posted().is_empty());
+  let key = (PUBLIC_CHANNEL.to_string(), ts_ago(2101).parse().expect("the ts parses"));
+  assert!(record_of(&harness.log(), &key).is_none());
+  harness.run().await;
+  assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(2101)));
+}
+
+#[tokio::test]
+async fn a_failed_decision_reports_its_interim_and_the_retry_posts_only_the_answer() {
+  let slack = Slack::with_asks(vec![mention(2101)]);
+  slack.hold_material_search.store(true, Ordering::SeqCst);
+  slack.fail_material_search.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  let key = format!("{PUBLIC_CHANNEL} {}", ts_ago(2101));
+  assert_eq!(harness.run().await, format!("{key}: interim sent"));
+  assert_eq!(harness.run().await, format!("{key}: sent"));
+  let posts = harness.posted();
+  assert_eq!(posts.len(), 2);
+  assert!(is_interim(&posts[0]));
+  assert!(!is_interim(&posts[1]));
+}
+
+#[tokio::test]
+async fn reaching_an_hour_during_classification_stops_the_interim() {
+  let slack = Slack::with_asks(vec![mention(2101)]);
+  let first = AtomicBool::new(true);
+  let answer = responder(Script::answering(true));
+  let respond = Arc::new(move |call: &charliebot_agents::test_scripted::ScriptedCall| {
+    if first.swap(false, Ordering::SeqCst) {
+      // Advance between Slack reads so their own deadlines stay intact. The clock moves before
+      // advance yields. The fixture starts at 2100 whole seconds because its ts ends in .000100.
+      tokio::time::pause();
+      let _ =
+        futures_util::FutureExt::now_or_never(tokio::time::advance(Duration::from_secs(1500)));
+      tokio::time::resume();
+    }
+    answer(call)
+  });
+  let harness = Harness::start_responding(respond, DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+  assert!(!harness.posted().iter().any(is_interim));
+}
+
+#[tokio::test]
+async fn a_failed_audience_read_leaves_no_post_or_record_and_the_next_run_answers() {
+  let mut slack = Slack::with_asks(vec![mention(2101)]);
+  let user = slack
+    .world
+    .get_mut()
+    .expect("the world is not poisoned")
+    .users
+    .remove(COLLEAGUE)
+    .expect("the asker exists");
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  assert!(harness.run().await.is_empty());
+  assert!(harness.posted().is_empty());
+  assert_eq!(harness.log().records().count(), 0);
+  harness
+    .slack
+    .world
+    .lock()
+    .expect("the world is not poisoned")
+    .users
+    .insert(COLLEAGUE.into(), user);
+  harness.run().await;
+  assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(2101)));
 }

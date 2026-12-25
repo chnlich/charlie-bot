@@ -521,6 +521,7 @@ fn catalog_retry_acp_script(
   state_dir: &Path,
   fail_attempts: usize,
   catalog_on_failure: bool,
+  prompt_fail_attempts: usize,
 ) -> String {
   r#"#!/bin/sh
 set -u
@@ -551,6 +552,11 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
       ;;
     session/prompt)
+      printf '%s\n' "$line" >> "$STATE/prompts"
+      if [ "$attempt" -le PROMPT_FAIL_ATTEMPTS ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Bad Gateway"}}\n' "$id"
+        exit 1
+      fi
       printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"catalog-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"catalog retry succeeded"}}}}\n'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":2}}}\n' "$id"
       exit 0
@@ -559,6 +565,7 @@ while IFS= read -r line; do
 done
 "#
   .replace("STATE_DIR", &state_dir.display().to_string())
+  .replace("PROMPT_FAIL_ATTEMPTS", &prompt_fail_attempts.to_string())
   .replace("FAIL_ATTEMPTS", &fail_attempts.to_string())
   .replace("CATALOG_ON_FAILURE", if catalog_on_failure { "1" } else { "0" })
 }
@@ -573,7 +580,7 @@ async fn manager_catalog_retry_run(
   let stack = AcpStack::start(
     Arc::clone(&home),
     home.path().join("bin"),
-    &catalog_retry_acp_script(&state_dir, fail_attempts, catalog_on_failure),
+    &catalog_retry_acp_script(&state_dir, fail_attempts, catalog_on_failure, 0),
   )
   .await?;
   let session_id = "agy-catalog-manager".to_string();
@@ -645,6 +652,105 @@ async fn an_agy_manager_does_not_retry_a_model_refused_with_a_loaded_catalog() -
   Ok(())
 }
 
+/// A manager on a two-member pool, woken by a scheduled trigger, whose first `catalog_fails` processes fail the
+/// handshake on an unloaded model catalog and whose first `prompt_fails` processes answer the prompt with a Bad
+/// Gateway. A temporary failure records no member out, so the pool switches nothing and the turn reruns itself.
+async fn assert_pool_manager_reruns_a_trigger_wake(
+  catalog_fails: usize,
+  prompt_fails: usize,
+  error_text: &str,
+) -> anyhow::Result<()> {
+  const MODEL: &str = "synthetic-model-high";
+  const WAKE: &str = "synthetic trigger wake";
+  let failures = catalog_fails + prompt_fails;
+  let succeeds = failures <= 3;
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("catalog-retry-state");
+  fs::create_dir_all(&state_dir)?;
+  let pool = PoolConfig {
+    id: "pool-a".to_string(),
+    label: "Pool A".to_string(),
+    rule: PoolRule::Priority,
+    members: vec![
+      PoolMember { backend: AGY_OPTION_ID.to_string() },
+      PoolMember { backend: "agy-test-next".to_string() },
+    ],
+    visible: true,
+  };
+  let stack = AcpStack::start_with_backends(
+    Arc::clone(&home),
+    home.path().join("bin"),
+    &catalog_retry_acp_script(&state_dir, catalog_fails, false, prompt_fails)
+      .replace("gemini-3.8-flash-low", MODEL),
+    vec![agy_option_with_id(AGY_OPTION_ID, MODEL), agy_option_with_id("agy-test-next", MODEL)],
+    CallsConfig::from_iter([(CallClass::NewSession, CallTarget::Backend("pool-a".to_string()))]),
+    vec![pool],
+  )
+  .await?;
+  let session = "agy-pool-manager";
+  stack.create_session_with_backend(session, TaskProfile::Manager, None, "pool-a").await?;
+  stack
+    .dispatch
+    .admit_input(session, event_types::SCHEDULED_TRIGGER, WAKE, "system", json!({}))
+    .await?;
+  stack.dispatch.dispatch_pending(session).await?;
+  wait_until("pool manager turn to finish", || {
+    let runs = stack.features.store.list_run_records_sync(session)?;
+    Ok(runs.len() == 1 && runs.iter().all(|run| run.exit_code.is_some()))
+  })
+  .await?;
+
+  let events = chat_events(&stack.features.store, session)?;
+  let notices = events
+    .iter()
+    .filter(|event| {
+      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
+    })
+    .count();
+  assert_eq!(notices, failures.min(3));
+  let attempts = failures.min(3) + 1;
+  assert_eq!(fs::read_to_string(state_dir.join("process-count"))?.trim(), attempts.to_string());
+  let error = events.iter().find(|event| event["type"] == event_types::ASSISTANT_ERROR);
+  if succeeds {
+    assert!(error.is_none(), "{error:?}");
+  } else {
+    let content = error.context("the spent retries surface an error")?["content"].to_string();
+    assert!(content.contains(error_text), "{content}");
+    assert!(content.contains("automatic retries ran out"), "{content}");
+  }
+  if succeeds || prompt_fails > 0 {
+    let prompts = fs::read_to_string(state_dir.join("prompts"))?;
+    assert_eq!(prompts.lines().count(), attempts - catalog_fails.min(attempts));
+    assert!(prompts.lines().all(|prompt| prompt.contains(WAKE)), "{prompts}");
+  }
+  stack.queue.shutdown().await?;
+  Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_pool_manager_reruns_a_trigger_wake_after_a_catalog_failure() -> anyhow::Result<()> {
+  assert_pool_manager_reruns_a_trigger_wake(1, 0, "").await
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_pool_manager_reruns_a_trigger_wake_after_a_bad_gateway() -> anyhow::Result<()> {
+  assert_pool_manager_reruns_a_trigger_wake(0, 1, "").await
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_pool_manager_reports_spent_retries_of_a_catalog_failure() -> anyhow::Result<()> {
+  assert_pool_manager_reruns_a_trigger_wake(4, 0, "startup model catalog did not load").await
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn an_agy_pool_manager_reports_spent_retries_of_a_bad_gateway() -> anyhow::Result<()> {
+  assert_pool_manager_reruns_a_trigger_wake(0, 4, "Bad Gateway").await
+}
+
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn an_agy_worker_retries_an_unknown_model_after_empty_catalog_startup() -> anyhow::Result<()>
@@ -655,7 +761,7 @@ async fn an_agy_worker_retries_an_unknown_model_after_empty_catalog_startup() ->
   let stack = AcpStack::start(
     Arc::clone(&home),
     home.path().join("bin"),
-    &catalog_retry_acp_script(&state_dir, 1, false),
+    &catalog_retry_acp_script(&state_dir, 1, false, 0),
   )
   .await?;
   let session = "agy-catalog-worker";
@@ -704,7 +810,7 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
   let stack = AcpStack::start_with_backends(
     Arc::clone(&home),
     home.path().join("bin"),
-    &catalog_retry_acp_script(&state_dir, 1, false),
+    &catalog_retry_acp_script(&state_dir, 1, false, 0),
     vec![
       agy_option_with_id(first, "gemini-3.8-flash-low"),
       agy_option_with_id(second, "gemini-3.8-flash-low"),

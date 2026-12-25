@@ -626,6 +626,17 @@ impl TurnProcess<'_> {
     Ok(())
   }
 
+  /// Notes on a failed turn's error that the automatic or temporary retries ran out.
+  fn note_spent_retries(&self, message: String) -> String {
+    if self.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES
+      || self.temporary_retries == backend_retry::MAX_TEMPORARY_RETRIES
+    {
+      backend_retry::exhausted_message(&message)
+    } else {
+      message
+    }
+  }
+
   async fn flush_attempt_events(&mut self, attempt: &mut TurnAttemptRetry) -> anyhow::Result<()> {
     for event in std::mem::take(&mut attempt.held_api_error_events) {
       self.tracker.lock().expect("run timing mutex is not poisoned").on_event(&event);
@@ -1055,7 +1066,7 @@ pub(crate) async fn run_cc(
       tracing::info!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_launch_stopped");
     } else {
       tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_crashed");
-      error_msg = Some(error.to_string());
+      error_msg = Some(process.note_spent_retries(error.to_string()));
     }
   } else {
     exit_code = process.last_exit_code.unwrap_or(1);
@@ -1063,9 +1074,7 @@ pub(crate) async fn run_cc(
       let stderr = read_stderr_tail(&log_dir.join(STDERR_LOG_NAME)).await?;
       error_msg =
         charliebot_agents::runs::select_error_hint(&process.error_event_messages, &stderr);
-      if process.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
-        error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
-      }
+      error_msg = error_msg.map(|message| process.note_spent_retries(message));
       (error_msg, failure) =
         charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
     }
@@ -1610,9 +1619,7 @@ pub(crate) async fn resume_cc(
                 &survivor.turn.error_event_messages,
                 &relayed_stderr,
               );
-              if survivor.turn.automatic_retries == backend_retry::MAX_AUTOMATIC_RETRIES {
-                error_msg = error_msg.map(|message| backend_retry::exhausted_message(&message));
-              }
+              error_msg = error_msg.map(|message| survivor.turn.note_spent_retries(message));
               (error_msg, failure) =
                 charliebot_agents::policy_refusal::report_exit_error(error_msg, failure);
             }
@@ -1641,7 +1648,7 @@ pub(crate) async fn resume_cc(
             tracing::info!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_launch_stopped");
           } else {
             tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_crashed");
-            error_msg = Some(error.to_string());
+            error_msg = Some(survivor.turn.note_spent_retries(error.to_string()));
           }
         }
       }

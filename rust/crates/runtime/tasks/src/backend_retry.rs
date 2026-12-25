@@ -2,9 +2,10 @@
 //! is waited out through `AgentBackend::retry_after`; a temporary provider or gateway failure is retried after a short
 //! backoff. A manager turn waits out a stated reset in any pool, since its retry resumes the same native session. A
 //! worker run waits it out only when no other pool member can take the input, and otherwise fails over at once, so
-//! that a waiting run adds no requests to the limit that refused it. A temporary failure waits for neither caller when
-//! another pool member can take the input, and neither caller reruns an attempt that failed temporarily after it
-//! produced output.
+//! that a waiting run adds no requests to the limit that refused it. A worker run's temporary failure fails over at
+//! once when another pool member can take the input. A manager turn switches members only on a failure that records its
+//! member out, so it reruns any other temporary failure on the same backend, in a pool too. Neither caller reruns an
+//! attempt that failed temporarily after it produced output.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,13 +47,13 @@ pub(crate) fn waits(retries: usize, reset: Duration) -> bool {
 
 /// Whether a temporary failure of one attempt reruns the same input on the same backend. The bound must have room,
 /// the attempt must have produced no output (a reply or a tool call already reached the user or an external system, and
-/// a rerun would repeat it), and no other member of the run's pool may take the input.
+/// a rerun would repeat it), and the failure must not move the input to another member of the run's pool.
 pub(crate) fn retries_temporary_failure(
   retries: usize,
   produced_output: bool,
-  other_member: bool,
+  fails_over: bool,
 ) -> bool {
-  retries < MAX_TEMPORARY_RETRIES && !produced_output && !other_member
+  retries < MAX_TEMPORARY_RETRIES && !produced_output && !fails_over
 }
 
 /// Whether a stream event ends its attempt on a temporary provider or gateway failure. A present HTTP status decides
@@ -200,8 +201,11 @@ impl TurnAttemptRetry {
         Some(RetryCandidate { event: event.clone(), message, delay, temporary: false });
       return None;
     }
+    // The test the finish recorder's member switch applies: a temporary failure that records no member out switches
+    // nothing, so only a rerun here serves it.
+    let fails_over = self.has_other_member && classify_member_failure(&message, None).records_out();
     if is_temporary_failure(event, &message)
-      && retries_temporary_failure(temporary_retries, self.attempt_output, self.has_other_member)
+      && retries_temporary_failure(temporary_retries, self.attempt_output, fails_over)
     {
       self.candidate = Some(RetryCandidate {
         event: event.clone(),

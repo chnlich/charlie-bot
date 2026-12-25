@@ -325,7 +325,7 @@ record_not_visible() {
   local short=$1 view reason
   view="${2#*: }"
   reason="the session in $view is not on the live server, so no live capture shows the change;"
-  reason+=" confirm it from the screenshots its landing names"
+  reason+=" the session that wrote it looks at the live page or names its browser test"
   log "live view check: commit $short view $view not-visible: $reason"
   fail_commit "$short" "view $view not-visible: $reason"
 }

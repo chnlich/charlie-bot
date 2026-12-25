@@ -49,6 +49,11 @@ pub(crate) fn session_line(
   })
 }
 
+/// The name a Slack `<url|label>` link shows, escaped by the session line's rule with no cut.
+pub(crate) fn slack_link_name(name: &str) -> String {
+  link_name(LinkForm::Slack, name, usize::MAX)
+}
+
 /// The name a link shows, cut to `budget` characters; Slack's escapes are never split.
 fn link_name(form: LinkForm, name: &str, budget: usize) -> String {
   match form {

@@ -1329,6 +1329,31 @@ fn chunk_text_respects_the_limit_and_keeps_the_content() {
 }
 
 #[test]
+fn chunk_posted_keeps_a_link_whole_at_a_hard_cut() {
+  // The link straddles where a plain hard cut would fall; the cut moves before it instead.
+  let link = "<https://e.com|x>";
+  let text = format!("{}{}{}", "x".repeat(15), link, "y".repeat(10));
+  let chunks = chunk_posted(&text, 20);
+  assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 20), "{chunks:?}");
+  assert_eq!(chunks, ["x".repeat(15), link.to_string(), "y".repeat(10)]);
+  // A line with no token cuts exactly as `chunk_text` does.
+  let plain = format!("{}{}", "x".repeat(15), "y".repeat(30));
+  assert_eq!(chunk_posted(&plain, 20), chunk_text(&plain, 20));
+}
+
+#[test]
+fn chunk_posted_cuts_a_token_longer_than_the_limit() {
+  let source = "[&&&&](https://x)";
+  assert_eq!(chunk_posted(source, 20), [source]);
+  // No post may exceed the limit, so an over-limit token cuts like any text.
+  let link = format!("<{}|x>", "u".repeat(30));
+  let text = format!("{}{}", "x".repeat(15), link);
+  let chunks = chunk_posted(&text, 20);
+  assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 20), "{chunks:?}");
+  assert_eq!(chunks.concat(), text);
+}
+
+#[test]
 fn paragraph_units_keep_captured_newline_runs_with_their_paragraphs() {
   assert_eq!(paragraph_units("first\n\nsecond\n\n\nthird"), ["first\n\n", "second\n\n\n", "third"]);
 }

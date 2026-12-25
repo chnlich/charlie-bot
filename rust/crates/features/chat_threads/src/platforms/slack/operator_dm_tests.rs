@@ -174,6 +174,42 @@ async fn a_channel_thread_reply_goes_to_its_thread_and_leaves_the_listener_files
   assert_eq!(files(), before);
 }
 
+#[tokio::test]
+async fn a_channel_thread_reply_writes_a_markdown_link_in_slack_form() {
+  const THREAD_TS: &str = "1700000000.000050";
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  let session = home.thread_session("s-channel", THREAD_TS).await;
+  home.listen_thread(&session.id, THREAD_TS, Some(THREAD_TS)).await;
+  home.store_summon(&session.id, THREAD_TS, THREAD_TS, "U_ALLOWED").await;
+  api.set_thread_messages(vec![
+    json!({"user": "U_ALLOWED", "ts": THREAD_TS, "text": "<@U_BOT> summon"}),
+  ]);
+  let text = "see [the docs](https://example.com/x?a=1&b=2) for more";
+
+  let adapter: Arc<dyn ThreadAdapter> =
+    Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
+  thread_entry::post_reply_to_thread(
+    &adapter,
+    &home.handles,
+    &session.id,
+    text,
+    None,
+    Some("link-reply"),
+    None,
+    &[],
+    None,
+  )
+  .await
+  .expect("the thread reply posts");
+
+  assert_eq!(
+    api.posts()[0]["text"].as_str(),
+    Some("see <https://example.com/x?a=1&amp;b=2|the docs> for more")
+  );
+  assert_eq!(home.stored_event(&session.id, text)["content"].as_str(), Some(text));
+}
+
 /// A reply of session `s-dm` through the thread entry, as request `request_id`.
 async fn reply(
   dm: &SlackDm,

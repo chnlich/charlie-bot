@@ -53,8 +53,9 @@
 //!
 //! A view resolves on the live server when `check_view_resolves` passes it (`views`): a `/?session=<id>` or
 //! `/sessions/<id>/events` view when the server knows the session, or, with the `View (not-found):` marker, when it
-//! does not; any other view on a 2xx answer. The landing refuses a session view that does not resolve so. The switch
-//! refuses each view that does not resolve, before it captures that view.
+//! does not; any other view on a 2xx answer, or on the 403 of a page that the server keeps for the user. The landing
+//! refuses a session view that does not resolve so. The switch refuses each view that does not resolve, before it
+//! captures that view.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -781,11 +782,15 @@ mod tests {
   }
 
   #[test]
-  fn a_path_view_resolves_on_a_2xx_answer_only() {
-    check_view_resolves(&line("View: /plans"), &answers(200)).expect("a served page resolves");
-    let refusal =
-      check_view_resolves(&line("View: /plans"), &answers(404)).unwrap_err().to_string();
-    assert!(refusal.contains("GET /plans answered 404"), "{refusal}");
+  fn a_path_view_resolves_on_a_served_page_and_on_a_page_kept_for_the_user() {
+    for status in [200, 403] {
+      check_view_resolves(&line("View: /plans"), &answers(status)).expect("the page is there");
+    }
+    for status in [401, 404, 500] {
+      let refusal =
+        check_view_resolves(&line("View: /plans"), &answers(status)).unwrap_err().to_string();
+      assert!(refusal.contains(&format!("GET /plans answered {status}")), "{refusal}");
+    }
   }
 
   #[test]

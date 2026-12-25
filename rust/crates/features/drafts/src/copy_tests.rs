@@ -218,7 +218,7 @@ async fn click_in_a_copy(archive_source: bool) {
   std::fs::create_dir_all(page(&copy).parent().unwrap()).unwrap();
   std::fs::copy(page(&source), page(&copy)).unwrap();
   if archive_source {
-    let operator = CallerIdentity::Operator { session_id: None };
+    let operator = CallerIdentity::Operator;
     let evidence = CompletionEvidence::default();
     tasks.completion.archive_task(&source, "archive", &evidence, &operator, false).await.unwrap();
   }

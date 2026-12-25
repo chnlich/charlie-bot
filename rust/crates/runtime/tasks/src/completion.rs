@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use charliebot_core::event_types;
-use charliebot_core::run_token::RunTokenClaims;
+use charliebot_core::run_token::{RunTokenClaims, user_step_refusal};
 use charliebot_services::StartupStop;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
@@ -69,8 +69,8 @@ pub const TRIGGER_RETRY_CLOSING: &str = "The server did not run these inputs aga
 type DeliveryRunOutcomes = (HashMap<String, RunRecord>, HashMap<String, Option<String>>);
 const RESTORE_CHAIN_HOP_LIMIT: usize = 1000;
 
-/// The archive authority that `archive_task` decided: the operator's credentials, an agent caller with the task
-/// id its run token binds, or the server's TTL archive scanner.
+/// The archive authority that `archive_task` decided: the operator, an agent caller with the task id of its session, or
+/// the server's TTL archive scanner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ArchiveAuthority {
   Operator,
@@ -518,7 +518,8 @@ impl TaskCompletion {
   // ------------------------------------------------------------------
 
   /// Archive one task. An operator closes its subtree. An agent closes its own task through its active Run, or as a
-  /// manager archives a task of its subtree, or another task with `non_child`.
+  /// manager archives a task of its subtree, or another task with `non_child`. A session's call that names no run
+  /// closes other tasks only: its own close waits for the run that asked for it, and for the user.
   pub async fn archive_task(
     &self,
     session_id: &str,
@@ -532,7 +533,7 @@ impl TaskCompletion {
     }
     user_finished::require_own_task(session_id, evidence.user_finished, caller)?;
     match caller {
-      CallerIdentity::Operator { .. } => {
+      CallerIdentity::Operator => {
         if let Some(replay) = self.replay_close_request(session_id, request_id)? {
           return Ok(replay);
         }
@@ -553,8 +554,12 @@ impl TaskCompletion {
       CallerIdentity::Agent { claims } if claims.session_id == session_id => {
         self.archive_own_task(session_id, request_id, evidence, &claims.run_id).await
       }
-      CallerIdentity::Agent { claims } => {
-        self.archive_other_task(session_id, request_id, evidence, claims, non_child).await
+      CallerIdentity::Session { session_id: own } if own == session_id => {
+        Err(StoreError::forbidden(user_step_refusal("archiving a session outside its live run")))
+      }
+      CallerIdentity::Session { session_id: caller_task_id }
+      | CallerIdentity::Agent { claims: RunTokenClaims { session_id: caller_task_id, .. } } => {
+        self.archive_other_task(session_id, request_id, evidence, caller_task_id, non_child).await
       }
     }
   }
@@ -607,16 +612,16 @@ impl TaskCompletion {
     session_id: &str,
     request_id: &str,
     evidence: &CompletionEvidence,
-    claims: &RunTokenClaims,
+    caller_task_id: &str,
     non_child: bool,
   ) -> StoreResult<(usize, Value)> {
-    let caller_meta = self.store().load_task_meta(&claims.session_id).await?;
+    let caller_meta = self.store().load_task_meta(caller_task_id).await?;
     if caller_meta.profile != TaskProfile::Manager {
       return Err(StoreError::forbidden("only a manager can archive another task"));
     }
     let inside_subtree = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
-      let inside = self.store().task_below_caller(&claims.session_id, session_id)?;
+      let inside = self.store().task_below_caller(caller_task_id, session_id)?;
       guard.release().await?;
       inside
     };
@@ -629,7 +634,7 @@ impl TaskCompletion {
       return Ok(replay);
     }
     let summary = if evidence.summary.is_empty() {
-      format!("archived by {}", claims.session_id)
+      format!("archived by {caller_task_id}")
     } else {
       evidence.summary.clone()
     };
@@ -640,7 +645,7 @@ impl TaskCompletion {
         &summary,
         &evidence.result_refs,
         &evidence.run_ids,
-        &ArchiveAuthority::Agent { caller_task_id: claims.session_id.clone() },
+        &ArchiveAuthority::Agent { caller_task_id: caller_task_id.to_string() },
       )
       .await?;
     Ok((200, json!({"archived": archived})))
@@ -1323,12 +1328,13 @@ impl TaskCompletion {
     // The close report of an agent's cancel is deferred because the canceller is its recipient
     // (`deferred_delivery::close_report_is_deferred`). This check guarantees that, and runs again under the control
     // lock, where no reparent can move the target before the close fact is written.
-    let (actor, canceller, target_meta) = match caller {
-      CallerIdentity::Operator { .. } => (ACTOR_USER, None, None),
-      CallerIdentity::Agent { claims } => {
+    let canceller = caller.session_id();
+    let (actor, target_meta) = match canceller {
+      None => (ACTOR_USER, None),
+      Some(canceller) => {
         let target = self.store().load_task_meta(session_id).await?;
-        require_direct_child(&target, &claims.session_id)?;
-        (ACTOR_AGENT, Some(claims.session_id.as_str()), Some(target))
+        require_direct_child(&target, canceller)?;
+        (ACTOR_AGENT, Some(target))
       }
     };
     if request_id.is_empty() {
@@ -1354,9 +1360,9 @@ impl TaskCompletion {
       Some(parent_id) => Some(self.store().prime_aggregator(parent_id).await?),
       None => None,
     };
-    let bindings = match caller {
-      CallerIdentity::Operator { .. } => CronBindings::default(),
-      CallerIdentity::Agent { .. } => CronBindings::read(&self.features)?,
+    let bindings = match canceller {
+      None => CronBindings::default(),
+      Some(_) => CronBindings::read(&self.features)?,
     };
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
@@ -1693,8 +1699,8 @@ impl TaskCompletion {
     reason: &str,
     caller: &CallerIdentity,
   ) -> StoreResult<Value> {
-    if !caller.is_operator() {
-      return Err(StoreError::forbidden("task restore requires operator credentials"));
+    if let Some(refusal) = caller.user_step_refusal("restoring a task") {
+      return Err(StoreError::forbidden(refusal));
     }
     if request_id.is_empty() {
       return Err(StoreError::invalid("request_id is required for restore"));
@@ -1817,8 +1823,8 @@ impl TaskCompletion {
     note: &str,
     caller: &CallerIdentity,
   ) -> StoreResult<Value> {
-    if !caller.is_operator() {
-      return Err(StoreError::forbidden("acknowledging task input requires operator credentials"));
+    if let Some(refusal) = caller.user_step_refusal("acknowledging task input") {
+      return Err(StoreError::forbidden(refusal));
     }
     if request_id.is_empty() {
       return Err(StoreError::invalid("request_id is required for input acknowledgement"));

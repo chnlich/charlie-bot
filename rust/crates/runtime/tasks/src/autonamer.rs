@@ -13,6 +13,7 @@ use charliebot_agents::slot_selector::Choice;
 use charliebot_agents::{slot_environment, slot_failure};
 use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::event_types;
+use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::str_methods::take_chars;
 use charliebot_core::text_repr::type_name;
 use charliebot_services::backend::LaunchArgs;
@@ -191,7 +192,11 @@ async fn generate_name(
   let built =
     backend_types::build_backend(Arc::clone(&features.hooks), &choice.option, cfg, launch)?;
   let base_env = agent_environment::spawn_base_environment(features)?;
-  let env = slot_environment::with_slot_env(&base_env.values, &features.hooks, cfg, &choice.slot)?;
+  let mut env =
+    slot_environment::with_slot_env(&base_env.values, &features.hooks, cfg, &choice.slot)?;
+  // Some backends answer with their shell tools on. A `charliebot` command that such a call runs is then this
+  // session's, never the user's.
+  env.insert(SESSION_ID_ENV.to_string(), session_id.to_string());
   charliebot_agents::one_shot_text(
     built,
     &env,

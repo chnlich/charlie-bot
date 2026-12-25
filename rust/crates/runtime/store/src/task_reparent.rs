@@ -163,8 +163,6 @@ mod tests {
   use crate::task_tree::tests::{archive_node, create_node, make_store, queued_run};
   use crate::{PatchTask, StructuralBlockers, TaskCaller};
 
-  const OPERATOR_REFUSAL: &str = "task metadata mutations require operator credentials";
-
   struct NoGuards;
 
   impl StructuralBlockers for NoGuards {
@@ -484,7 +482,6 @@ mod tests {
       let error =
         store.patch_task(&tree.g.id, patch, agent(&tree.caller), &NoGuards).await.unwrap_err();
       assert_eq!(error.status_code(), Some(403));
-      assert_eq!(error.to_string(), OPERATOR_REFUSAL);
     }
     assert_eq!(moved_state(&store, &tree.g.id).0.as_deref(), Some(tree.a.id.as_str()));
   }

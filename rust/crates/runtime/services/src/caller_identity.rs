@@ -1,43 +1,59 @@
-//! The verified caller identity that structural routes resolve: an operator, or an agent bound to a verified run.
+//! Who sent a request: the user, a session's process with the access key, or an agent run with its token.
+//! `caller::resolve_caller` decides which one, and every route reads the answer here.
 
 use axum::response::Response;
 use charliebot_compat::responses;
-use charliebot_core::run_token::RunTokenClaims;
+use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_store::{Store, TaskCaller, control_events};
 
-/// The caller of a structural route: an operator or an agent bound to a verified run.
+/// The sender of one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerIdentity {
-  Operator { session_id: Option<String> },
+  /// The user: the browser, or a command that runs outside every session.
+  Operator,
+  /// A process that the server started for this session and that sent the access key. It has the rights of the
+  /// session's agent, and it names no run.
+  Session { session_id: String },
+  /// An agent run, named by its verified run token.
   Agent { claims: RunTokenClaims },
 }
 
 impl CallerIdentity {
-  /// Whether this caller is the operator.
+  /// Whether the user sent the request.
   pub fn is_operator(&self) -> bool {
-    matches!(self, Self::Operator { .. })
+    match self {
+      Self::Operator => true,
+      Self::Session { .. } | Self::Agent { .. } => false,
+    }
   }
 
-  /// The operator's caller-session header or the session bound by an agent's token.
+  /// The session whose rights the request has, or `None` for the user's own request.
   pub fn session_id(&self) -> Option<&str> {
     match self {
-      Self::Operator { session_id } => session_id.as_deref(),
+      Self::Operator => None,
+      Self::Session { session_id } => Some(session_id),
       Self::Agent { claims } => Some(&claims.session_id),
     }
   }
 
-  /// The verified run claims for an agent caller.
+  /// The run that the request's token names. A session's call with the access key names none.
   pub fn claims(&self) -> Option<&RunTokenClaims> {
     match self {
-      Self::Operator { .. } => None,
+      Self::Operator | Self::Session { .. } => None,
       Self::Agent { claims } => Some(claims),
     }
   }
 
-  /// The task owner a request from this caller creates a task as: an agent's verified session, or the operator.
+  /// The refusal of a step that is the user's alone, for the 403 of the route that owns the step. `None` when the user
+  /// sent the request. `step` opens the sentence (`run_token::user_step_refusal`).
+  pub fn user_step_refusal(&self, step: &str) -> Option<String> {
+    (!self.is_operator()).then(|| run_token::user_step_refusal(step))
+  }
+
+  /// The caller that the store judges a task create or change by.
   pub fn task_caller(&self) -> TaskCaller {
-    match self.claims() {
-      Some(claims) => TaskCaller::Agent { session_id: claims.session_id.clone() },
+    match self.session_id() {
+      Some(session_id) => TaskCaller::Agent { session_id: session_id.to_string() },
       None => TaskCaller::Operator,
     }
   }
@@ -49,6 +65,7 @@ impl CallerIdentity {
   /// posted twice. A channel reply adds the thread it resolves to (`thread_entry::repeat_key`), which `target`, the
   /// sending session there, does not name. The operator caller carries neither value, and the reply path picks its own id and creation
   /// time.
+  /// A session's call with the access key names no run, so it carries neither value either.
   #[allow(clippy::result_large_err)]
   pub fn reply_context(
     &self,

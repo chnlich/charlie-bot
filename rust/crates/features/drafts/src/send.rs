@@ -10,6 +10,7 @@ use std::sync::Arc;
 use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{ReplyTo, from_stored};
+use charliebot_core::run_token::user_step_refusal;
 use charliebot_html::draft_card::DraftLink;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{
@@ -67,9 +68,9 @@ pub async fn send_draft(
         (Verdict::Send, true)
       } else {
         if !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
-          return Err(DraftError::NotPermitted(format!(
-            "an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}"
-          )));
+          return Err(DraftError::NotPermitted(user_step_refusal(&format!(
+            "sending a draft whose body does not start with {AI_AUTO_REPLY_PREFIX}"
+          ))));
         }
         match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
           AnswerVerdict::Send => (Verdict::Send, false),
@@ -457,7 +458,7 @@ mod tests {
     assert_eq!(platform.answer_checks(), vec![Some(answered.to_string())]);
     assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 0);
 
-    let operator = CallerIdentity::Operator { session_id: None };
+    let operator = CallerIdentity::Operator;
     let click = send_draft(
       &features,
       &tasks.dispatch,
@@ -510,7 +511,7 @@ mod tests {
     let session = test_support::create_session(&features, "automatic-unknown").await;
     let draft_id = register(&features, &session, Some(reply_to())).await;
     let check = Fixed(Verdict::Send);
-    let operator = CallerIdentity::Operator { session_id: None };
+    let operator = CallerIdentity::Operator;
     let automatic =
       || send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check));
 

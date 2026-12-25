@@ -635,7 +635,7 @@ async fn an_operator_archive_is_immediate_and_the_next_poll_removes_the_place() 
     charliebot_tasks::listener_hold::reason(&home.features, "s1").unwrap().is_some(),
     "the ttl gate and worker delivery wait on this"
   );
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let evidence = CompletionEvidence {
     summary: String::new(),
     result_refs: Vec::new(),

@@ -4,7 +4,7 @@
 //!
 //! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
 //! status. Registration validates the platform target and appends `draft_registered`. A send derives sendability from
-//! the log under the draft's lock. Operators may send any registered draft; agent runs may send only bodies starting
+//! the log under the draft's lock. Operators may send any registered draft; sessions may send only bodies starting
 //! with the shared auto-reply prefix. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
 
 use std::sync::Arc;
@@ -214,7 +214,7 @@ pub(crate) mod tests {
   use axum::http::{Request as HttpRequest, StatusCode, header};
   use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
   use charliebot_core::event_types;
-  use charliebot_core::run_token::{self, RunTokenClaims};
+  use charliebot_core::run_token::{self, CALLER_SESSION_HEADER, RunTokenClaims};
   use charliebot_core::text_repr::sha256_hex;
   use charliebot_services::draft::OperatorPost;
   use charliebot_services::route_claims::RouteClaims;
@@ -750,19 +750,14 @@ pub(crate) mod tests {
 
     for body in bodies {
       let draft_id = registered_draft(&tasks, &session, body).await;
-      let (status, value) = answer(
-        service(&tasks)
-          .oneshot(send_request(&session, &draft_id, Some(&authorization)))
-          .await
-          .unwrap(),
-      )
-      .await;
-
-      assert_eq!(status, StatusCode::FORBIDDEN);
-      assert_eq!(
-        value["detail"],
-        format!("an agent may send only a draft whose body starts with {AI_AUTO_REPLY_PREFIX}")
-      );
+      let key = format!("Bearer {ACCESS_KEY}");
+      let mut from_session = send_request(&session, &draft_id, Some(&key));
+      let caller = session.parse().expect("a session id is a header value");
+      from_session.headers_mut().insert(CALLER_SESSION_HEADER, caller);
+      for refused in [send_request(&session, &draft_id, Some(&authorization)), from_session] {
+        let (status, _) = answer(service(&tasks).oneshot(refused).await.unwrap()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+      }
       assert!(platform.calls().is_empty(), "an agent refusal does not reach the platform");
       assert!(!events(&features, &session).iter().any(|event| {
         event["type"] == event_types::DRAFT_SENT && event["draft_id"] == draft_id

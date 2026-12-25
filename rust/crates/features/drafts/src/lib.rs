@@ -1,5 +1,5 @@
 //! `web/features/drafts` holds the card of a message or publication in the operator's name and the send route. An
-//! operator may send any registered draft; an agent run may send only a body starting with the shared auto-reply
+//! operator may send any registered draft; a session may send only a body starting with the shared auto-reply
 //! prefix. The program may also send a draft that has a `reply_to`, after the check its caller passes in. The package
 //! also holds the withdrawal of an unsent draft, the per-draft send lock and the four session events (`draft_registered`,
 //! `draft_sent`, `draft_failed`, `draft_withdrawn`).

@@ -175,7 +175,7 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 
 ## Task Reparent
 
-`charliebot session reparent --help` holds the move rules. A run token changes only `task_parent_id`: profiles, task
+`charliebot session reparent --help` holds the move rules. A session changes only `task_parent_id`: profiles, task
 records and rules stay with the operator, and the user alone sets the rules a session reads.
 
 ## Plan Registry

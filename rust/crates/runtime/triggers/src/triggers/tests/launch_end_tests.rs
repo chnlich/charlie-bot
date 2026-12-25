@@ -690,12 +690,7 @@ async fn closing_a_worker_reports_a_remote_cmd_end_that_failed() {
 
   let answer = tasks
     .completion
-    .cancel_task(
-      &worker_id,
-      "cancel-worker-remote-end",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker_id, "cancel-worker-remote-end", "stop", &CallerIdentity::Operator)
     .await
     .expect("the close answers, and names the process that may still run");
 
@@ -732,12 +727,7 @@ async fn closing_a_worker_reports_an_untimed_cmd_wrapper_that_stays_pending() {
 
   let answer = tasks
     .completion
-    .cancel_task(
-      &worker_id,
-      "cancel-worker-untimed",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker_id, "cancel-worker-untimed", "stop", &CallerIdentity::Operator)
     .await
     .expect("the close answers, and names the wrapper that stays pending");
 

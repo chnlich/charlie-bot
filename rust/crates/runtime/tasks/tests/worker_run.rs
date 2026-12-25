@@ -788,12 +788,7 @@ async fn a_late_failure_report_is_skipped_after_worker_cancellation() -> anyhow:
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Failed).await?;
   stack
     .completion
-    .cancel_task(
-      &worker.id,
-      "cancel-before-report",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker.id, "cancel-before-report", "stop", &CallerIdentity::Operator)
     .await?;
   let close_report_count = stack.child_reports(&manager.id)?.len();
 
@@ -822,12 +817,7 @@ async fn successful_work_on_a_closed_worker_does_not_register_a_review() -> anyh
   stack.record_terminal(&worker.id, "run-work", RunOutcomeKind::Success).await?;
   stack
     .completion
-    .cancel_task(
-      &worker.id,
-      "cancel-before-review",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker.id, "cancel-before-review", "stop", &CallerIdentity::Operator)
     .await?;
 
   stack.adapter.after_worker_run_for_test(&worker.id, "run-work", "success").await?;
@@ -4183,7 +4173,7 @@ async fn revision_run_on_quota(
   worker: &str,
   backend: &str,
 ) -> anyhow::Result<String> {
-  let operator = CallerIdentity::Operator { session_id: None };
+  let operator = CallerIdentity::Operator;
   stack
     .completion
     .restore_task(worker, &format!("revise-{worker}"), "review revision", &operator)
@@ -8818,12 +8808,7 @@ async fn a_cancel_of_a_worker_run_starts_no_continuation() -> anyhow::Result<()>
   guard.track_run(&worker.id, "run-work").await?;
   stack
     .completion
-    .cancel_task(
-      &worker.id,
-      "cancel-run-work",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker.id, "cancel-run-work", "stop", &CallerIdentity::Operator)
     .await?;
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Interrupted);
 

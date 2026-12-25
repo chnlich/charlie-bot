@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use charliebot_core::fsutil;
 
-use crate::sudo_request::SudoRecord;
+use crate::sudo_request::{SudoRecord, fingerprint};
 
 /// The directory name under the profile home.
 pub const DIR_NAME: &str = "host_auth_requests";
@@ -48,15 +48,21 @@ pub fn write(home: &Path, record: &SudoRecord) -> anyhow::Result<()> {
   Ok(())
 }
 
+/// The record that a file's bytes hold, with its fingerprint computed from the host, command and time limit in those
+/// bytes. Any process of this user can rewrite the file and leave the stored fingerprint as it was, so that one cannot
+/// show whether the command is still the one the page showed.
+fn parse(path: &Path, bytes: &[u8]) -> anyhow::Result<SudoRecord> {
+  let mut record: SudoRecord =
+    serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
+  record.sha256 = fingerprint(&record.host, &record.command, record.timeout_sec);
+  Ok(record)
+}
+
 /// The record of one request, or `None` when no file holds it.
 pub fn read(home: &Path, id: &str) -> anyhow::Result<Option<SudoRecord>> {
   let path = file_of(home, id);
   match fs::read(&path) {
-    Ok(bytes) => {
-      let record =
-        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
-      Ok(Some(record))
-    }
+    Ok(bytes) => Ok(Some(parse(&path, &bytes)?)),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
   }
@@ -79,8 +85,7 @@ pub fn list(home: &Path) -> anyhow::Result<Vec<SudoRecord>> {
       continue;
     }
     let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    records
-      .push(serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?);
+    records.push(parse(&path, &bytes)?);
   }
   Ok(records)
 }
@@ -102,7 +107,7 @@ mod tests {
   use time::OffsetDateTime;
 
   use super::*;
-  use crate::sudo_request::{Status, fingerprint, rfc3339};
+  use crate::sudo_request::{Status, rfc3339};
 
   fn record(id: &str) -> SudoRecord {
     let now = rfc3339(OffsetDateTime::now_utc());
@@ -111,7 +116,7 @@ mod tests {
       session_id: "s1".to_string(),
       host: "host-a".to_string(),
       command: "swapon --show".to_string(),
-      sha256: fingerprint("host-a", "swapon --show"),
+      sha256: fingerprint("host-a", "swapon --show", 300),
       reason: "r".to_string(),
       rollback: "r".to_string(),
       change_ticket: None,

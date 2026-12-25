@@ -1,5 +1,5 @@
 //! The list page and its operator routes: the page, the Done mark, the correction, and the removal of a rule. Each route
-//! answers the operator only; a run's token is refused, because the rule file and the message states are the operator's.
+//! answers the operator only; a session is refused, because the rule file and the message states are the operator's.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -30,7 +30,6 @@ use crate::paths::{self, RULE_REMOVE_PATH, RULES_PATH, SEEN_PATH};
 use crate::{BackendRuleModel, MessageKey, Outcome, derive, learn, page, rules};
 
 const TEMPLATE: &str = "slack_auto_reply.html";
-const OPERATOR_ONLY: &str = "the Slack auto-reply list is for the operator";
 
 /// The state of the list routes: the feature context, and the backend pool that the rule calls select from.
 #[derive(Clone)]
@@ -64,8 +63,9 @@ pub fn routes(features: &Arc<FeatureContext>, pool: &Arc<BackendPool>) -> Router
 /// The refusal for a caller that is not the operator, or `None` for the operator.
 fn refuse_unless_operator(headers: &HeaderMap, features: &FeatureContext) -> Option<Response> {
   match caller::resolve_caller(headers, features) {
-    Ok(caller) if caller.is_operator() => None,
-    Ok(_) => Some(responses::http_exception_with_detail(StatusCode::FORBIDDEN, OPERATOR_ONLY)),
+    Ok(caller) => caller
+      .user_step_refusal("opening or changing the Slack auto-reply list")
+      .map(|refusal| responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal)),
     Err(response) => Some(response),
   }
 }

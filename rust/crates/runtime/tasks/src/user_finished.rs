@@ -54,9 +54,7 @@ pub(crate) fn require_own_task(
   user_finished: bool,
   caller: &CallerIdentity,
 ) -> StoreResult<()> {
-  let own_task =
-    matches!(caller, CallerIdentity::Agent { claims } if claims.session_id == session_id);
-  if user_finished && !own_task {
+  if user_finished && caller.session_id() != Some(session_id) {
     return Err(StoreError::invalid(
       "--user-finished is valid only when a session archives itself",
     ));

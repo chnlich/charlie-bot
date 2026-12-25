@@ -681,7 +681,7 @@ async fn a_bound_session_refuses_its_own_archive_request_and_stays_open_to_the_u
   let Err(StoreError::Conflict(blockers)) = refused else { panic!("{refused:?}") };
   assert!(blockers.iter().any(|blocker| blocker.contains("'nightly-sweep'")), "{blockers:?}");
   h.end_run(&session.id, "run-1").await;
-  let user = CallerIdentity::Operator { session_id: None };
+  let user = CallerIdentity::Operator;
   h.completion
     .archive_task(&session.id, "user-archive", &evidence(), &user, false)
     .await
@@ -771,7 +771,7 @@ async fn an_agent_cancel_of_a_bound_child_manager_is_refused_and_the_other_cance
 
   let kept = h.create_manager("cancel-by-user", Some(&parent.id), Map::new()).await;
   h.bind("nightly-sweep", &kept.id);
-  let user = CallerIdentity::Operator { session_id: None };
+  let user = CallerIdentity::Operator;
   h.completion
     .cancel_task(&kept.id, "user-cancel", "done", &user)
     .await

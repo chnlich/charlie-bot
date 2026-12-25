@@ -167,7 +167,7 @@ where
       Ok(context) => context,
       Err(response) => return response,
     };
-  let agent_session = identity.claims().map(|claims| claims.session_id.clone());
+  let agent_session = identity.session_id().map(str::to_string);
   reply_response(post(session_id, text, thread, request_id, run_started_at, agent_session).await)
 }
 

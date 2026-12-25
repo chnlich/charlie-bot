@@ -104,13 +104,12 @@ async fn create_task(
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),
   };
   let requested_session = create.session_id.as_deref().filter(|value| !value.is_empty());
-  if let CallerIdentity::Agent { claims } = &caller
-    && let Err(response) =
-      agent_binding::authorize_create(&features, &claims.session_id, requested_session).await
+  if let Some(own) = caller.session_id()
+    && let Err(response) = agent_binding::authorize_create(&features, own, requested_session).await
   {
     return response;
   }
-  if !matches!(caller, CallerIdentity::Agent { .. })
+  if caller.is_operator()
     && let Some(session_id) = requested_session
   {
     match features.store.get_session(session_id).await {
@@ -140,14 +139,13 @@ async fn create_task(
     Ok(task) => task,
     Err(error) => return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error),
   };
-  if let CallerIdentity::Agent { claims } = &caller
+  if let Some(own) = caller.session_id()
     && requested_session.is_none()
   {
-    let session =
-      match agent_binding::create_bound_session(&features, &claims.session_id, &task).await {
-        Ok(session) => session,
-        Err(response) => return response,
-      };
+    let session = match agent_binding::create_bound_session(&features, own, &task).await {
+      Ok(session) => session,
+      Err(response) => return response,
+    };
     body.insert("session_id".to_string(), Value::String(session.id));
   }
   if let Err(error) = loader::ensure_cron_dir(&cfg) {
@@ -205,11 +203,10 @@ async fn update_task(
   let stored = original.get("session_id").and_then(Value::as_str).filter(|value| !value.is_empty());
   let requested =
     update.session_id.as_ref().and_then(|value| value.as_deref()).filter(|value| !value.is_empty());
-  if let CallerIdentity::Agent { claims } = &caller
+  if let Some(own) = caller.session_id()
     && update.session_id.is_some()
     && stored != requested
-    && let Err(response) =
-      agent_binding::authorize_rebind(&features, &claims.session_id, stored, requested).await
+    && let Err(response) = agent_binding::authorize_rebind(&features, own, stored, requested).await
   {
     return response;
   }
@@ -227,12 +224,11 @@ async fn update_task(
     && let Some(session_id) = candidate_task.session_id.as_deref()
   {
     let request_id = format!("cron-enable:{}", Uuid::new_v4());
-    let sender = caller.claims().map(|claims| claims.session_id.as_str());
     if let Err(error) = route
       .0
       .tasks
       .dispatch
-      .restore_chain_for_caller(session_id, &request_id, sender, "cron enable")
+      .restore_chain_for_caller(session_id, &request_id, caller.session_id(), "cron enable")
       .await
     {
       return restore_error(error);
@@ -274,9 +270,8 @@ async fn run_task(
   caller: CallerIdentity,
   Path(name): Path<String>,
 ) -> Response {
-  if let CallerIdentity::Agent { claims } = &caller
-    && let Err(response) =
-      agent_binding::authorize_run_now(&features, &claims.session_id, &name).await
+  if let Some(own) = caller.session_id()
+    && let Err(response) = agent_binding::authorize_run_now(&features, own, &name).await
   {
     return response;
   }

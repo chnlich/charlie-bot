@@ -6,6 +6,7 @@
 use charliebot_core::config::HostAuthConfig;
 use charliebot_core::text_repr::sha256_hex;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use time::OffsetDateTime;
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
@@ -51,6 +52,7 @@ pub struct SudoRecord {
   pub session_id: String,
   pub host: String,
   pub command: String,
+  /// The record's `fingerprint`. `sudo_store` computes it at every read, so the value in the file decides nothing.
   pub sha256: String,
   pub reason: String,
   pub rollback: String,
@@ -96,9 +98,10 @@ pub fn new_id() -> String {
   format!("sr_{}", &hex[..12])
 }
 
-/// The integrity fingerprint of a request: `sha256(host + "\n" + command)`, lowercase hex.
-pub fn fingerprint(host: &str, command: &str) -> String {
-  sha256_hex(&format!("{host}\n{command}"))
+/// The fingerprint of what an approval runs: the SHA-256 of the JSON array `[host, command, timeout_sec]`, lowercase
+/// hex. The page sends back the one it showed, so every value that changes what runs belongs in it.
+pub fn fingerprint(host: &str, command: &str, timeout_sec: u64) -> String {
+  sha256_hex(&json!([host, command, timeout_sec]).to_string())
 }
 
 /// The RFC 3339 UTC text of an instant, as the records store it.
@@ -155,7 +158,7 @@ pub fn new_record(
   Ok(SudoRecord {
     id,
     session_id: request.session_id,
-    sha256: fingerprint(&request.host, &request.command),
+    sha256: fingerprint(&request.host, &request.command, timeout_sec),
     host: request.host,
     command: request.command,
     reason: request.reason,
@@ -224,7 +227,7 @@ mod tests {
     let record =
       new_record(request("host-a", "swapon --show"), &settings(&["host-a"], &[]), now(), new_id())
         .unwrap();
-    assert_eq!(record.sha256, sha256_hex("host-a\nswapon --show"));
+    assert_eq!(record.sha256, sha256_hex(r#"["host-a","swapon --show",300]"#));
     assert_eq!(record.timeout_sec, SUDO_DEFAULT_TIMEOUT_SEC);
     assert_eq!(record.status, Status::Pending);
     assert!(record.expires_at.is_none());

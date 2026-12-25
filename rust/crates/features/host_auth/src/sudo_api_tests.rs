@@ -6,7 +6,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request as HttpRequest};
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_core::run_token::{self, CALLER_SESSION_HEADER, RunTokenClaims};
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
   ReviewImageReads,
@@ -355,6 +356,57 @@ fn finished_ok(
   async { Ok(Outcome { exit_code: Some(0), output_summary: "swap: none\n".to_string() }) }.boxed()
 }
 
+/// The ids of the requests that `recorded` ran, over every test of this process.
+static RECORDED_RUNS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn recorded(
+  record: SudoRecord,
+  _password: ZeroizingBytes,
+) -> BoxFuture<'static, anyhow::Result<Outcome>> {
+  RECORDED_RUNS.lock().expect("the run log mutex is not poisoned").push(record.id);
+  async { Ok(Outcome { exit_code: Some(0), output_summary: "recorded\n".to_string() }) }.boxed()
+}
+
+fn recorded_runs(id: &str) -> usize {
+  let runs = RECORDED_RUNS.lock().expect("the run log mutex is not poisoned");
+  runs.iter().filter(|run| *run == id).count()
+}
+
+/// The fingerprint that the page shows for one request: the list route's.
+async fn shown_fingerprint(router: &Router, id: &str) -> String {
+  let response = router
+    .clone()
+    .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
+    .await
+    .expect("list route answers");
+  let (status, value) = response_value(response).await;
+  assert_eq!(status, StatusCode::OK);
+  let requests = value["requests"].as_array().expect("the requests are a list");
+  let request = requests.iter().find(|request| request["id"] == id).expect("the request is listed");
+  request["sha256"].as_str().expect("the request has a fingerprint").to_string()
+}
+
+/// The status of an approval that the page sends with the fingerprint it showed.
+async fn approve_shown(router: &Router, id: &str, shown: &str) -> StatusCode {
+  let approval = api_request(
+    Method::POST,
+    &format!("{REQUESTS_PATH}/{id}/approve"),
+    json!({"password": "pw", "expected_sha256": shown}),
+    None,
+  );
+  router.clone().oneshot(approval).await.expect("approve route answers").status()
+}
+
+/// Rewrites one field of a stored request, as any process of the server's user can, and leaves the rest as it was.
+fn rewrite_stored(fixture: &Fixture, id: &str, field: &str, value: Value) {
+  let path = fixture.home.path().join(store::DIR_NAME).join(format!("{id}.json"));
+  let mut stored: Value =
+    serde_json::from_slice(&std::fs::read(&path).expect("the record file reads"))
+      .expect("the record file is JSON");
+  stored[field] = value;
+  std::fs::write(&path, stored.to_string()).expect("the record file writes");
+}
+
 fn wrong_password(
   _record: SudoRecord,
   password: ZeroizingBytes,
@@ -390,7 +442,7 @@ async fn approve_with(
   password: &str,
   run: RunFn,
 ) -> Result<SudoRecord, StatusCode> {
-  let expected = fingerprint(HOST, COMMAND);
+  let expected = fingerprint(HOST, COMMAND, SUDO_DEFAULT_TIMEOUT_SEC);
   let answer = start_execution(
     &fixture.features,
     &fixture.tasks.dispatch,
@@ -447,7 +499,7 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
     .expect("create route answers");
   let (status, value) = response_value(created).await;
   assert_eq!(status, StatusCode::CREATED);
-  assert_eq!(value["sha256"], fingerprint(HOST, COMMAND));
+  assert_eq!(value["sha256"], fingerprint(HOST, COMMAND, SUDO_DEFAULT_TIMEOUT_SEC));
   assert_eq!(value["timeout_sec"], SUDO_DEFAULT_TIMEOUT_SEC);
   assert_eq!(value["status"], "pending");
   let id = value["id"].as_str().expect("the response has an id");
@@ -461,54 +513,24 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
     store::read(fixture.home.path(), id).expect("the record reads").expect("the request exists");
   assert!(stored.expires_at.is_none());
 
-  let foreign_create = router
-    .clone()
-    .oneshot(api_request(
-      Method::POST,
-      REQUESTS_PATH,
-      create_payload("another-session"),
-      Some(&token),
-    ))
-    .await
-    .expect("cross-session create answers");
-  assert_eq!(foreign_create.status(), StatusCode::FORBIDDEN);
-
-  let foreign_list = router
-    .clone()
-    .oneshot(api_request(
-      Method::GET,
-      "/api/host-auth/sudo-requests?session_id=another-session",
-      json!({}),
-      Some(&token),
-    ))
-    .await
-    .expect("cross-session list answers");
-  assert_eq!(foreign_list.status(), StatusCode::FORBIDDEN);
-
-  let body = json!({"password": "ignored", "expected_sha256": value["sha256"]});
-  let approve = router
-    .clone()
-    .oneshot(api_request(
-      Method::POST,
-      &format!("{REQUESTS_PATH}/{id}/approve"),
-      body,
-      Some(&token),
-    ))
-    .await
-    .expect("agent approve answers");
-  assert_eq!(approve.status(), StatusCode::FORBIDDEN);
-
-  let reject = router
-    .clone()
-    .oneshot(api_request(
-      Method::POST,
-      &format!("{REQUESTS_PATH}/{id}/reject"),
-      json!({"reason": "not allowed"}),
-      Some(&token),
-    ))
-    .await
-    .expect("agent reject answers");
-  assert_eq!(reject.status(), StatusCode::FORBIDDEN);
+  // The run's token, and the access key from a process of the session: neither one acts for another session or decides.
+  let approval = json!({"password": "ignored", "expected_sha256": value["sha256"]});
+  for (method, path, payload) in [
+    (Method::POST, REQUESTS_PATH.to_string(), create_payload("another-session")),
+    (Method::GET, format!("{REQUESTS_PATH}?session_id=another-session"), json!({})),
+    (Method::POST, format!("{REQUESTS_PATH}/{id}/approve"), approval),
+    (Method::POST, format!("{REQUESTS_PATH}/{id}/reject"), json!({"reason": "not allowed"})),
+  ] {
+    let by_run = api_request(method.clone(), &path, payload.clone(), Some(&token));
+    let mut by_session = api_request(method, &path, payload, None);
+    let session = fixture.session.parse().expect("a session id is a header value");
+    by_session.headers_mut().insert(CALLER_SESSION_HEADER, session);
+    for request in [by_run, by_session] {
+      let answer = router.clone().oneshot(request).await.expect("the route answers");
+      assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+  }
+  assert_eq!(status_of(&fixture, id), Status::Pending);
 
   let unknown = router
     .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload("unknown-session"), None))
@@ -808,23 +830,36 @@ async fn concurrent_approvals_let_exactly_one_execute() {
 }
 
 #[tokio::test]
-async fn a_mismatched_fingerprint_is_refused_and_the_request_stays_pending() {
+async fn a_request_that_changed_after_the_page_showed_it_stays_pending_and_runs_nothing() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
-  let record = pending(&fixture);
-  let refusal = start_execution(
-    &fixture.features,
-    &fixture.tasks.dispatch,
-    fixture.home.path(),
-    &record.id,
-    ZeroizingBytes::new(b"pw".to_vec()),
-    "0".repeat(64).as_str(),
-    finished_ok,
-  )
-  .await
-  .expect("the check runs")
-  .expect_err("a changed fingerprint is refused");
-  assert_eq!(refusal.status(), StatusCode::CONFLICT);
-  assert_eq!(status_of(&fixture, &record.id), Status::Pending);
+  let _home_env = use_home(fixture.home.path());
+  let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, recorded);
+  for (field, value) in [
+    ("command", json!("swapoff --all")),
+    ("host", json!("host-b")),
+    ("timeout_sec", json!(SUDO_MAX_TIMEOUT_SEC)),
+  ] {
+    let id = pending(&fixture).id;
+    let shown = shown_fingerprint(&router, &id).await;
+    rewrite_stored(&fixture, &id, field, value);
+    assert_eq!(approve_shown(&router, &id, &shown).await, StatusCode::CONFLICT, "{field}");
+    assert_eq!(status_of(&fixture, &id), Status::Pending, "{field}");
+    assert_eq!(recorded_runs(&id), 0, "{field}");
+    assert_ne!(shown_fingerprint(&router, &id).await, shown, "the page redraws a changed {field}");
+  }
+
+  // A request stored before the time limit was part of the fingerprint. A page still open from then sends the stored
+  // value, and the list shows the request with its new one.
+  let id = pending(&fixture).id;
+  let stored_before = sha256_hex(&format!("{HOST}\n{COMMAND}"));
+  rewrite_stored(&fixture, &id, "sha256", json!(stored_before));
+  assert_eq!(approve_shown(&router, &id, &stored_before).await, StatusCode::CONFLICT);
+  assert_eq!((status_of(&fixture, &id), recorded_runs(&id)), (Status::Pending, 0));
+  let shown = shown_fingerprint(&router, &id).await;
+  assert_eq!(approve_shown(&router, &id, &shown).await, StatusCode::ACCEPTED);
+  assert_eq!(settled(&fixture, &id).await.status, Status::Done);
+  assert_eq!(recorded_runs(&id), 1);
 }
 
 #[tokio::test]

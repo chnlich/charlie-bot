@@ -2509,7 +2509,7 @@ async fn seed_pending_report(
       session_id,
       "reopen-pending-report",
       "the restart reopens the node",
-      &CallerIdentity::Operator { session_id: None },
+      &CallerIdentity::Operator,
     )
     .await?;
   Ok(())
@@ -3622,12 +3622,7 @@ async fn recovery_reopened_task_reproves_landing() -> anyhow::Result<()> {
   stack.close(&worker.id, "close-1").await?;
   stack
     .completion
-    .restore_task(
-      &worker.id,
-      "reopen-1",
-      "recheck the delivery",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&worker.id, "reopen-1", "recheck the delivery", &CallerIdentity::Operator)
     .await?;
   assert_eq!(stack.store().task_state(&worker.id)?, "open");
 
@@ -6064,12 +6059,7 @@ async fn a_reopened_child_stays_open_across_restarts() -> anyhow::Result<()> {
   assert_eq!(stack.store().task_state(&child)?, "cancelled");
   stack
     .completion
-    .restore_task(
-      &child,
-      "reopen-1",
-      "operator retry",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&child, "reopen-1", "operator retry", &CallerIdentity::Operator)
     .await?;
   assert_eq!(stack.store().task_state(&child)?, "open");
 
@@ -7205,12 +7195,7 @@ async fn boot_replay_does_not_repeat_a_close_voided_by_user_reopen() -> anyhow::
 
   stack
     .completion
-    .restore_task(
-      &manager.id,
-      "reopen-owner",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&manager.id, "reopen-owner", "sidebar unarchive", &CallerIdentity::Operator)
     .await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "open");
   let closes_before_boot = closes_of(&stack, &manager.id)?;
@@ -7257,12 +7242,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
 
   let restored = stack
     .completion
-    .restore_task(
-      &manager.id,
-      "reopen-owner",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&manager.id, "reopen-owner", "sidebar unarchive", &CallerIdentity::Operator)
     .await?;
   assert_eq!(
     restored["restored"].as_array().map(Vec::len),
@@ -7279,12 +7259,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
 
   let restored = stack
     .completion
-    .restore_task(
-      &manager.id,
-      "reopen-again",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&manager.id, "reopen-again", "sidebar unarchive", &CallerIdentity::Operator)
     .await?;
   assert_eq!(
     restored["restored"].as_array().map(Vec::len),
@@ -7303,12 +7278,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   assert_state_in_every_reader(&boot, &manager.id, "open")?;
   let restored_again = boot
     .completion
-    .restore_task(
-      &manager.id,
-      "reopen-third",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&manager.id, "reopen-third", "sidebar unarchive", &CallerIdentity::Operator)
     .await?;
   assert_eq!(restored_again["restored"], json!([]), "an open session has nothing to reopen");
 
@@ -7385,7 +7355,7 @@ async fn boot_replay_holds_a_close_while_a_queued_later_manager_turn_waits() -> 
 
 /// Reopens `session_id` the way the user's reopen records it: an operator restore with the Slack mention's request id.
 async fn reopen_by_user(stack: &Stack, session_id: &str, request_id: &str) -> anyhow::Result<()> {
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   stack
     .completion
     .restore_task(session_id, request_id, "the user reopened the task", &caller)

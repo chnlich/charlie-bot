@@ -1,6 +1,6 @@
 //! The reopen rule of `charliebot session send`: a running manager's message reopens an archived manager session below
 //! it, with its conversation, and never reopens a session that the user archived or one outside the sender's subtree.
-//! The cron routes that restore a bound session for a run-token caller apply the same rule, through
+//! The cron routes that restore a bound session for a calling session apply the same rule, through
 //! `restore_chain_for_caller`.
 //!
 //! `Dispatcher::admit_session_message` runs `check_session_reopen` under the control lock, before the admission restores
@@ -144,9 +144,9 @@ impl Dispatcher {
   }
 
   /// Restore the archived chain of `session_id` for a cron route that enables or runs a task bound to it. `sender` is the
-  /// calling session of a run-token caller, or None for the operator. The operator's restore records the user as the
-  /// actor. A run-token caller's restore records the sender, and an archived target goes through `check_session_reopen`
-  /// first, as a `session send` from the sender would.
+  /// calling session, or None for the operator. The operator's restore records the user as the actor. A session's restore
+  /// records the sender, and an archived target goes through `check_session_reopen` first, as a `session send` from the
+  /// sender would.
   pub async fn restore_chain_for_caller(
     &self,
     session_id: &str,

@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use charliebot_core::int_text;
 use charliebot_core::proc_status;
 use charliebot_core::process_signal;
-use charliebot_core::run_token::SESSION_ID_ENV;
+use charliebot_core::run_token::{RUN_TOKEN_ENV, SESSION_ID_ENV};
 use charliebot_core::text_repr::{STARLETTE_JSON, is_truthy, json_dumps};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
@@ -109,11 +109,7 @@ pub(super) fn filtered_env(
   let replace_term = matches!(term, TermEnv::Replace);
   let mut env = source
     .into_iter()
-    .filter(|(key, _)| {
-      key != OsStr::new(SESSION_ID_ENV)
-        && key != OsStr::new("TMUX")
-        && (!replace_term || key != OsStr::new("TERM"))
-    })
+    .filter(|(key, _)| key != OsStr::new("TMUX") && (!replace_term || key != OsStr::new("TERM")))
     .collect::<Vec<_>>();
   if replace_term {
     env.push((OsString::from("TERM"), OsString::from(PTY_CLIENT_TERM)));
@@ -193,7 +189,13 @@ pub(super) async fn start_tmux_session(
   command_argv: &[&str],
   grid: Grid,
 ) -> Result<(), String> {
-  let mut args = vec![
+  // A tmux server gives every pane the environment of the process that started it, and an agent's process can have
+  // started this one. The user's shell names no session, or the server would take the user's commands for that agent's.
+  let mut args = Vec::new();
+  for variable in [SESSION_ID_ENV, RUN_TOKEN_ENV] {
+    args.extend(["set-environment", "-g", "-u", variable, ";"].map(String::from));
+  }
+  args.extend([
     "new-session".to_string(),
     "-d".to_string(),
     "-s".to_string(),
@@ -204,7 +206,7 @@ pub(super) async fn start_tmux_session(
     grid.rows.to_string(),
     "-c".to_string(),
     cwd.display().to_string(),
-  ];
+  ]);
   args.extend(env_args.iter().cloned());
   args.extend(command_argv.iter().map(|arg| (*arg).to_string()));
   let (code, stderr) = run_tmux(&args).await?;

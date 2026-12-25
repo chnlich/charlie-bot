@@ -170,7 +170,7 @@ backends:
   async fn resolve_body(body: Value) -> (StatusCode, Value) {
     let (_home, handles) = context_with(CONFIG);
     let features = Arc::clone(&handles.features);
-    let caller = CallerIdentity::Operator { session_id: None };
+    let caller = CallerIdentity::Operator;
     answer(
       resolve(State(features), State(SessionRouteState(Arc::clone(&handles))), caller, Json(body))
         .await,
@@ -224,7 +224,7 @@ backends:
   async fn the_resolve_route_gets_a_login_directory_from_the_account_environment() {
     let (_home, handles) = context_with(ACCOUNT_CONFIG);
     let features = Arc::clone(&handles.features);
-    let caller = CallerIdentity::Operator { session_id: None };
+    let caller = CallerIdentity::Operator;
     let (status, body) = answer(
       resolve(
         State(features),

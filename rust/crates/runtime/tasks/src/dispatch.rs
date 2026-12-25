@@ -1210,20 +1210,17 @@ fn finished_worker_refusal(session_id: &str, task_state: &str) -> String {
 /// owns the format).
 pub use crate::task_input_prompt::child_report_text;
 
-/// Return the task input type assigned to a verified operator or agent caller.
+/// Return the task input type of a caller's words: the user's own, or a message from a session.
 pub fn input_event_type_for_caller(caller: &CallerIdentity) -> &'static str {
   match caller {
-    CallerIdentity::Operator { .. } => event_types::USER,
-    CallerIdentity::Agent { .. } => event_types::AGENT_MESSAGE,
+    CallerIdentity::Operator => event_types::USER,
+    CallerIdentity::Session { .. } | CallerIdentity::Agent { .. } => event_types::AGENT_MESSAGE,
   }
 }
 
 /// Return the source provenance for agent-relayed input, or no provenance for the operator.
 pub fn agent_provenance(caller: &CallerIdentity) -> (Option<String>, Option<String>) {
-  match caller {
-    CallerIdentity::Operator { .. } => (None, None),
-    CallerIdentity::Agent { claims } => (Some(claims.session_id.clone()), None),
-  }
+  (caller.session_id().map(str::to_string), None)
 }
 
 fn deduplicate_pending_inputs<E: AsRef<CompactValue>>(
@@ -1430,10 +1427,11 @@ mod tests {
 
   #[test]
   fn caller_input_type_and_provenance_follow_the_verified_identity() {
-    let operator = CallerIdentity::Operator { session_id: Some("synthetic-caller".to_string()) };
+    let operator = CallerIdentity::Operator;
     assert_eq!(input_event_type_for_caller(&operator), event_types::USER);
     assert_eq!(agent_provenance(&operator), (None, None));
 
+    let session = CallerIdentity::Session { session_id: "synthetic-agent".to_string() };
     let agent = CallerIdentity::Agent {
       claims: RunTokenClaims {
         session_id: "synthetic-agent".to_string(),
@@ -1441,8 +1439,10 @@ mod tests {
         agent: "synthetic-manager".to_string(),
       },
     };
-    assert_eq!(input_event_type_for_caller(&agent), event_types::AGENT_MESSAGE);
-    assert_eq!(agent_provenance(&agent), (Some("synthetic-agent".to_string()), None));
+    for caller in [session, agent] {
+      assert_eq!(input_event_type_for_caller(&caller), event_types::AGENT_MESSAGE);
+      assert_eq!(agent_provenance(&caller), (Some("synthetic-agent".to_string()), None));
+    }
   }
 
   #[tokio::test]

@@ -175,8 +175,10 @@ view_slug() {
 # capture_commit SHORT LINES: the PNG of each `View:` line's value at each window size, from the server on 127.0.0.1. A
 # View line the live server does not resolve as its marker says is refused before any picture of it is taken. A
 # `View (not-found):` line gets no picture, since the live server does not know its session. A capture that fails
-# leaves no PNG. Neither the resolve nor the page load carries CHARLIEBOT_RUN_TOKEN: a View route such as
-# `/slack-auto-reply` answers 403 to an agent's run token, and the operator's access key authenticates both calls.
+# leaves no PNG. The access key authenticates the resolve and the page load. Neither one carries CHARLIEBOT_RUN_TOKEN,
+# because the run may have ended. The resolve still names its session, so a page that the server keeps for the user,
+# such as `/slack-auto-reply`, answers it 403, and `screenshots resolve` takes that as a page that exists. The page load
+# is a browser's: it names no session, and it reads without writing to the server.
 capture_commit() {
   local short=$1 lines=$2 line view resolved size width height dir path err
   dir="$STAGE_DIR/$short"

@@ -9,8 +9,8 @@ use crate::completion_evidence::RUN_REF_PREFIX;
 use crate::handoff::HandoffSource;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, success_report_held};
 use crate::master_run;
-use crate::model_share;
 use crate::refused_turn;
+use crate::report_runs;
 use crate::spawner_backends;
 use anyhow::anyhow;
 use charliebot_agents::model_pool;
@@ -234,7 +234,7 @@ impl TaskExecutionAdapter {
       Some(summary) => summary.to_string(),
       None => self.worker_failure_summary(session_id, run).await?,
     };
-    let summary = model_share::with_model_lines(
+    let summary = report_runs::with_run_notes(
       &self.features.store,
       session_id,
       &summary,

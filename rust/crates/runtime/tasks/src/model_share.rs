@@ -9,95 +9,47 @@
 //! The line is advice to the lead, so nothing here fails a report: a log that cannot be read is logged, and the line
 //! says the share is unknown, or is left out when no notice was read.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::event_types;
 use charliebot_core::model_id::model_key;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
-use charliebot_store::{Store, run_logs};
+use charliebot_store::run_logs;
 use memchr::memmem::Finder;
 use serde_json::Value;
-
-use crate::completion_evidence::{CompletionEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX};
 
 /// First lines that a reader or a parser of a report relies on, so the model line follows them.
 const LEADING_MARKS: [&str; 3] = ["CONDITIONS:", "BLOCKED:", "RESULT:"];
 
-/// The summary of a close: `evidence`'s own, with its model lines when the close `reports` them.
-pub(crate) async fn close_summary(
-  store: &Store,
-  session_id: &str,
-  evidence: &CompletionEvidence,
-  reports: bool,
-) -> String {
-  if !reports {
-    return evidence.summary.clone();
-  }
-  with_model_lines(store, session_id, &evidence.summary, &evidence.result_refs, None).await
+/// One run log that a report covers. `label` names the run's kind in the line.
+pub(crate) struct RunLog {
+  pub(crate) label: &'static str,
+  pub(crate) run_id: String,
+  pub(crate) path: PathBuf,
 }
 
-/// `summary` with one model line for each run that `result_refs` or `deciding_run` names and whose log holds a
-/// substitute. A report whose runs have none comes back byte for byte.
+/// One model line for each of `logs` that names a substitute. Lines of several runs of one kind name their run.
 ///
-/// This reads whole run logs: call it once per report and outside the control lock.
-pub(crate) async fn with_model_lines(
-  store: &Store,
-  session_id: &str,
-  summary: &str,
-  result_refs: &[String],
-  deciding_run: Option<&RunRecord>,
-) -> String {
-  let mut run_ids: Vec<&str> = result_refs
+/// This reads whole run logs.
+pub(crate) fn model_lines(logs: &[RunLog]) -> Vec<String> {
+  let noted: Vec<(&RunLog, LogFacts)> =
+    logs.iter().filter_map(|log| Some((log, substitute_facts(&log.path)?))).collect();
+  noted
     .iter()
-    .filter_map(|reference| {
-      reference.strip_prefix(RUN_REF_PREFIX).or_else(|| reference.strip_prefix(REVIEW_REF_PREFIX))
-    })
-    .collect();
-  run_ids.extend(deciding_run.map(|run| run.id.as_str()));
-  let mut seen = HashSet::new();
-  let mut logs = Vec::new();
-  for run_id in run_ids.into_iter().filter(|run_id| seen.insert(*run_id)) {
-    let kind = match store.read_run_sync(session_id, run_id) {
-      Ok(Some(run)) => run.kind,
-      Ok(None) => continue,
-      Err(error) => {
-        tracing::warn!(target: "charliebot_tasks", session_id, run_id, error = %error, "model_share_run_unread");
-        continue;
+    .map(|(log, facts)| {
+      let same_kind = noted.iter().filter(|(other, _)| other.label == log.label).count();
+      if same_kind > 1 {
+        facts.line(&format!("{} {}", log.label, log.run_id))
+      } else {
+        facts.line(log.label)
       }
-    };
-    let label = match kind {
-      RunKind::Work => "work run",
-      RunKind::Review => "review run",
-      RunKind::ConditionsCheck => "conditions check run",
-      // Reports of improve loops, scheduled handlers and manager turns carry no model line.
-      _ => continue,
-    };
-    let log = store.run_dir(session_id, run_id).join(RUN_EVENTS_NAME);
-    if run_logs::resolve(&log).is_some() {
-      logs.push((label, log));
-    }
-  }
-  // With no log to read this returns without yielding, so a report without one is delivered as promptly as before.
-  if logs.is_empty() {
-    return summary.to_string();
-  }
-  match tokio::task::spawn_blocking(move || model_lines(&logs)).await {
-    Ok(lines) => place(summary, &lines),
-    Err(error) => {
-      tracing::warn!(target: "charliebot_tasks", session_id, error = %error, "model_share_read_failed");
-      summary.to_string()
-    }
-  }
-}
-
-fn model_lines(logs: &[(&str, PathBuf)]) -> Vec<String> {
-  logs.iter().filter_map(|(label, path)| model_line(label, path)).collect()
+    })
+    .collect()
 }
 
 /// `lines` at the top of `summary`, after its first line when that line is one of [`LEADING_MARKS`].
-fn place(summary: &str, lines: &[String]) -> String {
+pub(crate) fn place(summary: &str, lines: &[String]) -> String {
   if lines.is_empty() {
     return summary.to_string();
   }
@@ -183,52 +135,63 @@ impl LogFacts {
     }
     Ok(())
   }
+
+  /// The line about the run that `label` names.
+  fn line(&self, label: &str) -> String {
+    let configured = self.configured.as_deref().unwrap_or_default();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for model in self.calls.values() {
+      *counts.entry(model.as_str()).or_default() += 1;
+    }
+    let count_of = |model: &str| counts.get(model).copied().unwrap_or(0);
+    let substituted: usize = self.substitutes.iter().map(|model| count_of(model)).sum();
+    let total = substituted + count_of(configured);
+    let answered = if self.incomplete || total == 0 {
+      format!(
+        "{} answered in place of {configured} in the {label}, share unknown",
+        self.substitutes.join(" and ")
+      )
+    } else {
+      let who = match self.substitutes.as_slice() {
+        [only] => only.clone(),
+        several => several
+          .iter()
+          .map(|model| format!("{model} ({} calls)", count_of(model)))
+          .collect::<Vec<_>>()
+          .join(" and "),
+      };
+      // Rounded to the nearest percent.
+      let percent = (substituted * 100 + total / 2) / total;
+      format!(
+        "{who} answered {substituted} of {total} calls ({percent}%) in place of {configured} in the {label}"
+      )
+    };
+    let reason =
+      self.reason.as_ref().map(|reason| format!(" Reason: {reason}.")).unwrap_or_default();
+    format!("Model: {answered}.{reason}")
+  }
 }
 
-/// The line for the run log at `path`, or `None` when it names no substitute.
-fn model_line(label: &str, path: &Path) -> Option<String> {
+/// What the run log at `path` says, or `None` when it names no substitute.
+fn substitute_facts(path: &Path) -> Option<LogFacts> {
   let mut facts = LogFacts::default();
   if let Err(error) = facts.read(path) {
     tracing::warn!(target: "charliebot_tasks", path = %path.display(), error = %error, "model_share_log_unread");
     facts.incomplete = true;
   }
-  let configured = facts.configured?;
-  let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-  for model in facts.calls.values() {
-    *counts.entry(model.as_str()).or_default() += 1;
-  }
-  let count_of = |model: &str| counts.get(model).copied().unwrap_or(0);
-  let substituted: usize = facts.substitutes.iter().map(|model| count_of(model)).sum();
-  let total = substituted + count_of(&configured);
-  let answered = if facts.incomplete || total == 0 {
-    format!(
-      "{} answered in place of {configured} in the {label}, share unknown",
-      facts.substitutes.join(" and ")
-    )
-  } else {
-    let who = match facts.substitutes.as_slice() {
-      [only] => only.clone(),
-      several => several
-        .iter()
-        .map(|model| format!("{model} ({} calls)", count_of(model)))
-        .collect::<Vec<_>>()
-        .join(" and "),
-    };
-    // Rounded to the nearest percent.
-    let percent = (substituted * 100 + total / 2) / total;
-    format!(
-      "{who} answered {substituted} of {total} calls ({percent}%) in place of {configured} in the {label}"
-    )
-  };
-  let reason = facts.reason.map(|reason| format!(" Reason: {reason}.")).unwrap_or_default();
-  Some(format!("Model: {answered}.{reason}"))
+  facts.configured.is_some().then_some(facts)
 }
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::run_records::RUN_EVENTS_NAME;
   use serde_json::json;
 
   use super::*;
+
+  fn model_line(label: &str, path: &Path) -> Option<String> {
+    substitute_facts(path).map(|facts| facts.line(label))
+  }
 
   fn log(lines: &[Value]) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();

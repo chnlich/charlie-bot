@@ -17,7 +17,8 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use futures_util::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
 
-use crate::draft_card_page::{self, CardPolicy};
+use crate::draft_card_page;
+use crate::page_policy::PagePolicy;
 use crate::plan_diff;
 
 const DIFF_TARGET_DETAIL: &str = "diff target is not a session artifact page: ";
@@ -91,7 +92,7 @@ async fn serve(
   // A page can outlive its session metadata. The comment endpoint reports the missing session on send.
   let comment_session_id =
     metadata.as_ref().map_or(session_id.as_str(), |meta| comment_target(&session_id, meta));
-  let policy = draft_card_page::has_card(&html).then(CardPolicy::new);
+  let policy = draft_card_page::has_card(&html).then(PagePolicy::new);
   let mut response = html_response(inject_artifact_ui(
     &html,
     comment_session_id,
@@ -101,7 +102,7 @@ async fn serve(
     policy.as_ref(),
   ));
   if let Some(policy) = &policy {
-    policy.apply(&mut response);
+    policy.apply(&mut response, &draft_card_page::CARD_PAGE_EXTRA);
   }
   Ok(Some(response))
 }
@@ -244,7 +245,7 @@ fn inject_artifact_ui(
   comment_version: &str,
   artifact_version: &str,
   icon_script: &str,
-  policy: Option<&CardPolicy>,
+  policy: Option<&PagePolicy>,
 ) -> String {
   let mut encoded_session_id = String::with_capacity(session_id.len() + 2);
   text_repr::write_ascii_json_str(&mut encoded_session_id, session_id);
@@ -253,7 +254,9 @@ fn inject_artifact_ui(
     encoded_session_id
   );
   let tags = match policy {
-    Some(policy) => policy.scripts(&tags, artifact_version),
+    Some(policy) => {
+      policy.scripts(&format!("{}\n{tags}", draft_card_page::card_script(artifact_version)))
+    }
     None => tags,
   };
   match html.rfind("</body>") {

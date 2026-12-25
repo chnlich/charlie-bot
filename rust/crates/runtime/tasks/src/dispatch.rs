@@ -60,6 +60,9 @@ pub trait DispatchExecutor: Send + Sync {
     pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>>;
+
+  /// A run of the session finished successfully.
+  fn run_succeeded(&self, _session_id: &str) {}
 }
 
 /// The completion operation that follows a successful durable run finish.
@@ -670,6 +673,11 @@ impl Dispatcher {
     };
     let terminal = self.store.node_state(session_id)?.runs.terminal_outcome(run_id)?;
     if terminal == Some(RunOutcomeKind::Success) {
+      if let Some(executor) =
+        self.executor.read().expect("dispatcher executor lock is not poisoned").as_ref()
+      {
+        executor.run_succeeded(session_id);
+      }
       match self.run_completion.after_run_finished(session_id, run_id).await {
         Err(StoreError::Conflict(blockers)) => {
           tracing::info!(target: "charliebot_tasks", session_id, run_id, blockers = ?blockers, "post_finish_completion_blocked");

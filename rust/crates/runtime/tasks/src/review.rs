@@ -105,10 +105,10 @@ pub struct ReviewScope<'a> {
 /// Select a reviewer using `backends.calls.review`, or the worker session's route when that call target is unset or
 /// names `session`.
 ///
-/// A second review takes another model first. When the author and every review of an earlier round ran on one model
-/// (logins and effort levels of a model are one model), take a member of the review target that runs another model,
-/// is paid by subscription, reads images and is in the healthy tier with the reservations counted. A first review, and
-/// a second review with no such member, choose as follows.
+/// A second review takes another model first: a member of the review target on a model that neither the author nor a
+/// review of an earlier round used (logins and effort levels of a model are one model), which is paid by subscription,
+/// reads images and is in the healthy tier with the reservations counted. A first review, and a second review with no
+/// such member, choose as follows.
 ///
 /// Prefer a selectable backend the worker session has not used. If none is available, try the
 /// worker's backend first, then another selectable member already used by the worker session. Never select a backend
@@ -193,9 +193,8 @@ pub fn select_reviewer_backend(
   Ok(ReviewerBackendDecision::Unavailable { reason })
 }
 
-/// The second review's member on another model than the one all earlier runs of the change used, under the terms
-/// [`select_reviewer_backend`] states. `None` for a first review, for earlier runs on several models, and when no
-/// member qualifies. It peeks, so a pool's rotate position stays where the usual choice expects it.
+/// The second review's member on a model that no earlier run of the change used, under the terms
+/// [`select_reviewer_backend`] states. `None` for a first review and when no member qualifies. It peeks, so a pool's rotate position stays where the usual choice expects it.
 fn other_model_reviewer(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
@@ -209,17 +208,18 @@ fn other_model_reviewer(
     .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
     .and_then(model_key);
   let Some(author_model) = author_model else { return Ok(None) };
-  if earlier_review_models.is_empty()
-    || earlier_review_models.iter().any(|model| model_key(model) != Some(author_model))
-  {
+  if earlier_review_models.is_empty() {
     return Ok(None);
   }
+  let mut used_models =
+    earlier_review_models.iter().filter_map(|model| model_key(model)).collect::<HashSet<_>>();
+  used_models.insert(author_model);
   let mut excluded = tried_backends.to_vec();
   excluded.extend(target.members(cfg).into_iter().filter(|member| {
     cfg
       .get_backend_option(member)
       .and_then(|option| model_key(&option.model))
-      .is_none_or(|model| model == author_model)
+      .is_none_or(|model| used_models.contains(model))
   }));
   loop {
     let ctx = reviewer_context(&excluded);
@@ -516,10 +516,11 @@ mod tests {
     registry.account_provider("fake", Arc::new(Readings::<FILL>))
   }
 
-  /// The reviewer that the pool of `a1`, `a2`, `a3` (model `m-a`) and `b` (model `m-b`) gives a review of a run of
+  /// The reviewer that the pool of `a1`, `a2`, `a3` (model `m-a`), `b` (model `m-b`) and `c` (model `m-c`) gives a review of a run of
   /// `a1`, after reviews on `tried` that ran `earlier`.
   fn reviewer<const FILL: u8>(
     b_billing: &str,
+    c_billing: &str,
     tried: &[&str],
     earlier: &[&str],
   ) -> anyhow::Result<String> {
@@ -527,12 +528,13 @@ mod tests {
       format!("    - {{id: {id}, label: {id}, type: fake, model: '{model}', billing: {billing}}}\n")
     };
     let config = format!(
-      "backends:\n  options:\n{}{}{}{}  pools:\n    - id: p\n      label: P\n      rule: priority\n      members: \
-       [a1, a2, a3, b]\n  calls:\n    review: p\n",
+      "backends:\n  options:\n{}{}{}{}{}  pools:\n    - id: p\n      label: P\n      rule: priority\n      members: \
+       [a1, a2, a3, b, c]\n  calls:\n    review: p\n",
       option("a1", "m-a", "subscription"),
       option("a2", "m-a", "subscription"),
       option("a3", "m-a[1m]", "subscription"),
       option("b", "m-b", b_billing),
+      option("c", "m-c", c_billing),
     );
     let home = tempfile::tempdir()?;
     std::fs::write(home.path().join("config.yaml"), config)?;
@@ -571,7 +573,7 @@ mod tests {
 
   #[test]
   fn a_second_review_takes_another_model_after_reviews_on_the_authors() -> anyhow::Result<()> {
-    assert_eq!(reviewer::<0>("subscription", &["a2"], &["m-a"])?, "b");
+    assert_eq!(reviewer::<0>("subscription", "payg", &["a2"], &["m-a"])?, "b");
     Ok(())
   }
 
@@ -579,17 +581,23 @@ mod tests {
   fn a_second_review_keeps_the_usual_choice_without_a_healthy_subscription_member()
   -> anyhow::Result<()> {
     // Near full, out of quota, and pay-as-you-go.
-    assert!(reviewer::<95>("subscription", &["a2"], &["m-a"])?.starts_with('a'));
-    assert!(reviewer::<100>("subscription", &["a2"], &["m-a"])?.starts_with('a'));
-    assert!(reviewer::<0>("payg", &["a2"], &["m-a"])?.starts_with('a'));
+    assert!(reviewer::<95>("subscription", "payg", &["a2"], &["m-a"])?.starts_with('a'));
+    assert!(reviewer::<100>("subscription", "payg", &["a2"], &["m-a"])?.starts_with('a'));
+    assert!(reviewer::<0>("payg", "payg", &["a2"], &["m-a"])?.starts_with('a'));
     Ok(())
   }
 
   #[test]
-  fn a_first_review_and_a_review_after_another_model_choose_as_usual() -> anyhow::Result<()> {
+  fn a_second_review_after_another_model_takes_a_third() -> anyhow::Result<()> {
+    assert_eq!(reviewer::<0>("subscription", "subscription", &["a2"], &["m-b"])?, "c");
+    Ok(())
+  }
+
+  #[test]
+  fn a_first_review_and_a_second_without_an_unused_model_choose_as_usual() -> anyhow::Result<()> {
     // `b` is half spent, so the usual ranking puts an `a` option ahead of it.
-    assert!(reviewer::<50>("subscription", &[], &[])?.starts_with('a'));
-    assert!(reviewer::<50>("subscription", &["a2"], &["m-b"])?.starts_with('a'));
+    assert!(reviewer::<50>("subscription", "payg", &[], &[])?.starts_with('a'));
+    assert!(reviewer::<50>("subscription", "payg", &["a2"], &["m-b"])?.starts_with('a'));
     Ok(())
   }
 }

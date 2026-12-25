@@ -858,6 +858,13 @@ impl DispatchExecutor for TaskExecutionAdapter {
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move { self.call(session_id, pending_inputs, launch_run_id).await })
   }
+
+  fn run_succeeded(&self, session_id: &str) {
+    // The run's end stands whether or not the marker write lands, so a failure is logged and the finish goes on.
+    if let Err(error) = self.clear_upstream_refusal(session_id) {
+      tracing::error!(target: "charliebot_tasks", session_id, error = %error, "task_upstream_refusal_clear_failed");
+    }
+  }
 }
 
 impl SequenceExecutor for TaskExecutionAdapter {

@@ -7858,6 +7858,27 @@ async fn a_resume_after_an_upstream_refusal_does_not_repeat_the_refused_call() -
   Ok(())
 }
 
+/// A later successful run takes a refused node out of the set, so the next boot does not skip it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_successful_run_clears_the_refusal() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let manager = stack.node("cleared-manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack.node("cleared-worker", Some(&manager.id), TaskProfile::Worker, None).await?;
+  stack.adapter.inject_failure_for_test(&worker.id, Some(UPSTREAM_REFUSAL_TEXT));
+  stack.boot().await?;
+  assert_eq!(marker_refused_sessions(&stack)?, json!([worker.id]));
+
+  stack.adapter.inject_failure_for_test(&worker.id, None);
+  stack.queue_run(&worker.id, "run-later", RunKind::Work).await?;
+  stack
+    .dispatch
+    .finish_run(&worker.id, "run-later", RunOutcome::new(RunOutcomeKind::Success))
+    .await?;
+  assert_eq!(marker_refused_sessions(&stack)?, Value::Null);
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn breaking_each_skip_condition_alone_keeps_the_worker_in_full_recovery() -> anyhow::Result<()>

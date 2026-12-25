@@ -1,5 +1,5 @@
 //! The refused-node set: a node whose recorded failure was an upstream refusal takes no pass and no resume until a
-//! manual retry clears it. The set is the boot marker's `refused_sessions`, and every change writes it through to that
+//! manual retry or a successful run of the node clears it. The set is the boot marker's `refused_sessions`, and every change writes it through to that
 //! marker, so the next boot reads it.
 
 use std::collections::BTreeSet;
@@ -60,7 +60,7 @@ impl TaskExecutionAdapter {
     }
   }
 
-  /// Skip a refused node's resume and log one skip event. A manual retry clears the refusal.
+  /// Skip a refused node's resume and log one skip event.
   pub(crate) fn skip_refused_resume(&self, session_id: &str, run_id: &str) -> bool {
     if !self.is_refused_node(session_id) {
       return false;
@@ -72,7 +72,7 @@ impl TaskExecutionAdapter {
   }
 
   /// Clear a node's refusal, so its next resume and its next boot pass run it again. A manual retry calls this once its
-  /// run is created.
+  /// run is created, and a successful run of the node calls it when it finishes.
   pub fn clear_upstream_refusal(&self, session_id: &str) -> anyhow::Result<()> {
     let mut refused = self.recovery.refused_nodes.lock().expect("refused node set is not poisoned");
     if refused.remove(session_id) {

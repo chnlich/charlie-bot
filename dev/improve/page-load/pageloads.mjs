@@ -80,6 +80,7 @@ import { excludedLoaderRowsOf } from './pair-record.mjs';
 import { readHostState } from './host-state.mjs';
 import { readLoadFromNetlog, requestsOf } from './netlog-page-load-interval.mjs';
 import { keepPageClockThenCheck } from './page-clock-record.mjs';
+import { NEWEST_MESSAGE_SOURCE, paintInterval, paintRows } from './newest-message.mjs';
 import { measureKinds, netlogPath } from './page-rows.mjs';
 import { measurePreloadLegs, preloadLinesOf } from './preload-pair.mjs';
 import { discardFieldsOf } from './repetition-retry.mjs';
@@ -376,6 +377,7 @@ export function verifyClockOffsets(runs, { label, page, outDir, counting, deltaR
       + `tolerance_ms=${DEVTOOLS_CLOCK_TOLERANCE_MS}`);
     for (const clock of clocks) {
       const trace = traces[clock.navigation];
+      if (trace.paintEpochMs !== undefined) trace.paintMs = paintInterval(trace, clock);
       deltaRows.push(clockRowOf({ page, kind, file, clock, host: trace.host, netlog, requests, trace }));
       deltaRows.push(...excludedLoaderRowsOf({ page, kind, file, netlog, requests, clock, trace }));
       const where = `${kind} navigation ${clock.navigation} in ${base}`;
@@ -517,6 +519,7 @@ async function measurePage({
   // Each navigation's trace carries the host state read when the navigation settled, for its matching-delta rows.
   // `drive` receives the tab's page as its second argument; `afterShutdown` reads the profile before it is removed.
   // Each navigation's mode comes from the drive that runs it (navigation-records.mjs).
+  const measurePaint = page === 'chat' && !preloadPair && process.env.ENABLE_NEWEST_MESSAGE !== '0';
   const session = async (file, drive, afterShutdown = null) => {
     const profileDir = fs.mkdtempSync(path.join(scratch, 'profile-'));
     const run = sessionsStarted;
@@ -545,9 +548,13 @@ async function measurePage({
         };
         let trace;
         try {
+          if (measurePaint && navigation === 0) {
+            await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: NEWEST_MESSAGE_SOURCE });
+          }
           trace = await navigate(url, expected);
+          if (measurePaint) trace.paintEpochMs = await tab.evaluate('globalThis.__readNewestMessage()');
         } catch (error) {
-          endAttempt(error, error.navigationEnd.loadFired);
+          endAttempt(error, error.navigationEnd?.loadFired ?? Boolean(trace));
           throw error;
         }
         // The page clock is kept before the check, so a refused check loses no value of the load.
@@ -617,6 +624,10 @@ async function measurePage({
   });
   const runs = KINDS.filter((kind) => rows[kind] !== undefined).flatMap((kind) => rows[kind].repetitions);
   const byKind = readPageSamples({ page, label, outDir, counting, runs, deltaRows });
+  if (measurePaint) {
+    const file = path.join(outDir, `newest-message-${label}.json`);
+    fs.writeFileSync(file, JSON.stringify(paintRows(runs), null, 2) + '\n');
+  }
   const result = { fetch_list: expected };
   if (kinds.includes('cold')) result.cold = seriesSummary(byKind.cold, rows.cold.discarded);
   if (kinds.includes('warm')) result.warm = seriesSummary(byKind.warm, rows.warm.discarded);

@@ -17,7 +17,7 @@ export function loadavgOneMinuteOf(text) {
 // The process table from `ps -eo pid=,ppid=,sid=,args=`: one { pid, ppid, sid, args } for each line.
 export function processesOf(psText) {
   return psText.split('\n').filter((line) => line.trim() !== '').map((line) => {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+|-1)\s+(.*)$/.exec(line);
     if (match === null) throw new Error(`a ps line has no pid, ppid, sid and args: ${JSON.stringify(line)}`);
     return { pid: Number(match[1]), ppid: Number(match[2]), sid: Number(match[3]), args: match[4] };
   });

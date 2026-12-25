@@ -1437,3 +1437,101 @@ async fn a_devin_turn_stores_the_sentence_and_the_command_while_unfinished() -> 
   stack.queue.shutdown().await?;
   Ok(())
 }
+
+/// A `devin acp` stand-in that answers each prompt at once. As the live CLI does, its `session/load` answer names no
+/// session id. It logs the session requests it gets to `$STATE/sessions.log`.
+fn devin_resuming_script(state_dir: &Path) -> String {
+  r#"#!/bin/sh
+set -u
+STATE='STATE_DIR'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    session/new)
+      echo new >>"$STATE/sessions.log"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"devin-sess"}}\n' "$id"
+      ;;
+    session/load)
+      loaded=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      echo "load $loaded" >>"$STATE/sessions.log"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"modes":{},"configOptions":[]}}\n' "$id"
+      ;;
+    session/set_config_option)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[]}}\n' "$id"
+      ;;
+    session/prompt)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"devin-sess","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":1,"cachedReadTokens":0}}}\n' "$id"
+      ;;
+  esac
+done
+"#
+  .replace("STATE_DIR", &state_dir.display().to_string())
+}
+
+/// A resumed Devin run records the conversation it loaded, so the follow-up after it resumes it too.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_resumed_devin_worker_run_records_the_conversation_it_loaded() -> anyhow::Result<()> {
+  let home = Arc::new(tempfile::tempdir()?);
+  let state_dir = home.path().join("devin-state");
+  fs::create_dir_all(&state_dir)?;
+  let bin_dir = home.path().join("bin");
+  fs::create_dir_all(&bin_dir)?;
+  write_executable(&bin_dir.join("devin"), devin_resuming_script(&state_dir));
+  let calls = CallsConfig::from_iter([
+    (CallClass::NewSession, CallTarget::Backend("devin-test".to_string())),
+    (CallClass::Worker, CallTarget::Backend("devin-test".to_string())),
+  ]);
+  let option = BackendOption {
+    id: "devin-test".to_string(),
+    label: "Devin Test".to_string(),
+    model: "swe-test".to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "devin".to_string(),
+    type_fields: Mapping::new(),
+    visible: true,
+  };
+  let stack =
+    AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new())
+      .await?;
+  let session_id = "devin-follow-ups";
+  let spec = TaskSpec {
+    goal: "Run worker over ACP".to_string(),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  };
+  stack
+    .create_session_with_backend(session_id, TaskProfile::Worker, Some(spec), "devin-test")
+    .await?;
+
+  for content in ["first input", "second input", "third input"] {
+    // A successful script worker closes its task, so each follow-up reopens it.
+    if content != "first input" {
+      stack.dispatch.reopen_chain_for_input(session_id, content, "user message").await?;
+    }
+    let sent = stack.send_user(session_id, content).await?;
+    let run_id = sent["decision"]["run_id"]
+      .as_str()
+      .with_context(|| format!("{content} launched no run: {sent}"))?
+      .to_string();
+    wait_until("the run finished", || {
+      Ok(stack.features.store.run_has_terminal_outcome(session_id, &run_id)?)
+    })
+    .await
+    .with_context(|| dump_state(&stack.features.store, session_id, &run_id, &state_dir))?;
+    let run = stack.features.store.read_run_sync(session_id, &run_id)?.context("run recorded")?;
+    assert_eq!(run.native_session_id.as_deref(), Some("devin-sess"), "{content}");
+  }
+  assert_eq!(
+    fs::read_to_string(state_dir.join("sessions.log"))?.lines().collect::<Vec<_>>(),
+    ["new", "load devin-sess", "load devin-sess"]
+  );
+  stack.queue.shutdown().await?;
+  Ok(())
+}

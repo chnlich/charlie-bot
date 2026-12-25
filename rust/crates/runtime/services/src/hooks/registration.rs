@@ -130,6 +130,11 @@ impl RuntimeHooks {
     self.backend_types.get(backend_type)?.lifecycle.as_ref()?.serve_transport()
   }
 
+  /// The name of every registered backend type.
+  pub fn backend_type_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+    self.backend_types.values().map(|registration| registration.type_name)
+  }
+
   /// Every registered lifecycle, each once, in registration order. Types without one are left out.
   pub fn lifecycles(&self) -> Vec<Arc<dyn BackendLifecycle>> {
     let mut found: Vec<Arc<dyn BackendLifecycle>> = Vec::new();

@@ -402,7 +402,8 @@ async fn check_texts(stage: &LeakStage, texts: &[CheckedText]) -> anyhow::Result
 /// Checks the landing's texts with the scanner's leak rules in one `--check-list` call: the local host patterns,
 /// plus the built-in rules unless *host_patterns_only*. `--require-local-patterns` makes the scan fail closed when
 /// the profile home's pattern file is missing, unreadable or empty. A pattern hit refuses the landing with the
-/// scanner's own `Leak hit in <field>` report; a setup refusal (exit 2) refuses it the same way.
+/// scanner's own `Leak hit in <field>` report; a setup refusal (exit 2) refuses it the same way. The caller can reword
+/// the PR title and body in its run, so a hit there also says how to go on.
 async fn check_leak_texts(
   stage: &LeakStage,
   name: &str,
@@ -418,10 +419,19 @@ async fn check_leak_texts(
   let (code, stdout, stderr) = run_scanner(stage, &args, None).await?;
   match code {
     0 => Ok(()),
-    1 => anyhow::bail!(
-      "landing refused before any push or PR create: {}",
-      String::from_utf8_lossy(&stdout).trim()
-    ),
+    1 => {
+      let report = String::from_utf8_lossy(&stdout);
+      let report = report.trim();
+      let part = ["title", "body"]
+        .into_iter()
+        .find(|part| report.starts_with(&format!("Leak hit in PR {part}")));
+      let advice = part.map_or_else(String::new, |part| {
+        format!(
+          "\nTake the named text out of the {part}, then repeat the call in this same run. This is no blocker."
+        )
+      });
+      anyhow::bail!("landing refused before any push or PR create: {report}{advice}")
+    }
     _ => anyhow::bail!("the leak scanner refused the {name} check (exit {code}): {stderr}"),
   }
 }

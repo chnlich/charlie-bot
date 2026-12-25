@@ -1474,7 +1474,9 @@ async fn a_local_pattern_in_a_commit_message_refuses_a_declared_landing() {
   let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", None)
     .await
     .expect_err("the message holds the pattern");
-  assert!(format!("{error:#}").contains("message"), "{}", format!("{error:#}"));
+  let text = format!("{error:#}");
+  assert!(text.contains("message"), "{text}");
+  assert!(!text.contains("no blocker"), "only PR text is the caller's to reword here: {text}");
 }
 
 #[tokio::test]
@@ -1529,6 +1531,15 @@ async fn a_local_pattern_in_the_pr_text_refuses_a_declared_landing() {
     .await
     .expect_err("the PR body holds the pattern");
   assert!(format!("{error:#}").contains("PR body"), "{}", format!("{error:#}"));
+  let text = ResolvedPrText {
+    title: "Clean".to_string(),
+    body: "Seen in 00000000-0000-4000-8000-000000000000.\n".to_string(),
+  };
+  let error = outbound_checks(&home, &repo, &repo, "feature", "origin/main", Some(&text))
+    .await
+    .expect_err("the PR body holds a full id");
+  let text = format!("{error:#}");
+  assert!(text.contains("PR body") && text.contains("no blocker"), "{text}");
 }
 
 #[tokio::test]

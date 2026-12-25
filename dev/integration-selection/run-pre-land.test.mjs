@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import reporter, { countMatches, filterPackages, namePatterns, parseNextestFailures } from './pre-land-legs.mjs';
-import { makeBaseTree, planRounds, runPreLand, spawnRound } from './run-pre-land.mjs';
+import reporter, { buildScope, filterScope, namePatterns, parseNextestFailures,
+  rustScope } from './pre-land-legs.mjs';
+import { makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
 const round = (rustFailures = [], extra = {}) => ({ rustFailures, nodeFailures: [], rustFilter: 'f', ...extra });
@@ -113,13 +114,49 @@ test('a fixed base tree path is reused and keeps the file time of unchanged file
   rmSync(root, { recursive: true, force: true });
 });
 
-test('the nextest report, list and filter readers', () => {
+test('the nextest report reader', () => {
   const xml = '<testcase name="ok" classname="a::t"/><testcase name="x" classname="a::t"><failure/></testcase>';
   assert.deepEqual(parseNextestFailures(xml), [FAILED]);
-  const suite = { testcases: { x: { 'filter-match': { status: 'matches' } } } };
-  assert.deepEqual(countMatches({ 'rust-suites': { a: suite } }), { binaries: 1, tests: 1 });
-  assert.deepEqual(filterPackages('package(=a) + binary_id(b::c)'), ['a', 'b']);
-  assert.equal(filterPackages('rdeps(=a)'), null);
+});
+
+// Each package as `name: [dependency names]`; a `bin:` prefix gives it a program.
+const metadata = (packages) => ({ packages: Object.entries(packages).map(([key, dependencies]) => ({
+  name: key.replace('bin:', ''),
+  dependencies: dependencies.map((name) => ({ name })),
+  targets: [{ kind: [key.startsWith('bin:') ? 'bin' : 'lib'] }],
+})) });
+
+test('an rdeps() filter narrows by the packages that depend on it, and other filters are scoped to their own', () => {
+  const graph = metadata({ a: [], b: ['a'], c: ['b'], d: ['c'], e: ['d'], lone: [], 'charliebot-server': ['lone'] });
+  assert.deepEqual(rustScope('rdeps(=a)', 'package(=a)', graph),
+    { filter: 'package(=a)', narrowed: 'rdeps(=a) reaches 5 packages', packages: ['a'] });
+  assert.equal(rustScope('rdeps(=lone)', 'package(=lone)', graph).filter, 'package(=lone)');
+  assert.deepEqual(rustScope('rdeps(=c)', 'package(=c)', graph),
+    { filter: 'rdeps(=c)', narrowed: false, packages: ['c', 'd', 'e'] });
+  const restricted = '(package(=a) & (test(/x/) | test(/y/)) + binary_id(b::t)) - binary_id(e::structure)';
+  assert.deepEqual([...filterScope(restricted, graph).matched], ['a', 'b']);
+  assert.equal(filterScope('test(/x/)', graph), null);
+});
+
+test('the build covers the programs of the selected packages, their dependencies and their test programs', () => {
+  const graph = metadata({ 'bin:dep': [], lib: ['dep'], 'bin:other': [], 'bin:charliebot-cli': [],
+    'bin:charliebot-server': [], 'charliebot-script-tests': ['charliebot-cli'] });
+  assert.deepEqual(buildScope(['lib'], false, graph), ['-p', 'dep']);
+  assert.deepEqual(buildScope(['charliebot-script-tests'], false, graph),
+    ['-p', 'charliebot-cli', '-p', 'charliebot-server']);
+  assert.deepEqual(buildScope([], true, graph), ['-p', 'charliebot-server']);
+  assert.deepEqual(buildScope(null, false, graph), ['--workspace']);
+});
+
+test('a round that times out records the filter it chose, and a not_ready run leaves no result file', async () => {
+  const done = await run([round([], { timedOut: true, narrowed: 'why', rustFilter: 'narrow' })]);
+  assert.deepEqual([done.record.narrowed_reason, done.record.rust_filter], ['why', 'narrow']);
+  const root = mkdtempSync(path.join(tmpdir(), 'pre-land-result-'));
+  const file = path.join(root, 'result.json');
+  writeResult(file, { outcome: 'passed' });
+  writeResult(file, { outcome: 'not_ready' });
+  assert.equal(existsSync(file), false);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('a failed subtest is run again together with its parents', async () => {

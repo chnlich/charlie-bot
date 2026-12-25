@@ -457,28 +457,29 @@ pub(super) fn each_command_in_dir<T>(
   dir: &str,
   visit: impl FnMut(&Command, &mut String) -> Result<ControlFlow<T>, String>,
 ) -> Result<Option<T>, String> {
-  each_lexed_command_in_dir(shell_lexer::commands(text)?, dir, visit)
+  each_lexed_command_in_scope(shell_lexer::commands(text)?, dir.to_string(), visit)
 }
 
-/// Calls `visit` on each lexed command with the directory it runs in. A caller can attach input before walking the
-/// commands, as the tmp-delete guard does for a shell script sent through ssh stdin.
-pub(super) fn each_lexed_command_in_dir<T>(
+/// Calls `visit` on each lexed command with the state of the subshell it runs in, which starts as its parent's. A
+/// caller can attach input before walking the commands, as the tmp-delete guard does for a shell script sent through
+/// ssh stdin.
+pub(super) fn each_lexed_command_in_scope<S: Clone, T>(
   commands: Vec<Command>,
-  dir: &str,
-  mut visit: impl FnMut(&Command, &mut String) -> Result<ControlFlow<T>, String>,
+  state: S,
+  mut visit: impl FnMut(&Command, &mut S) -> Result<ControlFlow<T>, String>,
 ) -> Result<Option<T>, String> {
-  let mut directories = HashMap::from([(Vec::<usize>::new(), dir.to_string())]);
+  let mut states = HashMap::from([(Vec::<usize>::new(), state)]);
   for command in commands {
     for depth in 1..=command.scope.len() {
       let scope = command.scope[..depth].to_vec();
-      if !directories.contains_key(&scope) {
+      if !states.contains_key(&scope) {
         let parent = command.scope[..depth - 1].to_vec();
-        let inherited = directories.get(&parent).expect("a command scope has a parent").clone();
-        directories.insert(scope, inherited);
+        let inherited = states.get(&parent).expect("a command scope has a parent").clone();
+        states.insert(scope, inherited);
       }
     }
-    let dir = directories.get_mut(&command.scope).expect("the command scope has a directory");
-    if let ControlFlow::Break(value) = visit(&command, dir)? {
+    let state = states.get_mut(&command.scope).expect("the command scope has a state");
+    if let ControlFlow::Break(value) = visit(&command, state)? {
       return Ok(Some(value));
     }
   }

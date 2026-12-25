@@ -173,7 +173,7 @@ use shared::{
   GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, LandRemote, ResolvedPrText, commits_ahead, gh_json,
   gh_stdout, remote_main_tip, resolve_pr_text,
 };
-pub(crate) use shared::{TaskLanding, fetch_base, head_sha};
+pub(crate) use shared::{TaskLanding, fetch_base, head_sha, refuse_uncommitted_changes};
 use task_branch::origin_tip;
 pub(crate) use task_branch::push_task_branch;
 use write_credential::StatusRoute;
@@ -905,6 +905,8 @@ async fn land_in(
       ctx.branch_name
     );
   }
+  // The rebase, the queued check and the push all read the committed head, so an uncommitted edit would be left out.
+  refuse_uncommitted_changes(&ctx.worktree).await?;
   // A repo review run's record must allow this landing, and a refusal of it names the landing record it leaves
   // unchanged. Then the run lands the head its first review recorded, or a head whose tree is the clean rebase of that
   // change: any other head is recorded as `review-needed` before anything below rewrites it.
@@ -968,7 +970,7 @@ async fn land_in(
   .await?;
   step("rebasing onto the base");
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
-  match rebase_onto_base(&ctx.worktree, &base_ref, replay_from.as_deref()).await? {
+  match rebase_onto_base(&ctx.worktree, &base_ref, replay_from.as_deref(), reverted).await? {
     RebaseStep::Conflict => {
       let conflict = rebase_conflict::capture(&ctx.worktree, &base_ref).await;
       abort_rebase(&ctx.worktree).await;
@@ -1374,7 +1376,7 @@ async fn hold_and_publish<R: LandRemote>(
     {
       return Ok(end);
     }
-    match rebase_onto_base(&ctx.worktree, &tested_base, None).await? {
+    match rebase_onto_base(&ctx.worktree, &tested_base, None, true).await? {
       RebaseStep::Conflict => {
         let conflict = rebase_conflict::capture(&ctx.worktree, &tested_base).await;
         abort_rebase(&ctx.worktree).await;
@@ -1600,6 +1602,7 @@ async fn rebase_onto_base(
   worktree: &Path,
   base_ref: &str,
   replay_from: Option<&str>,
+  reverted: bool,
 ) -> anyhow::Result<RebaseStep> {
   if history::holds_base_tip(worktree, base_ref).await? {
     return Ok(RebaseStep::UpToDate);
@@ -1607,9 +1610,12 @@ async fn rebase_onto_base(
   if history::has_merge(worktree, base_ref).await? {
     return Ok(RebaseStep::Squash);
   }
-  // Git's patch-id skip would drop a commit that main took and then reverted. Without it, a commit whose content main
-  // still holds becomes empty and is dropped, and a reverted one applies again.
-  let mut args = vec!["rebase", "--reapply-cherry-picks"];
+  // Git's patch-id skip drops a commit that main already took, which keeps a later edit of main in place. For a
+  // reverted write that skip would leave the change out, so the rebase then applies each commit again.
+  let mut args = vec!["rebase"];
+  if reverted {
+    args.push("--reapply-cherry-picks");
+  }
   match replay_from {
     Some(from) => args.extend(["--onto", base_ref, from]),
     None => args.push(base_ref),

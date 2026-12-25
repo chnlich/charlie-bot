@@ -1025,7 +1025,8 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
   assert!(
     git::git_stdout(&repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0
   );
-  let step = rebase_onto_base(&repo, "origin/main", None).await.expect("the rebase step resolves");
+  let step =
+    rebase_onto_base(&repo, "origin/main", None, false).await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::Conflict);
   abort_rebase(&repo).await;
   assert_eq!(head(&repo), before);
@@ -1096,7 +1097,7 @@ async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
   let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/feature");
 
-  rebase_onto_base(&repo, "origin/main", None)
+  rebase_onto_base(&repo, "origin/main", None, false)
     .await
     .expect("the rebase step accepts a branch that holds a merge");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
@@ -1131,7 +1132,7 @@ async fn a_merged_branch_whose_base_moved_onto_its_file_refuses_and_names_the_fi
   let main_before = git_output(&origin, &["rev-parse", "main"]);
   let head_before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main", None)
+  rebase_onto_base(&repo, "origin/main", None, false)
     .await
     .expect("the rebase step accepts a branch that holds a merge");
   let error =
@@ -1157,7 +1158,7 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
   git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
   let before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main", None)
+  rebase_onto_base(&repo, "origin/main", None, false)
     .await
     .expect("a branch that holds the base's tip is not rebased");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
@@ -1244,7 +1245,8 @@ async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change()
   commit(&repo, "feature-one.txt", "one\n");
   commit(&repo, "feature-two.txt", "two\n");
   fetch_main(&repo).await;
-  let step = rebase_onto_base(&repo, "origin/main", None).await.expect("the rebase step resolves");
+  let step =
+    rebase_onto_base(&repo, "origin/main", None, false).await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::UpToDate, "the branch holds main's tip when it decides");
   move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
   fetch_main(&repo).await;
@@ -2991,6 +2993,9 @@ async fn a_queued_landing_publishes_past_a_new_commit_in_the_session_worktree() 
   .await;
 }
 
+const SESSION_LATER_EDIT: &str = "00000000-0000-4000-8000-0000000000f1";
+const SESSION_REVERT_CONFLICT: &str = "00000000-0000-4000-8000-0000000000f2";
+const SESSION_DIRTY: &str = "00000000-0000-4000-8000-0000000000f3";
 const SESSION_REVIEW_START: &str = "00000000-0000-4000-8000-000000000060";
 const SESSION_REVIEW_MOVED: &str = "00000000-0000-4000-8000-000000000061";
 const SESSION_REVIEW_AMENDED: &str = "00000000-0000-4000-8000-000000000062";
@@ -7904,9 +7909,87 @@ async fn a_change_reverted_after_a_rewritten_write_is_not_held_and_rebases_whole
   let held = squash::merges_to_tree_of(&task.work, "origin/main", "origin/main").await;
   assert!(!held.expect("the check reads"), "main no longer holds the change");
   commit(&task.work, "fix.txt", "fix\n");
-  rebase_onto_base(&task.work, "origin/main", None).await.expect("the branch rebases");
+  rebase_onto_base(&task.work, "origin/main", None, true).await.expect("the branch rebases");
   let count = git_async(&task.work, &["rev-list", "--count", "origin/main..HEAD"]).await;
   assert_eq!(count.expect("the count reads"), "2");
+}
+
+/// Main takes the task's head, and `later` then writes main's next commit in the outside clone. Returns the task, the
+/// record of the write and main's new tip.
+async fn written_then_main_moves(
+  root: &Path,
+  session_id: &str,
+  later: impl FnOnce(&Path),
+) -> (ReviewTask, LandingRecord, String) {
+  let task = review_task(root, session_id).await;
+  let base_before = git_async(&task.work, &["rev-parse", "origin/main"]).await.expect("main reads");
+  git_ok(&task.work, &["push", "-q", "origin", "task:main"]);
+  let record = record_write(&task.ctx, &task.first, &base_before);
+  git_ok(&task.outside, &["fetch", "-q", "origin", "main"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  later(&task.outside);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  let tip = head(&task.outside);
+  (task, record, tip)
+}
+
+/// A later commit that takes back part of a written change, without naming it, is an ordinary edit. One whose patch is
+/// the exact inverse of the write reverts it, whatever its message says.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_later_edit_of_main_is_no_revert_and_an_inverse_patch_is_one() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (task, record, _) = written_then_main_moves(root.path(), SESSION_LATER_EDIT, |outside| {
+    git_ok(outside, &["rm", "-q", "task.txt"]);
+    commit(outside, "other.txt", "other\n");
+  })
+  .await;
+  assert!(!write_reverted(&task.work, "origin/main", &record).await.expect("the check reads"));
+
+  git_ok(&task.outside, &["revert", "--no-commit", "HEAD"]);
+  git_ok(&task.outside, &["commit", "-q", "-m", "restore"]);
+  git_ok(&task.outside, &["rm", "-q", "task.txt"]);
+  git_ok(&task.outside, &["commit", "-q", "-m", "drop the file"]);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  assert!(write_reverted(&task.work, "origin/main", &record).await.expect("the check reads"));
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reverted_write_that_conflicts_is_refused_with_both_commits_named() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let mut revert = String::new();
+  let (task, record, _) =
+    written_then_main_moves(root.path(), SESSION_REVERT_CONFLICT, |outside| {
+      git_ok(outside, &["revert", "--no-edit", "HEAD"]);
+      revert = head(outside);
+      commit(outside, "task.txt", "main's own\n");
+    })
+    .await;
+
+  let error = write_reverted(&task.work, "origin/main", &record)
+    .await
+    .expect_err("the write cannot be applied again");
+
+  let error = error.to_string();
+  assert!(error.contains(&record.sha) && error.contains(&revert), "{error}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_with_an_uncommitted_edit_is_refused_and_names_the_file() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_DIRTY).await;
+  fs::write(task.work.join("task.txt"), "an uncommitted repair\n").expect("the edit is written");
+
+  let error = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &LandOptions::default())
+    .await
+    .expect_err("the edit would be left out");
+
+  assert!(error.to_string().contains("task.txt"), "{error:#}");
+  assert_eq!(read_landing_record(&task.ctx.session_dir).expect("the record reads"), None);
 }
 
 /// Main takes the task's change under another sha, and the task then takes it back. Merging that head leaves main's tree

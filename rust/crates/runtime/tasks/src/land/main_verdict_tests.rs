@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ci_gate::{self, Expectation, ObservedRun, WorkflowJobs};
-use super::failure_key::JobFailures;
-use super::junit::failing_tests;
+use super::failure_key::{JobFailures, error_lines};
+use super::junit::{failing_tests, github_job_log_with};
 use super::main_verdict::{self, Failed, Finding, Reds, Verdict, classify};
 use super::shared::{LandRemote, ResolvedPrText, TaskLanding};
+use crate::github_api::GhOutput;
 
 const CHECK: &str = "rust-test";
 const HEAD_URL: &str = "https://runs.example.test/head";
@@ -225,4 +226,52 @@ fn a_shared_failed_step_stays_inherited_when_another_step_fails() {
   assert_eq!(verdict.new.len(), 1);
   assert_eq!(verdict.new[0].check, "job");
   assert_eq!(verdict.new[0].step.as_deref(), Some("head-only failure"));
+}
+
+#[tokio::test]
+async fn the_job_log_read_allows_the_escape_sequences_of_a_colored_log() {
+  let calls = std::sync::Mutex::new(Vec::new());
+  let gh = |args: Vec<String>| {
+    calls.lock().expect("the calls lock").push(args);
+    async { Ok(GhOutput { success: true, stdout: b"log".to_vec(), stderr: String::new() }) }
+  };
+  let run = red_run("push", "https://runs.example.test/run/1/job/7");
+
+  let log = github_job_log_with(&gh, "acme/widgets", &run).await.expect("the log reads");
+
+  assert_eq!(log, "log");
+  assert_eq!(
+    calls.into_inner().expect("the calls lock"),
+    [["api", "--allow-escape-sequences", "repos/acme/widgets/actions/jobs/7/logs"]]
+  );
+}
+
+/// The log of a lint step as GitHub returns it: the command group, what the script printed and the exit line.
+fn step_log(printed: &str) -> String {
+  let lines = [
+    "##[group]Run check",
+    "\x1b[36;1mcheck\x1b[0m",
+    "##[endgroup]",
+    "   Compiling tasks v0.1.0",
+    printed,
+    "##[error]Process completed with exit code 1.",
+    "Post job cleanup.",
+  ];
+  lines.map(|line| format!("2026-01-02T03:04:05.1Z {line}\n")).concat()
+}
+
+#[test]
+fn a_step_without_an_error_line_is_keyed_by_what_it_printed() {
+  for (first, second) in [
+    ("Diff in /work/a.rs:66:", "Diff in /work/b.rs:66:"),
+    ("dev/a.sh:125 option-id one  -> resolve", "dev/b.sh:125 option-id one  -> resolve"),
+    ("{\"error\": \"a.sh does not read as shell\"}", "a.rs:762: `kill` takes `-1`"),
+    ("##[error]a.rs is too wide", "##[error]b.rs is too wide"),
+  ] {
+    let keys = error_lines(&step_log(first));
+    assert_eq!(keys.len(), 1, "{first}: {keys:?}");
+    assert_ne!(keys, error_lines(&step_log(second)), "{first}");
+  }
+  let colored = step_log("\x1b[1m\x1b[31merror\x1b[0m: unused variable");
+  assert_eq!(error_lines(&colored), BTreeSet::from(["error: unused variable".to_string()]));
 }

@@ -458,13 +458,13 @@ fn test_a_capture_under_a_live_run_token_judges_in_line_and_exits_0() {
   assert!(!stage.join("pending-judge.txt").exists(), "{}", world.report(&run));
 }
 
-/// The run token of a live run: the stub release CLI accepts it at `backend resolve` and refuses it at a View route.
+/// The run token of a live run: the stub release CLI accepts it, and the stub page load refuses it.
 const LIVE_RUN_TOKEN: &str = "live-run-token";
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
 
-/// A View route that refuses a run token, as `/slack-auto-reply` refuses an agent's token: under a live run the stage
-/// resolves and captures that View without the token, and the judge runs in line.
+/// A View route that refuses a run token, as `/slack-auto-reply` does: under a live run the stage resolves that View,
+/// captures it without the token, and the judge runs in line.
 #[test]
 #[ignore = "integration"]
 fn test_a_view_route_that_refuses_a_run_token_is_resolved_and_captured_under_a_live_run() {

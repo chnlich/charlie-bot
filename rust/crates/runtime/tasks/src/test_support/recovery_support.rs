@@ -1629,9 +1629,9 @@ pub async fn post_internal(
   post_json(router, path, body, authorization, None).await
 }
 
-/// One JSON POST to the internal route `path` as the synthetic operator. The request names `caller_session` in the
-/// caller-session header when one is given; without it, the request names no caller.
-pub async fn post_internal_as_operator(
+/// One JSON POST to the internal route `path` under the access key. With `caller_session` the call comes from a process
+/// of that session; without it the call is the user's.
+pub async fn post_internal_with_key(
   router: &axum::Router,
   path: &str,
   body: Value,

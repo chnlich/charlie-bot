@@ -103,7 +103,6 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
     };
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
-  let agent_session = identity.claims().map(|claims| claims.session_id.as_str());
   let result = thread_entry::post_reply_to_thread(
     &adapter,
     handles,
@@ -113,7 +112,7 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
     request_id.as_deref(),
     run_started_at.as_deref(),
     &pictures,
-    agent_session,
+    identity.session_id(),
   )
   .await;
   answer(result)

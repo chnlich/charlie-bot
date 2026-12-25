@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use charliebot_core::event_types::REQUEST_EXCEPTION_EVENT;
 use charliebot_core::home;
+use charliebot_core::run_token::{RUN_TOKEN_ENV, SESSION_ID_ENV};
 use charliebot_core::test_support::{EventSink, install_events};
 use charliebot_services::RuntimeHooks;
 use futures_util::{SinkExt, StreamExt};
@@ -173,19 +174,16 @@ fn expected_terminal_id(home: &Path) -> String {
 }
 
 #[test]
-fn tmux_environment_filters_session_identity_and_tmux_client_state() {
+fn tmux_environment_filters_tmux_client_state() {
   let source = vec![
     (OsString::from("PATH"), OsString::from("/usr/bin")),
     (OsString::from("TMUX"), OsString::from("stale-tmux")),
-    (OsString::from("CHARLIEBOT_SESSION_ID"), OsString::from("stale-session")),
     (OsString::from("TERM"), OsString::from("screen-256color")),
   ];
   let command_env = pty::filtered_env(source.clone(), TermEnv::Inherit);
   assert!(command_env.iter().all(|(key, _)| key != OsStr::new("TMUX")));
-  assert!(command_env.iter().all(|(key, _)| key != OsStr::new("CHARLIEBOT_SESSION_ID")));
 
   let attach_env = pty::filtered_env(source, TermEnv::Replace);
-  assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("CHARLIEBOT_SESSION_ID")));
   assert!(attach_env.iter().all(|(key, _)| key != OsStr::new("TMUX")));
   assert!(
     attach_env.iter().any(|(key, value)| key == OsStr::new("TERM") && value == "xterm-256color")
@@ -256,7 +254,13 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   std::fs::create_dir(&home_dir).unwrap();
   std::fs::create_dir(&profile).unwrap();
   std::fs::create_dir(&socket_dir).unwrap();
-  let _env = ScopedEnv::new(&["HOME", home::CHARLIEBOT_HOME_ENV, "TMUX_TMPDIR"]);
+  let _env = ScopedEnv::new(&[
+    "HOME",
+    home::CHARLIEBOT_HOME_ENV,
+    "TMUX_TMPDIR",
+    SESSION_ID_ENV,
+    RUN_TOKEN_ENV,
+  ]);
   _env.set("HOME", Some(home_dir.as_os_str()));
   _env.set(home::CHARLIEBOT_HOME_ENV, Some(profile.as_os_str()));
   _env.set("TMUX_TMPDIR", Some(socket_dir.as_os_str()));
@@ -265,8 +269,15 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   let mut cleanup = TmuxCleanup::new(binary, socket_dir.clone());
   let session_id = terminal::terminal_session_id().unwrap();
   let session_name = terminal::terminal_tmux_name(&session_id);
+  // An agent's process started the tmux server, so the server's environment names that agent's session and run.
+  _env.set(SESSION_ID_ENV, Some(OsStr::new("agent-session")));
+  _env.set(RUN_TOKEN_ENV, Some(OsStr::new("agent-token")));
+  let by_agent = ["new-session", "-d", "-s", "by-agent", "sleep 60"].map(String::from);
+  assert_eq!(pty::run_tmux(&by_agent).await.unwrap().0, 0);
   terminal::ensure_terminal_session(Grid::default()).await.unwrap();
   terminal::ensure_terminal_session(Grid::default()).await.unwrap();
+  let end_agent = ["kill-session", "-t", "by-agent"].map(String::from);
+  assert_eq!(pty::run_tmux(&end_agent).await.unwrap().0, 0);
 
   let (code, sessions) =
     pty::run_tmux(&["list-sessions".into(), "-F".into(), "#{session_name}".into()]).await.unwrap();
@@ -330,6 +341,12 @@ async fn tmux_session_and_pty_attachment_match_terminal_behavior() {
   send_command(&mut socket, "printf 'terminal-echo-%s\\n' \"$((6*7))\"\n").await;
   let output = receive_until(&mut socket, "terminal-echo-42").await;
   assert!(output.contains("terminal-echo-42"));
+
+  let names_caller =
+    format!("printf 'caller-<%s%s>\\n' \"${SESSION_ID_ENV}\" \"${RUN_TOKEN_ENV}\"\n");
+  send_command(&mut socket, &names_caller).await;
+  let output = receive_until(&mut socket, "caller-<>").await;
+  assert!(output.contains("caller-<>"), "the user's shell names a session or a run: {output}");
 
   send_command(&mut socket, "tmux set-option status off; printf 'terminal-status-off-ready\\n'\n")
     .await;

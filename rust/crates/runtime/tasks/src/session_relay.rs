@@ -1,7 +1,7 @@
 //! The session-message relay's request model and sender rules, behind `charliebot session send`.
 //!
-//! The sender is the verified caller: the run token's session, or the operator's caller-session header. The body never
-//! names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn. A
+//! The sender is the caller's session: the one its run token binds, or the one its caller-session header names. The body
+//! never names a sender. A message sent `no_wake` is queued through `dispatch::deferred_delivery` and starts no turn. A
 //! message from a running manager reopens an archived manager below it (`dispatch::archived_relay`); a `no_wake` message
 //! reopens nothing.
 //!

@@ -190,8 +190,9 @@ pub fn check_record_sessions(views: &[ViewLine], record: &Path) -> anyhow::Resul
 }
 
 /// Refuses a View line that the live server does not resolve: a session view by its session's known state
-/// (`check_view_sessions`), and any other unmarked view on a 2xx answer to its path. The form is checked before the
-/// server is asked.
+/// (`check_view_sessions`), and any other unmarked view unless its path answers 2xx or 403. The server answers a session
+/// 403 for a page that it keeps for the user, such as `/slack-auto-reply`, so a 403 shows that the page is there. The
+/// capture of the page still needs a 200 (`scripts/live-shot.mjs`). The form is checked before the server is asked.
 pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Result<()> {
   check_view_form(view)?;
   if view.not_found || view.session()?.is_some() {
@@ -200,11 +201,11 @@ pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Res
     });
   }
   let status = status_of(&view.value)?;
-  if (200..300).contains(&status) {
+  if (200..300).contains(&status) || status == 403 {
     return Ok(());
   }
   bail!(
-    "the View line `{view}` must name a view on the live server, but GET {} answered {status}, not 2xx",
+    "the View line `{view}` must name a view on the live server, but GET {} answered {status}",
     view.value
   )
 }

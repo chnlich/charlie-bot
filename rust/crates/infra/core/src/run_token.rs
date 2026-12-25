@@ -1,4 +1,4 @@
-//! Signed run tokens: the agent caller identity.
+//! What a session's process sends to say who it is: its run's signed token, and its session's id.
 //!
 //! A token is `<payload>.<signature>`, both unpadded base64url. The payload is the compact, key-sorted
 //! JSON of `{"agent", "run_id", "session_id"}`; the signature is HMAC-SHA256 over the payload's base64
@@ -26,17 +26,28 @@ type HmacSha256 = Hmac<Sha256>;
 /// bearer the CLIs present.
 pub const RUN_TOKEN_ENV: &str = "CHARLIEBOT_RUN_TOKEN";
 
-/// `SESSION_ID_ENV`: the server writes the master's session id into every spawned process environment,
-/// and the CLIs read it back.
+/// `SESSION_ID_ENV`: the server writes the session's id into the environment of each process that it
+/// starts for that session and that can run a command. The CLIs send it back in
+/// `CALLER_SESSION_HEADER`.
 pub const SESSION_ID_ENV: &str = "CHARLIEBOT_SESSION_ID";
 
 /// The server's refusal of a run token whose run is unknown or has ended. The CLIs match it to explain the refusal.
 pub const RUN_IDENTITY_UNKNOWN_DETAIL: &str = "run token does not reference an active run";
 
-/// `CALLER_SESSION_HEADER`: the header an internal-API call carries its calling session in. The
-/// lowercase spelling, because `HeaderName::from_static` on the server accepts only that form; HTTP
-/// header names match case-insensitively.
+/// `CALLER_SESSION_HEADER`: the header an internal-API call carries its calling session in. With the
+/// access key it marks a call from inside a session, which has that session's rights and not the
+/// user's. The lowercase spelling, because `HeaderName::from_static` on the server accepts only that
+/// form; HTTP header names match case-insensitively.
 pub const CALLER_SESSION_HEADER: &str = "x-charliebot-caller-session";
+
+/// The server's refusal of a step that is the user's alone. `step` names the step and opens the
+/// sentence, such as "retrying a run". The refused caller is an agent, so the sentence tells it what
+/// to do next.
+pub fn user_step_refusal(step: &str) -> String {
+  format!(
+    "{step} is the user's step, so stop and report it; another credential does not change that"
+  )
+}
 
 /// URL-safe base64 with lenient decoding: missing padding and nonzero trailing bits both decode.
 const LENIENT_URL_SAFE: GeneralPurpose = GeneralPurpose::new(

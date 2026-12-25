@@ -385,12 +385,7 @@ async fn enabling_a_bound_archived_node_restores_it_with_the_cron_enable_reason(
   let node = manager(&features, "synthetic-restore-bound-node").await.unwrap();
   let completion = Arc::clone(&tasks.completion);
   completion
-    .cancel_task(
-      &node.id,
-      "synthetic-archive",
-      "synthetic archive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&node.id, "synthetic-archive", "synthetic archive", &CallerIdentity::Operator)
     .await
     .unwrap();
   features.store.archive_session(&node.id).await.unwrap();

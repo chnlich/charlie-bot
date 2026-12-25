@@ -1068,12 +1068,7 @@ async fn a_worker_cancel_disarms_its_armed_idle_compaction() {
   let tasks = test_support::task_runtime_over(Arc::clone(&features));
   tasks
     .completion
-    .cancel_task(
-      &worker.id,
-      "cancel-worker-timer",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker.id, "cancel-worker-timer", "stop", &CallerIdentity::Operator)
     .await
     .unwrap();
 

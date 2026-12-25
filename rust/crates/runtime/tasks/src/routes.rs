@@ -1101,6 +1101,13 @@ async fn send_message(
     Ok(request) => request,
     Err(response) => return *response,
   };
+  // A run token's message is stored as its session's. Any other message is stored as the user's own words, so only the
+  // user may send it.
+  if caller.claims().is_none()
+    && let Some(refusal) = caller.user_step_refusal("writing a chat message as the user")
+  {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
+  }
   let uploaded_files = request.uploaded_files;
   let input_mode = request.input_mode.unwrap_or(None);
   let event_type = dispatch::input_event_type_for_caller(&caller);
@@ -1203,8 +1210,8 @@ async fn send_message(
 }
 
 /// The agent relay behind `charliebot session send`: one `agent_message` admitted into the target session, then
-/// dispatched. The sender is the verified caller: the run token's session, or the operator's caller-session header.
-/// An over-limit message is refused before any lookup.
+/// dispatched. The sender is the caller's session: the one its run token binds, or the one its caller-session header
+/// names. An over-limit message is refused before any lookup.
 async fn session_message(
   State(runtime): State<Arc<TaskRuntime>>,
   request: axum::http::Request<Body>,
@@ -1358,11 +1365,8 @@ async fn retry_run(
     Ok(request) => request,
     Err(response) => return *response,
   };
-  if !caller.is_operator() {
-    return responses::json(
-      StatusCode::FORBIDDEN,
-      &json!({ "detail": "retrying a run requires operator credentials" }),
-    );
+  if let Some(refusal) = caller.user_step_refusal("retrying a run") {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
   }
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
@@ -1427,13 +1431,13 @@ async fn cancel_run(
     Ok(request) => request,
     Err(response) => return *response,
   };
-  if let CallerIdentity::Agent { claims } = &caller
-    && (claims.session_id != session_id || claims.run_id != run_id)
+  let own_run = caller
+    .claims()
+    .is_some_and(|claims| claims.session_id == session_id && claims.run_id == run_id);
+  if !own_run
+    && let Some(refusal) = caller.user_step_refusal("stopping a run other than the caller's own")
   {
-    return responses::json(
-      StatusCode::FORBIDDEN,
-      &json!({ "detail": "an agent may only stop its own bound run" }),
-    );
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
   }
   let result = match features.store.request_stop(&session_id, &run_id, &request.request_id).await {
     Ok(result) => result,
@@ -1624,11 +1628,8 @@ async fn unarchive_task(
   RequiredTaskSession(meta): RequiredTaskSession,
   caller: CallerIdentity,
 ) -> Response {
-  if !caller.is_operator() {
-    return responses::json(
-      StatusCode::FORBIDDEN,
-      &json!({ "detail": "unarchiving a task requires operator credentials" }),
-    );
+  if let Some(refusal) = caller.user_step_refusal("unarchiving a task") {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
   }
   let completion = Arc::clone(&runtime.completion);
   match completion
@@ -1745,8 +1746,8 @@ mod tests {
       .await
   }
 
-  /// A session message from the operator, naming `caller_session` in the caller-session header.
-  async fn send_operator_from(router: &Router, caller_session: &str, body: Vec<u8>) -> Response {
+  /// A session message under the access key from a process of `caller_session`.
+  async fn send_with_key_from(router: &Router, caller_session: &str, body: Vec<u8>) -> Response {
     let request = Request::builder()
       .method(Method::POST)
       .uri("/api/internal/session-message")
@@ -1908,7 +1909,7 @@ mod tests {
 
   #[tokio::test]
   #[ignore = "integration"]
-  async fn session_message_replays_for_a_run_and_newly_admits_for_an_operator() {
+  async fn session_message_replays_for_a_run_and_newly_admits_for_a_session_with_the_key() {
     let (_home, tasks) = feature_context(RuntimeHooks::new());
     let features = &tasks.features;
     create_upload_session(features, "synthetic-sender").await;
@@ -1929,7 +1930,7 @@ mod tests {
       assert_eq!(response.status(), StatusCode::OK);
     }
     for _ in 0..2 {
-      let response = send_operator_from(&router, "synthetic-sender", body.to_vec()).await;
+      let response = send_with_key_from(&router, "synthetic-sender", body.to_vec()).await;
       assert_eq!(response.status(), StatusCode::OK);
     }
     let response = send_operator(
@@ -1942,7 +1943,7 @@ mod tests {
     assert_eq!(
       response.status(),
       StatusCode::UNPROCESSABLE_ENTITY,
-      "an operator send names no caller session"
+      "the user's own request names no caller session"
     );
 
     let events = features.store.load_chat_events_sync("synthetic-target").unwrap();
@@ -1959,7 +1960,7 @@ mod tests {
     assert_eq!(
       agent_sends.len(),
       3,
-      "one agent replay and two distinct operator sends: {agent_sends:?}"
+      "one replayed send of the run and two sends with the key: {agent_sends:?}"
     );
     assert_eq!(agent_sends[0]["request_id"], expected_request_id);
     assert!(agent_sends[1].get("request_id").is_none());

@@ -1,6 +1,6 @@
 //! The delegation route's gate, backend choice, and child record, plus the
 //! session-message relay that the same router serves. Each case drives `routes::routes` through `post_delegate` (or
-//! `post_delegate_as` for a run token, `post_internal_as_operator` for the relay) on a synthetic task tree.
+//! `post_delegate_as` for a run token, `post_internal_with_key` for the relay) on a synthetic task tree.
 //!
 //! The adapter starts a delegated run's process at once, so the cases that must hold it open use `HANG` and let
 //! the guard kill it, or run it to a terminal fact.
@@ -26,7 +26,7 @@ use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack, cold_read_body,
-  init_repo_with_origin, post_delegate, post_delegate_as, post_internal_as_operator, result_script,
+  init_repo_with_origin, post_delegate, post_delegate_as, post_internal_with_key, result_script,
   settle_until, synthetic_git, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
@@ -1232,13 +1232,13 @@ async fn relay(
   relay_as(stack, Some(from), json!({"target_session_id": to, "content": content})).await
 }
 
-/// One session-message body posted as the operator, naming `caller` as the caller session when it is given.
+/// One session-message body posted under the access key, naming `caller` as the caller session when it is given.
 async fn relay_as(
   stack: &Stack,
   caller: Option<&str>,
   body: Value,
 ) -> anyhow::Result<(StatusCode, Value)> {
-  post_internal_as_operator(
+  post_internal_with_key(
     &routes::routes(&stack.tasks),
     "/api/internal/session-message",
     body,

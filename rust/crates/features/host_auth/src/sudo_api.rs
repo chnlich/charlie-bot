@@ -2,10 +2,11 @@
 //!
 //! A request moves `pending` to `running` to `done` or `failed` when the operator approves it. It moves to `rejected`
 //! when the operator rejects it, and to `interrupted` when the server restarts while it runs. A pending request has no
-//! deadline: it waits for the operator's decision however long that takes. Each transition is written under the
-//! request's lock, and each one that ends a request wakes the originating session with one system message. The record is
-//! written before the message, so a transition that another path has already made is never announced twice. A record
-//! `expired` from before pending requests stopped expiring stays readable in the history and is never moved again.
+//! deadline: it waits for the operator's decision however long that takes. An approval runs the host, command and time
+//! limit that the page showed, or nothing. Each transition is written under the request's lock, and each one that ends a
+//! request wakes the originating session with one system message. The record is written before the message, so a
+//! transition that another path has already made is never announced twice. A record `expired` from before pending
+//! requests stopped expiring stays readable in the history and is never moved again.
 
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
@@ -141,8 +142,8 @@ async fn create(State(state): State<SudoApiState>, headers: HeaderMap, body: Byt
       return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}"));
     }
   };
-  if caller.claims().is_some_and(|claims| claims.session_id != request.session_id) {
-    return refused(StatusCode::FORBIDDEN, "the run token belongs to another session");
+  if caller.session_id().is_some_and(|session| session != request.session_id) {
+    return refused(StatusCode::FORBIDDEN, "a session files sudo requests for itself only");
   }
   match features.store.get_session(&request.session_id).await {
     Ok(Some(_)) => {}
@@ -194,15 +195,12 @@ async fn list(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  let session = match caller.claims() {
-    Some(claims) => match query.session_id {
-      Some(requested) if requested != claims.session_id => {
-        return refused(
-          StatusCode::FORBIDDEN,
-          "an agent run lists only its own session's requests",
-        );
+  let session = match caller.session_id() {
+    Some(own) => match query.session_id {
+      Some(requested) if requested != own => {
+        return refused(StatusCode::FORBIDDEN, "a session lists only its own sudo requests");
       }
-      _ => Some(claims.session_id.clone()),
+      _ => Some(own.to_string()),
     },
     None => query.session_id,
   };
@@ -261,11 +259,8 @@ async fn approve(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  if !caller.is_operator() {
-    return refused(
-      StatusCode::FORBIDDEN,
-      "approving a sudo request requires operator credentials",
-    );
+  if let Some(refusal) = caller.user_step_refusal("approving a sudo request") {
+    return refused(StatusCode::FORBIDDEN, &refusal);
   }
   let body: ApproveBody = match serde_json::from_slice(&body) {
     Ok(body) => body,
@@ -328,6 +323,7 @@ async fn start_execution(
       &format!("request {id} is {}", status_word(record.status)),
     )));
   }
+  // The store computed this fingerprint from the host, command and time limit that `execute` runs below.
   if record.sha256 != expected_sha256 {
     return Ok(Err(refused(
       StatusCode::CONFLICT,
@@ -427,11 +423,8 @@ async fn reject(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  if !caller.is_operator() {
-    return refused(
-      StatusCode::FORBIDDEN,
-      "rejecting a sudo request requires operator credentials",
-    );
+  if let Some(refusal) = caller.user_step_refusal("rejecting a sudo request") {
+    return refused(StatusCode::FORBIDDEN, &refusal);
   }
   let body: RejectBody = if body.is_empty() {
     RejectBody::default()

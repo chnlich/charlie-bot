@@ -13,7 +13,7 @@ use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::dispatch::deferred_delivery;
 use charliebot_tasks::routes;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, Scripts, Stack, post_internal_as_operator, result_script, settle_until,
+  BACKEND_ID, BACKEND_TYPE, Scripts, Stack, post_internal_with_key, result_script, settle_until,
 };
 use serde_json::{Map, Value, json};
 
@@ -78,7 +78,7 @@ async fn relay(
   if no_wake {
     body["no_wake"] = json!(true);
   }
-  post_internal_as_operator(
+  post_internal_with_key(
     &routes::routes(&stack.tasks),
     "/api/internal/session-message",
     body,

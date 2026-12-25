@@ -29,8 +29,8 @@ use charliebot_store::metadata::{
   TASK_STATE, TASK_TYPE_FIELD, TaskApprover, TaskProfile, TaskSpec, TaskType, WORK_STATE,
 };
 use charliebot_store::{
-  AGENT_CREATE_SCOPE_REFUSAL, CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError,
-  StoreResult, TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller,
+  CreateTask, PatchTask, SESSION_NOT_FOUND_DETAIL, Store, StoreError, StoreResult,
+  TASK_CREATE_REQUEST_ID_REQUIRED, TaskCaller,
 };
 use charliebot_tasks::routes::ColdReadSpecBody;
 use serde::de::Error as _;
@@ -211,6 +211,9 @@ pub(crate) async fn switch_backend(
     Ok(json) => json,
     Err(response) => return *response,
   };
+  if let Err(response) = caller::resolve_caller(&headers, &features) {
+    return response;
+  }
   let parent = match features.store.require_session(&session_id).await {
     Ok(parent) => parent,
     Err(error) => return store_error(error),
@@ -288,7 +291,7 @@ async fn create(
       session_id: None,
     };
     let task_caller = caller.task_caller();
-    // A run token's manager child carries its Goal in the task text; every other create path keeps no such rule.
+    // A session's manager child carries its Goal in the task text; every other create path keeps no such rule.
     if matches!(task_caller, TaskCaller::Agent { .. })
       && request.profile == TaskProfile::Manager
       && let Some(refusal) =
@@ -311,8 +314,8 @@ async fn create(
     return Ok(meta);
   }
   // The legacy create shape (the sidebar's new-session action) is operator scope and opens a manager root.
-  if !caller.is_operator() {
-    return Err(store_error(StoreError::forbidden(AGENT_CREATE_SCOPE_REFUSAL)));
+  if let Some(refusal) = caller.user_step_refusal("opening a session without a parent task") {
+    return Err(store_error(StoreError::forbidden(refusal)));
   }
   let backend = resolve_requested_backend(
     fields.backend.as_deref(),

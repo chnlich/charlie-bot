@@ -1,4 +1,4 @@
-//! The verified operator or agent identity that structural routes resolve.
+//! The one place that decides who sent a request.
 
 use std::sync::Arc;
 
@@ -13,7 +13,15 @@ use charliebot_core::run_token::{self, CALLER_SESSION_HEADER};
 use crate::caller_identity::CallerIdentity;
 use crate::hooks::FeatureContext;
 
-/// The request caller resolved from the live credentials and run identity in the feature context.
+/// The sender of a request, read from its credential against the live credentials and run records.
+///
+/// - A run token names an agent run. The run must be active; the token of an ended run is refused with 401.
+/// - The access key, or a request that the login gate passed without a bearer, is the user's. With
+///   `CALLER_SESSION_HEADER` beside it the request comes from a process of that session, so it gets the session's rights
+///   and never the user's. A run token's own session wins over the header.
+///
+/// The header is the caller's own statement, so a request that has the access key and leaves it out counts as the
+/// user's.
 #[allow(clippy::result_large_err)]
 pub fn resolve_caller(
   headers: &HeaderMap,
@@ -27,7 +35,10 @@ pub fn resolve_caller(
   let authorization = header_text(headers, &header::AUTHORIZATION);
   let bearer = run_token::bearer_from_authorization(Some(&authorization));
   if bearer.is_empty() || key.as_deref() == Some(bearer) {
-    return Ok(operator_identity(headers));
+    return Ok(match caller_session(headers) {
+      Some(session_id) => CallerIdentity::Session { session_id },
+      None => CallerIdentity::Operator,
+    });
   }
 
   // Anything else is run-token use. Hand the verifier the configured key (empty when none is set) and fail closed
@@ -57,10 +68,10 @@ where
   }
 }
 
-fn operator_identity(headers: &HeaderMap) -> CallerIdentity {
-  let name = HeaderName::from_static(CALLER_SESSION_HEADER);
-  let session_id = header_text(headers, &name);
-  CallerIdentity::Operator { session_id: (!session_id.is_empty()).then_some(session_id) }
+/// The session that the caller-session header names. An empty header names none.
+fn caller_session(headers: &HeaderMap) -> Option<String> {
+  let session_id = header_text(headers, &HeaderName::from_static(CALLER_SESSION_HEADER));
+  (!session_id.is_empty()).then_some(session_id)
 }
 
 fn unauthorized(detail: &str) -> Response {
@@ -205,40 +216,38 @@ mod tests {
   }
 
   #[test]
-  fn no_bearer_uses_the_optional_operator_session_header() {
+  fn the_key_or_no_bearer_is_the_user_unless_a_caller_session_is_named() {
     let (_home, features) = feature_context(Some(KEY));
-    let absent = resolve_caller(&HeaderMap::new(), &features).unwrap();
-    assert!(absent.is_operator());
-    assert_eq!(absent.session_id(), None);
-    assert_eq!(absent.claims(), None);
+    for headers in
+      [HeaderMap::new(), request_headers(Some(""), Some("")), bearer_headers(KEY, Some(""))]
+    {
+      let user = resolve_caller(&headers, &features).unwrap();
+      assert_eq!(user, CallerIdentity::Operator, "{headers:?}");
+      assert!(user.is_operator());
+      assert_eq!((user.session_id(), user.claims()), (None, None));
+      assert_eq!(user.user_step_refusal("a step"), None);
+    }
 
-    let empty = resolve_caller(&request_headers(Some(""), Some("")), &features).unwrap();
-    assert!(empty.is_operator());
-    assert_eq!(empty.session_id(), None);
-
-    let with_session =
-      resolve_caller(&request_headers(None, Some("operator-session")), &features).unwrap();
-    assert_eq!(
-      with_session,
-      CallerIdentity::Operator { session_id: Some("operator-session".into()) }
-    );
+    for headers in
+      [request_headers(None, Some("session-a")), bearer_headers(KEY, Some("session-a"))]
+    {
+      let session = resolve_caller(&headers, &features).unwrap();
+      assert_eq!(session, CallerIdentity::Session { session_id: "session-a".into() });
+      assert!(!session.is_operator());
+      assert_eq!((session.session_id(), session.claims()), (Some("session-a"), None));
+      assert!(session.user_step_refusal("a step").is_some());
+    }
   }
 
   #[test]
   fn a_caller_creates_tasks_as_the_operator_or_its_own_agent_session() {
-    let operator = CallerIdentity::Operator { session_id: Some("operator-session".into()) };
-    assert_eq!(operator.task_caller(), TaskCaller::Operator);
+    assert_eq!(CallerIdentity::Operator.task_caller(), TaskCaller::Operator);
 
     let claims = claims();
-    let agent = CallerIdentity::Agent { claims: claims.clone() };
-    assert_eq!(agent.task_caller(), TaskCaller::Agent { session_id: claims.session_id });
-  }
-
-  #[test]
-  fn the_access_key_uses_the_operator_session_header() {
-    let (_home, features) = feature_context(Some(KEY));
-    let caller = resolve_caller(&bearer_headers(KEY, Some("operator-session")), &features).unwrap();
-    assert_eq!(caller, CallerIdentity::Operator { session_id: Some("operator-session".into()) });
+    let own = TaskCaller::Agent { session_id: claims.session_id.clone() };
+    let session = CallerIdentity::Session { session_id: claims.session_id.clone() };
+    assert_eq!(session.task_caller(), own);
+    assert_eq!(CallerIdentity::Agent { claims }.task_caller(), own);
   }
 
   #[test]
@@ -320,7 +329,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_agent_reply_context_repeats_for_a_replay_and_the_operator_has_none() {
+  async fn an_agent_reply_context_repeats_for_a_replay_and_a_caller_with_no_run_has_none() {
     let (_home, features) = feature_context(Some(KEY));
     let claims = claims();
     register_run(&features, &claims, true).await;
@@ -348,10 +357,13 @@ mod tests {
       agent.reply_context(&features.store, "slack reply", "session-b", "another answer").unwrap();
     assert_ne!(next_text.0, request_id, "a different send derives a different request id");
 
-    let operator = CallerIdentity::Operator { session_id: Some("operator-session".into()) };
-    assert_eq!(
-      operator.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap(),
-      (None, None)
-    );
+    for caller in
+      [CallerIdentity::Operator, CallerIdentity::Session { session_id: "session-a".into() }]
+    {
+      assert_eq!(
+        caller.reply_context(&features.store, "slack reply", "session-b", "the answer").unwrap(),
+        (None, None)
+      );
+    }
   }
 }

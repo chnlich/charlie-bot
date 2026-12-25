@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile};
+use charliebot_core::run_token::user_step_refusal;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::{event_types, fsutil};
 use serde_json::{Map, Value, json};
@@ -1724,7 +1725,7 @@ impl Store {
     caller: TaskCaller,
   ) -> StoreResult<bool> {
     if caller != TaskCaller::Operator {
-      return Err(StoreError::forbidden("permanent delete requires operator credentials"));
+      return Err(StoreError::forbidden(user_step_refusal("deleting a task permanently")));
     }
     // Warm the metadata set, every session's facts and the deleted session's run listing outside
     // the lock — but only when the task exists: a missing id returns before the locked body reads
@@ -1866,9 +1867,7 @@ impl Store {
         )?;
         Some(caller_task.clone())
       }
-      _ => {
-        return Err(StoreError::forbidden("task metadata mutations require operator credentials"));
-      }
+      _ => return Err(StoreError::forbidden(user_step_refusal("changing these task fields"))),
     };
     // Warm the task-index build and the session's live events outside the lock; the in-lock index
     // read merges only the sessions marked since, and the prompt-change reads answer from the

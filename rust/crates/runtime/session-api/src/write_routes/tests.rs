@@ -4,7 +4,9 @@ use axum::http::header::{AUTHORIZATION, HeaderValue};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_core::test_support::EventSink;
-use charliebot_store::{AGENT_REPARENT_SCOPE_REFUSAL, SIDEBAR_CHANNEL, session_channel};
+use charliebot_store::{
+  AGENT_CREATE_SCOPE_REFUSAL, AGENT_REPARENT_SCOPE_REFUSAL, SIDEBAR_CHANNEL, session_channel,
+};
 use tracing::Event;
 use tracing::field::{Field, Visit};
 
@@ -557,21 +559,19 @@ async fn a_prompt_edit_answers_the_detail_with_its_rule_reference() {
 #[tokio::test]
 async fn task_field_patch_refuses_an_agent_caller() {
   let (_home, handles) = feature_context();
-  let _features = Arc::clone(&handles.features);
-  let body = Some(json!({"task": {"goal": "Synthetic task"}}));
-  let caller = CallerIdentity::Agent {
+  let session = CallerIdentity::Session { session_id: "agent-task".to_string() };
+  let run = CallerIdentity::Agent {
     claims: RunTokenClaims {
       session_id: "agent-task".to_string(),
       run_id: "agent-run".to_string(),
       agent: "synthetic".to_string(),
     },
   };
-
-  let response = patch(&handles, "agent-task", &caller, body).await.unwrap_err();
-  let (status, detail) = answer(response).await;
-
-  assert_eq!(status, StatusCode::FORBIDDEN);
-  assert_eq!(detail, json!({"detail": "task metadata mutations require operator credentials"}));
+  for caller in [session, run] {
+    let body = Some(json!({"task": {"goal": "Synthetic task"}}));
+    let response = patch(&handles, "agent-task", &caller, body).await.unwrap_err();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{caller:?}");
+  }
 }
 
 /// A child task created by a run that a colleague's message woke is admitted: the server does not refuse agent work, and

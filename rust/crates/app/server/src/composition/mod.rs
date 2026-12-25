@@ -3,7 +3,7 @@
 //! before the store opens. The tests here check the server's registry.
 
 #[cfg(test)]
-mod ended_run_token_tests;
+mod caller_tests;
 
 #[cfg(test)]
 mod thread_rules_tests;

@@ -70,7 +70,7 @@ async fn put_listener(
     return refusal;
   }
   let from_run =
-    matches!(caller::resolve_caller(&headers, &route.0.features), Ok(CallerIdentity::Agent { .. }));
+    caller::resolve_caller(&headers, &route.0.features).is_ok_and(|caller| !caller.is_operator());
   // The attach moves the place's waiting inputs and arms their wake: it runs to its end, so a caller that leaves
   // does not leave a moved input without its wake.
   let attached = {
@@ -131,9 +131,9 @@ async fn refuse_other_session(
   None
 }
 
-/// Whether the caller is an agent run of a session other than `session_id`. The operator names any session.
+/// Whether the caller belongs to a session other than `session_id`. The operator names any session.
 fn names_other_session(caller: &CallerIdentity, session_id: &str) -> bool {
-  matches!(caller, CallerIdentity::Agent { claims } if claims.session_id != session_id)
+  caller.session_id().is_some_and(|own| own != session_id)
 }
 
 /// The answer of a listener route: a structured refusal is the body itself (the 409 `held_by`), a text one is `detail`.
@@ -174,7 +174,7 @@ mod tests {
   fn an_agent_may_listen_only_for_its_own_session() {
     assert!(!names_other_session(&agent("s1"), "s1"));
     assert!(names_other_session(&agent("s1"), "s2"));
-    assert!(!names_other_session(&CallerIdentity::Operator { session_id: None }, "s2"));
+    assert!(!names_other_session(&CallerIdentity::Operator, "s2"));
   }
 
   #[tokio::test]

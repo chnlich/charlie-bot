@@ -1166,7 +1166,6 @@ async fn patch_task_refuses_structural_changes_under_guards_and_writes_nothing()
     approver: None,
   };
   let error = store.patch_task(&root.id, renamed, TaskCaller::System, &guards).await.unwrap_err();
-  assert_eq!(error.to_string(), "task metadata mutations require operator credentials");
   assert_eq!(error.status_code(), Some(403));
 
   let root_after = store.read_metadata_fresh(&root.id).unwrap().unwrap();
@@ -1336,7 +1335,6 @@ async fn delete_permanently_is_operator_only_reports_missing_tasks_and_removes_a
     .delete_permanently(&root.id, TaskCaller::Agent { session_id: root.id.clone() })
     .await
     .unwrap_err();
-  assert_eq!(error.to_string(), "permanent delete requires operator credentials");
   assert_eq!(error.status_code(), Some(403));
   let error = store.delete_permanently("missing-task", TaskCaller::Operator).await.unwrap_err();
   assert_eq!(error.to_string(), "task missing-task not found");

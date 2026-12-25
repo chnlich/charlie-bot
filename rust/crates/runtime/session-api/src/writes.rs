@@ -1,4 +1,8 @@
 //! Session metadata write routes.
+//!
+//! Every route resolves its caller, so the token of an ended run changes nothing. The read mark, the last-viewed stamp
+//! and the rating say what the user saw or thinks, so only the user's own request writes them. The other routes take a
+//! run's token too: `charliebot session create --group` files the new session from inside a run.
 
 use std::sync::Arc;
 
@@ -14,7 +18,6 @@ use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{post_only, refuse_other_methods};
 use charliebot_services::FeatureContext;
-use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::metadata::{
@@ -75,6 +78,7 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
 
 async fn rename_group(
   State(features): State<Arc<FeatureContext>>,
+  _caller: CallerIdentity,
   request: Request<Body>,
 ) -> Response {
   let body = match read_body(request).await {
@@ -95,6 +99,7 @@ async fn rename_group(
 
 async fn delete_group(
   State(features): State<Arc<FeatureContext>>,
+  _caller: CallerIdentity,
   request: Request<Body>,
 ) -> Response {
   let body = match read_body(request).await {
@@ -122,8 +127,12 @@ async fn mark_session_read(
   State(features): State<Arc<FeatureContext>>,
   State(handles): State<SessionRouteState>,
   AxumPath(session_id): AxumPath<String>,
+  caller: CallerIdentity,
   request: Request<Body>,
 ) -> Response {
+  if let Some(refusal) = caller.user_step_refusal("marking a session read") {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
+  }
   let query = Query::new(&request);
   let page_dot = match query.get(PAGE_DOT) {
     None => None,
@@ -171,7 +180,11 @@ async fn mark_session_read(
 async fn record_session_view(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
+  caller: CallerIdentity,
 ) -> Response {
+  if let Some(refusal) = caller.user_step_refusal("stamping a session as viewed") {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
+  }
   match features.store.record_viewed(&session_id).await {
     Ok(Some(_)) => responses::fast_json(StatusCode::OK, &json!({"session_id": session_id})),
     Ok(None) => session_not_found(),
@@ -182,6 +195,7 @@ async fn record_session_view(
 async fn star_session(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
+  _caller: CallerIdentity,
 ) -> Response {
   match features.store.star_session(&session_id).await {
     Ok(Some(meta)) => metadata_response(&features.store, meta),
@@ -193,6 +207,7 @@ async fn star_session(
 async fn unstar_session(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
+  _caller: CallerIdentity,
 ) -> Response {
   match features.store.unstar_session(&session_id).await {
     Ok(Some(meta)) => metadata_response(&features.store, meta),
@@ -204,6 +219,7 @@ async fn unstar_session(
 async fn set_session_group(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
+  _caller: CallerIdentity,
   request: Request<Body>,
 ) -> Response {
   let body = match read_body(request).await {
@@ -239,8 +255,12 @@ async fn set_session_group(
 async fn rate_round(
   State(features): State<Arc<FeatureContext>>,
   AxumPath((session_id, round_id)): AxumPath<(String, String)>,
+  caller: CallerIdentity,
   request: Request<Body>,
 ) -> Response {
+  if let Some(refusal) = caller.user_step_refusal("rating a round") {
+    return responses::http_exception_with_detail(StatusCode::FORBIDDEN, &refusal);
+  }
   let body = match read_body(request).await {
     Ok(body) => body,
     Err(response) => return response,
@@ -266,12 +286,8 @@ async fn rate_round(
 async fn delete_session_permanently(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
-  request: Request<Body>,
+  caller: CallerIdentity,
 ) -> Response {
-  let caller = match resolve_request_caller(&request, &features) {
-    Ok(caller) => caller,
-    Err(response) => return response,
-  };
   match features.store.delete_permanently(&session_id, caller.task_caller()).await {
     Ok(true) => Response::builder()
       .status(StatusCode::NO_CONTENT)
@@ -286,14 +302,6 @@ async fn delete_session_permanently(
 async fn read_body(request: Request<Body>) -> Result<Option<Value>, Response> {
   let (parts, body) = request.into_parts();
   extract::read_json(&parts.headers, body).await.map_err(|response| *response)
-}
-
-#[allow(clippy::result_large_err)]
-fn resolve_request_caller(
-  request: &Request<Body>,
-  features: &FeatureContext,
-) -> Result<CallerIdentity, Response> {
-  caller::resolve_caller(request.headers(), features)
 }
 
 fn metadata_response(store: &Store, meta: SessionMetadata) -> Response {
@@ -741,7 +749,7 @@ mod tests {
       send(&router, Method::DELETE, "/api/sessions/missing-session/permanent", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({"detail": "task missing-session not found"}));
-    let (status, body) = send(
+    let (status, _) = send(
       &router,
       Method::DELETE,
       "/api/sessions/permanent-session/permanent",
@@ -750,7 +758,6 @@ mod tests {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body, json!({"detail": "permanent delete requires operator credentials"}));
     let (status, body) =
       send(&router, Method::DELETE, "/api/sessions/permanent-session/permanent", None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);

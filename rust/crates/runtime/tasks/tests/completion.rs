@@ -336,7 +336,7 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
       &manager.id,
       "manager-close",
       &evidence("delegation delivered", &["run:manager-run"], &["manager-run"]),
-      &CallerIdentity::Operator { session_id: None },
+      &CallerIdentity::Operator,
       false,
     )
     .await
@@ -365,7 +365,7 @@ async fn three_level_delivery_closes_workers_and_keeps_project_open() {
       &manager.id,
       "manager-close",
       &evidence("delegation delivered", &["run:manager-run"], &["manager-run"]),
-      &CallerIdentity::Operator { session_id: None },
+      &CallerIdentity::Operator,
       false,
     )
     .await
@@ -875,8 +875,7 @@ async fn assert_cancels_of_children_defer_their_reports(
 #[tokio::test]
 #[ignore = "integration"]
 async fn operator_cancel_of_children_defers_their_reports_for_a_manager_and_a_worker() {
-  assert_cancels_of_children_defer_their_reports(|_| CallerIdentity::Operator { session_id: None })
-    .await;
+  assert_cancels_of_children_defer_their_reports(|_| CallerIdentity::Operator).await;
 }
 
 #[tokio::test]
@@ -1349,7 +1348,7 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   // under "manager"). The lock keeps that redirect from reaching this cancel, so its count is the worker's own.
   let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   h.register_record(live_run(&manager.id, "manager-run", RunKind::ManagerTurn)).await;
   let manager_result =
@@ -1396,7 +1395,7 @@ async fn worker_cancel_reports_a_failed_trigger_cancel_beside_the_close() {
   // their redirect from reaching this cancel, so its answer lists only the trigger failure.
   let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::with_pending_triggers(Arc::new(FailingPendingTriggers));
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
   let result = h
@@ -2042,7 +2041,7 @@ async fn acknowledgement_replays_and_refuses_unknown_inputs() {
     )
     .await
     .unwrap();
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let first = h
     .completion
     .acknowledge_inputs(
@@ -2363,12 +2362,7 @@ async fn sequence_close_replays_races_repeats_and_post_reopen_calls() {
     .unwrap();
   assert_eq!(replay.1["closed_event_id"], first.1["closed_event_id"]);
   h.completion
-    .restore_task(
-      &child.id,
-      "reopen-1",
-      "operator retry",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&child.id, "reopen-1", "operator retry", &CallerIdentity::Operator)
     .await
     .unwrap();
   let after_reopen = h
@@ -2489,12 +2483,7 @@ async fn close_clears_candidates_and_reopen_opens_a_fresh_boundary() {
   assert!(h.dispatcher.pending_inputs(&root.id).unwrap().is_empty());
   let restored = h
     .completion
-    .restore_task(
-      &root.id,
-      "restore-root",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&root.id, "restore-root", "sidebar unarchive", &CallerIdentity::Operator)
     .await
     .unwrap();
   assert_eq!(restored["restored"], json!([root.id]));
@@ -2536,12 +2525,7 @@ async fn restore_brings_archived_ancestor_chain_and_leaves_siblings() {
     .unwrap();
   let restored = h
     .completion
-    .restore_task(
-      &leaf.id,
-      "restore-chain",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&leaf.id, "restore-chain", "sidebar unarchive", &CallerIdentity::Operator)
     .await
     .unwrap();
   assert_eq!(restored["restored"], json!([root.id, middle.id, leaf.id]));
@@ -2565,20 +2549,16 @@ async fn restore_of_open_node_is_noop_and_operator_only() {
   let task = h.base.create_task("open", None, TaskProfile::Worker, "Open").await;
   assert_eq!(
     h.completion
-      .restore_task(
-        &task.id,
-        "no-op",
-        "sidebar unarchive",
-        &CallerIdentity::Operator { session_id: None }
-      )
+      .restore_task(&task.id, "no-op", "sidebar unarchive", &CallerIdentity::Operator)
       .await
       .unwrap()["restored"],
     json!([])
   );
-  let denied = h.completion.restore_task(&task.id, "agent", "no", &agent(&task.id, "run")).await;
-  assert!(
-    matches!(denied, Err(StoreError::Forbidden(message)) if message == "task restore requires operator credentials")
-  );
+  let session = CallerIdentity::Session { session_id: task.id.clone() };
+  for caller in [session, agent(&task.id, "run")] {
+    let denied = h.completion.restore_task(&task.id, "agent", "no", &caller).await;
+    assert!(matches!(denied, Err(StoreError::Forbidden(_))), "{caller:?}: {denied:?}");
+  }
 }
 
 /// A user message to a worker that finished gets the refusal over the chat route, with no input queued.
@@ -3028,7 +3008,6 @@ async fn agent_cancel_route_checks_direct_child_scope_and_unarchive_is_operator_
   )
   .await;
   assert_eq!(restore_denied.0, StatusCode::FORBIDDEN);
-  assert_eq!(restore_denied.1["detail"], "unarchiving a task requires operator credentials");
 }
 
 #[tokio::test]
@@ -3117,7 +3096,7 @@ fn sleep_stub(
 async fn closing_a_task_starts_the_session_browser_sweep() {
   let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   // A manager close: a worker cancel also stops every process in its cgroup, which this test keeps as a bystander.
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   let directory = tempfile::tempdir().unwrap();
@@ -3150,7 +3129,7 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
 async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   // The real cgroup base is shared by every test process on the host, and a task id is a hash of its request id. Other
   // tests cancel a "worker" under a "manager" against that base, so a fixed request id would put this test's process in
@@ -3194,7 +3173,7 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
 async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the_stop() {
   let _base_lock = CGROUP_BASE_TEST_LOCK.lock().await;
   let h = CompletionHarness::new();
-  let caller = CallerIdentity::Operator { session_id: None };
+  let caller = CallerIdentity::Operator;
   let manager = h.base.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   let worker = h.base.create_task("worker", Some(&manager.id), TaskProfile::Worker, "Worker").await;
   let directory = tempfile::tempdir().unwrap();
@@ -3360,12 +3339,7 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
 
   h.completion
-    .restore_task(
-      &manager.id,
-      "reopen",
-      "sidebar unarchive",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .restore_task(&manager.id, "reopen", "sidebar unarchive", &CallerIdentity::Operator)
     .await
     .unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
@@ -3434,12 +3408,7 @@ async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
         vec![session_id.clone()]
       );
       let restored = completion
-        .restore_task(
-          &session_id,
-          "restore-race",
-          "sidebar unarchive",
-          &CallerIdentity::Operator { session_id: None },
-        )
+        .restore_task(&session_id, "restore-race", "sidebar unarchive", &CallerIdentity::Operator)
         .await
         .unwrap();
       assert_eq!(restored["restored"].as_array().map(Vec::len), Some(1));

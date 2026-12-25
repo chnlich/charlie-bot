@@ -912,16 +912,16 @@ switch_forward
   }
 
   /// The capture stage, `scripts/live-capture.sh`, over the commits from `old` to `target`, against a release CLI that
-  /// resolves each view listed in `known_views` (one per line) when its call carries no run token, and judges every
-  /// View as shown. A `node` stub records each capture as `<view> <width>x<height>` and writes its PNG, so no server or
-  /// browser runs. Returns the stage's run and the captures in order.
+  /// resolves each view listed in `known_views` (one per line), and judges every View as shown. A `node` stub records
+  /// each capture as `<view> <width>x<height>` and writes its PNG, so no server or browser runs. Returns the stage's run
+  /// and the captures in order.
   pub fn live_capture(&self, old: &str, target: &str, known_views: &str) -> (Run, Vec<String>) {
     self.live_capture_as(old, target, known_views, None)
   }
 
   /// [`World::live_capture`] with `run_token` as the stage's `CHARLIEBOT_RUN_TOKEN`: the run the stage runs in. The
-  /// stub release CLI refuses [`ENDED_RUN_TOKEN`] at `backend resolve`, as the live server refuses an ended run there.
-  /// A View route refuses a run token, so the stage's resolve and page load must run without it.
+  /// stub release CLI refuses [`ENDED_RUN_TOKEN`], and the stub page load refuses any run token, so the stage must run
+  /// its resolve and its page loads without the token.
   pub fn live_capture_as(
     &self,
     old: &str,
@@ -2127,17 +2127,16 @@ pub fn touch_size() -> (u32, u32) {
   (size.width, size.height)
 }
 
-/// The run token of a run that has ended. The live server refuses it at `backend resolve`, the judge's first call;
-/// [`CAPTURE_CLI_STUB`] refuses this exact value there.
+/// The run token of a run that has ended. The live server refuses it at every route, and [`CAPTURE_CLI_STUB`] refuses
+/// this exact value at `screenshots resolve` and at `backend resolve`, the judge's first call.
 pub const ENDED_RUN_TOKEN: &str = "ended-run-token";
 
 /// The release CLI that the capture stage calls in [`World::live_capture`]: `switch-helper` prints the port from the
 /// environment and writes the key to the file its `access-key` read names, unless a `predates-access-key` file beside
 /// it makes that read unknown. `screenshots sizes` prints the window size that `screenshot-sizes.txt` beside it names,
 /// `screenshots resolve` passes each view listed in `known-views.txt` beside it, and a `View (not-found):` line only
-/// when that list does not name its view. A listed view answers 403 to a call that carries a run token and 200 to one
-/// that carries none, as a page route that refuses an agent's token does. `backend run` judges each View of its task
-/// file as shown.
+/// when that list does not name its view. It refuses a call that carries [`ENDED_RUN_TOKEN`], which the live server
+/// answers 401 at every route. `backend run` judges each View of its task file as shown.
 const CAPTURE_CLI_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
   "switch-helper home-helper")
@@ -2155,8 +2154,8 @@ case "$1 $2" in
     case "$3" in
       "View (not-found):"*) [ "$known" = 0 ] && exit 0 ;;
       *)
-        if [ "$known" = 1 ] && [ -n "${CHARLIEBOT_RUN_TOKEN:-}" ]; then
-          echo "the View line \"$3\" must name a view on the live server, but GET ${3#*: } answered 403, not 2xx" >&2
+        if [ "${CHARLIEBOT_RUN_TOKEN:-}" = "ended-run-token" ]; then
+          echo "the View line \"$3\" must name a view on the live server, but GET ${3#*: } answered 401" >&2
           exit 1
         fi
         [ "$known" = 1 ] && exit 0 ;;

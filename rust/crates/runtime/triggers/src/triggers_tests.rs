@@ -2788,12 +2788,7 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
 
   let answer = tasks
     .completion
-    .cancel_task(
-      &worker.id,
-      "cancel-worker",
-      "stop",
-      &CallerIdentity::Operator { session_id: None },
-    )
+    .cancel_task(&worker.id, "cancel-worker", "stop", &CallerIdentity::Operator)
     .await
     .expect("cancel the worker");
   assert_eq!(answer[CANCELLED_TRIGGERS_FIELD], json!([worker_trigger.id]));

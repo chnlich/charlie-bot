@@ -13,7 +13,6 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::caller::{self};
-use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget};
@@ -151,8 +150,8 @@ pub(super) async fn schedule_trigger(
 }
 
 /// `POST /api/internal/triggers/{session_id}/{trigger_id}/cancel`. An operator cancels a pending trigger of any
-/// session. An agent cancels only the triggers of the session its run token names, and another session's trigger
-/// answers 403. A trigger that is no longer pending answers 409 with its status, and a repeat cancel of a cancelled
+/// session. A session's call cancels only that session's triggers, and another session's trigger answers 403. A
+/// trigger that is no longer pending answers 409 with its status, and a repeat cancel of a cancelled
 /// trigger ends its command again: it answers 200 when that kills the command, and 409 when the command has ended. A
 /// `--cmd` trigger whose command cannot be verified answers 409 with the reason and stays pending. A `--cmd` trigger
 /// whose command could not be ended is cancelled and answers 409 with the process that may still run. An unknown trigger
@@ -167,9 +166,7 @@ pub(super) async fn cancel_trigger_route(
     Ok(caller) => caller,
     Err(response) => return response,
   };
-  if let CallerIdentity::Agent { claims } = &caller
-    && claims.session_id != session_id
-  {
+  if caller.session_id().is_some_and(|own| own != session_id) {
     return responses::json(
       StatusCode::FORBIDDEN,
       &json!({ "detail": "an agent may only cancel its own session's triggers" }),

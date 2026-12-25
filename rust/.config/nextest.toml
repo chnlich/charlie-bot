@@ -39,6 +39,7 @@ inherits = "ci"
 path = "../ci/structure.xml"
 
 [profile.integration]
+test-threads = 6
 inherits = "ci"
 
 [profile.integration.junit]

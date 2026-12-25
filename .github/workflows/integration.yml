@@ -16,9 +16,12 @@ on:
   workflow_dispatch:
 
 # The test profile inherits the dev profile. Without debug info the build links faster and the archive is smaller; a
-# panic still names its file and line.
+# panic still names its file and line. Stripped symbols shrink it further. Both settings are workflow-wide because
+# rust-cache hashes the CARGO_ variables into its key: the job that saves the rust-integration cache and the job that
+# only restores it need the same ones.
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_DEV_STRIP: symbols
 
 jobs:
   # The selected Rust integration tests are compiled once, by this job, into a nextest archive and the workspace

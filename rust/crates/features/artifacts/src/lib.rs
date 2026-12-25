@@ -23,6 +23,7 @@ mod fork_resolved;
 mod fork_resolved_shape;
 mod headless_render;
 mod height_report;
+mod log_back;
 mod package;
 mod page_answers;
 mod page_search;

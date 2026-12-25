@@ -365,15 +365,17 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     cli.repo.as_deref().map(Path::new),
     &home,
   )?;
-  delegate_test_conditions::check_dispatch(
-    lazy_host,
-    &home,
-    &session_id,
-    task_spec_file,
-    &task_spec,
-    task_type,
-    cli.request_id.as_deref(),
-  )?;
+  if task_type_kind == StoreTaskType::ScriptRun {
+    delegate_test_conditions::check_dispatch(
+      lazy_host,
+      &home,
+      &session_id,
+      task_spec_file,
+      &task_spec,
+      cli.needs_images,
+      cli.request_id.as_deref(),
+    )?;
+  }
 
   let keep_worktree =
     cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;

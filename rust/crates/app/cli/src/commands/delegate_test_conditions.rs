@@ -1,6 +1,7 @@
 //! The `## Test Conditions` checks of `charliebot delegate`: the section's form, each requester quote against its named
 //! session, each current source against this host or the repository's origin, and the dispatch read of a script-run
-//! spec. The read's findings hold the dispatch: the command exits 3 and creates no task.
+//! spec, which checks for uncovered test conditions and work that requires looking at a picture. The read's
+//! findings hold the dispatch: the command exits 3 and creates no task.
 
 use std::fs;
 use std::path::Path;
@@ -33,9 +34,11 @@ pub const HELP_TEXT: &str = r#"Test Conditions:
   - (none)
   charliebot delegate checks each requester quote against its session's events, each current path against this host
   (a <branch>:<path> against origin, which a task without a repo cannot use), and refuses a script-run spec without the
-  section (exit 2). A script-run spec then gets one model read of its whole text: a read that lists a test condition
-  outside the section exits 3, prints each one and creates no task. A spec file is held at most twice; its third
-  submission dispatches with the findings recorded. A read that gives no answer exits 1 and creates no task."#;
+  section (exit 2). One model read checks which test conditions the section misses and whether the worker must
+  inspect a screenshot, picture or rendered page. An uncovered condition or a need to inspect pictures without
+  --needs-images holds dispatch (exit 3). Each hold prints all findings and creates no task. Both kinds count
+  toward the same two holds per spec file. The third submission dispatches with the findings recorded.
+  A read that gives no answer exits 1 and creates no task."#;
 
 /// Checks the section of a spec: its form, and each source it names. A script-run spec without the section is refused.
 /// One refusal lists every source that fails, each with the line it sits on.
@@ -118,28 +121,25 @@ fn source_failure(
 }
 
 /// The dispatch gate of `charliebot delegate`. A replayed request returns its existing child and starts no read;
-/// any other script-run spec gets the dispatch read.
+/// any other script-run spec gets the dispatch read. `needs_images` says the command carries `--needs-images`,
+/// under which a picture finding holds nothing.
 pub fn check_dispatch(
   lazy_host: &LazyHost,
   home: &Path,
   session_id: &str,
   task_spec_file: &str,
   task_spec: &str,
-  task_type: &str,
+  needs_images: bool,
   request_id: Option<&str>,
 ) -> Result<(), CliExit> {
-  let task_type_kind =
-    StoreTaskType::from_name(task_type).expect("clap restricts task_type to the store's names");
-  if task_type_kind != StoreTaskType::ScriptRun {
-    return Ok(());
-  }
+  let task_type = StoreTaskType::ScriptRun.as_str();
   let replayed =
     task_child::find_local_task_child(home, session_id, task_spec, Some(task_type), request_id)
       .is_some();
   if replayed {
     return Ok(());
   }
-  check_dispatch_read(lazy_host, session_id, Path::new(task_spec_file), task_spec)
+  check_dispatch_read(lazy_host, session_id, Path::new(task_spec_file), task_spec, needs_images)
 }
 
 /// The dispatch read of a script-run spec. The spec file's held reads in this run decide the round: the server answers
@@ -150,6 +150,7 @@ fn check_dispatch_read(
   session_id: &str,
   task_spec_path: &Path,
   task_spec: &str,
+  needs_images: bool,
 ) -> Result<(), CliExit> {
   let target = fs::canonicalize(task_spec_path)
     .map_err(|error| CliExit::error(format!("resolve {}: {error}", task_spec_path.display())))?;
@@ -167,7 +168,7 @@ fn check_dispatch_read(
     return Ok(());
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let reading = match task_conditions_check::read_spec(host, task_spec) {
+  let reading = match task_conditions_check::read_spec(host, task_spec, needs_images) {
     Ok(reading) => reading,
     Err(reason) => {
       record(session_id, &target, UNANSWERED_READ_BACKEND, None, &[unanswered_finding(&reason)])?;
@@ -185,9 +186,9 @@ fn check_dispatch_read(
   }
   Err(CliExit::contract(
     json!({"error": concat!(
-      "Nothing was dispatched: the cold read lists test conditions outside the spec's ## Test Conditions section. ",
-      "Add each listed condition to the section with its source, then run the command again; ",
-      "a spec file held twice dispatches on its third submission with the findings recorded."
+      "Nothing was dispatched. Add any listed test conditions to ## Test Conditions with their sources. ",
+      "Add --needs-images if requested above. Run the command again. After two holds, ",
+      "the third submission dispatches with the findings recorded."
     )}),
     HELD_EXIT_CODE,
   ))

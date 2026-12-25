@@ -452,7 +452,7 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
     json!({"status": 200, "body": {}}),
   ]);
   configure_reader(&sandbox, stub.port);
-  write_reader(&sandbox, "(1) the page timeout is 60 seconds");
+  write_reader(&sandbox, "(1) the page timeout is 60 seconds\n(2) Inspect the layout");
   let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
@@ -461,16 +461,8 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
 
   assert_eq!(finished.code, 3, "{}", finished.stderr);
   assert!(finished.stdout.contains("FAIL: the page timeout is 60 seconds"), "{}", finished.stdout);
-  let refusal = finished.stderr_json();
-  let message = refusal["error"].as_str().expect("the hold names its error");
-  assert!(
-    message.contains("Add each listed condition to the section with its source"),
-    "{message}"
-  );
-  assert!(
-    message.contains("a spec file held twice dispatches on its third submission"),
-    "{message}"
-  );
+  assert!(finished.stdout.contains("--needs-images"));
+  assert!(finished.stdout.contains("Inspect the layout"));
   assert_eq!(
     stub.routes(),
     ["POST /api/internal/task-conditions/round", "POST /api/internal/web/cold-read-check"]
@@ -481,6 +473,31 @@ fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_rea
   assert_eq!(sent[1].body["name"], "task_conditions");
   assert_eq!(sent[1].body["target"], path_text(&target));
   assert_eq!(sent[1].body["backend"], "reader");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_picture_finding_with_needs_images_dispatches() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {"read": true, "findings": []}}),
+    json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
+  ]);
+  configure_reader(&sandbox, stub.port);
+  write_reader(&sandbox, "(1) none\n(2) Inspect the layout");
+  let spec_text = script_spec("- (none)");
+  sandbox.write("home/spec.md", &spec_text);
+  let spec = sandbox.home().join("spec.md");
+  let mut args = script_delegate(&spec);
+  args.push("--needs-images".to_string());
+
+  let finished = run_delegate(&sandbox, &args);
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert_eq!(
+    stub.routes(),
+    ["POST /api/internal/task-conditions/round", "POST /api/internal/delegate"]
+  );
 }
 
 #[test]
@@ -497,18 +514,20 @@ fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findi
     json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
   ]);
   configure_reader(&sandbox, stub.port);
-  write_reader(&sandbox, &format!("(1) {finding}"));
+  write_reader(&sandbox, &format!("(1) {finding}\n(2) none"));
   let spec_text = script_spec("- timeout of 30 seconds | own");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");
   let args = script_delegate(&spec);
 
   let first = run_delegate(&sandbox, &args);
+  write_reader(&sandbox, "(1) none\n(2) Inspect the layout");
   let second = run_delegate(&sandbox, &args);
   let third = run_delegate(&sandbox, &args);
 
   assert_eq!(first.code, 3, "{}", first.stderr);
   assert_eq!(second.code, 3, "{}", second.stderr);
+  assert!(second.stdout.contains("--needs-images"));
   assert_eq!(third.code, 0, "{}", third.stderr);
   assert!(
     third.stderr.contains(&format!("recorded finding, dispatching anyway: {finding}")),
@@ -595,7 +614,7 @@ fn test_none_with_a_clean_read_dispatches() {
     json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
   ]);
   configure_reader(&sandbox, stub.port);
-  write_reader(&sandbox, "(1) none");
+  write_reader(&sandbox, "(1) none\n(2) no");
   let spec_text = script_spec("- (none)");
   sandbox.write("home/spec.md", &spec_text);
   let spec = sandbox.home().join("spec.md");

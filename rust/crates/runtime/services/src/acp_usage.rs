@@ -45,3 +45,40 @@ impl Usage {
     true
   }
 }
+
+/// Devin repeats each inference with subagent metadata. Only consecutive signatures repeat.
+#[derive(Default)]
+pub struct InferenceUpdates {
+  last_usage: Option<[i64; 4]>,
+}
+
+impl InferenceUpdates {
+  /// Returns the next inference with the provider's inclusive input count.
+  pub fn observe(&mut self, update: &Value) -> Option<Usage> {
+    if update.get("sessionUpdate")?.as_str()? != "usage_update" {
+      return None;
+    }
+    let meta = update.get("_meta");
+    let count = |key: &str| {
+      meta
+        .and_then(|meta| meta.get(format!("cognition.ai/{key}")))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+    };
+    let usage = Usage {
+      input: count("inputTokens"),
+      output: count("outputTokens"),
+      cache_read: count("cachedReadTokens"),
+      cache_creation: count("cachedWriteTokens"),
+    };
+    if usage.input == 0 && usage.output == 0 && usage.cache_read == 0 && usage.cache_creation == 0 {
+      return None;
+    }
+    let signature = [usage.input, usage.output, usage.cache_read, usage.cache_creation];
+    if self.last_usage == Some(signature) {
+      return None;
+    }
+    self.last_usage = Some(signature);
+    Some(usage)
+  }
+}

@@ -17,7 +17,7 @@ use crate::shared::gated_run_lifecycle::GatedRunLifecycle;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The ledger's source value and the usage page's card title for devin's usage.
-pub const USAGE_SOURCE: &str = "Devin";
+pub use charliebot_services::usage::DEVIN_SOURCE as USAGE_SOURCE;
 
 /// The package label the composition list registers this backend's package under.
 pub const PACKAGE: &str = "backends.devin";

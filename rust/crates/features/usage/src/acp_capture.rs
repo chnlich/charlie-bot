@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
-use charliebot_services::acp_usage::{Usage, response_id};
+use charliebot_services::acp_usage::{InferenceUpdates, Usage, response_id};
 use charliebot_store::run_logs::{self as run_log_files, RunLogKind};
 use serde_json::Value;
 
@@ -13,12 +13,25 @@ use crate::ndjson;
 
 type Counts = (Count, Count, Count, Count);
 
-pub(crate) fn counts(objects: &[Value]) -> Option<Counts> {
+fn counts(objects: &[Value], per_inference: bool) -> Option<Counts> {
+  let mut updates = InferenceUpdates::default();
   let mut usage = Usage::default();
   let mut seen = HashSet::new();
   let mut has_usage = false;
   for raw in objects {
     if raw.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+      continue;
+    }
+    if per_inference {
+      // The prompt response repeats the last inference and may be missing on interruption.
+      if raw.get("method").and_then(Value::as_str) == Some("session/update")
+        && let Some(update) = raw.pointer("/params/update")
+        && let Some(mut delta) = updates.observe(update)
+      {
+        delta.input -= delta.cache_read;
+        usage.add(&delta);
+        has_usage = true;
+      }
       continue;
     }
     if let Some(id) = response_id(raw)
@@ -46,8 +59,12 @@ fn add_counts(left: Counts, right: Counts) -> anyhow::Result<Counts> {
 
 /// The run's ACP usage. Every rotated raw segment counts its own response ids, because each fresh process starts
 /// its JSON-RPC id sequence over.
-pub(crate) fn run_counts(path: &Path, objects: &[Value]) -> anyhow::Result<Option<Counts>> {
-  let mut totals = counts(objects);
+pub(crate) fn run_counts(
+  path: &Path,
+  objects: &[Value],
+  per_inference: bool,
+) -> anyhow::Result<Option<Counts>> {
+  let mut totals = counts(objects, per_inference);
   for index in 1.. {
     let rotated = path.with_file_name(RunLogKind::RawRotated(index).file_name());
     if run_log_files::stored_metadata(&rotated)
@@ -56,8 +73,9 @@ pub(crate) fn run_counts(path: &Path, objects: &[Value]) -> anyhow::Result<Optio
     {
       break;
     }
-    let segment = ndjson::parse_marker_lines(&rotated, &[b"\"id\""])?;
-    if let Some(part) = counts(&segment) {
+    let segment =
+      ndjson::parse_marker_lines(&rotated, &[b"\"id\"".as_slice(), b"\"usage_update\""])?;
+    if let Some(part) = counts(&segment, per_inference) {
       totals = Some(match totals {
         Some(current) => add_counts(current, part)?,
         None => part,
@@ -85,8 +103,30 @@ mod tests {
       json!({"jsonrpc": "2.0", "id": 6, "result": {"usage": {"inputTokens": 7, "outputTokens": 2}}}),
     ];
     assert_eq!(
-      counts(&responses),
+      counts(&responses, false),
       Some((Count::Int(17), Count::Int(3), Count::Int(20), Count::Int(7)))
     );
+  }
+
+  #[test]
+  fn paired_inferences_survive_a_cut_and_rotation_without_the_final_response_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agent.raw.ndjson");
+    let row = json!({"jsonrpc":"2.0","method":"session/update","params":{"update":{
+      "sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":177799,
+      "cognition.ai/cachedReadTokens":177408,"cognition.ai/outputTokens":596}}}});
+    let pair = vec![row.clone(), row.clone()];
+    assert_eq!(
+      run_counts(&path, &pair, true).unwrap(),
+      Some((Count::Int(391), Count::Int(0), Count::Int(177408), Count::Int(596)))
+    );
+    std::fs::write(path.with_file_name("agent.raw.ndjson.1"), format!("{row}\n{row}\n")).unwrap();
+    let mut live = pair;
+    live.push(json!({"jsonrpc":"2.0","id":4,"result":{"usage":{"outputTokens":596}}}));
+    assert_eq!(
+      run_counts(&path, &live, true).unwrap(),
+      Some((Count::Int(782), Count::Int(0), Count::Int(354816), Count::Int(1192)))
+    );
+    assert_eq!(run_counts(&path, &live, false).unwrap().unwrap().3, Count::Int(596));
   }
 }

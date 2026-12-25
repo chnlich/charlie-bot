@@ -3489,3 +3489,55 @@ fn a_claude_code_run_whose_log_rotated_splits_across_its_parts() {
     (100, 10, 20)
   );
 }
+
+#[test]
+fn cut_run_is_revisited_after_only_its_metadata_changes() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = claude_fixture(&home);
+  let metadata = r#"{"backend":"claude-main","model":"vendor/claude-model","started_at":"2026-01-10T08:00:00Z","native_session_id":"native-1","ended_at":null}"#;
+  let partial = format!("{}\n", CLAUDE_TURNS.lines().next().unwrap());
+  let raw = write_run_json(&home, "s1", "r1", metadata, partial.as_bytes());
+  let ledger_path = dir.path().join("ledger.sqlite3");
+  let mut ledger = UsageLedger::open(&ledger_path).unwrap();
+  let old = format!("p2:{}", file_signature(&fs::metadata(&raw).unwrap()));
+  ledger.record_file(HOST, raw.to_str().unwrap(), &old, &[]).unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert!(record_ids(&ledger_path).is_empty());
+  fs::write(
+    raw.with_file_name("metadata.json"),
+    metadata.replace("null", r#""2026-01-10T09:00:00Z""#),
+  )
+  .unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  assert_eq!(record_ids(&ledger_path), ["call:r1/m1"]);
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+}
+
+#[test]
+fn old_devin_response_is_backed_up_and_replaced_once() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("devin-swe2", "devin", "vendor/swe-2"));
+  let log = events(&[
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":100,"cognition.ai/outputTokens":16,"cognition.ai/cachedReadTokens":90}}}}"#,
+    r#"{"jsonrpc":"2.0","id":4,"result":{"usage":{"inputTokens":10,"outputTokens":2}}}"#,
+  ]);
+  let raw = write_run(&home, "s1", "r1", "devin-swe2", Some("vendor/swe-2"), None, &log);
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  let db = ledger.connection();
+  db.execute("UPDATE usage SET output = 2", []).unwrap();
+  db.execute("UPDATE captured_files SET sig = ?1", [file_signature(&fs::metadata(raw).unwrap())])
+    .unwrap();
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 1);
+  assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
+  let counts: (i64, i64, i64) = ledger.connection().query_row(
+    "SELECT in_fresh, output, json_extract(usage_json, '$.output') FROM usage CROSS JOIN run_row_backup",
+    [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+  assert_eq!(counts, (10, 16, 2));
+  assert_eq!(crate::run_split::restore_runs(&ledger).unwrap(), 1);
+  let restored: i64 =
+    ledger.connection().query_row("SELECT output FROM usage", [], |row| row.get(0)).unwrap();
+  assert_eq!(restored, 2);
+}

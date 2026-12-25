@@ -136,6 +136,11 @@ pub fn capture_charliebot(
   Ok(written)
 }
 
+/// The disk sweep must keep logs until capture has applied the current accounting rules.
+pub(crate) fn run_signature(stat: &str) -> String {
+  format!("p3:{stat}")
+}
+
 pub fn capture_runs(
   ledger: &mut UsageLedger,
   host: &str,
@@ -147,28 +152,20 @@ pub fn capture_runs(
   let mut live = LiveSessions::default();
   let mut written = 0;
   let mut conversations = ConversationRuns::new(sessions_dir);
-  let origins = ledger.run_origins(host)?;
+  let mut origins = None;
   let mut failed = Vec::new();
   for (path, metadata) in run_logs(sessions_dir)? {
     let path_text =
       paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
     let stat = file_signature(&metadata);
-    let signature = if captured.get(path_text).is_some_and(|sig| sig.starts_with("p2:"))
-      || !origins.contains(path_text)
-    {
-      format!("p2:{stat}")
-    } else {
-      stat.clone()
-    };
-    if captured.get(path_text) == Some(&signature) {
+    let signature = run_signature(&stat);
+    let prior = captured.get(path_text).map(String::as_str);
+    if prior == Some(&signature) {
       continue;
     }
-    if captured.get(path_text) == Some(&stat) && !origins.contains(path_text) {
-      let responses = ndjson::parse_marker_lines(&path, &[b"\"id\""])?;
-      if crate::acp_capture::run_counts(&path, &responses)?.is_none() {
-        ledger.record_stored_file(host, path_text, &signature, &[], &clock_stamp())?;
-        continue;
-      }
+    let legacy = prior.is_some_and(|sig| sig.strip_prefix("p2:").unwrap_or(sig) == stat);
+    if legacy && origins.is_none() {
+      origins = Some(ledger.run_origins(host)?);
     }
     // A run whose record has no end time is still writing its log: the capture leaves it uncaptured without an
     // error, and a later fire records it once the record carries ended_at. A run that cannot be read stays
@@ -176,6 +173,28 @@ pub fn capture_runs(
     let read = run_metadata(&path).and_then(|metadata| {
       if truthy_string(&metadata, ENDED_AT_FIELD)?.is_none() {
         return Ok(None);
+      }
+      if legacy {
+        let backend = truthy_string(&metadata, "backend")?;
+        let source =
+          backend.as_deref().map(|id| backend_source(id, config, registry)).transpose()?.flatten();
+        let existing = origins.as_ref().is_some_and(|paths| paths.contains(path_text));
+        let revisit = match source.map(|s| s.name) {
+          Some(charliebot_services::usage::DEVIN_SOURCE) => true,
+          Some(charliebot_services::usage::CLAUDE_CODE_SOURCE) if !existing => {
+            let events = ndjson::parse_marker_lines(&path, &run_markers())?;
+            let whole = crate::run_parts::whole_run(&path, &events, &run_markers())?;
+            crate::run_fields::result_objects(&whole)?.is_empty()
+          }
+          _ if !existing && prior == Some(&stat) => {
+            let responses = ndjson::parse_marker_lines(&path, &[b"\"id\""])?;
+            crate::acp_capture::run_counts(&path, &responses, false)?.is_some()
+          }
+          _ => false,
+        };
+        if !revisit {
+          return Ok(Some(Vec::new()));
+        }
       }
       run_file_records(&path, config, registry, &mut live, &mut conversations, ledger).map(Some)
     });
@@ -211,7 +230,7 @@ pub fn capture_runs(
 }
 
 /// The records a run's raw log holds: a Claude Code run that splits gives its per-call rows, and any other run gives
-/// its own row. A run names no backend or has no result gives none.
+/// its own row. A run without a backend gives none.
 pub(crate) fn run_file_records(
   path: &Path,
   config: &CharlieBotConfig,
@@ -547,7 +566,11 @@ fn run_record(
   // Only a fallback run writes cache tokens; the other verdicts carry a zero cache-write count.
   let mut cache_write_1h: Option<i64> = Some(0);
   let (in_fresh, cache_write, cache_read, output, kind, sessions) =
-    if let Some((input, write, read, output)) = crate::acp_capture::run_counts(path, objects)? {
+    if let Some((input, write, read, output)) = crate::acp_capture::run_counts(
+      path,
+      objects,
+      source.name == charliebot_services::usage::DEVIN_SOURCE,
+    )? {
       let ids = run_session_ids(objects, metadata)?;
       if !admitted(verdict, source, &ids, live, config)? {
         return Ok(None);

@@ -21,7 +21,7 @@ use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
 use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::hooks::PlanAnswer;
-use charliebot_services::hooks::{HostRowReaders, SudoRequestReaders};
+use charliebot_services::hooks::{HostRowReaders, OpenSudoRequest, SudoRequestReaders};
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use charliebot_services::memory_hooks::{MemoryEntriesReader, MemoryEntryView};
@@ -262,17 +262,17 @@ fn register_host_rows(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   })?;
   registry.sudo_requests(SudoRequestReaders {
     is_pending: no_sudo_request_waits,
-    home_pending_count: no_home_count,
+    open_requests: no_open_requests,
   })
 }
 
-/// The stub sudo readers: no request is pending and the home card counts none. The web reply tests raise no sudo item.
+/// The stub sudo readers: no request is pending or open. The web reply tests raise no sudo item.
 fn no_sudo_request_waits(_id: &str) -> anyhow::Result<bool> {
   Ok(false)
 }
 
-fn no_home_count(_features: &FeatureContext) -> anyhow::Result<usize> {
-  Ok(0)
+fn no_open_requests(_features: &FeatureContext) -> anyhow::Result<Vec<OpenSudoRequest>> {
+  Ok(Vec::new())
 }
 
 fn read_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {

@@ -597,7 +597,7 @@ async fn the_http_create_validates_timeout_and_change_ticket() {
 }
 
 #[tokio::test]
-async fn a_pending_request_older_than_a_day_stays_pending_in_the_listing_and_the_badge_count() {
+async fn a_pending_request_older_than_a_day_stays_pending_in_the_listing_and_the_open_requests() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
@@ -623,7 +623,7 @@ async fn a_pending_request_older_than_a_day_stays_pending_in_the_listing_and_the
   assert_eq!(status_of(&fixture, &legacy.id), Status::Pending);
   assert!(is_pending(&old.id).expect("the pending check reads"));
   assert!(is_pending(&legacy.id).expect("the pending check reads"));
-  assert_eq!(home_pending_count(&fixture.features).expect("the badge count reads"), 2);
+  assert_eq!(open_requests(&fixture.features).expect("the open requests read").len(), 2);
   assert!(wakes.launches().is_empty(), "a listing wakes no session");
 }
 
@@ -705,7 +705,7 @@ async fn a_legacy_expired_record_stays_in_history_and_is_not_pending() {
   assert_eq!(value["requests"][0]["id"], legacy.id.as_str());
   assert_eq!(value["requests"][0]["status"], "expired");
   assert!(!is_pending(&legacy.id).expect("the pending check reads"));
-  assert_eq!(home_pending_count(&fixture.features).expect("the badge count reads"), 0);
+  assert_eq!(open_requests(&fixture.features).expect("the open requests read").len(), 0);
   let refusal = approve_with(&fixture, &legacy.id, "pw", finished_ok)
     .await
     .expect_err("an expired record takes no decision");

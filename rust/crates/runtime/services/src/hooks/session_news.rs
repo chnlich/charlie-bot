@@ -1,7 +1,7 @@
 //! The registration and the reader of the sessions' news.
 
 use super::contracts::HookError;
-use super::runtime_hooks::{RuntimeHooks, SessionNewsFn};
+use super::runtime_hooks::{OpenItemsFn, RuntimeHooks, SessionNewsFn};
 
 impl RuntimeHooks {
   /// The registration of the one reader of the sessions' news.
@@ -17,5 +17,20 @@ impl RuntimeHooks {
       .next()
       .cloned()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no session news reader"))
+  }
+
+  /// The registration of the one reader of every open Waiting on you item.
+  pub fn open_items(&mut self, read: OpenItemsFn) -> Result<(), HookError> {
+    self.open_items.insert_single("open_items", read)
+  }
+
+  /// The registered open-items reader.
+  pub fn open_items_reader(&self) -> anyhow::Result<OpenItemsFn> {
+    self
+      .open_items
+      .values()
+      .next()
+      .copied()
+      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no open items reader"))
   }
 }

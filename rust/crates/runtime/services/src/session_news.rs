@@ -27,6 +27,13 @@ pub struct NewsReply {
   pub text: String,
 }
 
+/// Every open Waiting on you item, `read` items included, and the sessions whose stored status could not be read.
+#[derive(Clone, Debug, Default)]
+pub struct OpenItems {
+  pub items: Vec<NewsItem>,
+  pub unreadable: Vec<String>,
+}
+
 /// The reader's answer: every open item, and the replies later than the asked time, oldest first.
 #[derive(Clone, Debug, Default)]
 pub struct SessionNews {

@@ -29,6 +29,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(config::section())?;
   registry.status_holds(status_record::status_holds)?;
   registry.session_news(crate::session_news::reader())?;
+  registry.open_items(crate::status::open_items::read_all)?;
   registry.register_page_answer_close(crate::status::page_answer::close())?;
   registry.metadata_slot_with_validator(
     MetadataSlot {

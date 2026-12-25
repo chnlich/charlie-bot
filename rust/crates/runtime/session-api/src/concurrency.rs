@@ -28,9 +28,7 @@ use charliebot_compat::kept_form::{self, CachedEncoding};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_services::{FeatureContext, RuntimeHooks};
-use charliebot_store::metadata::{
-  HAS_RUNNING_TASKS, SessionMetadata, SessionStatus, TaskProfile, UtcDateTime,
-};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
@@ -38,7 +36,8 @@ use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
 
 use crate::route_support::{Query, blocking_store, store_error};
-use crate::sidebar::{self, SidebarFields};
+use crate::running_rows::running_rows;
+use crate::sidebar;
 use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
@@ -160,28 +159,10 @@ pub(crate) fn live_count(
     return Ok(count);
   }
   request_probe::note(|probe| probe.live_count_memo_hit = Some(false));
-  let listing = Lap::start(|p| &mut p.row_list);
-  let mut listed = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
-  listed.retain(|row| listed_in_a_tab(&roots, &row.id));
-  drop(listing);
-  let derived = sidebar::resolve_sidebar_state(
-    store,
-    registry,
-    &listed,
-    SidebarFields { running: true, trigger: false, plan: false, waiting: false },
-    false,
-  )?;
+  let (listed, running) = running_rows(store, registry, &roots)?;
   let counting = Lap::start(|p| &mut p.live_count_rows);
   let mut count = LiveCount::default();
-  for row in &listed {
-    let has_running_tasks = derived
-      .get(&row.id)
-      .and_then(|entry| entry.get(HAS_RUNNING_TASKS))
-      .and_then(Value::as_bool)
-      .unwrap_or(false);
-    if !has_running_tasks && store.busy_since(&row.id).is_none() {
-      continue;
-    }
+  for row in &running {
     count.running += 1;
     match row.profile {
       TaskProfile::Manager => count.manager += 1,
@@ -235,13 +216,6 @@ fn memoized_live_count(
   };
   sidebar::count_memoized_read(store, registry, &entry.rows)?;
   Ok(Some(entry.count))
-}
-
-/// Whether one active row appears in a sidebar tab. The Workspace tab lists the rows outside every owned subtree. A
-/// view's tab (the Threads tab for chat threads) lists that view's rows and their descendants.
-fn listed_in_a_tab(roots: &SharedSubtreeRoots, session_id: &str) -> bool {
-  roots.views.values().any(|members| members.contains_key(session_id))
-    || !roots.sequence.contains_key(session_id)
 }
 
 /// One point of the series: the most sessions running at once inside `[at, at + bucket)`.
@@ -1076,7 +1050,7 @@ mod tests {
   }
 
   /// A worker session with its own running run and no busy entry counts, and so does a Threads-tab session. A
-  /// sequence-owned session counts nowhere.
+  /// sequence-owned session appears only on Home.
   #[tokio::test]
   async fn the_live_count_reads_both_inputs_over_the_listed_rows() {
     let (_home, handles) = test_support::feature_context();
@@ -1107,6 +1081,9 @@ mod tests {
       LiveCount { running: 3, manager: 1, worker: 2 },
       "the sequence-owned session is not listed"
     );
+    let home = crate::running_sessions(&features.store, &features.hooks).unwrap();
+    assert_eq!(home.len(), 4);
+    assert!(home.iter().any(|row| row.id == scheduled.id));
   }
 
   /// A repeat poll serves the count the earlier poll derived, and a busy change moves the count the next poll derives.

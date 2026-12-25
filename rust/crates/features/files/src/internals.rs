@@ -335,7 +335,6 @@ mod tests {
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].name, "File browser");
     assert_eq!(cards[0].url, "/absolute_filepath/");
-    assert_eq!(cards[0].description, "Browse any file on this host's filesystem.");
   }
 
   struct Passes;

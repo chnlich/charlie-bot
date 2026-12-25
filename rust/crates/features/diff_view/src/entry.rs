@@ -9,9 +9,5 @@ use crate::{api, page};
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.router(page::routes, page::matches)?;
-  registry.home_card(HomeCard {
-    name: "Diff viewer",
-    url: page::PAGE_PATH,
-    description: "Browse a repository diff between two refs.",
-  })
+  registry.home_card(HomeCard { name: "Diff viewer", url: page::PAGE_PATH })
 }

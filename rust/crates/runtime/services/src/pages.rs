@@ -21,7 +21,6 @@ pub const PAGE_SLOTS: &[&str] = &[
   "modals",
   "scripts",
   "diff_toolbar",
-  "home_notes",
 ];
 
 /// The frontend root of a checkout.

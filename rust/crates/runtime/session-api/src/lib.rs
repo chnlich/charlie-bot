@@ -23,6 +23,7 @@ mod probe_flight;
 mod prompt_routes;
 mod route_support;
 mod routes;
+mod running_rows;
 mod search;
 mod sidebar;
 mod sidebar_probe;
@@ -43,3 +44,4 @@ mod writes;
 pub use worker_transcript::{TranscriptEntry, load_worker_transcript};
 
 pub use entry::{register, routes};
+pub use running_rows::running_sessions;

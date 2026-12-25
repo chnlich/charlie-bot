@@ -1,13 +1,12 @@
-//! The chat page, home page and per-session events viewer.
+//! The chat page and per-session events viewer, and the page rendering the home page shares.
 
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header, request::Parts};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_agents::model_pool::{MISSING_BACKEND_OPTION, POOL_MEMBER_FIELD};
@@ -18,7 +17,7 @@ use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses::{self, Failure};
 use charliebot_compat::routing::get_only;
 use charliebot_compat::session_links::{EVENTS_PAGE_ROUTE, events_page_session};
-use charliebot_core::config::{CharlieBotConfig, HomeService};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
 use charliebot_core::timefmt::duration_millis;
@@ -31,7 +30,6 @@ use charliebot_session_api::page_phases::PagePhases;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 
 use super::asset_version::stamp_asset_version;
@@ -49,12 +47,11 @@ fn routes() -> Router<Arc<AppState>> {
   Router::new()
     .route("/", get_only(index))
     .route(crate::auth::OFFLINE_SHELL_WORKER_PATH, get_only(offline_shell_worker))
-    .route("/home", get_only(home_page))
     .route(EVENTS_PAGE_ROUTE, get_only(events_viewer))
 }
 
 fn is_page_path(path: &str) -> bool {
-  path == "/" || path == "/home" || events_page_session(path).is_some()
+  path == "/" || events_page_session(path).is_some()
 }
 
 /// Stands in for the chat page's sidebar JSON inside the template.
@@ -574,55 +571,6 @@ fn worker_script(state: &Arc<AppState>, request: &Parts) -> Result<Response, Fai
   Ok(response)
 }
 
-async fn home_page(State(state): State<Arc<AppState>>, request: Parts) -> Response {
-  let cfg = match state.config() {
-    Ok(cfg) => cfg,
-    Err(error) => return responses::internal_error("ValueError", error.to_string()),
-  };
-  let probes = cfg.ui.home_services.iter().map(|service| {
-    let url = service.url.clone();
-    tokio::task::spawn_blocking(move || probe_home_service(&url))
-  });
-  let statuses = join_all(probes)
-    .await
-    .into_iter()
-    .map(|probe| probe.expect("a home service probe does not panic"))
-    .collect::<Vec<_>>();
-  let services = cfg
-    .ui
-    .home_services
-    .iter()
-    .zip(statuses)
-    .map(|(service, up)| home_service_value(service, up))
-    .collect::<Vec<_>>();
-  let mut destinations = vec![json!({
-    "name": "Chat",
-    "url": "/",
-    "description": "The CharlieBot chat and session UI."
-  })];
-  // The host-auth card badges the count of cached rows that need the user and the open sudo requests. It reads no probe.
-  let readers = state.features.hooks.sudo_request_readers();
-  let host_auth_pending =
-    match readers.and_then(|readers| (readers.home_pending_count)(&state.features)) {
-      Ok(count) => count,
-      Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
-    };
-  destinations.extend(state.features.hooks.home_cards().iter().map(|card| {
-    let pending =
-      if card.url == charliebot_compat::host_auth_page::PAGE_PATH { host_auth_pending } else { 0 };
-    json!({"name": card.name, "url": card.url, "description": card.description, "pending": pending})
-  }));
-  render_page(
-    state,
-    request,
-    "home.html",
-    json!({"destinations": destinations, "services": services}),
-    PageRuntime::Home,
-    StatusCode::OK,
-  )
-  .await
-}
-
 /// The events viewer's finished answers, up to [`EVENTS_ANSWER_MEMO_ENTRIES`], each kept while every input that
 /// shaped it still holds.
 ///
@@ -804,7 +752,7 @@ async fn render_events_unavailable(
   render_page(state, request, "events_viewer.html", context, PageRuntime::Events, status).await
 }
 
-enum PageRuntime {
+pub(super) enum PageRuntime {
   Index {
     cfg: Arc<CharlieBotConfig>,
     auth_enabled: bool,
@@ -832,7 +780,7 @@ impl PageRuntime {
   }
 }
 
-async fn render_page(
+pub(super) async fn render_page(
   state: Arc<AppState>,
   request: Parts,
   name: &'static str,
@@ -952,26 +900,6 @@ fn page_response(body: Bytes, compressed: Option<PageCompressed>, status: Status
   // an unchanged body costs a `304` instead of a transfer.
   response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
   response
-}
-
-fn home_service_value(service: &HomeService, up: bool) -> Value {
-  json!({
-    "name": service.name,
-    "description": service.description,
-    "url": service.url,
-    "status": if up { "up" } else { "down" },
-  })
-}
-
-fn probe_home_service(url: &str) -> bool {
-  let Ok(parsed) = url.parse::<Uri>() else { return false };
-  let Some(host) = parsed.host() else { return false };
-  let port =
-    parsed.port_u16().unwrap_or(if parsed.scheme_str() == Some("https") { 443 } else { 80 });
-  let Ok(addresses) = (host, port).to_socket_addrs() else { return false };
-  addresses
-    .into_iter()
-    .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok())
 }
 
 fn hostname() -> Result<String, Failure> {
@@ -1534,6 +1462,15 @@ mod tests {
     home: &tempfile::TempDir,
     repo_root: &std::path::Path,
   ) -> (TestApp, String) {
+    let (app, _, session_id) = gated_app_with_features(home, repo_root).await;
+    (app, session_id)
+  }
+
+  /// [`gated_app_with_session_at`], returning the features too, so a test seeds the store the app reads.
+  pub(super) async fn gated_app_with_features(
+    home: &tempfile::TempDir,
+    repo_root: &std::path::Path,
+  ) -> (TestApp, std::sync::Arc<charliebot_services::FeatureContext>, String) {
     std::fs::write(
       home.path().join("credentials.yaml"),
       format!("charliebot:\n  access_key: {TEST_ACCESS_KEY}\n"),
@@ -1563,11 +1500,11 @@ mod tests {
       )
       .await
       .expect("a synthetic session node");
-    (app, meta.id)
+    (app, features, meta.id)
   }
 
   /// This repository's checkout root, the templates the composed app renders by default.
-  fn checkout_root() -> std::path::PathBuf {
+  pub(super) fn checkout_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
   }
 
@@ -1928,9 +1865,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "pages_sudo_badge_tests.rs"]
-mod sudo_badge_tests;
-
-#[cfg(test)]
-#[path = "pages_home_card_tests.rs"]
-mod home_card_tests;
+#[path = "home_tests.rs"]
+mod home_tests;

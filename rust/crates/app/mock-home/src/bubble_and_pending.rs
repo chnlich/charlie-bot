@@ -1,5 +1,5 @@
 //! The version 18 fixture of the serve home: one synthetic serve session whose chat holds one artifact-comment bubble,
-//! and one open sudo request for that session, which the home card's badge counts.
+//! and one open sudo request for that session, which the home page lists.
 //!
 //! The session's id is a UUID v5 derived from the version that added the fixture (`FIXTURE_SINCE`), a fixed namespace
 //! and a fixed role (`fixture_session_id`). Every later version keeps that id, so a version 19 home holds the same
@@ -9,7 +9,7 @@
 //! numbered entry per comment (`buildClickMessage` in `web/static/js/comment_post.js`). It is the session's only chat
 //! line, a user message, and its path is a long synthetic artifact path that names the session.
 //!
-//! The badge counts the open requests in the home's request directory (`sudo_api::home_pending_count`). The directory
+//! The home page lists the open requests in the home's request directory (`sudo_api::open_requests`). The directory
 //! name is the server's `charliebot_host_auth::DIR_NAME` with a leading dot, because the seed root copies every non-dot
 //! directory as a session. The trial script's rule for the dotted directory is to map it to the trial home's
 //! `$TRIAL_CB_HOME/<DIR_NAME>` (`copy_seed_sessions` in `scripts/release/trial.sh`). The request is one `pending`

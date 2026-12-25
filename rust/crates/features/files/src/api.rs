@@ -9,9 +9,5 @@ use crate::internals::{matches, routes};
 /// `register`: the router, then the home card.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(routes, matches)?;
-  registry.home_card(HomeCard {
-    name: "File browser",
-    url: FILE_SERVER_ROOT_URL,
-    description: "Browse any file on this host's filesystem.",
-  })
+  registry.home_card(HomeCard { name: "File browser", url: FILE_SERVER_ROOT_URL })
 }

@@ -22,7 +22,7 @@ use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::status::open_items::open_items;
+use crate::status::open_items::{READ_KIND, open_items};
 
 /// The bytes the first backward step reads. A step that holds no line end doubles it.
 const BACKWARD_STEP: u64 = 256 * 1024;
@@ -61,7 +61,9 @@ pub(crate) fn reader() -> SessionNewsFn {
     let kept = Arc::clone(&kept);
     Box::pin(async move {
       // The items come first: a reply posted between the two reads is then in this answer or later than every item.
-      let items = open_items(&features, &read_session).await?;
+      let mut items = open_items(&features, &read_session).await?.items;
+      // A `read` item asks for no answer, so it is no news.
+      items.retain(|item| item.kind.as_deref() != Some(READ_KIND));
       let store = Arc::clone(&features.store);
       let replies = tokio::task::spawn_blocking(move || {
         let mut kept = kept.lock().expect("the news positions are not poisoned");

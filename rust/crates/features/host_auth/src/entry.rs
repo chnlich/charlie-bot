@@ -34,11 +34,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.host_rows(readers::host_row_readers())?;
   registry.sudo_requests(SudoRequestReaders {
     is_pending: sudo_api::is_pending,
-    home_pending_count: sudo_api::home_pending_count,
+    open_requests: sudo_api::open_requests,
   })?;
-  registry.home_card(HomeCard {
-    name: "Host login authorization",
-    url: PAGE_PATH,
-    description: "Per-host ssh login state and the browser logins that renew it.",
-  })
+  registry.home_card(HomeCard { name: "Host login authorization", url: PAGE_PATH })
 }

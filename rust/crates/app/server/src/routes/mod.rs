@@ -7,6 +7,7 @@
 
 mod asset_version;
 pub mod family;
+mod home;
 mod page_load;
 mod page_memos;
 pub mod pages;
@@ -31,7 +32,7 @@ use asset_version::stamp_asset_version;
 use family::Family;
 
 /// Every route family, in route order.
-pub const FAMILIES: &[Family] = &[pages::FAMILY, system::FAMILY, STATIC_FAMILY];
+pub const FAMILIES: &[Family] = &[pages::FAMILY, home::FAMILY, system::FAMILY, STATIC_FAMILY];
 
 /// The `/static` family: each page package's `static/`, then `web/static`. Its serving falls
 /// through to this module's not-found answer, so the family lives here beside it.

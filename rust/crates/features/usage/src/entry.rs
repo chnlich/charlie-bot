@@ -24,11 +24,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.template_global("ext_usage_initial", initial_strip::ext_usage_initial)?;
   registry.service(Arc::new(ExtUsagePoller::default()))?;
   registry.service(Arc::new(PageSnapshotRefresh))?;
-  registry.home_card(HomeCard {
-    name: "Token usage by model",
-    url: "/token-usage",
-    description: "Tokens per model across every agent log on this host.",
-  })?;
+  registry.home_card(HomeCard { name: "Token usage by model", url: "/token-usage" })?;
   registry.scheduled_handler("usage_ledger", run_usage_ledger)?;
   registry.scheduled_handler("gemini_daily_alert", gemini_daily_alert::run_gemini_daily_alert)?;
   registry.startup_check("backend_ids", backend_ids::check_backend_ids)

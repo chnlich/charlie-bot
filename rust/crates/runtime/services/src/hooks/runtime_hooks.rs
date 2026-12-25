@@ -21,7 +21,7 @@ use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
 use crate::runtime_services::RuntimeServices;
 use crate::sequence::SequenceController;
-use crate::session_news::SessionNews;
+use crate::session_news::{OpenItems, SessionNews};
 use crate::sidebar::SidebarContribution;
 use crate::taste_hooks::{PageForksReader, TasteHooks};
 use crate::turn::{CheckResult, TurnInput};
@@ -205,6 +205,7 @@ pub struct RuntimeHooks {
   /// registers and each handler's feature reads for its own sessions.
   pub(crate) handler_sessions: HookTable<HandlerSessionsFn>,
   pub(crate) session_news: HookTable<SessionNewsFn>,
+  pub(crate) open_items: HookTable<OpenItemsFn>,
   /// The one reader of each enabled scheduled task's bound session, which `features/cron` registers and the archive
   /// of `runtime/tasks` reads.
   pub(crate) bound_tasks: HookTable<BoundTasksFn>,
@@ -486,6 +487,9 @@ pub type SessionNewsFn = Arc<
     + Sync,
 >;
 
+/// The reader of every open session's open Waiting on you items (`open_items`), for a page that lists them.
+pub type OpenItemsFn = for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<OpenItems>>;
+
 /// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
 /// reads each such session's log without reading the cron files itself.
 pub type HandlerSessionsFn = fn(&FeatureContext, &str) -> anyhow::Result<Vec<String>>;
@@ -529,14 +533,23 @@ pub struct HostRowReaders {
   pub watch_check: HostRowCheckFn,
 }
 
-/// The count on the `/home` host-auth card: the cached rows that need the user and the open sudo requests.
-pub type SudoPendingCountFn = fn(&FeatureContext) -> anyhow::Result<usize>;
+/// One sudo request that waits for the operator's decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSudoRequest {
+  pub id: String,
+  pub session_id: String,
+  pub host: String,
+  pub reason: String,
+}
+
+/// The sudo requests that wait for the operator's decision. An unreadable request file is an error.
+pub type OpenSudoRequestsFn = fn(&FeatureContext) -> anyhow::Result<Vec<OpenSudoRequest>>;
 
 /// The readers that `features/host_auth` registers as one set for the sudo requests.
 #[derive(Clone, Copy)]
 pub struct SudoRequestReaders {
   pub is_pending: SudoIsPendingFn,
-  pub home_pending_count: SudoPendingCountFn,
+  pub open_requests: OpenSudoRequestsFn,
 }
 
 /// The page-answer close's item-id read: the ids of the session's stored Waiting on you items that a complete page

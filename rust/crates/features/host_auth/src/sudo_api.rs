@@ -24,6 +24,7 @@ use charliebot_core::config::{HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::resolve_caller;
+use charliebot_services::hooks::OpenSudoRequest;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 use charliebot_tasks::detached_run;
@@ -33,10 +34,6 @@ use serde::Deserialize;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use crate::attention::RowState;
-use crate::config::browser_logins;
-use crate::host_auth;
-use crate::rows;
 use crate::sudo_exec::{self, Outcome, ZeroizingBytes};
 use crate::sudo_lock as lock;
 use crate::sudo_request::{
@@ -599,23 +596,21 @@ pub fn is_pending(id: &str) -> anyhow::Result<bool> {
   Ok(is_open(&record))
 }
 
-/// The count the `/home` card badge shows: the browser-login rows that need the user, read from the cached state, plus
-/// the requests that hold the operator's decision. It runs no live probe.
-pub fn home_pending_count(features: &FeatureContext) -> anyhow::Result<usize> {
-  let now = timestamps::utc_now();
-  let mut open = 0;
-  for record in store::list(&home()?)? {
-    if is_open(&record) {
-      open += 1;
-    }
-  }
-  let cfg = features.config.get()?;
-  let state = host_auth::load_state(&host_auth::default_state_path()?);
-  let needs_user = rows::rows(&state, &browser_logins(&cfg), now)?
-    .iter()
-    .filter(|row| row["state"] == RowState::NeedsUser.id())
-    .count();
-  Ok(open + needs_user)
+/// The requests that hold the operator's decision, oldest first.
+pub fn open_requests(_features: &FeatureContext) -> anyhow::Result<Vec<OpenSudoRequest>> {
+  let mut open: Vec<SudoRecord> = store::list(&home()?)?.into_iter().filter(is_open).collect();
+  open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+  Ok(
+    open
+      .into_iter()
+      .map(|record| OpenSudoRequest {
+        id: record.id,
+        session_id: record.session_id,
+        host: record.host,
+        reason: record.reason,
+      })
+      .collect(),
+  )
 }
 
 #[cfg(test)]

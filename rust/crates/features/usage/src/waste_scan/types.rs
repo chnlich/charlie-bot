@@ -95,6 +95,7 @@ pub(crate) struct RunMeta {
   pub id: String,
   pub session_id: String,
   pub kind: RunKind,
+  pub input_count: usize,
   pub started_at: Option<Timestamp>,
   pub ended_at: Option<Timestamp>,
   pub exit_code: Option<i32>,

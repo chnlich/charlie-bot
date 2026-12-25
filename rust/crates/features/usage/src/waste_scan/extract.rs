@@ -113,6 +113,10 @@ fn parse_run(value: &Value, path: &Path, directory: PathBuf) -> anyhow::Result<R
     id,
     session_id,
     kind,
+    input_count: value
+      .get(charliebot_core::event_types::INPUT_EVENT_IDS)
+      .and_then(Value::as_array)
+      .map_or(0, Vec::len),
     started_at: timestamp_field(value, STARTED_AT_FIELD, path)?,
     ended_at: timestamp_field(value, ENDED_AT_FIELD, path)?,
     exit_code: value.get(EXIT_CODE_FIELD).and_then(Value::as_i64).map(|code| code as i32),

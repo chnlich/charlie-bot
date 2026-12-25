@@ -99,7 +99,9 @@ pub(super) async fn schedule_trigger(
         WatchTarget::LocalPid { .. }
         | WatchTarget::RemotePid { .. }
         | WatchTarget::SlurmJob { .. }
-        | WatchTarget::Login { .. } => {}
+        | WatchTarget::Login { .. }
+        // `verify_github_watches` refuses a bad one with its reason.
+        | WatchTarget::GithubTests { .. } => {}
       }
     }
   }

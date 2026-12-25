@@ -12,13 +12,14 @@ use std::time::Duration;
 use charliebot_compat::extract;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
+use charliebot_store::trigger_files::{GithubRef, PendingTrigger, WatchTarget};
 use charliebot_tasks::dispatch::Dispatcher;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use super::github_state::GithubWatches;
 use super::renewal_record::RenewalState;
 use crate::end_record::{EndSource, PidProbeRead, RemoteTargetEnd, SacctProbePrefix};
 use crate::held_session::HeldSessions;
@@ -233,6 +234,8 @@ pub struct TriggerManager {
   pub(super) held: HeldSessions,
   /// The check interval of the watches, and the lock every trigger-file write holds.
   pub(super) renewal: RenewalState,
+  /// The GitHub reader of the `github_tests` watches, and what each one last read.
+  pub(super) github: GithubWatches,
 }
 
 #[derive(Clone)]
@@ -379,6 +382,14 @@ pub(super) enum WaitGroup {
   Remote(Vec<RemotePid>),
   Slurm(Vec<SlurmJob>),
   Login(Vec<LoginWatch>),
+  GithubTests(Vec<GithubWatch>),
+}
+
+/// One watched pull request or commit.
+#[derive(Clone, Debug)]
+pub(super) struct GithubWatch {
+  pub(super) repo: String,
+  pub(super) at: GithubRef,
 }
 
 /// One watched `host_auth.browser_logins` row.

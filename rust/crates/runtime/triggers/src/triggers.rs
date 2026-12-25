@@ -30,6 +30,8 @@ use crate::trigger_index::{self, TriggerIndex};
 use crate::trigger_list;
 
 mod fire_log;
+mod github_state;
+mod github_watch;
 mod idle;
 mod launch_end;
 mod local_verify;
@@ -47,6 +49,7 @@ pub(crate) mod walk_retry;
 mod watch_renewal;
 mod watch_targets;
 use fire_log::log_remote_fired;
+use github_state::GithubWatches;
 use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
 use local_verify::verify_local_pids;
 pub use model::*;
@@ -87,6 +90,7 @@ impl TriggerManager {
   }
 
   pub fn new(features: Arc<FeatureContext>, dispatcher: Arc<Dispatcher>) -> TriggerManager {
+    let features_home = features.store.config().charliebot_home.clone();
     let probe_programs = ProbePrograms { ssh: SSH_PROGRAM.to_string(), sacct: "sacct".to_string() };
     TriggerManager {
       features,
@@ -101,6 +105,7 @@ impl TriggerManager {
       ),
       probe_programs,
       ssh_control_dir: None,
+      github: GithubWatches::new(features_home),
       timing: Timing {
         remote_intervals: REMOTE_PROBE_INTERVALS.into_iter().map(Duration::from_secs).collect(),
         remote_plateau: Duration::from_secs(REMOTE_PROBE_PLATEAU_SECONDS),
@@ -152,6 +157,7 @@ impl TriggerManager {
 
     verify_local_pids(&targets).map_err(TriggerCreateError::Verify)?;
     self.verify_login_watches(&targets).await?;
+    self.verify_github_watches(&targets).await?;
     let remote_pids = targets.iter().filter_map(remote_pid).collect::<Vec<_>>();
     let remote_slurm = targets
       .iter()
@@ -348,6 +354,7 @@ impl TriggerManager {
     let ends = self.command_ends(&trigger).await?;
     trigger.status = TriggerStatus::Cancelled;
     self.save_trigger(&trigger).await?;
+    self.github.forget(trigger_id);
     if let Some(task) =
       self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id)
     {

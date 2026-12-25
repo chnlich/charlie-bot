@@ -284,6 +284,7 @@ pub(super) fn target_label(target: &WatchTarget) -> String {
     WatchTarget::RemotePid { host, pid, .. } => format!("{host}:{pid}"),
     WatchTarget::SlurmJob { host, job_id } => slurm_label(host.as_deref(), *job_id),
     WatchTarget::Login { name } => login_row_id(name),
+    WatchTarget::GithubTests { repo, at } => at.label(repo),
   }
 }
 

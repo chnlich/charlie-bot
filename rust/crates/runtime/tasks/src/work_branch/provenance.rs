@@ -97,6 +97,17 @@ pub(crate) async fn own_commits(
   Ok(OwnCommits { count, reset: folded.reset })
 }
 
+/// The commit, cherry-pick and revert entries that `branch`'s reflog dates later than `time`, a Unix time in seconds.
+/// The reflog dates entries to the second, so an entry of the same second is not later.
+pub(crate) async fn run_commits_after(
+  repo: &Path,
+  branch: &str,
+  time: i64,
+) -> anyhow::Result<usize> {
+  let entries = reflog_entries(repo, branch).await?;
+  Ok(entries.iter().filter(|entry| entry.time > time && is_run_commit(&entry.subject)).count())
+}
+
 /// The creation point and the moves that followed it, read from the branch's reflog. `target` decides whether a
 /// fast-forward marks a commit: one whose new tip the target holds marks none.
 async fn read_moves(
@@ -108,8 +119,8 @@ async fn read_moves(
   let (creation, later) =
     entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
   let mut moves = Vec::with_capacity(later.len());
-  let mut previous = creation.0.as_str();
-  for (sha, subject) in later {
+  let mut previous = creation.sha.as_str();
+  for ReflogEntry { sha, subject, .. } in later {
     let mv = if is_run_commit(subject) {
       Move::Made
     } else if sha == previous {
@@ -130,7 +141,7 @@ async fn read_moves(
     moves.push(mv);
     previous = sha.as_str();
   }
-  Ok((creation.0.clone(), moves))
+  Ok((creation.sha.clone(), moves))
 }
 
 /// Whether a reflog subject records a commit the run made.
@@ -144,12 +155,23 @@ fn is_rebase(subject: &str) -> bool {
   subject.contains(" (finish): ")
 }
 
-/// The `(sha, subject)` entries of the branch's reflog, oldest first.
-async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<(String, String)>> {
+/// One entry of a branch's reflog.
+struct ReflogEntry {
+  /// The commit the branch named after the move.
+  sha: String,
+  /// When the move happened, a Unix time in seconds.
+  time: i64,
+  /// What git says moved the branch.
+  subject: String,
+}
+
+/// The entries of the branch's reflog, oldest first.
+async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<ReflogEntry>> {
   let reference = heads_ref(branch);
   let (ok, output, err) = git::git_stdout(
     repo,
-    &["reflog", "show", "--format=%H %gs", &reference],
+    // With `--date=unix`, `%gd` reads `<ref>@{<time of the entry>}`.
+    &["reflog", "show", "--date=unix", "--format=%H %gd %gs", &reference],
     git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
     "git reflog show",
   )
@@ -160,12 +182,17 @@ async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<(String
     .lines()
     .rev()
     .map(|line| {
-      line
-        .split_once(' ')
-        .map(|(sha, subject)| (sha.to_string(), subject.to_string()))
-        .with_context(|| format!("the reflog line {line:?} of branch {branch} names no subject"))
+      parse_reflog_line(line)
+        .with_context(|| format!("the reflog line {line:?} of branch {branch} cannot be parsed"))
     })
     .collect()
+}
+
+fn parse_reflog_line(line: &str) -> Option<ReflogEntry> {
+  let (sha, rest) = line.split_once(' ')?;
+  let (selector, subject) = rest.split_once(' ')?;
+  let time = selector.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()?;
+  Some(ReflogEntry { sha: sha.to_string(), time, subject: subject.to_string() })
 }
 
 /// Whether `ancestor` is an ancestor of `descendant`. Git answers in its exit status: 0 when it is, 1 when it is not.

@@ -6,7 +6,7 @@ use charliebot_store::run_records::RunRecord;
 use serde_json::json;
 
 use super::landing_for_work;
-use crate::land::{LandingRecord, STATE_LANDED, write_landing_record};
+use crate::land::{LandingRecord, STATE_LANDED, now_rfc3339, write_landing_record};
 use crate::land_queue::wake_cgroup::test_config;
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -254,8 +254,9 @@ async fn a_landed_record_delivers_a_work_branch_that_a_landing_reset_onto_a_reba
   let work = work_run_on(&repo, "charliebot/task-rebased");
   let session_dir = root.path().join("session");
   fs::create_dir(&session_dir).expect("the session directory is created");
-  write_landing_record(&session_dir, &landed_record(&landed))
-    .expect("the landing record is written");
+  // The landing moved the branch before its write.
+  let record = LandingRecord { pushed_at: Some(now_rfc3339()), ..landed_record(&landed) };
+  write_landing_record(&session_dir, &record).expect("the landing record is written");
 
   let landing =
     landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
@@ -266,6 +267,44 @@ async fn a_landed_record_delivers_a_work_branch_that_a_landing_reset_onto_a_reba
     "the recorded commit is delivered: {}",
     landing.reason
   );
+  assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
+}
+
+/// The task landed one commit, and a later run committed on the branch without landing: the record's commit is on main,
+/// but the later commit is not, so the work is not delivered.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_commit_made_after_the_landing_refuses_the_landed_record() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = github_repo(root.path());
+  publish(&repo, &[]);
+  git(&repo, &["switch", "-q", "-c", "charliebot/task-followup"]);
+  commit(&repo, "run.txt", "run\n");
+  let landed = git(&repo, &["rev-parse", "HEAD"]);
+  git(&repo, &["update-ref", "refs/heads/main", &landed]);
+  publish(&repo, &[]);
+  let session_dir = root.path().join("session");
+  fs::create_dir(&session_dir).expect("the session directory is created");
+  let record = LandingRecord { pushed_at: Some(now_rfc3339()), ..landed_record(&landed) };
+  write_landing_record(&session_dir, &record).expect("the landing record is written");
+  // The reflog dates an entry by the committer date, so this commit is later than the write whatever the clock reads.
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(&repo)
+    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
+    .args(["commit", "-q", "--allow-empty", "-m", "follow-up"])
+    .env("GIT_COMMITTER_DATE", "@4000000000 +0000")
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  let work = work_run_on(&repo, "charliebot/task-followup");
+
+  let landing =
+    landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+
+  assert_eq!(landing.delivered, None, "the later commit is not landed");
   assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
 }
 

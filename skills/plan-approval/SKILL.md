@@ -174,9 +174,11 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   the originating request and each session whose later user replies extend the yardstick, by session id and user-event
   kind; the manager chooses these sessions, and the worker reads every user reply in them, and only there.
 - The verify spec also checks each wait, test and user question against the requirement it protects
-  (`prompts/manager_workflows.md`, Design section), and each rule change against the three prompt-admission checks in
-  skill writing-style, genre model-text. A step that names no requirement, or a rule change that fails a check,
-  is a finding; the line answers a finding on a wait or question by settling the choice and naming it.
+  (`prompts/manager_workflows.md`, Design section), each rule change against the three prompt-admission checks in
+  skill writing-style, genre model-text, and each requirement the user stated for this work against a check in the
+  plan that fails when the requirement is not met, placed before any tuning toward a number. A step that names no
+  requirement, a user-stated requirement without such a check, or a rule change that fails a check, is a finding; the
+  line answers a finding on a wait or question by settling the choice and naming it.
 - The initial plan is revision one; versions between triggers share a revision. User feedback or a design change outside
   a findings fold starts a new revision; verify and cold-read folds stay in the current one.
 - Verify round 1 runs on each revision: full for a lineage's first revision and when the structure changes, else full or

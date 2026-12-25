@@ -95,6 +95,7 @@ Force push (--force-push-branch <branch>):
   remote keeps its commits. Any other branch, a delete of the named branch, and a push to another remote stay refused.
   The grant lifts the push check only; the approval that a push itself needs stays as Action Boundaries in
   prompts/master.md sets it.
+  Dispatch refuses spec text with a `git push origin <source>:<branch>` that neither this flag nor the landing covers.
   Takes a task with a repo and a push step (implement or quick-edit), ordinary or with --bound-task. Refused for a
   script-run or verify task, and for a task with no repo, where the grant would have no effect.
   With `github.direct_land_repos` set, no grant covers the default branch (as origin names it) of a repository the
@@ -433,7 +434,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   print_spawned(&result)
 }
 
-/// Refuse a `ref:` output that the task cannot publish, before the request is sent.
+/// Refuse a branch that the spec has the worker publish and the task cannot, before the request is sent.
 fn check_pushable(spec: &TaskSpec) -> Result<(), CliExit> {
   expected_outputs_pushable::check_blocking(spec).map_err(|error| match error {
     Unpushable::Refused(message) => CliExit::usage(message),

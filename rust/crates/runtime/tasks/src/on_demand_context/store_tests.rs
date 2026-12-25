@@ -69,3 +69,36 @@ async fn a_coordinators_signals_come_from_its_open_worker_children_only() {
   assert!(!next.text.contains("Archived body."), "{}", next.text);
   assert!(!next.text.contains("Manager body."), "{}", next.text);
 }
+
+/// The launch reads only the history from the native session's start. A read in that window stays found after a recycle
+/// moved it into an archive.
+#[tokio::test]
+async fn a_tool_read_that_a_recycle_archived_still_counts() {
+  let home = tempfile::tempdir().unwrap();
+  let checkout = home.path().join("home");
+  let features = test_fixtures::features_with(
+    &checkout,
+    &checkout,
+    &test_fixtures::claude_config(None),
+    |hooks| {
+      charliebot_backends::drivers::claude_code::register(hooks)?;
+      charliebot_web_reply::register(hooks)
+    },
+  );
+  write_skill(&checkout, "open-ledger", "Open body.");
+  let session =
+    test_fixtures::manager_session(&features, "reader", "fable", None, "claude-reader").await;
+  let turn = "Use open-ledger.";
+  assert!(select_for_turn(&features, &session, turn, false).unwrap().text.contains("Open body."));
+  let read = serde_json::json!({
+    "id": "read", "type": "assistant", "timestamp": charliebot_core::utc_datetime::UtcDateTime::now().to_string(),
+    "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "open-ledger"}}]},
+  });
+  features.store.persist_and_broadcast(&session.id, read).await.unwrap();
+  let later = charliebot_core::utc_datetime::UtcDateTime::parse("2999-01-01T00:00:00Z").unwrap();
+  features.store.archive_events_before(&session.id, later).await.unwrap().unwrap();
+  let session = features.store.get_session(&session.id).await.unwrap().unwrap();
+
+  let next = select_for_turn(&features, &session, turn, false).unwrap();
+  assert!(!next.text.contains("Open body."), "{}", next.text);
+}

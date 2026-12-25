@@ -300,7 +300,7 @@ impl Store {
   /// The lock is released on return, so a caller reads the archives without it. Archive files only grow, so the first
   /// `archive_offset` events stay the same, and a status read does not wait for an archive parse that takes seconds.
   #[track_caller]
-  fn live_events_with_archive_offset(
+  pub(crate) fn live_events_with_archive_offset(
     &self,
     session_id: &str,
   ) -> StoreResult<(Arc<Vec<SharedChatEvent>>, usize)> {
@@ -558,7 +558,11 @@ impl Store {
 
   /// Read one archive's parsed events. The directory and file stats ride the archive memos, which hold 16 entries.
   /// An unreadable file logs and contributes nothing.
-  fn read_archive_file(&self, path: &Path, session_id: &str) -> Arc<Vec<SharedChatEvent>> {
+  pub(crate) fn read_archive_file(
+    &self,
+    path: &Path,
+    session_id: &str,
+  ) -> Arc<Vec<SharedChatEvent>> {
     let stamp = match request_probe::history_stat(|| stamped_signature_of(path)) {
       Ok(stamp) => stamp,
       Err(error) => {

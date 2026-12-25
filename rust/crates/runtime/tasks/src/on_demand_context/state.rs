@@ -121,7 +121,24 @@ pub struct Window<'a> {
   pub runs: Vec<RunRecord>,
 }
 
-/// The window of `history`, the whole session history in order, and of the manager runs in `runs`. The current native
+/// The time from which [`window`] needs the history: the native session's start, or the start of an earlier run that can
+/// belong to the window. An older boundary changes neither the window's runs nor its events. `None` without a native
+/// start, when the window can reach the history's beginning.
+pub fn earliest_read(
+  native_started: Option<UtcDateTime>,
+  native_id: Option<&str>,
+  runs: &[RunRecord],
+) -> Option<UtcDateTime> {
+  let native_started = native_started?;
+  runs
+    .iter()
+    .filter(|run| in_window(run, None, Some(native_started), native_id))
+    .filter_map(|run| run.started_at)
+    .chain([native_started])
+    .min()
+}
+
+/// The window of `history`, the session history in order from [`earliest_read`] or before, and of the manager runs in `runs`. The current native
 /// session is the one named `native_id` and stamped at `native_started`. A boundary without a timestamp is an error,
 /// because the window could not be placed.
 pub fn window<'a>(

@@ -25,8 +25,10 @@ use crate::thread_message::{IdOrdering, ThreadMessage};
 /// The page-delivery sentence every platform's contract line carries: the reply path posts the text as written and
 /// refuses a file-server link unless the platform's reply rules allow it (`LINKED_PAGES_LINE`).
 pub const LINKED_PAGES_LINE: &str = concat!(
-  "Linked pages: publish each page with `charliebot publish <path>` and write the URL it prints into the reply; ",
-  "a CharlieBot file-server link refuses the reply unless the platform's reply rules allow it."
+  "Linked pages: publish each page with `charliebot publish <path>` and write the URL it prints into the reply. ",
+  "Where the host's publish skill documents audience options, give them after `--` to name who can open the page, ",
+  "and make a page that serves the operator alone private. ",
+  "A CharlieBot file-server link refuses the reply unless the platform's reply rules allow it."
 );
 /// The ids one thread ack covers: the persisted ack event and every platform's ack request carry them under this name.
 pub const MESSAGE_IDS: &str = "message_ids";

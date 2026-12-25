@@ -11,9 +11,8 @@ use std::collections::HashSet;
 use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::event_types::SharedChatEvent;
-use crate::fact_checkpoint::{
-  ArchiveMark, CheckpointFile, encode_event, facts_to_value, header_text,
-};
+use crate::fact_checkpoint::{CheckpointFile, encode_event, facts_to_value, header_text};
+use crate::log_prefix::ArchiveMark;
 use crate::run_facts::RunFacts;
 use crate::task_tree_state::{LivePromptChanges, NodeFacts, PrefixIndex, event_id_hash};
 

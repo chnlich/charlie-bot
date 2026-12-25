@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::StoreResult;
 use crate::event_types::FileIdentity;
-use crate::fact_checkpoint::ArchiveMark;
+use crate::log_prefix::ArchiveMark;
 use crate::scanned_facts::{FoldBooking, ScannedLiveFacts};
 
 /// The history a scan reads: the live log's identity, the archive offset it folds, and the archive files it folds. Two

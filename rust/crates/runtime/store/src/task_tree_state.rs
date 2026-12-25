@@ -12,6 +12,7 @@ use memchr::memmem::Finder;
 
 use crate::compact::{CompactValue, ParseKeys};
 use crate::event_types::{ChatEvent, FileIdentity, SharedChatEvent};
+use crate::log_prefix::LogPrefix;
 use crate::metadata::{SessionMetadata, UtcDateTime};
 use crate::run_facts::RunFacts;
 use crate::waiting_clicks::ClickRecord;
@@ -469,10 +470,11 @@ pub(crate) struct CachedNodeFacts {
   pub(crate) facts: Arc<NodeFacts>,
 }
 
-/// The answer of [`crate::Store::linked_pages`] with the history it was folded from.
+/// The answer of [`crate::Store::linked_pages`] with the history it was folded from: the live log at `identity`, whose
+/// size is the offset of `log`.
 pub(crate) struct LinkedPagesMemo {
   pub(crate) identity: FileIdentity,
-  pub(crate) archived: usize,
+  pub(crate) log: Arc<LogPrefix>,
   pub(crate) pages: Arc<BTreeSet<String>>,
 }
 

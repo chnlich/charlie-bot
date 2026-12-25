@@ -5,7 +5,8 @@
 //! only then asks the store which of the rows that can enter the answer their sessions delivered
 //! ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when their file changes.
 //! A query with words reads them for every page; the list before typing only for its rows. A read-ahead fills both
-//! after the server starts. Nothing is stored.
+//! after the server starts, then runs the list before typing once, so the store holds those sessions' links. Nothing is
+//! stored.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -102,7 +103,8 @@ pub(crate) fn routes(features: &Arc<FeatureContext>, search: &Arc<PageSearch>) -
 }
 
 /// Reads every page's heading and session name once the server is ready, so the first search with words finds them
-/// in memory. It reads no chat log, and it holds no lock that a search waits on.
+/// in memory, then asks for the list before typing, so the first opening finds its sessions' links in the store. It
+/// holds no lock of the search that a search waits on.
 pub(crate) struct ReadAhead(pub(crate) Arc<PageSearch>);
 
 impl Service for ReadAhead {
@@ -162,7 +164,7 @@ impl PageSearch {
     let sessions_dir = store.config().sessions_dir();
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let sessions = self.pages(store, &sessions_dir, SCAN_THREADS)?;
-    self.rows(store, &sessions_dir, sessions, &terms)
+    self.rows(store, &sessions_dir, sessions, &terms, SCAN_THREADS)
   }
 
   /// The artifact pages of the sessions the store's index names, listed fresh on every search.
@@ -188,11 +190,12 @@ impl PageSearch {
     sessions_dir: &Path,
     sessions: Vec<Vec<Page>>,
     terms: &[String],
+    threads: usize,
   ) -> io::Result<Vec<PageRow>> {
     let mut sessions = sessions;
     if !terms.is_empty() {
       let _indexing = self.indexing.lock().expect("the index lock is not poisoned");
-      sessions = self.with_texts(sessions_dir, sessions, SCAN_THREADS)?;
+      sessions = self.with_texts(sessions_dir, sessions, threads)?;
     }
     let pages: Vec<Page> = sessions.into_iter().flatten().collect();
     let mut candidates = matches(&pages, terms)?;
@@ -200,13 +203,14 @@ impl PageSearch {
       let page = &pages[candidate.page];
       (candidate.rank, Reverse(page.stamp.0), &page.path)
     });
-    self.delivered_rows(store, sessions_dir, &pages, &candidates)
+    self.delivered_rows(store, sessions_dir, &pages, &candidates, threads)
   }
 
   fn read_ahead(&self, store: &Store) -> io::Result<()> {
     let sessions_dir = store.config().sessions_dir();
     let sessions = self.pages(store, &sessions_dir, READ_AHEAD_THREADS)?;
-    self.with_texts(&sessions_dir, sessions, READ_AHEAD_THREADS)?;
+    let sessions = self.with_texts(&sessions_dir, sessions, READ_AHEAD_THREADS)?;
+    self.rows(store, &sessions_dir, sessions, &[], READ_AHEAD_THREADS)?;
     Ok(())
   }
 
@@ -264,6 +268,7 @@ impl PageSearch {
     sessions_dir: &Path,
     pages: &[Page],
     candidates: &[Candidate],
+    threads: usize,
   ) -> io::Result<Vec<PageRow>> {
     let mut versions = HashMap::<(&str, String), Vec<(u32, &str)>>::new();
     for page in pages {
@@ -282,7 +287,7 @@ impl PageSearch {
       wanted.sort_unstable();
       wanted.dedup();
       wanted.retain(|session| !delivered.contains_key(session));
-      let found = in_parallel(&wanted, SCAN_THREADS, |session| {
+      let found = in_parallel(&wanted, threads, |session| {
         store.linked_pages(session).map_err(io::Error::other)
       })?;
       delivered.extend(wanted.into_iter().zip(found));
@@ -293,7 +298,7 @@ impl PageSearch {
           delivered[&*page.session].contains(&page.relative)
         })
         .collect();
-      let texts = in_parallel(&listed, SCAN_THREADS, |candidate| {
+      let texts = in_parallel(&listed, threads, |candidate| {
         let page = &pages[candidate.page];
         match &page.texts {
           Some(texts) => Ok(Some(texts.clone())),

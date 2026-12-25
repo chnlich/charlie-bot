@@ -43,7 +43,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.fork_assertions(artifact_check::registered_fork_assertions)?;
   registry.page_genre(artifact_check::page_genre_name)?;
   registry.register_page_forks(Arc::new(PageForks))?;
-  registry.service(Arc::new(ReadAhead::new(search)))?;
+  registry.service(Arc::new(ReadAhead(search)))?;
   registry.service(Arc::new(RendererLifecycle))
 }
 

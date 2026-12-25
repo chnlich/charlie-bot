@@ -41,6 +41,7 @@ use crate::run_fields::{
   thread_row_model, truthy_string, usage_counts, usage_object, verdict_counts,
 };
 use crate::run_split;
+use crate::run_stamp::{RunStamp, archived};
 
 const CLC_MASTER_ACCOUNT: &str = "clc-master";
 /// The charlie-code CLI's cache-hit count in a result's usage, a part of its input count.
@@ -136,11 +137,6 @@ pub fn capture_charliebot(
   Ok(written)
 }
 
-/// The disk sweep must keep logs until capture has applied the current accounting rules.
-pub(crate) fn run_signature(stat: &str) -> String {
-  format!("p3:{stat}")
-}
-
 pub fn capture_runs(
   ledger: &mut UsageLedger,
   host: &str,
@@ -154,15 +150,21 @@ pub fn capture_runs(
   let mut conversations = ConversationRuns::new(sessions_dir);
   let mut origins = None;
   let mut failed = Vec::new();
-  for (path, metadata) in run_logs(sessions_dir)? {
+  for (path, stamp) in run_logs(sessions_dir, captured)? {
     let path_text =
       paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
-    let stat = file_signature(&metadata);
-    let signature = run_signature(&stat);
+    let signature = stamp.signature();
     let prior = captured.get(path_text).map(String::as_str);
     if prior == Some(&signature) {
       continue;
     }
+    // Earlier captures used the same rule for both storage forms. Upgrade a matching
+    // archive without decompressing it or touching the rows already attributed to it.
+    if prior.is_some_and(|sig| stamp.matches_old_format(sig)) {
+      ledger.record_stored_file(host, path_text, &signature, &[], &clock_stamp())?;
+      continue;
+    }
+    let stat = stamp.stat;
     let legacy = prior.is_some_and(|sig| sig.strip_prefix("p2:").unwrap_or(sig) == stat);
     if legacy && origins.is_none() {
       origins = Some(ledger.run_origins(host)?);
@@ -355,7 +357,10 @@ fn master_log(master_run: &Path) -> PathBuf {
   master_run.join(RAW_LOG_NAME)
 }
 
-fn run_logs(sessions_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Metadata)>> {
+fn run_logs(
+  sessions_dir: &Path,
+  captured: &BTreeMap<String, String>,
+) -> anyhow::Result<Vec<(PathBuf, RunStamp)>> {
   let Some(sessions) = subdirs(sessions_dir)? else {
     return Ok(Vec::new());
   };
@@ -366,10 +371,11 @@ fn run_logs(sessions_dir: &Path) -> anyhow::Result<Vec<(PathBuf, Metadata)>> {
     };
     for run in runs {
       let path = run.join(RAW_LOG_NAME);
-      // The plain path keys the ledger, so compressing a log re-records the same rows under the same key.
-      // Its signature comes from the file that holds the bytes now.
-      match run_log_files::stored_metadata(&path) {
-        Ok(Some(metadata)) => logs.push((path, metadata)),
+      if paths::utf8(&path).and_then(|key| captured.get(key)).is_some_and(|sig| archived(sig)) {
+        continue;
+      }
+      match RunStamp::read(&path) {
+        Ok(Some(stamp)) => logs.push((path, stamp)),
         Ok(None) => {}
         Err(error) => return Err(error).with_context(|| format!("statting {}", path.display())),
       }

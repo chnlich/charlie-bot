@@ -10,14 +10,14 @@ use anyhow::{Context, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 use charliebot_services::session_path_removal::{RemovalGuard, SessionPathRemoval};
-use charliebot_services::usage::file_signature;
 use charliebot_store::layout;
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
-use charliebot_store::run_logs::{self, RAW_LOG_NAME};
+use charliebot_store::run_logs::RAW_LOG_NAME;
 use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
 
-use crate::capture::{host_name, run_signature};
+use crate::capture::host_name;
 use crate::ledger::{UsageLedger, default_ledger_path};
+use crate::run_stamp::RunStamp;
 
 /// The run entries the removal never takes: the record the guards read, and the conclusion that stays after the files go.
 const KEPT_RUN_ENTRY_NAMES: [&str; 2] = [RUN_METADATA_NAME, CONCLUSION_FILE_NAME];
@@ -95,14 +95,13 @@ fn remove_run_entry(
 /// to capture, so it counts as captured.
 fn is_usage_captured(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow::Result<bool> {
   let plain_raw_log: PathBuf = run_dir.join(RAW_LOG_NAME);
-  let Some(metadata) = run_logs::stored_metadata(&plain_raw_log)? else {
+  let Some(stamp) = RunStamp::read(&plain_raw_log)? else {
     return Ok(true);
   };
   let key = paths::utf8(&plain_raw_log)
     .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", plain_raw_log.display()))?;
-  let stat = file_signature(&metadata);
   let state = ledger.captured_sig(host, key)?;
-  Ok(state == Some(run_signature(&stat)))
+  Ok(state.is_some_and(|sig| sig == stamp.signature() || stamp.matches_old_format(&sig)))
 }
 
 #[cfg(test)]
@@ -117,8 +116,9 @@ mod tests {
   use charliebot_services::session_path_removal::{RemovalGuard, SessionPathRemoval};
 
   use super::{remove_run_entry, remove_session_path};
-  use crate::capture::{host_name, run_signature};
+  use crate::capture::host_name;
   use crate::ledger::{UsageLedger, default_ledger_path};
+  use crate::run_stamp::RunStamp;
 
   const HOST: &str = "test-host";
 
@@ -172,16 +172,38 @@ mod tests {
   /// Record the run's raw log as captured, as the usage capture does once it has read the log.
   fn capture(ledger: &mut UsageLedger, host: &str, run: &Path) {
     let raw_log = run.join(RAW_LOG_NAME);
-    let stat = charliebot_services::usage::file_signature(&fs::metadata(&raw_log).unwrap());
+    let stamp = RunStamp::read(&raw_log).unwrap().unwrap();
     ledger
       .record_stored_file(
         host,
         raw_log.to_str().unwrap(),
-        &run_signature(&stat),
+        &stamp.signature(),
         &[],
         "2026-08-02T00:00:00Z",
       )
       .unwrap();
+  }
+
+  #[test]
+  fn sweep_waits_for_the_compressed_signature() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ledger = UsageLedger::open(root.path().join("ledger.sqlite")).unwrap();
+    let run = ended_run(root.path());
+    capture(&mut ledger, HOST, &run);
+    let plain = run.join(RAW_LOG_NAME);
+    let archive = charliebot_store::run_logs::compressed_path(&plain);
+    fs::write(&archive, zstd::stream::encode_all(fs::File::open(&plain).unwrap(), 1).unwrap())
+      .unwrap();
+    fs::remove_file(plain).unwrap();
+    assert_eq!(
+      remove_run_entry(&ledger, HOST, &run, &archive).unwrap(),
+      SessionPathRemoval::Kept(RemovalGuard::UsageNotCaptured)
+    );
+    capture(&mut ledger, HOST, &run);
+    assert_eq!(
+      remove_run_entry(&ledger, HOST, &run, &archive).unwrap(),
+      SessionPathRemoval::Removed
+    );
   }
 
   #[test]

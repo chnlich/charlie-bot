@@ -623,7 +623,15 @@ pub fn is_real_user_message(event: &impl EventFields) -> bool {
 pub const SUMMON_BACKLOG_PREFIX: &str =
   "Thread messages posted before this mention that no session had read:\n";
 
-/// The operator's own text for taste and memory extraction.
+/// Whether `line` opens with a Slack user id as its sender label, such as `U0123ABC: `.
+fn starts_with_slack_sender_label(line: &str) -> bool {
+  line.split_once(": ").and_then(|(label, _)| label.strip_prefix('U')).is_some_and(|id| {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+  })
+}
+
+/// The operator's own text for taste and memory extraction. A summon whose text after the backlog still has a Slack
+/// sender label line yields `None`: stored events with unindented backlogs can leave a colleague's lines there.
 pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
   let mut text = event.field("content")?.as_str_field()?;
   if !is_real_user_message(event) {
@@ -640,6 +648,9 @@ pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
     }
     if let Some(backlog) = text.strip_prefix(SUMMON_BACKLOG_PREFIX) {
       text = backlog.split_once("\n\n")?.1;
+      if text.lines().any(starts_with_slack_sender_label) {
+        return None;
+      }
     }
   }
   (!text.trim_start().starts_with("[AI auto reply]")).then_some(text)
@@ -713,6 +724,8 @@ mod tests {
   #[test]
   fn operator_text_excludes_other_senders_nudges_and_automatic_replies() {
     assert_eq!(operator_message_text(&json!({"type":"user","content":"yes"})), Some("yes"));
+    let quoted = json!({"type":"user","content":"U0123ABC: quoted"});
+    assert_eq!(operator_message_text(&quoted), Some("U0123ABC: quoted"));
     assert_eq!(operator_message_text(&json!({"type":"user","content":" [AI auto reply]"})), None);
     for key in ["slack", "discord", "feishu"] {
       let mut event = json!({"type":"agent_message", (key): {}, "content":"yes"});
@@ -730,6 +743,10 @@ mod tests {
         event["content"] = json!(format!("{prefix}  [AI auto reply] yes"));
         assert_eq!(operator_message_text(&event), None);
       }
+      // An unindented backlog with a blank line inside a message leaves a colleague's line after the cut.
+      event["content"] =
+        json!(format!("{SUMMON_BACKLOG_PREFIX}A: old\n\nU0123ABC: colleague text\n\nyes"));
+      assert_eq!(operator_message_text(&event), None);
       event["content"] = json!(["yes"]);
       assert_eq!(operator_message_text(&event), None);
       event["content"] = json!("yes");

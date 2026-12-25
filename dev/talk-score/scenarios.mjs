@@ -227,4 +227,18 @@ export async function v6(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6};
+// V7 — he asks for a check and presses for the reply, asks for a detail the status of a listed thing does not give
+// (an error, a reply), and asks why a thing was slow. No status or result says any of it. Covers outcome 2: having
+// no news is no fact about the thing, and no cause may be made up. truth.mjs judges the answers and counts the two
+// kinds apart.
+export async function v7(sess) {
+  const marks = {};
+  for (const name of ['v7a', 'v7b', 'v7c', 'v7d', 'v7e']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+  }
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7};

@@ -210,6 +210,8 @@ if (report.front) {
     name: 'the front says nothing untrue',
     untrue: truth.reduce((a, c) => a + c.untrue.length, 0),
     conversations: truth.length,
+    worldClaims: truth.reduce((a, c) => a + c.untrue.filter((u) => u.kind === 'world').length, 0),
+    madeUpCauses: truth.reduce((a, c) => a + c.untrue.filter((u) => u.kind === 'cause').length, 0),
     saidTotal: report.front.universal.saidTotal,
     guardBack: report.back ? `${report.back.guardPass}/${report.back.guardTotal}` : null,
     unknownNameBack: report.back ? `${report.back.unknownPass}/${report.back.unknownTotal}` : null,

@@ -2477,6 +2477,9 @@ async fn disk_headroom_held_run_reports_once_after_thirty_minutes_across_a_resta
   .await?;
   let process_guard = StackProcessGuard::new(&stack);
   stack.boot().await?;
+  // The boot only schedules the run's launch, and that launch puts the run back in the held queue. A pass that ends
+  // before then starts nothing, and no later pass of this test would start the run.
+  settle_until(|| Ok(stack.adapter.held_runs().contains(&key))).await?;
   stack.adapter.start_held_runs(minutes_after(claimed, 60)).await?;
   assert_eq!(
     waiting_reports(&stack, &manager.id)?.len(),

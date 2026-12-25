@@ -220,7 +220,9 @@ const TALK_CARD_COPY = {
   function makeController() {
     // The entry tap's gesture unlocked this context already when the browser gates audio on one; the resume here
     // covers a start from the button, and the one after the microphone opens covers a permission prompt's gesture.
-    const context = window.talkAudioContext || new AudioContext({sampleRate: TALK_OUT_RATE});
+    // On Android the tap makes none, so the first start makes it here and later starts reuse it.
+    const context = window.talkAudioContext
+      || (window.talkAudioContext = new AudioContext({sampleRate: TALK_OUT_RATE}));
     resumeAudio(context);
     audio = {context};
     return createTalkController({

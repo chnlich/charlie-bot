@@ -9,7 +9,9 @@
   // microphone: an AudioContext resumed inside it is the one the talk's playback reuses, so the start that follows
   // the session open is not stuck behind a second tap. A call with no gesture (the boot's talk=1) leaves the
   // context suspended until the start's own resume, which a permission prompt's gesture then allows.
+  // On Android the talk makes its context itself, after the microphone (talkMicOpensFirst in talk-audio.js says why).
   globalThis.unlockTalkAudio = function () {
+    if (/Android/.test(navigator.userAgent)) return;
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) return;
     if (!globalThis.talkAudioContext) {

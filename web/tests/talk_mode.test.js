@@ -86,7 +86,7 @@ test('the button calls talkTabTap and the audio unlock is defined once, beside t
 
 // Runs the early script of page_tab_buttons.html against a small DOM: the button, the Chat button and the tab row
 // the delegated listener sits on. `readyState` is the document's at run time; `tap` fires a click on a tab button.
-function loadButtonsScript({readyState = 'loading'} = {}) {
+function loadButtonsScript({readyState = 'loading', userAgent = 'Desktop'} = {}) {
   const html = readPackageStatic('features', 'talk', 'page_tab_buttons.html');
   const body = html.match(/<script>([\s\S]*)<\/script>/)[1];
   const button = fakeElement('btn-talk');
@@ -117,6 +117,7 @@ function loadButtonsScript({readyState = 'loading'} = {}) {
     Promise,
     document,
     AudioContext: FakeAudioContext,
+    navigator: {userAgent},
     Element: Object,
     openTalkTab: (source) => opened.push(source),
   };
@@ -154,6 +155,17 @@ test('a tap after the document is ready opens directly and marks nothing', () =>
   assert.deepEqual(page.opened, ['tab']);
   assert.equal(page.context.talkKeptTap, undefined);
   assert.ok(!page.button._classes.has('bg-blue-600/20'));
+});
+
+test('an Android tap makes no audio context and still keeps or opens the entry', () => {
+  const userAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8)';
+  const parsing = loadButtonsScript({userAgent});
+  parsing.context.talkTabTap('tab');
+  assert.equal(parsing.context.talkKeptTap.source, 'tab');
+  const ready = loadButtonsScript({readyState: 'complete', userAgent});
+  ready.context.talkTabTap('tab');
+  assert.deepEqual(ready.opened, ['tab']);
+  assert.equal(parsing.audio.length + ready.audio.length, 0);
 });
 
 test('a tap on another tab while the entry waits cancels it and drops the taken style', () => {

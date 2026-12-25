@@ -367,6 +367,49 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   assert.ok(feed(0.2).lead.every((samples) => Math.abs(samples[0]) < 0.25));
 });
 
+test('the model audio plays through the gain and then the limiter', () => {
+  const links = [];
+  const node = (name, extra) => ({name, ...extra, connect(to) { links.push([name, to.name]); return to; }});
+  const gain = node('gain', {gain: {value: 1}});
+  const limiter = node('limiter',
+    {threshold: {value: 0}, knee: {value: 0}, ratio: {value: 0}, attack: {value: 0}, release: {value: 0}});
+  const playback = load().talkPlayback({
+    currentTime: 0,
+    destination: {name: 'destination'},
+    createGain: () => gain,
+    createDynamicsCompressor: () => limiter,
+    createBuffer: () => ({duration: 0.1, copyToChannel: () => {}}),
+    createBufferSource: () => node('source', {start: () => {}}),
+  });
+  playback.play(Buffer.alloc(4800).toString('base64'));
+  assert.deepEqual(links, [['gain', 'limiter'], ['limiter', 'destination'], ['source', 'gain']]);
+  assert.equal(gain.gain.value, 2.5);
+  const {threshold, knee, ratio, attack, release} = limiter;
+  assert.deepEqual([threshold, knee, ratio, attack, release].map((param) => param.value), [-8, 0, 20, 0.002, 0.15]);
+});
+
+test('the level taken as played stays within 2 dB of the measured one', () => {
+  const context = load();
+  for (const [input, measured] of [[0.04, 0.129], [0.1, 0.257], [0.25, 0.367]]) {
+    const off = 20 * Math.log10(context.talkPlayedRms(input) / measured);
+    assert.ok(Math.abs(off) < 2, `${input}: ${off} dB`);
+  }
+});
+
+test('the echo gate follows the played level: an echo 17 dB below it stops nothing, speech above it does', async () => {
+  const rig = trialRig();
+  await rig.start();
+  rig.hear(0.002, 20);
+  const played = load().talkPlayedRms(0.1);
+  const below = (db) => played * 10 ** (-db / 20);
+  for (let i = 0; i < 90; i++) rig.serve(rig.audio(rig.pcm(0.1)));
+  // 0.14 is 17.08 dB.
+  rig.hear(below(17.2), 20);
+  assert.equal(countMark(rig, 'activityStart'), 0);
+  rig.hear(below(15), 6);
+  assert.equal(countMark(rig, 'activityStart'), 1);
+});
+
 test('speech over the front ends in a car once the front is quiet', () => {
   const context = load();
   let playing = null;

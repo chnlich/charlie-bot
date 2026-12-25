@@ -84,7 +84,11 @@ When the reversed row is covered by a memory entry, or a memory entry states the
 
 ## Repeated requirements
 
-When the user's words in the read window restate a requirement that an active row, a memory entry or a LESSONS.md entry already records, the session where the user stated the requirement learns of the repeat that day, with both statements.
+When the user repeats a requirement in the read window that an active row, a memory entry or a LESSONS.md entry already records, send both statements that day to the session where the user repeated it. If that session is archived, send them to the bound manager session.
+
+Wake the recipient with each notice. Use `--no-wake` only if the notice names a live rule or a running fix that already covers the case. Ask the recipient to start an implement task or name the live rule or running fix that already covers it.
+
+Include the number of repeated requirements found in the run's completion report.
 
 ## Patterns on Mondays
 

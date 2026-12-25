@@ -15,7 +15,7 @@ use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 const WINDOW_S: f64 = 7.0 * 86400.0;
 const NEW_S: f64 = 86400.0;
@@ -115,13 +115,17 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
           return Err(CliExit::error(format!("read {}: {error}", events_path.display())));
         }
       };
-      let Ok(Value::Object(event)) = line.decode() else {
+      let Ok(Value::Object(mut event)) = line.decode() else {
         continue;
       };
-      if event_kind(&event) != Some(event_types::USER) {
-        continue;
+      if (matches!(event.get("type"), None | Some(Value::Null))
+        || event.get("type").and_then(Value::as_str) == Some(""))
+        && let Some(kind) = event.remove("event_type")
+      {
+        event.insert("type".into(), kind);
       }
-      let Some(content) = event.get("content").and_then(Value::as_str) else {
+      let event = Value::Object(event);
+      let Some(content) = event_types::operator_message_text(&event) else {
         continue;
       };
       if content.trim().is_empty() || content.starts_with('/') {
@@ -155,17 +159,6 @@ fn digest(home_dir: &Path, now: f64) -> Result<Digest, CliExit> {
     out.remove(0);
   }
   Ok(Digest { text: out.join("\n") + "\n", invalid_utf8: invalid_utf8_files })
-}
-
-/// `event.get('type') or event.get('event_type')`: an empty `type` falls back to `event_type`.
-fn event_kind(event: &Map<String, Value>) -> Option<&str> {
-  match event.get("type") {
-    Some(Value::String(text)) if !text.is_empty() => Some(text.as_str()),
-    Some(Value::String(_)) | Some(Value::Null) | None => {
-      event.get("event_type").and_then(Value::as_str)
-    }
-    Some(_) => None,
-  }
 }
 
 fn cap_text(content: &str) -> String {
@@ -279,6 +272,12 @@ mod tests {
   fn non_user_slash_blank_and_malformed_events_are_skipped() {
     let fixture = Fixture::new();
     let lines = [
+      serde_json::json!({
+        "type": "agent_message", "feishu": {"sender_role": "operator"},
+        "timestamp": "2026-10-28T06:00:00Z",
+        "content": format!("{}A: old\n\nchoice", event_types::SUMMON_BACKLOG_PREFIX)
+      }),
+      user_event(" [AI auto reply] yes", "2026-10-28T06:00:00Z"),
       serde_json::json!({"type": "assistant", "content": "assistant text", "timestamp": "2026-10-28T06:00:00Z"}),
       serde_json::json!({"event_type": "user", "content": "/command", "timestamp": "2026-10-28T06:00:00Z"}),
       serde_json::json!({"type": "user", "content": "   ", "timestamp": "2026-10-28T06:00:00Z"}),
@@ -295,9 +294,10 @@ mod tests {
     let output = fixture.digest();
     let kept: Vec<&str> = output.lines().collect();
 
-    assert_eq!(kept.len(), 2, "{output}");
-    assert!(kept[0].ends_with("kept"), "{output}");
-    assert!(kept[1].ends_with("kept by event_type"), "{output}");
+    assert_eq!(kept.len(), 3, "{output}");
+    assert!(kept[0].ends_with("choice"), "{output}");
+    assert!(kept[1].ends_with("kept"), "{output}");
+    assert!(kept[2].ends_with("kept by event_type"), "{output}");
   }
 
   #[test]

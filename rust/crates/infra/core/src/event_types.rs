@@ -618,6 +618,31 @@ pub fn is_real_user_message(event: &impl EventFields) -> bool {
     && event.field("content").is_some_and(EventFields::is_str)
 }
 
+pub const SUMMON_BACKLOG_PREFIX: &str =
+  "Thread messages posted before this mention that no session had read:\n";
+
+/// The operator's own text for taste and memory extraction.
+pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
+  let mut text = event.field("content")?.as_str_field()?;
+  if !is_real_user_message(event) {
+    if !is_platform_summon(event)
+      || !THREAD_PLATFORM_KEYS.iter().any(|key| {
+        event.field(key).is_some_and(|block| {
+          !block.has_field(NUDGE_OF)
+            && block.field(SENDER_ROLE).and_then(EventFields::as_str_field)
+              == Some(OPERATOR_SENDER_ROLE)
+        })
+      })
+    {
+      return None;
+    }
+    if let Some(backlog) = text.strip_prefix(SUMMON_BACKLOG_PREFIX) {
+      text = backlog.split_once("\n\n")?.1;
+    }
+  }
+  (!text.trim_start().starts_with("[AI auto reply]")).then_some(text)
+}
+
 /// The platform block key of a Slack message. The Slack listener also uses it as the platform's name.
 pub const SLACK_PLATFORM_KEY: &str = "slack";
 
@@ -682,6 +707,34 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+
+  #[test]
+  fn operator_text_excludes_other_senders_nudges_and_automatic_replies() {
+    assert_eq!(operator_message_text(&json!({"type":"user","content":"yes"})), Some("yes"));
+    assert_eq!(operator_message_text(&json!({"type":"user","content":" [AI auto reply]"})), None);
+    for key in ["slack", "discord", "feishu"] {
+      let mut event = json!({"type":"agent_message", (key): {}, "content":"yes"});
+      assert_eq!(operator_message_text(&event), None);
+      for role in ["colleague", "bot", "other"] {
+        event[key]["sender_role"] = json!(role);
+        assert_eq!(operator_message_text(&event), None);
+      }
+      event[key]["sender_role"] = json!("operator");
+      assert_eq!(operator_message_text(&event), Some("yes"));
+      for history in ["A: old", "A: old\ncontinued\nB: older"] {
+        let prefix = format!("{SUMMON_BACKLOG_PREFIX}{history}\n\n");
+        event["content"] = json!(format!("{prefix}first\n\nsecond"));
+        assert_eq!(operator_message_text(&event), Some("first\n\nsecond"));
+        event["content"] = json!(format!("{prefix}  [AI auto reply] yes"));
+        assert_eq!(operator_message_text(&event), None);
+      }
+      event["content"] = json!(["yes"]);
+      assert_eq!(operator_message_text(&event), None);
+      event["content"] = json!("yes");
+      event[key]["nudge_of"] = json!("prior");
+      assert_eq!(operator_message_text(&event), None);
+    }
+  }
 
   #[test]
   fn user_or_summon_message_matches_real_user_and_platform_summons() {

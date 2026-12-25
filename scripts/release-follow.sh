@@ -2,20 +2,22 @@
 # Follow main: switch the live server to each new version of main as soon as its checks are green, and stop with a
 # clear reason when something is wrong.
 #
-#   scripts/release-follow.sh --min-gap MINUTES [--dry-run]
+#   scripts/release-follow.sh --min-gap MINUTES [--exclude-from SHA] [--dry-run]
 #
 # A manager session holds it with `charliebot session trigger --cmd`, for at most 7 days. It holds no state of its
 # own: every pass reads main, the check results and the live release again. --min-gap starts at most one switch per
-# MINUTES minutes, counted from the newest switch log; 0 means no limit, and it is the default. --dry-run prints
-# what one pass would do and exits 0; it reads main in a temporary clone and writes no release logs.
+# MINUTES minutes, counted from the newest switch log; 0 means no limit, and it is the default. --exclude-from SHA
+# skips SHA and every commit that holds it, green or not; the commit must be known and the flag is given once.
+# --dry-run prints what one pass would do and exits 0; it reads main in a temporary clone and writes no release
+# logs.
 #
-# Target, each pass: the newest commit on origin/main, newer than the live release, whose check runs pass the rule
-# scripts/release.sh applies, read without its waits (release_checks below). A commit with red or unfinished checks
-# is passed over, never a stop. Some commit of type fix, feat or perf between the live release and the target must
-# change a file a release ships: rust/ (the CI build), scripts/systemd/ (the units scripts/release.sh installs),
-# the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists, and the EMBEDDED files below that
-# no served tree covers — every file the release build embeds from outside rust/, which the release_follow script
-# test keeps this list complete against.
+# Target, each pass: the newest commit on origin/main, newer than the live release and not excluded, whose check
+# runs pass the rule scripts/release.sh applies, read without its waits (release_checks below). A commit with red
+# or unfinished checks is passed over, never a stop. Some commit of type fix, feat or perf between the live release
+# and the target must change a file a release ships: rust/ (the CI build), scripts/systemd/ (the units
+# scripts/release.sh installs), the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
+# and the EMBEDDED files below that no served tree covers — every file the release build embeds from outside
+# rust/, which the release_follow script test keeps this list complete against.
 #
 # It installs and switches with the target's own scripts/release.sh and scripts/switch-server.sh, from a clean clone
 # pinned at the target, with no override flag.
@@ -29,40 +31,54 @@
 # and scripts/switch/back-run.sh keeps its own rule.
 #
 # It waits, and looks again each poll, while:
-#   - the 5-minute load (/proc/loadavg) is LOAD_MAX (50) or more, or disk pressure (/proc/pressure/io, some avg60) is
-#     IO_MAX (25) or more;
+#   - the 5-minute load (/proc/loadavg) is LOAD_MAX (80) or more, or disk pressure (/proc/pressure/io, some avg60)
+#     is IO_MAX (25) or more, or a live voice conversation is open: the live server's log (server-latest.log) has
+#     more `talk_relay_opened` than `talk_relay_closed` events. A server that logs neither cannot show one;
 #   - it is 11:10Z to 11:50Z;
-#   - a live voice conversation is open: the live server's log (server-latest.log) has more `talk_relay_opened` than
-#     `talk_relay_closed` events. A server that logs neither cannot show one;
-#   - the 5-minute render-error window of the previous switch is still open: the next target is already chosen and
-#     installed; only its switch waits.
-# The switch preflight owns improve-loop takeover. The host release lock, daily window, minimum gap and
-# render window all count toward one 30-minute wait, even when a newer target takes over.
+#   - the 5-minute render-error window of the previous switch is still open: the next target is already chosen
+#     and installed; only its switch waits;
+#   - the filesystem of the releases directory has under DISK_MIN_GIB (12) GiB free: before an install and before
+#     a switch;
+#   - the min-gap since the newest switch has not passed.
+# The switch preflight owns improve-loop takeover. Before a switch the follower notes the running improve loops
+# and reads each one after it: a loop `interrupted` by the restart, or `running` under a process other than the
+# new server's, is a failed check. No hold guards the daily backup: a restart during its run is made up at the
+# next start and the archive stays whole.
+#
+# Waits come in three kinds. Planned waits — the min-gap, the daily window and the render window — count toward
+# no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
+# one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — reads that
+# keep failing, the host release lock, free disk space, installs each overtaken by a newer target before their
+# switch — exits 5 after WAIT_S (30 min) of such waiting in one stretch; a switch, or no target, ends the stretch.
 #
 # Follower git and gh reads have 60 s to finish and 5 s to terminate. Persistent read failures exit 5 after
-# WAIT_BUDGET_S, naming the read. A short failure preserves the wait of a target already selected. The
-# live release not being on main exits 5 at once; having no newer green commit is the normal idle state and never
-# ends the program.
+# WAIT_S, naming the read. A short failure preserves the wait of a target already selected. The live release not
+# being on main exits 5 at once; having no newer green commit is the normal idle state and never ends the program.
 #
 # Stop conditions and their sources:
-#   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or 3,
-#     a caller refusal, a failed checkout or install, or a Rollback-step trailer in live..target
-#     (the refusal names the commit and the required step);
-#   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during
-#     the switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh,
-#     proves every recorded run was taken over before it exits 0 or 8. Exits 5, 6 and 7 are also 4: the new release
-#     serves and a check failed;
+#   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
+#     3, a caller refusal, a failed checkout or install, or a Rollback-step trailer in live..target (the refusal
+#     names the commit and the required step);
+#   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
+#     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
+#     taken over before it exits 0 or 8. Exits 5 and 6 are also 4: the new release serves and a check failed.
+#     scripts/switch-server.sh exit 7 is 4 only when a live capture judged a view `broken`, a check failed or a
+#     recorded run died; captures that are only `not-visible` are printed with their record's path and the program
+#     goes on;
 #   - exit 4, no server answered: it starts no server that is down — before a switch, and at the start, with or
 #     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: missing times, or the interval from the switch log's `stopping the old server` to
-#     the new log's first `http_request` is over 15 s. The first `GET /api/sessions/` failed or took over 10 s, or the
-#     session list cannot supply a session to open. The browser check, scripts/live-shot.mjs, on
-#     the home page and one session page, fails to find the app or raises an uncaught script error; or the new log
-#     holds a `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5
-#     minutes. A failed post-switch check stops the program before any further switch.
-# Other exits: 0 dry run or SIGINT/SIGTERM, taken between two switches (a release or switch in flight finishes first).
-# 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable work/log path;
-# 5 a missing or off-main live release, persistent read failures or an uninterrupted target wait.
+#     the new log's first `http_request` is over 30 s — over 15 s is printed and the program goes on. The first
+#     `GET /api/sessions/` failed or took over 20 s — over 10 s is printed and the program goes on — or the
+#     session list cannot supply a session to open. The browser check, scripts/live-shot.mjs, on the home page
+#     and one session page, fails to find the app or raises an uncaught script error; or the new log holds a
+#     `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5 minutes.
+#     An improve loop the restart interrupted, or left `running` under another process, is a failed check too.
+#     A failed post-switch check stops the program before any further switch.
+# Other exits: 0 dry run or SIGINT/SIGTERM, taken between two switches (a release or switch in flight finishes
+# first). 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable
+# work/log path; 5 a missing or off-main live release, persistent read failures, a busy host or voice hold of
+# 6 h, or an everything-else wait of 30 min.
 # The switch logs SWITCH COMPLETE before live capture. Wait for its final status. Exit 7 fails the capture,
 # exit 8 prints the pending judge record from the switch log and continues. The follower pauses no scheduled
 # task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock. The last output line says what
@@ -74,8 +90,9 @@
 #
 # Environment: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_RELEASE_LOG_DIR as
 # scripts/home-paths.sh names them. CHARLIEBOT_REPO_ROOT is the runtime clone; unset, it is the working directory of
-# the process that listens on the server's port. CHARLIEBOT_RELEASE_FOLLOW_POLL_S (60), _WAIT_S (1800), _RENDER_S
-# (300), _LOAD_MAX, _IO_MAX, _QUIET_START and _QUIET_END (HHMM) set the cadence and bounds.
+# the process that listens on the server's port. CHARLIEBOT_RELEASE_FOLLOW_POLL_S (60), _WAIT_S (1800), _BUSY_S
+# (21600), _BUSY_NOTE_S (1800), _RENDER_S (300), _LOAD_MAX (80), _IO_MAX (25), _DISK_MIN_GIB (12), _QUIET_START and
+# _QUIET_END (HHMM) set the cadence and bounds.
 set -uo pipefail
 umask 077
 export GIT_OPTIONAL_LOCKS=0
@@ -92,21 +109,28 @@ declare -F ci_run_gate required_checks_gate > /dev/null \
   || { echo "release-follow: cannot load release gates from $SCRIPT_DIR/release" >&2; exit 2; }
 
 usage() {
-  echo "usage: release-follow.sh [--min-gap MINUTES] [--dry-run]" >&2
+  echo "usage: release-follow.sh [--min-gap MINUTES] [--exclude-from SHA] [--dry-run]" >&2
   exit 2
 }
 
 MIN_GAP_MIN=0
 DRY_RUN=0
+EXCLUDE=""
+EXCLUDE_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --min-gap) [[ ${2:-} =~ ^[0-9]+$ ]] || usage; MIN_GAP_MIN=$((10#$2)); shift 2 ;;
+    --exclude-from)
+      [[ ${2:-} =~ ^[0-9a-fA-F]{4,40}$ ]] || usage
+      [ "$EXCLUDE_SET" = 0 ] || usage
+      EXCLUDE=$2 EXCLUDE_SET=1
+      shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) usage ;;
   esac
 done
 
-for tool in git jq curl flock setsid timeout gh ss node; do
+for tool in git jq curl flock setsid timeout gh ss node df; do
   command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
 done
 git() { timeout -k 5 60 git "$@"; }
@@ -121,10 +145,13 @@ export CHARLIEBOT_HOME="$HOME_DIR" CHARLIEBOT_RELEASES_DIR="$RELEASES_DIR" CHARL
   CHARLIEBOT_RELEASE_LOG_DIR="$RELEASE_LOG_DIR"
 
 POLL_S="${CHARLIEBOT_RELEASE_FOLLOW_POLL_S:-60}"
-WAIT_BUDGET_S="${CHARLIEBOT_RELEASE_FOLLOW_WAIT_S:-1800}"
+OTHER_BUDGET_S="${CHARLIEBOT_RELEASE_FOLLOW_WAIT_S:-1800}"
+BUSY_BUDGET_S="${CHARLIEBOT_RELEASE_FOLLOW_BUSY_S:-21600}"
+BUSY_NOTE_S="${CHARLIEBOT_RELEASE_FOLLOW_BUSY_NOTE_S:-1800}"
 RENDER_WINDOW_S="${CHARLIEBOT_RELEASE_FOLLOW_RENDER_S:-300}"
-LOAD_MAX="${CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX:-50}"
+LOAD_MAX="${CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX:-80}"
 IO_MAX="${CHARLIEBOT_RELEASE_FOLLOW_IO_MAX:-25}"
+DISK_MIN_GIB="${CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB:-12}"
 QUIET_START="${CHARLIEBOT_RELEASE_FOLLOW_QUIET_START:-1110}"
 QUIET_END="${CHARLIEBOT_RELEASE_FOLLOW_QUIET_END:-1150}"
 SWITCH_TIMEOUT_S=3600
@@ -257,11 +284,13 @@ read_failed() {
 
 # select_target: sets TARGET (empty when none), WHY (the reason), READ_FAIL (the failing read, empty when the reads
 # worked) and FATAL (a stop reason, empty when the pass may go on). The newest commit that passes release_checks
-# decides: every older passing commit's range is a part of its range.
+# decides: every older passing commit's range is a part of its range. A commit that holds EXCLUDE_SHA is skipped,
+# green or not.
 select_target() {
   TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
   ROLLBACK=""
-  local live green sha commits changes paths subject commit trailers
+  local live green sha commits changes paths subject commit trailers excluded
+  local -A EXCLUDED=()
   if [ "$DRY_RUN" = 0 ]; then
     git -C "$RUNTIME" fetch --quiet origin || { read_failed "git fetch origin"; return; }
   fi
@@ -274,8 +303,19 @@ select_target() {
   esac
   commits=$(git -C "$RUNTIME" rev-list "$live..origin/main") || { read_failed "git rev-list"; return; }
   green=$(green_commits) || { READ_FAIL="gh run list"; WHY="gh could not read the check runs"; return; }
+  if [ -n "$EXCLUDE_SHA" ]; then
+    # The commits that hold the excluded one are its descendants on the way to the tip: the ancestry path between
+    # them, plus the excluded commit itself.
+    excluded=$(git -C "$RUNTIME" rev-list --ancestry-path "$EXCLUDE_SHA..origin/main") \
+      || { read_failed "git rev-list --ancestry-path"; return; }
+    while IFS= read -r sha; do
+      [ -n "$sha" ] && EXCLUDED[$sha]=1
+    done <<< "$excluded"
+    EXCLUDED[$EXCLUDE_SHA]=1
+  fi
   WHY="no commit newer than $live passes the release checks and ships a fix, feat or perf change"
   while read -r sha; do
+    [ -n "$sha" ] && [ -z "${EXCLUDED[$sha]:-}" ] || continue
     grep -qx "$sha" <<< "$green" || continue
     release_checks "$sha"
     case $? in
@@ -360,6 +400,35 @@ in_checkout() {
 
 lock_held() { grep -q 'host release lock .* is held' "$1"; }
 
+# capture_stage_clear: the switch log's live-capture failure lines decide what exit 7 means. Returns 0 when every
+# failure is `not-visible` — each is printed with its record's path — and 1 when a verdict is `broken`, a check
+# failed, or no failure line is found.
+capture_stage_clear() {
+  local line short reason view verdict stage seen=0 bad=0
+  stage="$LOG_DIR/live-screenshots/$(basename "${SWITCH_LOG%.log}")"
+  while IFS= read -r line; do
+    [[ $line == *"live capture stage: commit "*failed:* ]] || continue
+    seen=$((seen + 1))
+    short=${line#*live capture stage: commit }
+    short=${short%% failed:*}
+    reason=${line#* failed: }
+    if [[ $reason =~ ^view\ ([^ ]+)\ (not-visible|broken):\ (.*)$ ]]; then
+      view=${BASH_REMATCH[1]}
+      verdict=${BASH_REMATCH[2]}
+      if [ "$verdict" = broken ]; then
+        say "live capture of $short judged view $view broken: ${BASH_REMATCH[3]}"
+        bad=1
+      else
+        say "live capture of $short is not-visible on view $view; its record is $stage/$short"
+      fi
+    else
+      say "live capture of $short failed a check: $reason"
+      bad=1
+    fi
+  done < "$SWITCH_LOG"
+  (( seen > 0 )) && [ "$bad" = 0 ]
+}
+
 # install_release TARGET: 0 installed, 1 the host release lock is held.
 install_release() {
   local dir out="$WORK/release.out" rc=0
@@ -382,7 +451,13 @@ switch_to() {
   SWITCH_LOG=$(sed -n 's/^switch log: //p' "$out" | head -n 1)
   case "$rc" in
     0 | 8) ;;
-    4 | 5 | 6 | 7)
+    7)
+      # switch-server.sh exits 7 ahead of 4, so the dead run shows only in its SWITCH COMPLETE line.
+      ! grep -qs 'SWITCH COMPLETE, BUT A RECORDED RUN DIED' "$SWITCH_LOG" \
+        || finish 4 "a recorded run died during the switch to $1; switch log $SWITCH_LOG"
+      capture_stage_clear \
+        || finish 4 "the live capture stage of the switch to $1 failed a check or judged a view broken; switch log $SWITCH_LOG" ;;
+    4 | 5 | 6)
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1
@@ -410,6 +485,50 @@ capture() {
     "$WORK/shot.png" > "$WORK/shot.out" 2>&1
 }
 
+# new_server_pids: the pids listening on the server's port, one per line.
+new_server_pids() { ss -Hltnp "sport = :$PORT" 2> /dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u; }
+
+# loops_snapshot: one `session<TAB>loop` line per improve loop whose controller has not finished.
+loops_snapshot() {
+  local state rel sid lid status lock
+  [ -d "$HOME_DIR/sessions" ] || return 0
+  find "$HOME_DIR/sessions" -mindepth 4 -maxdepth 4 -name state.json -path '*/loops/*' 2> /dev/null | sort \
+    | while IFS= read -r state; do
+      rel=${state#"$HOME_DIR/sessions/"}
+      sid=${rel%%/*}
+      lid=$(basename "$(dirname "$state")")
+      status=$(jq -r '.status // ""' "$state" 2> /dev/null)
+      lock="$HOME_DIR/sessions/$sid/loops/active.lock"
+      # A stopped loop that still holds the lock is finishing; the restart takes it over like a running one.
+      if [ "$status" = running ] \
+        || { [ "$status" = stopped ] && [ "$(cat "$lock" 2> /dev/null)" = "$lid" ]; }; then
+        printf '%s\t%s\n' "$sid" "$lid"
+      fi
+    done
+}
+
+# check_loops: each loop the switch noted must show a clean end — not `interrupted`, and when still `running`,
+# under the new server's pid.
+check_loops() {
+  [ -n "$LOOPS_BEFORE" ] || return 0
+  local pids sid lid state status server_pid
+  pids=$(new_server_pids)
+  while IFS=$'\t' read -r sid lid; do
+    [ -n "$sid" ] || continue
+    state="$HOME_DIR/sessions/$sid/loops/$lid/state.json"
+    [ -f "$state" ] || continue
+    status=$(jq -r '.status // ""' "$state" 2> /dev/null)
+    server_pid=$(jq -r '.server_pid // ""' "$state" 2> /dev/null)
+    case "$status" in
+      interrupted)
+        finish 4 "improve loop $lid of session $sid was interrupted by the switch to $POST_TARGET" ;;
+      running)
+        [[ $server_pid =~ ^[0-9]+$ ]] && grep -qx "$server_pid" <<< "$pids" \
+          || finish 4 "improve loop $lid of session $sid runs under server pid ${server_pid:-?}, not the new server's" ;;
+    esac
+  done <<< "$LOOPS_BEFORE"
+}
+
 # check_switch: the checks that run once, right after the switch.
 check_switch() {
   local dir="$WORK/checkout-$POST_TARGET" log stop first delta code line took sid
@@ -419,18 +538,22 @@ check_switch() {
   [ -n "$stop" ] && [ -n "$first" ] \
     || finish 4 "cannot time the restart of the switch to $POST_TARGET; switch log $SWITCH_LOG"
   delta=$(($(millis "${first:0:23}" -u) - $(millis "${stop:0:23}")))
-  [ "$delta" -ge 0 ] && [ "$delta" -le 15000 ] \
-    || finish 4 "after the switch to $POST_TARGET the server was away ${delta} ms, over 15 s"
+  [ "$delta" -ge 0 ] && [ "$delta" -le 30000 ] \
+    || finish 4 "after the switch to $POST_TARGET the server was away ${delta} ms, over 30 s"
+  (( delta <= 15000 )) || say "after the switch to $POST_TARGET the server was away ${delta} ms, over 15 s"
   code=$(api /api/sessions/ "$WORK/sessions.json" 30)
   line=$(grep -a -m 1 'method=GET path=/api/sessions/ status=' "$log")
   took=$(sed -n 's/.* duration_ms=\([0-9]*\).*/\1/p' <<< "$line")
-  [ "$code" = 200 ] && [[ $line == *" status=200 "* ]] && [ -n "$took" ] && [ "$took" -le 10000 ] \
-    || finish 4 "after the switch to $POST_TARGET the session list took over 10 s or failed (HTTP $code, ${took:-?} ms)"
+  [ "$code" = 200 ] && [[ $line == *" status=200 "* ]] && [ -n "$took" ] \
+    || finish 4 "after the switch to $POST_TARGET the session list failed or cannot be timed (HTTP $code, ${took:-?} ms)"
+  (( took <= 20000 )) || finish 4 "after the switch to $POST_TARGET the session list took ${took} ms, over 20 s"
+  (( took <= 10000 )) || say "after the switch to $POST_TARGET the session list took ${took} ms, over 10 s"
   sid=$(jq -er '.[0].id // empty' "$WORK/sessions.json") \
     || finish 4 "no session to check after the switch to $POST_TARGET"
   capture "$dir" / || finish 4 "no home page after the switch to $POST_TARGET: $(one_line "$WORK/shot.out")"
   capture "$dir" "/?session=$sid" \
     || finish 4 "the session page check failed after the switch to $POST_TARGET: $(one_line "$WORK/shot.out")"
+  check_loops
   say "switch to $POST_TARGET: away ${delta} ms, session list ${took} ms, pages load"
 }
 
@@ -457,6 +580,13 @@ export CHARLIEBOT_REPO_ROOT="$RUNTIME"
 REPO_ROOT="$RUNTIME"
 REPO_SLUG=$(cd "$RUNTIME" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) \
   || { echo "release-follow: cannot resolve the GitHub repository of $RUNTIME" >&2; exit 2; }
+EXCLUDE_SHA=""
+if [ -n "$EXCLUDE" ]; then
+  # A commit pushed since the clone's last fetch is known too.
+  [ "$DRY_RUN" = 1 ] || git -C "$RUNTIME" fetch --quiet origin
+  EXCLUDE_SHA=$(git -C "$RUNTIME" rev-parse --verify "$EXCLUDE^{commit}" 2> /dev/null) \
+    || { echo "release-follow: --exclude-from $EXCLUDE is not a commit of $RUNTIME" >&2; exit 2; }
+fi
 
 if [ "$DRY_RUN" = 1 ]; then
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/charliebot-release-follow.XXXXXXXX") || exit 2
@@ -485,6 +615,7 @@ if [ "$DRY_RUN" = 1 ]; then
   [ -z "$ROLLBACK" ] || { echo "would stop: Rollback-step $ROLLBACK"; exit 0; }
   gap=$(gap_remaining)
   if (( gap > 0 )); then holds+=$'\n'"minimum gap before switching"; fi
+  if disk_reason=$(disk_hold); then holds+=$'\n'"$disk_reason"; fi
   holds=$(grep . <<< "$holds" | paste -sd';' -)
   if [ -n "$holds" ]; then
     echo "would wait: $holds"
@@ -506,8 +637,13 @@ fi
 # The lock comes before the work directory, so a parked follower holds no scratch space.
 mkdir -p "$HOME_DIR/run" && exec 9> "$HOME_DIR/run/release-follow.lock" || exit 2
 POST_TARGET=""
+lock_notified=0
 until flock -n 9; do
   exit_on_term
+  if [ "$lock_notified" = 0 ]; then
+    say "waiting for $HOME_DIR/run/release-follow.lock"
+    lock_notified=1
+  fi
   pause "$POLL_S"
 done
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/charliebot-release-follow.XXXXXXXX")" || exit 2
@@ -517,8 +653,16 @@ say "started: min-gap $MIN_GAP_MIN min, runtime clone $RUNTIME, live $(live_sha)
 SWITCH_LOG=""
 POST_UNTIL=0
 CHECKED=0
-WAIT_SINCE=0
-READ_SINCE=0
+# The waited time of the two limited kinds of wait, and the kind the wait under way counts toward.
+OTHER_MS=0
+BUSY_MS=0
+BUSY_NOTED=0
+CHARGE=""
+MARK_MS=0
+# The installed target that has not switched yet, and how long its install took.
+PENDING=""
+PENDING_MS=0
+LOOPS_BEFORE=""
 LAST_NOTE=""
 # note TEXT: says TEXT when it differs from the previous note.
 note() {
@@ -526,19 +670,65 @@ note() {
   LAST_NOTE=$1
 }
 
-wait_again() {
-  local since=$1 reason=$2 gap=${3:-0}
-  local remaining=$(( since + WAIT_BUDGET_S - $(date +%s) ))
-  if (( remaining > 0 )); then
-    note "waiting: $reason"
-    if (( gap > 0 && gap < remaining )); then remaining=$gap; fi
-    pause "$(awk -v limit="$remaining" -v poll="$POLL_S" 'BEGIN {print limit < poll ? limit : poll}')"
-  fi
-  local elapsed=$(( $(date +%s) - since ))
-  (( elapsed < WAIT_BUDGET_S )) || finish 5 "waited $elapsed s: $reason; live $(live_sha)"
+now_ms() { echo $((${EPOCHREALTIME//[!0-9]/} / 1000)); }
+
+# charge: adds the time since the last limited wait began, the passes after it included, to that wait's count. Each
+# wait calls it first, so a planned wait's own time reaches no count.
+charge() {
+  case $CHARGE in
+    other) OTHER_MS=$((OTHER_MS + $(now_ms) - MARK_MS)) ;;
+    busy) BUSY_MS=$((BUSY_MS + $(now_ms) - MARK_MS)) ;;
+  esac
+  CHARGE=""
 }
 
-hold_target() { wait_again "$WAIT_SINCE" "target $TARGET waits: $1" "${2:-0}"; }
+# end_stretch: a switch, or no target, ends both limited stretches.
+end_stretch() { OTHER_MS=0 BUSY_MS=0 BUSY_NOTED=0 CHARGE="" PENDING=""; }
+
+# limited_pause KIND SPENT_MS BUDGET_S REASON: exit 5 once the budget is spent, else pause toward its end.
+limited_pause() {
+  local kind=$1 budget=$2 reason=$3 spent=$OTHER_MS
+  [ "$kind" = other ] || spent=$BUSY_MS
+  (( spent < budget * 1000 )) || finish 5 "waited $((spent / 1000)) s: $reason; live $(live_sha)"
+  note "waiting: $reason"
+  CHARGE=$kind
+  MARK_MS=$(now_ms)
+  pause "$(awk -v ms="$((budget * 1000 - spent))" -v poll="$POLL_S" \
+    'BEGIN {limit = ms / 1000; print limit < poll ? limit : poll}')"
+}
+
+# other_wait REASON: the everything-else wait.
+other_wait() { charge; limited_pause other "$OTHER_BUDGET_S" "$1"; }
+
+# busy_wait REASON: a busy host or an open voice conversation, noted once past BUSY_NOTE_S.
+busy_wait() {
+  charge
+  if (( BUSY_MS > BUSY_NOTE_S * 1000 && BUSY_NOTED == 0 )); then
+    say "still waiting after $((BUSY_MS / 60000)) min: $1"
+    BUSY_NOTED=1
+  fi
+  limited_pause busy "$BUSY_BUDGET_S" "target $TARGET waits on a busy host or open voice conversation: $1"
+}
+
+# planned_wait REASON [PAUSE_S]: a planned wait counts toward no limit.
+planned_wait() {
+  charge
+  note "waiting: $1"
+  pause "$(awk -v p="${2:-$POLL_S}" -v poll="$POLL_S" 'BEGIN {print p < poll ? p : poll}')"
+}
+
+# disk_hold: prints the hold reason and returns 0 while the releases directory's filesystem is under DISK_MIN_GIB
+# free.
+disk_hold() {
+  local avail
+  avail=$(df -kP "$RELEASES_DIR" 2> /dev/null | awk 'NR == 2 {print $4}')
+  if [[ ! $avail =~ ^[0-9]+$ ]]; then
+    echo "cannot read the free space of $RELEASES_DIR"
+    return 0
+  fi
+  (( avail < DISK_MIN_GIB * 1048576 )) || return 1
+  echo "free disk space under ${DISK_MIN_GIB} GiB on $RELEASES_DIR ($(awk -v k="$avail" 'BEGIN {printf "%.1f", k / 1048576}') GiB free)"
+}
 
 while :; do
   exit_on_term
@@ -554,54 +744,73 @@ while :; do
       POST_UNTIL=0
     fi
   fi
-  now=$(date +%s)
   select_target
   if [ -n "$FATAL" ]; then
     finish 5 "$FATAL"
   fi
   if [ -n "$READ_FAIL" ]; then
-    # One stretch of failing reads, counted from the first; a target already waiting keeps its count.
-    [ "$READ_SINCE" != 0 ] || READ_SINCE=$now
-    if (( WAIT_SINCE )); then READ_SINCE=$WAIT_SINCE; fi
-    wait_again "$READ_SINCE" "$READ_FAIL failed"
+    other_wait "$READ_FAIL failed"
     continue
   fi
-  READ_SINCE=0
   if [ -z "$TARGET" ]; then
-    WAIT_SINCE=0
+    end_stretch
     note "waiting: $WHY"
     pause "$POLL_S"
     continue
   fi
   [ -z "$ROLLBACK" ] || finish 3 "cannot switch to $TARGET: Rollback-step $ROLLBACK"
-  (( WAIT_SINCE )) || WAIT_SINCE=$(date +%s)
+  # Planned waits come before the busy check, so their time never counts as a busy hold.
   if in_quiet_window; then
-    hold_target "the daily window"
+    planned_wait "target $TARGET waits: the daily window"
     continue
+  fi
+  if installed "$TARGET"; then
+    planned="" gap=$(gap_remaining)
+    if [ -n "$POST_TARGET" ]; then
+      planned="the render-error window of $POST_TARGET" gap=$POLL_S
+    elif (( gap > 0 )); then
+      planned="the min-gap"
+    fi
+    if [ -n "$planned" ]; then
+      server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
+      planned_wait "target $TARGET waits: $planned" "$gap"
+      continue
+    fi
   fi
   holds=$(host_holds | paste -sd';' -)
   if [ -n "$holds" ]; then
-    hold_target "$holds"
+    busy_wait "$holds"
     continue
   fi
+  BUSY_MS=0
+  BUSY_NOTED=0
+  [ "$CHARGE" != busy ] || CHARGE=""
   server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
+  if disk_reason=$(disk_hold); then
+    other_wait "target $TARGET waits: $disk_reason"
+    continue
+  fi
   if ! installed "$TARGET"; then
-    install_release "$TARGET" || hold_target "the host release lock is held"
+    if [ -n "$PENDING" ] && [ "$PENDING" != "$TARGET" ]; then
+      charge
+      OTHER_MS=$((OTHER_MS + PENDING_MS))
+      PENDING=""
+      (( OTHER_MS < OTHER_BUDGET_S * 1000 )) \
+        || finish 5 "waited $((OTHER_MS / 1000)) s: installs each overtaken by a newer target; live $(live_sha)"
+    fi
+    began=$(now_ms)
+    if install_release "$TARGET"; then
+      PENDING=$TARGET PENDING_MS=$(($(now_ms) - began))
+    else
+      other_wait "target $TARGET waits: the host release lock is held"
+    fi
     continue
   fi
-  if [ -n "$POST_TARGET" ]; then
-    hold_target "the render-error window of $POST_TARGET"
-    continue
-  fi
-  gap=$(gap_remaining)
-  if (( gap > 0 )); then
-    hold_target "the min-gap" "$gap"
-    continue
-  fi
+  LOOPS_BEFORE=$(loops_snapshot)
   CHECKED=0
   if switch_to "$TARGET"; then
-    WAIT_SINCE=0
+    end_stretch
   else
-    hold_target "the host release lock is held"
+    other_wait "target $TARGET waits: the host release lock is held"
   fi
 done

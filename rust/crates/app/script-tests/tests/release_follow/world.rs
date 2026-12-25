@@ -32,6 +32,7 @@ const RELEASE: &str = r#"#!/usr/bin/env bash
 echo "release $*" >> "$STATE/calls"
 echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
 [ ! -e "$STATE/locked" ] || { echo "host release lock /test is held"; exit 1; }
+sleep "$(cat "$STATE/release_sleep" 2> /dev/null || echo 0)"
 rc=$(cat "$STATE/release_rc" 2> /dev/null || echo 0)
 [ "$rc" = 0 ] || { echo "release refused"; exit "$rc"; }
 mkdir -p "$CHARLIEBOT_RELEASES_DIR/$1"
@@ -40,19 +41,24 @@ touch "$CHARLIEBOT_RELEASES_DIR/$1/charliebot-server"
 "#;
 
 // Arguments are recorded whole, so a test sees any override flag. `$STATE/hold` keeps the switch running while it
-// exists; `$STATE/server_lines` are appended to the new server's log.
+// exists; `$STATE/locked` refuses it with the host release lock's text; `$STATE/server_lines` are appended to the
+// new server's log; `$STATE/capture_lines` are appended to the switch log, as the live capture stage's output is;
+// `$STATE/switch_rc` 7 completes the serving side and then exits 7, and `$STATE/loop_status`/`loop_pid` rewrite the
+// improve loops' state files as the new server's takeover would.
 const SWITCH: &str = r#"#!/usr/bin/env bash
 echo "switch $*" >> "$STATE/calls"
 echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
+[ ! -e "$STATE/locked" ] || { echo "host release lock /test is held"; exit 1; }
 while [ -e "$STATE/hold" ]; do sleep 0.05; done
 stamp=$(date +%Y%m%d_%H%M%S)
 log="$CHARLIEBOT_LOG_DIR/switch_$stamp.log"
 echo "switch log: $log"
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
 echo "SWITCH COMPLETE" >> "$log"
+[ ! -e "$STATE/capture_lines" ] || cat "$STATE/capture_lines" >> "$log"
 rc=$(cat "$STATE/switch_rc" 2> /dev/null || echo 0)
 [ "$rc" != 8 ] || echo "recorded in $CHARLIEBOT_LOG_DIR/x/pending-judge.txt: run it" >> "$log"
-case "$rc" in 0 | 8) ;; *) echo "switch ended $rc"; exit "$rc" ;; esac
+case "$rc" in 0 | 8 | 7) ;; *) echo "switch ended $rc"; exit "$rc" ;; esac
 away=$(cat "$STATE/away" 2> /dev/null || echo 1)
 server="$CHARLIEBOT_LOG_DIR/server_$stamp.$RANDOM.log"
 request() {
@@ -68,6 +74,14 @@ request() {
 } > "$server"
 ln -sfn "$server" "$CHARLIEBOT_LOG_DIR/server-latest.log"
 ln -sfn "$CHARLIEBOT_RELEASES_DIR/$2" "$CHARLIEBOT_RELEASES_DIR/current"
+if [ -e "$STATE/loop_status" ]; then
+  lstatus=$(cat "$STATE/loop_status")
+  lpid=$(cat "$STATE/loop_pid" 2> /dev/null || true)
+  for s in "$CHARLIEBOT_HOME"/sessions/*/loops/*/state.json; do
+    [ -e "$s" ] || continue
+    sed -i -e "s/\"status\":\"[^\"]*\"/\"status\":\"$lstatus\"/" -e "s/\"server_pid\":[0-9]*/\"server_pid\":${lpid:-0}/" "$s"
+  done
+fi
 exit "$rc"
 "#;
 
@@ -166,6 +180,8 @@ impl World {
       ("CHARLIEBOT_RELEASE_FOLLOW_IO_MAX", "101".to_string()),
       ("CHARLIEBOT_RELEASE_FOLLOW_QUIET_START", "0".to_string()),
       ("CHARLIEBOT_RELEASE_FOLLOW_QUIET_END", "0".to_string()),
+      // The host's free disk never holds a test.
+      ("CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB", "0".to_string()),
     ] {
       env.insert(key.to_string(), value);
     }
@@ -235,6 +251,16 @@ if [ -e "$STATE/page_error" ] && [ "${LIVE_SHOT_FAIL_ON_PAGE_ERROR:-}" = "1" ]; 
   exit 1
 fi
 exit "$(cat "$STATE/node_rc" 2> /dev/null || echo 0)""#,
+    );
+    // The listener on the server's port: the pid $STATE/listen_pid names, 222 by default.
+    sandbox.stub(
+      "ss",
+      r#"case "$*" in
+  *"sport = :"*) pid=$(cat "$STATE/listen_pid" 2> /dev/null || echo 222)
+    echo "tcp LISTEN 0 4096 127.0.0.1:4567 0.0.0.0:* users:((\"charliebot-server\",pid=$pid,fd=3))" ;;
+esac
+exit 0
+"#,
     );
     harness::write_executable(&state.join("helper"), HELPER);
 
@@ -371,7 +397,12 @@ impl Follower {
   }
 
   pub fn says(&self, text: &str) {
-    let end = Instant::now() + WAIT;
+    self.says_within(text, WAIT.as_secs());
+  }
+
+  /// Waits up to `secs` for the output to contain `text`.
+  pub fn says_within(&self, text: &str, secs: u64) {
+    let end = Instant::now() + Duration::from_secs(secs);
     while !self.output().contains(text) {
       assert!(Instant::now() < end, "the follower never said {text:?}:\n{}", self.output());
       thread::sleep(Duration::from_millis(50));

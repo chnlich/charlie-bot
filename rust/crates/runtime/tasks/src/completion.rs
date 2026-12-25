@@ -30,6 +30,7 @@ use crate::cron_binding::CronBindings;
 use crate::dispatch::{self, Dispatcher, RunFinishedCompletion};
 use crate::initiator_notice;
 use crate::midturn_delivery;
+use crate::model_share;
 use crate::plan_close_gate;
 use crate::worker_processes;
 use crate::{
@@ -1139,6 +1140,12 @@ impl TaskCompletion {
     if stop.is_some_and(StartupStop::is_cancelled) {
       return Ok(None);
     }
+    // The close fact holds the summary with its model lines, so a redelivered report reads no run log again.
+    let summary =
+      model_share::close_summary(self.store(), session_id, evidence, outcome == "completed").await;
+    if stop.is_some_and(StartupStop::is_cancelled) {
+      return Ok(None);
+    }
     // Only an accepted agent request names an owner run; a task may have bound the session since it was accepted.
     let bindings = match expected_close_request_owner_run_id {
       Some(_) => CronBindings::read(&self.features)?,
@@ -1195,7 +1202,7 @@ impl TaskCompletion {
             session_id,
             request_id,
             outcome,
-            summary: &evidence.summary,
+            summary: &summary,
             result_refs: &evidence.result_refs,
             run_ids: &evidence.run_ids,
             actor,
@@ -1943,6 +1950,8 @@ impl TaskCompletion {
       Some(parent_id) => Some(self.store().prime_aggregator(parent_id).await?),
       None => None,
     };
+    let reported = outcome != SequenceCloseOutcome::Cancelled;
+    let summary = model_share::close_summary(self.store(), session_id, evidence, reported).await;
     let (fresh_meta, close_event, report, report_created) = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
       if let Some(replay) = self.replay_close_request(session_id, request_id)? {
@@ -1969,7 +1978,7 @@ impl TaskCompletion {
             session_id,
             request_id,
             outcome: lifecycle_outcome,
-            summary: &evidence.summary,
+            summary: &summary,
             result_refs: &evidence.result_refs,
             run_ids: &evidence.run_ids,
             actor: ACTOR_SYSTEM,

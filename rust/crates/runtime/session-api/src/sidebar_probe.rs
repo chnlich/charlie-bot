@@ -2,8 +2,9 @@
 //!
 //! [`probe_row`] runs the row's probe through the shared-probe flight and measures the call: wall and
 //! thread-CPU time, the flight's leader-or-waiter outcome and wait, and each probe step's wall time.
-//! [`note_slowest_probe`] writes the slowest row's numbers to the request's armed record, so the
-//! `slow_request` line says where its slowest probe spent its time.
+//! [`note_slowest_probe`] writes the slowest row's numbers to the request's armed record, and
+//! [`event_with_sidebar_probe`](crate::event_with_sidebar_probe) logs them, so the `slow_request` and
+//! `page_load_phases` lines say where the slowest probe spent its time.
 
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,31 @@ use serde_json::{Map, Value, json};
 
 use crate::probe_flight;
 
-/// The wall time of each probe step, for the slow-request line's slowest row.
+/// One `tracing` event carrying the slowest-row probe fields of a `RequestProbe`, between the `head`
+/// arguments (target and level) and the `tail` fields and message.
+///
+/// A non-empty `sigil` formats each probe field: `[?]` writes an unset one as `None`, and `[]` omits it.
+#[macro_export]
+macro_rules! event_with_sidebar_probe {
+  ({$($head:tt)*}, [$($sigil:tt)?], $probe:expr, {$($tail:tt)*}) => {{
+    let probe: &::charliebot_store::request_probe::RequestProbe = &$probe;
+    let millis = |lap: Option<::std::time::Duration>| lap.map(::charliebot_core::timefmt::duration_millis);
+    ::tracing::event!(
+      $($head)*
+      sidebar_probe_max_ms = $($sigil)? millis(probe.sidebar_probe_max),
+      sidebar_probe_session = $($sigil)? probe.sidebar_probe_session.as_deref(),
+      sidebar_probe_led = $($sigil)? probe.sidebar_probe_led,
+      sidebar_probe_flight_wait_ms = $($sigil)? millis(probe.sidebar_probe_flight_wait),
+      sidebar_probe_triggers_ms = $($sigil)? millis(probe.sidebar_probe_triggers),
+      sidebar_probe_contributions_ms = $($sigil)? millis(probe.sidebar_probe_contributions),
+      sidebar_probe_task_tree_ms = $($sigil)? millis(probe.sidebar_probe_task_tree),
+      sidebar_probe_cpu_ms = $($sigil)? millis(probe.sidebar_probe_cpu),
+      $($tail)*
+    )
+  }};
+}
+
+/// The wall time of each probe step, for the slowest row's log fields.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ProbeSteps {
   /// Reading the session's trigger files.

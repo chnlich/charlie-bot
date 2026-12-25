@@ -329,7 +329,7 @@ pub fn active_page_rows_timed(
     Some(page) => {
       let (corpus, probe) =
         request_probe::collect(|| page_corpus(store, registry, true, Some(&mut *page)));
-      page.note_sidebar_probe(&probe);
+      page.note_sidebar_probe(probe);
       corpus
     }
     None => page_corpus(store, registry, true, None),

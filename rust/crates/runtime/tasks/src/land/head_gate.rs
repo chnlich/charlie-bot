@@ -295,7 +295,7 @@ async fn judge_head<R: LandRemote>(
     }
   };
   let verdict = main_verdict::classify(&findings, &reds);
-  main_verdict::log_ignored(sha, &verdict);
+  main_verdict::report_ignored(sha, &verdict);
   if verdict.new.is_empty() {
     return Ok(HeadGate::Clear { repairs: main_verdict::repairs(&reds, runs, &findings) });
   }
@@ -315,8 +315,9 @@ async fn judge_head<R: LandRemote>(
         Ok(HeadGate::Unsettled { runs: runs.to_vec(), not_started: false, named })
       }
       BaseRead::Settled(base_reds) => {
-        let base_verdict = main_verdict::classify(&findings, &base_reds);
-        main_verdict::log_ignored(sha, &base_verdict);
+        let mut base_verdict = main_verdict::classify(&findings, &base_reds);
+        base_verdict.ignored.retain(|ignored| !verdict.ignored.contains(ignored));
+        main_verdict::report_ignored(sha, &base_verdict);
         if !base_verdict.new.is_empty() {
           return Ok(HeadGate::Refused { runs: runs.to_vec(), new: base_verdict.new, base });
         }
@@ -348,7 +349,7 @@ fn finding_names(findings: &[Finding]) -> String {
     .iter()
     .map(|finding| match &finding.failed {
       Some(Failed::Test(test)) => format!("{} ({})", finding.check, test.name),
-      Some(Failed::Step(step)) => format!("{} (step: {step})", finding.check),
+      Some(Failed::Step(step, _)) => format!("{} (step: {step})", finding.check),
       None => finding.check.clone(),
     })
     .collect::<Vec<_>>()
@@ -564,6 +565,10 @@ mod tests {
       _ctx: &TaskLanding,
       _run: &ObservedRun,
     ) -> anyhow::Result<Option<JobFailures>> {
+      unreachable!("the wait reads only the check runs")
+    }
+
+    async fn job_log(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<String> {
       unreachable!("the wait reads only the check runs")
     }
 

@@ -78,6 +78,21 @@ pub(crate) async fn github_failed_steps(
   time_limit::failed_steps(&gh, repo, job_url).await
 }
 
+/// The plain-text log of one run's job.
+pub(crate) async fn github_job_log(
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<String> {
+  let job_url = run.url.as_deref().with_context(|| format!("{} has no job page URL", run.name))?;
+  let (_, job_id) =
+    job_url.rsplit_once("/job/").with_context(|| format!("{job_url} is not a job page URL"))?;
+  let endpoint = format!("repos/{repo}/actions/jobs/{job_id}/logs");
+  let output = run_gh(workdir, &["api".to_string(), endpoint.clone()]).await?;
+  anyhow::ensure!(output.success, "gh api {endpoint} failed: {}", output.stderr.trim());
+  Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// `github_failing_tests` over any `gh` runner, so a test answers each call that the read makes.
 pub(crate) async fn github_failing_tests_with<Run, Fut>(
   gh: &Run,

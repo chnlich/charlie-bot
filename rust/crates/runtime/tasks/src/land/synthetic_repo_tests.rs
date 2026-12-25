@@ -835,7 +835,7 @@ async fn a_rebase_conflict_aborts_and_leaves_the_branch_untouched() {
   assert!(
     git::git_stdout(&repo, &["fetch", "origin", "main"], GIT_WRITE_TIMEOUT, "git fetch").await.0
   );
-  let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
+  let step = rebase_onto_base(&repo, "origin/main", None).await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::Conflict);
   abort_rebase(&repo).await;
   assert_eq!(head(&repo), before);
@@ -906,7 +906,7 @@ async fn a_merged_branch_whose_base_moved_lands_as_one_commit_on_the_base() {
   let new_base = git_output(&repo, &["rev-parse", "origin/main"]);
   let expected_tree = merge_squash_tree(root.path(), "origin/main", "origin/feature");
 
-  rebase_onto_base(&repo, "origin/main")
+  rebase_onto_base(&repo, "origin/main", None)
     .await
     .expect("the rebase step accepts a branch that holds a merge");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
@@ -941,7 +941,7 @@ async fn a_merged_branch_whose_base_moved_onto_its_file_refuses_and_names_the_fi
   let main_before = git_output(&origin, &["rev-parse", "main"]);
   let head_before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main")
+  rebase_onto_base(&repo, "origin/main", None)
     .await
     .expect("the rebase step accepts a branch that holds a merge");
   let error =
@@ -967,7 +967,7 @@ async fn a_merged_branch_whose_base_has_not_moved_keeps_its_history() {
   git_ok(&repo, &["merge", "-q", "--no-edit", "origin/main"]);
   let before = head(&repo);
 
-  rebase_onto_base(&repo, "origin/main")
+  rebase_onto_base(&repo, "origin/main", None)
     .await
     .expect("a branch that holds the base's tip is not rebased");
   squash::squash_landing(&landing_ctx(&repo, "feature"), "main", &LandOptions::default())
@@ -1054,7 +1054,7 @@ async fn a_squash_whose_base_moves_after_the_rebase_decision_keeps_main_change()
   commit(&repo, "feature-one.txt", "one\n");
   commit(&repo, "feature-two.txt", "two\n");
   fetch_main(&repo).await;
-  let step = rebase_onto_base(&repo, "origin/main").await.expect("the rebase step resolves");
+  let step = rebase_onto_base(&repo, "origin/main", None).await.expect("the rebase step resolves");
   assert_eq!(step, RebaseStep::UpToDate, "the branch holds main's tip when it decides");
   move_origin_main(root.path(), "main-one", "main-one.txt", "main one\n");
   fetch_main(&repo).await;
@@ -1832,6 +1832,10 @@ impl LandRemote for QueueRemote {
   ) -> anyhow::Result<Option<JobFailures>> {
     let url = run.url.as_deref().unwrap_or_default();
     Ok(self.failing.lock().expect("the failing lock").get(url).cloned().map(JobFailures::Tests))
+  }
+
+  async fn job_log(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<String> {
+    Ok(String::new())
   }
 
   async fn failed_steps(
@@ -3088,6 +3092,10 @@ async fn a_review_landing_records_a_conflict_resolution_for_review() {
 }
 
 const SESSION_REPLAY_CHAIN: &str = "00000000-0000-4000-8000-000000000070";
+const SESSION_REVERTED_HEAD: &str = "11111111-1111-4111-8111-1111111111a1";
+const SESSION_REVERTED_WRITE: &str = "11111111-1111-4111-8111-1111111111a2";
+const SESSION_PAST_REVERT: &str = "11111111-1111-4111-8111-1111111111a3";
+const SESSION_UNDONE_WRITE: &str = "11111111-1111-4111-8111-1111111111a4";
 const SESSION_UNREAD_LINE: &str = "00000000-0000-4000-8000-000000000071";
 const SESSION_UNREAD_LINE_FEWER: &str = "00000000-0000-4000-8000-000000000072";
 const SESSION_UNAPPROVED_MOVE: &str = "00000000-0000-4000-8000-000000000073";
@@ -3215,6 +3223,8 @@ async fn a_head_with_one_unread_line_lands_past_the_last_fix_round_and_is_review
   assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
   assert_eq!(waiting.sha, moved, "the landing arms the moved head: {waiting:?}");
   assert_eq!(waiting.fix_rounds, MAX_FIX_ROUNDS, "{waiting:?}");
+  let shown = notice::SHOWN.with(|shown| shown.take());
+  assert!(shown.contains(&"landed without a review: task.txt (+1 -0)".to_string()), "{shown:?}");
 
   let fewer_root = tempfile::tempdir().expect("temporary directory is available");
   let fewer = approved_then_rebased_by_queue(fewer_root.path(), SESSION_UNREAD_LINE_FEWER, 1).await;
@@ -7416,4 +7426,189 @@ fn seconds_ago(secs: i64) -> String {
   (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs))
     .format(&time::format_description::well_known::Rfc3339)
     .expect("the RFC 3339 format accepts the time")
+}
+
+/// Writes the record of a landing that put `sha` on main over `base_before`.
+fn record_write(ctx: &TaskLanding, sha: &str, base_before: &str) -> LandingRecord {
+  let record = LandingRecord {
+    state: STATE_LANDED_NO_CI.to_string(),
+    pushed_at: Some("2026-01-01T00:00:00Z".to_string()),
+    base_before: Some(base_before.to_string()),
+    ..queue_record(1, sha)
+  };
+  write_landing_record(&ctx.session_dir, &record).expect("the landing record is written");
+  record
+}
+
+/// Main takes the task's own head by fast-forward and then reverts it. The repeat call reads the landing back only
+/// before the revert, and after it a fix on top lands together with the reverted change.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reverted_head_lands_again_with_the_fix_on_top_of_it() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_REVERTED_HEAD).await;
+  let base_before = git_async(&task.work, &["rev-parse", "origin/main"]).await.expect("main reads");
+  git_ok(&task.work, &["push", "-q", "origin", "task:main"]);
+  let landed = record_write(&task.ctx, &task.first, &base_before);
+  let registry = RuntimeHooks::new();
+  let repeated = land_in(&task.ctx, &registry, &task.home, &LandOptions::default())
+    .await
+    .expect("main holds the write");
+  assert_eq!(repeated, landed);
+
+  git_ok(&task.outside, &["fetch", "-q", "origin", "main"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  git_ok(&task.outside, &["revert", "--no-edit", "HEAD"]);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  commit(&task.work, "fix.txt", "fix\n");
+  let options = LandOptions {
+    title: Some("Land the change again".to_string()),
+    body: Some("Why.".to_string()),
+    ..LandOptions::default()
+  };
+  let waiting = land_in(&task.ctx, &registry, &task.home, &options).await.expect("the call lands");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  let changed = git_async(&task.work, &["diff", "--name-only", "origin/main", &waiting.sha])
+    .await
+    .expect("the diff reads");
+  assert_eq!(changed, "fix.txt\ntask.txt");
+}
+
+/// The branch moves to main after the revert and redoes the change there, and main moves on. The landing rebases the
+/// new commit alone: a replay from before the write would apply main's commits again and conflict.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_branch_past_the_revert_rebases_its_new_commit_alone() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_PAST_REVERT).await;
+  let base_before = git_async(&task.work, &["rev-parse", "origin/main"]).await.expect("main reads");
+  git_ok(&task.work, &["push", "-q", "origin", "task:main"]);
+  record_write(&task.ctx, &task.first, &base_before);
+
+  git_ok(&task.outside, &["fetch", "-q", "origin", "main"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  git_ok(&task.outside, &["revert", "--no-edit", "HEAD"]);
+  commit(&task.outside, "main.txt", "one\n");
+  commit(&task.outside, "main.txt", "two\n");
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  git_ok(&task.work, &["reset", "-q", "--hard", "origin/main"]);
+  commit(&task.work, "redo.txt", "redo\n");
+  push_main_writing(&task.outside, "other.txt", "other\n").await;
+
+  let options = LandOptions {
+    title: Some("Redo the change".to_string()),
+    body: Some("Why.".to_string()),
+    ..LandOptions::default()
+  };
+  let waiting =
+    land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &options).await.expect("the call lands");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  let count = git_async(&task.work, &["rev-list", "--count", "origin/main..HEAD"]).await;
+  assert_eq!(count.expect("the count reads"), "1");
+}
+
+/// Main takes the task's change under another sha and then reverts it. Neither check reads it as held, and the rebase
+/// replays the reverted commit with the one above it, though git's patch-id check finds the first on main.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_change_reverted_after_a_rewritten_write_is_not_held_and_rebases_whole() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_REVERTED_WRITE).await;
+  push_main_writing(&task.outside, "main.txt", "main\n").await;
+  git_ok(&task.outside, &["fetch", "-q", "origin"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  let base_before = head(&task.outside);
+  git_ok(&task.outside, &["cherry-pick", "origin/task"]);
+  let written = head(&task.outside);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  let record = record_write(&task.ctx, &written, &base_before);
+  assert!(main_holds_head(&task.work, "origin/main", &record).await.expect("the check reads"));
+  assert!(!write_reverted(&task.work, "origin/main", &record).await.expect("the check reads"));
+
+  git_ok(&task.outside, &["revert", "--no-edit", "HEAD"]);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  assert!(write_reverted(&task.work, "origin/main", &record).await.expect("the check reads"));
+  let held = squash::merges_to_tree_of(&task.work, "origin/main", "origin/main").await;
+  assert!(!held.expect("the check reads"), "main no longer holds the change");
+  commit(&task.work, "fix.txt", "fix\n");
+  rebase_onto_base(&task.work, "origin/main", None).await.expect("the branch rebases");
+  let count = git_async(&task.work, &["rev-list", "--count", "origin/main..HEAD"]).await;
+  assert_eq!(count.expect("the count reads"), "2");
+}
+
+/// Main takes the task's change under another sha, and the task then takes it back. Merging that head leaves main's tree
+/// unchanged, yet main does not hold it: the call lands the removal.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_commit_that_takes_back_a_rewritten_write_still_lands() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_UNDONE_WRITE).await;
+  push_main_writing(&task.outside, "main.txt", "main\n").await;
+  git_ok(&task.outside, &["fetch", "-q", "origin"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  let base_before = head(&task.outside);
+  git_ok(&task.outside, &["cherry-pick", "origin/task"]);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+  git_ok(&task.work, &["fetch", "-q", "origin"]);
+  record_write(&task.ctx, &head(&task.outside), &base_before);
+  git_ok(&task.work, &["rm", "-q", "task.txt"]);
+  git_ok(&task.work, &["commit", "-q", "-m", "take the change back"]);
+
+  let options = LandOptions {
+    title: Some("Take the change back".to_string()),
+    body: Some("Why.".to_string()),
+    ..LandOptions::default()
+  };
+  let waiting =
+    land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &options).await.expect("the call lands");
+  assert_eq!(waiting.state, STATE_WAITING, "{waiting:?}");
+  let changed =
+    git_async(&task.work, &["diff", "--name-status", "origin/main", &waiting.sha]).await;
+  assert_eq!(changed.expect("the diff reads"), "D\ttask.txt");
+}
+
+/// The View trailer amend rewrites the message alone: a staged file stays staged, and the pre-land check refuses it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_view_trailer_amend_leaves_a_staged_file_for_the_pre_land_check() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let repo = synthetic_repo(root.path(), "main");
+  fs::create_dir(repo.join("dev")).expect("the directory is created");
+  commit(&repo, pre_land::PRE_LAND_CHECK, "exit 0\n");
+  git_ok(&repo, &["switch", "-q", "-c", "task"]);
+  commit(&repo, "task.txt", "task\n");
+  fs::write(repo.join("tracked.txt"), "staged\n").expect("the file is written");
+  git_ok(&repo, &["add", "tracked.txt"]);
+  let views = web_screenshots::view_lines_of_message("View: /sessions");
+  assert_eq!(views.len(), 1);
+  carry_view_trailers(&repo, &views).await.expect("the trailer is written");
+  let staged =
+    git_async(&repo, &["diff", "--cached", "--name-only"]).await.expect("the index reads");
+  assert_eq!(staged, "tracked.txt");
+  let refused = pre_land::check(&repo, "main").await.expect_err("the worktree is dirty");
+  assert!(format!("{refused:#}").contains("tracked.txt"), "{refused:#}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reverted_web_head_still_requires_screenshot_review_before_replay() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let task = review_task(root.path(), SESSION_REVERTED_HEAD).await;
+  let before = head(&task.work);
+  fs::create_dir_all(task.work.join("web/templates")).expect("the web directory is created");
+  commit(&task.work, "web/templates/page.html", "<p>page</p>\n");
+  git_ok(&task.work, &["push", "-q", "origin", "task:main"]);
+  record_write(&task.ctx, &head(&task.work), &before);
+  git_ok(&task.outside, &["fetch", "-q", "origin", "main"]);
+  git_ok(&task.outside, &["reset", "-q", "--hard", "origin/main"]);
+  git_ok(&task.outside, &["revert", "--no-edit", "HEAD"]);
+  git_ok(&task.outside, &["push", "-q", "origin", "HEAD:main"]);
+
+  let error = land_in(&task.ctx, &RuntimeHooks::new(), &task.home, &LandOptions::default())
+    .await
+    .expect_err("the replay needs a review run's token");
+  assert!(format!("{error:#}").contains("carries no token"), "{error:#}");
 }

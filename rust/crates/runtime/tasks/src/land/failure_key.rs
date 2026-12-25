@@ -10,6 +10,7 @@
 //! one block per cycle, and each block names its package and modules, so each cycle is a failure of its own.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -45,6 +46,33 @@ static VOLATILE: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 static NUMBER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?").expect("the number pattern compiles")
 });
+
+/// The color codes and the runner's timestamp that a job log line carries around its text.
+static LOG_DRESSING: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"\x1b\[[0-9;]*m|^\x{feff}?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+    .expect("the log pattern compiles")
+});
+
+/// The `error:` and `error[<code>]` lines of a job log, each as its code and the key of its message (`key_of`).
+pub(crate) fn error_lines(log: &str) -> BTreeSet<String> {
+  log
+    .lines()
+    .filter_map(|line| {
+      let text = LOG_DRESSING.replace_all(line, "");
+      let text = words(&text);
+      if !(text.starts_with("error:") || text.starts_with("error[")) {
+        return None;
+      }
+      let (code, message) = text.split_once(':')?;
+      // Cargo's closing line counts the errors, which differs when a head fixes one of them.
+      let message = match message.split_once(" due to ") {
+        Some((head, _)) if message.contains("could not compile") => head,
+        _ => message,
+      };
+      Some(format!("{code}:{}", key_of(message)))
+    })
+    .collect()
+}
 
 /// The details of one testcase's failure: one per cycle block, or the first message line. `text` is the body of the
 /// `failure` or `error` element; `message` is its attribute, which stands in when the body is empty.

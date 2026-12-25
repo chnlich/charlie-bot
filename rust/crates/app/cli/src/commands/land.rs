@@ -5,8 +5,8 @@
 //! different session. Only a review run may land: a work run of any task type, a manager turn, an
 //! iteration and a scheduled step are refused (`landing_caller::verify_land_caller`). The task's review
 //! run lands an implement task after its clean verdict. A blocked landing's recovery is a new implement
-//! delegation (skills/charliebot/SKILL.md, "Worker & Review Workflow"). One JSON line goes to
-//! stdout with the record `landing.json` also holds, and each state carries its own exit code
+//! delegation (skills/charliebot/SKILL.md, "Worker & Review Workflow"). The JSON record goes
+//! to stdout after any notice lines, with the record `landing.json` also holds, and each state carries its own exit code
 //! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exit 10).
 
 use std::ffi::OsString;
@@ -28,7 +28,8 @@ const ABOUT: &str = "Deliver an implement task onto its base branch. The review 
      A review run lands the head its first review recorded, or a clean rebase of that change, which this call \
      makes itself; any other moved head records review-needed (exit 10) while a fix round is left, and the server \
      queues its new review of that head. A moved head past the last fix round lands as usual, since the limit \
-     bounds the reviews a chain queues, not the commit the last review leaves. Where the CI gate applies (the default \
+     bounds the reviews a chain queues, not the commit the last review leaves; the call then prints and comments \
+     `landed without a review: <files, lines>`. Each failure that the CI gate does not count is printed. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow and the head holds dev/required-checks.txt), push the task \
      branch, keep one draft PR, and queue the \
      write of the commit to the base. The queued command first waits, \

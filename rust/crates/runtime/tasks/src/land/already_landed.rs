@@ -7,6 +7,7 @@ use super::record::{
   LandingRecord, QueueEnd, STATE_LANDED, STATE_LANDED_NO_CI, write_queued_record,
 };
 use super::shared::{LandRemote, TaskLanding, now_rfc3339};
+use super::squash;
 use crate::git;
 use crate::land_queue::Claim;
 
@@ -24,7 +25,7 @@ pub(super) async fn find(
   tip: &str,
 ) -> anyhow::Result<Option<ExistingCommit>> {
   if history::has_merge(worktree, base_ref).await?
-    || history::has_unlanded_commits(worktree, base_ref).await?
+    || !squash::merges_to_tree_of(worktree, base_ref, base_ref).await?
   {
     return Ok(None);
   }
@@ -33,9 +34,15 @@ pub(super) async fn find(
   if count == 0 {
     return Ok(None);
   }
-  let sha = git::git_verify_branch_landed(worktree, base_ref, branch, tip, &creation)
-    .await
-    .map_err(anyhow::Error::msg)?;
+  // Main can hold the tree of the change under no commit that matches its patches. The rebase then drops the commits as
+  // empty.
+  let sha = match git::git_verify_branch_landed(worktree, base_ref, branch, tip, &creation).await {
+    Ok(sha) => sha,
+    Err(error) => {
+      tracing::info!(target: "charliebot_tasks", %error, "land_held_change_has_no_commit");
+      return Ok(None);
+    }
+  };
   let base_before = git::git_rev_parse(worktree, &format!("{sha}^1"))
     .await
     .ok_or_else(|| anyhow::anyhow!("the landed commit {sha} has no first parent"))?;

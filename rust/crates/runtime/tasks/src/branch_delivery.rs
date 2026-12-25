@@ -120,7 +120,7 @@ pub(crate) async fn publish(
       land::write_landing_record(&ctx.session_dir, &record)?;
       return Ok(*record);
     }
-    ReviewCheck::Lands { approval } => approval,
+    ReviewCheck::Lands { approval, .. } => approval,
   };
   land::push_task_branch(ctx, &ctx.branch_name).await?;
   let record = LandingRecord {

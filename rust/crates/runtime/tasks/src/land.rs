@@ -114,6 +114,7 @@ mod expectation;
 mod failure_key;
 mod github_retry;
 mod head_gate;
+mod held;
 mod history;
 mod job_rerun;
 mod junit;
@@ -121,6 +122,7 @@ mod main_verdict;
 #[cfg(test)]
 mod main_verdict_tests;
 mod merge_check;
+mod notice;
 mod pre_land;
 mod queue_round;
 mod rebase_conflict;
@@ -146,6 +148,7 @@ pub use ci_gate::CheckRow;
 use ci_gate::{ObservedRun, PagedRead, RunsRead};
 use failure_key::JobFailures;
 pub use head_gate::PrHeadGate;
+use held::{main_holds_head, write_reverted};
 use main_verdict::Watch;
 use queue_round::{Lane, Round, stopped_record};
 pub use record::{
@@ -860,11 +863,18 @@ async fn land_in(
   // would name the head as its own parent, and that parent would inherit every failure of the head. A queued landing
   // squashes or rebases its head before it writes, so the record can name a commit that the local head does not:
   // `main_holds_head` decides whether main holds the local head's change.
-  if let Some(record) = prev.as_ref().filter(|record| record.pushed_at.is_some())
+  // A write that main has reverted since is no longer held, whatever the head is: the call lands it again.
+  let written = prev.as_ref().filter(|record| record.pushed_at.is_some());
+  let reverted = match written {
+    Some(record) => write_reverted(&ctx.worktree, &base_ref, record).await?,
+    None => false,
+  };
+  if let Some(record) = written.filter(|_| !reverted)
     && (record.sha == landed_head || main_holds_head(&ctx.worktree, &base_ref, record).await?)
   {
     return standing::read_back(ctx, record.clone(), Some(&landed_head)).await;
   }
+  let replay_from = held::replay_from(&ctx.worktree, &base_ref, written, reverted).await?;
   if let Some(record) =
     prev.as_ref().filter(|record| record.sha == landed_head && record.state == STATE_WAITING)
   {
@@ -892,7 +902,7 @@ async fn land_in(
   // unchanged. Then the run lands the head its first review recorded, or a head whose tree is the clean rebase of that
   // change: any other head is recorded as `review-needed` before anything below rewrites it.
   options.review.refuse_landing(&ctx.session_dir)?;
-  let approval = match review_rebase::check_review_head(
+  let (approval, unreviewed) = match review_rebase::check_review_head(
     ctx,
     published,
     options.review.start.as_ref(),
@@ -906,14 +916,15 @@ async fn land_in(
       write_landing_record(&ctx.session_dir, &record)?;
       return Ok(*record);
     }
-    ReviewCheck::Lands { approval } => approval,
+    ReviewCheck::Lands { approval, unreviewed } => (approval, unreviewed),
   };
   // The change a review approved stays the chain's approved change until a later review approves another one.
   let approved_sha =
     approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
-  let commits = history::commits_for_views(&ctx.worktree, &base_ref).await?;
+  let review_base = replay_from.as_deref().unwrap_or(&base_ref);
+  let commits = history::commits_for_views(&ctx.worktree, review_base).await?;
   let commit_views: Vec<ViewLine> = commits
     .iter()
     .flat_map(|commit| web_screenshots::view_lines_of_message(&commit.body))
@@ -921,7 +932,7 @@ async fn land_in(
   web_screenshots::check_landing_views(&commit_views)?;
   let pr_body = report_body(&ctx.worktree, published, options).await?;
   let FirstCall { views, check: screenshot_check } =
-    review_gate::first_call(ctx, home, &base_ref, pr_body, options, registry).await?;
+    review_gate::first_call(ctx, home, review_base, pr_body, options, registry).await?;
 
   let pre_change_gated = matches!(
     gate_applicability(&ctx.repo_path, &ctx.worktree, published, &landed_head).await?,
@@ -947,7 +958,7 @@ async fn land_in(
   )
   .await?;
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
-  match rebase_onto_base(&ctx.worktree, &base_ref).await? {
+  match rebase_onto_base(&ctx.worktree, &base_ref, replay_from.as_deref()).await? {
     RebaseStep::Conflict => {
       let conflict = rebase_conflict::capture(&ctx.worktree, &base_ref).await;
       abort_rebase(&ctx.worktree).await;
@@ -1062,31 +1073,15 @@ async fn land_in(
     &record.sha,
   )
   .await?;
+  if let Some(line) = unreviewed {
+    notice::announce(&ctx.worktree, record.pr_url.as_deref(), &line).await;
+  }
   Ok(record)
 }
 
 /// Whether a landing state means the head is on the base branch.
 pub(crate) fn is_landed(state: &str) -> bool {
   state == STATE_LANDED || state == STATE_LANDED_NO_CI
-}
-
-/// Whether `base_ref` holds the change of the head that `record` wrote. Either the head has no commit whose patch the
-/// base lacks, or the head merged onto the base that the write replaced is the write's tree. The patch alone can
-/// differ: its context holds the lines around the change, so a main that moved near the change gives the write another
-/// patch.
-async fn main_holds_head(
-  worktree: &Path,
-  base_ref: &str,
-  record: &LandingRecord,
-) -> anyhow::Result<bool> {
-  if !history::has_unlanded_commits(worktree, base_ref).await? {
-    return Ok(true);
-  }
-  let base = record
-    .base_before
-    .as_deref()
-    .context("a record written to main names no base before the write")?;
-  squash::merges_to_tree_of(worktree, base, &record.sha).await
 }
 
 /// The GitHub remote of production. It keeps the ETags of its CI-watch reads, so a poll of an unchanged check list is a
@@ -1120,6 +1115,10 @@ impl LandRemote for GitHub {
     run: &ObservedRun,
   ) -> anyhow::Result<Vec<String>> {
     github_retry::failed_steps(&ctx.worktree, &ctx.repo, run).await
+  }
+
+  async fn job_log(&self, ctx: &TaskLanding, run: &ObservedRun) -> anyhow::Result<String> {
+    github_retry::job_log(&ctx.worktree, &ctx.repo, run).await
   }
 
   async fn job_annotations(
@@ -1370,7 +1369,7 @@ async fn hold_and_publish<R: LandRemote>(
     {
       return Ok(end);
     }
-    match rebase_onto_base(&ctx.worktree, &tested_base).await? {
+    match rebase_onto_base(&ctx.worktree, &tested_base, None).await? {
       RebaseStep::Conflict => {
         let conflict = rebase_conflict::capture(&ctx.worktree, &tested_base).await;
         abort_rebase(&ctx.worktree).await;
@@ -1567,7 +1566,8 @@ async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Res
   for view in missing {
     amended.push_str(&format!("{view}\n"));
   }
-  let args = ["commit", "--amend", "-q", "-m", amended.as_str()];
+  // `--only` with no path rewrites the message alone: a staged file stays staged, and `pre_land::check` refuses it.
+  let args = ["commit", "--amend", "--only", "-q", "-m", amended.as_str()];
   let (ok, _, err) =
     git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;
   if !ok {
@@ -1591,15 +1591,25 @@ async fn abort_rebase(worktree: &Path) {
 /// The one rebase step: a rebase onto the base tip only when the tip is not already an ancestor,
 /// so an unchanged head keeps its sha and its clocks. A branch that holds a merge is not rebased
 /// (`RebaseStep::Squash`).
-async fn rebase_onto_base(worktree: &Path, base_ref: &str) -> anyhow::Result<RebaseStep> {
+async fn rebase_onto_base(
+  worktree: &Path,
+  base_ref: &str,
+  replay_from: Option<&str>,
+) -> anyhow::Result<RebaseStep> {
   if history::holds_base_tip(worktree, base_ref).await? {
     return Ok(RebaseStep::UpToDate);
   }
   if history::has_merge(worktree, base_ref).await? {
     return Ok(RebaseStep::Squash);
   }
-  let (ok, out, err) =
-    git::git_stdout(worktree, &["rebase", base_ref], GIT_WRITE_TIMEOUT, "git rebase").await;
+  // Git's patch-id skip would drop a commit that main took and then reverted. Without it, a commit whose content main
+  // still holds becomes empty and is dropped, and a reverted one applies again.
+  let mut args = vec!["rebase", "--reapply-cherry-picks"];
+  match replay_from {
+    Some(from) => args.extend(["--onto", base_ref, from]),
+    None => args.push(base_ref),
+  }
+  let (ok, out, err) = git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git rebase").await;
   if ok {
     return Ok(RebaseStep::Rewrote);
   }

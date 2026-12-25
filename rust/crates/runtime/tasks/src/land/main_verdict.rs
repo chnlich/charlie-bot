@@ -3,8 +3,8 @@
 //! A red job's failures are the tests its reports name, keyed by test, and its failed steps, keyed by step. A failure of
 //! the head counts only when the reds it is judged against did not have it under the same key (`classify`): the head gate
 //! compares the head with the newest concluded main commit, then with the head's base commit, and a failure either
-//! holds is inherited rather than new. Each inherited failure names its reason, so the landing can log it
-//! (`log_ignored`).
+//! holds is inherited rather than new. Each inherited failure names its reason, so the landing can print it
+//! (`report_ignored`).
 //!
 //! `concluded_main` walks main's first-parent commits for the newest one whose runs have concluded: the head gate
 //! judges a failing head against it, and holds the head while none of the walk has concluded (`concluded_wait`).
@@ -13,18 +13,30 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ci_gate::{Expectation, ObservedRun, is_green};
 use super::expectation::{expectation_at, has_required_checks};
-use super::failure_key::{JobFailures, TestId};
+use super::failure_key::{JobFailures, TestId, error_lines};
 use super::history;
+use super::notice;
 use super::record::NewFailure;
 use super::shared::{LandRemote, TaskLanding};
 use super::watch_clock::{self, Noted, WatchClock};
 use crate::land_queue::Cadence;
 
-/// One failure of a red run: a test that failed, or a step of its job that failed.
+/// One failure of a red run: a test that failed, or a step of its job that failed. A step of a job that names no test
+/// carries the error lines of the job's log (`failure_key::error_lines`), which are empty when the log gave none.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Failed {
   Test(TestId),
-  Step(String),
+  Step(String, BTreeSet<String>),
+}
+
+impl Failed {
+  /// Whether the two name one test, or one step whatever its error lines say.
+  fn same_name(&self, other: &Self) -> bool {
+    match (self, other) {
+      (Self::Step(step, _), Self::Step(other, _)) => step == other,
+      _ => self == other,
+    }
+  }
 }
 
 /// The red checks of one commit's runs, by check name: the failures its red runs have. A check whose red run names no
@@ -46,11 +58,28 @@ impl Reds {
 
   /// Whether the parent had `failed` of `check`, which the head inherits. A failed test is the same failure in whichever
   /// check names it: a slow test fails `rust-test` when the change touches it and `rust-test-recheck` when it does not. A
-  /// failed step belongs to its check.
+  /// failed step belongs to its check, and is inherited when the parent's same step had each of its error lines; where
+  /// either side has no error lines, the step's name decides.
   fn had(&self, check: &str, failed: &Failed) -> bool {
     match failed {
       Failed::Test(_) => self.0.values().flatten().any(|known| known.contains(failed)),
-      Failed::Step(_) => matches!(self.0.get(check), Some(Some(known)) if known.contains(failed)),
+      Failed::Step(_, errors) => {
+        let same: Vec<&BTreeSet<String>> = self
+          .0
+          .get(check)
+          .into_iter()
+          .flatten()
+          .flatten()
+          .filter_map(|known| match known {
+            Failed::Step(_, known_errors) if known.same_name(failed) => Some(known_errors),
+            _ => None,
+          })
+          .collect();
+        !same.is_empty()
+          && (errors.is_empty()
+            || same.iter().any(|known| known.is_empty())
+            || errors.iter().all(|line| same.iter().any(|known| known.contains(line))))
+      }
     }
   }
 }
@@ -66,9 +95,11 @@ pub(crate) struct Finding {
 }
 
 /// A failure the head does not count, with the reason it does not.
+#[derive(PartialEq, Eq)]
 pub(crate) struct Ignored {
   pub(crate) check: String,
   pub(crate) test: Option<String>,
+  pub(crate) step: Option<String>,
   pub(crate) reason: String,
 }
 
@@ -97,6 +128,7 @@ pub(super) fn classify(findings: &[Finding], parent: &Reds) -> Verdict {
       verdict.ignored.push(Ignored {
         check: finding.check.clone(),
         test: failure.test.clone(),
+        step: failure.step.clone(),
         reason: "the parent commit fails the same failure, so the parent holds it".to_string(),
       });
     } else {
@@ -112,17 +144,18 @@ fn push_unique(failures: &mut Vec<NewFailure>, failure: NewFailure) {
   }
 }
 
-/// Logs each failure that the verdict of `sha` ignores, with its reason.
-pub(crate) fn log_ignored(sha: &str, verdict: &Verdict) {
+/// Prints each failure that the verdict of `sha` ignores, with its reason.
+pub(crate) fn report_ignored(sha: &str, verdict: &Verdict) {
   for ignored in &verdict.ignored {
-    tracing::info!(
-      target: "charliebot_tasks",
-      sha = %sha,
-      check = %ignored.check,
-      test = ?ignored.test,
-      reason = %ignored.reason,
-      "land_ci_red_not_counted"
-    );
+    let detail = match (&ignored.test, &ignored.step) {
+      (Some(test), _) => format!(" ({test})"),
+      (None, Some(step)) => format!(" (step: {step})"),
+      (None, None) => String::new(),
+    };
+    notice::say(&format!(
+      "ignored failure of {sha}: {}{detail}: {}",
+      ignored.check, ignored.reason
+    ));
   }
 }
 
@@ -130,14 +163,14 @@ pub(crate) fn log_ignored(sha: &str, verdict: &Verdict) {
 fn test_name(failed: Option<&Failed>) -> Option<String> {
   match failed {
     Some(Failed::Test(test)) => Some(test.name.clone()),
-    Some(Failed::Step(_)) | None => None,
+    Some(Failed::Step(..)) | None => None,
   }
 }
 
 /// The failed job step; `None` for a failed test, or for a failure that is unknown.
 fn step_name(failed: Option<&Failed>) -> Option<String> {
   match failed {
-    Some(Failed::Step(step)) => Some(step.clone()),
+    Some(Failed::Step(step, _)) => Some(step.clone()),
     Some(Failed::Test(_)) | None => None,
   }
 }
@@ -160,9 +193,11 @@ pub(crate) fn repairs(main: &Reds, head: &[ObservedRun], findings: &[Finding]) -
     let known =
       !head_findings.is_empty() && head_findings.iter().all(|finding| finding.failed.is_some());
     known
-      && main_failed
-        .iter()
-        .any(|failed| !head_findings.iter().any(|finding| finding.failed.as_ref() == Some(failed)))
+      && main_failed.iter().any(|failed| {
+        !head_findings
+          .iter()
+          .any(|finding| finding.failed.as_ref().is_some_and(|own| own.same_name(failed)))
+      })
   })
 }
 
@@ -227,8 +262,23 @@ async fn run_failures<R: LandRemote>(
   let cut_off = failures.as_ref().and_then(JobFailures::cut_off).map(str::to_string);
   let tests = failures.and_then(JobFailures::named_tests).unwrap_or_default();
   let steps = remote.failed_steps(ctx, run).await?;
-  let failed =
-    tests.into_iter().map(Failed::Test).chain(steps.into_iter().map(Failed::Step)).collect();
+  // A step of a job that names no test is told apart by the error lines of its log.
+  let errors = if tests.is_empty() && !steps.is_empty() {
+    match remote.job_log(ctx, run).await {
+      Ok(log) => error_lines(&log),
+      Err(error) => {
+        eprintln!("the log of {} was not read, so its steps compare by name: {error:#}", run.name);
+        BTreeSet::new()
+      }
+    }
+  } else {
+    BTreeSet::new()
+  };
+  let failed = tests
+    .into_iter()
+    .map(Failed::Test)
+    .chain(steps.into_iter().map(|step| Failed::Step(step, errors.clone())))
+    .collect();
   Ok(RunFailures { failed, cut_off })
 }
 

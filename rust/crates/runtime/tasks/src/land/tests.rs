@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 
 use super::ci_gate::{
@@ -7,11 +7,12 @@ use super::ci_gate::{
   join_runs, newest_pull_request_runs, read_check_runs, workflow_jobs,
 };
 use super::expectation::{parse_all_checks, parse_pre_merge_checks};
-use super::failure_key::failure_details;
 use super::failure_key::{JobFailures, TestId};
+use super::failure_key::{error_lines, failure_details};
 use super::job_rerun::Reruns;
 use super::junit::{failing_tests, github_failing_tests_with};
-use super::main_verdict::{Failed, Finding, Reds, Verdict, classify};
+use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, report_ignored};
+use super::notice::{SHOWN, announce};
 use super::review_gate_tests::git_in;
 use super::shared::{PR_TEXT_GENRE, parse_commit_messages};
 use super::watch_clock::{RateLimited, WatchClock};
@@ -1441,7 +1442,7 @@ fn finding(check: &str, test: Option<TestId>) -> Finding {
 fn finding_step(check: &str, step: &str) -> Finding {
   Finding {
     check: check.to_string(),
-    failed: Some(Failed::Step(step.to_string())),
+    failed: Some(Failed::Step(step.to_string(), BTreeSet::new())),
     url: Some(format!("https://runs.example.test/{check}")),
     cut_off: None,
   }
@@ -1558,7 +1559,7 @@ fn a_red_check_that_names_no_test_counts_when_the_parent_lacks_it() {
 #[test]
 fn a_failed_job_without_named_tests_is_compared_and_reported_by_step() {
   let mut main = Reds::default();
-  main.add("lint", vec![Failed::Step("format".to_string())]);
+  main.add("lint", vec![Failed::Step("format".to_string(), BTreeSet::new())]);
   let same_step = [finding_step("lint", "format")];
   assert!(classify(&same_step, &main).new.is_empty());
 
@@ -1668,6 +1669,10 @@ impl LandRemote for OneHeadCheck {
     _ctx: &TaskLanding,
     _run: &ObservedRun,
   ) -> anyhow::Result<Option<JobFailures>> {
+    unreachable!("the wait reads only the check runs")
+  }
+
+  async fn job_log(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<String> {
     unreachable!("the wait reads only the check runs")
   }
 
@@ -2108,4 +2113,41 @@ async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_wit
     .await
     .expect_err("an unknown revision is an error");
   assert!(format!("{err:#}").contains("no-such-rev"), "{err:#}");
+}
+
+/// A nameless step is inherited only when main's same step logged each of its error lines; a log with none leaves the
+/// step's name to decide. The call prints each failure it does not count.
+#[test]
+fn a_nameless_step_is_inherited_by_its_error_lines_and_printed() {
+  let step = |log: &str| Failed::Step("Clippy".to_string(), error_lines(log));
+  let main_log = "2026-01-02T03:04:05.1Z \x1b[1m\x1b[31merror\x1b[0m: unused variable: `left`\n\
+    error[E0425]: cannot find value `gone`\nerror: could not compile `tasks` (lib) due to 2 previous errors\n";
+  let mut main = Reds::default();
+  main.add("rust-lint", vec![step(main_log)]);
+  let judged = |log: &str| {
+    let finding =
+      Finding { check: "rust-lint".to_string(), failed: Some(step(log)), url: None, cut_off: None };
+    classify(&[finding], &main)
+  };
+  let fewer = "error[E0425]: cannot find value `gone`\nerror: could not compile `tasks` (lib) due to 1 previous error\n";
+  for same in [main_log, fewer, "##[error]Process completed with exit code 101.\n"] {
+    assert!(judged(same).new.is_empty(), "{same}");
+  }
+  for other in ["error: unused import: `right`\n", "error[E0308]: cannot find value `gone`\n"] {
+    assert_eq!(judged(other).new.len(), 1, "{other}");
+  }
+  report_ignored("abc", &judged(main_log));
+  let shown = SHOWN.with(|shown| shown.take());
+  assert!(shown.iter().any(|line| line.contains("rust-lint (step: Clippy)")), "{shown:?}");
+}
+
+#[tokio::test]
+async fn an_unreviewed_head_is_printed_and_commented_on_its_pull_request() {
+  let line = "landed without a review: a.rs (+1 -0)";
+  let url = "https://example.test/owner/repo/pull/1";
+  announce(Path::new("."), Some(url), line).await;
+  assert_eq!(
+    SHOWN.with(|shown| shown.take()),
+    [line.to_string(), format!("comment {url}: {line}")]
+  );
 }

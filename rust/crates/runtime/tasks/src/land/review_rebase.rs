@@ -12,13 +12,16 @@
 //! a fix round left: the check returns a `review-needed` record that names the head, and the caller writes it. The
 //! server then queues a new independent review of that head (`execution::review_spawn`). A moved head that would open
 //! a round past `MAX_FIX_ROUNDS` lands as usual instead: the limit bounds the reviews a chain queues, not the commit
-//! the last review leaves.
+//! the last review leaves, and the landing says that it was not reviewed (`notice`).
 
 use std::path::Path;
 
+use anyhow::Context as _;
+
 use super::merge_check;
 use super::record::{LandingRecord, MAX_FIX_ROUNDS, STATE_REVIEW_NEEDED, chain_after, opens_round};
-use super::shared::TaskLanding;
+use super::shared::{GIT_READ_TIMEOUT, TaskLanding};
+use crate::git;
 use crate::landing_caller::ReviewStart;
 
 /// What the review-start check decides for a landing head.
@@ -26,8 +29,9 @@ use crate::landing_caller::ReviewStart;
 pub(crate) enum ReviewCheck {
   /// The head lands. `approval` is the review start that the head matched when it is the caller's own start: the
   /// landing records it as the chain's approved change. `None` keeps the approved change the chain already holds, and
-  /// also covers a call that no review makes.
-  Lands { approval: Option<String> },
+  /// also covers a call that no review makes. `unreviewed` is the notice of a head that lands past the last fix round
+  /// with a change no review read.
+  Lands { approval: Option<String>, unreviewed: Option<String> },
   /// The head holds a change that no review of the chain read. The caller writes this `review-needed` record and
   /// returns it, and nothing reaches the base or the task branch's origin.
   Moved(Box<LandingRecord>),
@@ -43,18 +47,21 @@ pub(crate) async fn check_review_head(
   base_ref: &str,
 ) -> anyhow::Result<ReviewCheck> {
   let Some(review) = review else {
-    return Ok(ReviewCheck::Lands { approval: None });
+    return Ok(ReviewCheck::Lands { approval: None, unreviewed: None });
   };
   if review.sha == head || rebase_keeps_changes(&ctx.worktree, &review.sha, head, base_ref).await? {
-    return Ok(ReviewCheck::Lands { approval: Some(review.sha.clone()) });
+    return Ok(ReviewCheck::Lands { approval: Some(review.sha.clone()), unreviewed: None });
   }
-  if let Some(approved) = prev.and_then(|record| record.approved_sha.as_deref())
+  let approved = prev.and_then(|record| record.approved_sha.as_deref());
+  if let Some(approved) = approved
     && (approved == head || rebase_keeps_changes(&ctx.worktree, approved, head, base_ref).await?)
   {
-    return Ok(ReviewCheck::Lands { approval: None });
+    return Ok(ReviewCheck::Lands { approval: None, unreviewed: None });
   }
   let Some(moved) = moved_head(prev, head)? else {
-    return Ok(ReviewCheck::Lands { approval: None });
+    let reviewed = [Some(review.sha.as_str()), approved].into_iter().flatten();
+    let unreviewed = unreviewed_notice(&ctx.worktree, reviewed, head, base_ref).await?;
+    return Ok(ReviewCheck::Lands { approval: None, unreviewed: Some(unreviewed) });
   };
   Ok(ReviewCheck::Moved(Box::new(LandingRecord {
     state: STATE_REVIEW_NEEDED.to_string(),
@@ -102,6 +109,50 @@ pub(super) fn moved_head(
   let repeated = prev.is_some_and(|record| record.sha == head);
   let rounds = rounds + i64::from(!(opened || repeated));
   Ok((rounds <= MAX_FIX_ROUNDS).then_some(MovedHead { fix_rounds: rounds, prior_write }))
+}
+
+/// The files that the notice of an unreviewed head names before it only counts the rest.
+const NAMED_FILES: usize = 5;
+
+/// `landed without a review: <files, lines>`: what `head` changes beyond the clean rebase of a change that a review
+/// read. Of `reviewed`, the one closest to `head` counts: the approved change can be newer than the review's start, or
+/// older. Where a rebase conflicts, the merged tree holds conflict markers, and their lines count too.
+async fn unreviewed_notice<'a>(
+  worktree: &Path,
+  reviewed: impl Iterator<Item = &'a str>,
+  head: &str,
+  base_ref: &str,
+) -> anyhow::Result<String> {
+  let mut closest: Option<(u64, Vec<String>)> = None;
+  for change in reviewed {
+    let merge = merge_check::reviewed_onto_head_base(worktree, change, head, base_ref).await?;
+    let args = ["diff", "--numstat", "--no-renames", merge.tree.as_str(), head];
+    let (ok, out, err) =
+      git::git_stdout(worktree, &args, GIT_READ_TIMEOUT, "git diff --numstat").await;
+    anyhow::ensure!(ok, "git diff --numstat of {head} failed in {}: {err}", worktree.display());
+    let mut lines = 0;
+    let mut files = Vec::new();
+    for row in out.lines() {
+      let mut fields = row.splitn(3, '\t');
+      let (Some(added), Some(removed), Some(path)) = (fields.next(), fields.next(), fields.next())
+      else {
+        anyhow::bail!("git diff --numstat printed the row {row:?}");
+      };
+      // A binary file's counts read `-`.
+      lines += added.parse::<u64>().unwrap_or(0) + removed.parse::<u64>().unwrap_or(0);
+      files.push(format!("{path} (+{added} -{removed})"));
+    }
+    if closest.as_ref().is_none_or(|(fewest, _)| lines < *fewest) {
+      closest = Some((lines, files));
+    }
+  }
+  let (_, mut files) = closest.context("no reviewed change to compare the head with")?;
+  if files.len() > NAMED_FILES {
+    let rest = files.len() - NAMED_FILES;
+    files.truncate(NAMED_FILES);
+    files.push(format!("and {rest} more files"));
+  }
+  Ok(format!("landed without a review: {}", files.join(", ")))
 }
 
 /// Whether `head`'s tree is the clean rebase of the change that `reviewed` holds onto `head`'s base. The change is

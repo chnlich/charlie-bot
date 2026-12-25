@@ -31,9 +31,12 @@ fn recorded_usage_ledger_schema_and_repair_results_match_rust() {
   let python_path = temp.path().join("python.sqlite3");
   write_database(&fixture, &python_path, temp.path());
   let before = trigger_and_aggregate(&python_path);
-  UsageLedger::open(&python_path).unwrap().close().unwrap();
-  assert_eq!(before, trigger_and_aggregate(&python_path));
   assert_eq!(before, fixture["python_created_snapshot"]);
+  // The open upgrades the recorded ledger's native-session trigger and leaves its figures.
+  UsageLedger::open(&python_path).unwrap().close().unwrap();
+  let after = trigger_and_aggregate(&python_path);
+  assert_eq!(after["aggregate"], before["aggregate"]);
+  assert_eq!(after["triggers"], fixture["python_repaired_snapshot"]["triggers"]);
 
   let rust_path = temp.path().join("rust.sqlite3");
   let output = Command::new(env!("CARGO_BIN_EXE_usage-fixture"))

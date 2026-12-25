@@ -291,12 +291,7 @@ impl UsageLedger {
       Ok(mode) => {
         tracing::warn!(path = %self.path.display(), mode = %mode, "usage_ledger_wal_not_entered");
       }
-      Err(error)
-        if matches!(
-          error.sqlite_error_code(),
-          Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-        ) =>
-      {
+      Err(error) if is_busy(&error) => {
         tracing::warn!(path = %self.path.display(), error = %error, "usage_ledger_wal_not_entered");
       }
       Err(error) => return Err(error.into()),
@@ -598,6 +593,10 @@ impl UsageLedger {
     })
   }
 
+  /// Brings the aggregate's triggers and the index they search to the present form, in one transaction. A changed
+  /// trigger text rebuilds the aggregate, unless the only change is from the scanning native-session trigger, whose
+  /// figures are the same. That upgrade does not wait for the write lock, because a page request opens the ledger
+  /// here: a busy ledger keeps its working triggers, and a later open tries again.
   fn refresh_agg_triggers(&mut self) -> anyhow::Result<()> {
     let statements = sql::agg_trigger_statements();
     let expected = sql::AGG_SUM_TRIGGER_NAMES
@@ -605,27 +604,47 @@ impl UsageLedger {
       .zip(statements.iter())
       .map(|(name, statement)| Ok((*name, stored_trigger_sql(statement)?)))
       .collect::<anyhow::Result<Vec<_>>>()?;
-    if triggers_match(&self.conn, &expected)? {
+    if triggers_match(&self.conn, &expected)? && has_fallback_session_index(&self.conn)? {
       return Ok(());
     }
-    self.conn.execute_batch("BEGIN IMMEDIATE")?;
-    if triggers_match(&self.conn, &expected)? {
-      self.conn.execute_batch("ROLLBACK")?;
-      return Ok(());
+    let mut scanning = expected.clone();
+    for (name, text) in &mut scanning {
+      if *name == "usage_agg_after_native_session" {
+        *text = stored_trigger_sql(sql::SCANNING_NATIVE_SESSION_TRIGGER)?;
+      }
+    }
+    if triggers_match(&self.conn, &scanning)? {
+      self.conn.busy_timeout(Duration::ZERO)?;
+      let begun = self.conn.execute_batch("BEGIN IMMEDIATE");
+      self.conn.busy_timeout(Duration::from_secs(LOCK_WAIT_SECONDS))?;
+      match begun {
+        Ok(()) => {}
+        Err(error) if is_busy(&error) => {
+          tracing::warn!(path = %self.path.display(), error = %error, "usage_ledger_upgrade_deferred");
+          return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+      }
+    } else {
+      self.conn.execute_batch("BEGIN IMMEDIATE")?;
     }
     let refresh_result = (|| -> anyhow::Result<()> {
+      self.conn.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS {} ON fallback_sessions(session)",
+        sql::FALLBACK_SESSION_INDEX
+      ))?;
+      // Read under the write lock: another connection may have upgraded the ledger since the checks above.
+      if triggers_match(&self.conn, &expected)? {
+        return Ok(());
+      }
+      let figures_unchanged = triggers_match(&self.conn, &scanning)?;
       for name in sql::AGG_SUM_TRIGGER_NAMES {
         self.conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}"))?;
       }
       for statement in &statements {
         self.conn.execute_batch(statement)?;
       }
-      let backfilled = self
-        .conn
-        .query_row("SELECT 1 FROM ledger_meta WHERE key = 'agg_backfilled'", [], |_| Ok(()))
-        .optional()?
-        .is_some();
-      if backfilled {
+      if !figures_unchanged && self.aggregate_backfilled()? {
         self.conn.execute_batch(sql::AGG_WIPE_SQL)?;
         self.conn.execute_batch(sql::AGG_BACKFILL_SQL)?;
       }
@@ -788,6 +807,23 @@ fn kind_value(kind: RecordKind) -> &'static str {
     RecordKind::Native => "native",
     RecordKind::Fallback => "fallback",
   }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+  matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+fn has_fallback_session_index(conn: &Connection) -> anyhow::Result<bool> {
+  Ok(
+    conn
+      .query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
+        [sql::FALLBACK_SESSION_INDEX],
+        |_| Ok(()),
+      )
+      .optional()?
+      .is_some(),
+  )
 }
 
 fn stored_trigger_sql(statement: &str) -> anyhow::Result<String> {

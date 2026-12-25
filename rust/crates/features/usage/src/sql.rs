@@ -88,6 +88,35 @@ pub fn agg_contribute_sql(which: &str, calls: &str) -> String {
   )
 }
 
+/// The index by which `usage_agg_after_native_session` finds the fallback rows of one session.
+pub(crate) const FALLBACK_SESSION_INDEX: &str = "fallback_sessions_session";
+
+/// The earlier text of `usage_agg_after_native_session`, which walked every fallback row for each new session. It
+/// keeps the same figures as the present text, so a ledger that holds it takes the present one without a backfill.
+pub(crate) const SCANNING_NATIVE_SESSION_TRIGGER: &str = r#"
+CREATE TRIGGER IF NOT EXISTS usage_agg_after_native_session AFTER INSERT ON native_sessions
+BEGIN
+  -- A newly registered native session retires every counted fallback row carrying it:
+  -- one whose other sessions match no native record, so this insert is the flip. The
+  -- subtract fires only when the (group, day) row exists (see _agg_contribute_sql):
+  -- before the backfill it is a no-op the backfill subsumes.
+  INSERT INTO usage_agg (source, model, account, kind, day, calls, in_fresh, cache_write, cache_read, in_unsplit, output)
+  SELECT u.source, u.model, u.account, u.kind, SUBSTR(u.ts, 1, 10), -1,
+         -u.in_fresh, -u.cache_write, -u.cache_read, -u.in_unsplit, -u.output
+  FROM usage u
+  WHERE u.kind = 'fallback'
+    AND EXISTS (SELECT 1 FROM usage_agg a WHERE a.source = u.source AND a.model = u.model
+                AND a.account = u.account AND a.kind = u.kind AND a.day = SUBSTR(u.ts, 1, 10))
+    AND EXISTS (SELECT 1 FROM fallback_sessions fs WHERE fs.record_id = u.record_id AND fs.session = new.session)
+    AND NOT EXISTS (
+      SELECT 1 FROM fallback_sessions fs2 JOIN native_sessions ns2 ON ns2.session = fs2.session
+      WHERE fs2.record_id = u.record_id AND fs2.session <> new.session)
+  ON CONFLICT(source, model, account, kind, day) DO UPDATE SET
+    calls = calls + excluded.calls, in_fresh = in_fresh + excluded.in_fresh,
+    cache_write = cache_write + excluded.cache_write, cache_read = cache_read + excluded.cache_read,
+    in_unsplit = in_unsplit + excluded.in_unsplit, output = output + excluded.output;
+END;"#;
+
 pub fn agg_trigger_statements() -> Vec<String> {
   vec![
     format!(
@@ -113,11 +142,10 @@ BEGIN
   INSERT INTO usage_agg (source, model, account, kind, day, calls, in_fresh, cache_write, cache_read, in_unsplit, output)
   SELECT u.source, u.model, u.account, u.kind, SUBSTR(u.ts, 1, 10), -1,
          -u.in_fresh, -u.cache_write, -u.cache_read, -u.in_unsplit, -u.output
-  FROM usage u
-  WHERE u.kind = 'fallback'
+  FROM fallback_sessions f CROSS JOIN usage u ON u.record_id = f.record_id
+  WHERE f.session = new.session AND u.kind = 'fallback'
     AND EXISTS (SELECT 1 FROM usage_agg a WHERE a.source = u.source AND a.model = u.model
                 AND a.account = u.account AND a.kind = u.kind AND a.day = SUBSTR(u.ts, 1, 10))
-    AND EXISTS (SELECT 1 FROM fallback_sessions fs WHERE fs.record_id = u.record_id AND fs.session = new.session)
     AND NOT EXISTS (
       SELECT 1 FROM fallback_sessions fs2 JOIN native_sessions ns2 ON ns2.session = fs2.session
       WHERE fs2.record_id = u.record_id AND fs2.session <> new.session)

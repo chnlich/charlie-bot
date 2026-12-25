@@ -1516,3 +1516,95 @@ fn consistent_copy_carries_every_row_and_refuses_a_non_database_source() {
   let target = dir.path().join("copy-of-nothing.sqlite3");
   assert!(consistent_copy(&not_a_database, &target).is_err());
 }
+
+/// The plan of the rows `usage_agg_after_native_session` subtracts, read from the trigger the ledger holds.
+#[test]
+fn a_new_native_session_searches_only_its_own_fallback_rows() {
+  let ledger = UsageLedger::open(":memory:").unwrap();
+  let trigger = &trigger_sqls(&ledger.conn)["usage_agg_after_native_session"];
+  let select =
+    &trigger[trigger.find("SELECT u.source").unwrap()..trigger.find("ON CONFLICT").unwrap()];
+  let plan = sql_rows(
+    &ledger.conn,
+    &format!("EXPLAIN QUERY PLAN {}", select.replace("new.session", "'sess-a'")),
+  );
+  let plan = format!("{plan:?}");
+  assert!(plan.contains("fallback_sessions_session (session=?)"), "{plan}");
+  assert!(plan.contains("SEARCH u USING INDEX sqlite_autoindex_usage_1 (record_id=?)"), "{plan}");
+}
+
+fn assert_aggregate_is_a_fresh_backfill(conn: &Connection) {
+  let query = "SELECT * FROM usage_agg ORDER BY source, model, account, kind, day";
+  let kept = sql_rows(conn, query);
+  conn.execute_batch("SAVEPOINT fresh").unwrap();
+  conn.execute_batch(sql::AGG_WIPE_SQL).unwrap();
+  conn.execute_batch(sql::AGG_BACKFILL_SQL).unwrap();
+  let fresh = sql_rows(conn, query);
+  conn.execute_batch("ROLLBACK TO fresh; RELEASE fresh").unwrap();
+  assert_eq!(kept, fresh);
+}
+
+#[test]
+fn native_sessions_retire_fallback_rows_as_a_fresh_backfill_would() {
+  let mut ledger = UsageLedger::open(":memory:").unwrap();
+  let fallbacks = [
+    record("fb-one", RecordKind::Fallback, &["sess-a"]),
+    record("fb-two", RecordKind::Fallback, &["sess-b", "sess-c"]),
+    record("fb-kept", RecordKind::Fallback, &["sess-d"]),
+  ];
+  ledger.record_file(HOST, "/logs/fb.jsonl", "sig-1", &fallbacks).unwrap();
+  ledger.model_rows().unwrap(); // the backfill runs, the triggers keep the aggregate from here
+  // A session no fallback row carries, one that retires a row, then both sessions of one row.
+  for (step, session) in ["sess-none", "sess-a", "sess-b", "sess-c"].into_iter().enumerate() {
+    let native = record(&format!("native-{step}"), RecordKind::Native, &[session]);
+    ledger.record_file(HOST, &format!("/logs/{session}"), "sig", &[native]).unwrap();
+    assert_aggregate_is_a_fresh_backfill(&ledger.conn);
+  }
+  let mut rewritten = record("fb-kept", RecordKind::Fallback, &["sess-d"]);
+  rewritten.output = 50;
+  ledger.record_file(HOST, "/logs/fb.jsonl", "sig-2", &[rewritten]).unwrap();
+  assert_aggregate_is_a_fresh_backfill(&ledger.conn);
+  ledger.conn.execute("DELETE FROM usage WHERE record_id IN ('native-0', 'fb-two')", []).unwrap();
+  assert_aggregate_is_a_fresh_backfill(&ledger.conn);
+}
+
+#[test]
+fn open_replaces_the_scanning_trigger_without_waiting_or_rebuilding() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("ledger.sqlite3");
+  let expected = {
+    let mut ledger = UsageLedger::open(&path).unwrap();
+    let fallback = record("fb", RecordKind::Fallback, &["sess-a"]);
+    ledger.record_file(HOST, "/logs/fb.jsonl", "sig", &[fallback]).unwrap();
+    ledger.model_rows().unwrap();
+    ledger.model_rows().unwrap()
+  };
+  let raw = Connection::open(&path).unwrap();
+  raw
+    .execute_batch(&format!(
+      "DROP INDEX {}; DROP TRIGGER usage_agg_after_native_session; {}",
+      sql::FALLBACK_SESSION_INDEX,
+      sql::SCANNING_NATIVE_SESSION_TRIGGER
+    ))
+    .unwrap();
+  let scanning = trigger_sqls(&raw);
+  // A capture holds the write lock: the open goes through and leaves the ledger as it was.
+  raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+  drop(UsageLedger::open(&path).unwrap());
+  raw.execute_batch("ROLLBACK").unwrap();
+  assert_eq!(trigger_sqls(&raw), scanning);
+
+  // A rebuild would drop this marker row.
+  raw
+    .execute_batch(
+      "INSERT INTO usage_agg VALUES ('marker', 'm', 'a', 'native', 'd', 1, 0, 0, 0, 0, 0)",
+    )
+    .unwrap();
+  let mut ledger = UsageLedger::open(&path).unwrap();
+  assert_eq!(sql_rows(&ledger.conn, "SELECT 1 FROM usage_agg WHERE source = 'marker'").len(), 1);
+  ledger.conn.execute("DELETE FROM usage_agg WHERE source = 'marker'", []).unwrap();
+  assert_eq!(ledger.model_rows().unwrap(), expected);
+  assert!(trigger_sqls(&raw)["usage_agg_after_native_session"].contains("CROSS JOIN"));
+  let index = format!("SELECT 1 FROM sqlite_master WHERE name = '{}'", sql::FALLBACK_SESSION_INDEX);
+  assert_eq!(sql_rows(&raw, &index).len(), 1);
+}

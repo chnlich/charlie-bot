@@ -27,7 +27,6 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 use super::live_shared::{TOKEN_LIFETIME, live_url, scrub, talk_key};
-use super::transcripts::{Feed, Lines, Transcripts};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 #[cfg(test)]
 use hooks::SendMark;
@@ -166,7 +165,7 @@ pub(crate) fn handler(
       move |socket| async move {
         match target {
           Ok((url, key)) => {
-            bridge(socket, &url, &LiveAuth::Bearer(key), &OPEN_RELAY, TOKEN_LIFETIME, None).await
+            bridge(socket, &url, &LiveAuth::Bearer(key), &OPEN_RELAY, TOKEN_LIFETIME).await
           }
           Err(reason) => refuse(socket, reason).await,
         }
@@ -199,15 +198,13 @@ fn relay_target(features: &FeatureContext) -> Result<(String, String), &'static 
 /// Relays one page socket to one live socket at `url`, opened with `key`, until one side closes, `lifetime` passes or a
 /// newer relay replaces it. The relay opens its live socket only once the open relay has closed both its sockets, and
 /// it closes its page at once when a newer relay replaces it while it waits. The turn is released after both closes,
-/// so the next relay never has a live socket open beside this one. With `transcripts`, the page's speech is also
-/// transcribed and each utterance's text is sent to the page between the live socket's frames.
+/// so the next relay never has a live socket open beside this one.
 pub(crate) async fn bridge(
   socket: WebSocket,
   url: &str,
   auth: &LiveAuth,
   slot: &'static RelaySlot,
   lifetime: Duration,
-  transcripts: Option<Transcripts>,
 ) {
   let key = auth.key();
   let mut replaced = slot.take_over();
@@ -240,13 +237,8 @@ pub(crate) async fn bridge(
   };
   tracing::info!(target: VOICE_LOG_TARGET, "talk_relay_opened");
   let opened = Instant::now();
-  let (mut feed, mut lines) = transcripts.map(Transcripts::start).unzip();
-  let (close, ender) = tokio::select! {
-    end = copy_to_live(&mut incoming, &sender, key, feed.as_mut()) => end,
-    end = copy_to_phone(&mut out, &mut receiver, key, lines.as_mut()) => end,
-    () = tokio::time::sleep(lifetime) => (Close::new(CLOSE_NORMAL, TIME_UP), Ender::Relay),
-    _ = &mut replaced => (Close::new(CLOSE_NORMAL, REPLACED), Ender::Relay),
-  };
+  let (close, ender) =
+    pump(&mut out, &mut incoming, &sender, &mut receiver, lifetime, key, &mut replaced).await;
   tracing::info!(
     target: VOICE_LOG_TARGET,
     code = ?close.code,
@@ -281,21 +273,34 @@ enum Ender {
   Relay,
 }
 
-/// Copies the page's frames to the live socket, in order, until the relay has to end. `feed` hears them too.
+/// Copies frames both ways until a side closes or stops taking frames, `lifetime` passes or `replaced` fires. Returns
+/// the close to pass on and the side that ended the relay.
+async fn pump(
+  out: &mut SplitSink<WebSocket, Message>,
+  incoming: &mut SplitStream<WebSocket>,
+  sender: &Sender,
+  receiver: &mut Receiver,
+  lifetime: Duration,
+  key: &str,
+  replaced: &mut oneshot::Receiver<()>,
+) -> (Close, Ender) {
+  tokio::select! {
+    end = copy_to_live(incoming, sender, key) => end,
+    end = copy_to_phone(out, receiver, key) => end,
+    () = tokio::time::sleep(lifetime) => (Close::new(CLOSE_NORMAL, TIME_UP), Ender::Relay),
+    _ = replaced => (Close::new(CLOSE_NORMAL, REPLACED), Ender::Relay),
+  }
+}
+
+/// Copies the page's frames to the live socket, in order, until the relay has to end.
 async fn copy_to_live(
   incoming: &mut SplitStream<WebSocket>,
   sender: &Sender,
   key: &str,
-  mut feed: Option<&mut Feed>,
 ) -> (Close, Ender) {
   loop {
     let message = match incoming.next().await {
-      Some(Ok(Message::Text(text))) => {
-        if let Some(feed) = feed.as_deref_mut() {
-          feed.frame(&text).await;
-        }
-        LiveMessage::Text(text.to_string())
-      }
+      Some(Ok(Message::Text(text))) => LiveMessage::Text(text.to_string()),
       Some(Ok(Message::Binary(bytes))) => LiveMessage::Binary(bytes.to_vec()),
       Some(Ok(Message::Close(frame))) => return (close_from_phone(frame), Ender::Page),
       Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -323,16 +328,9 @@ async fn copy_to_phone(
   out: &mut SplitSink<WebSocket, Message>,
   receiver: &mut Receiver,
   key: &str,
-  mut lines: Option<&mut Lines>,
 ) -> (Close, Ender) {
   loop {
-    let received = tokio::select! {
-      received = receiver.recv() => received,
-      line = async { lines.as_deref_mut().expect("the branch is on").next().await }, if lines.is_some() => {
-        Some(Ok(LiveMessage::Text(line)))
-      }
-    };
-    let message = match received {
+    let message = match receiver.recv().await {
       Some(Ok(LiveMessage::Text(text))) => Message::Text(text.into()),
       Some(Ok(LiveMessage::Binary(bytes))) => Message::Binary(bytes.into()),
       Some(Ok(LiveMessage::Close(frame))) => return (close_from_live(frame, key), Ender::Live),
@@ -507,7 +505,7 @@ mod tests {
         let auth = auth.clone();
         async move {
           upgrade.on_upgrade(move |socket| async move {
-            bridge(socket, &live, &auth, slot, lifetime, None).await;
+            bridge(socket, &live, &auth, slot, lifetime).await;
           })
         }
       }),

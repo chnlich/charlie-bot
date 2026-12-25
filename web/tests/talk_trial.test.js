@@ -8,7 +8,6 @@ const {readPackageStatic} = require('./lib/static_sources');
 const {createTalkVoice} = require('./lib/talk_voice');
 
 const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
-  'talk-trial-lines.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
 function load() {
@@ -292,63 +291,6 @@ test('the front\'s answer stays one line when the person\'s line ends while it s
   await client.tick();
   serve({serverContent: {outputTranscription: {text: 'answer'}}});
   assert.deepEqual([...shown.values()], ['You: question', 'Talk: half answer']);
-});
-
-test('with a transcriber the line to the back is its text, or the front\'s when none comes', async () => {
-  const context = load();
-  const clock = {t: 0};
-  const sent = [];
-  let socket = null;
-  let onChunk = null;
-  const client = context.createTalkTrialClient({
-    storage: storage(),
-    fetchFn: async (path, init) => {
-      if (path.startsWith('/api/voice')) {
-        return json({url: '/ws/talk/trial', setup: {setup: {}}, transcribes: true});
-      }
-      if (init?.method === 'POST') sent.push(JSON.parse(init.body).content);
-      return json({messages: [], has_more: false});
-    },
-    openSocket: () => (socket = {send() {}, close() {}}),
-    relayUrl: (path) => path,
-    mic: {start: async (take) => { onChunk = take; }, stop: () => {}},
-    playback: {play: () => {}, stop: () => {}},
-    now: () => clock.t,
-    sleep: async () => {},
-    random: Math.random,
-    report: (error) => { throw error; },
-    ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
-    ended: () => {},
-  }, 's');
-  await client.start();
-  await settle();
-  const serve = (frame) => socket.onmessage({data: JSON.stringify(frame)});
-  serve({setupComplete: {}});
-  const hear = (level, chunks) => {
-    for (let i = 0; i < chunks; i++) {
-      clock.t += 100;
-      onChunk(chunk(level), 16000);
-    }
-  };
-  const utter = (front) => {
-    hear(0.002, 10);
-    hear(0.2, 10);
-    hear(0.002, 10);
-    serve({serverContent: {inputTranscription: {text: front}}});
-    serve({serverContent: {turnComplete: true}});
-  };
-  utter('front one');
-  clock.t += 3000;
-  await client.tick();
-  await settle();
-  assert.deepEqual(sent, [], 'the batch waits for the transcript');
-  serve({talkTranscript: {text: 'better one'}});
-  utter('front two');
-  serve({talkTranscript: {text: ''}});
-  utter('front three');
-  client.stop();
-  await settle();
-  assert.equal(sent.join('\n'), 'User: better one\nUser: front two\nUser: front three');
 });
 
 test('a result cut off before half of it played is told once more', async () => {

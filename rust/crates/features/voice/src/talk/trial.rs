@@ -25,7 +25,6 @@ use super::block::TrialSettings;
 use super::live_relay::{LiveAuth, bridge, open_relay};
 use super::live_shared::TOKEN_LIFETIME;
 use super::settings::trial_of;
-use super::transcripts::Transcripts;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::transcription::gemini_transcription_hints;
 
@@ -158,15 +157,7 @@ fn open(features: &FeatureContext, trial: &TrialSettings) -> anyhow::Result<Valu
     instruction(&rules, &open_sessions(features, trial)?, &recent_talk(features, &trial.session)?);
   let cfg = features.config.get()?;
   let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
-  // A transcriber that cannot be used fails the open: the back would read the front's transcript in its place.
-  if let Some(id) = &trial.transcriber {
-    Transcripts::build(id, voice, &*features.credentials.get()?).map_err(anyhow::Error::msg)?;
-  }
-  Ok(json!({
-    "url": TRIAL_RELAY_PATH,
-    "setup": setup_frame(&trial.model, &text, voice),
-    "transcribes": trial.transcriber.is_some(),
-  }))
+  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup_frame(&trial.model, &text, voice)}))
 }
 
 pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) -> Response {
@@ -190,7 +181,7 @@ pub(crate) fn relay_handler(
 ) -> BoxFuture<'static, Response> {
   Box::pin(async move {
     let target = relay_target(&features);
-    let (url, key, transcripts) = match target {
+    let (url, key) = match target {
       Ok(Some(target)) => target,
       Ok(None) => return StatusCode::NOT_FOUND.into_response(),
       Err(message) => {
@@ -199,28 +190,19 @@ pub(crate) fn relay_handler(
       }
     };
     request.upgrade.max_message_size(16 * 1024 * 1024).on_upgrade(move |socket| async move {
-      bridge(socket, &url, &LiveAuth::ApiKey(key), open_relay(), TOKEN_LIFETIME, transcripts).await
+      bridge(socket, &url, &LiveAuth::ApiKey(key), open_relay(), TOKEN_LIFETIME).await
     })
   })
 }
 
-/// The service's URL, the key and the utterances' transcriber if one is set, or `None` without the block.
-fn relay_target(
-  features: &FeatureContext,
-) -> Result<Option<(String, String, Option<Transcripts>)>, String> {
+/// The service's URL and the key, or `None` without the block.
+fn relay_target(features: &FeatureContext) -> Result<Option<(String, String)>, String> {
   let Some(trial) = trial_settings(features)? else { return Ok(None) };
   let credentials = features.credentials.get().map_err(|error| error.to_string())?;
   let key = credentials
     .require(&trial.credential.section, &trial.credential.field)
     .map_err(|error| error.to_string())?;
-  let cfg = features.config.get().map_err(|error| error.to_string())?;
-  let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
-  let transcripts = trial
-    .transcriber
-    .as_deref()
-    .map(|id| Transcripts::build(id, voice, &credentials))
-    .transpose()?;
-  Ok(Some((trial.endpoint, key, transcripts)))
+  Ok(Some((trial.endpoint, key)))
 }
 
 #[cfg(test)]

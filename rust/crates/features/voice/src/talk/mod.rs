@@ -16,7 +16,6 @@ pub(crate) mod look;
 mod route;
 mod settings;
 mod speak;
-mod transcripts;
 pub(crate) mod trial;
 
 pub(crate) use live_relay::{RELAY_PATH, handler as relay_handler};

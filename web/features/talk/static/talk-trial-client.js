@@ -26,8 +26,6 @@ const TALK_TRIAL_FIRST_MSG_MS = 1000;
 function createTalkTrialClient(deps, sessionId) {
   const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`)},
     sessionId);
-  // Set while the open answer says the server transcribes the utterances: the person's lines then come from there.
-  let lines = null;
   const replies = createTalkReplies(deps, sessionId);
   // The front's audio as {from, to, rms} spans of 100 ms, for the echo gate and for "the front is speaking".
   let spans = [];
@@ -98,7 +96,6 @@ function createTalkTrialClient(deps, sessionId) {
     if (ready) {
       socket.send(frame);
       if (frame === talkTrialFrames.activityEnd()) {
-        lines?.ended();
         speechHold = {until: deps.now() + TALK_TRIAL_FIRST_MSG_MS, frames: []};
       }
       return;
@@ -134,7 +131,7 @@ function createTalkTrialClient(deps, sessionId) {
 
   function finishHeard() {
     if (heard.trim()) {
-      if (!lines) outbox.add('User', heard);
+      outbox.add('User', heard);
       heardId += 1;
     }
     heard = '';
@@ -236,10 +233,7 @@ function createTalkTrialClient(deps, sessionId) {
       // it still goes on are the earlier ones.
       if (answer && unclear && !utterance) dropAnswer();
       heard += event.text;
-      lines?.heard(event.text);
       deps.ui.line('You', heard, `u${heardId}`);
-    } else if (event.type === 'transcript') {
-      lines?.transcript(event.text);
     } else if (event.type === 'said') {
       modelBusy = true;
       lastModelAt = deps.now();
@@ -270,7 +264,6 @@ function createTalkTrialClient(deps, sessionId) {
       await Promise.race([outbox.flush(), deps.sleep(2000)]);
       const opened = await talkRequestJson(deps.fetchFn, '/api/voice/talk/trial', {method: 'POST'});
       setup = opened.setup;
-      lines = opened.transcribes ? createTalkLines((text) => outbox.add('User', text)) : null;
       url = deps.relayUrl(opened.url);
     } catch (error) {
       deps.report(error);
@@ -298,7 +291,6 @@ function createTalkTrialClient(deps, sessionId) {
       // A result still playing when the socket drops is told again.
       telling = null;
       finishHeard();
-      lines?.drop();
       finishSaid();
       stopPlayback();
       if (close.reason === TALK_TRIAL_REPLACED) {
@@ -393,8 +385,7 @@ function createTalkTrialClient(deps, sessionId) {
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
     const quietSent = !utterance && lastWordsAt !== null && heardUntil(lastWordsAt + TALK_TRIAL_SEND_QUIET_MS);
     if (quietSent) finishHeard();
-    // A batch waits for the transcripts still on their way, so the back reads the request whole.
-    outbox.tick(quietSent && !lines?.pending() ? lastWordsAt : null);
+    outbox.tick(quietSent ? lastWordsAt : null);
     if (!polling && deps.now() - polledAt >= TALK_TRIAL_POLL_MS) {
       polledAt = deps.now();
       polling = true;
@@ -433,7 +424,6 @@ function createTalkTrialClient(deps, sessionId) {
     deps.mic.stop();
     stopPlayback();
     finishHeard();
-    lines?.drop();
     finishSaid();
     outbox.flush();
     if (socket) {

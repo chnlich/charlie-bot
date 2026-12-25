@@ -1,6 +1,5 @@
 // The trial talk in one piece: the real page modules in a vm, fed the set's clips at real speed, talking through a
-// running trial server's relay to the real front and, when `voice.talk.trial.transcriber` is set, the real
-// transcriber. Scores what the back would read: one `User:` line for each utterance with words, in order, the words
+// running trial server's relay to the real front. Scores what the back would read: one `User:` line for each utterance with words, in order, the words
 // and numbers right, and when the line was sent. The lines are recorded and not posted, so no back session runs.
 // relay.sh starts the server and calls this on a build host. Each conversation is one voice conversation.
 //   node dev/talk-score/relay.mjs [--runs 10] [--out DIR]
@@ -23,7 +22,7 @@ const AUTH = {[authName]: authValue};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
-  'talk-trial-lines.js', 'talk-trial-replies.js', 'talk-trial-client.js'];
+  'talk-trial-replies.js', 'talk-trial-client.js'];
 
 // One conversation's turns. `gap` is the quiet after a clip before the next one starts, in ms; without it the next
 // clip waits for the front to finish answering. `over` starts the clip while the front is speaking.
@@ -64,7 +63,6 @@ async function converse(run) {
       };
       ws.addEventListener('message', (message) => {
         const frame = JSON.parse(typeof message.data === 'string' ? message.data : Buffer.from(message.data));
-        if (frame.talkTranscript) log('transcript', {text: frame.talkTranscript.text});
         const heard = frame.serverContent?.inputTranscription?.text;
         if (heard) log('heard', {text: heard});
       });
@@ -144,9 +142,7 @@ function score(events) {
   const ends = events.filter((e) => e.type === 'end');
   // How long after the last end mark before it each send left.
   const waits = sends.map((sent) => sent.t - ends.filter((end) => end.t <= sent.t).at(-1).t);
-  // The transcripts come one for each end mark, in order.
-  const transcriptMs = events.filter((e) => e.type === 'transcript').map((e, i) => e.t - ends[i].t);
-  return {utterances, lines, extra: lines.length - words.length, waits, transcriptMs};
+  return {utterances, lines, extra: lines.length - words.length, waits};
 }
 
 const results = [];
@@ -162,7 +158,6 @@ const stat = (all) => (all.length ? `median ${all[all.length >> 1]}, max ${all.a
 const all = results.flatMap((r) => r.utterances);
 console.log(`utterances ${all.length}, lost ${all.filter((u) => !u.ok).length}`);
 console.log(`send after the last end mark, ms: ${stat(sorted('waits'))}`);
-console.log(`transcript after its end mark, ms: ${stat(sorted('transcriptMs'))}`);
 fs.mkdirSync(OUT, {recursive: true});
 fs.writeFileSync(path.join(OUT, `relay-${new Date().toISOString().replace(/[:.]/g, '-')}.json`),
   JSON.stringify({results}, null, 1));

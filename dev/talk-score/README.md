@@ -30,9 +30,9 @@ none of them.
 - `scenarios.mjs` — the voice scripts `v1` to `v10`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
-- `lines.mjs` — outcome 1 for the back's text with `voice.talk.trial.transcriber` set: each clip through that
-  `voice.backends` entry, against the real service, with config.yaml's `voice.vocabulary`. Clips `n1`-`n5` and `v1c`
-  carry numbers and are scored by value. Its sessions are transcriptions, not voice conversations.
+- `relay.sh` + `relay.mjs` — the talk in one piece on a build host: a trial server's relay, the page's own modules and the
+  real front. It scores the lines the back would read, numbers by value (clips `n1`-`n5` and `v1c`), and when they were
+  sent. Each of its conversations is a voice conversation.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
   `judge` call class (the same model family the talk back session runs), with `prompts/talk_session.md`, an
   invented goal and the probe frame as the system prompt.
@@ -49,7 +49,6 @@ none of them.
 ```
 node dev/talk-score/make-clips.mjs          # once, or after editing clips.json
 node --experimental-websocket dev/talk-score/front.mjs --runs 10  # the voice conversations
-node --experimental-websocket dev/talk-score/lines.mjs --runs 5  # the transcriber's text of each clip
 node dev/talk-score/back.mjs --samples 3                         # the routing cases
 node dev/talk-score/page.mjs                                      # the page scenarios
 node dev/talk-score/truth.mjs                                    # judge the newest voice run

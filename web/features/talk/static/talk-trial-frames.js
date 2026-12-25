@@ -1,6 +1,5 @@
 // The frames of the trial's live service (Google's bidirectional socket). The server builds the setup frame; the page
 // sends it first, then the person's audio between an activity start and an activity end, and a back result as text.
-// The server's relay adds `talkTranscript` frames of its own (talk-trial-lines.js).
 
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
@@ -17,7 +16,6 @@ function talkTrialParse(raw) {
   if (frame.setupComplete) events.push({type: 'ready'});
   if (frame.goAway) events.push({type: 'reconnect'});
   if (frame.error) events.push({type: 'error', detail: frame.error});
-  if (frame.talkTranscript) events.push({type: 'transcript', text: frame.talkTranscript.text});
   const content = frame.serverContent;
   if (!content) return {frame, events};
   if (content.interrupted) events.push({type: 'interrupted'});

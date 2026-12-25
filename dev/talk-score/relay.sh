@@ -3,9 +3,8 @@
 # Verification"):
 #   dev/remote-run/run.sh bash dev/talk-score/relay.sh <staged dir> [--runs N]
 # <staged dir> is a directory on the build host outside the tree, holding voice.yaml (a whole `voice:` block whose
-# talk.trial names the real front and a transcriber, with TRIAL_SESSION as its session), credentials.yaml (the one
-# section those two name) and clips/ (make-clips.mjs). The runs are done with the transcriber and then without it; the
-# results and the server's logs are left in <staged dir>.
+# talk.trial names the real front, with TRIAL_SESSION as its session), credentials.yaml (the one
+# section it names) and clips/ (make-clips.mjs). The results and the server's logs are left in <staged dir>.
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 BIN="$ROOT/rust/target/release"
@@ -17,9 +16,7 @@ if [[ ${1:-} == --inner ]]; then
   cat "$STAGE/credentials.yaml" >> "$CHARLIEBOT_HOME/credentials.yaml"
   sed "s/TRIAL_SESSION/$session/" "$STAGE/voice.yaml" >> "$CHARLIEBOT_HOME/config.yaml"
   export TALK_RELAY_SESSION=$session
-  node "$ROOT/dev/talk-score/relay.mjs" --out "$STAGE/out/relay-on" "$@"
-  sed -i '/^ *transcriber:/d' "$CHARLIEBOT_HOME/config.yaml"
-  node "$ROOT/dev/talk-score/relay.mjs" --out "$STAGE/out/relay-off" "$@"
+  node "$ROOT/dev/talk-score/relay.mjs" --out "$STAGE/out/relay" "$@"
   exit 0
 fi
 

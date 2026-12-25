@@ -24,6 +24,7 @@ mod fork_resolved_shape;
 mod headless_render;
 mod height_report;
 mod package;
+mod page_policy;
 mod page_search;
 mod plan_close_verify;
 pub mod plan_diff;

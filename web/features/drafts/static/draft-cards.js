@@ -84,12 +84,15 @@
     const container = document.getElementById('messages');
     const engine = container && Chat.activeTurnEngineFor ? Chat.activeTurnEngineFor(container) : null;
     if (!engine || entry.msg.id == null) return false;
-    if (!engine.entries.some((candidate) => candidate.msg && candidate.msg.id === entry.msg.id)) return false;
-    engine.replaceMessage(entry.msg);
-    // replaceMessage rebuilds the list for Everything. The For-you view needs
-    // the reproject itself, and a second one is a no-op for Everything.
-    engine.reproject('replace');
-    return true;
+    if (engine.entries.some((candidate) => candidate.msg && candidate.msg.id === entry.msg.id)) {
+      engine.replaceMessage(entry.msg);
+      // replaceMessage rebuilds the list for Everything. The For-you view needs
+      // the reproject itself, and a second one is a no-op for Everything.
+      engine.reproject('replace');
+      return true;
+    }
+    // Older For-you rows live outside the main list.
+    return engine.replaceForYouHeadMessage(entry.msg);
   }
 
   function replaceInDocument(entry) {

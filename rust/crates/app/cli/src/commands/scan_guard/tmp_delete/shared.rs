@@ -49,17 +49,37 @@ impl<'a> Host<'a> {
     }
   }
 
+  pub(super) fn profile(&self) -> Option<&str> {
+    self.folders.profile.as_deref()
+  }
+
   /// Whether the absolute, normalized `folder` is shared.
-  pub(super) fn is_shared(&self, folder: &str) -> bool {
+  pub(super) fn is_shared(&self, folder: &str, path: &str) -> bool {
     if TMP_ROOTS.contains(&folder) {
       return true;
     }
     let host = &*self.folders;
     host.roots.iter().any(|root| root == folder)
       || host.profile.as_deref().is_some_and(|profile| {
-        folder == profile || folder.rsplit_once('/').is_some_and(|(parent, _)| parent == profile)
+        let Some(child) = folder.strip_prefix(profile).and_then(|s| s.strip_prefix('/')) else {
+          return folder == profile;
+        };
+        if child == "sessions" && session_child(&path[folder.len()..]) {
+          return false;
+        }
+        child == "logs/server" || !child.contains('/')
       })
   }
+}
+
+fn session_child(rest: &str) -> bool {
+  let Some((id, child)) = rest.strip_prefix('/').and_then(|s| s.split_once('/')) else {
+    return false;
+  };
+  !child.is_empty()
+    && id.strip_suffix('*').is_some_and(|prefix| {
+      prefix.len() >= 8 && prefix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
 }
 
 /// The profile home and the configured roots. A config that cannot be read, or has no `disk_sweep` section, adds no

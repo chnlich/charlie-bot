@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::super::command::{self as words, base_name};
+use super::disk::{Disk, runs_by_shell};
 use super::vars::Vars;
 use crate::commands::shell_lexer::Command;
 
@@ -13,6 +14,7 @@ const SHELL_ARG_OPTIONS: &[&str] = &["-o", "-O", "--rcfile", "--init-file"];
 /// The files written so far, by path, and the output of the last command, which a pipe hands on.
 #[derive(Default)]
 pub(super) struct Written {
+  disk: Disk,
   files: HashMap<String, Text>,
   output: Option<Text>,
 }
@@ -25,6 +27,14 @@ struct Text {
 }
 
 impl Written {
+  pub(super) fn is_remote(&self) -> bool {
+    self.disk.remote
+  }
+
+  pub(super) fn remote() -> Self {
+    Self { disk: Disk::remote(), ..Self::default() }
+  }
+
   /// Records what `argv` writes: `cat` of a heredoc, or literal `echo` and `printf` text, redirected to a file or sent
   /// through `tee`. `path` names the file a word stands for.
   pub(super) fn record(
@@ -84,7 +94,7 @@ impl Written {
     entry.vars.merge(&text.vars);
   }
 
-  /// The written script that `argv` starts, by a shell, `source` or its own path. The text is taken out while its own
+  /// The shell script that `argv` starts, by a shell, `source` or its own path. The text is taken out while its own
   /// commands are read, so a script that starts itself ends.
   pub(super) fn take_started(
     &mut self,
@@ -110,15 +120,24 @@ impl Written {
     } else {
       return None;
     };
-    if by_path && !runs_by_shell(&self.files.get(&file)?.body) {
-      return None;
-    }
-    let text = self.files.remove(&file)?;
-    Some(Started { file, text, sourced })
+    let (text, disk) = if let Some(text) = self.files.get(&file) {
+      if by_path && !runs_by_shell(&text.body) {
+        return None;
+      }
+      (self.files.remove(&file)?, false)
+    } else {
+      let body = self.disk.start(&file, by_path)?;
+      (Text { body, vars: Vars::default() }, true)
+    };
+    Some(Started { file, text, sourced, disk })
   }
 
   pub(super) fn give_back(&mut self, started: Started) {
-    self.files.insert(started.file, started.text);
+    if started.disk {
+      self.disk.finish();
+    } else {
+      self.files.insert(started.file, started.text);
+    }
   }
 }
 
@@ -127,15 +146,21 @@ impl Started {
     &self.text.body
   }
 
+  /// Whether the text was read from disk, not written by the command.
+  pub(super) fn on_disk(&self) -> bool {
+    self.disk
+  }
+
   /// The variables that were expanded into the text when it was written.
   pub(super) fn written_vars(&self) -> &Vars {
     &self.text.vars
   }
 }
 
-/// A written script that a command starts.
+/// A shell script that a command starts.
 pub(super) struct Started {
   file: String,
+  disk: bool,
   text: Text,
   /// Whether it runs in the current shell, with its variables.
   pub sourced: bool,
@@ -163,19 +188,6 @@ fn script_operand(args: &[String]) -> Operand<'_> {
     index += if SHELL_ARG_OPTIONS.contains(&arg.as_str()) { 2 } else { 1 };
   }
   Operand::None
-}
-
-/// Whether a file started by its path is read by a shell: it has no shebang, or its shebang names a shell.
-fn runs_by_shell(text: &str) -> bool {
-  let Some(shebang) = text.strip_prefix("#!") else {
-    return true;
-  };
-  shebang
-    .lines()
-    .next()
-    .unwrap_or_default()
-    .split_whitespace()
-    .any(|word| words::SHELLS.contains(&base_name(word)))
 }
 
 /// The text that `echo` or `printf` writes for literal arguments, with `\n` and `\t` read as the characters.

@@ -7,6 +7,8 @@
 // through them, so deleting a package leaves no name of it in the core files.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
@@ -256,15 +258,65 @@ test('a registered message post-processor runs over each rendered root', () => {
   assert.throws(() => context.Chat.registerMessagePostProcessor(null), /Invalid message post-processor/);
 });
 
-test('a registered message role renders through its renderer, and an unknown role fails loudly', () => {
+test('a registered message role renders through its renderer, and an unknown role draws one line', () => {
   const context = loadChatRendering();
+  const logged = [];
+  context.console = {...console, error: (...args) => logged.push(args.join(' '))};
   context.Chat.registerMessageRoleRenderer('pkg_message', () => '<div class="pkg"></div>');
 
   assert.equal(context.renderMessage({role: 'pkg_message'}, 'sess-1'), '<div class="pkg"></div>');
-  assert.throws(
-    () => context.renderMessage({role: 'pkg_unrendered'}, 'sess-1'),
-    /Unknown message role: pkg_unrendered/,
-  );
+  const html = ['pkg_unrendered', 'pkg_unrendered', '<b>'].map(
+      (role) => context.renderMessage({role, content: 'private text'}, 'sess-1'));
+
+  for (const line of html) {
+    assert.match(line, /This page is older than the server\. Reload it to see this message\./);
+    assert.doesNotMatch(line, /private text|<b>/);
+  }
+  assert.deepEqual(logged, ['Unknown message role: pkg_unrendered', 'Unknown message role: <b>']);
+});
+
+// The roles the server's chat lines carry, read from the Rust sources that render them: `"role":` followed by a string
+// or a constant. Test modules are left out.
+function serverRoles() {
+  const root = path.join(__dirname, '..', '..', 'rust', 'crates');
+  const constants = new Map();
+  const sources = [];
+  for (const file of fs.readdirSync(root, {recursive: true})) {
+    if (!file.endsWith('.rs') || /(^|\/|_)tests?(\.rs|\/|_support)/.test(file)) continue;
+    const source = fs.readFileSync(path.join(root, file), 'utf8').split('#[cfg(test)]\nmod ')[0];
+    for (const [, name, value] of source.matchAll(/const (\w+): &str = "(\w+)";/g)) constants.set(name, value);
+    if (/^(runtime\/store|features\/[^/]+)\/src\//.test(file)) sources.push(source);
+  }
+  const roles = new Set();
+  for (const source of sources) {
+    for (const [, literal, name] of source.matchAll(/"role": *(?:"(\w+)"|(?:event_types::)?([A-Z_]+)\b)/g)) {
+      assert.ok(literal || constants.has(name), `role constant ${name} has no string value`);
+      roles.add(literal || constants.get(name));
+    }
+  }
+  return roles;
+}
+
+test('every role the server sends has a branch or a package renderer', () => {
+  const context = loadChatRendering();
+  const webDir = path.join(__dirname, '..');
+  const packageRoles = new Set();
+  for (const dir of ['features', 'templates']) {
+    for (const file of fs.readdirSync(path.join(webDir, dir), {recursive: true})) {
+      if (!file.endsWith('.js')) continue;
+      const source = fs.readFileSync(path.join(webDir, dir, file), 'utf8');
+      for (const [, role] of source.matchAll(/(?:register|replace)MessageRoleRenderer\('(\w+)'/g)) packageRoles.add(role);
+    }
+  }
+  packageRoles.forEach((role) => context.Chat.registerMessageRoleRenderer(role, () => ''));
+  const roles = serverRoles();
+  // One role from each kind of source, so a scan that reads nothing fails.
+  for (const role of ['user', 'separator', 'web_reply', 'draft_withdrawn', 'listener']) assert.ok(roles.has(role), role);
+
+  const unknown = [...roles].filter((role) => context.renderMessage(
+      {role, content: 'text', platform: 'slack'}, 'sess-1').includes('This page is older than the server'));
+
+  assert.deepEqual(unknown, []);
 });
 
 test('the artifacts package registers its cards and its file link family', () => {

@@ -1,10 +1,11 @@
 //! `GET /api/artifacts/pages?q=`: the delivered pages that match a query, for the composer's page picker.
 //!
-//! A search lists every HTML file under the sessions' `artifacts` directories, matches and orders them by heading,
-//! file name, date and session name, and only then asks the store which of the rows that can enter the answer their
-//! sessions delivered ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when
-//! their file changes. A query with words reads them for every page; the list before typing only for its rows. A
-//! read-ahead fills both after the server starts. Nothing is stored.
+//! A search lists every HTML file under the `artifacts` directories of the sessions the store names
+//! ([`Store::artifact_page_sessions`]), matches and orders them by heading, file name, date and session name, and
+//! only then asks the store which of the rows that can enter the answer their sessions delivered
+//! ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when their file changes.
+//! A query with words reads them for every page; the list before typing only for its rows. A read-ahead fills both
+//! after the server starts. Nothing is stored.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -115,10 +116,10 @@ impl Service for ReadAhead {
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     let search = Arc::clone(&self.0);
-    let sessions_dir = ctx.features.store.config().sessions_dir();
+    let store = Arc::clone(&ctx.features.store);
     Box::pin(async move {
       Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
-        if let Err(error) = search.read_ahead(&sessions_dir) {
+        if let Err(error) = search.read_ahead(&store) {
           tracing::warn!(%error, "page_search_read_ahead_failed");
         }
       })?;
@@ -160,23 +161,52 @@ impl PageSearch {
   pub(crate) fn run(&self, store: &Store, query: &str) -> io::Result<Vec<PageRow>> {
     let sessions_dir = store.config().sessions_dir();
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut sessions = list_pages(&sessions_dir, SCAN_THREADS)?;
+    let sessions = self.pages(store, &sessions_dir, SCAN_THREADS)?;
+    self.rows(store, &sessions_dir, sessions, &terms)
+  }
+
+  /// The artifact pages of the sessions the store's index names, listed fresh on every search.
+  fn pages(
+    &self,
+    store: &Store,
+    sessions_dir: &Path,
+    threads: usize,
+  ) -> io::Result<Vec<Vec<Page>>> {
+    let sessions = store.artifact_page_sessions().map_err(io::Error::other)?;
+    in_parallel(&sessions, threads, |session| {
+      let mut pages = Vec::new();
+      let root = sessions_dir.join(&**session).join(ARTIFACTS_DIR);
+      collect(session, &root, &root, &mut pages)?;
+      Ok(pages)
+    })
+  }
+
+  /// The answer over `sessions`: texts for a query with words, then matches, order and delivery.
+  fn rows(
+    &self,
+    store: &Store,
+    sessions_dir: &Path,
+    sessions: Vec<Vec<Page>>,
+    terms: &[String],
+  ) -> io::Result<Vec<PageRow>> {
+    let mut sessions = sessions;
     if !terms.is_empty() {
       let _indexing = self.indexing.lock().expect("the index lock is not poisoned");
-      sessions = self.with_texts(&sessions_dir, sessions, SCAN_THREADS)?;
+      sessions = self.with_texts(sessions_dir, sessions, SCAN_THREADS)?;
     }
     let pages: Vec<Page> = sessions.into_iter().flatten().collect();
-    let mut candidates = matches(&pages, &terms)?;
+    let mut candidates = matches(&pages, terms)?;
     candidates.sort_by_key(|candidate| {
       let page = &pages[candidate.page];
       (candidate.rank, Reverse(page.stamp.0), &page.path)
     });
-    self.delivered_rows(store, &sessions_dir, &pages, &candidates)
+    self.delivered_rows(store, sessions_dir, &pages, &candidates)
   }
 
-  fn read_ahead(&self, sessions_dir: &Path) -> io::Result<()> {
-    let sessions = list_pages(sessions_dir, READ_AHEAD_THREADS)?;
-    self.with_texts(sessions_dir, sessions, READ_AHEAD_THREADS)?;
+  fn read_ahead(&self, store: &Store) -> io::Result<()> {
+    let sessions_dir = store.config().sessions_dir();
+    let sessions = self.pages(store, &sessions_dir, READ_AHEAD_THREADS)?;
+    self.with_texts(&sessions_dir, sessions, READ_AHEAD_THREADS)?;
     Ok(())
   }
 
@@ -292,22 +322,6 @@ impl PageSearch {
     current.truncate(ROW_LIMIT);
     Ok(current)
   }
-}
-
-/// Every artifact page on disk, by session, from the directory listings and file stamps alone.
-fn list_pages(sessions_dir: &Path, threads: usize) -> io::Result<Vec<Vec<Page>>> {
-  let mut sessions = Vec::new();
-  for entry in fs::read_dir(sessions_dir)? {
-    if let Ok(name) = entry?.file_name().into_string() {
-      sessions.push(Arc::<str>::from(name));
-    }
-  }
-  in_parallel(&sessions, threads, |session| {
-    let mut pages = Vec::new();
-    let root = sessions_dir.join(&**session).join(ARTIFACTS_DIR);
-    collect(session, &root, &root, &mut pages)?;
-    Ok(pages)
-  })
 }
 
 /// Adds the pages under `directory`. A symlink is not followed, so no file outside `root` is listed.

@@ -1,15 +1,21 @@
 //! Which of a session's own artifact pages its web replies and web statuses link. The task fold records them in
 //! [`TaskFacts::linked_pages`], so the fact checkpoint keeps them, and [`Store::linked_pages`] answers from it.
+//! The same links also name the sessions the page search lists: [`Store::artifact_page_sessions`] walks the
+//! sessions directory once for the `artifacts` directories, and an appended link marks its session as it lands.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use charliebot_compat::file_urls::{FILE_SERVER_MOUNT, FILE_SERVER_ROOT_URL, percent_decode_lossy};
+use charliebot_core::parallel_walk;
 
 use crate::compact::CompactValue;
 use crate::event_types::{ChatEvent, FileIdentity};
+use crate::lock::lock;
 use crate::task_tree_state::{LinkedPagesMemo, NodeFacts, NodeFactsKey};
-use crate::{Store, StoreError, StoreResult};
+use crate::{Store, StoreError, StoreResult, path_error};
 
 /// The session a fact fold reads: its id, and the decoded link text that precedes the relative path of one of its
 /// artifact pages.
@@ -89,6 +95,64 @@ impl Store {
         "{session_id}: history changed during the linked pages read"
       ))),
     }
+  }
+
+  /// The sessions whose artifact pages the page search lists: every session whose `artifacts` directory the one walk
+  /// of the sessions directory found, and every session whose appended web reply or web status links its own page.
+  /// The first call walks; a call that arrives while the walk runs waits for it under `artifact_walk`, so the answer
+  /// is complete either way. The wait is a mutex, so call it off the async workers.
+  pub fn artifact_page_sessions(&self) -> StoreResult<Vec<Arc<str>>> {
+    if !lock(&self.artifact_sessions, "artifact sessions mutex").walked {
+      let _walk = lock(&self.artifact_walk, "artifact walk mutex");
+      if !lock(&self.artifact_sessions, "artifact sessions mutex").walked {
+        // The walk holds `artifact_walk` alone: `artifact_sessions` stays free for the appends that mark a delivery.
+        let found = self.walk_artifact_sessions()?;
+        let mut index = lock(&self.artifact_sessions, "artifact sessions mutex");
+        index.sessions.extend(found);
+        index.walked = true;
+      }
+    }
+    Ok(lock(&self.artifact_sessions, "artifact sessions mutex").sessions.iter().cloned().collect())
+  }
+
+  /// One walk of the sessions directory: the names whose `artifacts` directory reads. Every other session is
+  /// answered without a path of its own.
+  fn walk_artifact_sessions(&self) -> StoreResult<Vec<Arc<str>>> {
+    let sessions_dir = self.cfg.sessions_dir();
+    let entries = fs::read_dir(&sessions_dir).map_err(|error| path_error(&sessions_dir, error))?;
+    let mut names = Vec::new();
+    for entry in entries {
+      let entry = entry.map_err(|error| path_error(&sessions_dir, error))?;
+      if let Ok(name) = entry.file_name().into_string() {
+        names.push(Arc::<str>::from(name));
+      }
+    }
+    let found = parallel_walk::map(&names, |name| {
+      let root = sessions_dir.join(&**name).join("artifacts");
+      match fs::read_dir(&root) {
+        Ok(_) => Ok(Some(Arc::clone(name))),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+          Ok(None)
+        }
+        Err(error) => Err(path_error(&root, error)),
+      }
+    });
+    Ok(found.into_iter().collect::<StoreResult<Vec<_>>>()?.into_iter().flatten().collect())
+  }
+
+  /// Record that an appended web reply or web status links the session's own artifact pages: the page search then
+  /// lists the session's `artifacts` directory. It reads no directory and holds the index lock only for the insert,
+  /// a lock no search holds over file system work.
+  pub(crate) fn note_artifact_page_delivery(&self, session_id: &str, event: &ChatEvent) {
+    let session = self.fold_session(session_id);
+    let mut found = BTreeSet::new();
+    record_links(event, &session, &mut found);
+    if found.is_empty() {
+      return;
+    }
+    lock(&self.artifact_sessions, "artifact sessions mutex")
+      .sessions
+      .insert(Arc::<str>::from(session_id));
   }
 }
 

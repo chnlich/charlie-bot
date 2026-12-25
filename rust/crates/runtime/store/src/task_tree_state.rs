@@ -476,6 +476,18 @@ pub(crate) struct LinkedPagesMemo {
   pub(crate) pages: Arc<BTreeSet<String>>,
 }
 
+/// The sessions whose artifact pages the page search lists, in memory and bounded by the session count. The one walk
+/// of the sessions directory adds every session whose `artifacts` directory reads; an appended web reply or web
+/// status that links the session's own page adds its session as the line lands, so a page delivered after the walk
+/// is found by the next search without a restart.
+#[derive(Default)]
+pub(crate) struct ArtifactSessions {
+  pub(crate) sessions: HashSet<Arc<str>>,
+  /// The walk of the sessions directory ended. Until it does, [`Store::artifact_page_sessions`] answers only
+  /// after it.
+  pub(crate) walked: bool,
+}
+
 /// A node's [`NodeState`], the history it covers and its version. A new version marks every change of the state.
 #[derive(Clone)]
 pub(crate) struct CachedNodeState {

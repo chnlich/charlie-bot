@@ -15,8 +15,10 @@ use super::super::command::{self, base_name, is_python};
 use super::location::{Dir, Roots, normalize};
 use super::rule::{CheckShell, WriteJudge, WriteRule};
 
+mod replace;
 mod text;
 
+use self::replace::{Replace, classify};
 use self::text::{
   CallSite, bindings, call_inner, calls, env_lookup, expanduser_text, expandvars_text, is_ident,
   literal, literal_full, literals, mask, receiver_before, slice_text, split_args, split_top,
@@ -261,6 +263,17 @@ fn call_reason(
   // Shell-outs whose first argument is a command string.
   if matches!(last, "system" | "popen") || (dialect != Dialect::Python && last == "exec") {
     return shell_arg(args, vars, dir, roots, depth, check_shell);
+  }
+  if dialect == Dialect::Python {
+    match classify(call, masked, args, vars) {
+      Replace::Text => return None,
+      // Both ends of a module's two-path move: the destination, then the source the move consumes.
+      Replace::ModuleMove => {
+        return target_arg(args, 1, vars, dir, roots, judge)
+          .or_else(|| target_arg(args, 0, vars, dir, roots, judge));
+      }
+      Replace::Other => {}
+    }
   }
   // Bare `move`/`copy`/`replace`/`rename`/`remove`/`unlink` from `from os/shutil import ...`.
   if matches!(

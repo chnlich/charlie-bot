@@ -253,6 +253,37 @@ mod tests {
   }
 
   #[test]
+  fn verify_tells_a_text_replacement_from_a_file_move() {
+    let fixture = Fixture::verify();
+    let target = format!("{}/b", fixture.outside.display());
+    for command in [
+      "python3 -c \"print('a/b'.replace('/etc/a', 'x'))\"".to_string(),
+      "python3 -c \"def f(text): return text.replace('/etc/a', 'x')\nf('s')\"".to_string(),
+      "python3 -c \"import sys; s = sys.argv[1]; s.replace('/etc/a', 'x')\"".to_string(),
+      "python3 <<'EOF'\ns = open('/tmp/in').read().replace(a, b, 1)\nEOF".to_string(),
+    ] {
+      fixture.allowed(&Fixture::bash(&command));
+    }
+    for script in [
+      "Path('/tmp/a').replace('{t}')",
+      "p.replace('{t}')",
+      "p.replace('{t}', *rest)",
+      "p.replace('{t}', # trailing comma\n)",
+      "from pathlib import Path; Path.replace(Path('{t}'), '/tmp/b')",
+      "import os\ndef f(m): m.replace('{t}', '/tmp/b')\nf(os)",
+      "import os; os.replace('/tmp/a', '{t}')",
+      "from os import replace; replace('/tmp/a', '{t}')",
+      "import os as o; o.replace('/tmp/a', '{t}')",
+      "import os as o; o.replace('{t}', '/tmp/a')",
+      "import os as o; m = o; m.replace('/tmp/a', '{t}')",
+      "import os; m = os; m.replace('/tmp/a', '{t}')",
+    ] {
+      let script = script.replace("{t}", &target);
+      fixture.refused(&Fixture::bash(&format!("python3 -c \"{script}\"")));
+    }
+  }
+
+  #[test]
   fn verify_allows_tmp_and_dev_null_writes() {
     let fixture = Fixture::verify();
     fixture.allowed(&Fixture::file_event("Write", "file_path", "/tmp/verify-scratch.txt"));

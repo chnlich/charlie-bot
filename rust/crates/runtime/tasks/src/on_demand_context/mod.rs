@@ -201,14 +201,13 @@ fn recorded(
   catalog: &Catalog,
 ) -> anyhow::Result<Recorded> {
   let store = &*features.store;
-  let loaded = store.load_all_facts_view_sync(&meta.id)?;
+  let native_started = meta.cc_session_started_at;
+  let native_id = meta.cc_session_id.as_deref();
+  let runs = store.list_run_records_sync(&meta.id)?;
+  let loaded = store
+    .load_facts_since_sync(&meta.id, state::earliest_read(native_started, native_id, &runs))?;
   let history: Vec<&ChatEvent> = loaded.iter().collect();
-  let window = state::window(
-    &history,
-    meta.cc_session_started_at,
-    meta.cc_session_id.as_deref(),
-    store.list_run_records_sync(&meta.id)?,
-  )?;
+  let window = state::window(&history, native_started, native_id, runs)?;
   let mut forms = BTreeMap::new();
   for (key, form) in state::launch_deliveries(store, &meta.id, &window.runs)? {
     record(&mut forms, key, form);

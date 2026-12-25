@@ -108,6 +108,7 @@ pub use delivery::post_with_retry;
 pub(crate) use delivery::{clear_keyed_post_retry_delays, install_keyed_post_retry_delays};
 mod pictures;
 mod post;
+pub(crate) mod repeat_key;
 pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_request_id};
 mod quiet_round;
 pub(crate) mod reply_check;
@@ -686,21 +687,13 @@ async fn send_reply(
   let bound = newest_thread_input(platform, &chat_events, &own_receipts);
   let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
   let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
-  let event_id = request_id.map(|request_id| {
-    charliebot_store::control_events::stable_request_event_id(session_id, request_id)
-  });
-  if let Some(request_id) = request_id {
-    let events = features.store.load_all_facts_view_sync(session_id)?;
-    if let Some(existing) = charliebot_store::control_events::replay_request_event(
-      events.iter(),
-      event_id.as_deref().expect("a request id derives an event id"),
-      request_id,
-      platform.reply_event_type,
-      text,
-      None,
-    )? {
-      return Ok(reply_receipt(&existing, &operator_only_links, platform));
-    }
+  let event_id =
+    request_id.map(|request_id| repeat_key::event_id(session_id, request_id, &posted_thread));
+  if let Some(request_id) = request_id
+    && let Some(existing) =
+      repeat_key::stored_reply(features, platform, session_id, request_id, &posted_thread, text)?
+  {
+    return Ok(reply_receipt(&existing, &operator_only_links, platform));
   }
   // A direct message this call just opened has had no read: it holds no message from another person.
   let thread_reply_findings = if opens_dm {
@@ -736,8 +729,18 @@ async fn send_reply(
   } else {
     split(text, platform.max_post_chars)
   };
-  let post_keys: Vec<String> =
-    (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
+  // Where the platform itself drops a repeated key, across threads too, the key names the thread.
+  let key_base = if platform.recheck_after_failed_post {
+    post_request_id.clone()
+  } else {
+    repeat_key::in_thread(&post_request_id, &posted_thread)
+  };
+  let mut post_keys: Vec<String> =
+    (1..=bodies.len()).map(|number| format!("{key_base}#{number}")).collect();
+  // The root of a direct message posts before its thread exists, so its key holds no thread.
+  if opens_dm || root_posted {
+    post_keys[0] = format!("{post_request_id}#1");
+  }
   let picture_ids = match early_picture_ids {
     Some(ids) => ids,
     None => pictures::upload(adapter, pictures).await?,

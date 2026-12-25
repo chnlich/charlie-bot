@@ -31,6 +31,7 @@ use crate::thread_base::{
   OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow,
   arm_follow_trigger,
 };
+use crate::thread_entry::repeat_key;
 use crate::thread_message::ThreadMessage;
 
 /// Register the operator-DM thread `dm` opened as `session_id`'s listened place: the listener file with its read
@@ -240,16 +241,8 @@ async fn replayed_receipt(
   text: &str,
   operator_only_links: &[String],
 ) -> Result<Option<Value>, ThreadReplyError> {
-  let event_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-  let events = features.store.load_all_facts_view_sync(session_id)?;
-  let existing = charliebot_store::control_events::replay_request_event(
-    events.iter(),
-    &event_id,
-    request_id,
-    platform.reply_event_type,
-    text,
-    None,
-  )?;
+  let existing =
+    repeat_key::stored_reply_in_any_thread(features, platform, session_id, request_id, text)?;
   Ok(existing.map(|event| reply_receipt(&event, operator_only_links, platform)))
 }
 

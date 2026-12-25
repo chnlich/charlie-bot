@@ -568,6 +568,9 @@ async fn post_message(State(state): State<Arc<FakeState>>, Json(body): Json<Valu
     "text": body["text"],
     "metadata": body["metadata"],
   });
+  if let Some(thread_ts) = body.get("thread_ts") {
+    message["thread_ts"] = thread_ts.clone();
+  }
   state.thread_messages.lock().expect("the fake thread is never poisoned").push(message.clone());
   let should_fail =
     state.fail_post_keys.lock().expect("the keyed post failures are never poisoned").contains(key)
@@ -641,7 +644,14 @@ async fn thread_replies(
   if let Some(error) = error.filter(|_| failure_call == 0 || failure_call == call) {
     return Json(error).into_response();
   }
-  let messages = state.thread_messages.lock().expect("the fake thread is never poisoned").clone();
+  let mut messages =
+    state.thread_messages.lock().expect("the fake thread is never poisoned").clone();
+  // A message that names a thread is read in that thread alone.
+  messages.retain(|message| {
+    message["thread_ts"]
+      .as_str()
+      .is_none_or(|thread| query.get("ts").is_some_and(|ts| ts == thread))
+  });
   Json(json!({"ok": true, "messages": messages, "has_more": false})).into_response()
 }
 

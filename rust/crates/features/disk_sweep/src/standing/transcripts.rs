@@ -1,5 +1,6 @@
-//! The `transcripts` class (class 6): the agent transcripts of three CLIs, each under its own layout. A transcript is a unit
-//! of paths: a Claude `<session>.jsonl` with its `<session>/` sidecar directory, a charlie-code `<id>.json` with its
+//! The `transcripts` class (class 6): the agent transcripts of four CLIs, each under its own layout. A Devin CLI
+//! directory holds its conversations in one database, which `devin` reads and deletes from. A transcript of the other
+//! three is a unit of paths: a Claude `<session>.jsonl` with its `<session>/` sidecar directory, a charlie-code `<id>.json` with its
 //! `<id>.d/` directory, or one codex rollout file. A unit is selected or kept whole, so a sidecar never outlives its
 //! transcript.
 
@@ -13,20 +14,21 @@ use charliebot_core::home::{
   CHARLIE_CODE_HOME_DIR_NAME, CLAUDE_CONFIG_DIR_NAME, CODEX_HOME_DIR_NAME,
 };
 use charliebot_core::paths;
-use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
 use super::age::{self, TreeScan};
 use super::closed::ClosedSessions;
 use super::deadline::Deadline;
+use super::devin;
 use super::guard_records::GuardRecords;
 use super::kept::{Guard, Kept};
 use super::roots::expanded;
-use super::types::{Candidate, ClassScan, Inputs};
+use super::types::{Candidate, ClassScan, Inputs, Judge};
 use super::{guards, keys, references, resume_guard};
 use crate::config::{ClassConfig, ClassName};
 
-/// The three layouts a transcript root may hold, told apart by the root's own path.
+/// The three file layouts a transcript root may hold, told apart by the root's own path. A Devin root is not one of
+/// them: `devin::is_root` tells it first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
   /// `<root>/<encoded working directory>/<session>.jsonl`, with `<session>/` beside it.
@@ -59,7 +61,7 @@ impl Layout {
     }
     bail!(
       "transcript root {} has no known layout: expected a Claude projects directory, a charlie-code sessions \
-       directory or a codex sessions directory",
+       directory, a codex sessions directory or a Devin CLI directory",
       root.display()
     )
   }
@@ -89,13 +91,31 @@ pub(super) fn select(
   let mut closed = ClosedSessions::default();
   let mut candidates = Vec::new();
   let mut kept = Vec::new();
+  let mut skipped = Vec::new();
   for configured in keys::roots(class, settings)? {
     for root in matching_roots(&expanded(configured))? {
+      if devin::is_root(&root) {
+        let expired = devin::select(
+          &root,
+          protected,
+          judge,
+          &records.resume_ids,
+          &mut closed,
+          deadline,
+          &mut candidates,
+          &mut kept,
+          &mut skipped,
+        )?;
+        if expired {
+          return Ok(ClassScan { candidates, kept, skipped, expired });
+        }
+        continue;
+      }
       let layout = Layout::of(&root, &inputs.codex_homes)?;
       let real_root = paths::realpath(&root);
       for members in unit_members(layout, &root, &real_root, protected)?.into_values() {
         if deadline.expired() {
-          return Ok(ClassScan { candidates, kept, expired: true });
+          return Ok(ClassScan { candidates, kept, skipped, expired: true });
         }
         if closed_only && !owned_by_closed(&members, records, &mut closed)? {
           continue;
@@ -106,18 +126,7 @@ pub(super) fn select(
       }
     }
   }
-  Ok(ClassScan { candidates, kept, expired: false })
-}
-
-/// How a unit is judged: the time the age line is measured at, the line in hours, the class its kept members are reported
-/// under, and whether the resume guard applies. The closed-transcripts class judges its units with the resume guard off,
-/// because `owned_by_closed` has already checked each owner.
-#[derive(Clone, Copy)]
-pub(super) struct Judge {
-  pub(super) now: DateTime<Utc>,
-  pub(super) hours: u64,
-  pub(super) class: ClassName,
-  pub(super) resume: bool,
+  Ok(ClassScan { candidates, kept, skipped, expired: false })
 }
 
 /// Whether a unit is owned by closed sessions only: one of its paths names a resume id, and every session that names
@@ -302,6 +311,7 @@ pub(super) fn admit(
       bytes: scan.bytes,
       root: real_root.to_path_buf(),
       uv_cache: None,
+      devin_session: None,
     });
   }
   match newest {

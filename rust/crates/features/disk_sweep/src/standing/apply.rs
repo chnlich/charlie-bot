@@ -6,6 +6,7 @@
 //! cache file is removed only under the cache's lock, which is never waited for: a held lock keeps the file, and a file linked since
 //! the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
 //! removal is gone, not failed. A failed guard read stops the run at that path, and the paths after it are not run.
+//! A Devin conversation is not a path on disk: `devin` rechecks and deletes it, and it frees no bytes.
 
 use std::fs;
 use std::fs::Metadata;
@@ -22,6 +23,7 @@ use charliebot_services::session_path_removal::{SessionPathRemoval, SessionPathR
 
 use super::age::TreeScan;
 use super::deadline::Deadline;
+use super::devin;
 use super::priority::{self, Planned};
 use super::process_snapshot::ProcessSnapshot;
 use super::records::{PathOutcome, PathResult};
@@ -45,6 +47,7 @@ pub struct ApplyContext<'a> {
   pub home: &'a Path,
   pub uid: u32,
   pub session_remove: Option<SessionPathRemovalFn>,
+  pub devin_command: &'a str,
 }
 
 /// The result of the delete stage: one outcome per selected path, the process ids that could not be read, and the
@@ -78,12 +81,17 @@ pub(crate) fn apply_with_ledger(
   // The stage's realpaths: every process-table read resolves the same raw paths, so the memo lasts the stage.
   let memo = RealpathMemo::default();
   let mut processes = ProcessSnapshot::new(ctx.proc_root, &memo);
+  let mut owners = devin::Owners::default();
   let planned_by_position = planned.iter().enumerate();
   for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
       return stopped_at(&planned[position..], outcomes, unreadable, ctx.deadline.stop_reason());
     }
-    match remove(item, ctx, &mut unreadable, ledger, &mut processes) {
+    let removed = match &item.candidate.devin_session {
+      Some(id) => remove_devin(item, id, ctx, &mut owners).map(|result| (result, 0)),
+      None => remove(item, ctx, &mut unreadable, ledger, &mut processes),
+    };
+    match removed {
       Ok((result, freed)) => outcomes.push(outcome(item, result, freed)),
       Err(error) => {
         return stopped_at(&planned[position..], outcomes, unreadable, format!("{error:#}"));
@@ -175,6 +183,28 @@ fn remove(
     // ledger, so a later removal of a shared inode frees less than the disk gained, never more.
     Err(error) => (PathResult::Failed(format!("{error:#}")), 0),
   })
+}
+
+/// The delete of a Devin conversation, which is not a path on disk: its checks and its command are `devin`'s.
+fn remove_devin(
+  item: &Planned<'_>,
+  id: &str,
+  ctx: &ApplyContext<'_>,
+  owners: &mut devin::Owners,
+) -> Result<PathResult> {
+  check_candidate(item, ctx, None)?;
+  let AgeLine::Unchanged { hours } = item.age else {
+    anyhow::bail!("class {} has no idle age for a Devin conversation", item.class.as_str());
+  };
+  let removal = devin::Removal {
+    class: item.class,
+    now: ctx.now,
+    hours,
+    home: ctx.home,
+    command: ctx.devin_command,
+    deadline: ctx.deadline,
+  };
+  devin::remove(&item.candidate.root, id, &removal, owners)
 }
 
 /// The entry check of a selected path, by the class that selected it: a `run_files` entry and a release log have their

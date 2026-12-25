@@ -94,6 +94,8 @@ pub enum ClassName {
   ScriptsRebuildable,
   PkgCaches,
   ReleaseLogs,
+  /// The agent CLIs' transcripts that no session resumes: Claude, charlie-code and codex files, and Devin conversations
+  /// (a root that holds the CLI's `sessions.db`).
   Transcripts,
   ImproveEvidence,
   /// Linked worktrees of finished tasks. Its selection reads run records, not a root's children, so it takes no `roots`
@@ -104,7 +106,7 @@ pub enum ClassName {
   RunFiles,
   /// The transcripts of sessions that closed their task, which a resume id names: deleted once unchanged for `days`.
   /// Its transcripts lie outside session storage, so its deletions go through the sweep's own removal, with the in-use
-  /// check.
+  /// check. A Devin conversation is deleted by `devin rm` instead.
   ClosedTranscripts,
   /// The rebuildable files of workspace repos, the uv cache and the headless Chrome cache, aged by their idle time.
   Rebuildable,

@@ -45,7 +45,12 @@ pub(super) fn select(
   let days = keys::days(ClassName::RunFiles, settings)?;
   let sessions = sessions_dir_in(&inputs.home);
   let Some(children) = children_of(&sessions, Vanished::Skip)? else {
-    return Ok(ClassScan { candidates: Vec::new(), kept: Vec::new(), expired: false });
+    return Ok(ClassScan {
+      candidates: Vec::new(),
+      kept: Vec::new(),
+      skipped: Vec::new(),
+      expired: false,
+    });
   };
   let real_root = paths::realpath(&sessions);
   // The entries of a run share their parent, which is resolved once; the delete stage rechecks each entry afresh.
@@ -53,7 +58,7 @@ pub(super) fn select(
   let mut candidates = Vec::new();
   for session in children.into_iter().filter(|child| child.metadata.is_dir()) {
     if deadline.expired() {
-      return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
+      return Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: true });
     }
     // The runs are listed before the close time is read, so a session with no runs costs no chat-log read.
     let Some(runs) = children_of(&layout::runs_dir(&session.path), Vanished::Skip)? else {
@@ -75,7 +80,12 @@ pub(super) fn select(
       };
       for entry in entries {
         if deadline.expired() {
-          return Ok(ClassScan { candidates, kept: Vec::new(), expired: true });
+          return Ok(ClassScan {
+            candidates,
+            kept: Vec::new(),
+            skipped: Vec::new(),
+            expired: true,
+          });
         }
         if is_kept(&entry.path) {
           continue;
@@ -92,11 +102,12 @@ pub(super) fn select(
           bytes: scan.bytes,
           root: real_root.clone(),
           uv_cache: None,
+          devin_session: None,
         });
       }
     }
   }
-  Ok(ClassScan { candidates, kept: Vec::new(), expired: false })
+  Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: false })
 }
 
 /// The entry check of a `run_files` entry, used by the selection and by the delete stage. The store's own path is left

@@ -273,6 +273,8 @@ mod tests {
     let session = home.path().join("sessions").join("synthetic-session").join("data");
     std::fs::create_dir_all(&session).unwrap();
     std::fs::write(session.join("chat_events.jsonl"), "").unwrap();
+    let metadata = r#"{"name": "synthetic", "profile": "worker"}"#;
+    std::fs::write(session.with_file_name("metadata.json"), metadata).unwrap();
     let _environment = EnvironmentReset::set(home.path(), repo_root.path());
     let host = LazyHost::new(unexpected_host_composition);
     let args = ["--session", "synthetic-session", "--slot", "1"].map(OsString::from);

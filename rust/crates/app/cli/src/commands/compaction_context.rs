@@ -3,12 +3,12 @@
 //! `compaction-context --session SID --slot N` re-attaches what a session carried before Claude
 //! compacted. The command scans `sessions/<sid>/data/chat_events.jsonl` for Skill, Read and Bash
 //! tool calls that name a skill directory, reads each skill's current `SKILL.md`, and splits the
-//! re-attached text into at most six 9,000-character parts at line ends. The first part opens with
-//! the session memo sentence, so the new context names the memo even when the session read no
-//! skill. A skill too large to fit is listed in the first part instead of being partially
+//! re-attached text into at most six 9,000-character parts at line ends. In a manager session the
+//! first part opens with the session memo sentence, so the new context names the memo even when the
+//! session read no skill. A worker session keeps no memo, so its parts carry the skills alone. A skill too large to fit is listed in the first part instead of being partially
 //! attached; a skill whose file no longer resolves is reported on stderr as unresolved.
 //!
-//! A failure (unreadable log, invalid event JSON, unreadable skill) prints the error line
+//! A failure (unreadable log or session metadata, invalid event JSON, unreadable skill) prints the error line
 //! and exits 1; a slot past the last part prints only the stderr line.
 //!
 //! `compaction-context --memo-only` prints the memo sentence alone. The Codex backend installs it
@@ -43,6 +43,8 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use fancy_regex::Regex;
 use serde_json::{Value, json};
 
+mod memo_lead;
+
 /// One hook part holds at most this many characters.
 const MAX_PART_CHARS: usize = 9000;
 
@@ -52,7 +54,7 @@ const MAX_PARTS: usize = claude_launch::COMPACTION_CONTEXT_SLOTS;
 #[derive(Parser)]
 #[command(
   name = "compaction-context",
-  about = "Restore the session memo note and read skills after compaction"
+  about = "Restore read skills, and a manager session's memo note, after compaction"
 )]
 struct CompactionContextCli {
   /// CharlieBot session id; the skill mode requires it
@@ -118,7 +120,7 @@ fn run(session: &str, slot: i64) -> Result<(), String> {
   let session_dir = config::sessions_dir_in(&home).join(session);
   let events_path = layout::chat_events_path(&session_dir);
   let (skills, unresolved) = load_skill_texts(&events_path, &home, &repo)?;
-  let (parts, included, omitted) = context_parts(&skills)?;
+  let (parts, included, omitted) = context_parts(&memo_lead::lead(&session_dir)?, &skills)?;
   let part =
     if slot <= parts.len() as i64 { parts[(slot - 1) as usize].clone() } else { String::new() };
   if !part.is_empty() {
@@ -698,11 +700,6 @@ fn splitlines_keepends(text: &str) -> Vec<&str> {
   lines
 }
 
-/// The text the first part opens with: the session memo sentence. The skills follow it.
-fn lead() -> String {
-  format!("{SESSION_MEMO_NOTE}\n")
-}
-
 /// The lead text, then the skill lines, packed greedily into at most `MAX_PARTS` parts of at most `MAX_PART_CHARS`
 /// characters. The lead splits at any character; the skill lines split only at line ends. `None` when a skill line
 /// does not fit a part, or when the parts run out.
@@ -789,26 +786,25 @@ impl Slots {
 /// The answer: the parts, the skills they re-attach, and the skills left out.
 type ContextParts = (Vec<String>, Vec<SkillText>, Vec<SkillText>);
 
-fn context_parts(skills: &[SkillText]) -> Result<ContextParts, String> {
-  let lead = lead();
+fn context_parts(lead: &str, skills: &[SkillText]) -> Result<ContextParts, String> {
   let mut included: Vec<SkillText> = Vec::new();
   let mut omitted: Vec<SkillText> = Vec::new();
   for skill in skills {
     let mut trial: Vec<&SkillText> = included.iter().collect();
     trial.push(skill);
-    if partition(&lead, &trial, &omitted.iter().collect::<Vec<_>>()).is_none() {
+    if partition(lead, &trial, &omitted.iter().collect::<Vec<_>>()).is_none() {
       omitted.push(skill.clone());
     } else {
       included.push(skill.clone());
     }
   }
   let mut parts =
-    partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
+    partition(lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
   while parts.is_none() && !included.is_empty() {
     let last = included.pop().expect("included is not empty");
     omitted.push(last);
     parts =
-      partition(&lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
+      partition(lead, &included.iter().collect::<Vec<_>>(), &omitted.iter().collect::<Vec<_>>());
   }
   let parts = parts.ok_or_else(|| {
     "the skill name and path list exceeds the 9,000-character first part".to_string()
@@ -963,16 +959,20 @@ mod tests {
     let path = temp.path().join("skills").join("one").join("SKILL.md");
     let skills = [skill_text("one", &path, "Skill text\n")];
 
-    let (parts, _included, _omitted) = context_parts(&skills).unwrap();
+    let (parts, _included, _omitted) = context_parts(&manager_lead(), &skills).unwrap();
 
     assert!(parts[0].starts_with(&format!("{SESSION_MEMO_NOTE}\n")), "{}", parts[0]);
     assert!(parts[0].contains("Re-attached skills: one ("));
     assert_eq!(parts[0].matches(SESSION_MEMO_NOTE).count(), 1);
   }
 
+  fn manager_lead() -> String {
+    format!("{SESSION_MEMO_NOTE}\n")
+  }
+
   #[test]
   fn test_first_part_opens_with_the_memo_sentence_without_a_skill() {
-    let (parts, included, omitted) = context_parts(&[]).unwrap();
+    let (parts, included, omitted) = context_parts(&manager_lead(), &[]).unwrap();
 
     assert_eq!(parts, [format!("{SESSION_MEMO_NOTE}\n")]);
     assert!(included.is_empty());
@@ -988,7 +988,7 @@ mod tests {
       &format!("{}\n{}\n", "A".repeat(4499), "B".repeat(4499)),
     );
 
-    let (parts, included, omitted) = context_parts(&[skill]).unwrap();
+    let (parts, included, omitted) = context_parts(&manager_lead(), &[skill]).unwrap();
 
     assert_eq!(parts.len(), 2);
     assert!(parts.iter().all(|part| part.chars().count() <= 9000));
@@ -1017,7 +1017,7 @@ mod tests {
       }))
       .collect();
 
-    let (parts, included, omitted) = context_parts(&skills).unwrap();
+    let (parts, included, omitted) = context_parts(&manager_lead(), &skills).unwrap();
     let rendered = parts.join("");
 
     assert!(parts.len() <= 6);

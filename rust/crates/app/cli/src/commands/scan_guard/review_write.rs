@@ -109,7 +109,10 @@ impl Boundary {
   /// guard cannot place is refused: the boundary fails closed.
   fn judge(&self, text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
     let Some(path) = resolve(text, dir, roots) else {
-      return Some(self.refusal(text));
+      return Some(format!(
+        "scan-guard cannot read the path of this write target ({text}), so it refuses the write. Give a literal path \
+         in a place this review run may write, for example under /tmp."
+      ));
     };
     if self.allowed(&path) {
       return None;
@@ -469,6 +472,16 @@ mod tests {
     fixture.bash_allowed(&format!("cat {}/file.txt", fixture.out()));
     fixture.bash_allowed("git status");
     fixture.bash_allowed("cargo test -p charliebot-cli");
+  }
+
+  #[test]
+  fn an_unreadable_target_asks_for_a_literal_path_and_a_forbidden_one_names_the_boundary() {
+    let fixture = Fixture::new("- (none)\n");
+    let unreadable = fixture.bash_refused("echo x > \"$OUT/x\"");
+    assert!(unreadable.contains("cannot read the path"), "{unreadable}");
+    let forbidden = fixture.bash_refused(&format!("echo x > {}/x", fixture.out()));
+    assert!(forbidden.contains("blocked target: "), "{forbidden}");
+    fixture.bash_allowed("echo x > /tmp/review-scratch.txt");
   }
 
   #[test]

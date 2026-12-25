@@ -36,6 +36,7 @@ use charliebot_tasks::land::{
   read_landing_record,
 };
 use charliebot_tasks::review;
+use charliebot_tasks::review_verdict::{CLEAN_LINE, MISSING_NOTE, blocked_form};
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   Stack, SyntheticRepo, script_option, script_option_without_image_reads, synthetic_run,
@@ -1292,6 +1293,7 @@ async fn implement_delivery_requires_review_and_real_landing() -> anyhow::Result
   )
   .await?;
   set_access_key(&stack)?;
+  list_verdict_check(&stack)?;
   let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
   let worker = stack
     .node(
@@ -1337,6 +1339,10 @@ async fn implement_delivery_requires_review_and_real_landing() -> anyhow::Result
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "completed");
+  // Neither the work run nor the review of a task with a repository is asked for a verdict.
+  let checks = stack.run_event_values(&worker.id)?;
+  assert!(checks.iter().any(|event| event["type"] == event_types::TURN_HOOKS));
+  assert!(checks.iter().all(|event| event["results"][0]["result"] != "block"), "{checks:?}");
   Ok(())
 }
 
@@ -5013,23 +5019,59 @@ async fn a_script_run_that_lists_none_starts_no_conditions_check() -> anyhow::Re
   Ok(())
 }
 
-/// A review of a task without a repository decides by its first line: `BLOCKED:` ends the task blocked with the
-/// review's words, anything else completes it.
+/// A review backend that answers its turns with `answers` in order, on one conversation, and records each turn in
+/// `turns`. A turn past the last answer prints nothing.
+fn answering_script(turns: &Path, answers: &[&str]) -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+  let arms: String = answers
+    .iter()
+    .enumerate()
+    .map(|(turn, answer)| format!("{}) {};; ", turn + 1, result_script(answer)))
+    .collect();
+  format!(
+    "printf 'turn\\n' >> '{turns}'; printf '%s\\n' '{init}'; case $(wc -l < '{turns}') in {arms}esac",
+    turns = turns.display()
+  )
+}
+
+fn list_verdict_check(stack: &Stack) -> anyhow::Result<()> {
+  let list = stack.features.services.repo_root.path().join("hooks/turn_end.json");
+  fs::write(list, json!(["review-verdict"]).to_string())?;
+  Ok(())
+}
+
+/// A review of a task without a repository tells the server its verdict. A report that states none is asked for it once
+/// in the same turn: a `BLOCKED:` first line then ends the task blocked, and a second report without a verdict completes
+/// it with a line that says so. The work run is never asked, and a startup replay sends no second report.
 #[tokio::test]
 #[ignore = "integration"]
-async fn repo_less_review_refuses_the_work_with_a_blocked_first_line() -> anyhow::Result<()> {
-  for (verdict, outcome) in
-    [("BLOCKED: the edit drops the schedule", "blocked"), ("Verdict: clean", "completed")]
-  {
+async fn repo_less_review_without_a_verdict_is_asked_for_it_once() -> anyhow::Result<()> {
+  const REFUSAL: &str = "BLOCKED: the edit drops the schedule";
+  // The opening words of three real refusals that closed as completed.
+  let stuck = "**Stuck:** R4 measures a different gorge from the one the binding plan row names.";
+  let verdict = "**Verdict: BLOCKED. Task 5l is not landable.** The queue-cycle acceptance fails.";
+  let preamble = "Review complete. Report written to `/tmp/review.md`.\n\n**BLOCKED: 7: the landing is refused.**";
+  let cases: [(&[&str], &str, bool); 6] = [
+    (&[stuck, REFUSAL], "blocked", false),
+    (&[verdict, REFUSAL], "blocked", false),
+    (&[preamble, REFUSAL], "blocked", false),
+    (&["The checks pass.\n\n**VERDICT:** `clean`"], "completed", false),
+    (&["BLOCKED: the edit drops the schedule\n\nVERDICT: clean"], "blocked", false),
+    (&["Looks fine.", "Still looks fine."], "completed", true),
+  ];
+  for (answers, outcome, missing) in cases {
+    let turns = tempfile::NamedTempFile::new()?;
+    let work_turns = tempfile::NamedTempFile::new()?;
     let stack = Stack::start_with(
       vec![
-        script_option("fake", &result_script("implemented")),
-        script_option("fake2", &result_script(verdict)),
+        script_option("fake", &answering_script(work_turns.path(), &["implemented"])),
+        script_option("fake2", &answering_script(turns.path(), answers)),
       ],
       vec!["fake".to_string(), "fake2".to_string()],
     )
     .await?;
     set_access_key(&stack)?;
+    list_verdict_check(&stack)?;
     let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
     let worker = stack
       .node(
@@ -5048,20 +5090,34 @@ async fn repo_less_review_refuses_the_work_with_a_blocked_first_line() -> anyhow
     );
     let review_run = wait_for_review(&stack, &worker.id, "run-work").await?;
     wait_for_run(&stack, &guard, &worker.id, &review_run.id).await?;
-    let prompt = fs::read_to_string(
-      stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"),
-    )?;
-    assert!(prompt.contains("`BLOCKED: <defect>`"), "the context asks for the first line");
     let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0]["outcome"], outcome, "{verdict}");
+    assert_eq!(reports[0]["outcome"], outcome, "{answers:?}");
+    let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+    assert_eq!(summary.lines().any(|line| line == MISSING_NOTE), missing, "{summary}");
     if outcome == "blocked" {
-      let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
-      assert!(summary.contains(verdict), "{summary}");
+      assert!(summary.contains("BLOCKED: the edit drops the schedule"), "{summary}");
       assert_ne!(stack.store().task_state(&worker.id)?, "completed");
     } else {
       wait_for_task_state(&stack, &worker.id, "completed").await?;
     }
+    assert_eq!(fs::read_to_string(turns.path())?.lines().count(), answers.len(), "{answers:?}");
+    assert_eq!(
+      fs::read_to_string(work_turns.path())?.lines().count(),
+      1,
+      "the work run is not asked"
+    );
+    let prompt = fs::read_to_string(
+      stack.store().run_dir(&worker.id, &review_run.id).join("launch_prompt.md"),
+    )?;
+    assert!(
+      prompt.contains(&blocked_form()) && prompt.contains(CLEAN_LINE),
+      "both forms are asked"
+    );
+
+    stack.node_pass(&worker.id).await?;
+    let replayed = child_reports(&stack, &manager.id)?;
+    assert_eq!(replayed.len(), 1, "{replayed:?}");
+    assert_eq!(replayed[0]["outcome"], outcome);
   }
   Ok(())
 }

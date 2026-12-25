@@ -429,6 +429,8 @@ fn registry(extra: Option<PackageRegistration>) -> anyhow::Result<RuntimeHooks> 
   crate::expected_outputs_turn::register(&mut registry)?;
   // The manager's memo-size check, which the tasks package registers at startup.
   crate::memo_size::register(&mut registry)?;
+  // The review's turn-end verdict check, which the tasks package registers at startup.
+  crate::review_verdict::register(&mut registry)?;
   // The taste hooks that a status set reads through its gloss gate, which the server registers at startup.
   super::passing_taste::register(&mut registry)?;
   registry.add_page_package("tests.taste")?;

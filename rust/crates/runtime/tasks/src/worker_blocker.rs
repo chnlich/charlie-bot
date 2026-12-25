@@ -4,6 +4,9 @@
 
 use std::path::Path;
 
+/// The word that declares a blocker, before its colon.
+pub const WORD: &str = "BLOCKED";
+
 /// Read the run conclusion when its first line declares a blocking action.
 pub fn read_report(run_dir: &Path) -> anyhow::Result<Option<String>> {
   let Some(conclusion) = charliebot_store::run_conclusion::read_run_conclusion(run_dir)? else {
@@ -27,7 +30,7 @@ fn is_mark(c: char) -> bool {
 /// under any mix of marks before the word — `## BLOCKED: ...` — or between it and its colon — `**BLOCKED**: ...`.
 fn declared_action(first_line: &str) -> Option<&str> {
   let line = first_line.trim_start_matches(is_mark);
-  let line = line.strip_prefix("BLOCKED")?.trim_start_matches(is_mark);
+  let line = line.strip_prefix(WORD)?.trim_start_matches(is_mark);
   line.strip_prefix(':')
 }
 

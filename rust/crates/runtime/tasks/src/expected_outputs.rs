@@ -566,6 +566,9 @@ pub async fn assess(
       None => format!("not approved: {reason}"),
     });
   }
+  if crate::review_verdict::is_missing(store, &meta.id, run)? {
+    notes.push(crate::review_verdict::MISSING_NOTE.to_string());
+  }
   let excerpt = match conclusion.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
     Some(text) => report_excerpt::excerpt(text),
     None => {

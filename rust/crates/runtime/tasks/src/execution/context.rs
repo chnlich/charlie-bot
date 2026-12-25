@@ -10,6 +10,7 @@ use crate::prompts::{self};
 use crate::review;
 use crate::review_overlap;
 use crate::review_text::{self, ReviewCommits};
+use crate::review_verdict;
 use crate::task_input_prompt::compose_input_prompt;
 use crate::{cold_read_shorthand, reader_vocabulary};
 use anyhow::{Context, anyhow};
@@ -110,7 +111,7 @@ impl TaskExecutionAdapter {
     review_run: &RunRecord,
     history: &ChatEventHistory,
   ) -> anyhow::Result<String> {
-    if work_run.repo_path.as_deref().is_none_or(str::is_empty) {
+    if review_verdict::has_no_repository(work_run) {
       return self.build_repo_less_review_context(session_id, work_run, history).await;
     }
     anyhow::ensure!(

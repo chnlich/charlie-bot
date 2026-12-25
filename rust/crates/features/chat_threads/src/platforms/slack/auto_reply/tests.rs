@@ -679,6 +679,11 @@ impl Script {
     check_passes: true,
   };
 
+  /// The public answer with `reply` as its text.
+  pub(super) fn replying(reply: &'static str) -> Script {
+    Script { reply, ..Self::PUBLIC_ANSWER }
+  }
+
   pub(super) fn answering(check_passes: bool) -> Script {
     Script { check_passes, ..Self::PUBLIC_ANSWER }
   }

@@ -92,6 +92,8 @@ struct Slack {
   fail_next_post_response: AtomicBool,
   fail_material_search: AtomicBool,
   slow_audience: AtomicBool,
+  /// The text the next post is stored and returned with, where Slack's form of it differs from what was sent.
+  stored_as: Mutex<Option<String>>,
   /// The next conversation read is answered 429 with this many seconds of Retry-After.
   rate_limit_next_conversation_read: Mutex<Option<u64>>,
   /// Every conversation history and replies read is answered 429, with a wait too long for the run, while the flag is
@@ -218,6 +220,9 @@ impl Slack {
     let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
     let ts = format!("{}.{n:06}", NOW - 30);
     let mut posted = json!({"type": "message", "channel": channel, "ts": ts, "user": OPERATOR, "text": post["text"]});
+    if let Some(text) = self.stored_as.lock().expect("the slot is not poisoned").take() {
+      posted["text"] = json!(text);
+    }
     if let Some(root) = post["thread_ts"].as_str() {
       posted["thread_ts"] = json!(root);
     }
@@ -953,6 +958,24 @@ async fn a_stop_between_the_post_and_the_log_write_leads_to_one_post_after_the_r
   assert_eq!(harness.posted().len(), 1, "the restart finds the post and sends nothing");
   assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(1860)), "the draft is shown as answered");
   assert_eq!(harness.count(DRAFT_FAILED), 1);
+}
+
+#[tokio::test]
+async fn a_lost_post_answer_is_found_when_slack_returns_links_and_entities_rewritten() {
+  let reply = "Notes: https://e.com/a, https://e.com/s?x=1&y=2 & <b> (https://e.com/b).";
+  let returned =
+    "Notes: <https://e.com/a>, <https://e.com/s?x=1&amp;y=2> &amp; &lt;b&gt; (<https://e.com/b>).";
+  let slack = Slack::with_asks(vec![mention(1860)]);
+  *slack.stored_as.lock().expect("the slot is not poisoned") = Some(marked(returned));
+  slack.fail_next_post_response.store(true, Ordering::SeqCst);
+  let harness = Harness::start_with(Script::replying(reply), DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.posted().len(), 1, "Slack took the post");
+  assert!(!harness.record_sent(PUBLIC_CHANNEL, &ts_ago(1860)), "the log holds no sent mark yet");
+
+  harness.run().await;
+  assert_eq!(harness.posted().len(), 1, "the restart finds the post and sends nothing");
+  assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(1860)), "the draft is shown as answered");
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ use super::place;
 use super::policy::{AUTOMATIC_PER_DAY, INTERIM_AFTER_SECS, SEND_WITHIN_SECS};
 use super::posts;
 use crate::platforms::slack::config;
+use crate::platforms::slack::posted_form::is_posted_body;
 
 /// The check of a draft that the program sends by itself. The send path calls it under the draft's lock.
 pub struct AutoSend<'r, 'a> {
@@ -110,7 +111,8 @@ pub fn is_interim(text: &str, operator: &str) -> bool {
 }
 
 /// The verdict on a draft that the send path would send now. A draft that Slack already holds is recorded as sent
-/// whatever the switches say, so that a later send never posts it twice.
+/// whatever the switches say, so that a later send never posts it twice. Slack holds it when an operator's post is what
+/// Slack returns for the body the send path posts, unchanged: `posted_form::is_posted_body`.
 async fn check_draft(
   run: &Run<'_>,
   draft: &RegisteredDraft,
@@ -129,7 +131,7 @@ async fn check_draft(
     place::direct(reply_to.place),
   )
   .await?;
-  if let Some((ts, _)) = posts.iter().find(|(_, text)| *text == draft.body) {
+  if let Some((ts, _)) = posts.iter().find(|(_, text)| is_posted_body(text, &draft.body)) {
     let url = run.pipeline.slack().permalink(&reply_to.channel, *ts).await?;
     let sent = DraftSent { sender: run.pipeline.operator_id().to_string(), url };
     return Ok(Checked::open(Verdict::AlreadyPosted(sent)));

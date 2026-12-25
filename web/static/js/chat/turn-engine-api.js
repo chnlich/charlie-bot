@@ -93,9 +93,8 @@
     // or the empty-state row, the shown rows, and the stream holder (hidden: the
     // streaming output sits in it, off the list). A worker session's For you
     // holds its one summary card and no empty-state row; the rows the rules show
-    // there follow it (the refused sends' rows, for-you.js). A finished round's
-    // last reply carries the round's button group in its bubble's time row, and
-    // an open panel's slot follows the reply.
+    // there follow it (the refused sends' rows, for-you.js). Each reply of a
+    // finished round carries the round's button group in its bubble's time row.
     syncForYouChildren() {
       const children = [];
       const worker = registered.forYouRules.isWorker();

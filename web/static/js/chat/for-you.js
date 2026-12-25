@@ -119,22 +119,24 @@ function items(entries) {
   return ordered.filter((entry) => showsInForYou(entry.msg));
 }
 
-// The round-end message whose button group each completed round's last reply
-// carries in its bubble, keyed by the reply's entry. The entries are the head
-// rows followed by the store's rows, in order. A round still running has no
-// end event, so its reply carries no group. A run-end round is nobody's to
-// rate, so its reply carries none either.
+// The round-end message of every reply in a completed round, keyed by the
+// reply's entry: each of those replies carries the round's button group in its
+// bubble. The entries are the head rows followed by the store's rows, in order.
+// A round still running has no end event, so its replies carry no group. A
+// run-end round is nobody's to rate, so its replies carry none either.
 function roundButtonRows(entries) {
   const rows = new Map();
   if (isWorker()) return rows;
 
-  let lastReply = null;
+  let replies = [];
   entries.forEach((entry) => {
     const msg = entry.msg;
-    if (msg.role === 'web_reply') lastReply = entry;
-    if (msg.role !== SEPARATOR_ROLE || msg.id == null || msg.id === '') return;
-    if (msg.kind !== 'run_end' && msg.event_index != null && lastReply) rows.set(lastReply, msg);
-    lastReply = null;
+    if (msg.role === 'web_reply') replies.push(entry);
+    if (msg.role !== SEPARATOR_ROLE) return;
+    if (msg.kind !== 'run_end' && msg.id && msg.event_index != null) {
+      replies.forEach((reply) => rows.set(reply, msg));
+    }
+    replies = [];
   });
   return rows;
 }

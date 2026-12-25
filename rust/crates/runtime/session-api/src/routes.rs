@@ -408,7 +408,7 @@ async fn list_active(
     // The sidebar corpus is already filtered to the rows the Workspace lists, and it is kept until the corpus, the
     // subtree roots or the overlays move.
     let page = listing::active_page_rows(&features.store, &features.hooks)?;
-    let response = match compact {
+    Ok(match compact {
       Some(ListingForm::Sidebar) => COMPACT_LISTING_MEMO.response(
         &request,
         &features.store,
@@ -421,11 +421,7 @@ async fn list_active(
         MOVE_LISTING_MEMO.response(&request, &features.store, &page, ListingForm::Move, false, None)
       }
       None => listing::sessions_list_page_response(&request, &features.store, &page, &ACTIVE_MEMOS),
-    };
-    if !response.status().is_server_error() {
-      features.services.note_session_list_answered();
-    }
-    Ok(response)
+    })
   })
   .await;
   let response = response.unwrap_or_else(store_error);

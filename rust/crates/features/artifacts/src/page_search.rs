@@ -4,9 +4,9 @@
 //! ([`Store::artifact_page_sessions`]), matches and orders them by heading, file name, date and session name, and
 //! only then asks the store which of the rows that can enter the answer their sessions delivered
 //! ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when their file changes.
-//! A query with words reads them for every page; the list before typing only for its rows. Once per server start, after
-//! the first full session list is answered, a read-ahead fills both, then runs the list before typing once, so the
-//! store holds those sessions' links. Nothing is stored.
+//! A query with words reads them for every page; the list before typing only for its rows. A read-ahead fills both
+//! after the first session list, then runs the list before typing once, so the store holds those
+//! sessions' links. Nothing is stored.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -37,7 +37,6 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use memchr::memmem;
 use serde::Serialize;
-use tokio::task::JoinHandle;
 
 pub(crate) const PAGE_SEARCH_PATH: &str = "/api/artifacts/pages";
 const ROW_LIMIT: usize = 30;
@@ -104,21 +103,10 @@ pub(crate) fn routes(features: &Arc<FeatureContext>, search: &Arc<PageSearch>) -
   Router::new().route(PAGE_SEARCH_PATH, get_only(search_pages)).with_state(state)
 }
 
-/// Reads every page's heading and session name, so the first search with words finds them in memory, then asks for
-/// the list before typing, so the first opening finds its sessions' links in the store. It starts when the first full
-/// session list has been answered, because that list reads the same disk and the page asks for it before it shows the
-/// picker. A server that answers no list runs no read-ahead. It holds no lock of the search that a search waits on.
-pub(crate) struct ReadAhead {
-  search: Arc<PageSearch>,
-  /// The wait for the first list, kept so a stop ends it.
-  waiting: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl ReadAhead {
-  pub(crate) fn new(search: Arc<PageSearch>) -> Self {
-    Self { search, waiting: Mutex::new(None) }
-  }
-}
+/// Reads every page's heading and session name after the first session list, so the first search with words finds them
+/// in memory, then asks for the list before typing, so the first opening finds its sessions' links in the store. It
+/// holds no lock of the search that a search waits on.
+pub(crate) struct ReadAhead(pub(crate) Arc<PageSearch>);
 
 impl Service for ReadAhead {
   fn name(&self) -> &'static str {
@@ -130,15 +118,14 @@ impl Service for ReadAhead {
   }
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
-    let search = Arc::clone(&self.search);
-    let store = Arc::clone(&ctx.features.store);
-    let answered = ctx.features.services.session_list_answered();
+    let search = Arc::clone(&self.0);
+    let features = Arc::clone(&ctx.features);
     Box::pin(async move {
-      let waiting = tokio::spawn(async move {
-        if !answered.await {
+      tokio::spawn(async move {
+        if !features.services.wait_deferred_reads().await {
           return;
         }
-        // A thread of its own, so a runtime that shuts down does not wait for the reads.
+        let store = Arc::clone(&features.store);
         let spawned = Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
           io_ledger::measured("page_read_ahead", || {
             if let Err(error) = search.read_ahead(&store) {
@@ -150,23 +137,12 @@ impl Service for ReadAhead {
           tracing::warn!(%error, "page_search_read_ahead_failed");
         }
       });
-      *self.waiting.lock().expect("the read-ahead lock is not poisoned") = Some(waiting);
       Ok(())
     })
   }
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      let waiting = self.waiting.lock().expect("the read-ahead lock is not poisoned").take();
-      if let Some(waiting) = waiting {
-        waiting.abort();
-        match waiting.await {
-          Err(error) if !error.is_cancelled() => return Err(error.into()),
-          _ => {}
-        }
-      }
-      Ok(())
-    })
+    Box::pin(async { Ok(()) })
   }
 }
 

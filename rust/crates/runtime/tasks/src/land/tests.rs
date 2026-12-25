@@ -790,9 +790,14 @@ const DEPENDENCY_JOBS: [&str; 4] = [
 /// section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
 const NON_GATED_JOBS: [&str; 2] = ["contract-check", "key-file-growth"];
 
+/// The jobs that `needs` only required checks and that a condition of their own may skip. The required list marks them
+/// `release-only`, and the landing takes them as followers (`Expectation::with_followers`).
+const FOLLOWER_JOBS: [&str; 2] = ["frontend-test-recheck", "rust-test-recheck"];
+
 /// The pre-merge checks are the job list of the pull_request workflows, and the whole required list that of the push
 /// workflows, each except the status, dependency and non-gated jobs: a job added to one of them fails this test until
-/// it is listed or named above, and a required check no such workflow runs is refused.
+/// it is listed or named above, and a required check no such workflow runs is refused. The follower jobs are in the
+/// whole list and not in the pre-merge one.
 #[test]
 fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows");
@@ -825,14 +830,48 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
   let mut required = parse_all_checks(list).expect("the required list parses");
   required.sort();
   assert_eq!(required, gated_jobs_on("push"));
-  assert_eq!(required.len(), 6);
+  assert_eq!(required.len(), 8);
   let mut pre_merge = parse_pre_merge_checks(list).expect("the required list parses");
   pre_merge.sort();
-  assert_eq!(pre_merge, gated_jobs_on("pull_request"));
+  let mut pull_request = gated_jobs_on("pull_request");
+  pull_request.retain(|job| !FOLLOWER_JOBS.contains(&job.as_str()));
+  assert_eq!(pre_merge, pull_request);
   assert_eq!(pre_merge.len(), 4);
   let release_only: Vec<&String> =
     required.iter().filter(|name| !pre_merge.contains(name)).collect();
-  assert_eq!(release_only, ["node-integration", "rust-integration"]);
+  assert_eq!(
+    release_only,
+    ["frontend-test-recheck", "node-integration", "rust-integration", "rust-test-recheck"]
+  );
+  let unlisted =
+    Expectation::of(&pre_merge, &all).expect("the required list matches the workflows");
+  let marked: Vec<String> = release_only.iter().map(|name| name.to_string()).collect();
+  let followers = Expectation::of(&pre_merge, &all)
+    .expect("the required list matches the workflows")
+    .with_followers(&marked, &all);
+  for name in FOLLOWER_JOBS {
+    let skipped = ObservedRun {
+      id: 1,
+      name: name.to_string(),
+      conclusion: Some("skipped".to_string()),
+      url: None,
+      completed_at: None,
+      event: Some("pull_request".to_string()),
+      run_conclusion: Some("success".to_string()),
+      run_id: None,
+      jobs_url: None,
+      queued: false,
+      started_at: None,
+      rerun: false,
+    };
+    // A job that the list does not mark never gates.
+    assert!(!unlisted.head_missing(&[]).contains(&format!("{name} (pull_request)")));
+    // The landing waits for a follower, and reads its skip as a pass only when the workflow run itself was not stopped.
+    assert!(followers.head_missing(&[]).contains(&format!("{name} (pull_request)")));
+    assert!(followers.head_ended_without_verdict(std::slice::from_ref(&skipped)).is_empty());
+    let stopped = ObservedRun { run_conclusion: Some("cancelled".to_string()), ..skipped };
+    assert_eq!(followers.head_ended_without_verdict(&[stopped]).len(), 1);
+  }
   let events_of = |name: &str| -> Vec<&str> {
     all
       .iter()

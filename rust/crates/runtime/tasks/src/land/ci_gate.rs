@@ -517,6 +517,9 @@ pub(crate) struct Expectation {
   /// jobs of the same workflows, leaving out the names of the required checks themselves. A job in the closure that is
   /// cancelled from outside is rerun for the check (`job_rerun`).
   dependencies: BTreeMap<String, BTreeSet<String>>,
+  /// The follower checks (`with_followers`). Each is expected like a required check, and its own workflow condition may
+  /// skip it.
+  followers: BTreeSet<String>,
 }
 
 /// Whether `run_name` is the check `dep` or a matrix instance of it, which GitHub names `dep (values)`.
@@ -575,7 +578,38 @@ impl Expectation {
       .iter()
       .map(|name| (name.clone(), dependency_closure(name, &required, workflows)))
       .collect();
-    Ok(Self { events, dependencies })
+    Ok(Self { events, dependencies, followers: BTreeSet::new() })
+  }
+
+  /// Adds the followers: each name of `release_only` that is the job of a pull_request workflow and `needs` only
+  /// required checks. A job that the required list does not name never gates.
+  pub(crate) fn with_followers(
+    mut self,
+    release_only: &[String],
+    workflows: &[WorkflowJobs],
+  ) -> Self {
+    let required: BTreeSet<String> = self.events.keys().cloned().collect();
+    for name in release_only {
+      for workflow in workflows {
+        if workflow.events.iter().any(|event| event == "pull_request")
+          && workflow
+            .needs
+            .get(name)
+            .is_some_and(|needs| needs.iter().all(|need| required.contains(need)))
+        {
+          let events = self.events.entry(name.clone()).or_default();
+          events.extend(
+            workflow
+              .events
+              .iter()
+              .filter(|event| LANDING_EVENTS.contains(&event.as_str()))
+              .cloned(),
+          );
+          self.followers.insert(name.clone());
+        }
+      }
+    }
+    self
   }
 
   /// Whether `name` is a job in the dependency closure of a required check, allowing GitHub's matrix suffix.
@@ -679,11 +713,17 @@ impl Expectation {
 
   /// The `name (pull_request) conclusion` of each expected pull_request run that concluded `cancelled` or `skipped`, with
   /// `after its rerun` when the run is a rerun. Such a run holds no verdict on its head, so a head whose newest run of a
-  /// check is one of these is unsettled.
+  /// check is one of these is unsettled. A follower that its own condition skipped, in a workflow run that was neither
+  /// cancelled nor skipped, is not one of these: it had nothing to do.
   pub(crate) fn head_ended_without_verdict(&self, runs: &[ObservedRun]) -> Vec<String> {
     runs
       .iter()
       .filter(|run| run.event.as_deref() == Some("pull_request") && self.requires(run))
+      .filter(|run| {
+        !(self.followers.contains(&run.name)
+          && run.conclusion.as_deref() == Some("skipped")
+          && !matches!(run.run_conclusion.as_deref(), Some("cancelled" | "skipped")))
+      })
       .filter_map(ended_without_verdict)
       .collect()
   }

@@ -6,6 +6,11 @@
 # conditions. A head without it is not held by the CI gate: `charliebot land` records `landed-no-ci`, and
 # `charliebot land queue pr-merge` merges with no check wait.
 #
+# The two `-recheck` jobs of ci.yml are marked `release-only` although they also run on pull_request: GitHub skips them
+# when there is nothing to measure, and a `charliebot land` that lists a skipped job as an unmarked check refuses the
+# head. The landing still waits for each of them and takes a skip as a pass, as it does for every `release-only` job that
+# runs on pull_request and `needs` only required checks (land/ci_gate.rs).
+#
 # Unmarked lines gate both `charliebot land` before the merge (land/head_gate.rs waits for them on the reviewed head,
 # and the write records the landed state without reading them again) and the release gate
 # (scripts/release/required-checks.sh). `release-only` lines gate the release gate alone, on main: it refuses a commit
@@ -17,5 +22,7 @@ frontend-test
 release-build
 rust-test
 rust-lint
+frontend-test-recheck release-only
+rust-test-recheck release-only
 rust-integration release-only
 node-integration release-only

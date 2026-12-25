@@ -25,6 +25,8 @@ jobs:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      handoff: ${{ steps.unit_test_time.outputs.handoff }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -178,13 +180,19 @@ jobs:
         run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
 
       - name: Unit tests over 0.15 s alone
+        id: unit_test_time
         if: always()
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           touched=()
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then touched=(--touched-base "$BASE_SHA"); fi
-          dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml "${touched[@]}"
+          handoff="$RUNNER_TEMP/unit-test-time-handoff.json"
+          status=0
+          dev/check-unit-test-time.mjs --runner node --junit web/target/node-test/junit.xml --handoff "$handoff" \
+            "${touched[@]}" || status=$?
+          if [ -f "$handoff" ]; then echo "handoff=$(cat "$handoff")" >> "$GITHUB_OUTPUT"; fi
+          exit "$status"
 
       # The report of the parallel run, and the tests the check above failed. The landing gate reads every .xml file.
       - name: Upload JUnit report
@@ -196,6 +204,43 @@ jobs:
             web/target/node-test/junit.xml
             web/target/node-test/source-scan.xml
             web/target/node-test/unit-test-time.xml
+          retention-days: 30
+          if-no-files-found: error
+
+  # The second measurement of frontend-test's unit-test time check, on a new machine: the untouched tests that were over
+  # 0.15 s alone there, at the same commit, limit and best-of-three rule. It is skipped, and starts no machine, when
+  # frontend-test handed on no test. It needs only required checks, so the landing waits for it and takes a skip as a pass
+  # (land/ci_gate.rs).
+  frontend-test-recheck:
+    needs: frontend-test
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.frontend-test.outputs.handoff != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install integration selector dependencies
+        run: npm ci --prefix dev/integration-selection --ignore-scripts --no-audit --no-fund
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm install --no-audit --no-fund
+
+      - name: Unit tests over 0.15 s alone on a second machine
+        env:
+          HANDOFF: ${{ needs.frontend-test.outputs.handoff }}
+        run: |
+          mkdir -p recheck
+          printf '%s' "$HANDOFF" > recheck/handoff.json
+          dev/check-unit-test-time.mjs --runner node --recheck recheck/handoff.json
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-test-recheck-junit
+          path: recheck/unit-test-time.xml
           retention-days: 30
           if-no-files-found: error
 
@@ -288,6 +333,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      handoff: ${{ steps.unit_test_time.outputs.handoff }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -311,7 +358,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-          key: rust-test
+          shared-key: rust-test
 
       # nextest runs each test in its own process and writes a JUnit report with a per-test `time`
       # attribute; `cargo test` cannot report per-test times on stable Rust. Pinned to one version,
@@ -335,13 +382,19 @@ jobs:
         run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
 
       - name: Unit tests over 0.15 s alone
+        id: unit_test_time
         if: always()
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           touched=()
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then touched=(--touched-base "$BASE_SHA"); fi
-          dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml "${touched[@]}"
+          handoff="$RUNNER_TEMP/unit-test-time-handoff.json"
+          status=0
+          dev/check-unit-test-time.mjs --runner rust --junit rust/target/nextest/ci/junit.xml --handoff "$handoff" \
+            "${touched[@]}" || status=$?
+          if [ -f "$handoff" ]; then echo "handoff=$(cat "$handoff")" >> "$GITHUB_OUTPUT"; fi
+          exit "$status"
 
       # The structure tests are `#[ignore = "integration"]`, which the Test step skips. They read the workspace's sources
       # only, and a whole-tree scan takes longer than the unit gate allows, so their profile writes a report of its own
@@ -392,6 +445,61 @@ jobs:
       - name: Check for leaked script-test processes
         if: always()
         run: dev/check-leaked-script-test-processes.sh
+
+  # The second measurement of rust-test's unit-test time check, on a new machine: the untouched tests that were over
+  # 0.15 s alone there, at the same commit, limit and best-of-three rule. It is skipped, and starts no machine, when
+  # rust-test handed on no test. It needs only required checks, so the landing waits for it and takes a skip as a pass
+  # (land/ci_gate.rs).
+  rust-test-recheck:
+    needs: rust-test
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.rust-test.outputs.handoff != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Remove the runner image's Microsoft apt source
+        run: dev/remove-microsoft-apt-source.sh
+
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq ripgrep tmux
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          shared-key: rust-test
+          save-if: false
+
+      - name: Install cargo-nextest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/install-cargo-nextest.sh
+
+      - name: Unit tests over 0.15 s alone on a second machine
+        env:
+          HANDOFF: ${{ needs.rust-test.outputs.handoff }}
+        run: |
+          mkdir -p recheck
+          printf '%s' "$HANDOFF" > recheck/handoff.json
+          dev/check-unit-test-time.mjs --runner rust --recheck recheck/handoff.json
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-test-recheck-junit
+          path: recheck/unit-test-time.xml
+          retention-days: 30
+          if-no-files-found: error
 
   rust-lint:
     if: github.event.action != 'closed'

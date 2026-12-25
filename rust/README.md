@@ -18,9 +18,11 @@ commands live only in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 - `rust-test` runs the Rust suite through `cargo nextest` with Rust 1.99.0, then fails a unit test whose alone time went
   over the 0.15 s gate, or over 0.1 s when the pull request's diff touches that test (`--touched-base`, see
   `dev/check-unit-test-time.mjs`), and fails when any doc-test runs (doc-tests carry no per-test time, so one that runs
-  dodges the gate).
-  The `rust-test-junit` and `frontend-test-junit` artifacts hold the parallel run's report and the tests the time check
-  failed, which the landing gate compares with main's by test.
+  dodges the gate). An untouched test over 0.15 s does not fail it: the job `rust-test-recheck` measures that test
+  again on a second machine and fails when it is over there too (`frontend-test-recheck` does the same for
+  `frontend-test`). Both are skipped when there is nothing to measure.
+  The `-junit` artifacts of these four jobs hold the tests the time check failed, which the landing gate compares with
+  main's by test.
 - `rust-lint` runs clippy over all targets with warnings as errors, and the formatter check.
 
 The other CI jobs — the PR-contract check and the frontend suite, which runs the no-Python guard — run in the same

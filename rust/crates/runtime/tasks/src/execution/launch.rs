@@ -660,7 +660,7 @@ impl TaskExecutionAdapter {
       && let (Some(parent), Some(parent_epoch)) = (meta.task_parent_id.as_deref(), parent_epoch)
     {
       self.features.store.announce_appended_event(parent, &report, parent_epoch).await?;
-      self.dispatch.wake_parent(parent, &report).await?;
+      self.dispatch.wake_parent_or_retry(parent, &report, "launch_withheld_report").await;
     }
     if meta.profile == TaskProfile::Manager {
       self.record_turn_launch_notice(session_id, run_id, reason).await?;

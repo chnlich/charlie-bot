@@ -945,3 +945,6 @@ mod review_spawn_tests;
 
 #[cfg(test)]
 mod outside_stop_tests;
+
+#[cfg(test)]
+mod parent_wake_tests;

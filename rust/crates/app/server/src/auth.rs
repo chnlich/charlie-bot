@@ -4,9 +4,10 @@
 //! (`/api/auth/status`, `/offline-shell-worker.js`, anything under `/static/`), or when it presents the
 //! key. The chat page `/` is not public: its session data is rendered into the page, so it takes the
 //! key like every other page. The key arrives as an `Authorization: Bearer` header or as the
-//! `charliebot_access_key` cookie. A bearer that is not the key is run-token use: its signature
+//! `charliebot_access_key` cookie, which a request with `Origin: null` cannot use. A bearer that is not the key is run-token use: its signature
 //! decides, and the cookie is never consulted for it. A refused `GET` whose `Accept` names `text/html`
-//! gets the login page; any other refusal gets a JSON 401. Credentials compare in constant time.
+//! gets the login page; any other refusal gets a JSON 401. A `text/ping` request, which a link's `ping` attribute sends,
+//! is refused on every route. Credentials compare in constant time.
 
 use std::sync::Arc;
 
@@ -70,6 +71,11 @@ pub fn decide(
   headers: &HeaderMap,
   key: Option<&str>,
 ) -> Result<Decision, NonAsciiCredential> {
+  // The body of a hyperlink's `ping` attribute. A page's link sends it with the login and no script, and nothing here
+  // sends one, so every route refuses it.
+  if is_ping(headers) {
+    return Ok(Decision::JsonUnauthorized);
+  }
   let Some(key) = key else {
     return Ok(Decision::Pass);
   };
@@ -85,6 +91,11 @@ pub fn decide(
   Ok(Decision::JsonUnauthorized)
 }
 
+fn is_ping(headers: &HeaderMap) -> bool {
+  let content_type = header_text(headers, &header::CONTENT_TYPE);
+  content_type.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/ping")
+}
+
 fn has_access_key(headers: &HeaderMap, key: &str) -> Result<bool, NonAsciiCredential> {
   let authorization = header_text(headers, &header::AUTHORIZATION);
   let bearer = run_token::bearer_from_authorization(Some(&authorization));
@@ -95,6 +106,10 @@ fn has_access_key(headers: &HeaderMap, key: &str) -> Result<bool, NonAsciiCreden
     // Run-token use: a valid signature passes (the route binds it to an active Run); an invalid one
     // fails closed without consulting the cookie.
     return Ok(run_token::verify_run_token(bearer, key).is_ok());
+  }
+  // A document with no origin (a sandboxed page) sends `Origin: null`, and a browser may still attach the cookie.
+  if header_text(headers, &header::ORIGIN) == "null" {
+    return Ok(false);
   }
   let cookie = cookie_key(headers);
   Ok(!cookie.is_empty() && credential_matches(&cookie, key)?)
@@ -192,6 +207,23 @@ mod tests {
       ("/", vec![], JsonUnauthorized),
       ("/", vec![(&header::ACCEPT, "text/html,application/xhtml+xml".into())], LoginPage),
       ("/", vec![(&header::COOKIE, format!("charliebot_access_key={KEY}"))], Pass),
+      (
+        "/",
+        vec![
+          (&header::COOKIE, format!("charliebot_access_key={KEY}")),
+          (&header::ORIGIN, "null".into()),
+        ],
+        JsonUnauthorized,
+      ),
+      ("/api/auth/status", vec![(&header::CONTENT_TYPE, "text/ping".into())], JsonUnauthorized),
+      (
+        "/api/x",
+        vec![
+          (&header::COOKIE, format!("charliebot_access_key={KEY}")),
+          (&header::CONTENT_TYPE, "Text/Ping; charset=UTF-8".into()),
+        ],
+        JsonUnauthorized,
+      ),
       ("/api/auth/status", vec![], Pass),
       ("/offline-shell-worker.js", vec![], Pass),
       ("/static/js/app.js", vec![], Pass),

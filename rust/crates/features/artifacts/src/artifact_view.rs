@@ -1,4 +1,7 @@
-//! The file server's session artifact view: comment UI injection and the `?diff=` plan comparison.
+//! The file server's session artifact view: comment UI injection, the script policy and the `?diff=` plan comparison.
+//!
+//! The default view runs the server's scripts only, each tagged with the answer's nonce. `?scripts=isolated` runs the
+//! page's own scripts with no origin and adds none of the server's.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -10,6 +13,7 @@ use charliebot_compat::responses;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::paths;
 use charliebot_core::text_repr;
+use charliebot_html::script_policy::{self, ISOLATED_POLICY};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::FileView;
 use charliebot_services::pages::STATIC_URL_PREFIX;
@@ -17,11 +21,13 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use futures_util::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
 
-use crate::draft_card_page::{self, CardPolicy};
-use crate::plan_diff;
+use crate::{draft_card_page, plan_diff, view_policy};
 
 const DIFF_TARGET_DETAIL: &str = "diff target is not a session artifact page: ";
 const DIFF_BASE_NOT_FOUND_DETAIL: &str = "diff base not found: ";
+/// The comment before the server's tags. A start tag, quote or comment that the page leaves open ends inside it, so the
+/// page cannot take the nonce of the first tag.
+const TAG_GUARD: &str = "<!--\x22\x27>-->";
 const DIFF_BASE_INVALID_DETAIL: &str = "diff base is not a session artifact page: ";
 type ViewError = Box<Response>;
 type ViewResult<T> = Result<T, ViewError>;
@@ -81,6 +87,13 @@ async fn serve(
   } else {
     read_target_text(target_path).await?
   };
+  if request.uri.query().and_then(|query| query_value(query, "scripts")).as_deref()
+    == Some("isolated")
+  {
+    return Ok(Some(html_response(html, ISOLATED_POLICY)));
+  }
+  let own_scripts = script_policy::own_scripts(&html, view_policy::math_scripts())
+    .map_or(true, |names| !names.is_empty());
   let (comment_version, artifact_version) = asset_versions(features)?;
   let icon_script = artifact_icon_script(features)?;
   let metadata = features
@@ -91,19 +104,19 @@ async fn serve(
   // A page can outlive its session metadata. The comment endpoint reports the missing session on send.
   let comment_session_id =
     metadata.as_ref().map_or(session_id.as_str(), |meta| comment_target(&session_id, meta));
-  let policy = draft_card_page::has_card(&html).then(CardPolicy::new);
-  let mut response = html_response(inject_artifact_ui(
+  let nonce = view_policy::new_nonce();
+  let has_card = draft_card_page::has_card(&html);
+  let extra = if has_card { draft_card_page::CARD_DIRECTIVES } else { "" };
+  let body = inject_artifact_ui(
     &html,
     comment_session_id,
     &comment_version,
     &artifact_version,
     &icon_script,
-    policy.as_ref(),
-  ));
-  if let Some(policy) = &policy {
-    policy.apply(&mut response);
-  }
-  Ok(Some(response))
+    &nonce,
+    PageTags { own_scripts, has_card },
+  );
+  Ok(Some(html_response(body, &view_policy::nonce_policy(&nonce, extra))))
 }
 
 fn comment_target<'a>(session_id: &'a str, metadata: &'a SessionMetadata) -> &'a str {
@@ -238,24 +251,55 @@ fn artifact_icon_script(features: &FeatureContext) -> ViewResult<String> {
     .map_err(|error| internal_error("ValueError", error.to_string()))
 }
 
+/// What the page holds that changes its injected tags.
+#[derive(Clone, Copy, Default)]
+struct PageTags {
+  /// The policy stops scripts of the page's own.
+  own_scripts: bool,
+  /// The page holds a draft card link.
+  has_card: bool,
+}
+
 fn inject_artifact_ui(
   html: &str,
   session_id: &str,
   comment_version: &str,
   artifact_version: &str,
   icon_script: &str,
-  policy: Option<&CardPolicy>,
+  nonce: &str,
+  page: PageTags,
 ) -> String {
   let mut encoded_session_id = String::with_capacity(session_id.len() + 2);
   text_repr::write_ascii_json_str(&mut encoded_session_id, session_id);
-  let tags = format!(
-    "<script>{icon_script}</script>\n<script src={STATIC_URL_PREFIX}js/icons.js?v={comment_version}></script>\n<script>window.__cbcServerSessionId={};</script>\n<script src={STATIC_URL_PREFIX}js/chat/pending-send.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}js/comment_post.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}js/reply_shortcuts.js?v={comment_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/fork-counts.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-blocks.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-tray.js?v={artifact_version}></script>\n<script src={STATIC_URL_PREFIX}features/artifacts/artifact-comments-install.js?v={artifact_version}></script>",
-    encoded_session_id
-  );
-  let tags = match policy {
-    Some(policy) => policy.scripts(&tags, artifact_version),
-    None => tags,
+  let inline = |code: &str| format!("<script nonce=\"{nonce}\">{code}</script>");
+  let file = |path: &str, version: &str| {
+    format!("<script nonce=\"{nonce}\" src={STATIC_URL_PREFIX}{path}?v={version}></script>")
   };
+  // The off-line flag tells the comment layer that the policy stops this page's own scripts.
+  let scripts_off = if page.own_scripts { "window.__cbcScriptsOff=true;" } else { "" };
+  let mut tags = Vec::new();
+  if page.has_card {
+    tags.push(file("features/drafts/draft-card.js", artifact_version));
+  }
+  tags.extend([
+    inline(icon_script),
+    file("js/icons.js", comment_version),
+    inline(&format!("window.__cbcServerSessionId={encoded_session_id};{scripts_off}")),
+  ]);
+  for path in ["js/chat/pending-send.js", "js/comment_post.js", "js/reply_shortcuts.js"] {
+    tags.push(file(path, comment_version));
+  }
+  for name in [
+    "fork-counts",
+    "copy-control",
+    "artifact-comments",
+    "artifact-comments-blocks",
+    "artifact-comments-tray",
+    "artifact-comments-install",
+  ] {
+    tags.push(file(&format!("features/artifacts/{name}.js"), artifact_version));
+  }
+  let tags = format!("{TAG_GUARD}{}", tags.join("\n"));
   match html.rfind("</body>") {
     Some(index) => format!("{}{}\n{}", &html[..index], tags, &html[index..]),
     None => format!("{html}\n{tags}\n"),
@@ -270,9 +314,13 @@ fn http_error(status: StatusCode, detail: String) -> ViewError {
   Box::new(responses::http_exception_with_detail(status, &detail))
 }
 
-fn html_response(body: String) -> Response {
+fn html_response(body: String, policy: &str) -> Response {
   let mut response = responses::html(body);
   response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+  response.headers_mut().insert(
+    header::CONTENT_SECURITY_POLICY,
+    HeaderValue::from_str(policy).expect("a script policy is ASCII"),
+  );
   response
 }
 
@@ -329,17 +377,22 @@ mod tests {
   }
 
   #[test]
-  fn ui_injection_matches_the_splice_and_append_rules() {
-    let icon_script = "window.CB_ICON_TABLE = {};\n";
-    let tags = "<script>window.CB_ICON_TABLE = {};\n</script>\n<script src=/static/js/icons.js?v=v1></script>\n<script>window.__cbcServerSessionId=\"S\";</script>\n<script src=/static/js/chat/pending-send.js?v=v1></script>\n<script src=/static/js/comment_post.js?v=v1></script>\n<script src=/static/js/reply_shortcuts.js?v=v1></script>\n<script src=/static/features/artifacts/fork-counts.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-blocks.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-tray.js?v=v2></script>\n<script src=/static/features/artifacts/artifact-comments-install.js?v=v2></script>";
+  fn ui_injection_puts_the_guard_before_the_nonce_tags_and_flags_own_scripts() {
+    let inject = |html: &str, own_scripts| {
+      let page = PageTags { own_scripts, has_card: false };
+      inject_artifact_ui(html, "S", "v1", "v2", "icons();", "N", page)
+    };
+    let spliced = inject("<body>one</body>tail</body>", false);
+    assert!(spliced.starts_with(&format!("<body>one</body>tail{TAG_GUARD}<script nonce=\"N\">")));
+    assert!(spliced.ends_with("\n</body>"));
+    let appended = inject("<p>page</p>", true);
+    assert!(appended.starts_with(&format!("<p>page</p>\n{TAG_GUARD}<script")));
     assert_eq!(
-      inject_artifact_ui("<body>one</body>tail</body>", "S", "v1", "v2", icon_script, None),
-      format!("<body>one</body>tail{tags}\n</body>")
+      appended.matches("<script").count(),
+      appended.matches("<script nonce=\"N\"").count()
     );
-    assert_eq!(
-      inject_artifact_ui("<p>page</p>", "S", "v1", "v2", icon_script, None),
-      format!("<p>page</p>\n{tags}\n")
-    );
+    assert!(appended.contains("window.__cbcScriptsOff=true;"));
+    assert!(!spliced.contains("__cbcScriptsOff"));
   }
 
   #[test]
@@ -349,11 +402,41 @@ mod tests {
       "计划😀",
       "v1",
       "v2",
-      "window.CB_ICON_TABLE = {};",
-      None,
+      "x();",
+      "N",
+      PageTags::default(),
     );
 
     assert!(html.contains(r#"window.__cbcServerSessionId="\u8ba1\u5212\ud83d\ude00";"#));
+  }
+
+  fn policy_of(response: &Response) -> String {
+    response.headers()[header::CONTENT_SECURITY_POLICY].to_str().expect("ASCII").to_string()
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn the_default_view_has_a_fresh_nonce_and_the_isolated_view_a_sandbox_without_server_scripts()
+   {
+    let (home, features) = features();
+    let page = home.path().join("sessions/S/artifacts/plan.html");
+    write_page(&page, "<body><script>go()</script></body>");
+    let path = route_path(&page);
+    let mut policies = Vec::new();
+    for _ in 0..2 {
+      let response = invoke(&features, &path, "/").await.expect("answers").unwrap();
+      let policy = policy_of(&response);
+      assert!(!policy.contains("'self'") && !policy.contains("'unsafe-inline'"), "{policy}");
+      assert!(policy.contains("base-uri 'none'; form-action 'none'; object-src 'none'"));
+      let nonce = policy.split("'nonce-").nth(1).and_then(|rest| rest.split('\'').next()).unwrap();
+      assert!(response_body(response).await.contains(&format!("<script nonce=\"{nonce}\">")));
+      policies.push(policy);
+    }
+    assert_ne!(policies[0], policies[1]);
+    let isolated = invoke(&features, &path, "/?scripts=isolated").await.expect("answers").unwrap();
+    assert_eq!(policy_of(&isolated), ISOLATED_POLICY);
+    assert!(!ISOLATED_POLICY.contains("allow-same-origin"));
+    assert_eq!(response_body(isolated).await, "<body><script>go()</script></body>");
   }
 
   #[test]
@@ -376,13 +459,9 @@ mod tests {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(!response.headers().contains_key(header::LAST_MODIFIED));
-    let (comment_version, artifact_version) =
-      asset_versions(&features).expect("asset versions are available");
-    let icon_script = artifact_icon_script(&features).expect("the artifact icons are available");
-    assert_eq!(
-      response_body(response).await,
-      inject_artifact_ui(source, "S", &comment_version, &artifact_version, &icon_script, None)
-    );
+    let body = response_body(response).await;
+    assert!(body.starts_with("<html><body><h1>Plan</h1>"));
+    assert!(body.contains("features/artifacts/artifact-comments-install.js"));
   }
 
   #[tokio::test]
@@ -409,12 +488,17 @@ mod tests {
       nonces.push(nonce);
     }
     assert_ne!(nonces[0], nonces[1]);
+    // The isolated view runs no script of the server's, so the card stays the plain link.
+    let isolated =
+      invoke(&features, &route_path(&page), "/?scripts=isolated").await.expect("answers").unwrap();
+    assert_eq!(policy_of(&isolated), ISOLATED_POLICY);
+    assert!(!response_body(isolated).await.contains("<script"));
 
     let plain = home.path().join("sessions/S/artifacts/waiting_b.html");
     write_page(&plain, r#"<body><p><a href="/?session=S#draft-d1">x</a></p></body>"#);
     let response =
       invoke(&features, &route_path(&plain), "/").await.expect("the view answers").unwrap();
-    assert!(!response.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    assert!(!policy_of(&response).contains("frame-src"));
   }
 
   #[tokio::test]

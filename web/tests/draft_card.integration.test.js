@@ -19,16 +19,18 @@ const {pointerClick} = require('./lib/hit_test');
 const {until} = require('./session_page_fixture');
 
 const WEB_DIR = path.join(__dirname, '..');
-const POLICY_SOURCE = path.join(
-    WEB_DIR, '..', 'rust', 'crates', 'features', 'artifacts', 'src', 'draft_card_page.rs');
+const RUST_DIR = path.join(WEB_DIR, '..', 'rust', 'crates', 'features', 'artifacts', 'src');
 const BODY = '<@U1> could you look at <#C2>? ' + 'The message goes on for a while. '.repeat(8);
 const LINK = '<p id="link"><a class="draft-card" href="/?session=s#draft-d1">The draft card</a></p>';
 
-// The policy of a card page, as draft_card_page.rs writes it.
+// The policy of a card page: the view's policy of view_policy.rs, without the math sources that no page here uses, and
+// the card's directives of draft_card_page.rs.
 function policy(nonce) {
-  const source = fs.readFileSync(POLICY_SOURCE, 'utf8');
-  const literal = source.match(/let policy = format!\(\s*"([\s\S]*?)",\s*self\.nonce/)[1];
-  return literal.replace(/\\\n\s*/g, '').replace('{}', nonce);
+  const literal = (file, pattern) => fs.readFileSync(path.join(RUST_DIR, file), 'utf8').match(pattern)[1]
+      .replace(/\\\n\s*/g, '');
+  const base = literal('view_policy.rs', /let base = format!\(\s*"([\s\S]*?)",/);
+  const extra = literal('draft_card_page.rs', /CARD_DIRECTIVES: &str =\s*"([\s\S]*?)";/);
+  return `${base.replace('{nonce}', nonce).replace('{}', '')}; ${extra}`;
 }
 
 function view(draft) {

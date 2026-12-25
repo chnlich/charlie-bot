@@ -9,6 +9,7 @@ mod fold;
 pub mod fork_options;
 mod page_assembly;
 mod parser;
+pub mod script_policy;
 
 pub use comment::comment_close;
 pub use elements::{BLOCK_TAGS, VOID_TAGS};

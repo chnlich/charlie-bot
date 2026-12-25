@@ -146,6 +146,8 @@
     frame.id = 'side-pane-frame';
     frame.addEventListener('load', () => {
       if (!pane || pane.frame !== frame) return;
+      // A file the server isolates has no origin: it renders, and the pane cannot read it.
+      if (frame.contentDocument === null) return;
       const win = frame.contentWindow;
       // The chat page refuses to run in this frame and blanks it (index.html), so there is nothing to show.
       if (win.location.href === 'about:blank') {

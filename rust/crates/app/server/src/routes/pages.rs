@@ -249,6 +249,7 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
   page_load::emit(&phases);
   match rendered {
     Ok(mut response) => {
+      responses::refuse_framing(&mut response);
       // The body answers a navigation without the preload header, so a cache keeps the page apart from the body-less
       // answer to a preload.
       response

@@ -134,6 +134,15 @@ fn quote_redirect_url(url: &str) -> String {
   utf8_percent_encode(url, &REDIRECT_QUOTE).to_string()
 }
 
+/// No document may frame this one. It goes on the pages that take the operator's actions and that the app frames
+/// nowhere, so that an artifact page cannot lay one under its own content to catch a click.
+pub fn refuse_framing(response: &mut Response) {
+  response.headers_mut().insert(
+    http::header::CONTENT_SECURITY_POLICY,
+    http::HeaderValue::from_static("frame-ancestors 'none'"),
+  );
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

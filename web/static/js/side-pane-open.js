@@ -29,7 +29,8 @@
   // The page `href` names when the pane can show it: a served artifact page, or a /diff address that names a repo.
   function sidePaneTarget(href) {
     const url = new URL(href, window.location.href);
-    if (url.origin !== window.location.origin) return null;
+    // The isolated view of a page has no origin of its own, so it opens in a tab.
+    if (url.origin !== window.location.origin || url.searchParams.get('scripts') === 'isolated') return null;
     if (ARTIFACT_PATH.test(url.pathname)) return {kind: 'artifact', url};
     if (url.pathname === '/diff' && url.searchParams.get('repo')) return {kind: 'diff', url};
     return null;

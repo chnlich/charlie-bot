@@ -18,6 +18,13 @@ pub(super) struct Vars {
 }
 
 impl Vars {
+  pub(super) fn inherit(&mut self, name: &str, value: &str) {
+    if !self.values.contains_key(name) {
+      self.values.insert(name.to_string(), vec![value.to_string()]);
+      self.exported.insert(name.to_string());
+    }
+  }
+
   /// Adds the values of `other`.
   pub(super) fn merge(&mut self, other: &Vars) {
     self.values.extend(other.values.clone());

@@ -7,13 +7,14 @@
 //!
 //! The guard reads the command the way the shell does, with the same helpers as `tmp_env`: wrappers are removed,
 //! `--` tails and nested shell texts are read as the commands they run, and `cd` moves the directory that relative
-//! paths resolve against. It also reads a script that the command writes and then starts, and follows a variable that
+//! paths resolve against. It also reads a local script that the command starts, and follows a variable that
 //! the text sets to a fixed value. A word that the text does not fix names no known path.
 //!
 //! A delete typed out in the command is refused anywhere below a temporary root. A delete that the guard reads through
-//! a variable or a written script is refused only when it starts at a shared folder, so an agent's own folder below one
+//! a variable or a shell script is refused only when it starts at a shared folder, so an agent's own folder below one
 //! stays free to clean up.
 
+mod disk;
 mod shared;
 #[cfg(test)]
 mod shared_tests;
@@ -22,6 +23,8 @@ mod written;
 
 use std::ops::ControlFlow;
 
+use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::ssh::SSH_PROGRAM;
 
 use self::shared::{Host, TMP_ROOTS};
@@ -105,13 +108,20 @@ struct Guard<'a, 'h> {
 }
 
 impl Guard<'_, '_> {
-  /// The folder that the first refused command of `text` deletes in. `scripted` marks the text of a written script.
+  /// The folder that the first refused command of `text` deletes in. `scripted` marks the text of a shell script.
   fn check_text(
     &mut self,
     text: &str,
-    shell: Shell,
+    mut shell: Shell,
     scripted: bool,
   ) -> Result<Option<String>, String> {
+    if text.contains('$')
+      && text.contains(CHARLIEBOT_HOME_ENV)
+      && !self.written.is_remote()
+      && let Some(profile) = self.host.profile()
+    {
+      shell.vars.inherit(CHARLIEBOT_HOME_ENV, profile);
+    }
     self.check_commands(shell_lexer::commands(text)?, shell, scripted)
   }
 
@@ -168,7 +178,12 @@ impl Guard<'_, '_> {
       let mut inner = if started.sourced { here.clone() } else { here.child() };
       inner.vars.merge(started.written_vars());
       inner.vars.set_env(&invocation.env, home);
-      let found = self.check_text(started.body(), inner, true);
+      let mut found = self.check_text(started.body(), inner, true);
+      // A script on disk may use syntax that the guard cannot read. It passes unread, as an
+      // unreadable file does; refusing it would block scripts that delete nothing.
+      if started.on_disk() {
+        found = Ok(found.unwrap_or(None));
+      }
       self.written.give_back(started);
       if let Some(path) = found? {
         return Ok(Some(path));
@@ -183,7 +198,12 @@ impl Guard<'_, '_> {
     if deleted.is_some() {
       return Ok(deleted);
     }
-    if let Some(index) = argv.iter().position(|arg| arg == "--")
+    // These programs take file operands after `--`. Reading them as commands would open ordinary
+    // source files as scripts during a search or diff.
+    if !matches!(
+      name,
+      GIT_PROGRAM | "ls" | "cat" | "rg" | "grep" | "head" | "tail" | "sed" | "wc" | "rm" | "find"
+    ) && let Some(index) = argv.iter().position(|arg| arg == "--")
       && index + 1 < argv.len()
     {
       let tail = Command {
@@ -246,7 +266,7 @@ impl Guard<'_, '_> {
       }
     }
     // The remote host holds none of the files written here.
-    let local = std::mem::take(&mut self.written);
+    let local = std::mem::replace(&mut self.written, Written::remote());
     let mut found = self.check_commands(commands, Shell::at(HOME_DIR), scripted);
     if let (Ok(None), Some(script)) = (&found, stdin.filter(|_| !stdin_attached)) {
       found = self.check_text(script, Shell::at(HOME_DIR), scripted);
@@ -349,8 +369,9 @@ impl Guard<'_, '_> {
       if typed && under_tmp(&path) {
         return Some(path);
       }
-      let start = start_folder(&self.host.absolute(&path));
-      self.host.is_shared(&start).then_some(start)
+      let path = self.host.absolute(&path);
+      let start = start_folder(&path);
+      self.host.is_shared(&start, &path).then_some(start)
     })
   }
 }

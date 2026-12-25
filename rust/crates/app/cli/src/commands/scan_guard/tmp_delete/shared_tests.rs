@@ -114,3 +114,80 @@ fn a_host_without_roots_keeps_the_fixed_folders() {
   assert!(refusal_on(&bare(), RECORDED, "/home/user").is_some());
   assert!(refusal_on(&bare(), "find /home/user/scripts -delete", "/home/user").is_none());
 }
+
+#[test]
+fn only_a_session_prefix_with_a_child_scopes_a_delete() {
+  for path in ["2b3c547b*/artifacts/*", "ABCDEF012*/file"] {
+    assert!(!refused(&format!("rm -rf ~/.profile/sessions/{path}")));
+  }
+  for path in ["*/artifacts", "2b3c547*/a", "2b3c547b*", "2b3c547z*/a", "2b3c547b**/a"] {
+    assert!(refused(&format!("rm -rf ~/.profile/sessions/{path}")));
+  }
+  assert!(refused("rm ~/.profile/logs/2b3c547b*/a"));
+}
+
+#[test]
+fn server_logs_are_shared() {
+  assert!(refused("rm $CHARLIEBOT_HOME/logs/server/*.log"));
+  assert!(refused("find ~/.profile/logs/server -mtime +1 -delete"));
+  assert!(refused("rm ~/.profile/logs/server/*.log"));
+  assert!(!refused("rm ~/.profile/logs/server/one.log"));
+  assert!(!refused("rm ~/.profile/logs/server/run/*.log"));
+}
+
+#[test]
+fn local_scripts_follow_shell_scope_and_written_content_wins() {
+  let dir = tempfile::tempdir().unwrap();
+  let cwd = dir.path().to_str().unwrap();
+  let check = |text: &str| refusal_on(&host(), text, cwd).is_some();
+  let script = dir.path().join("clean");
+  std::fs::write(&script, "#!/bin/sh\n./clean\nrm /tmp/*").unwrap();
+  for call in ["./clean", "bash clean", "source clean", ". clean", "sh < clean"] {
+    assert!(check(call), "{call}");
+  }
+  assert!(!check("git diff -- ./clean"));
+  assert!(!check("echo true > clean; bash clean"));
+  assert!(!check(&format!("ssh host bash {cwd}/clean")));
+  std::fs::write(&script, "rm $root/*").unwrap();
+  assert!(check("root=/tmp; source clean"));
+  assert!(!check("root=/tmp; bash clean"));
+  std::fs::write(&script, "#!/usr/bin/python\nrm /tmp/*").unwrap();
+  assert!(!check("./clean"));
+  std::fs::write(&script, "rm /tmp/private/*").unwrap();
+  assert!(!check("sh clean"));
+}
+
+#[test]
+fn only_a_script_on_disk_passes_when_the_guard_cannot_parse_it() {
+  let dir = tempfile::tempdir().unwrap();
+  let cwd = dir.path().to_str().unwrap();
+  std::fs::write(dir.path().join("broken"), "echo 'open").unwrap();
+  assert!(refusal_on(&host(), "bash broken", cwd).is_none());
+  assert!(refusal_on(&host(), "bash broken; rm /tmp/*", cwd).is_some());
+  let written = "cat > new <<'EOF'\necho 'open\nEOF\nbash new";
+  assert!(refusal_on(&host(), written, cwd).is_some());
+}
+
+#[test]
+fn unreadable_and_non_text_scripts_pass() {
+  use std::os::unix::fs::PermissionsExt;
+
+  let dir = tempfile::tempdir().unwrap();
+  let script = dir.path().join("clean");
+  let check = || refusal_on(&host(), "bash clean", dir.path().to_str().unwrap()).is_some();
+  assert!(!check());
+  for bytes in [b"rm /tmp/*\n\0", b"rm /tmp/*\n\xff"] {
+    std::fs::write(&script, bytes).unwrap();
+    assert!(!check());
+  }
+  let prefix = "rm /tmp/*\n#";
+  let text = prefix.to_owned() + &" ".repeat(256 * 1024 - prefix.len());
+  std::fs::write(&script, format!("{text} ")).unwrap();
+  assert!(!check());
+  std::fs::write(&script, text).unwrap();
+  assert!(check());
+  std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o000)).unwrap();
+  if std::fs::File::open(&script).is_err() {
+    assert!(!check());
+  }
+}

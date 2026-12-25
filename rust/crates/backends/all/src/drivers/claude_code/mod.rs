@@ -9,6 +9,7 @@ pub mod claude_compaction;
 pub mod claude_config;
 mod claude_debug_log;
 pub mod claude_idle_backend;
+mod claude_idle_compacted;
 pub mod claude_idle_compaction;
 pub mod claude_idle_run;
 pub mod claude_idle_startup;

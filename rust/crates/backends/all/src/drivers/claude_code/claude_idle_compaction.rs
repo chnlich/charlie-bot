@@ -9,9 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::event_types;
 use charliebot_services::backend::IdleArmContext;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
@@ -22,6 +20,7 @@ use tokio::task::AbortHandle;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use super::claude_idle_compacted::compacted_after;
 use super::claude_idle_run::{
   BusyFn, IdleRunSpec, ReservationSlot, RunFn, busy_check, candidate_reservation, compaction_run,
   compaction_runner,
@@ -405,22 +404,9 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
       let current_cfg =
         inspect_features.config.get().context("loading config.yaml for idle Claude compaction")?;
       let (context_tokens, last_request_at) = inspect_context_state(&metadata)?;
-      let compacted_after_request = if let Some(last_request_at) = last_request_at {
-        let events = inspect_features.store.load_chat_events_shared_sync(&inspect_session_id)?;
-        let newest_compaction = events
-          .iter()
-          .rev()
-          .find(|event| {
-            event.get("type").and_then(CompactValue::as_str) == Some(event_types::CONTEXT_COMPACTED)
-              && event.get("timestamp").and_then(CompactValue::as_str).is_some()
-          })
-          .and_then(|event| event.get("timestamp"))
-          .and_then(CompactValue::as_str)
-          .map(UtcDateTime::parse)
-          .transpose()?;
-        newest_compaction.is_some_and(|timestamp| timestamp > last_request_at)
-      } else {
-        false
+      let compacted_after_request = match last_request_at {
+        Some(at) => compacted_after(&inspect_features.store, &inspect_session_id, at)?,
+        None => false,
       };
       let account_label = claude_metadata::account_of(&metadata);
       let default_dir = login_dirs::claude_config_dir()?;

@@ -44,7 +44,8 @@ touch "$CHARLIEBOT_RELEASES_DIR/$1/charliebot-server"
 // exists; `$STATE/locked` refuses it with the host release lock's text; `$STATE/server_lines` are appended to the
 // new server's log; `$STATE/capture_lines` are appended to the switch log, as the live capture stage's output is;
 // `$STATE/switch_rc` 7 completes the serving side and then exits 7, and `$STATE/loop_status`/`loop_pid` rewrite the
-// improve loops' state files as the new server's takeover would.
+// improve loops' state files as the new server's takeover would. `$STATE/refusal_log` is a switch that ends before the
+// new server serves: its text is the switch log and it exits 1, after `$STATE/refusal_sleep` seconds.
 const SWITCH: &str = r#"#!/usr/bin/env bash
 echo "switch $*" >> "$STATE/calls"
 echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
@@ -53,6 +54,10 @@ while [ -e "$STATE/hold" ]; do sleep 0.05; done
 stamp=$(date +%Y%m%d_%H%M%S)
 log="$CHARLIEBOT_LOG_DIR/switch_$stamp.log"
 echo "switch log: $log"
+if [ -e "$STATE/refusal_log" ] && cp "$STATE/refusal_log" "$log"; then
+  sleep "$(cat "$STATE/refusal_sleep" 2> /dev/null || echo 0)"
+  exit 1
+fi
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
 echo "SWITCH COMPLETE" >> "$log"
 [ ! -e "$STATE/capture_lines" ] || cat "$STATE/capture_lines" >> "$log"

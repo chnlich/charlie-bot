@@ -243,7 +243,7 @@ impl TaskExecutionAdapter {
     let run_id;
     {
       let lock_holder = self.features.store.control_lock_holder();
-      let guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock_after_tree_index()?.await?;
       lap_with("lock", lock_holder);
       let mut meta = self.features.store.load_task_meta(session_id).await?;
       let state = self.features.store.node_state(session_id)?;

@@ -790,7 +790,7 @@ async fn delegate_bound_round(
   };
   let caller = caller_identity.task_caller();
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
-  let guard = features.store.control_lock().await;
+  let guard = features.store.control_lock_after_tree_index()?.await?;
   if let Some(worker) =
     (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
   {
@@ -921,7 +921,7 @@ async fn delegate_task_tree(
   };
   features.store.runtime_gate(&create_request, &caller)?;
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
-  let guard = features.store.control_lock().await;
+  let guard = features.store.control_lock_after_tree_index()?.await?;
   let child = features
     .store
     .create_prepared_task_locked(&guard, create_request, caller, Default::default(), prepared)

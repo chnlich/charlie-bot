@@ -856,7 +856,8 @@ pub async fn set_status(
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error));
   }
   // The read, merge, validation and write run under the store's control lock, so no set merges onto a stale status.
-  let guard = features.store.control_lock().await;
+  // The index wait for the archived checks below runs before the lock, so a cold build holds no other writer.
+  let guard = features.store.control_lock_after_tree_index()?.await?;
   let meta = features
     .store
     .read_metadata_fresh(session_id)?

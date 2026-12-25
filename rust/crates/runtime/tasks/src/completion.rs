@@ -600,7 +600,7 @@ impl TaskCompletion {
       return Err(StoreError::forbidden("only a manager can archive another task"));
     }
     let inside_subtree = {
-      let guard = self.store().control_lock_after_tree_rebuild()?.await;
+      let guard = self.store().control_lock_after_tree_rebuild()?.await?;
       let inside = self.store().task_below_caller(&claims.session_id, session_id)?;
       guard.release().await?;
       inside
@@ -661,7 +661,7 @@ impl TaskCompletion {
     };
     let bindings = read_bindings()?;
     let (mut subtree, mut parent_id) = {
-      let guard = store.control_lock_after_tree_rebuild()?.await;
+      let guard = store.control_lock_after_tree_rebuild()?.await?;
       let meta = store.load_task_meta(session_id).await?;
       if store.task_state(session_id)? != "open" {
         guard.release().await?;
@@ -701,7 +701,7 @@ impl TaskCompletion {
     let mut report_created = false;
     let bindings = read_bindings()?;
     {
-      let guard = store.control_lock_after_tree_rebuild()?.await;
+      let guard = store.control_lock_after_tree_rebuild()?.await?;
       session_archive::checkpoint_locked(
         session_archive::point::ARCHIVE_IN_COMMIT,
         session_id,
@@ -870,7 +870,7 @@ impl TaskCompletion {
     let _ = store.list_run_records_sync(session_id)?;
     let close_event;
     {
-      let guard = store.control_lock().await;
+      let guard = store.control_lock_after_tree_index()?.await?;
       let meta = store.load_task_meta(session_id).await?;
       let declined = meta.profile != TaskProfile::Worker
         || store.task_state(session_id)? != "open"
@@ -972,7 +972,7 @@ impl TaskCompletion {
     let facts = self.store().load_all_facts(session_id)?;
     excluded_inputs.extend(midturn_delivery::delivered_input_ids(&facts, &run.id));
     let blockers = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       let meta = self.store().load_task_meta(session_id).await?;
       let excluded_runs = HashSet::from([run.id.clone()]);
       let mut blockers = self.completion_blockers(session_id, &excluded_runs, &excluded_inputs)?;
@@ -1079,7 +1079,7 @@ impl TaskCompletion {
     let succeeding_run_ids = (outcome == "archived").then(|| exclude_run_ids.clone());
     let succeeding = succeeding_run_ids.as_ref();
     let (meta, blockers) = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       let meta = self.store().load_task_meta(session_id).await?;
       let blockers = match stop {
         Some(stop) => {
@@ -1130,7 +1130,7 @@ impl TaskCompletion {
       None => CronBindings::default(),
     };
     let (fresh_meta, close_event, report, report_created) = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       if stop.is_some_and(StartupStop::is_cancelled) {
         return Ok(None);
       }
@@ -1327,7 +1327,7 @@ impl TaskCompletion {
       CallerIdentity::Agent { .. } => CronBindings::read(&self.features)?,
     };
     let (fresh_meta, close_event, report, report_created) = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       let state = self.store().task_state(session_id)?;
       if state != "open" {
         return Err(StoreError::conflict(vec![format!(
@@ -1416,7 +1416,7 @@ impl TaskCompletion {
     let _ = self.store().run_facts(session_id)?;
     let _ = self.store().list_run_records_sync(session_id)?;
     let (close_event, report, report_created, closed_event_id, stop_runs) = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       let fresh_meta = self.store().load_task_meta(session_id).await?;
       if let Some((status, replay)) = self.replay_close_request(session_id, request_id)? {
         if status == 202 {
@@ -1904,7 +1904,7 @@ impl TaskCompletion {
     let completing = outcome == SequenceCloseOutcome::Completed && !evidence.run_ids.is_empty();
     let pre_meta = self.store().load_task_meta(session_id).await?;
     let blockers = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       if self.store().task_state(session_id)? != "open" {
         return Err(StoreError::conflict(vec![format!("task {session_id} is no longer open")]));
       }
@@ -1927,7 +1927,7 @@ impl TaskCompletion {
       None => None,
     };
     let (fresh_meta, close_event, report, report_created) = {
-      let guard = self.store().control_lock().await;
+      let guard = self.store().control_lock_after_tree_index()?.await?;
       if let Some(replay) = self.replay_close_request(session_id, request_id)? {
         guard.release().await?;
         return Ok(replay);

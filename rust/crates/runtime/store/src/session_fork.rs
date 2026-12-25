@@ -150,7 +150,7 @@ impl Store {
     };
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
-    let guard = self.control_lock().await;
+    let guard = self.control_lock_after_tree_rebuild()?.await?;
     let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.restage_if_stale(prepared, &spec, &fresh, &waiting).await?;
@@ -183,9 +183,10 @@ impl Store {
     completed.push("validated the source");
     self.redeliver_subtree_close_reports(guard, &source.id, callbacks.redelivery).await?;
     completed.push("redelivered the subtree's undelivered close reports");
+    let children = self.child_ids(&source.id)?;
     let new_meta = self.commit_history_spawn(prepared).await?;
     completed.push("published the new node");
-    self.move_source_children(&source.id, &new_meta.id).await?;
+    self.move_source_children(children, &new_meta.id).await?;
     completed.push("moved the source's child tasks");
     callbacks.places.move_places_locked(guard, &source.id, &new_meta.id).await?;
     completed.push("moved the source's listened places");
@@ -225,7 +226,6 @@ impl Store {
     source_id: &str,
     redelivery: &dyn CloseReportRedelivery,
   ) -> StoreResult<()> {
-    self.invalidate_tree_index();
     for descendant_id in self.descendant_ids(source_id)? {
       redelivery.redeliver_close_reports_locked(guard, &descendant_id).await?;
     }
@@ -233,9 +233,8 @@ impl Store {
   }
 
   /// `TaskTreeManager._move_source_children`: each direct child's decomposition edge points at the elone child.
-  async fn move_source_children(&self, source_id: &str, new_id: &str) -> StoreResult<()> {
-    self.invalidate_tree_index_session(source_id);
-    for child_id in self.child_ids(source_id)? {
+  async fn move_source_children(&self, children: Vec<String>, new_id: &str) -> StoreResult<()> {
+    for child_id in children {
       self
         .mutate_fresh(&child_id, false, true, |meta| {
           meta.task_parent_id = Some(new_id.to_string());

@@ -110,7 +110,7 @@ impl TaskExecutionAdapter {
     let repo_less_script;
     let mut decision;
     {
-      let guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock_after_tree_index()?.await?;
       meta = self.features.store.load_task_meta(session_id).await?;
       run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
         StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))

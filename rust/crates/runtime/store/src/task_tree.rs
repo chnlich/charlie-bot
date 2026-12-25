@@ -1639,7 +1639,11 @@ impl Store {
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
     let prepared = self.prepare_task_create(&request, &caller)?;
-    let guard = self.control_lock().await;
+    let guard = if request.task_parent_id.is_some() {
+      self.control_lock_after_tree_index()?.await?
+    } else {
+      self.control_lock().await
+    };
     let created =
       self.create_prepared_task_locked(&guard, request, caller, slot_values, prepared).await;
     guard.release().await?;
@@ -1948,7 +1952,11 @@ impl Store {
     let (index, tree_index_fields_changed, prompt_change_requested) =
       self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
     let _ = self.load_chat_events_shared_sync(session_id);
-    let guard = self.control_lock().await;
+    let guard = if index.is_some() {
+      self.control_lock_after_tree_index()?.await?
+    } else {
+      self.control_lock().await
+    };
     let index = if index.is_some() { Some(self.tree_index()?) } else { None };
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
       patch;

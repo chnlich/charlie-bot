@@ -10,13 +10,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use charliebot_core::env_switch;
 use charliebot_store::sidebar_state::TASK_TREE_ACTIVITY;
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value};
-
-/// Unset means on; `0` or `false` makes every reader run its own probe.
-const USE_SHARED_SIDEBAR_PROBES: &str = "USE_SHARED_SIDEBAR_PROBES";
 
 static FLIGHTS: LazyLock<Flights> = LazyLock::new(Flights::default);
 
@@ -44,8 +40,7 @@ struct Flights {
 pub(crate) struct FlightTiming {
   /// `true` when this call ran the probe as the flight's leader, `false` when it joined a flight another call
   /// led. A caller that joined a flight whose verdict it could not reuse probed again itself and still reports
-  /// `led: false`; its `waited` covers only the join. With `USE_SHARED_SIDEBAR_PROBES` off every call probes
-  /// alone and reports `led: true`.
+  /// `led: false`; its `waited` covers only the join.
   pub led: bool,
   /// Wall time the call waited on the flight's result. A leader waits none.
   pub waited: Duration,
@@ -133,12 +128,6 @@ pub(crate) fn shared(
   signature: &[Value],
   probe: impl FnOnce() -> StoreResult<Map<String, Value>>,
 ) -> SharedProbe {
-  if !env_switch::on_unless_off(USE_SHARED_SIDEBAR_PROBES) {
-    return SharedProbe {
-      result: probe(),
-      timing: FlightTiming { led: true, waited: Duration::ZERO },
-    };
-  }
   let inputs = Inputs {
     signature: signature.to_vec(),
     marks: charliebot_store::sidebar_state::mark_count(session_id),

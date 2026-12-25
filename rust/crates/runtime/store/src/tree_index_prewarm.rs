@@ -1,8 +1,6 @@
 //! The task-tree index's first build, started at the scheduler's start stage while startup goes
 //! on. Startup does not wait for it, and it does not wait for a request. A request that arrives
 //! during the build waits for this one and starts no second.
-//!
-//! The switch `USE_TREE_INDEX_PREWARM` turns it off; the first read of the index then builds it.
 
 use std::io;
 use std::sync::Arc;
@@ -10,21 +8,15 @@ use std::thread::Builder;
 #[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
 
-use charliebot_core::env_switch;
 use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::Store;
 #[cfg(debug_assertions)]
 use crate::{StoreError, StoreResult};
 
-const USE_TREE_INDEX_PREWARM: &str = "USE_TREE_INDEX_PREWARM";
-
 impl Store {
-  /// Build the index on a thread of its own, unless the switch is off.
+  /// Build the index on a thread of its own.
   pub fn spawn_tree_index_prewarm(self: &Arc<Self>) -> io::Result<()> {
-    if !env_switch::on_unless_off(USE_TREE_INDEX_PREWARM) {
-      return Ok(());
-    }
     let store = Arc::clone(self);
     Builder::new().name("task-tree-index-prewarm".to_string()).spawn(move || {
       if let Err(error) = store.tree_index() {
@@ -73,9 +65,6 @@ mod tests {
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::time::{Duration, Instant};
 
-  use charliebot_core::env_switch;
-
-  use super::USE_TREE_INDEX_PREWARM;
   use crate::StoreError;
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::{create_node, make_store};
@@ -98,7 +87,6 @@ mod tests {
     create_node(&store, "prewarm-root", None, TaskProfile::Manager).await;
     store.invalidate_tree_index();
     let builds_before = store.task_tree_index_build_count();
-    let enabled = env_switch::on_unless_off(USE_TREE_INDEX_PREWARM);
 
     // Hold the build's publish open so a reader can arrive while it still runs.
     let reached = Arc::new(AtomicBool::new(false));
@@ -112,10 +100,6 @@ mod tests {
       });
     }
     store.spawn_tree_index_prewarm().unwrap();
-    if !enabled {
-      assert!(!store.tree_index_flight.in_flight(), "the switch off spawns no build");
-      return;
-    }
     wait_until("the prewarm build to reach its publish", || reached.load(Ordering::Acquire));
     assert!(store.tree_index_flight.in_flight(), "the prewarm build runs without a request");
 
@@ -150,9 +134,6 @@ mod tests {
     create_node(&store, "prewarm-fail-root", None, TaskProfile::Manager).await;
     store.invalidate_tree_index();
     let builds_before = store.task_tree_index_build_count();
-    if !env_switch::on_unless_off(USE_TREE_INDEX_PREWARM) {
-      return;
-    }
 
     // The first build's publish fails; a later build succeeds.
     let started = Arc::new(AtomicBool::new(false));

@@ -9,13 +9,8 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use charliebot_core::env_switch;
-
 use crate::event_types::FileIdentity;
 use crate::lock::lock;
-
-/// Unset means on; `0` or `false` makes a status read wait for the load.
-const USE_UNLOCKED_READS_DURING_LOAD: &str = "USE_UNLOCKED_READS_DURING_LOAD";
 
 #[derive(Default)]
 pub(crate) struct LoadingMarks(Mutex<HashMap<String, FileIdentity>>);
@@ -40,9 +35,6 @@ impl LoadingMarks {
     session_id: &'a str,
     identity: Option<FileIdentity>,
   ) -> Option<LoadingMark<'a>> {
-    if !env_switch::on_unless_off(USE_UNLOCKED_READS_DURING_LOAD) {
-      return None;
-    }
     lock(&self.0, "loading marks mutex").insert(session_id.to_string(), identity?);
     Some(LoadingMark { marks: self, session_id })
   }

@@ -1,12 +1,13 @@
-//! The log line of one task-tree index rebuild: what invalidated the index, how long its walk took, how much of that each kind
-//! of path query took, how long the walking thread was off the CPU, how many sessions the walk
-//! read, and how many callers waited for the build while it ran. A walk that a stop request ends
+//! The log line of one task-tree index rebuild: what invalidated the index, how long its walk took, how much of that
+//! each kind of path query took, where the state-reading threads' time went, how long the host stalled on CPU, disk and memory
+//! meanwhile, how many sessions the walk read, and how many callers waited for the build while it ran. A walk that a stop request ends
 //! logs nothing.
 
 use std::time::{Duration, Instant};
 
+use charliebot_core::host_pressure::HostStall;
 use charliebot_core::logging::STORE_LOG_TARGET;
-use nix::time::{ClockId, clock_gettime};
+use charliebot_core::thread_usage::ThreadUsage;
 
 use crate::tree_index_flight_state::TreeIndexFlight;
 
@@ -23,32 +24,30 @@ pub(crate) struct WalkTimes {
   pub(crate) task_state: Duration,
   /// Archive inheritance and structural lines computed from the states in memory.
   pub(crate) archived: Duration,
+  /// What each state-reading thread spent. `task_state` is their wall time; these say on what.
+  pub(crate) state_threads: Vec<ThreadUsage>,
 }
 
 /// The start of one rebuild's walk, with the number of callers that had waited on the flight by then.
 pub(crate) struct RebuildTimer {
   started: Instant,
-  cpu_at_start: Duration,
+  stall_at_start: HostStall,
   waited_before: u64,
-}
-
-/// The CPU time the calling thread has used.
-fn thread_cpu_time() -> Duration {
-  clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).expect("Linux has a thread CPU clock").into()
 }
 
 impl RebuildTimer {
   pub(crate) fn start(flight: &TreeIndexFlight) -> Self {
     Self {
       started: Instant::now(),
-      cpu_at_start: thread_cpu_time(),
+      stall_at_start: HostStall::now(),
       waited_before: flight.callers_waited(),
     }
   }
 
   /// Logs the finished walk over `sessions` sessions, with the callers that waited on the flight
-  /// during it. It runs on the thread that started the timer, so `thread_wait_ms` is the walk's
-  /// leader time off the CPU, including time spent waiting for the parallel reads.
+  /// during it. The `state_` fields are sums over the reading threads, so they compare with
+  /// `task_state_ms` times `state_threads`. A `state_blocked_ms` that dominates with little disk read and no major
+  /// fault is lock waiting.
   pub(crate) fn finish(
     self,
     flight: &TreeIndexFlight,
@@ -58,7 +57,11 @@ impl RebuildTimer {
   ) {
     let waiters = flight.callers_waited() - self.waited_before;
     let elapsed = self.started.elapsed();
-    let thread_wait = elapsed.saturating_sub(thread_cpu_time() - self.cpu_at_start);
+    let stall = HostStall::now().since(&self.stall_at_start);
+    let mut state = ThreadUsage::default();
+    for &thread in &times.state_threads {
+      state += thread;
+    }
     let millis = |time: Duration| time.as_millis() as u64;
     tracing::info!(
       target: STORE_LOG_TARGET,
@@ -70,7 +73,15 @@ impl RebuildTimer {
       metadata_ms = millis(times.metadata),
       task_state_ms = millis(times.task_state),
       archived_ms = millis(times.archived),
-      thread_wait_ms = millis(thread_wait),
+      state_threads = times.state_threads.len(),
+      state_cpu_ms = millis(state.cpu),
+      state_run_queue_ms = millis(state.run_queue),
+      state_blocked_ms = millis(state.blocked()),
+      state_disk_read_kb = state.disk_read_bytes / 1024,
+      state_major_faults = state.major_faults,
+      host_cpu_stall_ms = stall.cpu.map(millis),
+      host_io_stall_ms = stall.io.map(millis),
+      host_memory_stall_ms = stall.memory.map(millis),
       waiters,
       "task_tree_index_rebuilt"
     );

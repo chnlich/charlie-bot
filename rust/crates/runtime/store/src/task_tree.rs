@@ -2641,10 +2641,12 @@ pub(crate) fn build_tree_index_until(
   };
   let states_started = Instant::now();
   let ids = index.metas.values().map(|meta| meta.id.as_str()).collect();
-  let Some(states) = crate::tree_index_states::read_until(store, ids, should_stop)? else {
+  let Some((states, threads)) = crate::tree_index_states::read_until(store, ids, should_stop)?
+  else {
     return Ok(None);
   };
   times.task_state = states_started.elapsed();
+  times.state_threads = threads;
 
   // Resolve each ancestor once, using the same state that goes into its structural line.
   let archived_started = Instant::now();

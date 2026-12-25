@@ -24,6 +24,7 @@ pub mod headers;
 pub mod home;
 pub mod home_init;
 pub mod hooks;
+pub mod host_pressure;
 pub mod hostname;
 pub mod hot_reload;
 pub mod human_size;
@@ -79,6 +80,7 @@ pub mod tempdir;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod text_repr;
+pub mod thread_usage;
 pub mod timefmt;
 pub mod timeouts;
 pub mod tls;

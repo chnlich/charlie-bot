@@ -24,7 +24,7 @@ use std::sync::Arc;
 use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
 use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types;
-use charliebot_services::acp_usage::Usage;
+use charliebot_services::acp_usage::{InferenceUpdates, Usage};
 use charliebot_services::backend::Translate;
 use charliebot_services::midturn_delivery::DeliveryState;
 use serde_json::{Value, json};
@@ -45,12 +45,12 @@ struct ToolCall {
 pub struct DevinDialect {
   tools: HashMap<String, ToolCall>,
   /// The signature of the latest `usage_update` counted or skipped: the second row of a pair repeats it.
-  last_usage: Option<[i64; 4]>,
+  updates: InferenceUpdates,
 }
 
 impl DevinDialect {
   pub fn new() -> Self {
-    Self { tools: HashMap::new(), last_usage: None }
+    Self { tools: HashMap::new(), updates: InferenceUpdates::default() }
   }
 }
 
@@ -59,7 +59,10 @@ impl AcpDialect for DevinDialect {
     match update.get("sessionUpdate").and_then(Value::as_str) {
       Some("tool_call") => Some(self.tool_call(update)),
       Some("tool_call_update") => Some(self.tool_update(update)),
-      Some("usage_update") => Some(self.usage_update(update)),
+      Some("usage_update") => Some(DialectOutput {
+        events: Vec::new(),
+        usage: self.updates.observe(update).unwrap_or_default(),
+      }),
       _ => None,
     }
   }
@@ -142,32 +145,6 @@ impl DevinDialect {
       })],
       usage: Usage::default(),
     }
-  }
-
-  /// The `usage_update` notification: one inference's counts, deduplicated against the previous `usage_update`.
-  fn usage_update(&mut self, update: &Value) -> DialectOutput {
-    let meta = update.get("_meta");
-    let count = |key: &str| {
-      meta
-        .and_then(|meta| meta.get(format!("cognition.ai/{key}")))
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-    };
-    let usage = Usage {
-      input: count("inputTokens"),
-      output: count("outputTokens"),
-      cache_read: count("cachedReadTokens"),
-      cache_creation: count("cachedWriteTokens"),
-    };
-    if usage.input == 0 && usage.output == 0 && usage.cache_read == 0 && usage.cache_creation == 0 {
-      return DialectOutput::default();
-    }
-    let signature = [usage.input, usage.output, usage.cache_read, usage.cache_creation];
-    if self.last_usage == Some(signature) {
-      return DialectOutput::default();
-    }
-    self.last_usage = Some(signature);
-    DialectOutput { events: Vec::new(), usage }
   }
 }
 

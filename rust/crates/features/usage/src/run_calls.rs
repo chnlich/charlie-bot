@@ -51,10 +51,10 @@ struct Call {
 
 /// The per-call records of a run, or `None` when the run's log holds no assistant usage. A split whose sums differ
 /// from the run's totals fails, naming the run and both sums.
-pub(crate) fn split_calls(
+pub(crate) fn split_calls<'a>(
   run: &RunFacts,
   objects: &[Value],
-  totals: &RunTotals,
+  totals: impl Into<Option<&'a RunTotals>>,
 ) -> anyhow::Result<Option<Vec<StoredRecord>>> {
   let calls = messages(objects).with_context(|| format!("run {} does not split", run.run_id))?;
   if calls.is_empty() {
@@ -63,29 +63,35 @@ pub(crate) fn split_calls(
   let log = calls.iter().fold((0, 0, 0), |sums, call| {
     (sums.0 + call.input, sums.1 + call.cache_write, sums.2 + call.cache_read)
   });
-  let ledger = (totals.input, totals.cache_write, totals.cache_read);
-  if log != ledger {
-    bail!(
-      "run {} does not split: its messages sum to input {} / cache write {} / cache read {}, \
-       its results to {} / {} / {}",
-      run.run_id,
-      log.0,
-      log.1,
-      log.2,
-      ledger.0,
-      ledger.1,
-      ledger.2
-    );
-  }
   let streamed: i64 = calls.iter().map(|call| call.streamed_output).sum();
-  let remainder = totals.output - streamed;
-  if remainder < 0 {
-    bail!(
-      "run {}: its streamed output {streamed} exceeds the run's output {}",
-      run.run_id,
-      totals.output
-    );
-  }
+  // Without a result, output may only include the start of each message. Keep that lower bound.
+  let remainder = if let Some(totals) = totals.into() {
+    let ledger = (totals.input, totals.cache_write, totals.cache_read);
+    if log != ledger {
+      bail!(
+        "run {} does not split: its messages sum to input {} / cache write {} / cache read {}, \
+         its results to {} / {} / {}",
+        run.run_id,
+        log.0,
+        log.1,
+        log.2,
+        ledger.0,
+        ledger.1,
+        ledger.2
+      );
+    }
+    let remainder = totals.output - streamed;
+    if remainder < 0 {
+      bail!(
+        "run {}: its streamed output {streamed} exceeds the run's output {}",
+        run.run_id,
+        totals.output
+      );
+    }
+    remainder
+  } else {
+    0
+  };
   let count = calls.len() as i64;
   let share = remainder / count;
   let last_extra = remainder - share * count;

@@ -11,7 +11,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::model_id;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::usage::CLAUDE_CODE_SOURCE;
-use charliebot_store::run_records::STARTED_AT_FIELD;
+use charliebot_store::run_records::{ENDED_AT_FIELD, STARTED_AT_FIELD};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::{Map, Value, json};
@@ -22,8 +22,8 @@ use crate::ndjson;
 use crate::record_id::{CALL_PREFIX, RUN_PREFIX};
 use crate::run_calls::{self, RunFacts, RunTotals};
 use crate::run_fields::{
-  backend_source, result_objects, run_id, run_markers, run_metadata, run_session_ids, sorted_ids,
-  text_value, thread_row_model, usage_counts, usage_object,
+  backend_source, result_objects, run_id, run_markers, run_metadata, run_session_ids, session_text,
+  sorted_ids, text_value, thread_row_model, usage_counts, usage_object,
 };
 use crate::run_parts;
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
@@ -74,7 +74,7 @@ pub(crate) enum RunSplit {
   /// The log holds no API call: the row stays whole at 0 USD, and the report lists it.
   NoCalls,
   /// The row is not a split candidate: another source, a run whose sessions a native transcript holds (the page
-  /// does not count it), or a log with no result or with counts that are not integers.
+  /// does not count it), or a result with counts that are not integers.
   Other,
 }
 
@@ -113,24 +113,29 @@ pub(crate) fn claude_run_records(
     return Ok(RunSplit::KeptWhole);
   }
   let results = result_objects(objects)?;
-  if results.is_empty() {
-    return Ok(RunSplit::Other);
-  }
-  let (input, cache_write, cache_read, output) = summed_result_counts(&results)?;
+  let totals = if results.is_empty() {
+    if session_text(metadata, ENDED_AT_FIELD).is_none() {
+      return Ok(RunSplit::Other);
+    }
+    None
+  } else {
+    let (input, cache_write, cache_read, output) = summed_result_counts(&results)?;
+    let Some(totals) = whole_totals(input, cache_write, cache_read, output) else {
+      return Ok(RunSplit::Other);
+    };
+    Some(totals)
+  };
   let sessions = sorted_ids(&run_session_ids(objects, metadata)?);
   if sessions.is_empty() || any_native_session(keep.ledger, &sessions)? {
     return Ok(RunSplit::Other);
   }
-  let Some(totals) = whole_totals(input, cache_write, cache_read, output) else {
-    return Ok(RunSplit::Other);
-  };
   let facts = RunFacts {
     run_id: id,
     account: backend,
     started_at: text_value(metadata, STARTED_AT_FIELD)?,
     sessions,
   };
-  Ok(match run_calls::split_calls(&facts, objects, &totals)? {
+  Ok(match run_calls::split_calls(&facts, objects, totals.as_ref())? {
     Some(records) => RunSplit::Calls(records),
     None => RunSplit::NoCalls,
   })
@@ -205,7 +210,7 @@ pub(crate) fn claude_call_records(
 }
 
 /// Writes one run file's records. A whole `run:` row that the records replace is retired in the same savepoint as
-/// their writes, so its backup and its per-call rows commit or roll back together.
+/// their writes, so its backup and its replacement commit or roll back together.
 pub(crate) fn record_run_file(
   ledger: &mut UsageLedger,
   host: &str,
@@ -217,7 +222,7 @@ pub(crate) fn record_run_file(
 ) -> anyhow::Result<usize> {
   ledger.connection().execute_batch("SAVEPOINT retire_run")?;
   let result = (|| -> anyhow::Result<usize> {
-    if records.iter().any(|record| record.record_id.starts_with(CALL_PREFIX)) {
+    if !records.is_empty() {
       retire_whole_run(ledger.connection(), run_id(path)?, captured_at)?;
     }
     ledger.record_stored_file(host, path_text, sig, records, captured_at)
@@ -370,7 +375,7 @@ fn read_run(
   claude_run_records(keep, &path, &objects, &metadata, account, config, registry)
 }
 
-/// Puts back every run row the backup holds: the run's `call:` rows and their sessions go, the `run:` row and its
+/// Puts back every run row the backup holds: the replacement rows and their sessions go, the `run:` row and its
 /// sessions return from the backup, and the backup row goes. The restore runs in one transaction. With no backup it
 /// changes nothing. Returns the number of runs restored.
 pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
@@ -388,6 +393,9 @@ pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
   let restored = (|| -> anyhow::Result<()> {
     for (run, usage_json, fallback_json) in &backups {
       let prefix = format!("{CALL_PREFIX}{run}/");
+      let whole = format!("{RUN_PREFIX}{run}");
+      conn.execute("DELETE FROM usage WHERE record_id = ?", [&whole])?;
+      conn.execute("DELETE FROM fallback_sessions WHERE record_id = ?", [&whole])?;
       let calls = {
         let mut statement = conn
           .prepare("SELECT record_id FROM usage WHERE substr(record_id, 1, length(?1)) = ?1")?;
@@ -404,11 +412,10 @@ pub fn restore_runs(ledger: &UsageLedger) -> anyhow::Result<usize> {
       insert_usage_row(conn, &usage)?;
       let sessions: Vec<String> = serde_json::from_str(fallback_json)
         .with_context(|| format!("backup of run {run} has no session list"))?;
-      let record_id = format!("{RUN_PREFIX}{run}");
       for session in &sessions {
         conn.execute(
           "INSERT OR IGNORE INTO fallback_sessions (record_id, session) VALUES (?, ?)",
-          params![record_id, session],
+          params![whole, session],
         )?;
       }
       conn.execute("DELETE FROM run_row_backup WHERE run_id = ?", [run])?;

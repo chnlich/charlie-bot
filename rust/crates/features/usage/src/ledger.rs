@@ -17,7 +17,7 @@ use crate::cache_write_1h_column;
 use crate::calendar::{self, Week};
 use crate::count::Count;
 use crate::list_usd::{self, WindowUsd};
-use crate::record_id::RUN_PREFIX;
+use crate::record_id::{CALL_PREFIX, RUN_PREFIX};
 use crate::sql;
 
 const LOCK_WAIT_SECONDS: u64 = 30;
@@ -348,7 +348,7 @@ impl UsageLedger {
 
   pub(crate) fn run_origins(&self, host: &str) -> anyhow::Result<HashSet<String>> {
     let mut statement = self.conn.prepare(&format!(
-      "SELECT origin FROM usage WHERE host = ? AND record_id LIKE '{RUN_PREFIX}%'"
+      "SELECT DISTINCT origin FROM usage WHERE host = ? AND (record_id LIKE '{RUN_PREFIX}%' OR record_id LIKE '{CALL_PREFIX}%')"
     ))?;
     let rows = statement.query_map([host], |row| row.get(0))?;
     rows.collect::<rusqlite::Result<_>>().map_err(Into::into)

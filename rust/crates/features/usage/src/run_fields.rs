@@ -26,13 +26,14 @@ use crate::count::Count;
 pub(crate) const CHARLIE_BOT_SOURCE: &str = "charlie-bot";
 
 /// Markers for result events, session identifiers and ACP responses that can contribute to a run record.
-pub(crate) fn run_markers() -> [String; 6] {
+pub(crate) fn run_markers() -> [String; 7] {
   [
     "\"type\": \"result\"".to_string(),
     "\"type\":\"result\"".to_string(),
     format!("\"{CODEX_TURN_COMPLETED}\""),
     "\"session_id\"".to_string(),
     "\"id\"".to_string(),
+    "\"usage_update\"".to_string(),
     format!("\"{CODEX_THREAD_STARTED}\""),
   ]
 }

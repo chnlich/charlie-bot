@@ -387,6 +387,9 @@ pub enum FetchOutcome {
 /// per call by the usage capture.
 pub const CLAUDE_CODE_SOURCE: &str = "Claude Code";
 
+/// The source that reports each inference twice in ACP updates.
+pub const DEVIN_SOURCE: &str = "Devin";
+
 /// The 1-hour part of one message's cache writes, from its `cache_creation` split. A message with no cache write has no
 /// 1-hour part, so the result is `Some(0)`. A message that writes gives `None` when it carries no split. A split whose
 /// 5-minute and 1-hour parts do not add up to `cache_write` fails, naming `record_id`.

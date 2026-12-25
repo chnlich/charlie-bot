@@ -16,7 +16,7 @@ use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_logs::{self, RAW_LOG_NAME};
 use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
 
-use crate::capture::host_name;
+use crate::capture::{host_name, run_signature};
 use crate::ledger::{UsageLedger, default_ledger_path};
 
 /// The run entries the removal never takes: the record the guards read, and the conclusion that stays after the files go.
@@ -102,11 +102,7 @@ fn is_usage_captured(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow
     .ok_or_else(|| anyhow::anyhow!("path is not valid UTF-8: {}", plain_raw_log.display()))?;
   let stat = file_signature(&metadata);
   let state = ledger.captured_sig(host, key)?;
-  let current = state.as_deref();
-  Ok(
-    current == Some(stat.as_str())
-      || current.and_then(|sig| sig.strip_prefix("p2:")) == Some(stat.as_str()),
-  )
+  Ok(state == Some(run_signature(&stat)))
 }
 
 #[cfg(test)]
@@ -121,7 +117,7 @@ mod tests {
   use charliebot_services::session_path_removal::{RemovalGuard, SessionPathRemoval};
 
   use super::{remove_run_entry, remove_session_path};
-  use crate::capture::host_name;
+  use crate::capture::{host_name, run_signature};
   use crate::ledger::{UsageLedger, default_ledger_path};
 
   const HOST: &str = "test-host";
@@ -181,7 +177,7 @@ mod tests {
       .record_stored_file(
         host,
         raw_log.to_str().unwrap(),
-        &format!("p2:{stat}"),
+        &run_signature(&stat),
         &[],
         "2026-08-02T00:00:00Z",
       )

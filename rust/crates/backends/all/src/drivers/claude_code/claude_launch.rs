@@ -57,8 +57,8 @@ pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
   }
 }
 
-/// The SessionStart hook that restores a session's context after compaction: the memo sentence and the skills the
-/// session read.
+/// The SessionStart hook that restores a session's context after compaction: the skills the session read, and the memo
+/// sentence in a manager session.
 pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> {
   let session = shell_word::quoted_if_needed(session_id);
   let hooks: Vec<Value> = (1..=COMPACTION_CONTEXT_SLOTS)

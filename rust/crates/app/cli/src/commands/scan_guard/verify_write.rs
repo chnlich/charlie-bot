@@ -69,7 +69,10 @@ fn check(event: &Value, home: &Path, token: &str) -> Result<Option<String>, Stri
 /// cannot place is refused, so the boundary fails closed.
 fn judge(text: &str, dir: Option<&str>, roots: &Roots) -> Option<String> {
   let Some(path) = resolve(text, dir, roots) else {
-    return Some(file_refusal(text));
+    return Some(format!(
+      "scan-guard cannot read the path of this write target ({text}), so it refuses the write. Give a literal path in \
+       a place this verify run may write, for example under /tmp."
+    ));
   };
   let resolved = realpath(Path::new(&path));
   let allowed = paths::is_within(&resolved, &realpath(Path::new("/tmp")))
@@ -236,6 +239,17 @@ mod tests {
     ] {
       fixture.refused(&Fixture::bash(&command));
     }
+  }
+
+  #[test]
+  fn an_unreadable_target_asks_for_a_literal_path_and_a_forbidden_one_names_the_boundary() {
+    let fixture = Fixture::verify();
+    let unreadable = fixture.refused(&Fixture::bash("echo x > \"$OUT/x\""));
+    assert!(unreadable.contains("cannot read the path"), "{unreadable}");
+    let forbidden =
+      fixture.refused(&Fixture::bash(&format!("echo x > {}/x", fixture.outside.display())));
+    assert!(forbidden.contains("blocked target: "), "{forbidden}");
+    fixture.allowed(&Fixture::bash("echo x > /tmp/verify-scratch.txt"));
   }
 
   #[test]

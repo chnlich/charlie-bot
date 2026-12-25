@@ -67,8 +67,9 @@
 #
 # Stop conditions and their sources:
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
-#     3 (the busy-disk refusal above excepted), a caller refusal, a failed checkout or install, or a Rollback-step
-#     trailer in live..target (the refusal names the commit and the required step);
+#     3 (the busy-disk refusal above excepted), a caller refusal, a failed checkout or install, or a commit in
+#     live..target with a message line that starts `Rollback-step: ` (the refusal names the commit and the required
+#     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
 #     taken over before it exits 0 or 8. Exits 5 and 6 are also 4: the new release serves and a check failed.
@@ -310,7 +311,7 @@ read_failed() {
 select_target() {
   TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
   ROLLBACK=""
-  local live green sha commits changes paths subject commit trailers excluded
+  local live green sha commits changes paths subject commit messages excluded
   local -A EXCLUDED=()
   if [ "$DRY_RUN" = 0 ]; then
     git -C "$RUNTIME" fetch --quiet origin || { read_failed "git fetch origin"; return; }
@@ -350,9 +351,15 @@ select_target() {
       paths=$(git -C "$RUNTIME" diff --name-only --no-renames "$commit^" "$commit" -- "${SHIPPED[@]}") \
         || { read_failed "git diff $commit"; return; }
       [ -n "$paths" ] || continue
-      trailers=$(git -C "$RUNTIME" log --format='%H %(trailers:key=Rollback-step,valueonly,unfold)' "$live..$sha") \
+      # The whole body, not git's trailers: a squash merge puts more paragraphs after the step.
+      messages=$(git -C "$RUNTIME" log --format='%x01%H%n%B' "$live..$sha") \
         || { read_failed "git log Rollback-step"; return; }
-      ROLLBACK=$(grep -m1 -E '^[[:xdigit:]]+ [^[:space:]]' <<< "$trailers")
+      ROLLBACK=$(awk '
+        step && /^[ \t]+[^ \t]/ { sub(/^[ \t]+/, " "); step = step $0; next }  # a wrapped step
+        step { exit }
+        /^\001/ { commit = substr($0, 2) }
+        /^Rollback-step: / { step = commit " " substr($0, 16) }
+        END { if (step) print step }' <<< "$messages")
       TARGET=$sha
       return
     done <<< "$changes"
@@ -535,7 +542,8 @@ new_server_pids() { ss -Hltnp "sport = :$PORT" 2> /dev/null | grep -o 'pid=[0-9]
 loops_snapshot() {
   local state rel sid lid status lock
   [ -d "$HOME_DIR/sessions" ] || return 0
-  find "$HOME_DIR/sessions" -mindepth 4 -maxdepth 4 -name state.json -path '*/loops/*' 2> /dev/null | sort \
+  # A glob through the literal `loops` opens no other directory of a session; `find` opened them all.
+  printf '%s\n' "$HOME_DIR"/sessions/*/loops/*/state.json | sort \
     | while IFS= read -r state; do
       rel=${state#"$HOME_DIR/sessions/"}
       sid=${rel%%/*}

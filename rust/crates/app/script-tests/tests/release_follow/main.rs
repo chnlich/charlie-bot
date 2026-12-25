@@ -14,6 +14,8 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use nix::errno::Errno;
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 use world::{World, until};
 
 const PASSED: &str = "post-switch checks passed";
@@ -563,12 +565,23 @@ fn a_reduced_release_needs_an_install() {
 #[test]
 fn rollback_step_on_an_intermediate_commit_refuses_the_switch() {
   let mut world = World::new();
-  let step = world.land("fix(x): records\n\nRollback-step: restore records", "rust/a.rs");
+  // The form a squash merge leaves: more paragraphs follow the step, so git reads no trailer.
+  let step = world.land(
+    "fix(x): records\n\nRollback-step: restore records\n\n\u{1f916} Generated with a tool\n\n* fix(x): records",
+    "rust/a.rs",
+  );
   world.land_green("fix(x): two", "rust/b.rs");
   let (code, last) = world.start("f", &[]).end();
   assert_eq!(code, 3, "{last}");
   assert!(last.contains(&step) && last.contains("restore records"), "{last}");
   assert!(world.switches().is_empty());
+
+  let mut world = World::new();
+  world.land_green("fix(x): one\n\nThe follower reads the `Rollback-step: ` line.", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
 }
 
 #[ignore = "integration"]
@@ -771,9 +784,24 @@ fn improve_loops_after_a_switch() {
   loop_state(&world, "sess1", "loop1", "running", 111);
   world.land_green("fix(x): one", "rust/a.rs");
   world.set("loop_status", "interrupted");
+  // The snapshot reads the loops alone: nothing under a session's `data` is opened.
+  let sessions = PathBuf::from(&world.env["CHARLIEBOT_HOME"]).join("sessions");
+  let opens = Inotify::init(InitFlags::IN_NONBLOCK).expect("inotify");
+  for sid in ["sess1", "sess2"] {
+    let data = sessions.join(sid).join("data");
+    fs::create_dir_all(data.join("runs/run1")).expect("the run directory");
+    for dir in [data.clone(), data.join("runs")] {
+      opens.add_watch(&dir, AddWatchFlags::IN_OPEN).expect("the watch");
+    }
+  }
   let (code, last) = world.start("f", &[]).end();
   assert_eq!(code, 4, "{last}");
   assert!(last.contains("loop1") && last.contains("sess1"), "{last}");
+  assert_eq!(
+    opens.read_events().map(|events| events.len()),
+    Err(Errno::EAGAIN),
+    "a `data` directory was opened"
+  );
 
   // A loop still running under the old server's pid is another process: exit 4.
   let mut world = World::new();

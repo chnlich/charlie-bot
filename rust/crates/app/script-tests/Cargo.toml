@@ -63,7 +63,7 @@ charliebot-backends = { workspace = true, features = ["test-support"] }
 charliebot-services.workspace = true
 charliebot-shell-harness.workspace = true
 chrono.workspace = true
-nix.workspace = true
+nix = { workspace = true, features = ["inotify"] }
 sha1.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true

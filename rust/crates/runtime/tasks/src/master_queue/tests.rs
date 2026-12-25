@@ -1205,3 +1205,102 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
   assert_eq!(finish_extras.get(NATIVE_BACKEND).and_then(Value::as_str), Some("fable"));
   assert!(claude_idle_compaction::IdleCompaction::shared().has_timer(&meta.id));
 }
+
+async fn check_turn_switch(initial: &str, recorded: Option<&str>, target: &str) {
+  use charliebot_agents::model_pool;
+  use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
+
+  use crate::spawner_backends::{current_turn_backend_model, session_current_member};
+
+  let root = tempfile::tempdir().unwrap();
+  let account = root.path().join("account");
+  let features = pool_features(root.path(), &pool_config(&account, &format!("[{POOL_MEMBER}]")));
+  let cfg = features.config.get().unwrap();
+  let meta =
+    test_fixtures::manager_session(&features, "switch", initial, Some("acct-a"), CC_SESSION_ID)
+      .await;
+  if let Some(member) = recorded {
+    model_pool::set_current_member(&features, &meta.id, member).await.unwrap();
+  }
+  let store = &features.store;
+  let mut run = test_fixtures::run_record(&meta.id, "live", RunKind::ManagerTurn);
+  run.started_at = Some(UtcDateTime::now());
+  run.backend = Some(POOL_MEMBER.to_string());
+  run.model = Some("running-model".to_string());
+  let guard = store.control_lock().await;
+  let run = store.register_run_locked(&guard, &meta.id, run, None).await.unwrap();
+  drop(guard);
+  let mut switched = store.switch_backend(&meta.id, target).await.unwrap().unwrap();
+  assert_eq!(
+    current_turn_backend_model(&cfg, store, &switched).unwrap(),
+    (POOL_MEMBER.to_string(), run.model.clone())
+  );
+  assert_eq!(session_current_member(&cfg, store, &switched).unwrap(), POOL_MEMBER);
+
+  let guard = store.control_lock().await;
+  store
+    .record_finish_locked(&guard, &meta.id, &run.id, RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
+  drop(guard);
+  model_pool::start_turn(&features, &test_pool(), &cfg, &mut switched, UtcDateTime::now())
+    .await
+    .unwrap();
+  let next = store.require_session(&meta.id).await.unwrap();
+  if target == FABLE_POOL {
+    assert_eq!(model_pool::recorded_member_id(&next), Some(OTHER_POOL_MEMBER));
+  }
+  assert_eq!(session_current_member(&cfg, store, &next).unwrap(), OTHER_POOL_MEMBER);
+}
+
+#[tokio::test]
+async fn pool_switch_keeps_the_running_member_until_the_next_turn() {
+  check_turn_switch(OPUS_POOL, Some(POOL_MEMBER), FABLE_POOL).await;
+}
+
+#[tokio::test]
+async fn option_to_pool_switch_without_a_recorded_member() {
+  check_turn_switch(POOL_MEMBER, None, FABLE_POOL).await;
+}
+
+#[tokio::test]
+async fn option_to_pool_switch_ignores_an_earlier_pools_member() {
+  check_turn_switch(POOL_MEMBER, Some(OTHER_POOL_MEMBER), FABLE_POOL).await;
+}
+
+#[tokio::test]
+async fn pool_switch_before_the_process_launch_keeps_the_turns_member() {
+  use charliebot_agents::model_pool;
+
+  use crate::spawner_backends::session_current_member;
+
+  let root = tempfile::tempdir().unwrap();
+  let account = root.path().join("account");
+  let features = pool_features(root.path(), &pool_config(&account, &format!("[{POOL_MEMBER}]")));
+  let cfg = features.config.get().unwrap();
+  let meta =
+    test_fixtures::manager_session(&features, "switch", OPUS_POOL, Some("acct-a"), CC_SESSION_ID)
+      .await;
+  model_pool::set_current_member(&features, &meta.id, POOL_MEMBER).await.unwrap();
+  let store = &features.store;
+  let mut run = test_fixtures::run_record(&meta.id, "queued", RunKind::ManagerTurn);
+  run.backend = Some(POOL_MEMBER.to_string());
+  run.model = Some("running-model".to_string());
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &meta.id, run, None).await.unwrap();
+  drop(guard);
+  let switched = store.switch_backend(&meta.id, FABLE_POOL).await.unwrap().unwrap();
+  store.record_launch(&meta.id, "queued", 424242, "12345").await.unwrap();
+
+  assert_eq!(session_current_member(&cfg, store, &switched).unwrap(), POOL_MEMBER);
+}
+
+#[tokio::test]
+async fn pool_to_option_switch_keeps_the_running_member() {
+  check_turn_switch(OPUS_POOL, Some(POOL_MEMBER), OTHER_POOL_MEMBER).await;
+}
+
+#[tokio::test]
+async fn option_to_pool_switch_ignores_a_member_outside_the_new_pool() {
+  check_turn_switch(POOL_MEMBER, Some(POOL_MEMBER), FABLE_POOL).await;
+}

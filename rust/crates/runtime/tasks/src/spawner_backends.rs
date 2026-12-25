@@ -204,8 +204,22 @@ pub(crate) fn failover_pool_id(
   }
 }
 
-/// Resolve a session's current backend and model. A pool session resolves to its recorded member; a model session
-/// resolves to its own id.
+/// Commands issued by a running turn follow its run record across a session backend switch.
+pub fn current_turn_backend_model(
+  cfg: &CharlieBotConfig,
+  store: &Store,
+  session_meta: &SessionMetadata,
+) -> anyhow::Result<(String, Option<String>)> {
+  if let Some(run) = store.run_at_backend_switch(session_meta)?
+    && let Some(id) = run.backend
+  {
+    let option = resolve_backend_option(cfg, &id, run.model.as_deref())?;
+    return Ok((option.id, Some(option.model)));
+  }
+  resolve_session_default_backend_model(cfg, session_meta)
+}
+
+/// Resolve the selection for a new launch. A pool must still list the recorded member.
 pub fn resolve_session_default_backend_model(
   cfg: &CharlieBotConfig,
   session_meta: &SessionMetadata,
@@ -265,11 +279,12 @@ pub fn class_selected_backend(
 /// backend when that backend is a concrete model.
 fn verify_exclusion(
   cfg: &CharlieBotConfig,
+  store: &Store,
   meta: &SessionMetadata,
   role: SubagentRole,
 ) -> anyhow::Result<Vec<String>> {
   match role.call_class() {
-    CallClass::Verify | CallClass::ColdRead => Ok(vec![session_current_member(cfg, meta)?]),
+    CallClass::Verify | CallClass::ColdRead => Ok(vec![session_current_member(cfg, store, meta)?]),
     _ => Ok(Vec::new()),
   }
 }
@@ -291,15 +306,16 @@ pub async fn switch_exclusions(
   }
   let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(Vec::new()) };
   let parent = store.require_session(parent_id).await?;
-  Ok(vec![session_current_member(cfg, &parent)?])
+  Ok(vec![session_current_member(cfg, store, &parent)?])
 }
 
-/// The backend id the session runs on now: its `pool_member` for a pool-id session, else its own backend.
+/// The option to exclude when checking the current turn.
 pub(crate) fn session_current_member(
   cfg: &CharlieBotConfig,
+  store: &Store,
   meta: &SessionMetadata,
 ) -> anyhow::Result<String> {
-  resolve_session_default_backend_model(cfg, meta).map(|(backend_id, _)| backend_id)
+  current_turn_backend_model(cfg, store, meta).map(|(backend_id, _)| backend_id)
 }
 
 /// Resolve a delegation's backend: the requested id, its call class's target, or the session's own default.
@@ -322,7 +338,7 @@ pub async fn resolve_requested_subagent_backend_model(
     StoreError::NotFound(_) => value_error(format!("session '{session_id}' not found")),
     error => anyhow::Error::new(error),
   })?;
-  let excluded = verify_exclusion(cfg, &meta, role)?;
+  let excluded = verify_exclusion(cfg, store, &meta, role)?;
   let selector = pool.selector(cfg);
   let backend_id = match requested_backend {
     Some("") => return Err(value_error("requested backend is required")),
@@ -355,7 +371,7 @@ pub async fn select_verify_backend(
   pool: &BackendPool,
 ) -> anyhow::Result<Option<(String, Option<String>, Vec<String>)>> {
   let meta = store.require_session(session_id).await?;
-  let (session_backend, session_model) = resolve_session_default_backend_model(cfg, &meta)?;
+  let (session_backend, session_model) = current_turn_backend_model(cfg, store, &meta)?;
   let selector = pool.selector(cfg);
   crate::review::select_checker_backend(
     cfg,
@@ -412,13 +428,18 @@ mod tests {
   fn a_pool_session_resolves_to_the_recorded_member() {
     let cfg = pool_config();
     let meta = pool_session();
+    let home = tempfile::tempdir().unwrap();
+    let hooks = std::sync::Arc::new(charliebot_services::RuntimeHooks::new());
+    let mut config = cfg.clone();
+    config.charliebot_home = home.path().to_path_buf();
+    let store = Store::new(config, hooks.metadata_slots(), hooks.store_hooks()).unwrap();
 
     assert_eq!(
       resolve_session_default_backend_model(&cfg, &meta).unwrap(),
       ("synthetic".to_string(), Some("model-1".to_string()))
     );
     assert_eq!(
-      session_current_member(&cfg, &meta).unwrap(),
+      session_current_member(&cfg, &store, &meta).unwrap(),
       "synthetic",
       "verify excludes the member the turn runs on"
     );

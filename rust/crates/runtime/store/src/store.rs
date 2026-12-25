@@ -1463,6 +1463,7 @@ impl Store {
   ) -> StoreResult<Option<SessionMetadata>> {
     self
       .mutate_fresh(session_id, false, true, |meta| {
+        self.record_run_at_backend_switch(meta)?;
         meta.backend = backend.to_string();
         Ok(true)
       })

@@ -2348,6 +2348,47 @@ async fn detail_of_a_running_worker_carries_the_same_live_fields_as_the_status_a
 }
 
 #[tokio::test]
+async fn a_checkpoint_settles_only_the_runs_it_records_as_ended() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let worker = queued_worker(&store).await;
+  let guard = store.control_lock().await;
+  for index in 0..64 {
+    let run_id = format!("r-done-{index}");
+    store
+      .register_run_locked(&guard, &worker.id, queued_run(&worker.id, &run_id), None)
+      .await
+      .unwrap();
+    store
+      .record_finish_locked(&guard, &worker.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .await
+      .unwrap();
+  }
+  store
+    .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-queued"), None)
+    .await
+    .unwrap();
+  drop(guard);
+  store.clear_chat_events_cache(&worker.id);
+  assert!(store.settled_run_ids(&worker.id, 65).is_empty(), "no checkpoint settles nothing");
+
+  // The registrations left a checkpoint of the first event. The status read writes one over the whole log.
+  let _ = std::fs::remove_file(store.fact_checkpoint_path(&worker.id));
+  store.status_task_state(&worker.id).unwrap();
+  let checkpoint =
+    std::fs::OpenOptions::new().write(true).open(store.fact_checkpoint_path(&worker.id)).unwrap();
+  checkpoint.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+  let settled = store.settled_run_ids(&worker.id, 65);
+  assert_eq!(settled.len(), 64);
+  assert!(!settled.contains("r-queued"));
+  assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "waiting");
+
+  // A log that the checkpoint no longer covers takes its answer away.
+  std::fs::write(store.chat_events_path(&worker.id), "{}\n").unwrap();
+  assert!(store.settled_run_ids(&worker.id, 65).is_empty());
+}
+
+#[tokio::test]
 async fn run_with_ended_at_is_settled_without_reading_its_history() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());

@@ -291,10 +291,10 @@ the directory again before you edit it, since other sessions change it.
 - A new task first fires on its next occurrence after one full tick. `timezone` defaults to the instance zone; pin it
   for a local-time task.
 - A fire is skipped while earlier work of the task runs, while the host awaits login approval, or while the bound
-  session is archived; the record gives the reason. Before each fire the server runs `charliebot backend check` over the
-  profile's prompts, skills, scripts, improve kit, memory entries and the task's prompt files; a hit fails the fire and
-  posts each `file:line` to the bound session, and at server start the same sites go to each enabled task's bound
-  session.
+  session is archived; the record gives the reason. Before each fire the server runs the backend check over the
+  task's own prompt files (`prompt_file` and each step's `prompt_file`); a hit fails the fire and posts each
+  `file:line` to the bound session. At server start the profile's prompts, skills, scripts, improve kit and memory
+  entries are scanned once, and the matches go to each enabled task's bound session; scheduled runs continue.
 - `mode: master` sends the prompt to the bound session. Any other `prompt_file` task sends its name, and the session
   decides whether and when to run it with `charliebot delegate --bound-task <name>`. `steps` run in order, each after
   the previous exits 0, and report once. `handler` posts its result.

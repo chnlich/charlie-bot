@@ -658,9 +658,10 @@ async fn a_handler_fire_delivered_over_a_minute_late_names_its_delay_and_cause_i
   );
 }
 
-/// A hardcoded backend choice in the profile's machinery refuses every due fire, whatever the task's own prompt says.
+/// A hardcoded backend choice in the profile's machinery does not refuse a due fire whose own prompt file is clean:
+/// the fire's trigger input is queued and nothing is refused.
 #[tokio::test]
-async fn a_due_fire_is_refused_by_a_backend_literal_in_the_profile_machinery() {
+async fn a_due_fire_runs_despite_a_backend_literal_in_the_profile_machinery() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   std::fs::create_dir_all(home.path().join("scripts")).unwrap();
@@ -673,16 +674,18 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_the_profile_machinery() {
     fire_prompt_task_at_due_minute(home.path(), &tasks, "machinery-task", &prompt).await;
 
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
-  assert_eq!(task_slot(&meta, "machinery-task", LAST_RUN_STATUS), Some(json!("failed")));
-  let errors = posted_errors(&features, &session_id);
-  let expected =
-    format!("{}:2 model-id claude-opus-5-5", reported_path(&home.path().join("scripts/run.sh")));
-  assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+  assert_eq!(task_slot(&meta, "machinery-task", LAST_RUN_STATUS), Some(json!("delivered")));
+  assert!(posted_errors(&features, &session_id).iter().all(|error| !error.contains("hardcoded")));
+  let events = features.store.load_chat_events_sync(&session_id).unwrap();
+  assert!(
+    events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
 }
 
-/// A hardcoded backend choice in a memory entry refuses every due fire, as one in the profile's machinery does.
+/// A hardcoded backend choice in a memory entry does not refuse a due fire whose own prompt file is clean, as one in
+/// the profile's machinery does not.
 #[tokio::test]
-async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
+async fn a_due_fire_runs_despite_a_backend_literal_in_a_memory_entry() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
   let entry = home.path().join("memory/entries/integrations/gateway.md");
@@ -695,14 +698,135 @@ async fn a_due_fire_is_refused_by_a_backend_literal_in_a_memory_entry() {
     fire_prompt_task_at_due_minute(home.path(), &tasks, "memory-task", &prompt).await;
 
   let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
-  assert_eq!(task_slot(&meta, "memory-task", LAST_RUN_STATUS), Some(json!("failed")));
-  let errors = posted_errors(&features, &session_id);
-  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&entry));
-  assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+  assert_eq!(task_slot(&meta, "memory-task", LAST_RUN_STATUS), Some(json!("delivered")));
+  assert!(posted_errors(&features, &session_id).iter().all(|error| !error.contains("hardcoded")));
+  let events = features.store.load_chat_events_sync(&session_id).unwrap();
+  assert!(
+    events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
 }
 
-/// The server start reports a backend literal in the profile's machinery to the bound session of each enabled task,
-/// and posts nothing when the machinery is clean.
+/// A due fire of a handler task runs despite a hardcoded backend choice in the profile's machinery: the task names
+/// no prompt file, so the fire-time check has nothing to read.
+#[tokio::test]
+async fn a_due_fire_of_a_handler_task_runs_despite_a_machinery_literal() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  std::fs::create_dir_all(home.path().join("scripts")).unwrap();
+  std::fs::write(home.path().join("scripts/run.sh"), "echo start\nmodel=claude-opus-5-5\n")
+    .unwrap();
+  let task_path = write_task(
+    home.path(),
+    "literal-handler",
+    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 8, 0, 30).unwrap()).await.unwrap();
+  scheduler.wait_for_handlers().await;
+
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(&task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  assert_eq!(handler_results(&features, session_id), 1, "the handler fire ran");
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_slot(&meta, "literal-handler", LAST_RUN_STATUS), Some(json!("success")));
+}
+
+/// A hardcoded backend choice in a step's prompt file refuses that task's due fire: the task records failed, the
+/// bound session is told the file and line, and no step round starts.
+#[tokio::test]
+async fn a_due_fire_is_refused_by_a_backend_literal_in_a_step_prompt_file() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let node = manager(&features, "literal-steps-node").await.unwrap();
+  let step_prompt = home.path().join("literal-step.md");
+  std::fs::write(&step_prompt, task_spec_markdown("Review the diff on claude-opus-5-5.")).unwrap();
+  write_task(
+    home.path(),
+    "literal-steps",
+    &json!({
+      "cron": "* * * * *", "mode": "worker", "enabled": true, "timezone": "UTC",
+      "session_id": node.id,
+      "steps": [{"name": "work", "prompt_file": step_prompt.display().to_string()}],
+    }),
+  );
+
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(utc_at(1, 30)).await.unwrap();
+
+  let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+  assert_eq!(task_slot(&meta, "literal-steps", LAST_RUN_STATUS), Some(json!("failed")));
+  let errors = posted_errors(&features, &node.id);
+  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&step_prompt));
+  assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+  assert!(features.store.child_ids(&node.id).unwrap().is_empty(), "no step round started");
+}
+
+/// A hardcoded backend choice in one task's prompt file refuses only that task's fire: a second task whose own
+/// prompt file is clean runs at the same tick, even though the literal's file sits in the profile's prompts
+/// directory the server-start report scans.
+#[tokio::test]
+async fn a_backend_literal_in_one_tasks_prompt_file_refuses_only_that_fire() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let prompts = home.path().join("prompts");
+  std::fs::create_dir_all(&prompts).unwrap();
+  let literal = prompts.join("literal-task.md");
+  std::fs::write(&literal, "Review the diff on claude-opus-5-5.\n").unwrap();
+  let clean = home.path().join("clean-task.md");
+  std::fs::write(&clean, "Review the diff.\n").unwrap();
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  for (name, prompt) in [("literal-task", &literal), ("clean-task", &clean)] {
+    write_task(
+      home.path(),
+      name,
+      &json!({
+        "cron": "0 8 * * *", "mode": "master",
+        "prompt_file": prompt.display().to_string(), "enabled": false,
+      }),
+    );
+  }
+  scheduler.tick_at(due_clock()).await.unwrap();
+
+  // Both tasks bound while disabled; enable each and seed its last run so the next tick fires each once.
+  let mut bound = Vec::new();
+  for name in ["literal-task", "clean-task"] {
+    let path = home.path().join("config.d/cron.d").join(format!("{name}.yaml"));
+    let mut binding: Value =
+      serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let session_id = binding["session_id"].as_str().unwrap().to_string();
+    seed_task_slot(
+      &features,
+      &session_id,
+      name,
+      json!({LAST_SCHEDULED_RUN: "2026-01-01T03:00:00+00:00"}),
+    )
+    .await;
+    binding["enabled"] = json!(true);
+    std::fs::write(&path, crate::yaml::dump(&binding).unwrap()).unwrap();
+    bound.push((name, session_id));
+  }
+
+  scheduler.tick_at(due_clock()).await.unwrap();
+
+  let (literal_name, literal_session) = bound[0].clone();
+  let literal_meta = features.store.get_session(&literal_session).await.unwrap().unwrap();
+  assert_eq!(task_slot(&literal_meta, literal_name, LAST_RUN_STATUS), Some(json!("failed")));
+  let errors = posted_errors(&features, &literal_session);
+  let expected = format!("{}:1 model-id claude-opus-5-5", reported_path(&literal));
+  assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+
+  let (clean_name, clean_session) = bound[1].clone();
+  let clean_meta = features.store.get_session(&clean_session).await.unwrap().unwrap();
+  assert_eq!(task_slot(&clean_meta, clean_name, LAST_RUN_STATUS), Some(json!("delivered")));
+  let events = features.store.load_chat_events_sync(&clean_session).unwrap();
+  assert!(
+    events.iter().any(|event| event["type"].as_str() == Some(event_types::SCHEDULED_TRIGGER))
+  );
+}
+
+/// The server start reports a backend literal in the profile's machinery to the bound session of each enabled task
+/// as a choice to correct, and posts nothing when the machinery is clean.
 #[tokio::test]
 async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_session() {
   let (home, tasks) = feature_context();
@@ -732,7 +856,11 @@ async fn the_server_start_reports_a_machinery_literal_to_each_enabled_bound_sess
   let errors = posted_errors(&features, &session_id);
   let expected =
     format!("{}:1 model-id claude-opus-5-5", reported_path(&home.path().join("skills/guide.md")));
-  assert!(errors.iter().any(|error| error.contains(&expected)), "{errors:?}");
+  let report = errors
+    .iter()
+    .find(|error| error.contains(&expected))
+    .unwrap_or_else(|| panic!("the report names the site: {errors:?}"));
+  assert!(report.contains("scheduled runs continue"), "{report}");
 }
 
 /// The task names of a session's handler results, in the order the scheduler wrote them.

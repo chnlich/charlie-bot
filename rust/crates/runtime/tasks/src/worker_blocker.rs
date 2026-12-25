@@ -12,12 +12,18 @@ pub fn read_report(run_dir: &Path) -> anyhow::Result<Option<String>> {
   let Some(conclusion) = charliebot_store::run_conclusion::read_run_conclusion(run_dir)? else {
     return Ok(None);
   };
-  let Some(first_line) = conclusion.lines().next() else { return Ok(None) };
-  let Some(action) = declared_action(first_line) else { return Ok(None) };
+  Ok(declared_blocker(&conclusion).is_some().then_some(conclusion))
+}
+
+/// The action of the blocker that `conclusion` declares on its first line, followed by its other lines.
+pub fn declared_blocker(conclusion: &str) -> Option<&str> {
+  let first_line = conclusion.lines().next()?;
+  let action = declared_action(first_line)?;
   if action.chars().all(is_mark) {
-    return Ok(None);
+    return None;
   }
-  Ok(Some(conclusion))
+  // `action` is a slice of the first line, which starts the conclusion.
+  Some(&conclusion[action.as_ptr() as usize - conclusion.as_ptr() as usize..])
 }
 
 /// Whether `c` is a mark a damaged or marked-up declaration may hold around `BLOCKED:`: white space, the

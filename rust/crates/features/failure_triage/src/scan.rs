@@ -10,9 +10,11 @@ use charliebot_core::config::{CallClass, CharlieBotConfig};
 use futures_util::stream::StreamExt;
 use serde::Serialize;
 
-use crate::collect::{CollectedSignature, ScanOptions, collect, require_log_dir};
+use crate::blockers::{self, BlockedTask};
+use crate::collect::{Collection, ScanOptions, collect, require_log_dir};
 use crate::judge::{JudgeError, JudgeInput, JudgeRunner, Judgement, Verdict};
 use crate::lessons::{LESSONS_FILE_NAME, LessonIndex};
+use crate::row::CollectedSignature;
 use crate::signature::NoCauseShape;
 
 /// The fix scope of a no-cause record: its exit path must record the error text.
@@ -129,13 +131,46 @@ pub fn preflight(cfg: &CharlieBotConfig, log_dir: &Path) -> Result<()> {
 /// How many judge calls a scan keeps in flight. Three fills the light pool without stacking calls on one gateway.
 pub const JUDGE_CONCURRENCY: usize = 3;
 
+/// The cause rows of the blocked tasks, or the error of the grouping call. Fewer tasks than a cause needs make no call.
+async fn group_blockers(
+  blocked: &[BlockedTask],
+  judge: &dyn JudgeRunner,
+) -> (Vec<CollectedSignature>, Option<JudgeError>) {
+  if blocked.len() < blockers::TASKS_PER_CAUSE {
+    return (Vec::new(), None);
+  }
+  match judge.group(blockers::grouping_prompt(blocked)).await {
+    Ok(answer) => match blockers::cause_rows(blocked, &answer) {
+      Ok(rows) => (rows, None),
+      Err(error) => (Vec::new(), Some(error)),
+    },
+    Err(error) => (Vec::new(), Some(error)),
+  }
+}
+
+fn judge_text(group: &CollectedSignature) -> String {
+  if group.context.is_empty() {
+    return group.example_error.clone();
+  }
+  format!(
+    "{}
+{}",
+    group.example_error, group.context
+  )
+}
+
 /// One scan over the window. `judge` decides every signature that has a cause and no archived entry.
 pub async fn scan(options: &ScanOptions, judge: &dyn JudgeRunner) -> Result<Vec<ScanRow>> {
   let lessons_path = options.home.join(LESSONS_FILE_NAME);
   let lessons = LessonIndex::load(&lessons_path)
     .with_context(|| format!("loading the LESSONS entries for {}", lessons_path.display()))?;
-  let groups = collect(options)?;
+  let Collection { signatures: mut groups, blocked } = collect(options)?;
   let mut rows = Vec::with_capacity(groups.len());
+  let (causes, grouping_failed) = group_blockers(&blocked, judge).await;
+  groups.extend(causes);
+  if let Some(error) = grouping_failed {
+    rows.push(ScanRow::judge_failed(&blockers::grouping_failed_row(&blocked), &error));
+  }
   let mut judgeable = Vec::new();
   for group in groups {
     if let Some(heading) = lessons.archive_heading(&group.signature) {
@@ -147,7 +182,7 @@ pub async fn scan(options: &ScanOptions, judge: &dyn JudgeRunner) -> Result<Vec<
       let input = JudgeInput {
         signature: group.signature.clone(),
         kind: group.kind.clone(),
-        error_text: group.example_error.clone(),
+        error_text: judge_text(&group),
         candidates,
       };
       judgeable.push((group, input));
@@ -193,6 +228,7 @@ mod tests {
   struct JudgeScript {
     results: RefCell<HashMap<String, Result<Judgement, JudgeError>>>,
     calls: Cell<usize>,
+    grouping: Option<String>,
   }
 
   impl JudgeRunner for JudgeScript {
@@ -207,6 +243,16 @@ mod tests {
         .remove(&input.signature)
         .unwrap_or_else(|| Err(JudgeError::Call("no scripted result".to_string())));
       Box::pin(async move { result })
+    }
+
+    fn group<'a>(
+      &'a self,
+      _prompt: String,
+    ) -> Pin<Box<dyn Future<Output = Result<String, JudgeError>> + 'a>> {
+      let answer = self.grouping.clone();
+      Box::pin(
+        async move { answer.ok_or_else(|| JudgeError::Call("no scripted grouping".to_string())) },
+      )
     }
   }
 
@@ -320,6 +366,7 @@ mod tests {
         Ok(judgement(Verdict::KnownPattern, Some("2026-11-01 — synthetic scope guard"))),
       )])),
       calls: Cell::new(0),
+      grouping: None,
     };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -346,7 +393,8 @@ mod tests {
       &error_event("the previous round still runs: unit improve-ux.scope exists"),
       "",
     );
-    let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
+    let judge =
+      JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0), grouping: None };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].verdict, RowVerdict::KnownPattern);
@@ -378,6 +426,7 @@ mod tests {
         Ok(judgement(Verdict::RealBug, None)),
       )])),
       calls: Cell::new(0),
+      grouping: None,
     };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -407,7 +456,8 @@ mod tests {
       "2026-10-19T06:09:24Z ERROR codex_core::session: failed to load skill /home/synthetic/skills/a/SKILL.md: \
        missing YAML frontmatter delimited by ---\n",
     );
-    let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
+    let judge =
+      JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0), grouping: None };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     let signatures: Vec<&str> = rows.iter().map(|row| row.signature.as_str()).collect();
     assert!(
@@ -441,7 +491,8 @@ mod tests {
       "",
     );
     fixture.add_run("session", "run-d", 4, "synthetic", "", "");
-    let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
+    let judge =
+      JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0), grouping: None };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 4);
     assert_eq!(judge.calls.get(), 0);
@@ -459,7 +510,8 @@ mod tests {
       r#"[claude-code:unrecognized_model] {"model":"synthetic-model","query_source":"sdk"}"#;
     fixture.add_run("session", "run-a", 1, "synthetic", &error_event(notice), "");
     fixture.add_run("session", "run-b", 1, "synthetic", "", &format!("{notice}\n"));
-    let judge = JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0) };
+    let judge =
+      JudgeScript { results: RefCell::new(HashMap::new()), calls: Cell::new(0), grouping: None };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].verdict, RowVerdict::RealBug);
@@ -509,6 +561,7 @@ mod tests {
         ),
       ])),
       calls: Cell::new(0),
+      grouping: None,
     };
     let rows = scan(&fixture.options(), &judge).await.unwrap();
     assert_eq!(rows.len(), 4);

@@ -1,0 +1,271 @@
+//! The refused and failed tool calls of runs that ended well. Such a run hides them, so every later run meets the same
+//! obstacle. The calls group by their normalized message, and a group becomes a row when it occurs in
+//! [`CALL_RUNS_PER_DAY`] or more runs per 24 hours of window.
+//!
+//! A call is a tool result its log marks as an error. Each log is streamed line by line.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use anyhow::{Context, Result};
+use charliebot_core::event_types;
+use charliebot_store::run_logs;
+use jiff::Timestamp;
+use regex::{Captures, Regex};
+use serde_json::Value;
+
+use crate::example::anchor;
+use crate::row::{CollectedSignature, EXAMPLE_LIMIT, Source};
+use crate::signature::{MAX_CAUSE_CHARS, normalize};
+
+/// The runs per 24 hours of window that make a repeated call a row. A shorter window counts as 24 hours, so a row
+/// never stands on fewer runs than this.
+pub(crate) const CALL_RUNS_PER_DAY: i64 = 10;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
+/// The signature of the good runs whose named event log is missing, so their calls are not counted.
+const MISSING_LOG_SIGNATURE: &str = "call:missing-run-log";
+
+/// The wrapper that a backend puts before a hook's refusal.
+static REFUSAL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(?:<tool_use_error>|PreToolUse:\S+ hook error: |Tool rejected: )+")
+    .expect("the refusal-wrapper expression is valid")
+});
+static EXIT_LINE: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"^Exit code \d+$").expect("the exit-line expression is valid"));
+/// A line of command output that names a failure.
+static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"(?i)(error|exception|fatal)\b|\b(refused|denied|failed|not found|no such|cannot|unknown|invalid)\b")
+    .expect("the failure-line expression is valid")
+});
+/// The closing line of a Python traceback.
+static RAISED: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^[\w.]*(Error|Exception|Exit|Interrupt)\b")
+    .expect("the raised-line expression is valid")
+});
+static BACKTICKED: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"`[^`]*`").expect("the backtick expression is valid"));
+static BLOCKED_TARGET: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"blocked target: (.*)$").expect("the blocked-target expression is valid")
+});
+
+#[derive(Debug, Default)]
+struct CallGroup {
+  runs: BTreeSet<String>,
+  calls: usize,
+  /// The newest run of the group: its end, its event log and the id of its first such call.
+  newest: Option<(Timestamp, PathBuf, String)>,
+  examples: Vec<(Timestamp, String)>,
+}
+
+/// The calls of the good runs seen so far.
+#[derive(Debug, Default)]
+pub(crate) struct CallTally {
+  groups: BTreeMap<String, CallGroup>,
+  missing: Vec<(Timestamp, String)>,
+}
+
+impl CallTally {
+  /// Count the failed calls of one run that ended well. `log` is the event log its record names.
+  pub(crate) fn add_run(&mut self, run_id: &str, ended_at: Timestamp, log: &Path) -> Result<()> {
+    let Some(reader) = run_logs::open(log).with_context(|| format!("opening {}", log.display()))?
+    else {
+      self.missing.push((ended_at, run_id.to_string()));
+      return Ok(());
+    };
+    visit_lines(BufReader::new(reader), log, |line| {
+      if !line.contains("\"is_error\":true") && !line.contains("\"is_error\": true") {
+        return;
+      }
+      let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+      for (tool_use_id, text) in failed_results(&event) {
+        let Some(key) = message_key(&text) else { continue };
+        let group = self.groups.entry(key).or_default();
+        group.calls += 1;
+        if group.runs.insert(run_id.to_string()) {
+          group.examples.push((ended_at, run_id.to_string()));
+          if group.newest.as_ref().is_none_or(|newest| newest.0 < ended_at) {
+            group.newest = Some((ended_at, log.to_path_buf(), tool_use_id));
+          }
+        }
+      }
+    })
+  }
+
+  /// The rows of the window `since..until`.
+  pub(crate) fn into_signatures(
+    self,
+    since: Timestamp,
+    until: Timestamp,
+  ) -> Result<Vec<CollectedSignature>> {
+    let seconds = (until.as_second() - since.as_second()).max(DAY_SECONDS);
+    let mut rows = Vec::new();
+    for (key, group) in self.groups {
+      let runs = group.runs.len();
+      if (runs as i64) * DAY_SECONDS < CALL_RUNS_PER_DAY * seconds {
+        continue;
+      }
+      let call = match &group.newest {
+        Some((_, log, tool_use_id)) => command_context(log, tool_use_id)?,
+        None => None,
+      };
+      let mut row = CollectedSignature::new(format!("call:{key}"), Source::Call, "tool call");
+      row.count = runs;
+      row.example_error = anchor(&format!("{} calls in {runs} runs: {key}", group.calls));
+      row.context = call.unwrap_or_default();
+      row.cause_line = key;
+      row.examples = newest_first(group.examples);
+      rows.push(row);
+    }
+    if !self.missing.is_empty() {
+      let mut row =
+        CollectedSignature::new(MISSING_LOG_SIGNATURE.to_string(), Source::Call, "tool call");
+      row.count = self.missing.len();
+      row.cause_line = "a run record names an event log that is missing".to_string();
+      row.example_error = format!(
+        "{} runs that ended well name an event log that is missing; their failed calls are not counted",
+        row.count
+      );
+      row.examples = newest_first(self.missing);
+      rows.push(row);
+    }
+    Ok(rows)
+  }
+}
+
+fn newest_first(mut examples: Vec<(Timestamp, String)>) -> Vec<String> {
+  examples.sort_by(|left, right| right.cmp(left));
+  examples.into_iter().take(EXAMPLE_LIMIT).map(|(_, run)| run).collect()
+}
+
+/// Call `visit` with each line of a log, one line in memory at a time.
+fn visit_lines(mut reader: impl BufRead, path: &Path, mut visit: impl FnMut(&str)) -> Result<()> {
+  let mut bytes = Vec::new();
+  loop {
+    bytes.clear();
+    let read = reader
+      .read_until(b'\n', &mut bytes)
+      .with_context(|| format!("reading {}", path.display()))?;
+    if read == 0 {
+      return Ok(());
+    }
+    visit(&String::from_utf8_lossy(&bytes));
+  }
+}
+
+/// The blocks of one event: a top-level `tool_use` or `tool_result` event, or the blocks of a message.
+fn blocks(event: &Value) -> Vec<&Value> {
+  match event.pointer(event_types::MESSAGE_CONTENT_POINTER).and_then(Value::as_array) {
+    Some(blocks) => blocks.iter().collect(),
+    None => vec![event],
+  }
+}
+
+/// The id and text of each tool result of `event` that is marked as an error.
+fn failed_results(event: &Value) -> Vec<(String, String)> {
+  blocks(event)
+    .into_iter()
+    .filter(|block| {
+      block.get("type").and_then(Value::as_str) == Some(event_types::TOOL_RESULT)
+        && block.get(event_types::IS_ERROR).and_then(Value::as_bool) == Some(true)
+    })
+    .map(|block| {
+      let id = block.get(event_types::TOOL_USE_ID).and_then(Value::as_str).unwrap_or_default();
+      let text = match block.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(parts)) => parts
+          .iter()
+          .filter_map(|part| part.get("text").and_then(Value::as_str))
+          .collect::<Vec<_>>()
+          .join("\n"),
+        _ => String::new(),
+      };
+      (id.to_string(), text)
+    })
+    .collect()
+}
+
+/// Describe command features without sending arguments or message bodies to the judge.
+fn command_context(log: &Path, tool_use_id: &str) -> Result<Option<String>> {
+  if tool_use_id.is_empty() {
+    return Ok(None);
+  }
+  let Some(reader) = run_logs::open(log).with_context(|| format!("opening {}", log.display()))?
+  else {
+    return Ok(None);
+  };
+  let mut input = None;
+  visit_lines(BufReader::new(reader), log, |line| {
+    if input.is_some() || !line.contains(tool_use_id) {
+      return;
+    }
+    let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+    input = blocks(&event)
+      .into_iter()
+      .filter(|block| block.get("type").and_then(Value::as_str) == Some(event_types::TOOL_USE))
+      .filter(|block| {
+        ["id", event_types::TOOL_USE_ID]
+          .iter()
+          .any(|key| block.get(*key).and_then(Value::as_str) == Some(tool_use_id))
+      })
+      .find_map(|block| block.get("input"))
+      .and_then(|value| value.get(event_types::COMMAND)?.as_str())
+      .and_then(|command| {
+        if command.contains(".replace(") {
+          Some("The command calls .replace(), which can be a string operation.".to_string())
+        } else if command.contains("/tmp/") || command.contains("mktemp") {
+          Some("The command mentions a temporary path or mktemp.".to_string())
+        } else {
+          None
+        }
+      });
+  })?;
+  Ok(input)
+}
+
+/// The shape of a write guard's blocked target. A path built from a variable, a plain `/tmp` path and any other path
+/// are different faults, so each keeps its own group.
+fn target_shape(target: &str) -> &'static str {
+  if target.contains('$') || target.chars().any(char::is_control) {
+    "<variable path>"
+  } else if target.starts_with("/tmp/") {
+    "<tmp path>"
+  } else {
+    "<path>"
+  }
+}
+
+/// The line of a failed command's output that says why: a traceback's closing line, else the first line that names a
+/// failure, else the first line.
+fn command_cause<'a>(lines: &[&'a str]) -> Option<&'a str> {
+  let traceback = lines.iter().any(|line| line.starts_with("Traceback (most recent call last)"));
+  let raised = traceback.then(|| lines.iter().rev().find(|line| RAISED.is_match(line))).flatten();
+  raised
+    .or_else(|| lines.iter().find(|line| FAILURE_LINE.is_match(line)))
+    .or_else(|| lines.first())
+    .copied()
+}
+
+/// The normalized message that calls group by: the line that says why, after the backend's wrapper and the exit-code
+/// line, with quoted commands, paths, ids and numbers removed. `None` for a result that holds no message, such as a
+/// search that found nothing or a count of zero.
+pub(crate) fn message_key(text: &str) -> Option<String> {
+  let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+  let exit = lines.first().copied().filter(|line| EXIT_LINE.is_match(line));
+  if exit.is_some() {
+    lines.remove(0);
+  }
+  // A refusal or a tool's own error says why on its first line. A command's output can say it anywhere.
+  let line = if exit.is_some() { command_cause(&lines) } else { lines.first().copied() }?;
+  if !line.chars().any(char::is_alphabetic) {
+    return None;
+  }
+  let line = REFUSAL_WRAPPER.replace(line, "");
+  let line = BLOCKED_TARGET
+    .replace(&line, |found: &Captures<'_>| format!("blocked target: {}", target_shape(&found[1])));
+  let line = BACKTICKED.replace_all(&line, "<cmd>");
+  // `normalize` folds numbers, and the exit code names the failure, so the code is put back in front of it.
+  let head = exit.map_or_else(String::new, |exit| format!("{exit}: "));
+  Some(format!("{head}{}", normalize(&line)).chars().take(MAX_CAUSE_CHARS).collect())
+}

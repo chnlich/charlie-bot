@@ -1,0 +1,266 @@
+//! The repeats a scan finds without a failed run, on made-up data: refused calls, shared blockers and failing jobs.
+
+use std::fs::{self, OpenOptions};
+use std::future::Future;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use charliebot_failure_triage::{
+  CollectedSignature, JudgeError, JudgeInput, JudgeRunner, Judgement, RowVerdict, ScanOptions,
+  Source, Verdict, collect, scan,
+};
+use serde_json::{Value, json};
+
+struct Home {
+  root: tempfile::TempDir,
+}
+
+impl Home {
+  fn new() -> Home {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("home")).unwrap();
+    fs::create_dir_all(root.path().join("logs")).unwrap();
+    fs::write(root.path().join("home").join("LESSONS.md"), "# LESSONS\n").unwrap();
+    Home { root }
+  }
+
+  fn session(&self, session: &str) -> PathBuf {
+    self.root.path().join("home").join("sessions").join(session)
+  }
+
+  fn append(&self, path: &Path, line: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = OpenOptions::new().create(true).append(true).open(path).unwrap();
+    writeln!(file, "{line}").unwrap();
+  }
+
+  fn chat(&self, session: &str, event: Value) {
+    self.append(&self.session(session).join("data").join("chat_events.jsonl"), &event.to_string());
+  }
+
+  /// A run that ended well on 2026-11-10 with the given event log and report.
+  fn run(&self, session: &str, run: &str, events: &[Value], report: &str) {
+    let dir = self.session(session).join("data").join("runs").join(run);
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("events.jsonl");
+    for event in events {
+      self.append(&log, &event.to_string());
+    }
+    let mut record =
+      json!({"id": run, "kind": "work", "exit_code": 0, "ended_at": "2026-11-10T12:00:00Z"});
+    if !events.is_empty() {
+      record["events_ref"] = json!(log);
+    }
+    fs::write(dir.join("metadata.json"), record.to_string()).unwrap();
+    if !report.is_empty() {
+      fs::write(dir.join("report.md"), report).unwrap();
+    }
+  }
+
+  fn options(&self, since: &str, until: &str) -> ScanOptions {
+    ScanOptions::new(
+      self.root.path().join("home"),
+      self.root.path().join("logs"),
+      Some(since),
+      Some(until),
+    )
+    .unwrap()
+  }
+
+  fn day(&self) -> ScanOptions {
+    self.options("2026-11-10T00:00:00Z", "2026-11-11T00:00:00Z")
+  }
+
+  fn rows(&self, options: &ScanOptions, source: Source) -> Vec<CollectedSignature> {
+    let signatures = collect(options).unwrap().signatures;
+    signatures.into_iter().filter(|row| row.source == source).collect()
+  }
+}
+
+/// A refused call in either event shape: a message block, or a top-level tool result.
+fn refused(index: usize) -> Value {
+  let text =
+    format!("PreToolUse:Bash hook error: `git log` is refused in /home/synthetic/repo-{index}.");
+  let block =
+    json!({"type": "tool_result", "tool_use_id": "call-1", "is_error": true, "content": text});
+  if index.is_multiple_of(2) {
+    json!({"type": "user", "message": {"role": "user", "content": [block]}})
+  } else {
+    block
+  }
+}
+
+#[test]
+fn a_call_refused_in_ten_runs_is_one_row_and_in_nine_runs_none() {
+  let home = Home::new();
+  for index in 0..9 {
+    let call = json!({"type": "tool_use", "id": "call-1", "input": {"message": "private text"}});
+    home.run("s", &format!("run-{index}"), &[call, refused(index), refused(index)], "");
+  }
+  assert!(home.rows(&home.day(), Source::Call).is_empty());
+
+  let call = json!({"type": "tool_use", "id": "call-1", "input": {"message": "private text"}});
+  home.run("s", "run-9", &[call, refused(9)], "");
+  let rows = home.rows(&home.day(), Source::Call);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!(rows[0].count, 10);
+  assert!(rows[0].context.is_empty());
+  assert!(rows[0].example_error.starts_with("19 calls in 10 runs: <cmd> is refused"), "{rows:?}");
+}
+
+/// Groups every blocker it is given under one cause, and calls every signature a decision.
+struct GroupAll {
+  answer: Result<String, String>,
+}
+
+impl JudgeRunner for GroupAll {
+  fn judge<'a>(
+    &'a self,
+    _input: JudgeInput,
+  ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
+    Box::pin(async {
+      Ok(Judgement {
+        verdict: Verdict::NeedsDecision,
+        why: String::new(),
+        lessons_ref: None,
+        fix_scope: String::new(),
+      })
+    })
+  }
+
+  fn group<'a>(
+    &'a self,
+    prompt: String,
+  ) -> Pin<Box<dyn Future<Output = Result<String, JudgeError>> + 'a>> {
+    let members: Vec<usize> = (1..=prompt.matches("### ").count()).collect();
+    let answer = self
+      .answer
+      .clone()
+      .map(|cause| json!({"groups": [{"cause": cause, "members": members}]}).to_string())
+      .map_err(JudgeError::Call);
+    Box::pin(async move { answer })
+  }
+}
+
+#[tokio::test]
+async fn three_tasks_stopped_by_one_cause_are_one_row_and_two_are_none() {
+  let home = Home::new();
+  let judge = GroupAll { answer: Ok("the push is refused".to_string()) };
+  home.run("task-a", "run-a", &[], "BLOCKED: grant the push");
+  // A second blocked run of one task counts that task once.
+  home.run("task-a", "run-a2", &[], "**BLOCKED**: grant the push");
+  home.run("task-b", "run-b", &[], "BLOCKED: grant the push");
+  assert!(scan(&home.day(), &judge).await.unwrap().is_empty());
+
+  let report = "review run c refused work run b\n\nReview verdict:\nBLOCKED: grant the push";
+  home.run("task-c", "run-c", &[], report);
+  let rows = scan(&home.day(), &judge).await.unwrap();
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!((rows[0].signature.as_str(), rows[0].count), ("blocker:the push is refused", 3));
+
+  let failing = GroupAll { answer: Err("no member".to_string()) };
+  let rows = scan(&home.day(), &failing).await.unwrap();
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!(rows[0].verdict, RowVerdict::JudgeFailed);
+  assert_eq!(rows[0].count, 3);
+}
+
+/// A handler job bound to session `cron` that failed `failures` times, one hour apart from 01:00 on 2026-11-10.
+fn failing_job(failures: u32) -> Home {
+  let home = Home::new();
+  fs::create_dir_all(home.session("cron")).unwrap();
+  fs::write(
+    home.session("cron").join("metadata.json"),
+    json!({"id": "cron", "task_schedule_slots": {"sweep": {}}}).to_string(),
+  )
+  .unwrap();
+  for hour in 0..=failures {
+    let status = if hour == 0 { "ok" } else { "error" };
+    home.chat(
+      "cron",
+      json!({"type": "handler_result", "task": "sweep", "status": status, "message": "host unreachable",
+        "timestamp": format!("2026-11-10T{hour:02}:00:00+00:00")}),
+    );
+  }
+  home
+}
+
+#[test]
+fn a_streak_is_a_row_only_in_the_window_that_holds_its_first_third_or_ninth_failure() {
+  // Each window holds only the streak's newest failure, the `failures`th.
+  for (failures, row) in [(1, true), (2, false), (3, true), (9, true), (10, false)] {
+    let home = failing_job(failures);
+    let since = format!("2026-11-10T{failures:02}:00:00Z");
+    let rows = home.rows(&home.options(&since, "2026-11-11T00:00:00Z"), Source::Job);
+    assert_eq!(rows.len(), usize::from(row), "{failures}: {rows:?}");
+    if row {
+      assert_eq!(rows[0].signature, "job:sweep");
+      assert_eq!(rows[0].count, failures as usize);
+    }
+  }
+}
+
+#[test]
+fn a_streak_ends_at_a_success_that_only_the_server_log_names() {
+  let home = failing_job(1);
+  for hour in [2, 3] {
+    home.append(
+      &home.root.path().join("logs").join("server_20261110_000000.log"),
+      &format!("2026-11-10 {hour:02}:00:00.000Z [info     ] cron/fire_log.rs:1 scheduled_fire_delivered task=sweep"),
+    );
+  }
+  let rows = home.rows(&home.day(), Source::Job);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert!(rows[0].example_error.contains(", ended: host unreachable"), "{rows:?}");
+}
+
+#[test]
+fn a_handler_failure_is_one_row_not_a_log_row_too() {
+  let home = failing_job(1);
+  home.append(
+    &home.root.path().join("logs").join("server_20261110_000000.log"),
+    "2026-11-10 01:00:00.000Z [error    ] cron/scheduler.rs:1 handler_task_error task=sweep error='host unreachable'",
+  );
+  let signatures = collect(&home.day()).unwrap().signatures;
+  assert_eq!(signatures.len(), 1, "{signatures:?}");
+  assert_eq!(signatures[0].source, Source::Job);
+}
+
+#[test]
+fn a_prompt_round_fails_with_the_worker_it_delegated() {
+  let home = Home::new();
+  for (session, meta) in [
+    ("cron", json!({"id": "cron", "task_schedule_slots": {"improve": {}}})),
+    ("leaf", json!({"id": "leaf", "task_parent_id": "cron", "created_at": "2026-11-10T01:01:00Z"})),
+  ] {
+    fs::create_dir_all(home.session(session)).unwrap();
+    fs::write(home.session(session).join("metadata.json"), meta.to_string()).unwrap();
+  }
+  let trigger = "cron:improve:2026-11-10T01:00:00+00:00";
+  home.chat(
+    "cron",
+    json!({"id": trigger, "type": "scheduled_trigger", "timestamp": "2026-11-10T01:00:00+00:00"}),
+  );
+  home.chat(
+    "cron",
+    json!({"type": "run_finished", "run_id": "turn", "outcome": "success", "input_event_ids": [trigger],
+      "timestamp": "2026-11-10T01:02:00+00:00"}),
+  );
+  home.chat(
+    "leaf",
+    json!({"type": "task_created", "request_id": "cron:improve:2026-11-10T01:01:00+00:00:leaf",
+      "timestamp": "2026-11-10T01:01:00+00:00"}),
+  );
+  home.chat(
+    "leaf",
+    json!({"type": "run_finished", "run_id": "work", "outcome": "failed", "timestamp": "2026-11-10T01:30:00+00:00"}),
+  );
+  home.chat(
+    "leaf",
+    json!({"type": "run_finished", "run_id": "retry", "outcome": "success", "timestamp": "2026-11-11T01:30:00Z"}),
+  );
+  let rows = home.rows(&home.day(), Source::Job);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!(rows[0].examples, vec!["work".to_string()]);
+}

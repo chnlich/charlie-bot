@@ -34,6 +34,8 @@ use crate::lessons::LessonCandidate;
 
 /// The cap on one judge call. A hung call fails its signature instead of holding the batch.
 pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The cap on the one grouping call, which reads every blocker of the window.
+pub const GROUPING_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One verdict class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -181,6 +183,8 @@ pub struct JudgeBackends<'a> {
   pub pool: Arc<BackendPool>,
   pub timeout: Duration,
   pub system_prompt: &'a str,
+  /// The grouping contract, the system prompt of the blocker grouping call.
+  pub grouping_prompt: &'a str,
 }
 
 impl<'a> JudgeBackends<'a> {
@@ -191,23 +195,38 @@ impl<'a> JudgeBackends<'a> {
     base_env: &'a Env,
     pool: Arc<BackendPool>,
     system_prompt: &'a str,
+    grouping_prompt: &'a str,
   ) -> JudgeBackends<'a> {
-    JudgeBackends { cfg, registry, base_env, pool, timeout: JUDGE_TIMEOUT, system_prompt }
+    let timeout = JUDGE_TIMEOUT;
+    JudgeBackends { cfg, registry, base_env, pool, timeout, system_prompt, grouping_prompt }
   }
 }
 
-/// One signature judged on the `backends.calls.triage` target: a call failure moves to the next member the target
-/// selects, and a contract failure ends this signature at once. A timed-out member goes into the pool's shared cooldown
-/// for the quota ledger's shared default cooldown, so a hung slot costs one signature instead of every signature.
-///
-/// The slots come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
-/// the judge keeps neither.
+/// One signature judged on the `backends.calls.triage` target.
 pub async fn judge_signature(
   backends: &JudgeBackends<'_>,
   input: &JudgeInput,
 ) -> Result<Judgement, JudgeError> {
-  let system = backends.system_prompt;
   let prompt = user_prompt(input);
+  call_triage(backends, &prompt, backends.system_prompt, backends.timeout, |answer| {
+    evaluate_response(&input.candidates, answer)
+  })
+  .await
+}
+
+/// One call on the `backends.calls.triage` target: a call failure moves to the next member the target selects, and a
+/// contract failure ends this call at once. A timed-out member goes into the pool's shared cooldown for the quota
+/// ledger's shared default cooldown, so a hung slot costs one call instead of every call.
+///
+/// The slots come from `backend_pool::one_shot_members`, so the pool holds the position and the cooldown table, and
+/// the judge keeps neither.
+async fn call_triage<T>(
+  backends: &JudgeBackends<'_>,
+  prompt: &str,
+  system: &str,
+  timeout: Duration,
+  evaluate: impl Fn(&str) -> Result<T, JudgeError>,
+) -> Result<T, JudgeError> {
   let target = backends.cfg.backends.calls.get(CallClass::Triage);
   let mut last_error = None;
   for choice in backend_pool::one_shot_members(
@@ -218,8 +237,17 @@ pub async fn judge_signature(
   ) {
     let choice = choice.map_err(|error| JudgeError::Call(format!("{error:#}")))?;
     let slot = choice.slot.clone();
-    match attempt(backends, &choice, &prompt, system, input).await {
-      Ok(judgement) => return Ok(judgement),
+    let answer = attempt(backends, &choice, prompt, system, timeout).await;
+    let evaluated = answer.and_then(|answer| {
+      evaluate(&answer).map_err(|error| match error {
+        JudgeError::Assertion(message) => {
+          JudgeError::Assertion(format!("backend {}: {message}", choice.option.id))
+        }
+        other => other,
+      })
+    });
+    match evaluated {
+      Ok(value) => return Ok(value),
       Err(JudgeError::Assertion(message)) => return Err(JudgeError::Assertion(message)),
       Err(error) => {
         record_member_failure(backends, &slot, &error)?;
@@ -274,8 +302,8 @@ async fn attempt(
   choice: &Choice,
   prompt: &str,
   system: &str,
-  input: &JudgeInput,
-) -> Result<Judgement, JudgeError> {
+  timeout: Duration,
+) -> Result<String, JudgeError> {
   let backend_id = choice.option.id.clone();
   let built = backend_types::build_backend(
     Arc::clone(&backends.registry),
@@ -295,16 +323,9 @@ async fn attempt(
   .map_err(|error| {
     JudgeError::Call(format!("backend {backend_id} account environment failed: {error:#}"))
   })?;
-  let answer =
-    native_one_shot_text(built, &env, prompt, system, backends.timeout).await.map_err(|error| {
-      let message = format!("backend {backend_id}: {error}");
-      if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
-    })?;
-  evaluate_response(&input.candidates, &answer).map_err(|error| match error {
-    JudgeError::Assertion(message) => {
-      JudgeError::Assertion(format!("backend {backend_id}: {message}"))
-    }
-    other => other,
+  native_one_shot_text(built, &env, prompt, system, timeout).await.map_err(|error| {
+    let message = format!("backend {backend_id}: {error}");
+    if error.timed_out() { JudgeError::Timeout(message) } else { JudgeError::Call(message) }
   })
 }
 
@@ -316,6 +337,12 @@ pub trait JudgeRunner {
     &'a self,
     input: JudgeInput,
   ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>>;
+
+  /// The answer that groups the blockers of `prompt` by cause, as the grouping contract states it.
+  fn group<'a>(
+    &'a self,
+    prompt: String,
+  ) -> Pin<Box<dyn Future<Output = Result<String, JudgeError>> + 'a>>;
 }
 
 /// The production judge over [`judge_signature`].
@@ -335,6 +362,19 @@ impl JudgeRunner for BackendJudge<'_> {
     input: JudgeInput,
   ) -> Pin<Box<dyn Future<Output = Result<Judgement, JudgeError>> + 'a>> {
     Box::pin(async move { judge_signature(&self.backends, &input).await })
+  }
+
+  fn group<'a>(
+    &'a self,
+    prompt: String,
+  ) -> Pin<Box<dyn Future<Output = Result<String, JudgeError>> + 'a>> {
+    Box::pin(async move {
+      let backends = &self.backends;
+      call_triage(backends, &prompt, backends.grouping_prompt, GROUPING_TIMEOUT, |answer| {
+        Ok(strip_fences(answer.trim()).to_string())
+      })
+      .await
+    })
   }
 }
 
@@ -581,6 +621,7 @@ mod tests {
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
+      grouping_prompt: "",
     };
     // Another shared caller takes the first slot, so the judge must try beta before alpha. No "synthetic" type is
     // registered, so each build fails and the last error names the last member tried. That member is alpha under the
@@ -605,6 +646,7 @@ mod tests {
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
+      grouping_prompt: "",
     };
 
     let judgement = judge_signature(&backends, &judge_input()).await.unwrap();
@@ -627,6 +669,7 @@ mod tests {
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
+      grouping_prompt: "",
     };
 
     record_member_failure(
@@ -658,6 +701,7 @@ mod tests {
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
+      grouping_prompt: "",
     };
 
     record_member_failure(
@@ -697,6 +741,7 @@ mod tests {
       pool: Arc::clone(&pool),
       timeout: JUDGE_TIMEOUT,
       system_prompt: "judge contract",
+      grouping_prompt: "",
     };
     let mut offered: Vec<String> = Vec::new();
     while let Some(option) = chosen(&backends.pool, backends.cfg, "light", &offered) {

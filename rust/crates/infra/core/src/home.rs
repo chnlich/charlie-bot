@@ -259,6 +259,9 @@ pub const BOOT_TRIGGER_INDEX_FILE_NAME: &str = "boot_trigger_index.json";
 /// The persisted quota ledger: the cooldown of each quota bucket, keyed by its canonical bucket key.
 pub const QUOTA_LEDGER_FILE_NAME: &str = "quota_ledger.json";
 
+/// The run records a release switch's live-run scans read as ended, which its later scans do not read again.
+pub const SWITCH_ENDED_RUNS_FILE_NAME: &str = "switch_ended_runs";
+
 /// The home's `state` directory.
 pub fn state_dir(home: &Path) -> PathBuf {
   home.join(STATE_DIR_NAME)
@@ -282,6 +285,11 @@ pub fn boot_skip_proof_path(home: &Path) -> PathBuf {
 /// The boot's trigger index.
 pub fn boot_trigger_index_path(home: &Path) -> PathBuf {
   state_dir(home).join(BOOT_TRIGGER_INDEX_FILE_NAME)
+}
+
+/// The ended runs a switch's scans keep.
+pub fn switch_ended_runs_path(home: &Path) -> PathBuf {
+  state_dir(home).join(SWITCH_ENDED_RUNS_FILE_NAME)
 }
 
 /// The persisted quota ledger.

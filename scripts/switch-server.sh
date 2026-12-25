@@ -384,12 +384,12 @@ helper() {
   "$HELPER_BIN" switch-helper "$@"
 }
 
-# The home is read, never written, by this helper. `config` prints the port; `access-key FILE` writes the access key to
-# FILE, created mode 0600, and prints nothing, so no output of the helper carries the key. `scan` takes the running
-# implementation (`rust <sha>`) and prints one line per live Run (live) and one per refusal (block); `alive` prints
-# alive or ended for a recorded (pid, pid start); `outcome` reads the terminal fact so readback can distinguish a
-# completed run from one the stop killed; `own-failure`, `cancelled-before-stop` and `interrupted-after-stop` read the
-# rules of adopted and of check A.
+# This helper changes nothing in the home but the scan's `state/switch_ended_runs`. `config` prints the port;
+# `access-key FILE` writes the access key to FILE, created mode 0600, and prints nothing, so no output of the helper
+# carries the key. `scan` takes the running implementation (`rust <sha>`) and prints one line per live Run (live) and
+# one per refusal (block); `alive` prints alive or ended for a recorded (pid, pid start); `outcome` reads the terminal
+# fact so readback can distinguish a completed run from one the stop killed; `own-failure`, `cancelled-before-stop` and
+# `interrupted-after-stop` read the rules of adopted and of check A.
 home_helper() {
   local mode=$1
   shift

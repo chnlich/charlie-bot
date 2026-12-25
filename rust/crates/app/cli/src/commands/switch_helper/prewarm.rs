@@ -46,8 +46,9 @@ const RECOVERY_END: Duration = Duration::from_secs(90);
 
 /// `prewarm-checkpoints HOME`: the prewarm. See the module comment for its output and exit code.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
-  // This process has no other subscriber, so the store's warn lines reach the output through the line layer.
-  logging::init();
+  // This process has no other subscriber, so the store's warn lines reach the output through the line layer. Its info
+  // lines, one or more per session, would bury the output in the switch log.
+  logging::init_warnings();
   let [home] = exact::<1>(args)?;
   let registry =
     charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;

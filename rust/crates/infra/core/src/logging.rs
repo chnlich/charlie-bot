@@ -36,7 +36,15 @@ pub const STORE_LOG_TARGET: &str = "charliebot_store";
 /// Install the line layer as the process's global subscriber: CharlieBot's own events from INFO, library events (axum,
 /// hyper, tower) from WARN.
 pub fn init() {
-  let filter = targets_filter();
+  install(targets_filter());
+}
+
+/// Install the line layer for a command whose output is its result: warnings and errors only.
+pub fn init_warnings() {
+  install(Targets::new().with_default(Level::WARN));
+}
+
+fn install(filter: Targets) {
   let subscriber = Registry::default().with(StdoutLines.with_filter(filter));
   tracing::subscriber::set_global_default(subscriber)
     .expect("logging initializes once, before any event");

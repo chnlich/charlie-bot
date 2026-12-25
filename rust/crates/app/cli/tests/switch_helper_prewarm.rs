@@ -113,6 +113,48 @@ fn the_prewarm_writes_only_missing_checkpoints_and_names_an_unreadable_file() {
   assert!(!output.contains("prewarm_read_failed"), "{output}");
 }
 
+/// The files the first list group read, from the output line.
+fn first_list_files(output: &str) -> usize {
+  let (_, group) = output.split_once("first list: ").expect("the line names the group");
+  group.split_once(" files").unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn the_first_list_group_reads_no_closed_session() {
+  let home = tempfile::tempdir().unwrap();
+  let home = home.path();
+  seed_session(home, "open");
+  let closed: Vec<PathBuf> = (0..5)
+    .map(|number| {
+      let dir = seed_session(home, &format!("closed-{number}"));
+      write(
+        &dir.join("data/chat_events.jsonl"),
+        "{\"id\":\"c\",\"type\":\"task_closed\",\"outcome\":\"completed\"}\n",
+      );
+      dir
+    })
+    .collect();
+  // The first run builds the checkpoints, so the two compared runs read the same home.
+  prewarm(home);
+  let (code, output) = prewarm(home);
+  assert_eq!(code, Some(0), "{output}");
+  let files_before = first_list_files(&output);
+
+  for dir in &closed {
+    write(&dir.join("triggers/t2.json"), r#"{"status":"pending"}"#);
+    let locked = dir.join("triggers/locked.json");
+    write(&locked, r#"{"status":"pending"}"#);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  }
+
+  let (code, output) = prewarm(home);
+
+  assert_eq!(code, Some(0), "{output}");
+  assert_eq!(first_list_files(&output), files_before, "{output}");
+  assert!(!output.contains("closed-"), "{output}");
+  assert!(!output.contains("[info"), "the store's info lines stay out of the output\n{output}");
+}
+
 #[test]
 fn a_back_run_builds_the_missing_checkpoint_and_reads_no_group() {
   let home = tempfile::tempdir().unwrap();

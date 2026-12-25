@@ -46,6 +46,12 @@ host_auth:
       login_command: ["true"]
       approval_url_pattern: "https://"
       readback_command: ["false"]
+    - name: bound
+      label: Bound host login
+      host: host-broken
+      login_command: ["true"]
+      approval_url_pattern: "https://"
+      readback_command: ["false"]
 "#;
 
 /// Every kind of row links its page, an unsafe link never becomes an anchor, and an unreadable source reads apart
@@ -93,7 +99,16 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
   store.mark_busy(&session_id, UtcDateTime::now()).expect("the busy turn");
   std::fs::write(
     home.path().join("host_auth.json"),
-    json!({"hosts": [], "logins": {"synthetic": {"status": "needs_user"}}}).to_string(),
+    json!({
+      "hosts": [
+        {"alias": "host-needs", "status": "needs-okta", "detail": ""},
+        {"alias": "host-broken", "status": "router-rejected", "detail": ""},
+        {"alias": "host-ok", "status": "ok", "detail": ""},
+        {"alias": "host-away", "status": "unreachable", "detail": ""},
+      ],
+      "logins": {"synthetic": {"status": "needs_user"}, "bound": {"link_match": "fail"}},
+    })
+    .to_string(),
   )
   .expect("the login state");
   let requests = home.path().join("host_auth_requests");
@@ -114,6 +129,8 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
     "href=\"https://synthetic.example/report\"",
     "href=\"/host-auth#sudo:sr_0123456789ab\"",
     "href=\"/host-auth#login:synthetic\"",
+    "href=\"/host-auth#host:host-needs\"",
+    "href=\"/host-auth#login:bound\"",
     session.as_str(),
     "1 to read",
     "Pick &lt;b&gt;one&lt;/b&gt;",
@@ -121,13 +138,18 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
     assert!(full.contains(wanted), "{wanted}: {full}");
   }
   assert!(!full.contains("javascript:"), "{full}");
+  for healthy in ["host-ok", "host-away"] {
+    assert!(!full.contains(healthy), "{healthy}: {full}");
+  }
+  // The login that needs the user, the host that needs one, the broken host's login and the down service.
+  assert!(full.contains("class=\"bad\"><b>4</b><span>broken</span>"), "{full}");
   // The unsafe link's row and the running row both open the session.
   assert_eq!(full.matches(session.as_str()).count(), 2, "{full}");
 
   std::fs::write(home.path().join("host_auth.json"), "{").expect("a torn state file");
   std::fs::write(requests.join("sr_0123456789ab.json"), "{").expect("a torn request");
   let broken = get().await;
-  assert!(broken.contains("Could not read browser logins"), "{broken}");
+  assert!(broken.contains("Could not read host logins"), "{broken}");
   assert!(broken.contains("Could not read sudo requests"), "{broken}");
   assert!(!broken.contains("Nothing is waiting on you."), "{broken}");
 }

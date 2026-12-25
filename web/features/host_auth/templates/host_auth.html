@@ -178,9 +178,9 @@
     </thead>
     {% endif %}
     <tbody>
-      {#- A login row's id is its row link's fragment (`/host-auth#login:<name>`), so the browser scrolls to it. -#}
+      {#- A row's id is its row link's fragment (`/host-auth#login:<name>` or `#host:<alias>`), so the browser scrolls to it. -#}
       {% for row in rows %}
-      <tr{% if row.kind == "login" %} id="login:{{ row.name }}"{% endif %} data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"
+      <tr{% if row.kind == "login" %} id="login:{{ row.name }}"{% endif %}{% if row.kind == "host" %} id="host:{{ row.name }}"{% endif %} data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"
         data-expires="{% if row.expires_unix %}{{ row.expires_unix }}{% endif %}" data-position="{{ row.position }}" data-busy="{{ row.busy }}">
         <td data-l="Row">
           <span class="alias">{{ row.label }}</span>

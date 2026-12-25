@@ -191,6 +191,18 @@ pub fn rows(
   logins: &[BrowserLoginConfig],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<Value>> {
+  let mut table: Vec<(usize, Row)> =
+    config_order(state, logins, now)?.into_iter().enumerate().collect();
+  table.sort_by_key(|(_, row)| table_order(row));
+  table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
+}
+
+/// The table's rows in config order: the logins, then the ssh hosts that no login renews.
+pub(crate) fn config_order<'a>(
+  state: &State,
+  logins: &'a [BrowserLoginConfig],
+  now: OffsetDateTime,
+) -> anyhow::Result<Vec<Row<'a>>> {
   let hosts = host_auth::host_entries(state)?;
   let mut table: Vec<Row> = Vec::new();
   for login in logins {
@@ -202,9 +214,7 @@ pub fn rows(
       table.push(host_row(entry, now)?);
     }
   }
-  let mut table: Vec<(usize, Row)> = table.into_iter().enumerate().collect();
-  table.sort_by_key(|(_, row)| table_order(row));
-  table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
+  Ok(table)
 }
 
 /// The table's sort key, the rule `reorderRows` in host_auth.html repeats from the row's `expires_unix` and `position`.
@@ -470,7 +480,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "name": row.name,
     "alias": row.alias,
     "hostname": row.hostname,
-    "label": login.map_or_else(|| row.name.clone(), |login| login.label.clone()),
+    "label": row.label(),
     "state": row.state.id(),
     "state_label": if row.stale { "Unknown" } else { row.state.label() },
     "detail": row.detail,

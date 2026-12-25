@@ -681,6 +681,7 @@ fn register_host_auth_stub(registry: &mut RuntimeHooks) -> Result<(), HookError>
   registry.host_logins(host_logins_stub)?;
   registry.host_probe(host_probe_stub)?;
   registry.host_rows(HostRowReaders {
+    attention: |_| Ok(Vec::new()),
     rows: host_rows_stub,
     check: host_row_check_stub,
     watch_check: host_row_check_stub,

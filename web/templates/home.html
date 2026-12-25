@@ -65,7 +65,7 @@
     <ul class="rows">
       {% for row in logins.rows %}
       <li><a href="{{ row.url }}">
-        <span class="meta"><span>Browser login</span><span class="down">{{ row.state }}</span></span>
+        <span class="meta"><span>{{ row.kind }}</span><span class="down">{{ row.state }}</span></span>
         <span class="text short">{{ row.name }}{% if row.detail %} — {{ row.detail }}{% endif %}</span>
       </a></li>
       {% endfor %}

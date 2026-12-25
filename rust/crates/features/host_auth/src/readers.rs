@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::HostLogin;
 use charliebot_services::hooks::HostRowReaders;
-use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
+use charliebot_services::host_row::{AttentionRow, Finding, HostLoginRow, RowState};
 use futures_util::future::BoxFuture;
 
+use crate::attention_rows;
 use crate::config::{self, BrowserLoginConfig};
 use crate::host_auth;
 use crate::probe::probe_host_fresh;
@@ -64,6 +65,13 @@ pub fn host_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLogi
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
   rows::catalog(&state, &config::browser_logins(&cfg), timestamps::utc_now())
+}
+
+/// The `/host-auth` rows that need the user or are broken, from the cached state. A read probes nothing.
+pub fn host_attention_rows(features: &FeatureContext) -> anyhow::Result<Vec<AttentionRow>> {
+  let state = host_auth::read_state(&state_path(features)?)?;
+  let cfg = features.config.get()?;
+  attention_rows::attention(&state, &config::browser_logins(&cfg), timestamps::utc_now())
 }
 
 /// The row check that the registry serves: `check_with` on this profile's state and the live single-host probe.
@@ -127,7 +135,12 @@ pub fn host_watch_check<'a>(
 
 /// The row readers that `register` hands to the registry.
 pub fn host_row_readers() -> HostRowReaders {
-  HostRowReaders { rows: host_login_rows, check: host_row_check, watch_check: host_watch_check }
+  HostRowReaders {
+    rows: host_login_rows,
+    attention: host_attention_rows,
+    check: host_row_check,
+    watch_check: host_watch_check,
+  }
 }
 
 #[cfg(test)]

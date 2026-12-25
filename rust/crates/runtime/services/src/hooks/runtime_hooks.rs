@@ -16,7 +16,7 @@ use crate::auto_reply::AutomaticState;
 use crate::child_env::Env;
 use crate::draft::{DraftPlatform, DraftPlatformFactory, NewDraft, Origin, SendOutcome};
 use crate::held_run_hooks::HeldRunsReader;
-use crate::host_row::{Finding, HostLoginRow, RowState};
+use crate::host_row::{AttentionRow, Finding, HostLoginRow, RowState};
 use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
 use crate::runtime_services::RuntimeServices;
@@ -516,17 +516,22 @@ pub type HostProbeFn =
 /// The reader of the configured login rows and their cached state (`host_auth.host_login_rows`).
 pub type HostLoginRowsFn = fn(&FeatureContext) -> anyhow::Result<Vec<HostLoginRow>>;
 
+/// The reader of the `/host-auth` rows that need the user or are broken (`host_auth.host_attention_rows`).
+pub type HostAttentionRowsFn = fn(&FeatureContext) -> anyhow::Result<Vec<AttentionRow>>;
+
 /// The row check that `/host-auth` and the write-time gate both run (`host_auth.host_row_check`).
 pub type HostRowCheckFn = for<'a> fn(
   &'a FeatureContext,
   &'a str,
 ) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>>;
 
-/// The readers that `features/host_auth` registers as one set: the login catalog, the row check, and the check that a
+/// The readers that `features/host_auth` registers as one set: the login catalog, the rows that need attention, the row
+/// check, and the check that a
 /// `login` watch registration runs.
 #[derive(Clone, Copy)]
 pub struct HostRowReaders {
   pub rows: HostLoginRowsFn,
+  pub attention: HostAttentionRowsFn,
   pub check: HostRowCheckFn,
   /// As `check`, except that a registration may open one connection to a Tailscale check-mode host
   /// (`host_auth.host_watch_check`).

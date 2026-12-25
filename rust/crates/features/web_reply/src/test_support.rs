@@ -256,6 +256,7 @@ pub fn set_login_rows(home: &Path, rows: Vec<HostLoginRow>) {
 
 fn register_host_rows(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.host_rows(HostRowReaders {
+    attention: |_| Ok(Vec::new()),
     rows: read_login_rows,
     check: check_login_stub,
     watch_check: check_login_stub,

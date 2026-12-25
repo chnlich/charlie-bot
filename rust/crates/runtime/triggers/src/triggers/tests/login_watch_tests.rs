@@ -90,6 +90,7 @@ fn login_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
   let mut hooks = RuntimeHooks::new();
   hooks
     .host_rows(HostRowReaders {
+      attention: |_| Ok(Vec::new()),
       rows: stub_login_rows,
       check: stub_login_check,
       watch_check: stub_login_check,

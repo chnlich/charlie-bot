@@ -5,6 +5,7 @@
 mod already_signed_in;
 mod api;
 mod attention;
+mod attention_rows;
 mod browser_login;
 mod checking;
 pub mod cli;

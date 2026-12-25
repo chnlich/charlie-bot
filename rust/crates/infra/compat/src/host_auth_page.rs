@@ -14,9 +14,14 @@ pub fn login_row_id(name: &str) -> String {
   format!("{LOGIN_ROW_PREFIX}{name}")
 }
 
+/// The link to the row `id`.
+pub fn row_link(id: &str) -> String {
+  format!("{PAGE_PATH}#{id}")
+}
+
 /// The link to the row of the login named `name`.
 pub fn login_row_link(name: &str) -> String {
-  format!("{PAGE_PATH}#{}", login_row_id(name))
+  row_link(&login_row_id(name))
 }
 
 /// The fragment prefix that names one sudo request of the page: `/host-auth#sudo:<id>` opens the request `<id>`.

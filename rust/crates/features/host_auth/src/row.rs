@@ -28,6 +28,13 @@ pub(crate) struct Row<'a> {
   pub(crate) stale: bool,
 }
 
+impl Row<'_> {
+  /// The text that names the row: its login's label, or a host row's alias.
+  pub(crate) fn label(&self) -> &str {
+    self.login.map_or(&self.name, |login| &login.label)
+  }
+}
+
 /// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
 pub(crate) fn next_step(row: &Row) -> String {
   match (row.state, row.login) {

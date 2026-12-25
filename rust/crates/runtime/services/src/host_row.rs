@@ -115,6 +115,16 @@ impl RowState {
   }
 }
 
+/// One `/host-auth` row, login or ssh host, that needs the user or is broken: the row's id, which is its fragment on the
+/// page, the text the page shows for it, its cached state and detail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttentionRow {
+  pub id: String,
+  pub label: String,
+  pub state: RowState,
+  pub detail: String,
+}
+
 /// One configured `/host-auth` login row as the cached state gives it, with no live probe: its name, the text the page shows for
 /// it, the ssh host it is bound to, its cached state and detail, and the time its login was last approved.
 #[derive(Clone, Debug, PartialEq)]

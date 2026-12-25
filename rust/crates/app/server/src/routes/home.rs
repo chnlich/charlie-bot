@@ -12,12 +12,11 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri, request::Parts};
 use axum::response::Response;
-use charliebot_compat::host_auth_page::{login_row_link, sudo_request_link};
+use charliebot_compat::host_auth_page::{LOGIN_ROW_PREFIX, row_link, sudo_request_link};
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_core::config::HomeService;
 use charliebot_services::hooks::OpenSudoRequest;
-use charliebot_services::host_row::RowState;
 use charliebot_services::session_news::{NewsItem, OpenItems};
 use charliebot_store::metadata::{SESSION_NAME_FIELD, UtcDateTime};
 use futures_util::future::join_all;
@@ -127,19 +126,19 @@ impl Sources {
         .map_err(|error| error.to_string()),
     );
     let logins = source_value(
-      "browser logins",
+      "host logins",
       features
         .hooks
         .host_row_readers()
-        .and_then(|readers| (readers.rows)(features))
+        .and_then(|readers| (readers.attention)(features))
         .map_err(detail)
         .map(|rows| {
           rows
             .iter()
-            .filter(|row| matches!(row.state, RowState::NeedsUser | RowState::Broken))
             .map(|row| {
               json!({
-                "url": login_row_link(&row.name),
+                "url": row_link(&row.id),
+                "kind": if row.id.starts_with(LOGIN_ROW_PREFIX) { "Browser login" } else { "SSH host" },
                 "name": row.label,
                 "state": row.state.label(),
                 "detail": row.detail,

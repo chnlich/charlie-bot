@@ -783,6 +783,15 @@
       // projects the replaced entry.
       if (this.view === VIEW_EVERYTHING) this.reproject('replace');
     },
+    // Older For-you rows have cached nodes but no segment to invalidate.
+    replaceForYouHeadMessage(msg) {
+      const entry = this.forYouHead.findLast((candidate) => candidate.msg.id === msg.id);
+      if (!entry) return false;
+      entry.msg = msg;
+      this.renderAtom(entry, true);
+      this.reproject('replace');
+      return true;
+    },
     // ---- ingest: a message the page load draws after its turn -----------------
     // A message_move frame names a user message by id. The attached run that
     // the message arrived in ended without a delivery row for it, so the page

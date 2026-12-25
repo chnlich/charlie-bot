@@ -44,6 +44,9 @@
   button{font:600 14px/1 inherit;font-family:inherit;border-radius:8px;min-height:40px;padding:0 18px;cursor:pointer}
   .s{background:var(--btn);color:#fff;border:0}.s[disabled]{opacity:.6;cursor:default}
   .k{background:transparent;color:var(--tx);border:1px solid var(--bd);padding:0 14px}
+  .o{font:600 14px/1 inherit;font-family:inherit;background:transparent;color:var(--men);
+    border:1px solid var(--bd);border-radius:8px;min-height:40px;padding:0 14px;
+    display:inline-flex;align-items:center;text-decoration:none}
   .l{font-size:13.5px;flex:1 1 220px;color:var(--mut);overflow-wrap:anywhere}.l a{font-weight:600;margin-left:6px}
   .l.sent{color:var(--ok)}.l.failed{color:var(--bad)}.l.unknown{color:var(--am)}
   .err{padding:10px 0;color:#94a3b8;font:13px sans-serif}
@@ -53,6 +56,20 @@
   const BUTTONS = {sendable: 'Send as me', sending: 'Sending...', failed: 'Send again', unknown: 'Send again'};
 
   const cards = new Set();
+
+  // Check the original navigation too. An artifact can change its path with history.replaceState.
+  function sendOffered() {
+    try {
+      if (window.self === window.top) return true;
+      if (window.parent !== window.top) return false;
+      const owner = window.parent;
+      const navigation = Performance.prototype.getEntriesByType.call(owner.performance, 'navigation')[0];
+      return owner.location.pathname === '/' && new URL(navigation.name).pathname === '/'
+        && Boolean(owner.Chat) && ['side-pane-frame', 'plan-viewer'].includes(window.frameElement.id);
+    } catch {
+      return false;
+    }
+  }
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c]);
@@ -159,15 +176,19 @@
       const state = this.sending ? 'sending' : view.state;
       const chip = CHIPS[state] ? '<span class="chip ' + state + '">' + CHIPS[state] + '</span>' : '';
       const line = stateLine(view, state);
-      const button = BUTTONS[state]
+      const offered = sendOffered();
+      const button = offered && BUTTONS[state]
         ? '<button type="button" class="s"' + (this.sending ? ' disabled' : '') + '>' + BUTTONS[state] + '</button>'
+        : '';
+      const openTab = !offered && BUTTONS[state]
+        ? '<a class="o" href="' + escapeHtml(location.href) + '" target="_blank" rel="noopener">Open in tab</a>'
         : '';
       this.root.innerHTML = '<style>' + STYLE + '</style><div class="c ' + this.theme + ' ' + state + '">'
         + '<div class="h"><span class="to">' + escapeHtml(view.platform_name + ' · ' + view.target) + '</span>'
         + (view.author ? '<span class="by">as ' + escapeHtml(view.author) + '</span>' : '') + chip + '</div>'
         + (view.title ? '<div class="t">' + escapeHtml(view.title) + '</div>' : '')
         + '<div class="m">' + view.parts.map(partHtml).join('') + '</div>'
-        + '<div class="f">' + (line ? '<span class="l ' + state + '">' + line + '</span>' : '') + button
+        + '<div class="f">' + (line ? '<span class="l ' + state + '">' + line + '</span>' : '') + button + openTab
         + (state === 'replaced' ? '' : '<button type="button" class="k">Copy</button>') + '</div></div>';
       if (this.follower) this.root.appendChild(this.follower.host);
       const send = this.root.querySelector('.s');
@@ -180,10 +201,14 @@
       }
     }
 
-    // Only the operator's own click on a card that is on screen sends.
+    // The parent can change after the card renders.
     async send(event) {
-      if (!event.isTrusted || this.sending
-        || !this.host.checkVisibility({opacityProperty: true, visibilityProperty: true})) return;
+      if (!event.isTrusted || this.sending) return;
+      if (!sendOffered()) {
+        this.render();
+        return;
+      }
+      if (!this.host.checkVisibility({opacityProperty: true, visibilityProperty: true})) return;
       this.sending = true;
       this.render();
       let res = null;

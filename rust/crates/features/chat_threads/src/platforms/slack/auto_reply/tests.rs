@@ -693,6 +693,10 @@ impl Script {
     Script { cites: None, ..Self::PUBLIC_ANSWER }
   }
 
+  pub(super) fn no_reply() -> Script {
+    Script { kind: "no_reply", waiting_for: "", ..Self::PUBLIC_ANSWER }
+  }
+
   /// A message the classifier marks sensitive: the classifier alone decides it, with no reply.
   pub(super) fn sensitive() -> Script {
     Script { kind: "sensitive", ..Self::PUBLIC_ANSWER }

@@ -4,7 +4,8 @@ use super::super::burst::WAIT_SECS;
 
 /// The cron handler's name: the name a cron task file gives in its handler field.
 pub const HANDLER: &str = charliebot_core::cron_handler::SLACK_AUTO_REPLY;
-/// The interim sentence is posted when the answer is not ready this many seconds after the burst's last message.
+/// Earliest age for an interim sentence. Before the hour, a pending decision also needs an internal
+/// audience and a classification that calls for a reply.
 pub(super) const INTERIM_AFTER_SECS: i64 = WAIT_SECS + 5 * 60;
 /// A decided burst goes out by itself up to this many seconds after its last message; later it is only a draft.
 pub(super) const SEND_WITHIN_SECS: i64 = 3600;

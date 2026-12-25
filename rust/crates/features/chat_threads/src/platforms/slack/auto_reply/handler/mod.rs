@@ -3,6 +3,8 @@
 //! the switch: with no enabled task, a run searches nothing. A burst is due 30 minutes after its last message. Up to 60
 //! minutes after it, a decided burst goes out by itself where the config allows; up to 24 hours after it, the decision is
 //! a draft only; after that the burst is ignored.
+//! From 35 minutes until the hour, a pending decision can send an interim sentence once the audience
+//! is internal and the classifier has established that the sender needs a reply.
 
 mod bot;
 mod context;
@@ -22,7 +24,7 @@ mod unread;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use charliebot_services::AutoReplyStatus;
@@ -32,6 +34,7 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 use context::Run;
 use policy::{HANDLER, SEARCH_BACK_SECS};
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 use super::backfill::{Range, trigger_messages};
 use super::pipeline::Pipeline;
@@ -49,7 +52,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.register_auto_reply_status(Arc::new(Status))
 }
 
-/// The cron handler. Returns the run's news: one line per burst the run wrote to, or an empty string when it wrote
+/// The cron handler. Returns the run's news: one line per action, including interim posts, or an empty string when it wrote
 /// nothing, which the scheduler then leaves out of the session log.
 pub async fn run(features: &Arc<FeatureContext>, tasks: &TaskRuntime) -> Result<String> {
   run_at(features, tasks, SlackTs::from_secs(unix_now()?)).await
@@ -85,12 +88,13 @@ pub(crate) async fn run_at(
     bot_user: OnceCell::new(),
     posted: Mutex::new(Vec::new()),
     triggers: &triggers,
+    interims: Default::default(),
     handled: Mutex::new(HashSet::new()),
   };
   let known = log::read(features, &session)?;
   let mut news = Vec::new();
   for trigger in &triggers {
-    match intake::decide_trigger(&run, &known, trigger).await {
+    match intake::decide_trigger(&run, &known, trigger, &mut news).await {
       Ok(line) => news.extend(line),
       Err(error) => {
         let text = format!("{error:#}");

@@ -207,11 +207,22 @@ impl<'a> Pipeline<'a> {
     timing: Timing,
     direct: bool,
   ) -> Result<Option<Decided>> {
+    self.decide_with_notice(reference, as_of, timing, direct, None).await
+  }
+
+  pub(super) async fn decide_with_notice(
+    &self,
+    reference: &MessageRef,
+    as_of: SlackTs,
+    timing: Timing,
+    direct: bool,
+    reply_due: Option<&tokio::sync::Notify>,
+  ) -> Result<Option<Decided>> {
     let started = Instant::now();
     let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
       return Ok(None);
     };
-    let decision = self.decide_burst(&burst, as_of, timing, started).await?;
+    let decision = self.decide_burst(&burst, as_of, timing, started, reply_due).await?;
     Ok(Some(Decided { burst, decision }))
   }
 
@@ -223,6 +234,7 @@ impl<'a> Pipeline<'a> {
     as_of: SlackTs,
     timing: Timing,
     started: Instant,
+    reply_due: Option<&tokio::sync::Notify>,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
     match self.audience(&burst.asker, &channel).await? {
@@ -284,6 +296,10 @@ impl<'a> Pipeline<'a> {
       // The classifier has read no source, so it cannot know that the operator alone can answer. A
       // sender who waits for the operator gets a reply, whatever class the model named.
       ModelKind::NoReply | ModelKind::NeedsOperator | ModelKind::Answer => {}
+    }
+    // Every decision from here on carries an answer or a handover.
+    if let Some(reply_due) = reply_due {
+      reply_due.notify_one();
     }
     // A message that needs a job's status or log reads the job source first, and the job items
     // join the other sources. With no job item, the other sources still answer, and the record

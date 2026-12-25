@@ -1,4 +1,5 @@
 //! The checks before the program posts to Slack by itself: the draft that the send path sends, and the interim sentence.
+//! Only an internal burst classified for a reply can get the sentence, from 35 minutes until the hour.
 //! Each check reads Slack again, and the config and the cron task are read fresh. The already-posted check reads first,
 //! whatever the switches say, because it only records a draft that Slack holds. The switches come next, through
 //! `automatic_allowed`. The daily count reads no conversation: it takes the run's operator-posts search (`posts`).
@@ -21,7 +22,7 @@ use super::super::operator_answer;
 use super::super::ts::SlackTs;
 use super::context::Run;
 use super::place;
-use super::policy::AUTOMATIC_PER_DAY;
+use super::policy::{AUTOMATIC_PER_DAY, INTERIM_AFTER_SECS, SEND_WITHIN_SECS};
 use super::posts;
 use crate::platforms::slack::config;
 
@@ -155,30 +156,33 @@ async fn check_draft(
   Ok(Checked::open(Verdict::Send))
 }
 
-/// Posts the interim sentence in the burst's place, when the place allows automatic sends, the burst still stands, the
-/// operator has neither posted after it nor put an emoji on it, and the day has room. The sentence is not logged:
-/// whether it was posted is read from Slack.
+/// After classification calls for a reply to an internal sender, post at most once before the hour.
+/// Slack remains the source for duplicate checks. The caller reports a successful post in the run.
 pub async fn post_interim(
   run: &Run<'_>,
   burst: &Burst,
   place: Place,
   language: Language,
-) -> Result<()> {
+) -> Result<bool> {
   let sentence =
     fixed_text::marked(fixed_text::checking(language), run.pipeline.operator_display_name());
-  if !interim_may_post(run, burst, place).await? {
-    return Ok(());
+  if run.age_now(burst.last.ts)? >= SEND_WITHIN_SECS
+    || !interim_may_post(run, burst, place).await?
+    || run.age_now(burst.last.ts)? >= SEND_WITHIN_SECS
+  {
+    return Ok(false);
   }
   let target = json!({
     "channel": burst.channel,
     "thread": burst.last.thread_ts.map(|thread| thread.to_string()),
   });
   let platform = run.features.hooks.draft_ops()?.platform(run.features, config::NAME)?;
-  platform
+  let sent = platform
     .send(&target, &sentence)
     .await
     .map_err(|failure| anyhow!("the interim sentence failed: {failure:?}"))?;
-  Ok(())
+  posts::note_interim(run, sent.url);
+  Ok(true)
 }
 
 /// Whether the interim sentence may go out now: the place allows automatic sends, the burst still reads as it did, the
@@ -197,9 +201,24 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   {
     return Ok(false);
   }
-  let answers =
-    operator_answer::answers_after(slack, run.pipeline.operator_id(), &fresh, place::direct(place))
-      .await?;
+  // A burst's own sentence is never posted before the burst reaches the interim age, so an earlier one at channel level
+  // was for another burst. The minute allows for the gap between this host's clock and Slack's. A run handles a burst
+  // once, so a sentence that this run posted was for another burst too.
+  let earliest_own = burst.last.ts.plus_secs(INTERIM_AFTER_SECS - 60);
+  let answers = operator_answer::answers_after(
+    slack,
+    run.pipeline.operator_id(),
+    &fresh,
+    place::direct(place),
+    |post| {
+      Ok(
+        is_interim(message::text(post)?, run.pipeline.operator_display_name())
+          && message::ts(post)? >= earliest_own
+          && !post["ts"].as_str().is_some_and(|ts| posts::is_run_interim(run, &burst.channel, ts)),
+      )
+    },
+  )
+  .await?;
   if !answers.is_empty() {
     return Ok(false);
   }

@@ -74,13 +74,16 @@ fn repo_owned_default_scheduled_prompts_declare_their_outputs() {
   }
 }
 
-/// The repo-owned prompts that the improve tasks and the taste task bind as `prompt_file` rounds. A bound round's spec
-/// is its prompt with the session note under it, so each prompt passes the validator that the bound route runs.
-const BOUND_ROUND_PROMPTS: [&str; 6] = [
+/// The repo-owned prompts that the improve tasks, the rewrite scans and the taste task bind as `prompt_file` rounds.
+/// A bound round's spec is its prompt with the session note under it, so each prompt passes the validator that the
+/// bound route runs.
+const BOUND_ROUND_PROMPTS: [&str; 8] = [
   "dev/improve/code_style.md",
   "dev/improve/dead_code.md",
   "dev/improve/decoupling.md",
   "dev/improve/perf.md",
+  "dev/improve/rewrite-scan-perf.md",
+  "dev/improve/rewrite-scan-ux.md",
   "dev/improve/ux.md",
   "prompts/cron/taste_extract/prompt.md",
 ];

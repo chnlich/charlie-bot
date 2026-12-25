@@ -35,25 +35,26 @@
   }
 
   function line(speaker, text, id) {
-    let item = screen.log.querySelector(`[data-line="${id}"]`);
-    if (!item) {
-      screen.log.querySelector('.newest')?.classList.remove('newest');
-      item = document.createElement('li');
-      item.dataset.line = id;
-      item.className = speaker === 'You' ? 'by-you newest' : 'by-talk newest';
-      const bubble = document.createElement('div');
-      bubble.className = 'bubble';
-      const who = document.createElement('span');
-      who.className = 'who';
-      who.textContent = speaker;
-      bubble.append(who, document.createElement('p'));
-      item.append(bubble);
-      screen.log.append(item);
-      while (screen.log.children.length > 30) screen.log.firstElementChild.remove();
-    }
-    item.querySelector('p').textContent = text.trim();
-    section.classList.add('has-lines');
-    item.scrollIntoView({block: 'end'});
+    window.talkTrialFollow.keep(() => {
+      let item = screen.log.querySelector(`[data-line="${id}"]`);
+      if (!item) {
+        screen.log.querySelector('.newest')?.classList.remove('newest');
+        item = document.createElement('li');
+        item.dataset.line = id;
+        item.className = speaker === 'You' ? 'by-you newest' : 'by-talk newest';
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble';
+        const who = document.createElement('span');
+        who.className = 'who';
+        who.textContent = speaker;
+        bubble.append(who, document.createElement('p'));
+        item.append(bubble);
+        screen.log.append(item);
+        while (screen.log.children.length > 30) screen.log.firstElementChild.remove();
+      }
+      item.querySelector('p').textContent = text.trim();
+      section.classList.add('has-lines');
+    });
   }
 
   function notice(text) {

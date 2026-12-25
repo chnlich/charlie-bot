@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::super::command::{self as words, base_name};
+use super::command::{self as words, base_name};
 use super::vars::Vars;
 use crate::commands::shell_lexer::Command;
 

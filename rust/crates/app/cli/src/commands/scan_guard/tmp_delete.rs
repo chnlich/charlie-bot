@@ -17,18 +17,16 @@
 mod shared;
 #[cfg(test)]
 mod shared_tests;
-mod vars;
-mod written;
 
 use std::ops::ControlFlow;
 
 use charliebot_core::ssh::SSH_PROGRAM;
 
 use self::shared::{Host, TMP_ROOTS};
-use self::vars::Vars;
-use self::written::Written;
 use super::command::{self as words, base_name, ssh_call};
 use super::tmp_env::{cd_target, option_texts, resolve};
+use super::vars::Vars;
+use super::written::Written;
 use crate::commands::shell_lexer::{self, Command, SUBSTITUTION};
 
 /// The home directory a remote shell starts in; a directory the guard cannot resolve is read as there.

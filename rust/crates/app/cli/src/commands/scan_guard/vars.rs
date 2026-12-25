@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use charliebot_core::paths::HOME_ENV;
 
-use super::super::command::{self as words, assignment};
+use super::command::{self as words, assignment};
 use crate::commands::shell_lexer::SUBSTITUTION;
 
 /// The most values one word can expand to. A word with more names no known path.

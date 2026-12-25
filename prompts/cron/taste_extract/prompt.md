@@ -86,11 +86,24 @@ When the reversed row is covered by a memory entry, or a memory entry states the
 
 ## Repeated requirements
 
-When the user repeats a requirement in the read window that an active row, a memory entry or a LESSONS.md entry already records, send both statements that day to the session where the user repeated it. If that session is archived, send them to the bound manager session.
+One judge call, made as in the next section, finds each wish that the user repeats. When the config sets no `backends.calls.judge`, the run skips the call and its report says that it was skipped. Its system prompt is:
 
-Wake the recipient with each notice. Use `--no-wake` only if the notice names a live rule or a running fix that already covers the case. Ask the recipient to start an implement task or name the live rule or running fix that already covers it.
+> You compare what a user wrote to their agents in one day with everything that is already recorded about the user's wishes. You report repeated wishes exactly, with verbatim quotes.
 
-Include the number of repeated requirements found in the run's completion report.
+Its task file is the output of `charliebot taste repeat-input --since <window-start> --until <window-end>`, followed by the request below. The output holds these texts, each with an id, as they stood when the window opened: the files of `prompts/` except the cron prompts, the skills writing-style, plan-approval, file-server, feishu, slack and project, every memory entry, and the `chosen` and `reason` of each row of the last 90 days. Then come the user's messages of the window, with or without a row.
+
+> # Request
+>
+> A wish that the user states a second time becomes a rule that day. A wish says how work is to be done beyond the case at hand: a preference, a requirement, a way of working, the language, length, sources or model for a kind of work, or a correction or refusal whose reason holds for the next case. It counts in any form, also inside an order; "again", "before" or "I said" marks one even in a question or a defect report. Approvals, choices among offered options, questions for information, new orders and edits of one text are no wishes.
+>
+> Go through the messages of the day one by one. Name each wish that an earlier text already states, with its candidate ids, one general sentence and verbatim quotes from every such text. Two texts state the same wish when an agent that had followed the earlier one would have met the later one. The first statement in the window is an earlier text for a later one. When the user says that they said it before, name the wish even when you find no earlier text, with an empty `earlier` list.
+> Answer in JSON only: {"repeats": [{"messages": ["<id>"], "quote": "<verbatim>", "wish": "<one general sentence>", "earlier": [{"id": "<id>", "quote": "<verbatim, at most 150 characters>"}], "sure": "high" or "low"}]}
+
+The completion report lists every repeat, `high` and `low`, with its verbatim quotes, `messages`, the `session_id` and `event_id` of each message, `wish`, and the id and quote of each earlier text, or the error when the call fails. A message id is the start of the candidate's `event_id`. The bound manager session acts on the list that day, so the run wakes a session itself only when that session's work in flight is going wrong against the wish.
+
+The bound manager routes each repeat marked `high` by where the wish already stands, and decides that day on each repeat marked `low`:
+- the earlier texts are only rows or past messages, so a rule is missing: route it as a Monday pattern;
+- an earlier text is a rule or a memory entry, so the rule was not followed: add a check or a guard that stops the next miss, the same day.
 
 ## Rules that contradict the user
 

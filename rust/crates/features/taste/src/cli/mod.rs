@@ -1,4 +1,4 @@
-//! The `taste` CLI verbs: add, mark, query, index and candidates.
+//! The `taste` CLI verbs: add, mark, query, index, candidates and repeat-input.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -7,18 +7,20 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::config;
+use charliebot_core::repo_root::REPO_ROOT_ENV;
 use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::candidates::{self, CandidateSource};
+use crate::repeat_input;
 use crate::store::{self, MarkStatus, Row, Store};
 
 #[derive(Parser)]
 #[command(
   name = "taste",
-  about = "The user's choice precedents: add, mark, query, index and candidates"
+  about = "The user's choice precedents: add, mark, query, index, candidates and repeat-input"
 )]
 struct TasteCli {
   #[command(subcommand)]
@@ -37,6 +39,8 @@ enum TasteCommand {
   Index,
   /// Print the choice candidates that the extractor reads.
   Candidates(CandidatesArgs),
+  /// Print the texts that the daily repeated-requirements judge call compares.
+  RepeatInput(RepeatInputArgs),
 }
 
 #[derive(Args)]
@@ -85,8 +89,21 @@ struct CandidatesArgs {
   sources: Option<String>,
 }
 
-/// Parse the taste arguments and run one verb. `read_plans` reads one session's plan registry. Only `candidates`
-/// calls it.
+#[derive(Args)]
+struct RepeatInputArgs {
+  /// The window's start, an RFC 3339 moment. Rules and memory entries print as they stood then.
+  #[arg(long)]
+  since: String,
+  /// The window's end, exclusive; now when absent.
+  #[arg(long)]
+  until: Option<String>,
+  /// The checkout whose prompts/ and skills/ print; `$CHARLIEBOT_REPO_ROOT`, else the current directory.
+  #[arg(long)]
+  repo: Option<PathBuf>,
+}
+
+/// Parse the taste arguments and run one verb. `read_plans` reads one session's plan registry. Only the candidate
+/// scan of `candidates` and `repeat-input` takes it.
 pub fn main<F>(args: &[OsString], read_plans: F) -> Result<(), CliExit>
 where
   F: Fn(&Path) -> anyhow::Result<Option<Vec<Value>>>,
@@ -98,6 +115,7 @@ where
     TasteCommand::Query(args) => query(&args),
     TasteCommand::Index => index(),
     TasteCommand::Candidates(args) => candidates(&args, &read_plans),
+    TasteCommand::RepeatInput(args) => repeat_input(&args, &read_plans),
   }
 }
 
@@ -227,6 +245,27 @@ where
         .map_err(|error| CliExit::error(error.to_string()))?
     );
   }
+  Ok(())
+}
+
+fn repeat_input<F>(args: &RepeatInputArgs, read_plans: &F) -> Result<(), CliExit>
+where
+  F: Fn(&Path) -> anyhow::Result<Option<Vec<Value>>>,
+{
+  let since = parse_moment(&args.since, "--since")?;
+  let until = match &args.until {
+    Some(value) => parse_moment(value, "--until")?,
+    None => OffsetDateTime::now_utc(),
+  };
+  let repo = args
+    .repo
+    .clone()
+    .or_else(|| std::env::var_os(REPO_ROOT_ENV).map(PathBuf::from))
+    .unwrap_or_else(|| PathBuf::from("."));
+  let home_dir = charliebot_home_or_exit()?;
+  let text = repeat_input::render(&home_dir, &repo, since, until, read_plans)
+    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  println!("{text}");
   Ok(())
 }
 

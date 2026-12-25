@@ -15,6 +15,7 @@ mod gloss_check;
 mod item_verdicts;
 mod line_answers;
 mod page_rounds;
+mod repeat_input;
 mod report_check;
 pub mod store;
 mod turn_contribution;

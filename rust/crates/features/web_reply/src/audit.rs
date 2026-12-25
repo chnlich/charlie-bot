@@ -66,14 +66,11 @@ const FAILED_CONTINUATION_STATUS_NOTICE: &str = concat!(
   "The panel shows the state the last turn read back."
 );
 
-/// The `request_id` prefix `scripts/switch-server.sh` puts, with the session's id, on the message of its probe turn.
-const SWITCH_PROBE_REQUEST_PREFIX: &str = "switch-server-probe:";
-
 /// Whether this is the switch's probe turn: the session has its status checks off, and the turn received a message
 /// whose `request_id` is the probe prefix and this session's own id. A session with status checks on is never a probe,
 /// whatever `request_id` a caller sends it.
 fn switch_probe_turn(input: &TurnInput) -> bool {
-  let marker = format!("{SWITCH_PROBE_REQUEST_PREFIX}{}", input.session_id);
+  let marker = format!("{}{}", event_types::SWITCH_PROBE_REQUEST_PREFIX, input.session_id);
   !input.status_checks
     && input.turn.iter().any(|event| event[event_types::REQUEST_ID] == marker.as_str())
 }

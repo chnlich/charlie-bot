@@ -438,6 +438,18 @@ const EXCEPTIONS = [
     ['data-field="summary-count">×2</span>', TIMES_REASON],
     ['Codexmain×2cr 1,234 · plus', TIMES_REASON],
   ]),
+  ...byFile('rust/crates/features/taste/src/repeat_input.rs', [
+    ['format!("the agent had just written: …{}\\n",', PROSE_REASON],
+    ['if !text.contains(\'↳\') {', CHAT_TEXT_REASON],
+    ['let item = Regex::new(r"\\n\\s*\\d+\\. ▸")', CHAT_TEXT_REASON],
+    ['let answer_end = Regex::new(', CHAT_TEXT_REASON],
+    ['let quote_end = Regex::new(r"\\n\\s*↳")', CHAT_TEXT_REASON],
+    ['segment.split_once(\'▸\')', CHAT_TEXT_REASON],
+    ['rest.split_once(\'↳\')', CHAT_TEXT_REASON],
+    ['1. ▸ Which store?\\n↳ keep the file', CHAT_TEXT_REASON],
+    ['2. ▸ Ship it?\\n↳ Done\\n3. ▸ Waiting on you', CHAT_TEXT_REASON],
+    ['message_text("▸ Ship it?\\n↳ Done")', CHAT_TEXT_REASON],
+  ]),
   ...byFile('web/features/usage/templates/token_usage.html', [
     ['&middot; {{ window[0] }} &rarr; {{ window[1] }} {{ zone }}</span>{', PROSE_REASON],
     ['<span class="ts">{{ ctx.to_date.start }} &rarr;</span>', PROSE_REASON],

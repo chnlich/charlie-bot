@@ -1,4 +1,4 @@
-//! The `charliebot taste` binary surface: the help lists the five verbs and a row round-trips through the store.
+//! The `charliebot taste` binary surface: the help lists the six verbs and a row round-trips through the store.
 
 use std::fs;
 use std::path::PathBuf;
@@ -68,12 +68,12 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 #[ignore = "integration"]
-fn taste_help_lists_the_five_subcommands() {
+fn taste_help_lists_the_six_subcommands() {
   let sandbox = Sandbox::new();
   let output = sandbox.run(&["taste", "--help"]);
   assert!(output.status.success(), "{}", stderr(&output));
   let help = stdout(&output);
-  for verb in ["add", "mark", "query", "index", "candidates"] {
+  for verb in ["add", "mark", "query", "index", "candidates", "repeat-input"] {
     assert!(help.contains(verb), "the help lists {verb}:\n{help}");
   }
 }
@@ -279,4 +279,141 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
   assert!(
     rows[0]["reason"].as_str().expect("reason string").starts_with("This should not be a question")
   );
+}
+
+/// Runs git in `repo` with a fixed identity and commit moment.
+fn git(repo: &std::path::Path, moment: &str, args: &[&str]) {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args([
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+    ])
+    .args(args)
+    .env("GIT_AUTHOR_DATE", moment)
+    .env("GIT_COMMITTER_DATE", moment)
+    .env_remove("GIT_DIR")
+    .env_remove("GIT_WORK_TREE")
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "{}", stderr(&output));
+}
+
+fn write(path: &std::path::Path, text: &str) {
+  fs::create_dir_all(path.parent().expect("a parent")).expect("directories are created");
+  fs::write(path, text).expect("the file is written");
+}
+
+#[test]
+#[ignore = "integration"]
+fn repeat_input_holds_the_records_of_the_window_start_and_the_messages_inside_the_window() {
+  let sandbox = Sandbox::new();
+  let repo = sandbox.home.join("repo");
+  let rule = |name: &str| format!("- {name}: a rule sentence that is long enough to be listed.\n");
+  write(&repo.join("prompts/master.md"), &rule("old master"));
+  write(&repo.join("prompts/cron/job/prompt.md"), &rule("cron prompt"));
+  write(&repo.join("skills/slack/SKILL.md"), &rule("slack skill"));
+  write(&repo.join("skills/gmail/SKILL.md"), &rule("gmail skill"));
+  git(&repo, "2026-10-01T00:00:00Z", &["init", "-q"]);
+  git(&repo, "2026-10-01T00:00:00Z", &["add", "."]);
+  git(&repo, "2026-10-01T00:00:00Z", &["commit", "-qm", "old"]);
+  write(&repo.join("prompts/master.md"), &rule("new master"));
+  git(&repo, "2026-11-22T12:00:00Z", &["commit", "-qam", "new"]);
+  write(&sandbox.home.join("memory/entries/work/a.md"), &rule("memory entry"));
+
+  let row = |id: &str, decided_at: &str, event: &str| {
+    let mut row = valid_row();
+    row["id"] = json!(id);
+    row["decided_at"] = json!(decided_at);
+    row["chosen"] = json!(format!("choice {id}"));
+    row["source"]["event_id"] = json!(event);
+    format!("{row}\n")
+  };
+  write(
+    &sandbox.home.join("taste/rows.jsonl"),
+    &[
+      row("T1", "2026-08-01T00:00:00+00:00", "old"),
+      row("T2", "2026-11-01T00:00:00+00:00", "e2"),
+      row("T3", "2026-11-01T00:00:00+00:00", "inside-window"),
+      row("T4", "2026-11-22T00:00:00+00:00", "e4"),
+    ]
+    .concat(),
+  );
+
+  let session = charliebot_core::config::sessions_dir_in(&sandbox.home).join("session-abcdef");
+  write(
+    &session.join(charliebot_core::metadata_slot::METADATA_FILE_NAME),
+    r#"{"profile":"manager"}"#,
+  );
+  let event = |kind: &str, id: &str, content: &str, timestamp: &str| {
+    format!("{}\n", json!({"type": kind, "id": id, "content": content, "timestamp": timestamp}))
+  };
+  write(
+    &charliebot_store::layout::chat_events_path(&session),
+    &[
+      event("user", "before", "said before the window", "2026-11-21T00:00:00Z"),
+      event(
+        "web_reply",
+        "w1",
+        "See https://example.invalid/p for the page.",
+        "2026-11-22T01:00:00Z",
+      ),
+      event(
+        "user",
+        "inside-window",
+        "[Artifact comments · /p.html] (1)\n\n▸ Which one?\n↳ the first one",
+        "2026-11-22T02:00:00Z",
+      ),
+      format!(
+        "{}\n",
+        json!({"type": "user", "id": "probe", "content": "a probe of the server switch",
+          "timestamp": "2026-11-22T03:00:00Z", "request_id": "switch-server-probe:session-abcdef"})
+      ),
+      event("user", "after", "said at the window end", "2026-11-23T00:00:00Z"),
+    ]
+    .concat(),
+  );
+
+  let output = sandbox.run(&[
+    "taste",
+    "repeat-input",
+    "--since",
+    "2026-11-22T00:00:00Z",
+    "--until",
+    "2026-11-23T00:00:00Z",
+    "--repo",
+    repo.to_str().expect("the repo path is UTF-8"),
+  ]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  let text = stdout(&output);
+  for present in [
+    "## prompts/master.md",
+    "old master",
+    "slack skill",
+    "## memory/entries/work/a.md",
+    "- T2: choice T2 | reason: ",
+    "### inside-w · session session- · 11-22T02:00",
+    "the agent had just written: …See [link] for the page.",
+    "user: [on: Which one?] the first one",
+  ] {
+    assert!(text.contains(present), "{present:?} is listed:\n{text}");
+  }
+  for absent in [
+    "new master",
+    "cron prompt",
+    "gmail skill",
+    "choice T1",
+    "choice T3",
+    "choice T4",
+    "said before the window",
+    "said at the window end",
+    "a probe of the server switch",
+  ] {
+    assert!(!text.contains(absent), "{absent:?} is left out:\n{text}");
+  }
 }

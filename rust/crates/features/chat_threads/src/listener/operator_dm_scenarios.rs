@@ -12,6 +12,7 @@ use crate::channel_harness::ChannelHome;
 use crate::config::configured_mode;
 use crate::listener::operator_dm_unreceived::{FAILED, TAKEN, UNANSWERING, instruction};
 use crate::listener::{arrival, backfill};
+use crate::session_line::LinkForm;
 use crate::thread_base::{ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry;
 
@@ -475,6 +476,47 @@ pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F:
   assert!(keys.unwrap().is_empty(), "no place registers");
 }
 
+/// The session's stored reply event whose content is the session's own `text`.
+fn reply_event<F: DmFixture>(fixture: &F, session_id: &str, text: &str) -> Value {
+  fixture
+    .home()
+    .events(session_id)
+    .into_iter()
+    .find(|event| {
+      event["type"].as_str() == Some(fixture.platform().reply_event_type)
+        && event["content"].as_str() == Some(text)
+    })
+    .unwrap_or_else(|| {
+      panic!("{text:?} is stored for {session_id}: {}", fixture.home().stored(session_id))
+    })
+}
+
+/// A `[label](url)` in a reply posts in the platform's link form — Slack's `<url|label>`, the text as written on
+/// a plain platform — the stored reply event keeps the session's own text, and a retried send posts nothing twice.
+pub(crate) async fn a_markdown_link_posts_in_the_platforms_link_form<F: DmFixture>() {
+  let fixture = F::start().await;
+  fixture.home().plain_session("s-dm").await;
+  let text = "see [a & <b> | c](https://example.com/x?a=1&b=2) for more";
+  let posted_text = match fixture.platform().link_form {
+    LinkForm::Slack => "see <https://example.com/x?a=1&amp;b=2|a &amp; &lt;b&gt; ¦ c> for more",
+    LinkForm::Plain => text,
+  };
+
+  send(&fixture, "s-dm", text, "start", None).await.expect("the reply opens the DM");
+
+  let posted = fixture.posted();
+  assert_eq!(posted.len(), 1, "the first body is the root and posts once");
+  let (_, body) = posted[0].text.split_once('\n').expect("the root holds a line above the text");
+  assert_eq!(body, posted_text);
+  assert_eq!(reply_event(&fixture, "s-dm", text)["content"].as_str(), Some(text));
+
+  send(&fixture, "s-dm", text, "second", None).await.expect("the second text posts");
+  assert_eq!(fixture.posted()[1].text, posted_text);
+
+  send(&fixture, "s-dm", text, "start", None).await.expect("a replayed send answers");
+  assert_eq!(fixture.posted().len(), 2, "the replay posts nothing");
+}
+
 pub(crate) async fn an_agent_starts_a_dm_only_for_its_own_session<F: DmFixture>() {
   let fixture = F::start().await;
   fixture.home().plain_session("s-dm").await;
@@ -513,6 +555,7 @@ macro_rules! operator_dm_scenarios {
       a_failed_start_says_so_once,
       another_persons_answer_starts_nothing,
       a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothing,
+      a_markdown_link_posts_in_the_platforms_link_form,
       an_agent_starts_a_dm_only_for_its_own_session,
       a_named_thread_with_no_place_is_refused_and_opens_nothing,
       an_answer_after_an_elone_reaches_the_successor,

@@ -16,6 +16,7 @@ mod link_platforms;
 pub mod listener;
 pub mod listener_connection;
 pub mod platforms;
+mod posted_text;
 pub mod reply_event;
 pub mod session_line;
 mod session_lock;

@@ -79,7 +79,9 @@ use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
 use crate::listener::thread_choice::{Holder, answers_by_default, choose_thread};
+use crate::posted_text;
 use crate::reply_event::reply_receipt;
+use crate::session_line::LinkForm;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError,
@@ -263,6 +265,16 @@ pub fn thread_reply_segments(contract: ThreadReplyContract) -> Vec<RuleSegment> 
 /// `limit` falls to line units, and a line longer than `limit` is hard-cut. Lengths count characters, as code
 /// points. A whitespace-only chunk is dropped at return unless every chunk is whitespace.
 pub fn chunk_text(text: &str, limit: usize) -> Vec<String> {
+  chunk(text, limit, false)
+}
+
+/// `chunk_text` for a platform whose posts take Slack's `<...>` links: a hard cut of an over-limit line keeps each
+/// token whole, so no post ends or starts inside a link.
+pub fn chunk_posted(text: &str, limit: usize) -> Vec<String> {
+  chunk(&posted_text::slack_form(text, limit), limit, true)
+}
+
+fn chunk(text: &str, limit: usize, keep_tokens: bool) -> Vec<String> {
   if text.chars().count() <= limit {
     return vec![text.to_string()];
   }
@@ -276,8 +288,7 @@ pub fn chunk_text(text: &str, limit: usize) -> Vec<String> {
       if line.chars().count() <= limit {
         pieces.push(line.to_string());
       } else {
-        let characters: Vec<char> = line.chars().collect();
-        pieces.extend(characters.chunks(limit).map(|cut| cut.iter().collect::<String>()));
+        pieces.extend(posted_text::hard_cuts(line, limit, keep_tokens));
       }
     }
   }
@@ -619,10 +630,15 @@ async fn send_reply(
     user_home: PathBuf::from(paths::expanduser("~")),
   };
   // A session with no place opens the operator's direct-message place, whose root is the first body. The link check
-  // and the picture uploads run first, so a refused reply leaves nothing in the direct message.
+  // and the picture uploads run first, so a refused reply leaves nothing in the direct message. The bodies post the
+  // platform's link form of the text; the checks and the stored event keep the session's own.
   let opens_dm = reply_target.origin.is_null();
+  let split = match platform.link_form {
+    LinkForm::Slack => chunk_posted,
+    LinkForm::Plain => chunk_text,
+  };
   let dm_bodies =
-    session_root::bodies(features, platform, &config, session_id, text, chunk_text).await?;
+    session_root::bodies(features, platform, &config, session_id, text, split).await?;
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
@@ -713,7 +729,7 @@ async fn send_reply(
     )
     .await?;
   let bodies =
-    if opens_dm || root_posted { dm_bodies } else { chunk_text(text, platform.max_post_chars) };
+    if opens_dm || root_posted { dm_bodies } else { split(text, platform.max_post_chars) };
   let post_keys: Vec<String> =
     (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
   let picture_ids = match early_picture_ids {

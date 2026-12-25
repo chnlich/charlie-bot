@@ -176,7 +176,10 @@ async function openTrialSide(chrome, base, size, sessions) {
       && document.getElementById('talk-trial-side') !== null
       && !document.getElementById('tab-talk').classList.contains('hidden')`),
       'the trial screen with the side script', 60000);
-    // A web font that lands after the scroll below would rewrap the lines and leave the newest one out of view.
+    // The tab's stylesheet is added after the load event can have fired, and the fonts can land later still: the
+    // layout the assertions read is the styled one.
+    await until(() => page.evaluate(`document.querySelector('link[href*="talk-trial.css"]')?.sheet != null`),
+      'the talk stylesheet', 60000);
     await page.evaluate(`document.fonts.ready.then(() => true)`);
     await page.evaluate(`(() => {
       const log = document.getElementById('talk-trial-log');
@@ -536,3 +539,84 @@ test('on a phone three long entries in both lists keep the first waiting item, t
       await server.close();
     }
   });
+
+// Two frames: the page has laid out, delivered its scroll events and its size observers.
+const frames = (page) => page.evaluate(
+  'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+const LOG_POSITION = `(() => {
+  const log = document.getElementById('talk-trial-log');
+  return {top: log.scrollTop, fromEnd: log.scrollHeight - log.scrollTop - log.clientHeight};
+})()`;
+const turn = async (page, width, height) => {
+  await page.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: true});
+  await until(() => page.evaluate(`window.innerWidth === ${width}`), `the window at ${width}x${height}`, 15000);
+  await frames(page);
+};
+
+test('a log at its newest line stays there when the styles land late and when the text grows', async () => {
+  const size = SIZES[2];
+  const server = await startServer({parts: renderTalkParts()});
+  let targetId = null;
+  try {
+    let page;
+    ({page, targetId} = await openTrialSide(chrome, server.base, size, sessions()));
+    const styles = async (on) => {
+      await page.evaluate(`document.querySelector('link[href*="talk-trial.css"]').disabled = ${!on}; true`);
+      await frames(page);
+    };
+    const inView = async (what) => {
+      await show(page, answer(0, 1));
+      assertLayout(await page.evaluate(SIDE_LAYOUT), {handed: 0, waiting: 1}, size);
+      assert.ok((await page.evaluate(LOG_POSITION)).fromEnd < 8, `the log is at its end ${what}`);
+    };
+    // Without its styles the log is no scroll box, as on a page whose stylesheet is still on its way.
+    await styles(false);
+    await styles(true);
+    await inView('after the styles land');
+    await saveProofScreenshot(page);
+    await page.evaluate(`document.getElementById('talk-trial-log').style.setProperty('--said', '44px'); true`);
+    await frames(page);
+    await inView('after the text grows');
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});
+
+for (const reading of ['newest', 'older']) {
+  test(`a turned phone keeps a log at its ${reading} lines there`, async () => {
+    const size = SIZES[5];
+    const server = await startServer({parts: renderTalkParts()});
+    let targetId = null;
+    try {
+      let page;
+      ({page, targetId} = await openListeningTrial(chrome, server.base, size));
+      await page.evaluate(`(() => {
+        const log = document.getElementById('talk-trial-log');
+        log.scrollTop = ${reading === 'newest' ? 'log.scrollHeight' : '0'};
+        return true;
+      })()`);
+      await frames(page);
+      const check = async (what) => {
+        const {top, fromEnd} = await page.evaluate(LOG_POSITION);
+        if (reading === 'newest') assert.ok(fromEnd < 8, `${what}: the log is at its end (${fromEnd} px away)`);
+        else assert.equal(top, 0, `${what}: the log stays where the reader put it`);
+      };
+      await turn(page, 830, 411);
+      await saveProofScreenshot(page);
+      await check('turned');
+      await turn(page, size.width, size.height);
+      await check('turned back');
+      // A new line follows only a reader who is at the newest one.
+      await page.evaluate(`(() => {
+        const log = document.getElementById('talk-trial-log');
+        window.talkTrialFollow.keep(() => log.append(log.lastElementChild.cloneNode(true)));
+        return true;
+      })()`);
+      await check('after a new line');
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+      await server.close();
+    }
+  });
+}

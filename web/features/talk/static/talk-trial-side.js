@@ -1,7 +1,7 @@
 // The trial talk's side column: what the talk handed to other sessions and whether an answer came, and in orange
 // what still needs Chao on the screen. The look route's answer is {waiting, handed}, newest first; the page's timer
-// hands each answer to show. This module owns only the column: it draws the newest three of each list, keeps the
-// talk's scroll and the keyboard focus across a redraw, and opens a handed session the way a sidebar pick does. On a
+// hands each answer to show. This module owns only the column: it draws the newest three of each list, keeps its
+// scroll and the keyboard focus across a redraw, and opens a handed session the way a sidebar pick does. On a
 // phone it shows fewer handed entries, and counts the rest, so that the first waiting item is in view.
 
 (function talkTrialSide() {
@@ -161,11 +161,8 @@
       const handed = Array.isArray(data?.handed) ? data.handed : [];
       const key = projection(handed, waiting);
       if (side.dataset.drawn === key) return;
-      // The column narrows or widens the log, which rewraps its lines: a log at its newest line stays there.
-      const log = document.getElementById('talk-trial-log');
-      const atNewest = log.scrollHeight - log.scrollTop - log.clientHeight < 8;
-      render(side, handed, waiting);
-      if (atNewest) log.scrollTop = log.scrollHeight;
+      // The column narrows or widens the log, which rewraps its lines.
+      window.talkTrialFollow.keep(() => render(side, handed, waiting));
       if (!side.hidden) side.dataset.drawn = key;
     },
   };

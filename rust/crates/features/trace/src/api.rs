@@ -133,6 +133,13 @@ async fn perfetto_merged(
   uri: Uri,
   headers: HeaderMap,
 ) -> Response {
+  // A preload can have the same fetch destination as JavaScript. Only the viewer requests a merge.
+  if headers.contains_key(header::COOKIE)
+    && !headers.contains_key(header::AUTHORIZATION)
+    && headers.get("x-trace-viewer").is_none_or(|value| value != "1")
+  {
+    return json_error(StatusCode::FORBIDDEN, "Open the trace in the viewer.");
+  }
   let query = query_pairs(uri.query());
   let traces: Vec<PathBuf> =
     query.iter().filter(|(name, _)| name == "trace").map(|(_, value)| disk_path(value)).collect();

@@ -38,7 +38,7 @@
 
     let resp;
     try {
-      resp = await fetch(`/api/code-server/open?folder=${encodeURIComponent(repo)}`);
+      resp = await fetch(`/api/code-server/open?folder=${encodeURIComponent(repo)}`, {method: 'POST'});
     } catch (e) {
       statusEl.textContent = '';
       setError(`Network error: ${e.message}`);

@@ -4,7 +4,8 @@
 //! (`/api/auth/status`, `/offline-shell-worker.js`, anything under `/static/`), or when it presents the
 //! key. The chat page `/` is not public: its session data is rendered into the page, so it takes the
 //! key like every other page. The key arrives as an `Authorization: Bearer` header or as the
-//! `charliebot_access_key` cookie, which a request with `Origin: null` cannot use. A bearer that is not the key is run-token use: its signature
+//! `charliebot_access_key` cookie. A cookie write passes on the browser's `Sec-Fetch-Site`, or on `Origin` without it.
+//! A bearer that is not the key is run-token use: its signature
 //! decides, and the cookie is never consulted for it. A refused `GET` whose `Accept` names `text/html`
 //! gets the login page; any other refusal gets a JSON 401. A `text/ping` request, which a link's `ping` attribute sends,
 //! is refused on every route. Credentials compare in constant time.
@@ -15,6 +16,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
+use charliebot_compat::file_urls::{DIFF_PAGE_PATH, FILE_SERVER_ROOT_URL};
 use charliebot_compat::headers::header_text;
 use charliebot_compat::mimetypes;
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, TEXT_HTML};
@@ -70,6 +72,7 @@ pub fn decide(
   path: &str,
   headers: &HeaderMap,
   key: Option<&str>,
+  public_url: Option<&str>,
 ) -> Result<Decision, NonAsciiCredential> {
   // The body of a hyperlink's `ping` attribute. A page's link sends it with the login and no script, and nothing here
   // sends one, so every route refuses it.
@@ -82,7 +85,7 @@ pub fn decide(
   if PUBLIC_PATHS.contains(&path) || PUBLIC_PREFIXES.iter().any(|prefix| path.starts_with(prefix)) {
     return Ok(Decision::Pass);
   }
-  if has_access_key(headers, key)? {
+  if has_access_key(method, path, headers, key, public_url)? {
     return Ok(Decision::Pass);
   }
   if method == Method::GET && header_text(headers, &header::ACCEPT).contains(TEXT_HTML) {
@@ -96,7 +99,42 @@ fn is_ping(headers: &HeaderMap) -> bool {
   content_type.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("text/ping")
 }
 
-fn has_access_key(headers: &HeaderMap, key: &str) -> Result<bool, NonAsciiCredential> {
+fn local_write(headers: &HeaderMap, public_url: Option<&str>) -> bool {
+  // A browser that sends this header compared the page with the address it called, which a proxy hides from this
+  // server, so the header alone decides. A page cannot set a `Sec-` header.
+  let mut sites = headers.get_all("sec-fetch-site").iter().peekable();
+  if sites.peek().is_some() {
+    return sites.all(|site| site == "same-origin" || site == "none");
+  }
+  let mut origins = headers.get_all(header::ORIGIN).iter();
+  let Some(origin) = origins.next() else {
+    return true;
+  };
+  if origins.next().is_some() {
+    return false;
+  }
+  // Without it, an HTTPS proxy's browser-facing origin comes from the configured link URL.
+  public_url.is_some_and(|url| origin == url.trim_end_matches('/'))
+    || headers
+      .get(header::HOST)
+      .and_then(|host| host.to_str().ok())
+      .is_some_and(|host| origin == format!("http://{host}").as_str())
+}
+
+fn passive_load(headers: &HeaderMap) -> bool {
+  headers.get("sec-fetch-dest").is_some_and(|dest| dest != "empty" && dest != "document")
+    || ["purpose", "sec-purpose"]
+      .iter()
+      .any(|name| headers.get(*name).is_some_and(|value| value.as_bytes().starts_with(b"prefetch")))
+}
+
+fn has_access_key(
+  method: &Method,
+  path: &str,
+  headers: &HeaderMap,
+  key: &str,
+  public_url: Option<&str>,
+) -> Result<bool, NonAsciiCredential> {
   let authorization = header_text(headers, &header::AUTHORIZATION);
   let bearer = run_token::bearer_from_authorization(Some(&authorization));
   if !bearer.is_empty() {
@@ -109,6 +147,16 @@ fn has_access_key(headers: &HeaderMap, key: &str) -> Result<bool, NonAsciiCreden
   }
   // A document with no origin (a sandboxed page) sends `Origin: null`, and a browser may still attach the cookie.
   if header_text(headers, &header::ORIGIN) == "null" {
+    return Ok(false);
+  }
+  if matches!(*method, Method::GET | Method::HEAD)
+    && !path.starts_with(FILE_SERVER_ROOT_URL)
+    && path != DIFF_PAGE_PATH
+    && passive_load(headers)
+  {
+    return Ok(false);
+  }
+  if !method.is_safe() && !local_write(headers, public_url) {
     return Ok(false);
   }
   let cookie = cookie_key(headers);
@@ -150,7 +198,22 @@ pub async fn layer(State(state): State<Arc<AppState>>, request: Request, next: N
     Ok(key) => key,
     Err(error) => return responses::internal_error("ValueError", error.to_string()),
   };
-  match decide(request.method(), request_path::of(&request), request.headers(), key.as_deref()) {
+  let config = if !request.method().is_safe() && request.headers().contains_key(header::ORIGIN) {
+    match state.config() {
+      Ok(config) => Some(config),
+      Err(error) => return responses::internal_error("ValueError", error.to_string()),
+    }
+  } else {
+    None
+  };
+  let public_url = config.as_ref().and_then(|cfg| cfg.server.public_url.as_deref());
+  match decide(
+    request.method(),
+    request_path::of(&request),
+    request.headers(),
+    key.as_deref(),
+    public_url,
+  ) {
     Ok(Decision::Pass) => next.run(request).await,
     Ok(Decision::LoginPage) => unauthorized(&mimetypes::with_utf8_charset(TEXT_HTML), LOGIN_PAGE),
     Ok(Decision::JsonUnauthorized) => unauthorized(APPLICATION_JSON, UNAUTHORIZED_JSON),
@@ -162,12 +225,14 @@ pub async fn layer(State(state): State<Arc<AppState>>, request: Request, next: N
 }
 
 fn unauthorized(content_type: &str, body: &'static str) -> Response {
-  Response::builder()
+  let mut response = Response::builder()
     .status(StatusCode::UNAUTHORIZED)
     .header(header::CONTENT_TYPE, content_type)
     .header(header::CONTENT_LENGTH, body.len())
     .body(Body::from(body))
-    .expect("a fixed 401 response builds")
+    .expect("a fixed 401 response builds");
+  responses::refuse_framing(&mut response);
+  response
 }
 
 #[cfg(test)]
@@ -191,7 +256,58 @@ mod tests {
   }
 
   fn get(path: &str, pairs: &[(&HeaderName, &str)]) -> Decision {
-    decide(&Method::GET, path, &headers(pairs), Some(KEY)).unwrap()
+    decide(&Method::GET, path, &headers(pairs), Some(KEY), None).unwrap()
+  }
+
+  #[test]
+  fn links_open_pages_and_only_files_embed() {
+    let cookie = (&header::COOKIE, "charliebot_access_key=k-1");
+    let dest = HeaderName::from_static("sec-fetch-dest");
+    let site = HeaderName::from_static("sec-fetch-site");
+    let purpose = HeaderName::from_static("sec-purpose");
+    assert_eq!(get("/", &[cookie, (&dest, "document"), (&site, "cross-site")]), Decision::Pass);
+    assert_eq!(get("/absolute_filepath/photo", &[cookie, (&dest, "image")]), Decision::Pass);
+    assert_eq!(get("/diff", &[cookie, (&dest, "iframe")]), Decision::Pass);
+    for hint in [(&dest, "image"), (&dest, "iframe"), (&purpose, "prefetch")] {
+      assert_eq!(get("/home", &[cookie, hint]), Decision::JsonUnauthorized);
+    }
+  }
+
+  #[test]
+  fn cookie_writes_require_a_local_browser_origin() {
+    for (site, origin, allowed) in [
+      ("same-site", "", false),
+      ("same-origin", "https://public.example:8443", true),
+      ("", "https://public.example:8444", false),
+      ("cross-site", "", false),
+      ("same-origin", "", true),
+      ("none", "", true),
+      ("", "", true),
+      ("", "http://localhost:8000", true),
+      ("", "http://localhost:8001", false),
+      // The browser's word holds behind a proxy at an address that `server.public_url` does not name.
+      ("same-origin", "https://other.example", true),
+      ("same-site", "http://localhost:8000", false),
+      ("cross-site", "https://public.example:8443", false),
+    ] {
+      let mut h = headers(&[
+        (&header::COOKIE, "charliebot_access_key=k-1"),
+        (&header::HOST, "localhost:8000"),
+      ]);
+      if !site.is_empty() {
+        h.insert("sec-fetch-site", site.parse().unwrap());
+      }
+      if !origin.is_empty() {
+        h.insert(header::ORIGIN, origin.parse().unwrap());
+      }
+      let check = |h: &HeaderMap| {
+        decide(&Method::POST, "/api/x", h, Some(KEY), Some("https://public.example:8443/")).unwrap()
+      };
+      let expected = if allowed { Decision::Pass } else { Decision::JsonUnauthorized };
+      assert_eq!(check(&h), expected, "{site} {origin}");
+      h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer k-1"));
+      assert_eq!(check(&h), Decision::Pass);
+    }
   }
 
   #[test]
@@ -270,15 +386,18 @@ mod tests {
     // A non-GET HTML request gets the JSON 401; no key configured lets everything through.
     // The talk page's speech route spends the voice key, so it takes the login like every other API route.
     assert_eq!(
-      decide(&Method::POST, "/api/voice/talk/speak", &HeaderMap::new(), Some(KEY)).unwrap(),
+      decide(&Method::POST, "/api/voice/talk/speak", &HeaderMap::new(), Some(KEY), None).unwrap(),
       Decision::JsonUnauthorized
     );
     let html = headers(&[(&header::ACCEPT, "text/html")]);
     assert_eq!(
-      decide(&Method::POST, "/api/x", &html, Some(KEY)).unwrap(),
+      decide(&Method::POST, "/api/x", &html, Some(KEY), None).unwrap(),
       Decision::JsonUnauthorized
     );
-    assert_eq!(decide(&Method::GET, "/api/x", &HeaderMap::new(), None).unwrap(), Decision::Pass);
+    assert_eq!(
+      decide(&Method::GET, "/api/x", &HeaderMap::new(), None, None).unwrap(),
+      Decision::Pass
+    );
   }
 
   #[test]

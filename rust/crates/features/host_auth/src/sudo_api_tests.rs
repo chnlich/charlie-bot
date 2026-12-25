@@ -883,9 +883,10 @@ async fn a_rejection_ends_the_request_and_a_second_decision_is_refused() {
   assert_eq!(messages(&fixture), 1);
 }
 
-#[test]
-fn the_listing_hides_a_request_that_ended_over_a_day_ago_and_deletes_one_over_a_week() {
-  let home = tempfile::tempdir().expect("a temporary home");
+#[tokio::test]
+async fn the_listing_hides_old_requests_and_only_startup_prunes_them() {
+  let fixture = fixture().await;
+  let home = &fixture.home;
   let now = timestamps::utc_now();
   let settings = HostAuthConfig { sudo_hosts: vec![HOST.to_string()], ..HostAuthConfig::default() };
   let make = |finished_days_ago: i64| {
@@ -911,6 +912,11 @@ fn the_listing_hides_a_request_that_ended_over_a_day_ago_and_deletes_one_over_a_
   let ids: Vec<&str> = shown.iter().map(|record| record.id.as_str()).collect();
   assert!(ids.contains(&recent.id.as_str()));
   assert!(!ids.contains(&stale.id.as_str()), "a request ended two days ago is not listed");
+  assert!(store::read(home.path(), &expired_file.id).expect("reads").is_some());
+  recover_interrupted_in(&fixture.features, &fixture.tasks.dispatch, home.path())
+    .await
+    .expect("startup scans the history");
+  assert!(store::read(home.path(), &stale.id).expect("reads").is_some());
   assert!(
     store::read(home.path(), &expired_file.id).expect("reads").is_none(),
     "a week-old file is deleted"

@@ -216,8 +216,7 @@ async fn list(
   }
 }
 
-/// The records a listing shows: every active request, and the finished ones that ended within 24 hours. A finished
-/// request older than 7 days is deleted. Newest first.
+/// The records a listing shows: every active request, and the finished ones that ended within 24 hours. Newest first.
 fn visible(
   home: &Path,
   session: Option<&str>,
@@ -229,10 +228,6 @@ fn visible(
       let ended =
         timestamps::parse(record.finished_at.as_deref().unwrap_or(record.created_at.as_str()))?;
       let age = (now - ended).whole_seconds();
-      if age > RETAIN_SEC {
-        store::remove(home, &record.id)?;
-        continue;
-      }
       if age > RECENT_SEC {
         continue;
       }
@@ -514,7 +509,17 @@ async fn recover_interrupted_in(
   dispatch: &Dispatcher,
   home: &Path,
 ) -> anyhow::Result<()> {
+  // Prune finished records during the startup scan so listing requests never deletes history.
+  let now = timestamps::utc_now();
   for candidate in store::list(home)? {
+    if !candidate.status.is_active() {
+      let ended =
+        timestamps::parse(candidate.finished_at.as_deref().unwrap_or(&candidate.created_at))?;
+      if (now - ended).whole_seconds() > RETAIN_SEC {
+        store::remove(home, &candidate.id)?;
+      }
+      continue;
+    }
     if candidate.status != Status::Running {
       continue;
     }

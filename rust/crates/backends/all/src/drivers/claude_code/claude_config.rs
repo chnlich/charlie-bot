@@ -1,7 +1,7 @@
 //! Typed configuration for the Claude Code backend's own switches. The `accounts:` section, the Claude logins and their
 //! compaction thresholds, is owned by `charliebot_core::accounts`.
 
-use charliebot_core::config::{CharlieBotConfig, SectionValue};
+use charliebot_core::config::{CharlieBotConfig, SectionError, SectionValue, parse_section_value};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use std::sync::Arc;
@@ -17,9 +17,8 @@ pub struct ClaudeCodeConfig {
   pub enable_subagents: bool,
 }
 
-pub fn parse_claude_code(value: &Value) -> Result<SectionValue, String> {
-  let parsed: ClaudeCodeConfig =
-    serde_yaml::from_value(value.clone()).map_err(|error| error.to_string())?;
+pub fn parse_claude_code(value: &Value) -> Result<SectionValue, SectionError> {
+  let parsed: ClaudeCodeConfig = parse_section_value(value.clone())?;
   Ok(Arc::new(parsed))
 }
 

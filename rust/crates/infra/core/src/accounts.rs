@@ -12,6 +12,7 @@ use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
+use crate::config::{SectionError, parse_section_value};
 use crate::paths;
 
 /// The `accounts:` config section key.
@@ -124,9 +125,8 @@ pub struct AccountsConfig {
 }
 
 /// Parse the raw `accounts:` mapping. An omitted key arrives as an empty mapping, which yields the defaults.
-pub fn parse_accounts(raw: &Value) -> Result<AccountsConfig, String> {
-  let mut accounts: AccountsConfig =
-    serde_yaml::from_value(raw.clone()).map_err(|error| error.to_string())?;
+pub fn parse_accounts(raw: &Value) -> Result<AccountsConfig, SectionError> {
+  let mut accounts: AccountsConfig = parse_section_value(raw.clone())?;
   for account in &mut accounts.codex {
     account.config_dir = paths::expanduser(&account.config_dir);
   }

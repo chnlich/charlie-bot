@@ -19,11 +19,7 @@ pub fn load_section(home: &Path, section: &ConfigSection) -> Result<SectionValue
   let config_path = home.join(CONFIG_FILENAME);
   let data = read_yaml_mapping(&config_path)?;
   let raw = data.get(section.key).cloned().unwrap_or_else(|| Value::Mapping(Mapping::new()));
-  (section.parse)(&raw).map_err(|message| {
-    ConfigError(format!(
-      "{}: invalid config key {}: {message}",
-      paths::display(&config_path),
-      section.key
-    ))
+  (section.parse)(&raw).map_err(|error| {
+    ConfigError(format!("{}: {}", paths::display(&config_path), error.at(section.key)))
   })
 }

@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use charliebot_core::config::{ConfigError, ConfigSection, SectionValue};
+use charliebot_core::config::{
+  ConfigError, ConfigSection, SectionError, SectionValue, parse_section_value,
+};
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -42,16 +44,16 @@ fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
 }
 
 /// The parsed section. A retired `allowed_user_ids` list fails with the message that names its successor.
-fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
+fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
   if raw.as_mapping().is_some_and(|mapping| mapping.contains_key("allowed_user_ids")) {
     return Err(
       "discord.allowed_user_ids is retired: move each allowed Discord user id into discord.allowed_users \
                 as <user id>: <the person that account belongs to>"
-        .to_string(),
+        .to_string()
+        .into(),
     );
   }
-  let settings: DiscordConfig =
-    serde_yaml::from_value(raw.clone()).map_err(|error| format!("discord: {error}"))?;
+  let settings: DiscordConfig = parse_section_value(raw.clone())?;
   Ok(Arc::new(settings))
 }
 

@@ -23,9 +23,11 @@ use serde_yaml::{Mapping, Value};
 mod direct_land_repos;
 mod error;
 mod retired_branches;
+mod section_error;
 mod server_port;
 pub use error::ConfigError;
 pub use retired_branches::RetiredBranches;
+pub use section_error::{SectionError, parse_section_value};
 use server_port::SERVER_PORT_KEY;
 pub use server_port::update_server_port;
 
@@ -185,7 +187,7 @@ pub struct ConfigSection {
   pub key: &'static str,
   /// The retired top-level keys this section replaced, each with its new location.
   pub legacy_keys: &'static [(&'static str, &'static str)],
-  pub parse: fn(&Value) -> Result<SectionValue, String>,
+  pub parse: fn(&Value) -> Result<SectionValue, SectionError>,
   /// Renders the parsed section as the configuration model dumps it. `charliebot config get <key>`
   /// prints this, so a section's defaults appear the same as the server's own model holds them.
   pub dump: fn(&SectionValue) -> Result<serde_json::Value, String>,
@@ -202,13 +204,12 @@ pub trait SectionModel: Serialize + DeserializeOwned + Send + Sync + 'static {
 impl ConfigSection {
   /// The section that `T` models, replacing the retired top-level keys `legacy_keys` names.
   ///
-  /// The parse error carries [`SectionModel::KEY`] the way `charliebot config get <key>` reports the section.
+  /// The parse error carries the path inside the section; the reader names [`SectionModel::KEY`] before it.
   pub fn of<T: SectionModel>(
     legacy_keys: &'static [(&'static str, &'static str)],
   ) -> ConfigSection {
-    fn parse<T: SectionModel>(raw: &Value) -> Result<SectionValue, String> {
-      let model: T =
-        serde_yaml::from_value(raw.clone()).map_err(|error| format!("{}: {error}", T::KEY))?;
+    fn parse<T: SectionModel>(raw: &Value) -> Result<SectionValue, SectionError> {
+      let model: T = parse_section_value(raw.clone())?;
       Ok(Arc::new(model))
     }
     fn dump<T: SectionModel>(value: &SectionValue) -> Result<serde_json::Value, String> {
@@ -1328,11 +1329,8 @@ pub fn load_config_file(
   for package_section in &schema.sections {
     let raw =
       data.get(package_section.key).cloned().unwrap_or_else(|| Value::Mapping(Mapping::new()));
-    let parsed = (package_section.parse)(&raw).map_err(|message| {
-      ConfigError(format!(
-        "{config_path_text}: invalid config key {}: {message}",
-        package_section.key
-      ))
+    let parsed = (package_section.parse)(&raw).map_err(|error| {
+      ConfigError(format!("{config_path_text}: {}", error.at(package_section.key)))
     })?;
     sections.insert(package_section.key, parsed);
   }
@@ -1345,8 +1343,8 @@ pub fn load_config_file(
   let backends = parse_backends(&config_path_text, section(BACKENDS_KEY), &schema.backend_types)?;
   let accounts_raw =
     section(ACCOUNTS_SECTION_KEY).unwrap_or_else(|| Value::Mapping(Mapping::new()));
-  let accounts = parse_accounts(&accounts_raw).map_err(|message| {
-    ConfigError(format!("{config_path_text}: invalid config key {ACCOUNTS_SECTION_KEY}: {message}"))
+  let accounts = parse_accounts(&accounts_raw).map_err(|error| {
+    ConfigError(format!("{config_path_text}: {}", error.at(ACCOUNTS_SECTION_KEY)))
   })?;
   check_accounts(&accounts).map_err(ConfigError)?;
   let ui = typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig {
@@ -1474,15 +1472,8 @@ fn deserialize_at<T: DeserializeOwned>(
   name: &str,
   value: Value,
 ) -> Result<T, ConfigError> {
-  serde_path_to_error::deserialize(value).map_err(|error| {
-    let location = error.path().to_string();
-    let key = match location.as_str() {
-      "." => name.to_string(),
-      indexed if indexed.starts_with('[') => format!("{name}{indexed}"),
-      nested => format!("{name}.{nested}"),
-    };
-    ConfigError(format!("{config_path}: invalid config key {key}: {}", error.into_inner()))
-  })
+  parse_section_value(value)
+    .map_err(|error| ConfigError(format!("{config_path}: {}", error.at(name))))
 }
 
 fn parse_backends(
@@ -1934,7 +1925,7 @@ mod tests {
 
   /// The schema the tests load against: a `voice` section that keeps its raw YAML, and two backend types.
   fn test_schema() -> ConfigSchema {
-    fn raw(value: &Value) -> Result<SectionValue, String> {
+    fn raw(value: &Value) -> Result<SectionValue, SectionError> {
       Ok(Arc::new(value.clone()))
     }
     fn dump(value: &SectionValue) -> Result<serde_json::Value, String> {

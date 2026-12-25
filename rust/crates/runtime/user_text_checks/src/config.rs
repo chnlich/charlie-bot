@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use charliebot_core::config::SectionValue;
+use charliebot_core::config::{SectionError, SectionValue, parse_section_value};
 use fancy_regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -27,9 +27,8 @@ struct RawUserTextChecksConfig {
   internal_id_patterns: Vec<String>,
 }
 
-pub(crate) fn parse_config(value: &YamlValue) -> Result<SectionValue, String> {
-  let raw: RawUserTextChecksConfig =
-    serde_yaml::from_value(value.clone()).map_err(|error| format!("user_text_checks: {error}"))?;
+pub(crate) fn parse_config(value: &YamlValue) -> Result<SectionValue, SectionError> {
+  let raw: RawUserTextChecksConfig = parse_section_value(value.clone())?;
   let patterns = raw
     .internal_id_patterns
     .into_iter()

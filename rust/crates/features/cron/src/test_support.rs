@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use charliebot_core::config::{
   BackendOption, CONFIG_FILENAME, CharlieBotConfig, ConfigSection, GithubConfig,
   HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
-  SectionValue,
+  SectionError, SectionValue, parse_section_value,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -719,9 +719,8 @@ fn host_row_check_stub<'a>(
 }
 
 /// The `host_auth` section as the cron loader reads it: its browser logins name the hosts a task may use.
-fn parse_host_auth(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: HostAuthConfig =
-    serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
+fn parse_host_auth(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
+  let settings: HostAuthConfig = parse_section_value(raw.clone())?;
   Ok(Arc::new(settings))
 }
 

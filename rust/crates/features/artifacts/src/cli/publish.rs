@@ -10,7 +10,7 @@ use std::sync::Arc;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::SectionValue;
+use charliebot_core::config::{CONFIG_FILENAME, SectionError, SectionValue, parse_section_value};
 use charliebot_core::paths;
 use charliebot_core::proc_status;
 use charliebot_core::run_token::SESSION_ID_ENV;
@@ -93,7 +93,8 @@ fn publish_parsed_for_session(
     )));
   }
   refuse_unchecked_page(host, &args.artifact, session_id)?;
-  let config = parse_config(host.cfg.section::<Value>("publish"))?;
+  let config_path = host.cfg.charliebot_home.join(CONFIG_FILENAME);
+  let config = parse_config(&config_path, host.cfg.section::<Value>("publish"))?;
   publish_artifact(&args.artifact, &config, &args.lane_options)
 }
 
@@ -133,7 +134,7 @@ fn refuse_unchecked_page(
 }
 
 /// A config section kept as its YAML value until the owning package's reader types it.
-pub(crate) fn raw_section(value: &Value) -> Result<SectionValue, String> {
+pub(crate) fn raw_section(value: &Value) -> Result<SectionValue, SectionError> {
   Ok(Arc::new(value.clone()))
 }
 
@@ -155,9 +156,10 @@ pub(crate) fn dump_section(value: &SectionValue) -> Result<serde_json::Value, St
   Ok(serde_json::Value::Object(object))
 }
 
-fn parse_config(raw: &Value) -> Result<PublishConfig, CliExit> {
-  let mut config: PublishConfig = serde_yaml::from_value(raw.clone())
-    .map_err(|error| CliExit::error(format!("publish: {error}")))?;
+fn parse_config(config_path: &Path, raw: &Value) -> Result<PublishConfig, CliExit> {
+  let mut config: PublishConfig = parse_section_value(raw.clone()).map_err(|error| {
+    CliExit::error(format!("{}: {}", paths::display(config_path), error.at("publish")))
+  })?;
   if let Some(dir) = &config.dir {
     let value =
       if dir.as_os_str().is_empty() { ".".to_string() } else { dir.to_string_lossy().into_owned() };
@@ -882,7 +884,8 @@ mod tests {
       );
       mapping.insert(Value::String(key.to_string()), Value::String(value.to_string()));
 
-      let message = publish_error_message(parse_config(&Value::Mapping(mapping)));
+      let message =
+        publish_error_message(parse_config(Path::new(CONFIG_FILENAME), &Value::Mapping(mapping)));
 
       assert!(message.contains("publish.command"));
       assert!(message.contains(&format!("publish.{key}")));
@@ -894,7 +897,8 @@ mod tests {
     let mut mapping = Mapping::new();
     mapping.insert(Value::String("command".to_string()), Value::Sequence(Vec::new()));
 
-    let message = publish_error_message(parse_config(&Value::Mapping(mapping)));
+    let message =
+      publish_error_message(parse_config(Path::new(CONFIG_FILENAME), &Value::Mapping(mapping)));
 
     assert!(message.contains("publish.command is an empty list"));
   }

@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use charliebot_core::config::{CREDENTIAL_KEY, ConfigSection, SectionValue};
+use charliebot_core::config::{
+  CREDENTIAL_KEY, ConfigSection, SectionError, SectionValue, parse_section_value,
+};
 use charliebot_core::credentials::Credentials;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
@@ -187,9 +189,8 @@ fn dump_settings(value: &SectionValue) -> Result<serde_json::Value, String> {
   serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
-fn parse_settings(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: VoiceSettings =
-    serde_yaml::from_value(raw.clone()).map_err(|error| format!("voice: {error}"))?;
+fn parse_settings(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
+  let settings: VoiceSettings = parse_section_value(raw.clone())?;
   Ok(Arc::new(settings))
 }
 

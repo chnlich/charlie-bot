@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
 use charliebot_core::config::{
-  CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionValue,
+  CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionError, SectionValue,
+  parse_section_value,
 };
 use charliebot_core::ui_text::check_label;
 use regex::Regex;
@@ -61,10 +62,9 @@ fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
 }
 
 /// The parsed section, with the field rules its entries carry checked.
-fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, String> {
-  let settings: HostAuthConfig =
-    serde_yaml::from_value(raw.clone()).map_err(|error| format!("host_auth: {error}"))?;
-  validate(&settings).map_err(|error| format!("host_auth: {error}"))?;
+fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
+  let settings: HostAuthConfig = parse_section_value(raw.clone())?;
+  validate(&settings)?;
   Ok(Arc::new(settings))
 }
 
@@ -227,6 +227,24 @@ browser_logins:
       validate(&repeated).expect_err("two logins share one name"),
       "browser_logins[1].name: name 'aws-sso' is used by more than one login"
     );
+  }
+
+  #[test]
+  fn a_wrong_value_in_a_row_is_refused_with_its_full_key_path() {
+    let mut registry = charliebot_services::RuntimeHooks::new();
+    registry.config_section(section()).expect("the section registers");
+    let home = tempfile::tempdir().unwrap();
+    let row = |name: &str, readback: &str| {
+      format!(
+        "    - {{name: {name}, label: L, login_command: [a], approval_url_pattern: x, readback_command: {readback}}}\n"
+      )
+    };
+    let yaml =
+      format!("host_auth:\n  browser_logins:\n{}{}", row("one", "[a]"), row("two", "[a, 20]"));
+    std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
+    let error = registry.load_config(home.path()).expect_err("an integer is no command word");
+    let error = error.to_string();
+    assert!(error.contains("host_auth.browser_logins[1].readback_command["), "{error}");
   }
 
   #[test]

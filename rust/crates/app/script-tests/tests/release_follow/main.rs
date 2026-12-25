@@ -24,6 +24,11 @@ const BUDGET: (&str, &str) = ("CHARLIEBOT_RELEASE_FOLLOW_WAIT_S", "1");
 /// The switch log of a switch that stopped a server, as far as the min-gap reads it.
 const STOPPED: &str = "2026-01-01 00:00:00.000 switch: stopping the old server, pid 1\n";
 
+/// The switch log of the open-call refusal.
+const CALL_REFUSAL: &str = "\
+2026-01-01 00:00:00.000 switch: preflight failed: a voice call is open
+";
+
 /// The switch log of the busy-disk refusal, with the line a caller's wrapper appends after the switch's last one.
 const DISK_REFUSAL: &str = "\
 2026-01-01 00:00:00.000 switch: preflight passed: rust a -> rust b
@@ -916,6 +921,30 @@ fn a_busy_disk_refusal_waits_and_takes_the_newest_commit() {
   assert_eq!(world.switches().last(), Some(&format!("rust {newer}")));
   // Only the switch that happened was checked.
   assert_eq!(world.calls("page"), ["/", "/?session=s1"]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_voice_call_refusal_waits_for_the_call_to_close() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("refusal_log", CALL_REFUSAL);
+  // The call opens while the switch runs.
+  world.set("hold", "");
+  let follower = world.start("f", &[]);
+  until("the switch", || !world.switches().is_empty());
+  let log = world.logs.join("server-latest.log");
+  fs::write(&log, "x talk_relay_opened\n").expect("the log");
+  fs::remove_file(world.state.join("hold")).expect("release the switch");
+  follower.says("a voice call is open and nothing was stopped");
+  follower.says("a live voice conversation is open");
+  assert_eq!(world.switches().len(), 1);
+  fs::remove_file(world.state.join("refusal_log")).expect("no more refusals");
+  fs::write(&log, "x talk_relay_opened\nx talk_relay_closed\n").expect("the log");
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 2);
 }
 
 #[ignore = "integration"]

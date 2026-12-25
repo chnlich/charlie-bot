@@ -291,6 +291,8 @@ fn test_busy_disk_after_preflight_holds_the_stop() {
   world.record_outcome("run-rate", "success");
   world.disk_stub = sequence_sampler(&world, &[3, 100, 5]);
   world.disk_stub.push_str("wait_for_quiet_disk || exit 9\n");
+  // A call that has ended does not hold the stop.
+  write_server_log(&world, "x talk_relay_opened\nx talk_relay_closed\n");
   let run = world.switch_forward(world.live[0].id(), &drain_line("run-rate"), ":");
   assert_eq!(run.code, 0, "{}", world.report(&run));
   assert_eq!(fs::read_to_string(world.root().join("disk-samples")).unwrap().trim(), "3");
@@ -413,24 +415,67 @@ fn test_pressure_that_stays_high_after_the_second_read_refuses_at_the_shared_bou
   assert!(!log.contains("stopping the old server"), "{log}");
   assert!(!log.contains("listener handoff"), "{log}");
   assert!(!log.contains("switch: preflight passed: "), "{log}");
-  // The follower's own reading of the log.
-  let follower =
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts/release-follow.sh");
+  assert_eq!(follower_reads(&world, &log_path), "the root disk stayed busy", "{log}");
+}
+
+/// What the follower's own `host_refusal` reads in the switch log at `log`.
+fn follower_reads(world: &World, log: &std::path::Path) -> String {
+  let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts");
   let read = world.disk_command(&format!(
-    "eval \"$(sed -n '/^disk_refused()/,/^}}/p' {})\" && SWITCH_LOG={} disk_refused",
-    world::quote(&follower),
-    world::quote(&log_path),
+    ". {} && eval \"$(sed -n '/^host_refusal()/,/^}}/p' {})\" && SWITCH_LOG={} host_refusal",
+    world::quote(&scripts.join("switch/talk-open.sh")),
+    world::quote(&scripts.join("release-follow.sh")),
+    world::quote(log),
   ));
-  assert_eq!(read.code, 0, "{}\n{log}", read.describe());
+  assert_eq!(read.code, 0, "{}", read.describe());
+  read.stdout.trim().to_string()
+}
+
+fn write_server_log(world: &World, text: &str) {
+  fs::write(world.logs.join("server-latest.log"), text).expect("the server log");
+}
+
+/// The call opens during the second read of the live runs, after every check of the preflight.
+#[test]
+#[ignore = "integration"]
+fn test_a_voice_call_opened_after_the_switch_started_refuses_the_stop() {
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  write_io_pressure(&world, 10);
+  write_server_log(&world, "");
+  world.disk_stub =
+    r#"eval "$(declare -f record_live_runs | sed '1s/^record_live_runs/real_record_live_runs/')"
+record_live_runs() {
+  real_record_live_runs && echo "x talk_relay_opened" >> "$LOG_DIR/server-latest.log"
+}
+disk_read_rate_mb() { echo 3; }
+trap 'kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' EXIT
+"#
+    .to_string();
+  let current = fs::read_link(world.releases.join("current")).expect("the current link");
+
+  let run = world.switch_forward_with_disk_run("run-gap", &gap_record, "");
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  let log_path = world.logs.join("switch_test.log");
+  let log = fs::read_to_string(&log_path).expect("the switch's log");
+  assert!(log.contains("old server alive"), "{log}");
+  assert!(!log.contains("stopping the old server"), "{log}");
+  assert!(!log.contains("switch: preflight passed: "), "{log}");
+  assert_eq!(fs::read_link(world.releases.join("current")).unwrap(), current, "{log}");
+  assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]).trim(), world.old_sha, "{log}");
+  assert_eq!(follower_reads(&world, &log_path), "a voice call is open", "{log}");
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_a_switch_back_does_not_wait_for_high_pressure() {
+fn test_a_switch_back_does_not_wait_for_high_pressure_or_an_open_call() {
   let mut world = World::new();
   world.seed_live_run("run-first", Some("claude-opus"));
   let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
   write_io_pressure(&world, 90);
+  write_server_log(&world, "x talk_relay_opened\n");
   world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
   let launch = format!("{}\n", resume_line("run-first"));
 

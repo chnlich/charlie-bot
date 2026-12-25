@@ -1508,6 +1508,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/parallel.sh",
     "switch/finish.sh",
     "switch/holder.sh",
+    "switch/talk-open.sh",
     "switch/skill-sync.sh",
     "switch/target-tree.sh",
   ] {

@@ -34,7 +34,8 @@
 # It waits, and looks again each poll, while:
 #   - the 5-minute load (/proc/loadavg) is LOAD_MAX (80) or more, or disk pressure (/proc/pressure/io, some avg60)
 #     is IO_MAX (25) or more, or a live voice conversation is open: the live server's log (server-latest.log) has
-#     more `talk_relay_opened` than `talk_relay_closed` events. A server that logs neither cannot show one;
+#     more `talk_relay_opened` than `talk_relay_closed` events (scripts/switch/talk-open.sh). A server that logs
+#     neither cannot show one;
 #   - it is 11:10Z to 11:50Z;
 #   - the 5-minute render-error window of the previous switch is still open: the next target is already chosen
 #     and installed; only its switch waits;
@@ -46,11 +47,13 @@
 # new server's, is a failed check. No hold guards the daily backup: a restart during its run is made up at the
 # next start and the archive stays whole.
 #
-# A switch that refuses because the root disk stayed busy is a busy host, not a failure. That holds only when
-# switch-server.sh exits 1, the old release is still current and answers, and the switch's own log lines say that its
-# disk wait ran out before any stop. The last line must report the preflight gate's `the root disk read stayed
+# A switch that refuses because the root disk stayed busy, or because a voice call is open, is a busy host, not a
+# failure. That holds only when switch-server.sh exits 1, the old release is still current and answers, and the switch's
+# own log lines say that it refused before any stop. For a voice call the last line is
+# `preflight failed: a voice call is open`, and the next pass waits while the call runs. For the disk, the lines say
+# that its disk wait ran out, and the last line must report the preflight gate's `the root disk read stayed
 # above ...` or the final sample's `disk check failed before the stop`. Older releases wrote `preflight passed`
-# before that final sample, so disk_refused accepts the refusal with or without that earlier line.
+# before that final sample, so host_refusal accepts the refusal with or without that earlier line.
 # The old release's version read gets up to 60 s to answer, since a busy disk can hold it past the usual 5 s.
 # The follower then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S,
 # and a quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no
@@ -68,7 +71,7 @@
 #
 # Stop conditions and their sources:
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
-#     3 (the busy-disk refusal above excepted), a caller refusal, a failed checkout or install, or a commit in
+#     3 (the two refusals above excepted), a caller refusal, a failed checkout or install, or a commit in
 #     live..target with a message line that starts `Rollback-step: ` (the refusal names the commit and the required
 #     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
@@ -147,6 +150,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/release/ci-run.sh" || exit 2
 declare -F ci_run_gate required_checks_gate > /dev/null \
   || { echo "release-follow: cannot load release gates from $SCRIPT_DIR/release" >&2; exit 2; }
+. "$SCRIPT_DIR/switch/talk-open.sh" || exit 2
 
 usage() {
   echo "usage: release-follow.sh [--min-gap MINUTES] [--exclude-from SHA] [--dry-run]" >&2
@@ -412,17 +416,12 @@ select_target() {
 
 # host_holds: one line per host condition that holds a switch.
 host_holds() {
-  local load io opened closed log
+  local load io
   load=$(cut -d' ' -f2 /proc/loadavg)
   [ "${load%.*}" -lt "$LOAD_MAX" ] || echo "host busy: load $load"
   io=$(sed -nE 's/^some .*avg60=([0-9]+).*/\1/p' /proc/pressure/io)
   [ "${io:-0}" -lt "$IO_MAX" ] || echo "host busy: disk pressure $io"
-  log="$LOG_DIR/server-latest.log"
-  if [ -f "$log" ]; then
-    opened=$(grep -ac ' talk_relay_opened' "$log")
-    closed=$(grep -ac ' talk_relay_closed' "$log")
-    [ "$opened" -le "$closed" ] || echo "a live voice conversation is open"
-  fi
+  ! talk_call_open "$LOG_DIR/server-latest.log" || echo "a live voice conversation is open"
 }
 
 # disk_hold: prints the hold reason and returns 0 while the releases directory's filesystem is under DISK_MIN_GIB
@@ -526,22 +525,29 @@ install_release() {
   finish 3 "release.sh of $1 exited $rc: $(one_line "$out")"
 }
 
-# disk_refused: the switch log shows the busy-disk refusal, from the disk check before the stop or from the
-# preflight's disk gate. Only lines with the switch's own stamp and prefix are read, so text that another tool
-# prints into the log cannot pass for it.
-disk_refused() {
+# host_refusal: prints what refused when the switch log shows a refusal that waiting cures, made before any stop: an
+# open voice call, or a root disk that stayed busy (from the disk check before the stop or from the preflight's disk
+# gate). Only lines with the switch's own stamp and prefix are read, so text that another tool prints into the log
+# cannot pass for it.
+host_refusal() {
   local lines last
   [ -f "$SWITCH_LOG" ] || return 1
   lines=$(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:.]+ switch: ' "$SWITCH_LOG") || return 1
+  ! grep -q ' switch: stopping the old server' <<< "$lines" || return 1
   last=$(tail -n 1 <<< "$lines")
-  { [[ $last == *" switch: preflight failed: disk check failed before the stop" ]] \
+  if [[ $last == *" switch: preflight failed: $TALK_CALL_REFUSAL" ]]; then
+    echo "$TALK_CALL_REFUSAL"
+  elif { [[ $last == *" switch: preflight failed: disk check failed before the stop" ]] \
     || [[ $last == *" switch: preflight failed: the root disk read stayed above "* \
       && $last == *" MB/s within "*"s; the heaviest readers are the lines above" ]]; } \
-    && grep -q ' switch: the root disk stayed busy for ' <<< "$lines" \
-    && ! grep -q ' switch: stopping the old server' <<< "$lines"
+    && grep -q ' switch: the root disk stayed busy for ' <<< "$lines"; then
+    echo "the root disk stayed busy"
+  else
+    return 1
+  fi
 }
 
-# switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held, 2 refused for a busy disk.
+# switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held, 2 refused for a busy host, named in REFUSAL.
 switch_to() {
   local dir out="$WORK/switch.out" rc=0 pending before
   before=$(live_sha)
@@ -563,7 +569,7 @@ switch_to() {
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1
-      if [ "$rc" = 1 ] && [ "$(live_sha)" = "$before" ] && disk_refused && wait_for_old_server; then
+      if [ "$rc" = 1 ] && [ "$(live_sha)" = "$before" ] && REFUSAL=$(host_refusal) && wait_for_old_server; then
         rm -rf -- "$dir"
         return 2
       fi
@@ -773,7 +779,7 @@ CHECKED=0
 OTHER_MS=0
 BUSY_MS=0
 BUSY_NOTED=0
-# 1 from a busy-disk refusal to the end of its stretch: BUSY_MS then survives a quiet host.
+# 1 from a switch's busy-host refusal to the end of its stretch: BUSY_MS then survives a quiet host.
 REFUSED=0
 CHARGE=""
 MARK_MS=0
@@ -928,6 +934,6 @@ while :; do
       # The install had its switch, so a newer target does not count it as overtaken.
       REFUSED=1 PENDING=""
       BUSY_MS=$((BUSY_MS + $(now_ms) - began))
-      busy_wait "the switch refused, the root disk stayed busy and nothing was stopped; switch log $SWITCH_LOG" ;;
+      busy_wait "the switch refused, $REFUSAL and nothing was stopped; switch log $SWITCH_LOG" ;;
   esac
 done

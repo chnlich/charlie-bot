@@ -239,6 +239,7 @@ impl World {
     copy_repo_file("scripts/switch/parallel.sh", &scripts.join("switch/parallel.sh"));
     copy_repo_file("scripts/switch/finish.sh", &scripts.join("switch/finish.sh"));
     copy_repo_file("scripts/switch/holder.sh", &scripts.join("switch/holder.sh"));
+    copy_repo_file("scripts/switch/talk-open.sh", &scripts.join("switch/talk-open.sh"));
     copy_repo_file("scripts/switch/live-runs.sh", &scripts.join("switch/live-runs.sh"));
     copy_repo_file("scripts/switch/readback.sh", &scripts.join("switch/readback.sh"));
     copy_repo_file("scripts/switch/server-state.sh", &scripts.join("switch/server-state.sh"));

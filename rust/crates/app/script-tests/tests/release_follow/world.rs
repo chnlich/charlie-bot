@@ -162,6 +162,7 @@ impl World {
     let home = sandbox.dir("home");
     let follower = sandbox.dir("follower/scripts");
     sandbox.dir("follower/scripts/release");
+    sandbox.dir("follower/scripts/switch");
     for name in [
       "release-follow.sh",
       "home-paths.sh",
@@ -169,6 +170,7 @@ impl World {
       "release/executor.sh",
       "release/required-checks.sh",
       "release/ci-run.sh",
+      "switch/talk-open.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("scripts").join(name), &follower.join(name));
     }

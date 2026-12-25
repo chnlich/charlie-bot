@@ -56,6 +56,9 @@
 # which holds its rule.
 # The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
 # before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
+# The last check before the old server stops reads its log for an open voice call, which the stop would cut: the switch
+# then refuses with exit 1 and nothing stopped, without waiting. A switch back and the stop of an unready replacement
+# skip the check.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
@@ -237,6 +240,8 @@ fi
 . "$SCRIPT_DIR/switch/finish.sh" || exit 1
 # The holder that keeps the port open between the two servers.
 . "$SCRIPT_DIR/switch/holder.sh" || exit 1
+# The open-voice-call read that refuses a stop.
+. "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
 # The target scripts tree remains outside the checkout while the clone moves.
@@ -1184,6 +1189,11 @@ stop_old() {
     [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || break
     wait_again_before_stop || break
   done
+  # A restart cuts a voice call. This read stays the last check before the stop, so put nothing slow after it.
+  if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] \
+    && talk_call_open "$LOG_DIR/server-latest.log"; then
+    fail "$TALK_CALL_REFUSAL"
+  fi
   # Stopping an unready replacement reuses this function after the original server has stopped.
   [ "$OLD_STOPPED" = 1 ] || preflight_passed
   holder_start

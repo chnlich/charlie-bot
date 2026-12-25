@@ -20,6 +20,9 @@ const TALK_TRIAL_UNCLEAR_MS = 800;
 // long: a start that reaches the service before that message is lost. A sound without words gets no such message,
 // so the limit is what releases the speech after it.
 const TALK_TRIAL_FIRST_MSG_MS = 1000;
+// The service closes a session it gets no frame from for 120 s, and socket pings do not count. A ready socket with
+// nothing sent for this long gets a frame of silence.
+const TALK_TRIAL_IDLE_MS = 40000;
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
@@ -46,6 +49,8 @@ function createTalkTrialClient(deps, sessionId) {
   // The speech after an end mark waits for the service's first message about the ended speech: {until, frames}
   // while it waits, null otherwise. Each end mark the socket takes arms the next wait.
   let speechHold = null;
+  // When the socket last took a frame.
+  let sentAt = 0;
   // Whether the service's turn that began before the newest end mark is still open: its messages are not the
   // first about the ended speech. A turn opens on its first message with content and closes at turnComplete.
   let turnOpen = false;
@@ -96,6 +101,7 @@ function createTalkTrialClient(deps, sessionId) {
     }
     if (ready) {
       socket.send(frame);
+      sentAt = deps.now();
       if (frame === talkTrialFrames.activityEnd()) {
         speechHold = {until: deps.now() + TALK_TRIAL_FIRST_MSG_MS, frames: []};
       }
@@ -220,6 +226,7 @@ function createTalkTrialClient(deps, sessionId) {
       answer.push(event);
     } else if (event.type === 'ready') {
       ready = true;
+      sentAt = deps.now();
       attempt = 0;
       for (const frame of held) send(frame);
       held = [];
@@ -419,6 +426,8 @@ function createTalkTrialClient(deps, sessionId) {
       modelBusy = true;
       lastModelAt = deps.now();
     }
+    // Sent outside the activity marks, so the service takes it for no one's words and answers nothing.
+    if (ready && !utterance && deps.now() - sentAt >= TALK_TRIAL_IDLE_MS) send(talkTrialFrames.silence());
   }
 
   function stop() {

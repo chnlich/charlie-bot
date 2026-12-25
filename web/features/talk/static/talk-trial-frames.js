@@ -1,5 +1,6 @@
 // The frames of the trial's live service (Google's bidirectional socket). The server builds the setup frame; the page
-// sends it first, then the person's audio between an activity start and an activity end, and a back result as text.
+// sends it first, then the person's audio between an activity start and an activity end, a back result as text, and
+// silence outside the marks while nothing else goes.
 
 // What the front is told beside a result's text. Without it, the front takes what a result asks of the person as
 // its own errand. The first telling also drops what the front has already told from the status list. A result handed
@@ -11,6 +12,8 @@ const TALK_TRIAL_AGAIN = `（把下面这段讲给 Chao 听。里面的“你”
 
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
+  // 0.1 s of silence, which keeps a quiet session open.
+  silence: () => talkTrialFrames.audio(talkFloatToPcm16Base64(new Float32Array(TALK_MIC_RATE / 10))),
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
   activityEnd: () => JSON.stringify({realtimeInput: {activityEnd: {}}}),
   result: (text, again) => JSON.stringify({realtimeInput: {text: `[回音]${again ? TALK_TRIAL_AGAIN : TALK_TRIAL_FIRST}${text}`}}),

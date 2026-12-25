@@ -708,6 +708,9 @@
         this.stats.derivations++;
       }
       this.offsetsDirty = true;
+      // The reader's own send forces the follow and leaves the open's divider, ahead of the projections that would
+      // put the list back there.
+      if (forceScroll) this.releaseNewSinceScroll();
       this.reproject('append');
       if (forceScroll || wasPinned) {
         // A follow-append re-arms the pin intent. It never clears it here —

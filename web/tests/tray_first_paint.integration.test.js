@@ -28,7 +28,9 @@
 // The last case covers the list's other block above the rows, the older-messages sentinel: an open with new replies
 // scrolls the "new since your last visit" divider to the list's top, and every painted frame must hold it there. The
 // divider also stays there when the status poll names a trigger after the first paint and the tray appears. A reader who
-// presses the jump button leaves the divider: the list then stays at its bottom through the tray and later redraws.
+// presses the jump button leaves the divider: the list then stays at its bottom through the tray and later redraws. A reader who
+// sends a message without scrolling leaves it too: the list stays at its bottom, with the sent message in view, through
+// the tray and a reply that arrives afterwards.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -105,6 +107,16 @@ RETURNING_TRIGGER.profile = 'manager';
 for (const message of RETURNING_TRIGGER.messages) message.role = 'web_reply';
 RETURNING_TRIGGER.returning = RETURNING.returning;
 CASES.returningTrigger = RETURNING_TRIGGER;
+// The returning reader who sends at once. Each size has its own store, because a send adds to the history.
+const SENDING = SIZES.map((size, index) => {
+  const store = storeFor(`returning-send-${index}`, [], [trigger(`tray-first-paint-returning-send-${index}`)]);
+  store.profile = 'manager';
+  for (const message of store.messages) message.role = 'web_reply';
+  store.returning = RETURNING.returning;
+  CASES[`returningSend${index}`] = store;
+  return store;
+});
+const SENT_TEXT = 'sent without scrolling';
 const STORES = new Map(Object.values(CASES).map((store) => [store.sessionId, store]));
 const POLL_CASES = [['an empty bootstrap list', CASES.statusOnlyEmpty],
   ['no bootstrap key', CASES.statusOnlyAbsent]];
@@ -119,7 +131,7 @@ function statusRow(store) {
   };
 }
 
-// Answers the status poll and the pending-triggers list of the stores, then the chat page's own requests.
+// Answers the status poll, the pending-triggers list and the message POST of the stores, then the chat page's own requests.
 function answer(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/api/sessions/status') {
@@ -132,6 +144,17 @@ function answer(req, res) {
     }
     res.writeHead(200, {'Content-Type': 'application/json'});
     res.end(JSON.stringify({rows}));
+    return;
+  }
+  const posted = /^\/api\/chat\/([^/]+)\/message$/.exec(url.pathname);
+  if (req.method === 'POST' && posted !== null && STORES.has(posted[1])) {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      acceptChatPost(STORES.get(posted[1]), JSON.parse(body));
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end('{}');
+    });
     return;
   }
   const listed = /^\/api\/sessions\/([^/]+)\/pending-triggers$/.exec(url.pathname);
@@ -206,8 +229,9 @@ after(async () => {
 
 // Opens the store's chat page at one size, samples it until the stable screen, and returns the frames. With
 // `scrolledUp`, the reader scrolls the list away from its bottom before the status poll names the trigger; with
-// `atTop`, the reader scrolls the list to its top instead; with `jumped`, the reader presses the jump button.
-async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, jumped = false, proof = false} = {}) {
+// `atTop`, the reader scrolls the list to its top instead; with `jumped`, the reader presses the jump button; with
+// `sent`, the reader sends a message without scrolling, and a reply arrives after the tray.
+async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, jumped = false, sent = false, proof = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -237,12 +261,23 @@ async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, j
       await page.evaluate("document.getElementById('scroll-to-bottom').click()");
       await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
     }
+    if (sent) {
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+      await page.evaluate(`document.getElementById('msg-input').value = '${SENT_TEXT}'; void sendMessage();`);
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+    }
     await page.evaluate('globalThis.pollSessionStatus()');
     await until(() => store.statusAnswers >= 1, 'the status poll to answer', WAIT_MS);
     if (store.serverTriggers.length > 0) {
       await until(() => page.evaluate(`window.paintFrames.filter((f) => f.trayShown).length >= ${FRAMES_AFTER_TRAY}`),
         'the pending-triggers tray to show', WAIT_MS);
     } else {
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+    }
+    if (sent) {
+      // A reply arriving through the socket, as websocket-handlers.js appends it.
+      await page.evaluate("appendMessageObject({role: 'web_reply', content: 'the reply', id: 'late-reply',"
+        + ` event_index: ${store.messages.length}}, SESSION_ID, false)`);
       await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
     }
     await page.evaluate('window.paintSamplingStopped = true');
@@ -411,3 +446,13 @@ for (const size of SIZES) {
       `the list is off its bottom, its divider ${after.dividerTop} px under the list's top`);
   });
 }
+
+SIZES.forEach((size, index) => {
+  test(`sending on an open with new replies leaves the list at its bottom (${size.name})`, async () => {
+    const frames = await openFirstPaint(SENDING[index], size, {sent: true, proof: true});
+    const after = frames[frames.length - 1];
+    assert.equal(after.trayShown, true, 'the tray showed');
+    assert.equal(after.atBottom, true,
+      `the list is off its bottom, its divider ${after.dividerTop} px under the list's top`);
+  });
+});

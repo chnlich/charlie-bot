@@ -229,14 +229,8 @@ impl StepTotals {
   }
 }
 
-/// Times one boot-walk node pass and, at [`SLOW_RECOVERY_STEP_MS`] or more, logs
-/// `task_recovery_session_slow` with: - `session_id` and `elapsed_ms`, as [`SessionTimer`] logs
-/// them; - `step_ms`: the pass's [`PassSteps`]; - `file_reads` and `file_read_bytes`: the whole-log
-/// reads that the store made while the pass ran.
-///
-/// The walk runs one node pass at a time, so the store's read counters change only for that pass
-/// and for any run follow an earlier pass started. The timer keeps its record in memory and makes
-/// no file call.
+/// Logs slow node passes and their step times. Whole-log read deltas include concurrent
+/// requests and background work on the same store after the port opens.
 pub(super) struct NodePassTimer<'a> {
   store: &'a Store,
   session_id: String,
@@ -268,6 +262,7 @@ impl Drop for NodePassTimer<'_> {
         session_id = %self.session_id,
         elapsed_ms,
         step_ms = %self.steps.text(),
+        file_read_scope = "store",
         file_reads = reads.file_reads - self.reads_before.file_reads,
         file_read_bytes = reads.file_read_bytes - self.reads_before.file_read_bytes,
         "task_recovery_session_slow"

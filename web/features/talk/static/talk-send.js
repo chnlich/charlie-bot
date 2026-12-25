@@ -21,13 +21,17 @@ async function talkRefusalDetail(response) {
 }
 
 // `deps` carries fetchFn, sleep(ms) and onRetry(attempt, error). Resolves when the server has taken the message.
-async function sendChiefMessage(deps, sessionId, requestId, content) {
-  recordPendingSend(sessionId, requestId, content);
-  return deliverPendingSend(deps, sessionId, requestId, content);
+async function sendChiefMessage(deps, sessionId, requestId, content, stored) {
+  const release = holdSendLock(requestId);
+  try {
+    if (!stored) recordPendingSend(sessionId, requestId, content);
+    await postChiefMessage(deps, sessionId, requestId, content);
+  } finally {
+    release?.();
+  }
 }
 
-// Sends a message that is already on the phone, under its own request id. Used after a reload.
-async function deliverPendingSend(deps, sessionId, requestId, content) {
+async function postChiefMessage(deps, sessionId, requestId, content) {
   const path = `/api/chat/${encodeURIComponent(sessionId)}/message`;
   const init = {
     method: 'POST',

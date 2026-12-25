@@ -409,10 +409,7 @@ function createTalkController(deps) {
     }
     showState('sending');
     const content = sent.stored ? sent.content : composeChiefMessage(sent.text, lastReadName, table);
-    const delivery = sent.stored
-      ? deliverPendingSend(sendDeps(), chief, sent.requestId, content)
-      : sendChiefMessage(sendDeps(), chief, sent.requestId, content);
-    delivery
+    sendChiefMessage(sendDeps(), chief, sent.requestId, content, sent.stored)
       .then(() => {
         deps.cue('accepted');
         addLine(text.log.chief, sent.text);

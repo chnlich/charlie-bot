@@ -50,6 +50,10 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     ...rows.map((row) => [row.id, row]),
   ]);
   const {context, localStorageData} = baseSessionContext({elements, localStorageItems});
+  context.navigator.locks = {
+    request: async (name, run) => run(),
+    query: async () => ({held: [], pending: []}),
+  };
   // The chat control layer registers document listeners at load (the pending-send store's echo
   // listener, chat/input.js); the harness document calls each listener of an event's type in
   // registration order, as the page's document does.
@@ -135,10 +139,66 @@ test('a send the POST has not answered comes back into the composer after a relo
 
   const h2 = reloadHarness(h1);
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h2.input.value, 'hello', 'the recorded text is back in the composer');
   assert.equal(h2.localStorageData.has(PENDING_SEND_KEY), false,
       'the put-back consumed the entry: the text is the draft now');
+});
+
+test('a cached screen or missing lock service leaves recovery for a fresh render', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([{request_id: 'retry', content: 'hello'}]),
+  }});
+  const screen = h.bootstraps['session-a'];
+  h.context.renderSessionView(screen, {stored: true});
+  await flush();
+  assert.equal(h.input.value, '');
+  delete h.context.navigator.locks;
+  h.context.renderSessionView(screen);
+  await flush();
+  assert.equal(h.input.value, '');
+  assert.equal(storedEntries(h)[0].content, 'hello');
+});
+
+test('a stored copy open recovers a lost send once the page is current', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([{request_id: 'lost', content: 'hello'}]),
+  }});
+  h.context.renderSessionView(h.bootstraps['session-a'], {stored: true});
+  h.context.document.dispatchEvent(new CustomEvent('charliebot:page-current', {detail: {sessionId: 'session-a'}}));
+  await flush();
+  assert.equal(h.input.value, 'hello');
+  assert.equal(h.localStorageData.has(PENDING_SEND_KEY), false);
+});
+
+test('a replayed receipt keeps a taken send out of the composer on a stored copy open', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([{request_id: 'taken', content: 'hello'}]),
+  }});
+  h.context.renderSessionView(h.bootstraps['session-a'], {stored: true});
+  h.context.registerWsMessageHandler = () => {};
+  h.context.registerWsConnectHandler = () => {};
+  loadScripts(h.context, ['websocket-handlers.js']);
+  h.context._commitMessage({role: 'user', content: 'hello', request_id: 'taken', event_index: 6});
+  h.context.document.dispatchEvent(new CustomEvent('charliebot:page-current', {detail: {sessionId: 'session-a'}}));
+  await flush();
+  assert.equal(h.input.value, '');
+  assert.equal(h.localStorageData.has(PENDING_SEND_KEY), false);
+});
+
+test('a receipt while checking another tab prevents a stale recovery', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([{request_id: 'retry', content: 'hello'}]),
+  }});
+  let answer;
+  h.context.navigator.locks.query = () => new Promise((resolve) => { answer = resolve; });
+  h.context.renderSessionView(h.bootstraps['session-a']);
+  h.context.document.dispatchEvent(new CustomEvent('charliebot:client-send-echo', {detail: {request_id: 'retry'}}));
+  answer({held: [], pending: []});
+  await flush();
+  assert.equal(h.input.value, '');
+  assert.equal(h.localStorageData.has(PENDING_SEND_KEY), false);
 });
 
 test('two pending sends come back in click order after a reload', async () => {
@@ -149,6 +209,7 @@ test('two pending sends come back in click order after a reload', async () => {
 
   const h2 = reloadHarness(h1);
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h2.input.value, 'first\nsecond');
 });
@@ -163,6 +224,7 @@ test('a send refused 4xx keeps its entry and comes back after a reload', async (
 
   const h2 = reloadHarness(h1);
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h2.input.value, 'hello');
 });
@@ -175,6 +237,7 @@ test('a put-back lands ahead of the saved draft and becomes the draft', async ()
   h2.context.DRAFT_KEY = DRAFT_KEY_A;
   h2.localStorageData.set(DRAFT_KEY_A, 'typed later');
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h2.input.value, 'hello\ntyped later', 'the put-back is ahead of the saved draft');
   assert.equal(h2.localStorageData.get(DRAFT_KEY_A), 'hello\ntyped later',
@@ -195,6 +258,7 @@ test('a send answered 202 records at the click and leaves no entry to put back',
 
   const h2 = reloadHarness(h1);
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
   assert.equal(h2.input.value, '', 'the composer carries no put-back');
 });
 
@@ -210,6 +274,7 @@ test('a 202 the page never saw is proved by the loaded history', async () => {
     messages: [{role: 'user', content: 'hello', request_id: requestId, event_index: 6}],
   });
   h2.context.renderSessionView(h2.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h2.input.value, '', 'the loaded history holds the request id: no put-back');
   assert.equal(h2.localStorageData.has(PENDING_SEND_KEY), false, 'the proof dropped the entry');
@@ -259,6 +324,7 @@ test('a malformed store entry is a console error naming the key, not a silent re
   h1.context.console = {error: (msg) => errors.push(String(msg)), log: () => {}};
 
   h1.context.renderSessionView(h1.bootstraps['session-a']);
+  await flush();
 
   assert.ok(errors.some((msg) => msg.includes(PENDING_SEND_KEY) && msg.includes('malformed')),
       'the error names the store key: ' + JSON.stringify(errors));
@@ -298,6 +364,7 @@ test('a parseable list with one bad entry keeps its good entry and sets the bad 
   h1.context.console = {error: () => {}, log: () => {}};
 
   h1.context.renderSessionView(h1.bootstraps['session-a']);
+  await flush();
 
   assert.equal(h1.input.value, 'good', 'the well-formed entry goes back into the composer');
   assert.equal(h1.localStorageData.get(UNREADABLE_KEY_A), JSON.stringify(bad),
@@ -310,6 +377,7 @@ test('a malformed store shows the notice, and its action puts the raw text into 
   h1.context.console = {error: () => {}, log: () => {}};
 
   h1.context.renderSessionView(h1.bootstraps['session-a']);
+  await flush();
 
   const notice = h1.elements.get('pending-send-notice');
   assert.equal(notice.classList.contains('hidden'), false, 'the notice is shown on the render');

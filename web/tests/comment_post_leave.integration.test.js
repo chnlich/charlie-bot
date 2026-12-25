@@ -14,7 +14,7 @@ const {after, before, test} = require('node:test');
 
 const {until} = require('./session_page_fixture');
 const {chatPageState, openChatPage, waitForHistory} = require('./chat_page.fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
 const {
   SESSION_ID,
@@ -172,3 +172,63 @@ test('a Send the server takes after the tab closed is in the chat history, and t
     }
   })
 );
+
+async function withRetryingChat(check) {
+  await withDiffServer('down', async (base, control) => {
+    const tabs = new Set();
+    const open = async () => {
+      const {page} = await openChatPage(chrome.cdp, base, SESSION_ID);
+      tabs.add(page);
+      return page;
+    };
+    const sender = await open();
+    const close = async (page) => {
+      await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+      tabs.delete(page);
+    };
+    try {
+      await sender.evaluate(`document.querySelector('#msg-input').value = 'sending'; void sendMessage()`);
+      await until(() => control.attempts > 0, 'the first send attempt');
+      await check({sender, control, open, close});
+    } finally {
+      for (const tab of tabs) await close(tab);
+    }
+  });
+}
+
+const composerState = (page) => page.evaluate(`(async () => {
+  await navigator.locks.query();
+  return [document.querySelector('#msg-input').value, localStorage.getItem(DRAFT_KEY),
+    localStorage.getItem('charliebot-pending-send-' + SESSION_ID)];
+})()`);
+
+test('another tab leaves a retrying chat message out of the draft', () => withRetryingChat(
+  async ({open}) => {
+    const reader = await open();
+    const [input, draft, pending] = await composerState(reader);
+    await saveProofScreenshot(reader);
+    assert.equal(input, '');
+    assert.equal(draft, null);
+    assert.equal(JSON.parse(pending)[0].content, 'sending');
+  }));
+
+test('a closed chat tab leaves its undelivered text for the next open', () => withRetryingChat(
+  async ({sender, open, close}) => {
+    await close(sender);
+    const reader = await open();
+    assert.deepEqual(await composerState(reader), ['sending', 'sending', null]);
+  }));
+
+test('receipt keeps later typing and clears the pending message across tabs', () => withRetryingChat(
+  async ({sender, control, open}) => {
+    const reader = await open();
+    await composerState(reader);
+    await sender.evaluate(`document.querySelector('#msg-input').value = 'next'; saveDraftNow()`);
+    control.mode = 'answer';
+    await until(() => posted.length === 1, 'the retry to arrive');
+    await until(async () => !(await composerState(sender))[2], 'the receipt');
+    await saveProofScreenshot(reader);
+    assert.deepEqual(await composerState(sender), ['next', 'next', null]);
+    assert.deepEqual(await composerState(reader), ['', 'next', null]);
+    assert.equal(posted.length, 1);
+  }));

@@ -47,7 +47,7 @@ mod tests {
   fn a_first_line_that_declares_a_blocker_reads_its_whole_report() {
     for first in [
       "BLOCKED: the user must approve the server login",
-      "\u{FFFD}BLOCKED: xinjiang three-copy period stopped in preparation, before any change — no attempt used.",
+      "\u{FFFD}BLOCKED: lab-b three-copy period stopped in preparation, before any change — no attempt used.",
       "**BLOCKED: 任务 G 的 Goal 未达成。取样脚本有缺陷，需要上级安排一次仓库改动后才能重跑。**",
       "## BLOCKED: approve the login",
       "**BLOCKED:** approve the login",

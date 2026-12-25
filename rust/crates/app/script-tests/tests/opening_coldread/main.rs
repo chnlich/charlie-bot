@@ -1,7 +1,8 @@
 //! The opening check's acceptance script, `dev/opening-coldread/run.sh`: the build host of a run,
 //! the gateway key that stage copies to it, and preflight's stop when the key is missing. Each test
 //! runs the real script in a scratch git repository that holds the real runner (`dev/remote-run/`,
-//! so the pick is the runner's own rule) and a one-page inputs file, whose checksum the test writes.
+//! so the pick is the runner's own rule) and a one-page inputs file in the
+//! scratch CharlieBot home, whose checksum the test writes.
 //! The ssh, scp, rsync, df, hostname and charliebot calls are stand-ins: each stand-in host has a
 //! home directory of its own, and the ssh stand-in runs each remote command in that home.
 
@@ -151,8 +152,9 @@ fn fixture() -> Fixture {
     let path = entry.expect("a runner entry").path();
     harness::copy_file(&path, &remote.join(path.file_name().expect("a runner file name")));
   }
-  fs::write(opening.join("inputs.json"), inputs_json()).expect("write the scratch inputs");
   let charliebot_home = sandbox.dir("charliebot-home");
+  let inputs_dir = sandbox.dir("charliebot-home/opening-coldread");
+  fs::write(inputs_dir.join("inputs.json"), inputs_json()).expect("write the scratch inputs");
   fs::write(charliebot_home.join("config.yaml"), "ui:\n  theme: light\n")
     .expect("write the config");
   fs::write(charliebot_home.join("credentials.yaml"), CREDENTIALS).expect("write the credentials");

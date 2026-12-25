@@ -347,9 +347,9 @@ mod tests {
   #[test]
   fn a_loop_and_a_group_split_into_their_commands() {
     assert_eq!(
-      words("for e in mgmt xinjiang; do KUBECONFIG=k timeout 20 kubectl auth whoami; done"),
+      words("for e in mgmt lab-b; do KUBECONFIG=k timeout 20 kubectl auth whoami; done"),
       vec![
-        vec!["for", "e", "in", "mgmt", "xinjiang"],
+        vec!["for", "e", "in", "mgmt", "lab-b"],
         vec!["timeout", "20", "kubectl", "auth", "whoami"]
       ]
     );

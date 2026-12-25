@@ -1,9 +1,8 @@
-//! The reasons of the five failed runs that failure-triage group G06 cites, and of the progress shapes behind them.
+//! The reasons of five kinds of failed run, and of the progress shapes behind them.
 //!
-//! Each fixture under `fixtures/run_causes/` is the error material of one run from the host's run store: its `error`
-//! events, the error text and terminal reason of its newest `result` event, and its `agent.stderr.log`. Home paths,
-//! project names and ids are replaced with synthetic values; the error text keeps its shape. Each reason is the last
-//! real error line of its run, never a progress line, and an ssh transport drop names itself.
+//! Each fixture under `fixtures/run_causes/` is made-up error material of one run: its `error` events, the error text
+//! and terminal reason of its newest `result` event, and its `agent.stderr.log`. Each reason is the last real error
+//! line of its run, never a progress line, and an ssh transport drop names itself.
 
 use charliebot_failure_triage::{ExtractedCause, NoCauseShape, extract_run_cause, run_signature};
 use serde_json::Value;
@@ -57,11 +56,11 @@ impl RunMaterial {
 
 fn fixture(name: &str) -> RunMaterial {
   let text = match name {
-    "c2f86284" => include_str!("fixtures/run_causes/c2f86284.json"),
-    "224ddd6d" => include_str!("fixtures/run_causes/224ddd6d.json"),
-    "a7f6b881" => include_str!("fixtures/run_causes/a7f6b881.json"),
-    "2e250fa1" => include_str!("fixtures/run_causes/2e250fa1.json"),
-    "e6231b8a" => include_str!("fixtures/run_causes/e6231b8a.json"),
+    "ssh_drop_a" => include_str!("fixtures/run_causes/ssh_drop_a.json"),
+    "ssh_drop_b" => include_str!("fixtures/run_causes/ssh_drop_b.json"),
+    "rejected_request" => include_str!("fixtures/run_causes/rejected_request.json"),
+    "missing_transcript" => include_str!("fixtures/run_causes/missing_transcript.json"),
+    "failed_auth" => include_str!("fixtures/run_causes/failed_auth.json"),
     other => panic!("no fixture for run {other}"),
   };
   RunMaterial::from_fixture(text)
@@ -76,14 +75,14 @@ fn reason(cause: ExtractedCause) -> String {
 
 #[test]
 fn the_ssh_drop_is_the_reason_of_the_two_compile_block_runs() {
-  assert_eq!(fixture("c2f86284").signature(), format!("run:work:-1:{SSH_BROKEN_PIPE}"));
-  assert_eq!(fixture("224ddd6d").signature(), format!("run:work:255:{SSH_BROKEN_PIPE}"));
+  assert_eq!(fixture("ssh_drop_a").signature(), format!("run:work:-1:{SSH_BROKEN_PIPE}"));
+  assert_eq!(fixture("ssh_drop_b").signature(), format!("run:work:255:{SSH_BROKEN_PIPE}"));
 }
 
 #[test]
 fn the_result_error_of_a_rejected_request_is_the_reason() {
   assert_eq!(
-    fixture("a7f6b881").signature(),
+    fixture("rejected_request").signature(),
     "run:work:-1:API Error: Request rejected (<n>) · No deployments available for selected model, Try again in <n> \
      seconds. Passed model=deepseek-flash. pre-call-checks=True, cooldown_list=[]"
   );
@@ -92,7 +91,7 @@ fn the_result_error_of_a_rejected_request_is_the_reason() {
 #[test]
 fn the_error_event_of_a_missing_transcript_is_the_reason() {
   assert_eq!(
-    fixture("2e250fa1").signature(),
+    fixture("missing_transcript").signature(),
     "run:work:-1:the held conversation <uuid> has no transcript on any pool login (main, invite-<n>, ext-<n>, ext-<n>, \
      ext-<n>, ext-<n>, dataset)"
   );
@@ -100,7 +99,7 @@ fn the_error_event_of_a_missing_transcript_is_the_reason() {
 
 #[test]
 fn the_first_line_naming_the_failed_authentication_is_the_reason() {
-  let run = fixture("e6231b8a");
+  let run = fixture("failed_auth");
   assert_eq!(
     reason(run.cause()),
     "Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_aiException BadRequestError - {"
@@ -109,8 +108,8 @@ fn the_first_line_naming_the_failed_authentication_is_the_reason() {
 
 #[test]
 fn the_compile_progress_naming_the_failure_crate_is_no_reason() {
-  // The c2f86284 error text without its ssh lines: Compiling lines, one naming the failure crate, then a Finished line.
-  let run = fixture("c2f86284");
+  // The ssh_drop_a error text without its ssh lines: Compiling lines, one naming the failure crate, then a Finished line.
+  let run = fixture("ssh_drop_a");
   let progress: String = run.errors[0]
     .lines()
     .filter(|line| !line.contains("client_loop"))
@@ -125,8 +124,8 @@ fn the_compile_progress_naming_the_failure_crate_is_no_reason() {
 
 #[test]
 fn the_git_fetch_line_is_no_reason_of_a_stderr_only_run() {
-  // The 2e250fa1 stderr alone: a fetch line leads the Compiling lines and a Finished line ends them.
-  let run = fixture("2e250fa1");
+  // The missing_transcript stderr alone: a fetch line leads the Compiling lines and a Finished line ends them.
+  let run = fixture("missing_transcript");
   let cause = extract_run_cause(&[], None, &run.stderr, None, None);
   assert!(
     matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),

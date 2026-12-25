@@ -237,11 +237,11 @@ mod tests {
   use super::*;
   use crate::store::{Mark, MarkStatus, Record, RowKind, Source, SourceRef};
 
-  /// The decided instant of each id the tests cite: the real rows' dates.
+  /// The decided instant of each id the tests cite: made-up dates.
   const DATES: [(&str, &str); 4] = [
-    ("T978", "2026-10-19T22:43:38.463373Z"),
-    ("T1400", "2026-11-10T13:33:12.582136Z"),
-    ("T636", "2026-10-05T23:02:19.223756Z"),
+    ("T201", "2026-03-14T12:00:00Z"),
+    ("T202", "2026-04-15T12:00:00Z"),
+    ("T203", "2026-05-06T12:00:00Z"),
     ("T4", "2026-01-01T00:00:00Z"),
   ];
 
@@ -270,7 +270,7 @@ mod tests {
     let mut records: Vec<Record> =
       DATES.iter().map(|(id, at)| Record::Row(Box::new(row(id, at)))).collect();
     records.push(Record::Mark(Mark {
-      row: "T636".to_owned(),
+      row: "T203".to_owned(),
       status: MarkStatus::Covered("memory entry".to_owned()),
     }));
     Store { records }
@@ -282,55 +282,52 @@ mod tests {
 
   #[test]
   fn a_bare_id_has_no_gloss_and_the_refusal_names_its_date() {
-    let found = findings("推翻 T636 的结论");
+    let found = findings("推翻 T203 的结论");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("shorthand-glossed: T636 has no gloss"), "{found:?}");
-    assert!(found[0].ends_with("10-5"), "{found:?}");
+    assert!(found[0].starts_with("shorthand-glossed: T203 has no gloss"), "{found:?}");
+    assert!(found[0].ends_with("5-6"), "{found:?}");
   }
 
   #[test]
   fn a_bracket_with_the_decided_date_and_a_key_point_glosses_the_id_padded_or_not() {
-    assert!(findings("T978（10-19：中英混写要打回）").is_empty());
-    assert!(findings("T978(10-19: bounce it)").is_empty());
-    assert!(findings("T978（10/19：中英混写要打回）").is_empty());
-    assert!(findings("T978（2026-10-19：中英混写要打回）").is_empty());
-    assert!(findings("T636（10月5日：一个代码常量）").is_empty());
-    assert!(findings("T636（10-05：一个代码常量）").is_empty());
+    assert!(findings("T201（3-14：按钮文案要统一）").is_empty());
+    assert!(findings("T201(3-14: one label)").is_empty());
+    assert!(findings("T201（3/14：按钮文案要统一）").is_empty());
+    assert!(findings("T201（2026-03-14：按钮文案要统一）").is_empty());
+    assert!(findings("T203（5月6日：一个固定数值）").is_empty());
+    assert!(findings("T203（05-06：一个固定数值）").is_empty());
   }
 
   #[test]
   fn a_date_without_a_key_point_is_refused_and_the_refusal_says_what_is_missing() {
+    assert_eq!(findings("T201（3-14）"), vec!["shorthand-glossed: T201 gloss lacks its key point"]);
     assert_eq!(
-      findings("T978（10-19）"),
-      vec!["shorthand-glossed: T978 gloss lacks its key point"]
+      findings("T201（3-14：）"),
+      vec!["shorthand-glossed: T201 gloss lacks its key point"]
     );
     assert_eq!(
-      findings("T978（10-19：）"),
-      vec!["shorthand-glossed: T978 gloss lacks its key point"]
-    );
-    assert_eq!(
-      findings("T978（10-19：2026）"),
-      vec!["shorthand-glossed: T978 gloss lacks its key point"]
+      findings("T201（3-14：2026）"),
+      vec!["shorthand-glossed: T201 gloss lacks its key point"]
     );
   }
 
   #[test]
   fn a_bracket_with_the_wrong_date_names_the_expected_date() {
     assert_eq!(
-      findings("T978（10-18：中英混写要打回）"),
-      vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19"]
+      findings("T201（3-13：按钮文案要统一）"),
+      vec!["shorthand-glossed: T201 gloss lacks its UTC date 3-14"]
     );
   }
 
   #[test]
   fn a_key_point_without_a_date_names_the_date_it_lacks() {
     assert_eq!(
-      findings("T978（中英混写要打回）"),
-      vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19"]
+      findings("T201（按钮文案要统一）"),
+      vec!["shorthand-glossed: T201 gloss lacks its UTC date 3-14"]
     );
     assert_eq!(
-      findings("T978（10-18）"),
-      vec!["shorthand-glossed: T978 gloss lacks its UTC date 10-19 and its key point"]
+      findings("T201（3-13）"),
+      vec!["shorthand-glossed: T201 gloss lacks its UTC date 3-14 and its key point"]
     );
   }
 
@@ -338,66 +335,66 @@ mod tests {
   fn a_refusal_names_each_finding_and_ends_with_the_closing_sentence() {
     use charliebot_tasks::cold_read_advice::GLOSS_HINT;
 
-    let refused = refusal_of(&findings("T978（10-18：中英混写要打回）")).unwrap();
+    let refused = refusal_of(&findings("T201（3-13：按钮文案要统一）")).unwrap();
 
     assert_eq!(
       refused,
-      format!("shorthand-glossed: T978 gloss lacks its UTC date 10-19. {GLOSS_HINT}")
+      format!("shorthand-glossed: T201 gloss lacks its UTC date 3-14. {GLOSS_HINT}")
     );
     assert_eq!(refusal_of(&[]), None);
   }
 
   #[test]
   fn a_shared_bracket_glosses_no_id() {
-    let found = findings("两处（T978、T1400）");
+    let found = findings("两处（T201、T202）");
     assert_eq!(found.len(), 2, "{found:?}");
-    assert!(found[0].starts_with("shorthand-glossed: T978 has no gloss"), "{found:?}");
-    assert!(found[1].starts_with("shorthand-glossed: T1400 has no gloss"), "{found:?}");
+    assert!(found[0].starts_with("shorthand-glossed: T201 has no gloss"), "{found:?}");
+    assert!(found[1].starts_with("shorthand-glossed: T202 has no gloss"), "{found:?}");
   }
 
   #[test]
   fn a_bracket_that_opens_with_another_id_glosses_nothing() {
-    let found = findings("T1400（T978 的依据）");
+    let found = findings("T202（T201 的依据）");
     assert!(
-      found.iter().any(|line| line.starts_with("shorthand-glossed: T1400 has no gloss")),
+      found.iter().any(|line| line.starts_with("shorthand-glossed: T202 has no gloss")),
       "{found:?}"
     );
   }
 
   #[test]
   fn a_bracket_must_be_right_after_the_first_occurrence() {
-    assert!(findings("T978（10-19：中英混写要打回） 后又 T978").is_empty());
-    let found = findings("先 T978，后 T978（10-19：中英混写要打回）");
+    assert!(findings("T201（3-14：按钮文案要统一） 后又 T201").is_empty());
+    let found = findings("先 T201，后 T201（3-14：按钮文案要统一）");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("shorthand-glossed: T978 has no gloss"), "{found:?}");
+    assert!(found[0].starts_with("shorthand-glossed: T201 has no gloss"), "{found:?}");
   }
 
   #[test]
   fn only_the_id_alone_inside_a_quote_pair_is_exempt() {
-    assert!(findings("讨论「T978」这个编号").is_empty());
-    assert!(findings("讨论“T978”这个编号").is_empty());
-    assert!(findings("讨论 \"T978\" 这个编号").is_empty());
-    let found = findings("「T978 的做法」");
+    assert!(findings("讨论「T201」这个编号").is_empty());
+    assert!(findings("讨论“T201”这个编号").is_empty());
+    assert!(findings("讨论 \"T201\" 这个编号").is_empty());
+    let found = findings("「T201 的做法」");
     assert_eq!(found.len(), 1, "{found:?}");
   }
 
   #[test]
   fn a_gpu_model_and_an_unknown_id_are_not_judged() {
     assert!(findings("NVIDIA T4 跑完了").is_empty());
-    assert!(findings("T999 不在库里").is_empty());
+    assert!(findings("T299 不在库里").is_empty());
   }
 
   #[test]
   fn an_empty_bracket_is_no_gloss() {
-    let found = findings("T978（）");
-    assert!(found[0].starts_with("shorthand-glossed: T978 has no gloss"), "{found:?}");
+    let found = findings("T201（）");
+    assert!(found[0].starts_with("shorthand-glossed: T201 has no gloss"), "{found:?}");
   }
 
   #[test]
   fn an_unreadable_decided_date_is_an_error() {
-    let broken = Store { records: vec![Record::Row(Box::new(row("T978", "not a date")))] };
+    let broken = Store { records: vec![Record::Row(Box::new(row("T201", "not a date")))] };
 
-    assert!(text_findings("T978（10-19：x）", &broken).is_err());
+    assert!(text_findings("T201（3-14：x）", &broken).is_err());
   }
 
   /// Writes the store of `DATES` under `home`, as the taste store's own writer does.
@@ -414,9 +411,9 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     home_with_rows(home.path());
 
-    assert!(!findings_of_texts(&["推翻 T636"], home.path()).unwrap().is_empty());
+    assert!(!findings_of_texts(&["推翻 T203"], home.path()).unwrap().is_empty());
     assert!(
-      findings_of_texts(&["推翻 T636（10-05：一个代码常量）"], home.path()).unwrap().is_empty()
+      findings_of_texts(&["推翻 T203（05-06：一个固定数值）"], home.path()).unwrap().is_empty()
     );
   }
 
@@ -434,8 +431,8 @@ mod tests {
     home_with_rows(home.path());
     let dir = tempfile::tempdir().unwrap();
     let released = SystemTime::now();
-    let old = write_page(dir.path(), "old.html", "推翻 T636", released - Duration::from_secs(3600));
-    let new = write_page(dir.path(), "new.html", "推翻 T636", released + Duration::from_secs(3600));
+    let old = write_page(dir.path(), "old.html", "推翻 T203", released - Duration::from_secs(3600));
+    let new = write_page(dir.path(), "new.html", "推翻 T203", released + Duration::from_secs(3600));
     let release = || Ok(released);
 
     assert_eq!(check_page_with(&old, home.path(), release).unwrap(), None);
@@ -448,7 +445,7 @@ mod tests {
     home_with_rows(home.path());
     let dir = tempfile::tempdir().unwrap();
     let page =
-      write_page(dir.path(), "glossed.html", "推翻 T636（10-05：一个代码常量）", SystemTime::now());
+      write_page(dir.path(), "glossed.html", "推翻 T203（05-06：一个固定数值）", SystemTime::now());
     let release = || anyhow::bail!("the release start was read");
 
     assert_eq!(check_page_with(&page, home.path(), release).unwrap(), None);
@@ -456,18 +453,18 @@ mod tests {
 
   #[test]
   fn a_demo_block_is_exempt_and_the_prose_around_it_is_not() {
-    let html = "<p>示例：</p><div class=\"demo\"><p>T636</p></div><p>正文 T978</p>";
+    let html = "<p>示例：</p><div class=\"demo\"><p>T203</p></div><p>正文 T201</p>";
     let text = citation_check::visible_text(html, true).unwrap();
 
-    assert!(!text.contains("T636"), "{text}");
-    assert!(text.contains("T978"), "{text}");
+    assert!(!text.contains("T203"), "{text}");
+    assert!(text.contains("T201"), "{text}");
   }
 
   #[test]
   fn a_page_outside_html_is_not_a_page() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("notes.md");
-    fs::write(&file, "T636").unwrap();
+    fs::write(&file, "T203").unwrap();
 
     assert_eq!(check_page(&file, home.path()).unwrap(), None);
   }

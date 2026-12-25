@@ -91,10 +91,6 @@ fn names_taste_id(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
-
-  use charliebot_services::FeatureContext;
-
   use super::*;
   use charliebot_html::dom::parse_dom;
 
@@ -119,7 +115,7 @@ mod tests {
       let source = fork(&format!(" data-kind=\"{kind}\""), "Which one?");
       assert_eq!(outcomes_of(&source), [(true, String::new())], "{kind}");
     }
-    let source = fork(" data-kind=\"precedent\"", "Which one? Settled by T1899 before.");
+    let source = fork(" data-kind=\"precedent\"", "Which one? Settled by T101 before.");
     assert_eq!(outcomes_of(&source), [(true, String::new())]);
   }
 
@@ -165,22 +161,22 @@ mod tests {
   #[test]
   fn a_precedent_question_must_name_a_taste_row_inside_the_question() {
     let bare = "<div class=\"fork\" data-kind=\"precedent\"><p class=\"q\"><span class=\"fn\">1</span> Which one?</p>\
-       <p class=\"rec\">Recommendation: 「keep」, as T1899 did.</p></div>";
+       <p class=\"rec\">Recommendation: 「keep」, as T101 did.</p></div>";
     let outcomes = outcomes_of(bare);
     assert!(!outcomes[0].0, "a T id outside the question does not count: {outcomes:?}");
     assert!(outcomes[0].1.contains("names no T<id> inside its question"), "{outcomes:?}");
-    let named = fork(" data-kind=\"precedent\"", "Which one? Compare T1899 and T1737.");
+    let named = fork(" data-kind=\"precedent\"", "Which one? Compare T101 and T102.");
     assert_eq!(outcomes_of(&named), [(true, String::new())]);
   }
 
   #[test]
   fn a_taste_id_needs_a_token_start_and_a_number_from_one_to_nine() {
-    assert!(names_taste_id("记录按T1899排"));
-    assert!(names_taste_id("T1899、T1737"));
+    assert!(names_taste_id("记录按T101排"));
+    assert!(names_taste_id("T101、T102"));
     assert!(names_taste_id("(T2)"));
     assert!(!names_taste_id("TODO list"));
-    assert!(!names_taste_id("ToT1899"));
-    assert!(!names_taste_id("AT1899"));
+    assert!(!names_taste_id("ToT101"));
+    assert!(!names_taste_id("AT101"));
     assert!(!names_taste_id("T0 is not an id"));
     assert!(!names_taste_id("Type 1"));
   }
@@ -209,15 +205,12 @@ mod tests {
     assert_eq!(outcomes_of(template), [(true, String::new())]);
   }
 
-  /// The real plan page `plan_status_shortcut_buttons_v6.html` (session 18268853's artifacts, 12-11), derived for the
-  /// repository: host, approver and handle are placeholders and the image payloads are elided. Its two open questions
-  /// carry no kind.
-  const REAL_PAGE: &str =
-    include_str!("../tests/data/plan_status_shortcut_buttons_v6_derived.html");
-  /// The five taste rows that the routing question names inside its question. Derived for the registrable page.
-  const ROUTING_ROWS: &str = "你以前的选择互相不一致：T1899（12-05：让排查的 session 把恢复指令转发给卡住的那个 session）、\
-    T1737（11-20：点页面选项的回答发给你正在看页面的那个 session）、T1253（11-06：让 agent 把你的话转告另一条线）；\
-    类比的 T1475（11-13：交给管那份配置的网关 session 去做）、T1257（11-06：交给慢网那条线去做）。";
+  /// A made-up plan page with two open questions, neither of which carries a kind.
+  const TWO_QUESTION_PAGE: &str = include_str!("../tests/data/two_open_questions_page.html");
+  /// Five made-up taste rows that a routing question names inside its question.
+  const ROUTING_ROWS: &str = "以前的选择互相不一致：T11（01-02：订单送到前台打印机）、\
+    T12（01-03：清单在仓库打印）、T13（01-04：发票在收银台打印）；\
+    类比的 T14（01-05：标签在包装台打印）、T15（01-06：回执送到前台打印机）。";
 
   /// The template with its trade-off question changed to a `precedent` question. The routing text follows the question
   /// so the fixture passes the taste-row check as well as the page's other assertions.
@@ -225,30 +218,14 @@ mod tests {
     include_str!("../../../../../prompts/plan_template.html")
       .replace(
         "Scope: list triggers for the current session only, or across all sessions?",
-        &format!("Which route should the session take?{routing}"),
+        &format!("Which printer should receive the summary?{routing}"),
       )
       .replace("data-kind=\"user_action\"", "data-kind=\"precedent\"")
   }
 
-  /// The page with its links to the author's session files pointed at the test session's artifacts directory (derived).
-  /// The real links name a host path, and `link-renderable` reads the linked path, so the test writes the two targets
-  /// it names there: the understanding page and the demo directory.
-  fn with_session_links(features: &FeatureContext, session_id: &str, page: &str) -> String {
-    let artifacts = features.store.session_dir(session_id).join("artifacts");
-    fs::create_dir_all(artifacts.join("demo_status_shortcuts_v2"))
-      .expect("the demo directory is created");
-    fs::write(artifacts.join("understanding_status_shortcut_replies_v2.html"), "<html></html>")
-      .expect("the understanding page is written");
-    let host_prefix = "https://host.example:18498/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/";
-    page.replace(
-      host_prefix,
-      &format!("https://host.example:18498/absolute_filepath{}/", artifacts.display()),
-    )
-  }
-
   #[test]
-  fn the_real_page_fails_on_both_open_questions_and_names_the_kinds() {
-    let outcomes = check(&parse_dom(REAL_PAGE).unwrap());
+  fn the_two_question_page_fails_on_both_open_questions_and_names_the_kinds() {
+    let outcomes = check(&parse_dom(TWO_QUESTION_PAGE).unwrap());
     assert_eq!(outcomes.len(), 2, "{outcomes:#?}");
     assert!(
       outcomes.iter().all(|outcome| !outcome.passed && outcome.name == FORK_KIND),
@@ -256,12 +233,12 @@ mod tests {
     );
     assert!(
       outcomes[0].detail.starts_with(
-        "fork #1 'take off 按钮点了算不算起飞？规则原文的第 1、2 处怎么改？' has no data-kind;"
+        "fork #1 'print 按钮点了算不算确认？说明文档的第 1、2 处怎么改？' has no data-kind;"
       ),
       "{outcomes:#?}"
     );
     assert!(
-      outcomes[1].detail.starts_with("fork #2 '合并页上的回答，发给谁？' has no data-kind;"),
+      outcomes[1].detail.starts_with("fork #2 '汇总页上的清单，在哪里打印？' has no data-kind;"),
       "{outcomes:#?}"
     );
     for outcome in &outcomes {
@@ -285,21 +262,24 @@ mod tests {
     assert!(!outcomes[0].passed);
     assert!(
       outcomes[0].detail.starts_with(
-        "fork #1 'Which route should the session take?' has data-kind \"precedent\" but names no T<id>"
+        "fork #1 'Which printer should receive the summary?' has data-kind \"precedent\" but names no T<id>"
       ),
       "{outcomes:#?}"
     );
   }
 
   #[test]
-  fn a_kind_outside_the_four_on_the_real_page_fails_only_its_question() {
-    let page =
-      REAL_PAGE.replacen("<div class=\"fork\">", "<div class=\"fork\" data-kind=\"other\">", 1);
+  fn a_kind_outside_the_four_on_the_two_question_page_fails_only_its_question() {
+    let page = TWO_QUESTION_PAGE.replacen(
+      "<div class=\"fork\">",
+      "<div class=\"fork\" data-kind=\"other\">",
+      1,
+    );
     let outcomes = check(&parse_dom(&page).unwrap());
     assert_eq!(outcomes.len(), 2, "{outcomes:#?}");
-    assert!(outcomes[0].detail.starts_with("fork #1 'take off"), "{outcomes:#?}");
+    assert!(outcomes[0].detail.starts_with("fork #1 'print"), "{outcomes:#?}");
     assert!(outcomes[0].detail.contains("has data-kind 'other'"), "{outcomes:#?}");
-    assert!(outcomes[1].detail.starts_with("fork #2 '合并页上的回答"), "{outcomes:#?}");
+    assert!(outcomes[1].detail.starts_with("fork #2 '汇总页上的清单"), "{outcomes:#?}");
   }
 
   mod registration {
@@ -319,16 +299,11 @@ mod tests {
       }
     }
 
-    /// The kinded real page of the session `sess`, with its links relinked into that session (derived).
-    fn kinded(features: &FeatureContext, routing: &str) -> String {
-      with_session_links(features, "sess", &kinded_page(routing))
-    }
-
     #[tokio::test]
     #[ignore = "integration"]
-    async fn present_refuses_the_real_page_and_registers_no_plan() {
+    async fn present_refuses_the_two_question_page_and_registers_no_plan() {
       let (_home, features) = plan_session("sess", None);
-      write_plan_artifact(&features, "sess", "plan_01.html", REAL_PAGE);
+      write_plan_artifact(&features, "sess", "plan_01.html", TWO_QUESTION_PAGE);
       let error = present(
         &features,
         &SessionLocks::default(),
@@ -340,9 +315,9 @@ mod tests {
       .await
       .unwrap_err();
       let VerbError::Refused(detail) = error else { panic!("the page is refused: {error:?}") };
-      assert!(detail.contains("fork-kind: fork #1 'take off 按钮点了算不算起飞？"), "{detail}");
+      assert!(detail.contains("fork-kind: fork #1 'print 按钮点了算不算确认？"), "{detail}");
       assert!(
-        detail.contains("fork-kind: fork #2 '合并页上的回答，发给谁？' has no data-kind;"),
+        detail.contains("fork-kind: fork #2 '汇总页上的清单，在哪里打印？' has no data-kind;"),
         "{detail}"
       );
       assert!(!features.store.session_dir("sess").join(PLANS_FILE).exists());
@@ -357,7 +332,7 @@ mod tests {
         &features,
         "sess",
         "plan_01.html",
-        &kinded(&features, &format!(" {ROUTING_ROWS}")),
+        &kinded_page(&format!(" {ROUTING_ROWS}")),
       );
       present(&features, &locks, "sess", "artifacts/plan_01.html", "P1".to_string(), Value::Null)
         .await
@@ -366,7 +341,7 @@ mod tests {
         &features,
         "sess",
         "plan_02.html",
-        &kinded(&features, &format!(" {ROUTING_ROWS}")),
+        &kinded_page(&format!(" {ROUTING_ROWS}")),
       );
       amend(
         &features,
@@ -388,16 +363,13 @@ mod tests {
         &features,
         "sess",
         "plan_01.html",
-        &kinded(&features, &format!(" {ROUTING_ROWS}")),
+        &kinded_page(&format!(" {ROUTING_ROWS}")),
       );
       present(&features, &locks, "sess", "artifacts/plan_01.html", "P1".to_string(), Value::Null)
         .await
         .expect("the kinded page registers");
-      let lost = with_session_links(
-        &features,
-        "sess",
-        &kinded_page(&format!(" {ROUTING_ROWS}")).replacen(" data-kind=\"precedent\"", "", 1),
-      );
+      let lost =
+        kinded_page(&format!(" {ROUTING_ROWS}")).replacen(" data-kind=\"precedent\"", "", 1);
       write_plan_artifact(&features, "sess", "plan_02.html", &lost);
       let error =
         amend(&features, &locks, "sess", "artifacts/plan_02.html", amendment("the kind removed"))
@@ -405,7 +377,7 @@ mod tests {
           .unwrap_err();
       let VerbError::Refused(detail) = error else { panic!("the amendment is refused: {error:?}") };
       assert!(
-        detail.contains("fork-kind: fork #1 'Which route should the session take?"),
+        detail.contains("fork-kind: fork #1 'Which printer should receive the summary?"),
         "{detail}"
       );
       assert!(detail.contains("has no data-kind;"), "{detail}");

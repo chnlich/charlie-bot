@@ -157,10 +157,10 @@ mod tests {
   /// The Codex positive: a rollout fixture that views the seven named screenshots and the demo.
   const CODEX_IMAGE_VIEWS: &str =
     include_str!("../../tests/fixtures/review_reads/codex_rollout_image_views.jsonl");
-  /// The Codex negative: the rollout of run 01a268fd, whose `view_image` names a missing file.
+  /// The Codex negative: a rollout whose `view_image` names a missing file.
   const CODEX_FAILED_VIEW: &str =
     include_str!("../../tests/fixtures/review_reads/codex_failed_view_rollout.jsonl");
-  /// The Claude negative: run d7d42450's five `Read` calls of PNG files, each answered by an error.
+  /// The Claude negative: five `Read` calls of PNG files, each answered by an error.
   const CLAUDE_PNG_READS: &str =
     include_str!("../../tests/fixtures/review_reads/claude_run_png_reads.ndjson");
   const CODEX_RUN_RECORD: &str =
@@ -170,7 +170,7 @@ mod tests {
 
   const FAILED_VIEW_THREAD: &str = "review-failed-view-test-thread";
   const SYNTHETIC_THREAD: &str = "review-test-thread";
-  /// The seven screenshots that the review of run 4777b481 was asked to read, by file name.
+  /// The seven screenshots that the fixture's review was asked to read, by file name.
   const NAMED: [&str; 7] = [
     "sitrep_new_1920x955.png",
     "sitrep_new_1920x955_full.png",

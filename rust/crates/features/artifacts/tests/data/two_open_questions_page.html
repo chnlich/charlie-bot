@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>打印按钮的实现计划</title>
+<style>
+  body{margin:0;font:14px/1.55 sans-serif;padding:24px;overflow-wrap:break-word}
+  .wrap{max-width:1000px;margin:0 auto}
+  .demo{border:1px dashed #d9dfe6;padding:8px}
+</style>
+</head>
+<body>
+<h1>打印按钮的实现计划：清单页和汇总页共用一张按钮表<span class="status">PLAN</span></h1>
+<p class="sub">现在每次要打印清单都得手动挑行。这页在清单页加一个打印按钮，现在有 2 题要你定（第 5 节）。背景见<a href="https://host.example/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/understanding_print_button_v1.html">理解页</a>。</p>
+<div class="meta"><span class="mtag">仓库 · example/widgets</span><span class="mtag">审批人 · APPROVER</span></div>
+<div class="wrap">
+
+<section class="plan-section">
+<h2><span class="n">1</span> 目标 · Problem / Goal</h2>
+<p>你在清单页上点一下打印，就得到一份排好版的清单。</p>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">2</span> 现状 · Context</h2>
+<p><b>结论：</b>页面上已有导出按钮，没有打印按钮。</p>
+<details class="details-layer">
+<summary>现状的两处细节和各自的出处（展开核对）</summary>
+<ul>
+<li><b>页面：</b>按钮是写在代码里的一张表。<span class="src">web/example/list.js:10-20</span></li>
+<li><b>服务器：</b>每次点击记一条记录。<span class="src">src/example/clicks.rs:5-30</span></li>
+</ul>
+</details>
+</section>
+
+<section class="plan-section">
+<h2><span class="n nb">3</span> 方案 · High Level Solution</h2>
+<p><b>一句话：</b>按钮写在一张表里，清单页和汇总页都读这张表。</p>
+<div class="demo"><span class="who">示意 · 点了之后</span> 按钮变灰，写着「Print sent」。</div>
+<p class="added-state">新增的状态：无。</p>
+<p class="non-goals">不做的事见<a href="https://host.example/absolute_filepath/home/USER/.charliebot/sessions/SESSION/artifacts/demo_print_button_v1">示意图目录</a>。</p>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">4</span> 详细设计 · Detailed Design</h2>
+<h3><span class="sn read">4.1</span>数据结构 · Schema</h3>
+<details class="details-layer">
+<summary>按钮表的两个字段（展开核对）</summary>
+<table><tr><th>字段</th><th>内容</th></tr><tr><td class="f">label</td><td>按钮上的词。</td></tr><tr><td class="f">page</td><td>发出的整句。</td></tr></table>
+</details>
+<p class="dropped">去掉的功能：无。</p>
+</section>
+
+<section class="plan-section">
+<h2><span class="n">5</span> 需要你定的 2 题 · Trade-offs</h2>
+
+<div class="fork">
+<p class="q"><span class="fn">1</span> print 按钮点了算不算确认？说明文档的第 1、2 处怎么改？</p>
+<ul>
+<li>「用这段文字」：下表的提议文字合入说明文档。</li>
+<li>「两处不改」：打印按钮先不做。</li>
+</ul>
+<p class="rec"><b>Recommendation:</b> 「用这段文字」。</p>
+<p class="trade">Tradeoff: 少打一句话，但多一处说明要维护。</p>
+<details class="details-layer">
+<summary>从头讲一遍（展开核对）</summary>
+<p>清单页有两个按钮位置，第 1 处写按钮做什么，第 2 处写点击记在哪里。</p>
+</details>
+</div>
+
+<div class="fork">
+<p class="q"><span class="fn">2</span> 汇总页上的清单，在哪里打印？</p>
+<ul>
+<li>「分开打印」：每份清单在对应的仓库打印。</li>
+<li>「集中打印」：全部清单在前台打印。</li>
+</ul>
+<p class="rec"><b>Recommendation:</b> 「分开打印」。</p>
+<p class="trade">Tradeoff: 仓库不用去前台取纸，但每个仓库都要配打印机。</p>
+<details class="details-layer">
+<summary>从头讲一遍（展开核对）</summary>
+<p>汇总页上有两份清单，分别来自两个仓库。</p>
+</details>
+</div>
+</section>
+
+<div class="foot">
+<p><b>How to respond:</b> reply by Trade-off number to pick an option, and unmentioned items accept the recommendation.</p>
+</div>
+</div>
+</body>
+</html>

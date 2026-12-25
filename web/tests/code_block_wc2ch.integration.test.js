@@ -171,73 +171,45 @@ test('copyCode\'s textContent source is byte-identical through the wrap', async 
   assert.equal(textContent(preHtml(html)), code);
 });
 
-// The MoEMLP data-flow box diagram whose right edge drifts when a wide char
-// renders 5/3 columns wide. It is embedded verbatim from a chat transcript (the
-// test never reads session directories). The author laid it out on the
-// terminal convention "wide char = 2 columns, everything else = 1".
-const DIAGRAM = `                              【输入张量 (Inputs)】
-   x: [27334, 2048] (无 Batch 纯点云)    cond.values: [2, 1024]    cu_seqlens: [0, 20000, 27334]
+// A made-up order-flow box diagram, laid out on the terminal convention "wide char = 2 columns, everything else = 1",
+// whose right edges drift when a wide char renders 5/3 columns wide. A few rows carry one or two columns of extra
+// padding, so the rows are not all one width.
+const DIAGRAM = `                              【订单内容 (Order)】
+   items: [12, 4] (四列的清单)      prices: [3, 4]      group_ends: [0, 8, 12]
           │                                      │                         │
-          │  ┌───────────────────────────────────┘                         │
-          │  │                                                             │
-          ▼  ▼                                                             │
-  ┌──────────────────────────────────────────────────────────────────┐     │
-  │ 【步骤 1: Double-Router 双流打分与无 Batch 广播】                 │     │
-  │                                                                  │     │
-  │  Token 自身打分: x @ W_router.T [2048, 32]       → [27334, 32]   │     │
-  │  样本时步打分  : cond @ W_cond.T [1024, 32]      → [2, 32]       │     │
-  │                      │                                           │     │
-  │                      ▼ 按 cu_seqlens.diff() 展开 ────────────────┼─────┘
-  │                 repeat_interleave([20000, 7334]) → [27334, 32]   │
-  │                      │                                           │
-  │                      ▼ 逐元素相加 (+)                            │
-  │                 综合 Logits: [27334, 32]                          │
-  └──────────────────────┬───────────────────────────────────────────┘
-                         │
-                         ▼
+          ▼                                      ▼                         ▼
   ┌──────────────────────────────────────────────────────────────────┐
-  │ 【步骤 2: tk.moe_route (Sigmoid Top-8 路由决策 + 动态偏置平衡)】  │
+  │ 【步骤 1: 按分组给每一行配上单价】                                │
   │                                                                  │
-  │  • 输入: logits [27334, 32] + route_bias [32]                    │
-  │  • 输出: 选中专家索引 indices [27334, 8]                          │
-  │          归一化权重   weights [27334, 8]                          │
-  └──────────────────────┬───────────────────────────────────────────┘
+  │  清单自身的数量: items @ factor [4, 3]      → [12, 3]            │
+  │  单价表换算    : prices @ factor [4, 3]     → [3, 3]             │
+  │                      ▼ 按 group_ends 的差展开                      │
+  │                 repeat([8, 4])               → [12, 3]           │
+  └──────────────────────────────────────────────────────────────────┘
                          │
        ┌─────────────────┴──────────────────────────────┐
-       │ (路由索引与权重)                                │ (原始 Token 直通)
        ▼                                                ▼
 ┌──────────────────────────────────────┐     ┌──────────────────────────────────────┐
-│ 【步骤 3 - 轨道 A: 32 选 8 路由专家】 │     │ 【步骤 3 - 轨道 B: 1 个常开共享专家】 │
-│ (Grouped GEMM 稀疏映射)              │     │ (全通直连，沉淀通用几何先验)          │
+│ 【步骤 2 - 左边: 计算每行小计】       │     │ 【步骤 2 - 右边: 原样带上备注】      │
 │                                      │     │                                      │
-│ A1. w1 升维 (gate + up):             │     │ B1. w1_shared 升维 (gate + up):      │
-│     [27334×8, 2048] @ w1             │     │     [27334, 2048] @ w1_shared        │
-│     → [27334×8, 1536]                │     │     → [27334, 3072]                  │
+│ A1. 数量乘单价 (逐行相乘):           │     │ B1. 备注列直接复制:                  │
+│     [12, 3] × [12, 3]                │     │     [12, 1]                          │
+│     → [12, 3]                        │     │     → [12, 1]                        │
 │                                      │     │                                      │
-│ A2. SwiGLU 门控激活:                 │     │ B2. SwiGLU 门控激活:                 │
-│     1536 切两半激活后相乘             │     │     3072 切两半激活后相乘            │
-│     → [27334×8, 768] (单专家隐藏宽)  │     │     → [27334, 1536] (2倍宽共享隐藏)  │
-│                                      │     │                                      │
-│ A3. w2 降维 (down 投影):             │     │ B3. w2_shared 降维 (down 投影):      │
-│     [27334×8, 768] @ w2              │     │     [27334, 1536] @ w2_shared        │
-│     → [27334×8, 2048]                │     │     → [27334, 2048]                  │
-│                                      │     │                                      │
-│ A4. 8 专家加权求和:                  │     │ B4. 直通输出:                        │
-│     out_k * weights [27334, 8, 1]    │     │     ★ 无需路由打分，权重恒为 1.0     │
-│     sum(dim=1) → out_routed:         │     │     out_shared:                      │
-│     [27334, 2048]                    │     │     [27334, 2048]                    │
+│ A2. 三种费用求和:                    │     │ B2. 不参与计算:                      │
+│     sum(dim=1) → subtotal:           │     │     note_out:                        │
+│     [12]                             │     │     [12, 1]                          │
 └──────────────────┬───────────────────┘     └──────────────────┬───────────────────┘
                    │                                            │
                    └─────────────────────┬──────────────────────┘
                                          ▼
   ┌──────────────────────────────────────────────────────────────────┐
-  │ 【步骤 4: 合并前馈输出并加残差 (Residual Addition)】              │
+  │ 【步骤 3: 合并两边并写出订单】                                   │
   │                                                                  │
-  │  Output = out_routed [27334, 2048]                               │
-  │         + out_shared [27334, 2048]                               │
-  │         + x (输入残差) [27334, 2048]                              │
+  │  Output = subtotal [12]                                          │
+  │         + note_out [12, 1]                                       │
   │                                                                  │
-  │  最终输出张量: [27334, 2048] (完全在单卡显存内闭环，零跨卡通信)  │
+  │  最终输出的表格: [12, 2] (每一行都能单独打印)                     │
   └──────────────────────────────────────────────────────────────────┘`;
 
 // Per-line box-width sum: each bare char 1ch, each wc2ch box 2ch, tags 0.
@@ -311,12 +283,10 @@ test('diagram fixture: per-line box-width sums (1ch/2ch) render exactly the auth
   assert.deepEqual(fixed, authored);
 
   // The alignment structure is preserved exactly: two lines render equal
-  // widths exactly when the author laid them out equal. (The verbatim
-  // diagram carries the author's own +1/+2 hand-padding on 10 of its 64 rows,
-  // the title row's extra column among them. So "every line equal to every
-  // line" is false for the source itself and would assert hand-drawing noise,
-  // not the renderer. What the fix
-  // guarantees, and this test asserts, is render == authored per line.)
+  // widths exactly when the author laid them out equal. (The diagram
+  // carries hand-padding on some rows, so "every line equal to every line"
+  // is false for the source itself. What the fix guarantees, and this test
+  // asserts, is render == authored per line.)
   for (let i = 0; i < fixed.length; i++) {
     for (let j = i + 1; j < fixed.length; j++) {
       assert.equal(
@@ -339,9 +309,9 @@ test('diagram fixture: per-line box-width sums (1ch/2ch) render exactly the auth
   assert.equal(textContent(pre), DIAGRAM);
 
   // Verbose re-run: print the failing (browser) and fixed line-width
-  // vectors. The 步骤-1 title row (index 7, 12 wide chars) shows the bug:
-  // 73.00 rendered columns vs 77 authored. That is the 12 x 0.333-column
-  // (~30.7px) shortfall, plus that row's own +1 author offset.
+  // vectors. The 步骤-1 title row (index 5, 15 wide chars) shows the bug:
+  // 66.00 rendered columns vs 71 authored. That is the 15 x 0.333-column
+  // shortfall, and that row also carries its own +1 author offset.
   const failing = failingLineWidths(DIAGRAM, isWide);
   if (process.env.WC2CH_VERBOSE) {
     console.log(vectorToString('fixed   (1ch/2ch boxes)   ', fixed));

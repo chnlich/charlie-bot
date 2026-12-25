@@ -623,42 +623,42 @@ mod tests {
 
   #[test]
   fn now_answer_reports_each_line_of_a_repeated_question() {
-    let n346 = concat!(
-      r#"(1) "d4fa7106 等你定固定 IP 与联系刘旭" asks the user to decide the fixed IP and contact 刘旭."#,
+    let first_reply = concat!(
+      r#"(1) "0f0f0f0f 等你定备份时间与联系王小明" asks the user to decide the backup time and contact 王小明."#,
       "\n",
-      r#"(1) "fpt-k8s 的新版安装和 PodMonitor 同步等上手试跑结束后我发 resume" waits on the user's hands-on "#,
+      r#"(1) "lab-k8s 的新版安装和指标同步等上手试跑结束后我发 resume" waits on the user's hands-on "#,
       r#"trial run to finish before the agent sends resume."#,
       "\n(2) none.\n(3) none.\n(4) none.",
     );
     assert_eq!(
-      parse_questions(n346, NOW_QUESTION_COUNT).unwrap()[0],
+      parse_questions(first_reply, NOW_QUESTION_COUNT).unwrap()[0],
       [
-        "\"d4fa7106 等你定固定 IP 与联系刘旭\" asks the user to decide the fixed IP and contact 刘旭",
+        "\"0f0f0f0f 等你定备份时间与联系王小明\" asks the user to decide the backup time and contact 王小明",
         concat!(
-          "\"fpt-k8s 的新版安装和 PodMonitor 同步等上手试跑结束后我发 resume\" waits on the user's hands-on ",
+          "\"lab-k8s 的新版安装和指标同步等上手试跑结束后我发 resume\" waits on the user's hands-on ",
           "trial run to finish before the agent sends resume",
         ),
       ]
     );
 
-    let l0276 = concat!(
-      r#"(1) "训练线计划待审" (the training-line plan is pending review; "#,
+    let second_reply = concat!(
+      r#"(1) "迁移方案待审" (the migration plan is pending review; "#,
       r#"the Now text doesn't name the reviewer, "#,
       r#"but the approvals it lists suggest the user)"#,
       "\n",
-      r#"(1) "接口计划 v3 已备（新增 sudo 取舍）" (the sudo trade-off in the interface plan "#,
+      r#"(1) "导出方案 v2 已备（新增权限取舍）" (the permission trade-off in the export plan "#,
       r#"may need the user's choice)."#,
       "\n(2) none.\n(3) none.\n(4) none.",
     );
     assert_eq!(
-      parse_questions(l0276, NOW_QUESTION_COUNT).unwrap()[0],
+      parse_questions(second_reply, NOW_QUESTION_COUNT).unwrap()[0],
       [
         concat!(
-          "\"训练线计划待审\" (the training-line plan is pending review; ",
+          "\"迁移方案待审\" (the migration plan is pending review; ",
           "the Now text doesn't name the reviewer, ",
           "but the approvals it lists suggest the user)",
         ),
-        "\"接口计划 v3 已备（新增 sudo 取舍）\" (the sudo trade-off in the interface plan may need the user's choice)",
+        "\"导出方案 v2 已备（新增权限取舍）\" (the permission trade-off in the export plan may need the user's choice)",
       ]
     );
   }

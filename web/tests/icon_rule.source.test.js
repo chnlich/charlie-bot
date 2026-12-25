@@ -452,6 +452,9 @@ const EXCEPTIONS = [
     [' `<span id="${id}-short">… <button onclick="document.getElementByI', PROSE_REASON],
     ['\'none\'?\'block\':\'none\'" class="${buttonClass}">Thinking…</button>`;', PROSE_REASON],
   ]),
+  ...byFile('web/static/js/chat/status-panel.js', [
+    ['return panelLoadingDue ? {mark: \'\\u2026\', text: LOADING_TEXT} : null;', PROSE_REASON],
+  ]),
   ...byFile('web/static/js/comment_post.js', [
     ['lines.push((i + 1) + \'. ▸ \' + referenceLines[0]);', CHAT_TEXT_REASON],
     ['lines.push(\'   ↳ \' + answerLines[0]);', CHAT_TEXT_REASON],

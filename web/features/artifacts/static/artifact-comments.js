@@ -122,6 +122,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // ({text, error}), which the tray shows until the next Send click or Clear.
     sendTarget: null,
     trayNotice: null,
+    // The read of the answers sent earlier has run long enough for the tray to say so.
+    answersLookupDue: false,
     picks: [],
     trayPickRow: null,
     trayPickLabel: null,

@@ -175,8 +175,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       }
       return buildClickMessage(header, clickEntries);
     }
-    // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, or what the
-    // last send did. Null when Send is ready and no send has reported.
+    // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, what the
+    // last send did, or that the earlier answers are still being read. Null when Send is ready with none of these.
     function trayStatusOf() {
       if (!resolveTargetSessionId()) return {text: NO_SESSION_MESSAGE, error: true};
       if (commentState.trayStage === 'sending') {
@@ -201,6 +201,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         }
         return commentState.trayNotice;
       }
+      if (commentState.answersLookupDue) return {text: 'Looking up the answers you sent earlier...', error: false};
       if (commentState.pending.length === 0) {
         return {text: 'Nothing to send. Pick an option or write a comment, then press Send.', error: false};
       }

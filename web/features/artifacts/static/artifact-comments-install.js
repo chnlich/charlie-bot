@@ -152,14 +152,25 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
     // The server serves the page without the answers it holds, so their read of the chat logs never delays the page.
     function loadStoredAnswers() {
+      // A read answered within this wait shows no line, so a quick read does not flicker (the Status view's wait).
+      var lineTimer = setTimeout(function() {
+        commentState.answersLookupDue = true;
+        refreshTray();
+      }, 400);
+      function endLookup() {
+        clearTimeout(lineTimer);
+        commentState.answersLookupDue = false;
+      }
       fetch('/api/artifacts/page-answers?page=' + encodeURIComponent(artifactPath)).then(function(response) {
         if (!response.ok) throw new Error('the server answered ' + response.status);
         return response.json();
       }).then(function(body) {
+        endLookup();
         applyStoredAnswers(body.answers);
         refreshTray();
       }).catch(function(error) {
         console.error('Stored page answers not loaded:', error);
+        endLookup();
         commentState.trayNotice = {text: 'Answers sent earlier are not shown: ' + error.message + '.', error: true};
         refreshTray();
       });

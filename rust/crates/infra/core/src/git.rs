@@ -220,6 +220,27 @@ pub async fn output_within(
   env: &[(&str, &str)],
   timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
+  output_of(within_command(repo_root, args, env), stdin, timeout).await
+}
+
+/// `output_within` with no input, for a git that runs in a process group of its own: a signal sent to the caller's
+/// group does not reach it.
+pub async fn output_in_own_group_within(
+  repo_root: &Path,
+  args: &[&str],
+  env: &[(&str, &str)],
+  timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+  let mut command = within_command(repo_root, args, env);
+  command.process_group(0);
+  output_of(command, None, timeout).await
+}
+
+fn within_command(
+  repo_root: &Path,
+  args: &[&str],
+  env: &[(&str, &str)],
+) -> tokio::process::Command {
   let (program, prefix_args) = git_program();
   let mut command = tokio::process::Command::new(program);
   command
@@ -227,10 +248,18 @@ pub async fn output_within(
     .args(args)
     .current_dir(repo_root)
     .envs(env.iter().copied())
-    .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
+  command
+}
+
+async fn output_of(
+  mut command: tokio::process::Command,
+  stdin: Option<Vec<u8>>,
+  timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+  command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
   let mut child = command.spawn()?;
   let child_stdin = child.stdin.take();
   let write = async move {

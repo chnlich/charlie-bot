@@ -13,12 +13,12 @@ use crate::land_push::{PushRejection, push_rejection_kind};
 impl Site {
   /// The site of `worktree`, read with the production limit.
   pub fn new(worktree: PathBuf) -> Self {
-    Self { worktree, read_limit: GIT_TIMEOUT }
+    Self::with_read_limit(worktree, GIT_TIMEOUT)
   }
 
   /// The site of `worktree`, whose reads of origin end at `read_limit`. A test shortens the limit with it.
   pub fn with_read_limit(worktree: PathBuf, read_limit: Duration) -> Self {
-    Self { worktree, read_limit }
+    Self { worktree, read_limit, pushing: Default::default() }
   }
 
   /// Runs one git read of origin. A failure is a `TransientRead` unless `read_failure` classes it as a refusal.

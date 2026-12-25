@@ -9,7 +9,7 @@ use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
-  TASK_TYPE_FIELD, read_metadata_value,
+  TASK_SCHEDULE_SLOTS, TASK_TYPE_FIELD, read_metadata_value,
 };
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
@@ -58,10 +58,11 @@ fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
     let profile = string_field(&value, "profile").unwrap_or("").to_string();
     let task_type =
       value.get("task").and_then(|task| string_field(task, TASK_TYPE_FIELD)).map(str::to_string);
-    let job_name = string_field(&value, SCHEDULED_TASK).map(str::to_owned);
+    let scheduled_task = string_field(&value, SCHEDULED_TASK);
     let created_at = timestamp_field(&value, CREATED_AT_FIELD, &metadata_path)?;
     let scheduled =
-      job_name.is_some() || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
+      scheduled_task.is_some() || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
+    let job_name = job_name_of(&value, scheduled_task);
     let parent_id = string_field(&value, TASK_PARENT_ID_FIELD).map(str::to_string);
     sessions.insert(
       id.clone(),
@@ -69,6 +70,22 @@ fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
     );
   }
   Ok(sessions)
+}
+
+/// The jobs that a session serves are the keys of its schedule slots. A session without a slot
+/// can still name its job in the scheduled task string.
+fn job_name_of(session: &Value, scheduled_task: Option<&str>) -> Option<String> {
+  let mut names: Vec<&str> = session
+    .get(TASK_SCHEDULE_SLOTS)
+    .and_then(Value::as_object)
+    .into_iter()
+    .flat_map(|slots| slots.keys().map(String::as_str))
+    .collect();
+  if names.is_empty() {
+    return scheduled_task.map(str::to_owned);
+  }
+  names.sort_unstable();
+  Some(names.join(", "))
 }
 
 /// Reads the run metadata of every session. No file is skipped by its modification time: a run

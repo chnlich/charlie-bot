@@ -159,7 +159,8 @@ fn scheduled_turns_charge_workers_at_creation_and_use_pattern_f_costs() -> Resul
     record[key] = value;
     Ok(fs::write(path, serde_json::to_vec(&record)?)?)
   };
-  update(root.join(metadata), "scheduled_task", json!("queue"))?;
+  update(root.join(metadata), "scheduled_task", Value::Null)?;
+  update(root.join(metadata), "task_schedule_slots", json!({ "queue": {} }))?;
   let run: Value =
     serde_json::from_slice(&fs::read(run_dir(&root, ROOT_RUN).join(RUN_METADATA_NAME))?)?;
   let base: Timestamp = run["started_at"].as_str().unwrap().parse()?;
@@ -216,6 +217,11 @@ fn scheduled_turns_charge_workers_at_creation_and_use_pattern_f_costs() -> Resul
   assert_eq!(second["scheduled"][1]["worker_usd"], 0.0);
   assert_eq!(first["patterns"]["F"], second["patterns"]["F"]);
   assert_eq!(first["totals"], second["totals"]);
+  update(root.join(metadata), "task_schedule_slots", json!({ "sweep": {}, "queue": {} }))?;
+  assert_eq!(scan_snapshot(&f.home, "two-slots")?["scheduled"][0]["job_name"], "queue, sweep");
+  update(root.join(metadata), "task_schedule_slots", Value::Null)?;
+  update(root.join(metadata), "scheduled_task", json!("queue"))?;
+  assert_eq!(scan_snapshot(&f.home, "string")?["scheduled"][0]["job_name"], "queue");
   Ok(())
 }
 

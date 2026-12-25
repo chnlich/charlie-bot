@@ -559,4 +559,25 @@ mod tests {
     assert!(handled("1000.5"), "the clicked row is done");
     assert!(!handled("1000.9"), "the thread's other row stays open");
   }
+
+  #[tokio::test]
+  async fn a_copy_reads_the_unknown_result_that_its_source_holds() {
+    let home = TempDir::new().expect("a temporary home");
+    let features = features_at_home(home.path());
+    let source = session(&features).await;
+    let registered = crate::fixtures::registered(
+      "d1",
+      crate::fixtures::reply_to("1000.1", "answer"),
+      "[AI auto reply] one",
+    );
+    features.store.persist_and_broadcast(&source, registered).await.expect("the draft is logged");
+    let copy = features.store.fork_session(&source, None, None).await.expect("the fork").id;
+    let failed = crate::fixtures::failed("d1", "unknown");
+    features.store.persist_and_broadcast(&source, failed).await.expect("the failure is logged");
+
+    let events = session_events(&features.store, &copy).expect("the log reads");
+
+    let messages = derive(&events).expect("the log derives");
+    assert!(messages[0].draft.as_ref().expect("the row has its draft").may_be_out);
+  }
 }

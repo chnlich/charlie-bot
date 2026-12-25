@@ -85,6 +85,7 @@ fn row(session_id: &str, message: &Message, zone: &TimeZone) -> anyhow::Result<V
     "draft": draft,
     "sources": message.sources,
     "send": message.state == State::DraftToSend,
+    "may_be_out": message.draft.as_ref().is_some_and(|draft| draft.may_be_out),
     "target_thread": target_thread,
   }))
 }
@@ -194,6 +195,7 @@ mod tests {
       draft_id: "d1".to_string(),
       body: "[AI auto reply] Yes.".to_string(),
       sent: false,
+      may_be_out: false,
       thread: None,
     });
     let context =
@@ -210,6 +212,7 @@ mod tests {
       draft_id: "d1".to_string(),
       body: "[AI auto reply] Yes.".to_string(),
       sent: false,
+      may_be_out: false,
       thread: thread.map(str::to_string),
     })
   }
@@ -224,6 +227,7 @@ mod tests {
         draft_id: format!("d{ts}"),
         body: body.to_string(),
         sent: false,
+        may_be_out: false,
         thread: Some("1000.0".to_string()),
       });
       burst

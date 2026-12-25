@@ -10,6 +10,7 @@ use charliebot_cli_common::draft::{DRAFT_ID, REPLY_TO};
 use charliebot_core::auto_reply_row::RowReason;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
+use charliebot_services::draft::DraftFailureOutcome;
 use serde_json::Value;
 
 /// The key of one decided burst: its channel and the Slack time of the last message the decision covered. Two bursts
@@ -51,6 +52,9 @@ pub struct Draft {
   pub draft_id: String,
   pub body: String,
   pub sent: bool,
+  /// Whether a send of this draft ever ended without a known result, so that Slack may hold the message. A later
+  /// refusal does not clear it.
+  pub may_be_out: bool,
   /// The Slack thread the draft's reply posts into, from the draft's `target`: the `ts` of the thread parent. `None`
   /// for a top-level post or a DM.
   pub thread: Option<String>,
@@ -149,6 +153,7 @@ fn draft_thread(event: &Value) -> anyhow::Result<Option<String>> {
 pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
   let mut sent = HashSet::new();
   let mut withdrawn = HashSet::new();
+  let mut may_be_out = HashSet::new();
   let mut seen = HashSet::new();
   let mut current: BTreeMap<MessageKey, Current> = BTreeMap::new();
   for event in events {
@@ -180,6 +185,11 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
       event_types::DRAFT_SENT => {
         sent.insert(text_field(event, DRAFT_ID)?.to_string());
       }
+      event_types::DRAFT_FAILED => {
+        if text_field(event, "outcome")? == DraftFailureOutcome::Unknown.as_str() {
+          may_be_out.insert(text_field(event, DRAFT_ID)?.to_string());
+        }
+      }
       event_types::DRAFT_WITHDRAWN => {
         withdrawn.insert(text_field(event, DRAFT_ID)?.to_string());
       }
@@ -209,6 +219,8 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           (Kind::Answer, false) if is_withdrawn => State::NoReply,
           (Kind::Answer, false) => State::DraftToSend,
         };
+        let may_be_out = may_be_out.contains(&draft_id);
+        let draft = Draft { draft_id, body, sent: was_sent, may_be_out, thread };
         Message {
           key,
           record_ts: reply_to.ts,
@@ -217,7 +229,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
           place: reply_to.place,
           sources: reply_to.sources,
           state,
-          draft: (!is_withdrawn).then_some(Draft { draft_id, body, sent: was_sent, thread }),
+          draft: (!is_withdrawn).then_some(draft),
           handled,
           slack_ts,
         }
@@ -268,7 +280,8 @@ mod tests {
 
   use super::*;
   use crate::fixtures::{
-    registered, registered_to, reply_to, seen, sent, skipped, thread_registered, thread_skipped,
+    failed, registered, registered_to, reply_to, seen, sent, skipped, thread_registered,
+    thread_skipped,
   };
 
   fn order(messages: &[Message]) -> Vec<(String, State)> {
@@ -499,6 +512,37 @@ mod tests {
 
     assert_eq!(thread_of("1000.5"), Some("1000.0".to_string()));
     assert_eq!(thread_of("2000.5"), None);
+  }
+
+  #[test]
+  fn a_draft_row_with_an_unknown_send_result_may_be_out() {
+    let events = vec![
+      registered("d1", reply_to("1000.1", "answer"), "[AI auto reply] one"),
+      failed("d1", "unknown"),
+    ];
+
+    let messages = derive(&events).unwrap();
+
+    assert_eq!(messages[0].state, State::DraftToSend);
+    assert!(messages[0].draft.as_ref().expect("the row has its draft").may_be_out);
+  }
+
+  #[test]
+  fn an_unknown_result_outlasts_a_refusal_until_the_draft_is_sent() {
+    let mut events = vec![
+      registered("d1", reply_to("1000.1", "answer"), "[AI auto reply] one"),
+      failed("d1", "rejected"),
+    ];
+    let may_be_out =
+      |events: &[Value]| derive(events).unwrap()[0].draft.as_ref().unwrap().may_be_out;
+    assert!(!may_be_out(&events), "a refusal alone posted nothing");
+
+    events.push(failed("d1", "unknown"));
+    events.push(failed("d1", "rejected"));
+    assert!(may_be_out(&events), "a later refusal says nothing about the earlier post");
+
+    events.push(sent("d1"));
+    assert_eq!(derive(&events).unwrap()[0].state, State::Answered);
   }
 
   #[test]

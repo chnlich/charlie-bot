@@ -49,6 +49,14 @@ pub(crate) fn sent(draft_id: &str) -> Value {
   json!({"type": event_types::DRAFT_SENT, "draft_id": draft_id})
 }
 
+/// A send of `draft_id` that failed with `outcome`, `rejected` or `unknown`.
+pub(crate) fn failed(draft_id: &str, outcome: &str) -> Value {
+  json!({
+    "type": event_types::DRAFT_FAILED, "draft_id": draft_id, "error": "timed out",
+    "outcome": outcome,
+  })
+}
+
 pub(crate) fn skipped(ts: &str, reason: &str) -> Value {
   json!({
     "type": event_types::AUTO_REPLY_SKIPPED, "channel": "D1", "ts": ts, "asker": "Colleague",

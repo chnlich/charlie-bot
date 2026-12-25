@@ -4,6 +4,11 @@ use std::sync::atomic::Ordering;
 
 use crate::{ControlGuard, Store, StoreResult};
 
+/// The bound on index-warm retries while a caller queues for the control lock. Past it the
+/// caller takes the plain lock: the index reads under the lock build the index or report its
+/// state then, as they did before the warm existed.
+const TREE_INDEX_WARM_RETRIES: usize = 3;
+
 impl Store {
   /// Request a refresh before taking the lock for a subtree operation.
   #[track_caller]
@@ -16,18 +21,28 @@ impl Store {
 
   /// Warm the index before queueing. A writer ahead of us can discard the snapshot or leave
   /// marks whose merge would wait for a background walk. Release the lock before retrying.
+  ///
+  /// A warm that fails does not keep the lock from being taken, and the retries are bounded:
+  /// the index reads under the lock build the index or report its failure themselves, so a
+  /// broken index settles the operation that needs it instead of every caller of this lock.
   #[track_caller]
   pub fn control_lock_after_tree_index(
     &self,
   ) -> StoreResult<impl Future<Output = StoreResult<ControlGuard>> + Send + '_> {
-    self.tree_index()?;
+    let _ = self.tree_index();
     let first = self.control_lock();
     Ok(async move {
       let mut guard = first.await;
-      while !self.tree_index_ready() {
+      for _ in 0..TREE_INDEX_WARM_RETRIES {
+        if self.tree_index_ready() {
+          break;
+        }
         guard.release().await?;
-        self.tree_index()?;
+        let warm_failed = self.tree_index().is_err();
         guard = self.control_lock().await;
+        if warm_failed {
+          break;
+        }
       }
       Ok(guard)
     })

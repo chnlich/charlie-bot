@@ -325,7 +325,7 @@ fn open_sessions_dir(sessions_dir: &Path) -> StoreResult<File> {
 ///
 /// The index stays the one a cold build would produce from the same inputs. A removed session that still has children,
 /// a chain with a missing parent, a cycle and an overlong chain each report false, so the caller rebuilds the index and
-/// the build reports the same error a cold build would.
+/// takes the verdict a cold build reaches, a fresh snapshot or an error.
 fn apply_session_refreshes(
   index: &mut TreeIndex,
   refreshes: Vec<SessionRefresh>,
@@ -763,14 +763,16 @@ pub(crate) mod tests {
   async fn an_unpatchable_dirty_change_rebuilds_instead_of_returning_the_old_snapshot() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());
-    let parent = create_node(&store, "missing-parent", None, TaskProfile::Manager).await;
-    create_node(&store, "orphan-child", Some(&parent.id), TaskProfile::Manager).await;
+    let a = create_node(&store, "cycle-a", None, TaskProfile::Manager).await;
+    let b = create_node(&store, "cycle-b", Some(&a.id), TaskProfile::Manager).await;
     served_index(&store);
 
-    fs::remove_dir_all(store.session_dir(&parent.id)).unwrap();
-    store.invalidate_tree_index_session(&parent.id);
+    let mut meta = store.read_metadata_fresh(&a.id).unwrap().unwrap();
+    meta.task_parent_id = Some(b.id.clone());
+    store.save_metadata_locked(&mut meta, false).unwrap();
+    store.invalidate_tree_index_session(&a.id);
     let result = store.tree_index_until(&mut || false);
-    assert!(result.is_err(), "a cold-build error surfaces after an unpatchable delete");
+    assert!(result.is_err(), "a cold-build error surfaces after an unpatchable change");
     assert!(
       store.task_tree_index.lock().unwrap().cached.is_none(),
       "the invalid snapshot stays cleared"

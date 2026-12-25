@@ -2988,8 +2988,18 @@ pub(crate) fn archived_with(
     if !seen.insert(current_id) || chain.len() > TASK_ANCESTOR_HOP_LIMIT {
       return Err(StoreError::conflict(vec![format!("task relation cycle through {current_id}")]));
     }
+    let meta = match index.metas.get(current_id) {
+      Some(meta) => meta,
+      // The walk's own node still answers its 404. A missing ancestor cannot lend an archived
+      // state, so the chain ends at an open root and the node's own state and its indexed
+      // ancestors' decide.
+      None if chain.is_empty() => {
+        return Err(StoreError::not_found(format!("task {current_id} not found")));
+      }
+      None => break false,
+    };
     chain.push(current_id);
-    match index_meta(index, current_id)?.task_parent_id.as_deref() {
+    match meta.task_parent_id.as_deref() {
       Some(parent_id) => current_id = parent_id,
       None => break false,
     }

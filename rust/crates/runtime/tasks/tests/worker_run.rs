@@ -7688,6 +7688,40 @@ async fn a_queued_worker_run_whose_ancestry_read_fails_settles_as_failed() -> an
   Ok(())
 }
 
+/// A session whose parent metadata is gone breaks its own ancestry reads, but the index still
+/// builds: an unrelated tree's queued run launches and finishes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_queued_run_in_an_unrelated_tree_launches_despite_a_missing_parent() -> anyhow::Result<()>
+{
+  let stack = Stack::start(&result_script("unused")).await?;
+  let missing_ancestor =
+    stack.node("orphan-missing-root", None, TaskProfile::Manager, None).await?;
+  stack.node("orphan-child", Some(&missing_ancestor.id), TaskProfile::Worker, None).await?;
+  std::fs::remove_file(stack.store().metadata_path(&missing_ancestor.id))?;
+  stack.store().invalidate_cache(&missing_ancestor.id);
+  stack.store().invalidate_tree_index();
+
+  let manager = stack.node("healthy-root", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node(
+      "healthy-worker",
+      Some(&manager.id),
+      TaskProfile::Worker,
+      Some(spec("unrelated work", Some(TaskType::ScriptRun))),
+    )
+    .await?;
+  stack.queue_run(&worker.id, "queued", RunKind::Work).await?;
+
+  let settlement = stack.adapter.execute_run(&worker.id, "queued").await?;
+
+  assert_eq!(settlement.outcome.as_deref(), Some("success"), "{settlement:?}");
+  assert!(settlement.withheld.is_none(), "{settlement:?}");
+  settle_until(|| Ok(stack.child_reports(&manager.id)?.len() == 1)).await?;
+  settle_node(&stack, &manager.id).await?;
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_dispatch()

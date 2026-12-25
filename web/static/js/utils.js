@@ -78,6 +78,11 @@ function dateClockMDHM(date) {
     + ' ' + clockTimeHM(date);
 }
 
+// The next fire time as the tray's bar and the bell title name it: the clock alone for today, with the date otherwise.
+function nextFireTime(date) {
+  return date.toDateString() === new Date().toDateString() ? clockTimeHM(date) : dateClockMDHM(date);
+}
+
 // ---------------------------------------------------------------------------
 // The page's row column form
 // ---------------------------------------------------------------------------

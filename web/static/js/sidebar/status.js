@@ -398,7 +398,7 @@ function pendingTriggerTitle(count, nextTriggerAt) {
   if (normalized === 1) title = '1 pending delayed trigger';
   else if (normalized > 1) title = `${normalized} pending delayed triggers`;
   else title = 'Pending delayed trigger';
-  if (nextTriggerAt) title += ' · next ' + clockTimeHM(new Date(nextTriggerAt));
+  if (nextTriggerAt) title += ' · next ' + nextFireTime(new Date(nextTriggerAt));
   return title;
 }
 

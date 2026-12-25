@@ -135,7 +135,7 @@
       + ' role="button" title="Show all pending triggers" onclick="togglePendingTriggersTray(true)">'
       + bellSvg()
       + '<span class="text-amber-300 font-medium whitespace-nowrap">Next trigger</span>'
-      + '<span class="text-slate-200 whitespace-nowrap">' + escapeHtml(clockTimeHM(new Date(next.fire_at))) + '</span>'
+      + '<span class="text-slate-200 whitespace-nowrap">' + escapeHtml(nextFireTime(new Date(next.fire_at))) + '</span>'
       + '<span class="hidden sm:inline text-slate-500 min-w-0 truncate" title="'
       + escapeHtmlAttr(relativeFireIn(next.fire_at)) + '">' + relTimeSpan(next.fire_at) + '</span>';
     if (targets.length) {
@@ -157,7 +157,7 @@
   }
 
   // The expanded header keeps its count and its chevron inside the card, which clips overflow. Below sm: the header
-  // has no room for the relative time beside them, so only the clock time shows, as in the collapsed row.
+  // has no room for the relative time beside them, so only the fire time shows, as in the collapsed row.
   function trayExpandedHtml() {
     const next = trayTriggers[0];
     const rows = trayTriggers.map((tr, i) => trayRowHtml(tr, i === trayTriggers.length - 1)).join('');
@@ -167,7 +167,7 @@
       + bellSvg()
       + '<span class="text-amber-300 font-medium whitespace-nowrap">' + escapeHtml(pendingTriggerCountLabel(trayTriggers.length)) + '</span>'
       + '<span class="text-slate-500 whitespace-nowrap">· next '
-      + '<span class="text-slate-200">' + escapeHtml(clockTimeHM(new Date(next.fire_at))) + '</span>'
+      + '<span class="text-slate-200">' + escapeHtml(nextFireTime(new Date(next.fire_at))) + '</span>'
       + '<span class="hidden sm:inline"> ' + relTimeSpan(next.fire_at) + '</span></span>'
       + chevronSvg(true)
       + '</div>'

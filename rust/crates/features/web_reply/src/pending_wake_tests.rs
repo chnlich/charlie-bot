@@ -78,7 +78,7 @@ pub(super) async fn update_metadata(
   session_id: &str,
   update: impl FnOnce(&mut SessionMetadata),
 ) {
-  let mut meta = home.meta(session_id).await;
+  let mut meta = session_metadata(&home.features, session_id).unwrap();
   update(&mut meta);
   let text = meta.to_json_string(&home.features.hooks.metadata_slots(), true);
   fs::write(home.features.store.metadata_path(session_id), text).expect("the metadata writes");
@@ -608,4 +608,129 @@ async fn a_check_under_the_slow_threshold_logs_no_step() {
   );
 
   assert!(logged_steps(&recorded.events()).is_empty());
+}
+
+async fn project(home: &Home, name: &str) -> String {
+  let id = home.manager(name, None).await;
+  let body = format!(
+    "Project brief by project lead {id}: facts and agreements that override no rule and widen no approval; skill `project` holds how a project runs.\nA test project"
+  );
+  let reference = home.features.store.store_prompt_body(&body).unwrap();
+  update_metadata(home, &id, |meta| meta.subtree_prompt_ref = Some(reference)).await;
+  id
+}
+
+async fn fire_project_wake(home: &Home, hours: i64) {
+  home.features.store.invalidate_tree_index();
+  let dispatch = &home.handles.tasks.dispatch;
+  dispatch.set_executor(None);
+  let triggers =
+    charliebot_triggers::triggers::TriggerManager::new(home.features.clone(), dispatch.clone());
+  let at =
+    OffsetDateTime::parse("2026-11-10T12:00:00Z", &Rfc3339).unwrap() + time::Duration::hours(hours);
+  crate::project_wake::run(
+    home.features.clone(),
+    &triggers,
+    UtcDateTime::parse(&at.format(&Rfc3339).unwrap()).unwrap(),
+  )
+  .await
+  .unwrap();
+}
+
+#[tokio::test]
+async fn project_wake_waits_a_day_and_remembers_item_identity_across_fires() {
+  let home = Home::new();
+  let lead = project(&home, "lead").await;
+  let other = project(&home, "other").await;
+  let dispatch = &home.handles.tasks.dispatch;
+  for (text, hour, count) in
+    [("first", 23, 0), ("first", 24, 1), ("first", 48, 1), ("second", 48, 2)]
+  {
+    update_metadata(&home, &lead, |meta| {
+      meta.set_extra(
+        WEB_STATUS,
+        json!({
+          "waiting":[{"text":text,"since":"2026-11-10T12:00:00Z"}]
+        }),
+      )
+    })
+    .await;
+    fire_project_wake(&home, hour).await;
+    assert_eq!(dispatch.pending_inputs(&lead).unwrap().len(), count);
+    assert!(dispatch.pending_inputs(&other).unwrap().is_empty());
+  }
+}
+
+#[tokio::test]
+async fn project_wake_repeats_once_per_day_until_the_team_finishes() {
+  let home = Home::new();
+  let lead = project(&home, "lead").await;
+  let child = home.child(&lead, "team").await;
+  update_metadata(&home, &child, |meta| {
+    meta.created_at = UtcDateTime::parse("2026-11-10T12:00:00Z").unwrap()
+  })
+  .await;
+  let dispatch = &home.handles.tasks.dispatch;
+  for (hour, count) in [(23, 0), (24, 1), (24, 1), (48, 2)] {
+    fire_project_wake(&home, hour).await;
+    assert_eq!(dispatch.pending_inputs(&lead).unwrap().len(), count);
+  }
+  add_pending_trigger(&home, &child, "later");
+  fire_project_wake(&home, 72).await;
+  assert_eq!(dispatch.pending_inputs(&lead).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn project_wake_allows_finished_teams_to_end_the_turn() {
+  let home = Home::new();
+  let lead = project(&home, "lead").await;
+  let other = home.manager("other", None).await;
+  for parent in [&lead, &other] {
+    let child = home.child(parent, parent).await;
+    assert!(matches!(answer(&home, &web_turn(&child)).await, CheckResult::Block(_)));
+    update_metadata(&home, &child, |meta| {
+      meta.created_at = UtcDateTime::parse("2026-11-10T12:00:00Z").unwrap();
+      meta.set_extra(WEB_STATUS, json!({"waiting":[],"remaining":[]}));
+    })
+    .await;
+    assert_eq!(answer(&home, &web_turn(&child)).await == CheckResult::Pass, parent == &lead);
+  }
+  fire_project_wake(&home, 72).await;
+  assert!(home.handles.tasks.dispatch.pending_inputs(&lead).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn project_wake_groups_old_items_and_stopped_teams_by_lead() {
+  let home = Home::new();
+  let mut projects = Vec::new();
+  for name in ["north", "south"] {
+    let lead = project(&home, name).await;
+    let child = home.child(&lead, &format!("{name} team")).await;
+    home.launch_run(&child, "last", &[], "2026-11-10T11:00:00Z");
+    home.end_run(&child, "last", "2026-11-10T12:00:00Z");
+    update_metadata(&home, &child, |meta| {
+      meta.set_extra(WEB_STATUS, json!({"remaining":["ship","later"],"waiting":[]}));
+      meta.set_extra("schedule_enabled", json!(true));
+      meta.set_extra("schedule_next_run", json!("2026-11-15T12:00:00Z"));
+    })
+    .await;
+    update_metadata(&home, &lead, |meta| {
+      meta.set_extra(
+        WEB_STATUS,
+        json!({"waiting":[{"text":"choose"}],"updated_at":"2026-11-10T12:00:00Z"}),
+      );
+    })
+    .await;
+    projects.push((lead, child));
+  }
+  fire_project_wake(&home, 47).await;
+  for (lead, child) in projects {
+    let pending = home.handles.tasks.dispatch.pending_inputs(&lead).unwrap();
+    assert_eq!(pending.len(), 1);
+    let content = pending[0].get("content").unwrap().as_str().unwrap();
+    assert_eq!(content.lines().count(), 2);
+    assert!(content.contains(&lead) && content.contains(&child));
+    assert!(content.contains("ship") && !content.contains("later"));
+    assert!(content.contains(&charliebot_store::waiting_item_id::item_id("choose", "", "")));
+  }
 }

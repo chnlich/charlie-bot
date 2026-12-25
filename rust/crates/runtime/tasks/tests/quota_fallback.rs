@@ -263,12 +263,35 @@ async fn a_quota_end_mid_run_runs_the_same_inputs_once_on_the_default_pool() -> 
 #[tokio::test]
 #[ignore = "integration"]
 async fn with_both_out_the_input_waits_survives_a_restart_and_runs_once() -> anyhow::Result<()> {
+  wait_through_restart(event_types::USER).await?;
+  wait_through_restart(event_types::SCHEDULED_TRIGGER).await
+}
+
+async fn admit_project_wake(stack: &Stack, id: &str) -> anyhow::Result<()> {
+  stack
+    .dispatch
+    .admit_input(
+      id,
+      event_types::SCHEDULED_TRIGGER,
+      "wait for it",
+      control_events::ACTOR_SYSTEM,
+      json!({"input_id":format!("project-wake:{id}:2026-11-10")}),
+    )
+    .await?;
+  Ok(())
+}
+
+async fn wait_through_restart(kind: &str) -> anyhow::Result<()> {
   let stack = stack(&answer("own answered")).await?;
   let session = manager(&stack, OWN).await?;
   put_out(&stack, OWN, RESET)?;
   put_out(&stack, DEFAULT, "2999-01-03T03:00:00Z")?;
 
-  admit(&stack, &session.id, event_types::USER, "wait for it").await?;
+  if kind == event_types::USER {
+    admit(&stack, &session.id, kind, "wait for it").await?;
+  } else {
+    admit_project_wake(&stack, &session.id).await?;
+  }
   stack.dispatch.dispatch_pending(&session.id).await?;
   assert!(stack.run_records(&session.id)?.is_empty());
   assert_eq!(stack.dispatch.pending_inputs(&session.id)?.len(), 1);
@@ -286,6 +309,10 @@ async fn with_both_out_the_input_waits_survives_a_restart_and_runs_once() -> any
   .await?;
   drop(stack);
   next.boot().await?;
+  if kind == event_types::SCHEDULED_TRIGGER {
+    admit_project_wake(&next, &session.id).await?;
+    next.dispatch.dispatch_pending(&session.id).await?;
+  }
   assert_eq!(next.dispatch.pending_inputs(&session.id)?.len(), 1);
   assert_eq!(lines(&next, &session.id)?.len(), 1, "the restart writes no second waiting line");
 

@@ -55,6 +55,10 @@ scheduled_tasks:
     cron: "10 3 * * *"
     timezone: local
     handler: disk_sweep
+  - name: project-wake
+    cron: "0 9 * * *"
+    timezone: local
+    handler: project_wake
   # `mode` sets the input a fire gives the bound session. `master` sends the
   # task's prompt; an absent mode sends the task's name and its category
   # template, and the session decides the round. The scheduler binds the

@@ -38,8 +38,14 @@ const ACCESS_KEY: &str = "minified-inline-js-check-key";
 const SESSIONS: usize = 6;
 /// The cron tasks that a home seeds unbound. Each server binds them to sessions on its first scheduler tick. The
 /// login check stays out: the home's config names no browser login, so the seed skips it.
-const SEEDED_TASKS: [&str; 5] =
-  ["memory-curator", "usage-ledger", "run_log_compaction", "taste-extract", "disk-cleanup"];
+const SEEDED_TASKS: [&str; 6] = [
+  "memory-curator",
+  "usage-ledger",
+  "run_log_compaction",
+  "taste-extract",
+  "disk-cleanup",
+  "project-wake",
+];
 /// How long a server has to bind its seeded tasks after it logs `server_ready`. The scheduler starts before that line,
 /// and its first tick wakes on the minute grid up to 61 seconds after the start, so the wait must cover that wake.
 const SEEDED_TASK_TIMEOUT: Duration = Duration::from_secs(90);

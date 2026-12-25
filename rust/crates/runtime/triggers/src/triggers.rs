@@ -537,7 +537,7 @@ impl TriggerManager {
 
   /// Admits one scheduled-trigger input to `session_id` and starts it. A second call with the same
   /// `input_id` adds nothing. Answers false for an archived target.
-  async fn admit_wake(
+  pub async fn admit_wake(
     &self,
     session_id: &str,
     input_id: &str,

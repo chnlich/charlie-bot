@@ -19,7 +19,7 @@ use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
-use charliebot_store::metadata::{UtcDateTime, read_session_metadata};
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime, read_session_metadata};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{layout, listener_files};
 use charliebot_triggers::triggers::{
@@ -65,7 +65,7 @@ const NOTICE: &str =
   "pending-wake check: this turn left no wake, so the line has stopped. A reply restarts it.";
 
 /// The state of a tree row whose run is in progress.
-const RUNNING: &str = "running";
+pub(crate) const RUNNING: &str = "running";
 /// The rows of one session-tree page that the wake search reads.
 const TREE_PAGE_LIMIT: usize = 100;
 
@@ -115,9 +115,39 @@ async fn check_pending_wake_slow_after(
   let steps = Arc::new(StepTimes::default());
   let store = features.clone();
   let session = input.session_id.clone();
-  let marked =
-    tokio::task::spawn_blocking(move || covered(|id| store.store.session_dir(id), &session))
-      .await??;
+  let (marked, finished) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+    let mut finished = false;
+    let mut prompts = Vec::new();
+    let marked = check_line(
+      |id| store.store.session_dir(id),
+      &session,
+      |meta| {
+        if meta.id == session {
+          finished = crate::reply::is_manager_session(&meta)
+            && meta
+              .extra
+              .get(WEB_STATUS)
+              .and_then(|s| s.get(crate::status_record::REMAINING_FIELD))
+              .and_then(Value::as_array)
+              .is_some_and(Vec::is_empty);
+        } else if finished && meta.subtree_prompt_ref.is_some() {
+          prompts.push(meta);
+        }
+      },
+    )?;
+    if !marked {
+      for parent in prompts {
+        if store.store.project_brief(&parent)? {
+          return Ok((false, true));
+        }
+      }
+    }
+    Ok((marked, false))
+  })
+  .await??;
+  if finished {
+    return Ok(CheckResult::Pass);
+  }
   if marked && (input.exit_code != 0 || input.continuation_failed) {
     return Ok(CheckResult::Pass);
   }
@@ -151,6 +181,14 @@ async fn check_pending_wake_slow_after(
 /// Whether `session` is marked: it or a session above it holds `keep_improving`. `session_dir` names the directory
 /// of a session id.
 pub fn covered(session_dir: impl Fn(&str) -> PathBuf, session: &str) -> anyhow::Result<bool> {
+  check_line(session_dir, session, |_| {})
+}
+
+fn check_line(
+  session_dir: impl Fn(&str) -> PathBuf,
+  session: &str,
+  mut visit: impl FnMut(SessionMetadata),
+) -> anyhow::Result<bool> {
   let mut seen = HashSet::new();
   let mut next = Some(session.to_owned());
   while let Some(id) = next {
@@ -163,7 +201,8 @@ pub fn covered(session_dir: impl Fn(&str) -> PathBuf, session: &str) -> anyhow::
     if meta.extra.get(WEB_STATUS).is_some_and(|s| s[crate::status_record::KEEP_IMPROVING] == true) {
       return Ok(true);
     }
-    next = meta.task_parent_id;
+    next = meta.task_parent_id.clone();
+    visit(meta);
   }
   Ok(false)
 }
@@ -334,13 +373,20 @@ fn user_wake(
   Ok(ids.contains(id) || dir_wake(features, id)?)
 }
 
-/// Whether a session's metadata holds a wake: a non-empty Waiting on you list.
-fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool> {
-  let meta = features
+pub(crate) fn session_metadata(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<SessionMetadata> {
+  features
     .store
     .read_metadata_fresh(session_id)
     .map_err(|error| anyhow::anyhow!("read the metadata of session {session_id}: {error:?}"))?
-    .with_context(|| format!("session {session_id} has no metadata"))?;
+    .with_context(|| format!("session {session_id} has no metadata"))
+}
+
+/// Whether a session's metadata holds a wake: a non-empty Waiting on you list.
+fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool> {
+  let meta = session_metadata(features, session_id)?;
   let waiting = meta
     .extra
     .get(WEB_STATUS)
@@ -368,7 +414,7 @@ async fn trigger_holds_wake(
 }
 
 /// [`trigger_holds_wake`], read through the trigger list's blocking form.
-fn trigger_holds_wake_sync(
+pub(crate) fn trigger_holds_wake_sync(
   features: &FeatureContext,
   session_id: &str,
   marked: bool,

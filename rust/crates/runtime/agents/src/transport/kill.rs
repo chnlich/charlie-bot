@@ -93,7 +93,7 @@ pub fn process_group_matches_identity(identity: &ProcessIdentity) -> anyhow::Res
     tracing::warn!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_changed");
     anyhow::bail!("process identity changed for pid {}", identity.pid);
   }
-  if stat.state == "Z" {
+  if stat.has_ended() {
     tracing::debug!(target: AGENTS_LOG_TARGET, pid = identity.pid, "kill_pg_identity_gone");
     return Ok(false);
   }

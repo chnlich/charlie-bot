@@ -22,10 +22,27 @@ use time::OffsetDateTime;
 /// same pid. A run record and a fence holder record carry it under this name.
 pub const PID_START_FIELD: &str = "pid_start";
 
+/// The state letters of a process that has ended: `Z`, a zombie that waits for its parent's reap, and `X`, a dead
+/// process that the reap is removing (`x` on kernels 2.6.33 to 3.13). The shell checks of a pid build their `[...]`
+/// pattern from this text too.
+pub const ENDED_STATE_LETTERS: &str = "ZXx";
+
+/// Whether a `/proc/<pid>/stat` state letter says that the process has ended.
+pub fn is_ended_state(state: char) -> bool {
+  ENDED_STATE_LETTERS.contains(state)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessStat {
   pub pid_start: String,
   pub state: String,
+}
+
+impl ProcessStat {
+  /// Whether the process had ended when it was read ([`is_ended_state`]).
+  pub fn has_ended(&self) -> bool {
+    self.state.chars().next().is_some_and(is_ended_state)
+  }
 }
 
 /// Field 22 (start tick) and field 3 (state) of `/proc/<pid>/stat`; `None` when the process cannot be read, whatever
@@ -189,6 +206,13 @@ pub struct StatFields {
   pub start_tick: u64,
 }
 
+impl StatFields {
+  /// Whether the process had ended when it was read ([`is_ended_state`]).
+  pub fn has_ended(&self) -> bool {
+    is_ended_state(self.state)
+  }
+}
+
 /// The kernel's task flag for a kernel thread, `PF_KTHREAD` in `include/linux/sched.h`.
 const PF_KTHREAD: u64 = 0x0020_0000;
 
@@ -301,12 +325,12 @@ pub fn read_self_storage_reads() -> Option<(u64, u64)> {
 }
 
 /// Whether `pid` still names the process instance that started at tick `pid_start` and has not ended. A reused pid
-/// carries another start tick, and a zombie's argv is gone, so neither counts.
+/// carries another start tick, and an ended process runs nothing, so neither counts.
 pub fn is_same_process(pid: u32, pid_start: &str) -> bool {
-  read_pid_stat(pid).is_some_and(|stat| stat.pid_start == pid_start && stat.state != "Z")
+  read_pid_stat(pid).is_some_and(|stat| stat.pid_start == pid_start && !stat.has_ended())
 }
 
-/// Whether the recorded process id, start tick, non-zombie state, and current boot interval match a live process.
+/// Whether the recorded process id, start tick, a state that is not ended, and current boot interval match a live process.
 pub fn is_run_alive(
   pid: Option<u32>,
   pid_start: Option<&str>,
@@ -350,6 +374,16 @@ mod tests {
       fields,
       StatFields { state: 'S', parent_pid: 0, kernel_thread: true, start_tick: 29 }
     );
+  }
+
+  #[test]
+  fn only_zombie_and_dead_states_are_ended() {
+    for state in ['Z', 'X', 'x'] {
+      assert!(is_ended_state(state), "{state}");
+    }
+    for state in ['R', 'S', 'D', 'T', 't', 'I'] {
+      assert!(!is_ended_state(state), "{state}");
+    }
   }
 
   #[test]

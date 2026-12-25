@@ -41,7 +41,7 @@ pub(crate) fn stop_target(run: &RunRecord, home: &Path) -> StoreResult<StopTarge
 pub(crate) fn validate_stop_identity(run: &RunRecord) -> StoreResult<bool> {
   let pid = run.pid.expect("a launched run has a pid");
   let Some(stat) = proc_identity::read_pid_stat(pid) else { return Ok(false) };
-  if stat.state == "Z" {
+  if stat.has_ended() {
     return Ok(false);
   }
   if run.pid_start.as_deref() != Some(stat.pid_start.as_str()) {

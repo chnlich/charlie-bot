@@ -287,10 +287,10 @@ fn browsers_still_listed(base_dir: &Path, session_id: &str, pids: &[u32]) -> boo
   session_procs(base_dir, session_id).into_iter().any(|pid| pids.contains(&pid) && !has_exited(pid))
 }
 
-/// Whether `pid` no longer runs: its `/proc/<pid>/stat` is gone, or the kernel keeps the entry only as a zombie.
+/// Whether `pid` no longer runs: its `/proc/<pid>/stat` is gone, or the process has ended and the entry remains.
 fn has_exited(pid: u32) -> bool {
   match crate::proc_identity::read_pid_stat(pid) {
-    Some(stat) => stat.state == "Z",
+    Some(stat) => stat.has_ended(),
     None => true,
   }
 }

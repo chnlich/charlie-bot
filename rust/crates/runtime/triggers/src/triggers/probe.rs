@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use charliebot_compat::host_auth_page::login_row_id;
+use charliebot_core::proc_identity::ENDED_STATE_LETTERS;
 use charliebot_core::{ssh, text_repr};
 use charliebot_store::trigger_files::WatchTarget;
 use tokio::process::Command;
@@ -32,10 +33,11 @@ static PROGRAM_AVAILABILITY: OnceLock<StdMutex<HashMap<String, bool>>> = OnceLoc
 use crate::held_session::SshArgv;
 
 /// The shell test that a pid has not ended. `kill -0` succeeds for a zombie on Linux, so the state column of `ps`
-/// decides too: a zombie's state starts with `Z`. A missing or unreadable state fails the check.
+/// decides too: an ended process's state starts with one of [`ENDED_STATE_LETTERS`]. A missing or unreadable state
+/// fails the check.
 pub(super) fn not_zombie_test(pid: i64) -> String {
   format!(
-    "state=$(ps -o stat= -p {pid} 2>/dev/null) && [ -n \"$state\" ] && [ \"${{state#Z}}\" = \"$state\" ]"
+    "state=$(ps -o stat= -p {pid} 2>/dev/null) && [ -n \"$state\" ] && [ \"${{state#[{ENDED_STATE_LETTERS}]}}\" = \"$state\" ]"
   )
 }
 

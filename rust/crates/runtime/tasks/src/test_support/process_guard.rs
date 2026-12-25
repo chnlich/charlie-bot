@@ -146,7 +146,7 @@ fn process_is_current(process: &TrackedProcess) -> bool {
 
 fn process_is_gone_or_zombie(process: &TrackedProcess) -> bool {
   charliebot_core::proc_identity::read_pid_stat(process.pid)
-    .is_none_or(|stat| stat.pid_start != process.pid_start || stat.state == "Z")
+    .is_none_or(|stat| stat.pid_start != process.pid_start || stat.has_ended())
 }
 
 /// Whether `group` still has a member that is not a zombie. A member that is dead and only waits for

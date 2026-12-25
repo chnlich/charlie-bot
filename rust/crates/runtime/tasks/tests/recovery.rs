@@ -267,7 +267,7 @@ async fn final_stdout_stop_of_an_adopted_run_ends_its_process() -> anyhow::Resul
   .await?;
   stack.store().request_stop(&node.id, "captured", "operator-stop").await?;
   settle_until(|| Ok(child.try_wait()?.is_some())).await?;
-  settle_until(|| Ok(identity::read_pid_stat(agent_pid).is_none_or(|stat| stat.state == "Z")))
+  settle_until(|| Ok(identity::read_pid_stat(agent_pid).is_none_or(|stat| stat.has_ended())))
     .await?;
   assert_eq!(stack.wait_terminal(&node.id, "captured").await?, RunOutcomeKind::Interrupted);
   Ok(())
@@ -1517,7 +1517,7 @@ fn a_launch_the_stop_cuts_while_its_agent_runs_is_reattached_at_the_next_boot() 
   assert!(run.started_at.is_some() && run.ended_at.is_none() && run.exit_code.is_none(), "{run:?}");
   let pid_start = run.pid_start.clone().context("the cut run records its start tick")?;
   let stat = identity::read_pid_stat(pid).filter(|stat| stat.pid_start == pid_start);
-  assert!(stat.is_some_and(|stat| stat.state != "Z"), "the agent keeps running after the stop");
+  assert!(stat.is_some_and(|stat| !stat.has_ended()), "the agent keeps running after the stop");
   assert_cut_launch_facts(&cut)?;
 
   server_runtime()?.block_on(async {

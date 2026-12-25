@@ -293,5 +293,5 @@ pub(super) fn process_start_of(pid: u32) -> anyhow::Result<String> {
 /// zombie, is not alive; a pid reused by another process has another start time.
 fn is_alive(pid: u32, proc_start: &str) -> anyhow::Result<bool> {
   let Some(fields) = stat_fields(pid)? else { return Ok(false) };
-  Ok(fields.state != 'Z' && fields.start_tick.to_string() == proc_start)
+  Ok(!fields.has_ended() && fields.start_tick.to_string() == proc_start)
 }

@@ -1533,7 +1533,7 @@ pub fn stop_requested_in_events<T: AsRef<ChatEvent>>(
 async fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
   let deadline = Instant::now() + timeout;
   while Instant::now() < deadline {
-    if proc_identity::read_pid_stat(pid).is_none_or(|stat| stat.state == "Z") {
+    if proc_identity::read_pid_stat(pid).is_none_or(|stat| stat.has_ended()) {
       return true;
     }
     tokio::time::sleep(STOP_EXIT_POLL).await;

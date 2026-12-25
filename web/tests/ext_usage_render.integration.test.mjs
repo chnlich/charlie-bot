@@ -116,13 +116,12 @@ test('the 7d- narrow-screen rule also sweeps up the scoped weekly bucket', () =>
 });
 
 // ---------------------------------------------------------------------------
-// Quota-strip collapse. The storage key literal is deliberately duplicated
-// here — the key name is the persistence contract and a silent rename must
-// fail these tests. In the fake DOM there is no CSS engine, so "visibility"
-// is asserted as the class contract the two collapse rules implement. The
-// rules' presence in usage.css is pinned separately.
+// Quota-strip collapse. The strip starts folded on every page load and keeps
+// the choice in memory only — localStorage is never touched. In the fake DOM
+// there is no CSS engine, so "visibility" is asserted as the class contract
+// the two collapse rules implement. The rules' presence in usage.css is
+// pinned separately.
 // ---------------------------------------------------------------------------
-const COLLAPSE_STORAGE_KEY = 'ext_usage_strip_collapsed_v1';
 const COLLAPSED_CSS_RULE = '#ext-usage-strip.collapsed [data-key]';
 const EXPANDED_CSS_RULE = '#ext-usage-strip:not(.collapsed) [data-field="summary"]';
 
@@ -131,13 +130,13 @@ function _readUsageCss() {
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../features/usage/static/usage.css'), 'utf8');
 }
 
-// The in-memory boolean, the stored preference, the strip class, row
-// visibility, and the chip must agree after every single step.
+// The in-memory boolean, the strip class, row visibility, the chip and the
+// untouched storage must agree after every single step.
 function _assertCollapseConsistent(harness, expect, label) {
   const { strip, chip, storage } = harness;
   assert.equal(harness.isCollapsed(), expect.collapsed, label + ': in-memory boolean');
-  assert.equal(storage.getItem(COLLAPSE_STORAGE_KEY), expect.stored, label + ': stored value');
-  assert.equal(storage.calls.set, expect.writes, label + ': only user toggles write storage');
+  assert.equal(storage.calls.get, 0, label + ': the module never reads storage');
+  assert.equal(storage.calls.set, 0, label + ': the module never writes storage');
   assert.equal(strip.classList.contains('collapsed'), expect.collapsed,
       label + ': strip collapsed class mirrors the boolean');
   assert.equal(chip.classList.contains('hidden'), strip.classList.contains('hidden'),
@@ -194,8 +193,8 @@ test('collapse state stays internally consistent across render and toggle sequen
   ];
 
   // Track the expected truth outside the implementation: starts collapsed
-  // (the default at every width, key absent), each chip click flips it and writes.
-  const expect = { collapsed: true, stored: null, writes: 0, providers: 0 };
+  // (the state every page load begins in), each chip click flips it.
+  const expect = { collapsed: true, providers: 0 };
 
   for (const [name, data] of payloads) {
     expect.providers = Object.keys(data.providers).length;
@@ -204,8 +203,6 @@ test('collapse state stays internally consistent across render and toggle sequen
 
     assert.equal(_click(harness.chip), 1, 'chip fires exactly once per click');
     expect.collapsed = !expect.collapsed;
-    expect.stored = expect.collapsed ? '1' : '0';
-    expect.writes += 1;
     _assertCollapseConsistent(harness, expect, 'chip after ' + name);
 
     context.renderExtUsage(data);
@@ -222,8 +219,6 @@ test('collapse state stays internally consistent across render and toggle sequen
   if (!expect.collapsed) {
     assert.equal(_click(harness.chip), 1);
     expect.collapsed = true;
-    expect.stored = '1';
-    expect.writes += 1;
   }
   expect.providers = Object.keys(payloads[0][1].providers).length;
   context.renderExtUsage(payloads[0][1]);
@@ -232,12 +227,9 @@ test('collapse state stays internally consistent across render and toggle sequen
   const summaryRow = strip.children[0];
   assert.equal(_click(summaryRow), 1, 'summary row fires exactly once per click');
   expect.collapsed = false;
-  expect.stored = '0';
-  expect.writes += 1;
   _assertCollapseConsistent(harness, expect, 'summary click expands');
 
-  // Clicking the summary row while expanded is a no-op: no state change, no
-  // storage write (the row is CSS-hidden in that state anyway).
+  // Clicking the summary row while expanded is a no-op: no state change.
   _click(strip.children[0]);
   _assertCollapseConsistent(harness, expect, 'summary click while expanded is inert');
 });

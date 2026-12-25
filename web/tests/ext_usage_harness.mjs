@@ -119,8 +119,8 @@ function _field(row, name) {
   return _walk(row, _byAttr('data-field', name));
 }
 
-// Controllable in-memory localStorage: call counts let tests prove the
-// default is never written back.
+// Controllable in-memory localStorage: call counts let tests prove the strip
+// never reads or writes it.
 function makeStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
   return {
@@ -129,11 +129,6 @@ function makeStorage(initial = {}) {
     setItem(key, value) { this.calls.set += 1; map.set(key, String(value)); },
     removeItem(key) { map.delete(key); },
   };
-}
-
-function makeThrowingStorage() {
-  const denied = (op) => () => { throw new Error('localStorage ' + op + ' refused'); };
-  return { getItem: denied('getItem'), setItem: denied('setItem'), removeItem: denied('removeItem') };
 }
 
 // The server stamps each live window with bar_tone (rust/crates/runtime/services/src/usage.rs, bar_tone). A fixture
@@ -328,7 +323,6 @@ function scopedClaudeFixture() {
 export {
   FakeElement,
   makeStorage,
-  makeThrowingStorage,
   loadExtUsageScript,
   _walk,
   _byAttr,

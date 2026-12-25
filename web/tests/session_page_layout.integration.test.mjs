@@ -658,6 +658,69 @@ for (const {width, height, touch} of SSR_VIEWPORTS) {
     });
 }
 
+// The same first-paint contract in a browser that still holds the collapse preference an older version wrote: "0"
+// (expanded) in localStorage. The strip starts folded anyway, keeps Status's y and its own height when the readings
+// arrive, and leaves the stored value alone — nothing reads, writes or cleans it up.
+const LEGACY_COLLAPSED_KEY = 'ext_usage_strip_collapsed_v1';
+const USAGE_STRIP_SIZES = JSON.parse(fs.readFileSync(new URL('../../dev/window-sizes.json', import.meta.url), 'utf8'));
+
+for (const size of USAGE_STRIP_SIZES) {
+  test(`the usage strip stays folded from first paint through hydration with a stored "0" at `
+    + `${size.width}x${size.height}`, {timeout: 120000}, async () => {
+      const {server, served, base, releaseExtUsage} = await startFixtureServer({
+        usage: USAGE,
+        ssr: {summary: SSR_SUMMARY, json: JSON.stringify(USAGE)},
+        holdExtUsage: true,
+      });
+      try {
+        const page = await openPage(chrome.cdp, `${base}/`, {
+          width: size.width, height: size.height, touch: size.touch,
+          initScript: `localStorage.setItem(${JSON.stringify(LEGACY_COLLAPSED_KEY)}, '0')`,
+        });
+        try {
+          await until(async () => served.cronModule > 0 && await page.evaluate(
+            `document.readyState !== 'loading' && !!document.querySelector('[data-chat-view-option="status"]')`
+            + ` && getComputedStyle(document.getElementById('ext-usage-strip')).minHeight === '49px'`),
+            'first-paint DOM and usage CSS ready');
+          const firstPaint = await page.evaluate(`(() => {
+            const status = document.querySelector('[data-chat-view-option="status"]');
+            status.classList.remove('hidden');
+            const strip = document.getElementById('ext-usage-strip');
+            return {
+              statusY: status.getBoundingClientRect().y,
+              stripHeight: strip.getBoundingClientRect().height,
+              stripCollapsed: strip.classList.contains('collapsed'),
+            };
+          })()`);
+          assert.equal(firstPaint.stripCollapsed, true, 'the strip starts folded with "0" stored');
+          assert.equal(served.extUsage, 0, 'ext_usage fetch is still held back during the load window');
+
+          releaseExtUsage();
+          await until(() => served.extUsage > 0, 'the /api/ext-usage fetch to resolve');
+          await until(() => page.evaluate(`!!document.querySelector('#ext-usage-strip [data-key]')`),
+            'ext_usage.js hydration to render detail rows');
+          const hydrated = await page.evaluate(`(() => ({
+            statusY: document.querySelector('[data-chat-view-option="status"]').getBoundingClientRect().y,
+            stripHeight: document.getElementById('ext-usage-strip').getBoundingClientRect().height,
+            stripCollapsed: document.getElementById('ext-usage-strip').classList.contains('collapsed'),
+            stored: localStorage.getItem(${JSON.stringify(LEGACY_COLLAPSED_KEY)}),
+          }))()`);
+          await saveProofScreenshot(page);
+          assert.equal(hydrated.stripCollapsed, true, 'the strip stays folded after the readings arrive');
+          assert.equal(hydrated.statusY, firstPaint.statusY,
+            `Status y shifted from ${firstPaint.statusY} to ${hydrated.statusY} at ${size.width}x${size.height}`);
+          assert.equal(hydrated.stripHeight, firstPaint.stripHeight,
+            `strip height shifted from ${firstPaint.stripHeight} to ${hydrated.stripHeight} at ${size.width}x${size.height}`);
+          assert.equal(hydrated.stored, '0', 'the stored value is left alone');
+        } finally {
+          await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+        }
+      } finally {
+        server.close();
+      }
+    });
+}
+
 const {registerMobileSessionLayoutTests} = require('./mobile_session_layout.js');
 registerMobileSessionLayoutTests(() => chrome);
 

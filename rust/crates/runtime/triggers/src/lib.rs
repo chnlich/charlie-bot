@@ -1,6 +1,7 @@
 //! Delayed and watched triggers that admit scheduled task inputs.
 
 pub mod end_record;
+mod ended_move;
 mod entry;
 mod held_session;
 pub mod pending_scan;

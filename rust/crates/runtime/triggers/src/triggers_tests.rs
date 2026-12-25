@@ -1049,8 +1049,10 @@ async fn trigger_recovery_reads_only_pending_sessions() -> anyhow::Result<()> {
   let manager = manager_over(&features);
   let mut trigger = pending_trigger("watch", SESSION_ID, near_future(3600), Vec::new());
   trigger.status = TriggerStatus::Fired;
-  manager.save_trigger(&trigger).await?;
+  // An ended file that still lies at the top, as an older release leaves it.
   let source = manager.trigger_path(SESSION_ID, &trigger.id);
+  std::fs::create_dir_all(source.parent().unwrap())?;
+  std::fs::write(&source, serde_json::to_string(&trigger)?)?;
   for index in 0..300 {
     let id = format!("idle-{index}");
     let path = manager.trigger_path(&id, &trigger.id);
@@ -1065,6 +1067,30 @@ async fn trigger_recovery_reads_only_pending_sessions() -> anyhow::Result<()> {
   let before = store.run_record_read_count();
   manager.recover_pending().await?;
   assert_eq!(store.run_record_read_count(), before);
+  Ok(())
+}
+
+/// A boot arms each pending trigger once and no ended one, whether the ended file was moved or a kill left it at the top.
+#[tokio::test]
+async fn recovery_arms_no_ended_trigger_in_either_place() -> anyhow::Result<()> {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  for id in ["waiting", "moved", "unmoved"] {
+    let mut trigger = pending_trigger(id, SESSION_ID, near_future(3600), Vec::new());
+    manager.save_trigger(&trigger).await?;
+    if id == "moved" {
+      trigger.status = TriggerStatus::Fired;
+      manager.save_trigger(&trigger).await?;
+    } else if id == "unmoved" {
+      trigger.status = TriggerStatus::Fired;
+      std::fs::write(manager.trigger_path(SESSION_ID, id), serde_json::to_string(&trigger)?)?;
+    }
+  }
+  manager.recover_pending().await?;
+  manager.recover_pending().await?;
+  let armed = manager.tasks.lock().unwrap().keys().cloned().collect::<Vec<_>>();
+  assert_eq!(armed, ["waiting"]);
+  assert_eq!(manager.list_triggers(SESSION_ID).await?.len(), 3);
   Ok(())
 }
 
@@ -1177,10 +1203,12 @@ async fn the_trigger_index_serves_a_file_status_until_the_file_is_rewritten() {
   let mut filed =
     pending_trigger("synthetic-index-filed", SESSION_ID, near_future(3600), Vec::new());
   filed.status = TriggerStatus::Fired;
-  manager.save_trigger(&filed).await.expect("save the filed trigger");
+  // The index serves ended files that still lie at the top; a save would move this one.
+  let path = trigger_files::trigger_path(&features.store.session_dir(SESSION_ID), &filed.id);
+  std::fs::create_dir_all(path.parent().expect("a trigger directory")).expect("create it");
+  std::fs::write(&path, serde_json::to_string(&filed).expect("serialize")).expect("file it");
   manager.recover_pending().await.expect("the recording walk");
 
-  let path = trigger_files::trigger_path(&features.store.session_dir(SESSION_ID), &filed.id);
   let file_name = format!("{}.json", filed.id);
   let stat = std::fs::metadata(&path).expect("the trigger file stats");
   let index = TriggerIndex::read(home.path());

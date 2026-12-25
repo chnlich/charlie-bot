@@ -38,8 +38,8 @@ fn pending_in_home(home: &Path, session_id: &str) -> Result<Vec<PendingTrigger>,
   if !session_dir.is_dir() {
     return Err(CliExit::usage(format!("session {session_id} does not exist")));
   }
-  let mut pending =
-    trigger_files::read_trigger_files(layout::triggers_dir(&session_dir)).map_err(|error| {
+  let mut pending = trigger_files::read_top_trigger_files(layout::triggers_dir(&session_dir))
+    .map_err(|error| {
       CliExit::error(format!("read the triggers of session {session_id}: {error:#}"))
     })?;
   pending.retain(|trigger| trigger.status == TriggerStatus::Pending);

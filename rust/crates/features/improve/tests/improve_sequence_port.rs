@@ -2633,7 +2633,7 @@ fn job_path(harness: &LoopHarness) -> PathBuf {
 }
 
 fn job_trigger(harness: &LoopHarness) -> Option<Value> {
-  serde_json::from_slice(&std::fs::read(job_path(harness)).ok()?).ok()
+  charliebot_store::trigger_files::read_trigger_value(&job_path(harness)).ok()
 }
 
 /// Waits until the waiting round's run has ended and its trigger is pending.

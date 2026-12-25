@@ -6,6 +6,7 @@ use std::sync::Arc;
 use charliebot_services::{HookError, Late, RuntimeHooks};
 use futures_util::future::BoxFuture;
 
+use crate::ended_move;
 use crate::triggers::{self, TriggerManager, login_watch};
 
 /// Register the trigger routes and the trigger step over the manager the server built.
@@ -22,9 +23,15 @@ pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Res
   let step_manager = manager.clone();
   hooks.trigger_step(
     "triggers",
-    Arc::new(move |_features| -> BoxFuture<'static, anyhow::Result<()>> {
+    Arc::new(move |features| -> BoxFuture<'static, anyhow::Result<()>> {
       let manager = step_manager.get();
-      Box::pin(async move { triggers::walk_retry::recover_pending_until_walked(manager).await })
+      Box::pin(async move {
+        let (recovered, moved) = tokio::join!(
+          triggers::walk_retry::recover_pending_until_walked(manager),
+          ended_move::move_after_first_list(features),
+        );
+        recovered.and(moved)
+      })
     }),
   )
 }

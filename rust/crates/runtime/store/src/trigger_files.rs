@@ -2,14 +2,23 @@
 //! files, 1024 directory verdicts, and 4096 walks. A memo keeps an entry only for a signature that is settled, meaning
 //! its mtime is older than the clock window (see `FileSignature::is_settled`), so a same-tick change is read again.
 //! This module also owns the trigger record and its file: the record type, the one read and the one write.
+//!
+//! A trigger that has not ended is a file in the session's `triggers` directory. The write that ends it (fired or
+//! cancelled) saves it in place and then renames it into the `ended` subdirectory, so the pending-trigger walk reads
+//! only live waits. The rename is atomic: a process killed between the two steps leaves one ended file at the top,
+//! which every reader takes by its status and [`move_ended_triggers`] moves later. Files only move from the top to
+//! `ended`, so a reader that lists the top first and `ended` second sees each record at least once.
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_core::fsutil;
@@ -20,8 +29,13 @@ use uuid::Uuid;
 
 use crate::layout;
 use crate::lock::lock;
-use crate::metadata::{UtcDateTime, read_metadata_value};
+use crate::metadata::{MetadataReadError, UtcDateTime, read_metadata_value};
 use crate::read_memos::{FileSignature, StatSignatureMemo, clock_ns};
+
+/// The subdirectory of a trigger directory that holds the ended trigger files.
+const ENDED_DIR_NAME: &str = "ended";
+/// A pending-trigger walk that takes this long is logged with its file count.
+const SLOW_TRIGGER_SCAN: Duration = Duration::from_secs(1);
 
 const TRIGGER_META_MEMO_LIMIT: usize = 1024;
 const TRIGGER_STATE_VERDICT_LIMIT: usize = 1024;
@@ -74,7 +88,7 @@ fn trigger_work(path: &Path) -> (usize, usize) {
   work.get(path).map_or((0, 0), |work| (work.walks, work.file_reads))
 }
 
-/// Return every regular `*.json` trigger file with the stat from the directory walk, sorted by file name.
+/// Return every regular `*.json` file at the top of a trigger directory, which holds every trigger that has not ended, with the stat from the directory walk, sorted by file name.
 ///
 /// The sort gives an unchanged directory the same order on every poll. A trigger file that vanishes between the
 /// directory read and its stat is skipped. Errors opening or scanning the directory are returned to the caller.
@@ -88,16 +102,83 @@ pub fn iter_trigger_file_stats(
     .map(|files| files.as_ref().clone())
 }
 
-/// Read every trigger record in a trigger directory, in file-name order. A missing directory has no records.
-/// An unreadable directory or record is an error.
+/// Every trigger file of a trigger directory, ended ones included, sorted by file name. A missing directory has none.
+/// A file that moves into `ended` while the two directories are listed appears once.
+pub fn iter_trigger_record_stats(
+  triggers_dir: impl AsRef<Path>,
+) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
+  let triggers_dir = triggers_dir.as_ref();
+  let list = |dir: &Path| match iter_trigger_file_stats(dir) {
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+    listed => listed,
+  };
+  let mut records = BTreeMap::<OsString, (PathBuf, Metadata)>::new();
+  for (path, metadata) in list(triggers_dir)? {
+    records.insert(path.file_name().unwrap_or_default().to_owned(), (path, metadata));
+  }
+  for (path, metadata) in list(&triggers_dir.join(ENDED_DIR_NAME))? {
+    records.entry(path.file_name().unwrap_or_default().to_owned()).or_insert((path, metadata));
+  }
+  Ok(records.into_values().collect())
+}
+
+/// Read every trigger record of a trigger directory, ended ones included, in file-name order. A missing directory has
+/// no records. An unreadable directory or record is an error.
 pub fn read_trigger_files(triggers_dir: impl AsRef<Path>) -> anyhow::Result<Vec<PendingTrigger>> {
   let triggers_dir = triggers_dir.as_ref();
+  read_records(triggers_dir, iter_trigger_record_stats(triggers_dir))
+}
+
+/// [`read_trigger_files`] for a caller that wants only pending triggers: it leaves the `ended` directory unread. The
+/// result can still hold an ended record that is not moved yet, so the caller checks the status.
+pub fn read_top_trigger_files(
+  triggers_dir: impl AsRef<Path>,
+) -> anyhow::Result<Vec<PendingTrigger>> {
+  let triggers_dir = triggers_dir.as_ref();
+  match iter_trigger_file_stats(triggers_dir) {
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+    files => read_records(triggers_dir, files),
+  }
+}
+
+fn read_records(
+  triggers_dir: &Path,
+  files: std::io::Result<Vec<(PathBuf, Metadata)>>,
+) -> anyhow::Result<Vec<PendingTrigger>> {
+  let files = files.with_context(|| format!("read {}", triggers_dir.display()))?;
+  files.iter().map(|(path, _)| read_trigger(path)).collect()
+}
+
+/// Move one ended trigger file into the `ended` directory beside it.
+fn move_to_ended(path: &Path) -> std::io::Result<()> {
+  let ended = path.parent().expect("trigger file path has a parent").join(ENDED_DIR_NAME);
+  fs::create_dir_all(&ended)?;
+  fs::rename(path, ended.join(path.file_name().expect("trigger file path has a name")))
+}
+
+/// Move every fired or cancelled trigger file at the top of `triggers_dir` into `ended`, and return how many moved. A
+/// file that does not read as JSON with an ended status stays. A missing directory has nothing to move.
+pub fn move_ended_triggers(triggers_dir: &Path) -> std::io::Result<usize> {
   let files = match iter_trigger_file_stats(triggers_dir) {
     Ok(files) => files,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    Err(error) => return Err(error).with_context(|| format!("read {}", triggers_dir.display())),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+    Err(error) => return Err(error),
   };
-  files.iter().map(|(path, _)| read_trigger(path)).collect()
+  let mut moved = 0;
+  for (path, _) in files {
+    let Ok(value) = read_metadata_value(&path) else { continue };
+    let status = TriggerStatus::deserialize(&value["status"]);
+    if !matches!(status, Ok(TriggerStatus::Fired | TriggerStatus::Cancelled)) {
+      continue;
+    }
+    match move_to_ended(&path) {
+      Ok(()) => moved += 1,
+      // The write that ended the trigger moved it first.
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
+    }
+  }
+  Ok(moved)
 }
 
 /// The walk of `triggers_dir`, memoized on its directory signature. `observed_ns` is the clock reading taken before
@@ -195,6 +276,7 @@ fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
   {
     return counts;
   }
+  let started = Instant::now();
   let trigger_files = match iter_trigger_file_stats_at(triggers_dir, &dir_stat, observed_ns) {
     Ok(files) => files,
     Err(error) if error.kind() == ErrorKind::NotFound => return TriggerStateCounts::default(),
@@ -241,6 +323,15 @@ fn trigger_state_counts(triggers_dir: &Path) -> TriggerStateCounts {
       counts.next = Some(counts.next.map_or(parsed, |current: UtcDateTime| current.min(parsed)));
     }
   }
+  let elapsed = started.elapsed();
+  if elapsed >= SLOW_TRIGGER_SCAN {
+    tracing::info!(
+      path = %triggers_dir.display(),
+      files = trigger_files.len(),
+      elapsed_ms = elapsed.as_millis() as u64,
+      "trigger_scan_slow"
+    );
+  }
   if dir_signature.is_settled(observed_ns) {
     lock(trigger_states(), "trigger verdict memo mutex").store(dir_key, (dir_signature, counts));
   }
@@ -262,21 +353,64 @@ pub fn trigger_path(session_dir: &Path, trigger_id: &str) -> PathBuf {
   }
 }
 
-/// The trigger file at `path` as its trigger record. A missing file fails the read with the io error, and a file
+/// `read` at `path`, or, for a file that is no longer there, at the `ended` directory beside it. A file in neither
+/// place gives the first error.
+fn read_here_or_ended<T>(
+  path: &Path,
+  read: impl Fn(&Path) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+  let missing = |error: &anyhow::Error| {
+    error.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == ErrorKind::NotFound)
+  };
+  let first = read(path);
+  match (&first, path.parent(), path.file_name()) {
+    (Err(error), Some(parent), Some(name)) if missing(error) => {
+      match read(&parent.join(ENDED_DIR_NAME).join(name)) {
+        Err(error) if missing(&error) => first,
+        ended => ended,
+      }
+    }
+    _ => first,
+  }
+}
+
+/// The trigger file at `path` as its JSON value, for a reader that must not require every record field. A file that
+/// ended since its path was built is read from `ended`.
+pub fn read_trigger_value(path: &Path) -> anyhow::Result<Value> {
+  read_here_or_ended(path, |path| {
+    read_metadata_value(path).map_err(|error| match error {
+      MetadataReadError::Io(io) => io.into(),
+      other => other.into(),
+    })
+  })
+}
+
+/// The trigger file at `path`, or at `ended` beside it, as its trigger record. A missing file fails the read with the io error, and a file
 /// that does not decode into a record fails with the parse error. Each error carries the read's or the parse's context.
 pub fn read_trigger(path: &Path) -> anyhow::Result<PendingTrigger> {
+  read_here_or_ended(path, read_trigger_at)
+}
+
+fn read_trigger_at(path: &Path) -> anyhow::Result<PendingTrigger> {
   let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
   serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
 /// Write one trigger record to its file under the session directory's trigger directory, replacing the file, and
-/// mark the session's sidebar stale. The file is JSON indented by two spaces, with no trailing newline.
+/// mark the session's sidebar stale. The file is JSON indented by two spaces, with no trailing newline. An ended trigger
+/// then moves into `ended`; a failed move is logged, since the record is already saved.
 pub fn write_trigger(session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Result<()> {
   let path = trigger_path(session_dir, &trigger.id);
   let parent = path.parent().expect("trigger file path has a parent");
   fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
   let text = serde_json::to_string_pretty(trigger).context("serialize trigger")?;
   fsutil::atomic_write_text(&path, &text).with_context(|| format!("publish {}", path.display()))?;
+  if trigger.status != TriggerStatus::Pending
+    && !trigger.id.starts_with(IDLE_CHECK_PREFIX)
+    && let Err(error) = move_to_ended(&path)
+  {
+    tracing::warn!(path = %path.display(), error = %error, "ended_trigger_move_failed");
+  }
   crate::sidebar_state::mark_sidebar_dirty(&trigger.session_id);
   Ok(())
 }
@@ -604,6 +738,53 @@ mod tests {
       (3, Some(at("01"))),
       "the pid watch, the empty-target delay and the mixed watch count; the login watch does not"
     );
+  }
+
+  /// Every reader answers the same for an ended record saved at the top (the older layout, and a kill between the save
+  /// and the move) and for one in `ended`, and the top-level walk, which an older release also runs, never sees a moved
+  /// record.
+  #[test]
+  fn moving_ended_triggers_changes_no_reader_result() {
+    let root = tempfile::tempdir().unwrap();
+    let triggers = layout::triggers_dir(root.path());
+    fs::create_dir(&triggers).unwrap();
+    let ids = ["a-pending", "b-fired", "c-cancelled"];
+    let statuses = [TriggerStatus::Pending, TriggerStatus::Fired, TriggerStatus::Cancelled];
+    for (id, status) in ids.iter().zip(statuses) {
+      let record = serde_json::json!({
+        "id": id, "session_id": "s", "fire_at": "2026-01-01T00:00:00Z", "message": "m", "status": status,
+        "created_at": "2026-01-01T00:00:00Z",
+      });
+      fs::write(triggers.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    let answers = || {
+      (
+        read_trigger_files(&triggers).unwrap(),
+        ids.map(|id| read_trigger(&trigger_path(root.path(), id)).unwrap()),
+        ids.map(|id| read_trigger_value(&trigger_path(root.path(), id)).unwrap()),
+        pending_trigger_state(&triggers),
+        sidebar_trigger_state(&triggers),
+      )
+    };
+    let top = || {
+      let files = iter_trigger_file_stats(&triggers).unwrap();
+      files.iter().map(|(path, _)| path.file_stem().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let before = answers();
+
+    assert_eq!(move_ended_triggers(&triggers).unwrap(), 2);
+    assert_eq!(answers(), before);
+    assert_eq!(top(), ["a-pending"]);
+    assert_eq!(move_ended_triggers(&triggers).unwrap(), 0);
+
+    // The write that ends a trigger moves it, and the record stays readable once.
+    let mut fired = read_trigger(&trigger_path(root.path(), "a-pending")).unwrap();
+    fired.status = TriggerStatus::Fired;
+    write_trigger(root.path(), &fired).unwrap();
+    assert!(top().is_empty());
+    assert_eq!(read_trigger(&trigger_path(root.path(), "a-pending")).unwrap(), fired);
+    assert_eq!(read_trigger_files(&triggers).unwrap().len(), 3);
+    assert_eq!(pending_trigger_state(&triggers).0, 0);
   }
 
   /// A rename that lands in the clock tick of a memoized signature leaves the directory's (mtime, size) as it was, on a

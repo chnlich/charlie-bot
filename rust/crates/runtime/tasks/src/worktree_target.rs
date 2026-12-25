@@ -62,7 +62,7 @@ async fn remove_rust_target(worktree: &Path) -> anyhow::Result<()> {
 /// Whether the session directory holds a pending trigger. An unreadable trigger state is an error rather than no
 /// trigger, since removal cannot tell whether a wake still needs the build.
 fn session_has_pending_trigger(session_dir: &Path) -> anyhow::Result<bool> {
-  let triggers = trigger_files::read_trigger_files(layout::triggers_dir(session_dir))?;
+  let triggers = trigger_files::read_top_trigger_files(layout::triggers_dir(session_dir))?;
   Ok(triggers.into_iter().any(|trigger| trigger.status == TriggerStatus::Pending))
 }
 

@@ -43,6 +43,8 @@ that was checked, so a concurrent write's cached result stays current.
 - `Store::list_archived_page(&self, group: Option<&str>, limit: usize, before: Option<&str>, before_id: Option<&str>) -> StoreResult<ArchivedPage>`
 - `Store::archived_context_rows(&self, rows: &[SessionMetadata]) -> StoreResult<Vec<SessionMetadata>>`
 - `trigger_files::iter_trigger_file_stats(triggers_dir: impl AsRef<Path>) -> io::Result<Vec<(PathBuf, Metadata)>>`
+- `trigger_files::iter_trigger_record_stats(triggers_dir: impl AsRef<Path>) -> io::Result<Vec<(PathBuf, Metadata)>>`
+- `trigger_files::move_ended_triggers(triggers_dir: &Path) -> io::Result<usize>`
 - `trigger_files::pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<UtcDateTime>)`
 - `Store::raw_metadata_scan(&self) -> StoreResult<Vec<RawMetadata>>`
 

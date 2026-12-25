@@ -589,7 +589,7 @@ fn cancel_trigger(matches: &ArgMatches) -> Result<(), CliExit> {
 /// The readback of a cancel whose response was lost: a trigger file that reads `cancelled` means the cancel landed.
 /// Any other state answers None, and the client reports the outcome as unknown.
 fn cancelled_on_disk(record: &Path) -> Option<Value> {
-  let stored = match metadata::read_metadata_value(record) {
+  let stored = match trigger_files::read_trigger_value(record) {
     Ok(stored) => stored,
     Err(error) => {
       eprintln!("warning: could not read {}: {error}", record.display());

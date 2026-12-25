@@ -1768,18 +1768,10 @@ impl Store {
       ));
     }
     let triggers_dir = layout::triggers_dir(&self.session_dir(session_id));
-    if triggers_dir.is_dir() {
-      let mut has_trigger = false;
-      for entry in fs::read_dir(&triggers_dir).map_err(|error| path_error(&triggers_dir, error))? {
-        let entry = entry.map_err(|error| path_error(&triggers_dir, error))?;
-        if entry.file_name().to_string_lossy().ends_with(".json") {
-          has_trigger = true;
-          break;
-        }
-      }
-      if has_trigger {
-        blockers.push("has saved trigger reference(s)".to_string());
-      }
+    let records = trigger_files::iter_trigger_record_stats(&triggers_dir)
+      .map_err(|error| path_error(&triggers_dir, error))?;
+    if !records.is_empty() {
+      blockers.push("has saved trigger reference(s)".to_string());
     }
 
     let facts = self.node_facts(session_id)?;

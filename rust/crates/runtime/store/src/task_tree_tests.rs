@@ -1259,8 +1259,9 @@ async fn delete_permanently_refuses_every_saved_task_reference_and_evidence() {
 
   let with_trigger = create_node(&store, "delete-with-trigger", None, TaskProfile::Manager).await;
   let triggers_dir = store.session_dir(&with_trigger.id).join("triggers");
-  fs::create_dir_all(&triggers_dir).unwrap();
-  fs::write(triggers_dir.join("trigger-a.json"), "{}\n").unwrap();
+  // An ended trigger alone still blocks.
+  fs::create_dir_all(triggers_dir.join("ended")).unwrap();
+  fs::write(triggers_dir.join("ended/trigger-a.json"), "{}\n").unwrap();
   let error = store.delete_permanently(&with_trigger.id, TaskCaller::Operator).await.unwrap_err();
   assert_eq!(error.to_string(), "has saved trigger reference(s)");
 

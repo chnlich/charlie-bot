@@ -30,6 +30,11 @@ keeps its close and lists each failed end in `failures`, with the cancelled trig
 `TriggerManager::list_triggers` has the public signature
 `pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<charliebot_store::trigger_files::PendingTrigger>>`.
 
+A trigger that has not ended lies at the top of its session's `triggers` directory, and a fired or cancelled one in
+`triggers/ended` (`charliebot_store::trigger_files` owns the layout). A release without `ended` reads only the top, so a
+rollback hides ended records and never reads one as pending. The trigger step (`src/ended_move.rs`), held
+with the other startup disk reads until the first session list, moves the ended files still at the top.
+
 The models keep the discriminator and field order of the stored trigger records, so a recorded trigger file
 loads unchanged. A scheduled trigger reaches the existing dispatch admission path with its trigger id as the stable
 input id.

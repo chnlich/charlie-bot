@@ -192,7 +192,7 @@ fn compose_spec(
   format!(
     "## Goal\n\
      Judge each open decision and settled line that Items Checked lists on the page under Source Files against the \
-     active choice precedents and the earlier answers, under the rules of the check's spec file.\n\
+     choice precedents and the earlier answers, under the rules of the check's spec file.\n\
      Scope: taste-match.\n\
      ## Source Files\n\
      - {}\n\
@@ -242,6 +242,7 @@ mod tests {
     }];
     let spec = compose_spec(spec_path, page, &open, &settled, &earlier);
     assert!(spec.contains("Scope: taste-match."));
+    assert!(spec.contains("against the choice precedents and the earlier answers"));
     assert!(spec.contains(&format!("## Source Files\n- {}\n", paths::display(page))));
     assert!(spec.contains(&paths::display(spec_path)));
     for placeholder in ["{page}", "{items_list}", "{earlier_answers}"] {

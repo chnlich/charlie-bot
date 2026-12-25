@@ -95,39 +95,40 @@ fn picked_answers(
   let mut questions = BTreeMap::new();
   for event in &events {
     let Some(content) = event_types::operator_message_text(event) else { continue };
-    let Some(link) = page_answer_message::page(content) else { continue };
-    let Ok(Some(page)) = file_urls::host_file(Some(link)) else { continue };
-    let page = paths::realpath(&page);
-    if !page.is_file() {
-      continue;
-    }
-    let numbered = match questions.entry(page.clone()) {
-      Entry::Occupied(entry) => entry.into_mut(),
-      Entry::Vacant(entry) => entry.insert(
-        reader
-          .numbered_questions(&page)
-          .with_context(|| format!("could not read the questions of {}", page.display()))?,
-      ),
-    };
-    // The event time orders the picks of logs that are read one session after another.
-    let at = event.get("timestamp").and_then(Value::as_str).unwrap_or_default();
-    for entry in page_answer_message::entries(content) {
-      let Some(picked) = entry.reference.strip_prefix('Q') else { continue };
-      let Some((_, question)) = numbered.iter().find(|(number, _)| number == picked) else {
+    for (link, entries) in page_answer_message::sections(content) {
+      let Ok(Some(page)) = file_urls::host_file(Some(link)) else { continue };
+      let page = paths::realpath(&page);
+      if !page.is_file() {
         continue;
+      }
+      let numbered = match questions.entry(page.clone()) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(
+          reader
+            .numbered_questions(&page)
+            .with_context(|| format!("could not read the questions of {}", page.display()))?,
+        ),
       };
-      let answer = str_methods::collapse_whitespace(&entry.answer);
-      match picks.iter_mut().find(|(_, pick)| pick.page == page && &pick.question == question) {
-        Some((earlier_at, pick)) => {
-          if at >= earlier_at.as_str() {
-            *earlier_at = at.to_owned();
-            pick.answer = answer;
+      // The event time orders the picks of logs that are read one session after another.
+      let at = event.get("timestamp").and_then(Value::as_str).unwrap_or_default();
+      for entry in entries {
+        let Some(picked) = entry.reference.strip_prefix('Q') else { continue };
+        let Some((_, question)) = numbered.iter().find(|(number, _)| number == picked) else {
+          continue;
+        };
+        let answer = str_methods::collapse_whitespace(&entry.answer);
+        match picks.iter_mut().find(|(_, pick)| pick.page == page && &pick.question == question) {
+          Some((earlier_at, pick)) => {
+            if at >= earlier_at.as_str() {
+              *earlier_at = at.to_owned();
+              pick.answer = answer;
+            }
           }
+          None => picks.push((
+            at.to_owned(),
+            EarlierAnswer { question: question.clone(), answer, page: page.clone() },
+          )),
         }
-        None => picks.push((
-          at.to_owned(),
-          EarlierAnswer { question: question.clone(), answer, page: page.clone() },
-        )),
       }
     }
   }
@@ -292,9 +293,17 @@ mod tests {
         "content": format!("[Artifact comments · /absolute_filepath{}] (2)\n\n{body}", page.display()),
       })
     };
+    let second = artifact(&home, SESSION, "plan_w1.html", "");
+    fs::write(second.with_extension("numbered"), "1\tWhich label?\n")
+      .expect("the numbered forks write");
+    let two_pages = format!(
+      "1. ▸ Q9\n   ↳ none\n\n[Artifact comments · /absolute_filepath{}] (1)\n\n1. ▸ Q1\n   ↳ short",
+      second.display()
+    );
     home.events(
       SESSION,
       &[
+        message("u0", "2025-12-31T00:00:00Z", &two_pages),
         message("u1", "2026-01-01T00:00:00Z", "1. ▸ Q1\n   ↳ stdout\n\n2. ▸ Q2\n   ↳ global"),
         message("u2", "2026-01-02T00:00:00Z", "1. ▸ Q2\n   ↳ regional\n\n2. ▸ Q2 \"Which\"\n   ↳ why?"),
         json!({"type": "user", "id": "u3", "content": "[Artifact comments · /gone.html] (1)\n\n1. ▸ Q1\n   ↳ x"}),
@@ -309,7 +318,11 @@ mod tests {
       answers.iter().map(|answer| (answer.question.as_str(), answer.answer.as_str())).collect();
     assert_eq!(
       given,
-      vec![("Where do logs go?", "stdout, as asked"), ("Which store?", "regional")]
+      vec![
+        ("Where do logs go?", "stdout, as asked"),
+        ("Which label?", "short"),
+        ("Which store?", "regional")
+      ]
     );
   }
 

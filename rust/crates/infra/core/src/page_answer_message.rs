@@ -1,6 +1,7 @@
 //! The message a comment tray posts for an artifact page (`buildClickMessage` in `web/static/js/comment_post.js`): the
 //! header `[Artifact comments · <page path>] (<count>)`, then one `N. ▸ <reference>` entry per comment or pick, with
-//! its `   ↳ <answer>` lines. An option pick is an entry whose reference is exactly `Q<n>`.
+//! its `   ↳ <answer>` lines. An option pick is an entry whose reference is exactly `Q<n>`. A message may hold further
+//! such blocks: a later header line starts the section of its own page.
 
 /// The first text of every such message's header.
 pub const HEADER_PREFIX: &str = "[Artifact comments";
@@ -21,11 +22,26 @@ pub fn page(content: &str) -> Option<&str> {
   (!path.is_empty()).then_some(path)
 }
 
-/// The entries of the message, in order.
+/// The entries under the message's first header, in order. A later header ends them.
 pub fn entries(content: &str) -> Vec<Entry> {
-  let mut entries: Vec<Entry> = Vec::new();
+  sections(content).into_iter().next().map(|(_, entries)| entries).unwrap_or_default()
+}
+
+/// Each header's page path with the entries under it, in message order. It is empty when the first line is no header.
+pub fn sections(content: &str) -> Vec<(&str, Vec<Entry>)> {
+  if page(content).is_none() {
+    return Vec::new();
+  }
+  let mut sections: Vec<(&str, Vec<Entry>)> = Vec::new();
   let mut in_answer = false;
-  for line in content.lines().skip(1) {
+  for line in content.lines() {
+    if let Some(path) = page(line) {
+      sections.push((path, Vec::new()));
+      continue;
+    }
+    let Some((_, entries)) = sections.last_mut() else {
+      continue;
+    };
     if let Some((number, reference)) = line.split_once(". ▸ ")
       && number.parse::<usize>().is_ok_and(|number| number > 0)
     {
@@ -51,7 +67,7 @@ pub fn entries(content: &str) -> Vec<Entry> {
     }
     target.push_str(text);
   }
-  entries
+  sections
 }
 
 #[cfg(test)]
@@ -75,6 +91,15 @@ mod tests {
     ] {
       assert_eq!(page(other), None, "{other}");
     }
+  }
+
+  #[test]
+  fn a_later_header_starts_the_section_of_its_own_page() {
+    let content = "[Artifact comments · /a] (1)\n\n1. ▸ Q1\n   ↳ one\n\n\
+      [Artifact comments · /b] (1)\n\n1. ▸ Q1\n   ↳ two";
+    let pick = |answer: &str| Entry { reference: "Q1".to_owned(), answer: answer.to_owned() };
+    assert_eq!(entries(content), vec![pick("one")]);
+    assert_eq!(sections(content), vec![("/a", vec![pick("one")]), ("/b", vec![pick("two")])]);
   }
 
   #[test]

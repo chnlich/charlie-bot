@@ -274,8 +274,8 @@ scratch directories, `/tmp/improve-<direction>/` and the session TMPDIR `/tmp/im
 one direction never run together (`improve-<direction>.scope` refuses the second). `$IMPROVE_ROUND_START` holds the
 round's UTC start stamp, which names its evidence directory.
 
-The kit is the `dev/`, `scripts/release/` and `web/tests/lib/` trees of `IMPROVE_KIT_REVISION` plus
-`scripts/home-paths.sh`, `scripts/login_cookie.js` and `web/tests/for_you_rule.json`, exported as `$IMPROVE_KIT_DIR`; the runner refuses a round whose kit and charliebot differ. The clone holds the round's own
+The kit is the `dev/` and `scripts/release/` trees of `IMPROVE_KIT_REVISION` plus the files that
+`dev/improve/commit-bin.sh` lists in `KIT_FILES`, exported as `$IMPROVE_KIT_DIR`; the runner refuses a round whose kit and charliebot differ. The clone holds the round's own
 edits, so every `dev/improve/` path the round reads or runs means its copy under `$IMPROVE_KIT_DIR`. The skills are
 the `skills/` tree of the same revision at `$IMPROVE_SKILLS_DIR`; every skill file the round reads comes from there,
 whatever path a text names, because `skill-reads.sh` counts every rooted skill path a command names, whatever the

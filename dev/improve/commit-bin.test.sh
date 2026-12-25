@@ -46,8 +46,9 @@ printf 'patterns\n' >"$LAUNCHER/dev/leak-patterns.sh"
 printf 'home paths\n' >"$LAUNCHER/scripts/home-paths.sh"
 printf 'trial\n' >"$LAUNCHER/scripts/release/trial.sh"
 printf 'login cookie\n' >"$LAUNCHER/scripts/login_cookie.js"
-printf 'driver\n' >"$LAUNCHER/web/tests/lib/browser_driver.js"
-printf 'for you\n' >"$LAUNCHER/web/tests/for_you_rule.json"
+for name in lib/browser_driver.js lib/static_sources.js lib/talk_voice.js for_you_rule.json; do
+  printf '%s\n' "$name" >"$LAUNCHER/web/tests/$name"
+done
 printf 'rule\n' >"$LAUNCHER/skills/rule.md"
 git -C "$LAUNCHER" add -A
 git -C "$LAUNCHER" commit -q -m "commit under test"
@@ -125,8 +126,9 @@ expect_content "$fresh_bin/kit/dev/improve/gh-shim.sh" 'gh shim'
 expect_content "$fresh_bin/kit/scripts/release/trial.sh" 'trial'
 expect_content "$fresh_bin/kit/scripts/home-paths.sh" 'home paths'
 expect_content "$fresh_bin/kit/scripts/login_cookie.js" 'login cookie'
-expect_content "$fresh_bin/kit/web/tests/lib/browser_driver.js" 'driver'
-expect_content "$fresh_bin/kit/web/tests/for_you_rule.json" 'for you'
+for name in lib/browser_driver.js lib/static_sources.js lib/talk_voice.js for_you_rule.json; do
+  expect_content "$fresh_bin/kit/web/tests/$name" "$name"
+done
 expect_content "$fresh_bin/skills/rule.md" 'rule'
 echo 'ok: a fresh bin receives every part'
 

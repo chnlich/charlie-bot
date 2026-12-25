@@ -1,22 +1,33 @@
 # The per-commit bin of the runner's round tools: the gh shim, the two leak-check files, the kit, and the skills/ tree
-# of one commit. The kit is the dev/, scripts/release/ and web/tests/lib/ trees, scripts/home-paths.sh,
-# scripts/login_cookie.js and web/tests/for_you_rule.json: dev/ scripts import or source the files outside dev/. A round runs from its commit's
+# of one commit. The kit is the dev/ and scripts/release/ trees and the files of KIT_FILES, which scripts in those trees
+# source, import or read at load. A round runs from its commit's
 # bin, so a later round must not change a part that a live round runs. install_commit_bin installs only the parts the
 # bin lacks, and it never removes or replaces a part that exists. remote-runner.sh sources this file from the launch
 # directory and calls install_commit_bin from ensure_cli, under the runner's build lock.
 #
-# Sourced, not run: this file defines functions and runs nothing. It relies on the runner's fail() and RUNNER_ROOT.
+# Sourced, not run: this file defines KIT_FILES and functions and runs nothing. It relies on the runner's fail() and
+# RUNNER_ROOT.
+
+readonly KIT_FILES=(
+  scripts/home-paths.sh
+  scripts/login_cookie.js
+  web/tests/lib/browser_driver.js
+  web/tests/lib/static_sources.js
+  web/tests/lib/talk_voice.js
+  web/tests/for_you_rule.json
+)
 
 # install_commit_bin <commit> <commit bin> <origin>: install each part of the commit's bin that is missing. The commit is
 # fetched from the origin only when at least one part is missing, so a complete bin needs no fetch. The caller makes the
 # bin's directory first.
 install_commit_bin() {
   local commit=$1 commit_bin=$2 origin=$3
-  local checkout="$RUNNER_ROOT/charlie-bot"
-  if [[ -f $commit_bin/gh && -f $commit_bin/check-skills-host-leak.sh && -f $commit_bin/leak-patterns.sh \
-    && -d $commit_bin/kit/dev && -d $commit_bin/kit/scripts/release && -f $commit_bin/kit/scripts/home-paths.sh \
-    && -f $commit_bin/kit/scripts/login_cookie.js && -d $commit_bin/kit/web/tests/lib \
-    && -f $commit_bin/kit/web/tests/for_you_rule.json && -d $commit_bin/skills ]]; then
+  local checkout="$RUNNER_ROOT/charlie-bot" file complete=1
+  for file in "${KIT_FILES[@]}"; do
+    [[ -f $commit_bin/kit/$file ]] || complete=0
+  done
+  if (( complete )) && [[ -f $commit_bin/gh && -f $commit_bin/check-skills-host-leak.sh && -f $commit_bin/leak-patterns.sh \
+    && -d $commit_bin/kit/dev && -d $commit_bin/kit/scripts/release && -d $commit_bin/skills ]]; then
     return 0
   fi
   ensure_runner_checkout "$origin"
@@ -30,15 +41,12 @@ install_commit_bin() {
   [[ -d $commit_bin/kit/dev ]] || install_commit_tree "$commit" dev "$commit_bin/kit/dev"
   [[ -d $commit_bin/kit/scripts/release ]] \
     || install_commit_tree "$commit" scripts/release "$commit_bin/kit/scripts/release"
-  # Each single file comes after the tree that creates its directory: install_commit_file stages its copy there.
-  [[ -f $commit_bin/kit/scripts/home-paths.sh ]] \
-    || install_commit_file "$commit" scripts/home-paths.sh "$commit_bin/kit/scripts/home-paths.sh" 644
-  [[ -f $commit_bin/kit/scripts/login_cookie.js ]] \
-    || install_commit_file "$commit" scripts/login_cookie.js "$commit_bin/kit/scripts/login_cookie.js" 644
-  [[ -d $commit_bin/kit/web/tests/lib ]] \
-    || install_commit_tree "$commit" web/tests/lib "$commit_bin/kit/web/tests/lib"
-  [[ -f $commit_bin/kit/web/tests/for_you_rule.json ]] \
-    || install_commit_file "$commit" web/tests/for_you_rule.json "$commit_bin/kit/web/tests/for_you_rule.json" 644
+  for file in "${KIT_FILES[@]}"; do
+    [[ -f $commit_bin/kit/$file ]] && continue
+    # install_commit_file stages its copy in the destination's directory.
+    mkdir -p -- "$(dirname -- "$commit_bin/kit/$file")" || fail 1 "cannot make the directory of $commit_bin/kit/$file"
+    install_commit_file "$commit" "$file" "$commit_bin/kit/$file" 644
+  done
   [[ -d $commit_bin/skills ]] || install_commit_tree "$commit" skills "$commit_bin/skills"
 }
 

@@ -325,6 +325,7 @@ pub async fn release(site: &Site, owner: &str, pr: u64) -> anyhow::Result<()> {
       parent: String::new(),
       entry: None,
       turn: None,
+      unconfirmed: Vec::new(),
       beat_at: Instant::now(),
       refused: Vec::new(),
     },
@@ -354,6 +355,7 @@ pub async fn release_entered<T>(
   parent: &str,
   end: anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+  site.pushes_ended().await;
   let released = match site.read().await {
     Ok(view) => match view.entry_of(pr, owner).filter(|(_, beat)| beat.parent == parent) {
       Some((name, beat)) => Claim::from_beat(site, &view, &name.refname(), beat).release().await,

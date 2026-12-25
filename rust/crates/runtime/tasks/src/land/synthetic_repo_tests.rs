@@ -4634,15 +4634,44 @@ async fn a_stop_signal_ends_a_queued_landing_and_removes_its_scratch_worktree() 
 /// pushed refs before that hook runs, so a held push has already left its entry on origin while its client still waits.
 /// The hook stops waiting after a minute, so a test that fails before it opens the gate leaves no process behind.
 fn hold_first_push_at(origin: &Path, marker: &Path, gate: &Path) {
+  hold_first_matching_push_at(origin, marker, gate, "");
+}
+
+/// `hold_first_push_at` for the first push with a ref line, `<old> <new> <refname>`, that matches `pattern`.
+fn hold_first_matching_push_at(origin: &Path, marker: &Path, gate: &Path, pattern: &str) {
   use std::os::unix::fs::PermissionsExt as _;
   let script = format!(
-    "#!/bin/sh\nif [ -e '{marker}' ]; then exit 0; fi\n: > '{marker}'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do\n  sleep 0.1\n  i=$((i + 1))\ndone\n",
+    "#!/bin/sh\nif [ -e '{marker}' ] || ! grep -q '{pattern}'; then exit 0; fi\n: > '{marker}'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do\n  sleep 0.1\n  i=$((i + 1))\ndone\n",
     marker = marker.display(),
     gate = gate.display(),
   );
   let hook = origin.join("hooks").join("post-receive");
   fs::write(&hook, script).expect("the hook is written");
   fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+}
+
+/// Sends SIGTERM to `target`, the child's pid or the negated id of the group it leads, while the hook holds a push of
+/// the child at origin, then opens `gate` and returns how the child exited. The gate stays shut long enough for a child
+/// that does not wait for its push to release its refs and exit first.
+async fn stop_while_a_push_is_held(
+  mut child: std::process::Child,
+  target: libc::pid_t,
+  gate: &Path,
+) -> std::process::ExitStatus {
+  // SAFETY: `target` names the child this test spawned and has not waited for yet, or the group that child leads.
+  let sent = unsafe { libc::kill(target, libc::SIGTERM) };
+  assert_eq!(sent, 0, "the stop signal is sent");
+  for _ in 0..100 {
+    if child.try_wait().expect("the child's state reads").is_some() {
+      break;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  fs::write(gate, "").expect("the gate opens");
+  tokio::task::spawn_blocking(move || child.wait())
+    .await
+    .expect("the wait task ends")
+    .expect("the child exits")
 }
 
 /// A stop that arrives while a queued command's enter waits on origin ends the command and removes the entry that the
@@ -4658,7 +4687,7 @@ async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
   hold_first_push_at(&root.path().join("origin.git"), &root.path().join("held-once"), &gate);
 
   let result = root.path().join("child-result.txt");
-  let mut child =
+  let child =
     std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
       .args([
         "land::synthetic_repo_tests::queued_landing_child",
@@ -4684,15 +4713,7 @@ async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
 
   // The entry is on origin, and the push that made it has not returned: the child holds no claim yet.
   let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
-  // SAFETY: `pid` is the child's pid, a process this test spawned and has not waited for yet.
-  let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-  assert_eq!(sent, 0, "the stop signal is sent to the child");
-  let status = tokio::task::spawn_blocking(move || child.wait())
-    .await
-    .expect("the wait task ends")
-    .expect("the child exits");
-  // Only now does the held push finish. Opening the gate after the child exits keeps the child's own pushes unheld.
-  fs::write(&gate, "").expect("the gate opens");
+  let status = stop_while_a_push_is_held(child, pid, &gate).await;
   assert!(status.success(), "the child writes its outcome and exits: {status}");
   let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
   assert!(outcome.contains("stopped by SIGTERM"), "the child ended by the signal: {outcome}");
@@ -4706,6 +4727,182 @@ async fn a_stop_during_the_enter_removes_the_entry_its_push_left_on_origin() {
     "the scratch worktree is removed: {:?}",
     scratch_worktrees(&home)
   );
+}
+
+/// The push of a waiting landing that a test holds at origin when it stops the landing.
+enum HeldPush {
+  Heartbeat,
+  Turn,
+}
+
+/// Stops a queued landing's process group, as `timeout` does, while `held` waits at origin with its refs already
+/// moved, and asserts that no queue ref of the landing is left.
+async fn a_stop_during_a_held_push_leaves_no_ref(held: HeldPush) {
+  use std::os::unix::process::CommandExt as _;
+
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, work, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  let holder_work = task_clone(root.path(), "holder");
+  let outside = task_clone(root.path(), "outside");
+  let main_tip =
+    git_async(&holder_work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let mut holder =
+    land_queue::Claim::direct(&land_queue::Site::new(holder_work.clone()), 700, &main_tip);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+
+  let result = root.path().join("child-result.txt");
+  let child =
+    std::process::Command::new(std::env::current_exe().expect("the test binary path reads"))
+      .args([
+        "land::synthetic_repo_tests::queued_landing_child",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+      ])
+      .env(CHILD_HOME_ENV, &home)
+      .env(CHILD_SHA_ENV, &sha)
+      .env(CHILD_REMOTE_ENV, &outside)
+      .env(CHILD_RESULT_ENV, &result)
+      .process_group(0)
+      .spawn()
+      .expect("the child starts");
+  let site = land_queue::Site::new(work.clone());
+  let owner_key = land_queue::owner_token(SESSION_SIGNAL).expect("the session id names a token");
+  tokio::time::timeout(Duration::from_secs(60), async {
+    while site.read().await.expect("the queue reads").entry_of(701, &owner_key).is_none() {
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the child queued within 60 s");
+
+  let origin = root.path().join("origin.git");
+  let marker = root.path().join("held-once");
+  let gate = root.path().join("gate");
+  // An entry's heartbeat moves it from a commit; the turn's first push creates the turn ref.
+  let pattern = match held {
+    HeldPush::Heartbeat => {
+      "^[0-9a-f]*[1-9a-f][0-9a-f]* [0-9a-f]*[1-9a-f][0-9a-f]* refs/land-queue/"
+    }
+    HeldPush::Turn => "^00000000[0]* [0-9a-f]*[1-9a-f][0-9a-f]* refs/land-turn/main$",
+  };
+  hold_first_matching_push_at(&origin, &marker, &gate, pattern);
+  if matches!(held, HeldPush::Turn) {
+    holder.release().await.expect("the holder releases the turn");
+  }
+  tokio::time::timeout(Duration::from_secs(60), async {
+    while !marker.exists() {
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the child's push reached origin within 60 s");
+
+  // Fail the first release read after the turn moved. The rejected old lease forces a second read.
+  let failed = root.path().join("failed-read");
+  if matches!(held, HeldPush::Turn) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let once = root.path().join("upload-pack");
+    let script = format!(
+      "#!/bin/sh\nif mkdir '{}'; then echo 'Permission denied' >&2; exit 1; fi\nexec git-upload-pack \"$@\"\n",
+      failed.display()
+    );
+    fs::write(&once, script).expect("the upload-pack script is written");
+    fs::set_permissions(&once, fs::Permissions::from_mode(0o755)).expect("the script runs");
+    let path = once.to_str().expect("the script path is UTF-8");
+    git_ok(&scratch_worktrees(&home)[0], &["config", "remote.origin.uploadpack", path]);
+  }
+  let pid = libc::pid_t::try_from(child.id()).expect("a pid fits pid_t");
+  let status = stop_while_a_push_is_held(child, -pid, &gate).await;
+  assert!(status.success(), "the child writes its outcome and exits: {status}");
+  let outcome = fs::read_to_string(&result).expect("the child wrote its outcome");
+  assert!(outcome.contains("stopped by SIGTERM"), "the child ended by the signal: {outcome}");
+  if matches!(held, HeldPush::Turn) {
+    assert!(failed.exists(), "the first release read failed");
+  }
+  let view = site.read().await.expect("the queue reads");
+  assert!(view.entry_of(701, &owner_key).is_none(), "the stop removed the child's queue entry");
+  if matches!(held, HeldPush::Turn) {
+    assert_eq!(view.turn, None, "the stop removed the child's turn");
+  } else {
+    holder.release().await.expect("the holder releases the turn");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_a_heartbeat_push_removes_the_entry() {
+  a_stop_during_a_held_push_leaves_no_ref(HeldPush::Heartbeat).await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_turn_push_removes_the_turn_and_the_entry() {
+  a_stop_during_a_held_push_leaves_no_ref(HeldPush::Turn).await;
+}
+
+/// A stop drops the push to main with its caller: main is not written after it. The client's pre-push hook holds the
+/// push before it sends anything, and the release that follows a stop returns once no push it waits for runs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dropped_push_to_main_does_not_write_main() {
+  use std::os::unix::fs::PermissionsExt as _;
+
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task-b");
+  let sha = head(&work);
+  let base = origin_sha(&work, "refs/heads/main").await;
+  let marker = root.path().join("held");
+  let gate = root.path().join("gate");
+  let hooks = work.join(
+    git_async(&work, &["rev-parse", "--git-path", "hooks"]).await.expect("the hooks path reads"),
+  );
+  fs::create_dir_all(&hooks).expect("the hooks directory is made");
+  let hook = hooks.join("pre-push");
+  let script = format!(
+    "#!/bin/sh\n: > '{marker}'\ni=0\nwhile [ ! -e '{gate}' ] && [ $i -lt 600 ]; do\n  sleep 0.1\n  i=$((i + 1))\ndone\n",
+    marker = marker.display(),
+    gate = gate.display(),
+  );
+  fs::write(&hook, script).expect("the hook is written");
+  fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+
+  let site = land_queue::Site::new(work.clone());
+  let mut claim = land_queue::Claim::direct(&site, 706, &sha);
+  let publish = claim.publish_changes("refs/heads/main", &base, &sha);
+  tokio::select! {
+    pushed = site.push(&publish, &[]) => panic!("the held push returned: {pushed:?}"),
+    () = async {
+      while !marker.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    } => {}
+  }
+  fs::write(&gate, "").expect("the gate opens");
+  claim.release().await.expect("the claim releases");
+  assert_eq!(origin_sha(&work, "refs/heads/main").await, base, "main is not written");
+}
+
+/// A claim whose refused heartbeat is still unconfirmed leaves the entry that a newer call of its owner moved.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_release_leaves_the_entry_that_a_newer_call_of_the_owner_moved() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task-b");
+  let sha = head(&work);
+  let main_tip = git_async(&work, &["rev-parse", "origin/main"]).await.expect("the main tip reads");
+  let site = land_queue::Site::new(work.clone());
+  let owner = land_queue::owner_token(SESSION_B).expect("the session id names a token");
+  let name = land_queue::EntryName::new(1_795_000_000_000, 705, &owner);
+  let mut older = land_queue::Claim::enter(&site, &name, &sha).await.expect("the owner enters");
+  land_queue::Claim::enter_or_resume(&site, &name, &main_tip).await.expect("a newer call moves it");
+  let moved = origin_sha(&work, &name.refname()).await;
+  let pushed = older.beat(&main_tip).await.expect("the beat runs");
+  assert!(matches!(pushed, land_queue::Pushed::Refused(_)));
+  older.release().await.expect("the older claim releases");
+  assert_eq!(origin_sha(&work, &name.refname()).await, moved, "the newer call's entry stays");
 }
 
 /// A repeat `land` call after a landing returns the landed record. The queued command rebased the head onto a moved
@@ -5186,10 +5383,8 @@ async fn a_round_waiter_whose_heartbeats_are_declined_reaches_its_bound_and_remo
   .expect("the round's wait ends at its bound");
   let waited = started.elapsed();
   assert_eq!(acquired, land_queue::merge::Acquired::BoundReached { last_read_error: None });
-  assert!(
-    waited >= bound && waited < bound + Duration::from_secs(3),
-    "the wait ended at its bound: {waited:?}"
-  );
+  // No upper limit: a step in flight at the bound finishes first, and its declined tries take as long as the host does.
+  assert!(waited >= bound, "the wait ended at its bound: {waited:?}");
   assert!(
     declined.exists(),
     "the heartbeat pushes were declined while the entry held the round's sha"
@@ -5952,7 +6147,7 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
     "true",
     ReadyDraftState,
     CADENCE,
-    Duration::from_secs(2),
+    Duration::from_secs(600),
   ));
   // The command renews its heartbeat only once it holds its claim and waits, so the entry moves off the sha the gate
   // wrote. The reads fail from then on.
@@ -5978,9 +6173,15 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   })
   .await
   .expect("the queued merge renewed its heartbeat within 30 s");
-  let error = fail_reads_then(&work, &root.path().join("origin.git"), run).await;
+  // A refused read is not retried, so it ends the wait at once. The refusal is of fetches only: the release pushes.
+  git_ok(&work, &["config", "remote.origin.uploadpack", "echo 'Permission denied' >&2; false"]);
+  let error = tokio::time::timeout(Duration::from_secs(60), run)
+    .await
+    .expect("the refused read ends the wait")
+    .expect_err("the run ends on its failed read");
+  git_ok(&work, &["config", "--unset", "remote.origin.uploadpack"]);
 
-  assert!(format!("{error:#}").contains("git ls-remote"), "{error:#}");
+  assert!(format!("{error:#}").contains("Permission denied"), "{error:#}");
   let view = site.read().await.expect("the queue reads");
   assert!(view.entry_of(613, &key).is_none(), "the failed queued merge removed its entry");
   holder.release().await.expect("the holder releases the turn");
@@ -6040,23 +6241,6 @@ async fn a_queued_merge_keeps_its_entry_through_one_failed_queue_read() {
 
   assert_eq!(merged, 0, "the queued merge exits 0");
   assert!(marker.exists(), "the queued merge ran its merge command");
-}
-
-/// Makes origin's reads fail while its pushes still reach it, then drives `run` to its end. The push URL keeps the
-/// release of the run's refs working, so the refs it removes are the ones it held when its read failed.
-async fn fail_reads_then<T, F>(worktree: &Path, origin: &Path, run: Pin<Box<F>>) -> anyhow::Error
-where
-  F: Future<Output = anyhow::Result<T>>,
-{
-  let origin = origin.to_str().expect("the origin path is UTF-8");
-  git_ok(worktree, &["config", "remote.origin.pushurl", origin]);
-  git_ok(worktree, &["config", "remote.origin.url", "/nonexistent/origin.git"]);
-  let error = match run.await {
-    Ok(_) => panic!("the run ended without its read failing"),
-    Err(error) => error,
-  };
-  git_ok(worktree, &["config", "remote.origin.url", origin]);
-  error
 }
 
 #[tokio::test]

@@ -45,9 +45,11 @@ use crate::land_push::{PushRejection, push_rejection_kind};
 use crate::push_guard_env::{LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET};
 
 mod beat;
+mod claim_release;
 pub mod merge;
 mod order;
 mod owner;
+mod push_process;
 mod read;
 pub mod reexec;
 mod site;
@@ -77,7 +79,6 @@ pub const ROUND_WAIT_BOUND_SECS: i64 = 780;
 pub const ROUND_TOOL_CALL_SECS: i64 = 900;
 /// Git's empty tree, the tree of every heartbeat commit.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
 const READ_ATTEMPTS: usize = 3;
 /// How many pushes of one heartbeat are tried in a row when origin refuses each. Each try is a new heartbeat commit on
 /// the same lease, so a try that lands renews the heartbeat at once.
@@ -127,8 +128,8 @@ pub use order::{ENTRY_PREFIX, EntryName, QueueOrder, order_at_front, order_now};
 /// The session that owns a waiting entry and its wake lives in `owner`, with its token, its pending triggers and the
 /// wake registration.
 pub use owner::{LANDING_WAKE_MAX_WAIT_SECS, Owner, PendingWake, WAKE_MAX_WAIT_SECS, owner_token};
-use site::GIT_TIMEOUT;
-pub use site::Site;
+use site::{GIT_TIMEOUT, PUSH_TIMEOUT};
+pub use site::{Pushed, Site};
 
 /// The queue as one read saw it: the turn, when held, and the live entries in queue order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,13 +180,6 @@ impl Change {
       }
     }
   }
-}
-
-/// The outcome of one push of changes: all applied, or refused with git's stderr.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pushed {
-  Done,
-  Refused(String),
 }
 
 /// What `Claim::take_turn` found.
@@ -267,14 +261,23 @@ impl Site {
     }
     args.push(REMOTE_NAME.to_string());
     args.extend(refspecs);
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut env = env.to_vec();
     if changes.iter().all(|change| is_queue_ref(change.refname())) {
       env.push((LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET));
+      return push_process::run(self, args, &env).await;
     }
+    // A push that writes another ref, such as main, ends with its caller: a stopped landing must not go on to write
+    // main. It deletes queue refs and moves none, atomically and under leases, so `release` needs no wait for it.
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let (ok, _, err) =
       git::git_stdout_with_env(&self.worktree, &argv, &env, PUSH_TIMEOUT, "git push").await;
     Ok(if ok { Pushed::Done } else { Pushed::Refused(err) })
+  }
+
+  /// Waits until no queue push of this site runs. A queue push whose caller a stop dropped still runs to its end, so a read after
+  /// this wait sees everything that push did to origin.
+  async fn pushes_ended(&self) {
+    let _ = self.pushing.lock().await;
   }
 
   /// Every queue ref on origin, read with its heartbeat. The refs are fetched as objects with no local ref kept. A read
@@ -392,8 +395,11 @@ impl Site {
   async fn commit_beat(&self, parent: &str, holder: &str) -> anyhow::Result<String> {
     self.ensure_commit(parent).await?;
     let stamp = format!("@{} +0000", now_secs());
+    // Git timestamps have second precision. Two calls for the same holder and parent need
+    // distinct commits even in that second, since the commit is the release lease.
+    let author = format!("charliebot land queue {}", uuid::Uuid::new_v4());
     let identity = [
-      ("GIT_AUTHOR_NAME", "charliebot land queue"),
+      ("GIT_AUTHOR_NAME", author.as_str()),
       ("GIT_AUTHOR_EMAIL", "land-queue@charliebot.invalid"),
       ("GIT_COMMITTER_NAME", "charliebot land queue"),
       ("GIT_COMMITTER_EMAIL", "land-queue@charliebot.invalid"),
@@ -442,6 +448,9 @@ pub struct Claim {
   pub parent: String,
   entry: Option<Ref>,
   turn: Option<String>,
+  /// The heartbeat commits of the pushes that no success followed: the one in flight, and each that was refused or
+  /// timed out. A ref of this claim may stand at one of them (`adopt_unconfirmed`).
+  unconfirmed: Vec<String>,
   beat_at: Instant,
   /// Git's text for each refused heartbeat push of this claim, in order. The owner's log prints each one as it happens.
   refused: Vec<String>,
@@ -466,6 +475,7 @@ impl Claim {
         parent: parent.to_string(),
         entry: Some(Ref { refname: holder, sha }),
         turn: None,
+        unconfirmed: Vec::new(),
         beat_at: Instant::now(),
         refused: Vec::new(),
       }),
@@ -483,6 +493,7 @@ impl Claim {
       parent: beat.parent.clone(),
       entry: Some(Ref { refname: refname.to_string(), sha: beat.sha.clone() }),
       turn,
+      unconfirmed: Vec::new(),
       beat_at: Instant::now(),
       refused: Vec::new(),
     }
@@ -511,6 +522,7 @@ impl Claim {
         parent: parent.to_string(),
         entry: Some(Ref { refname: name.refname(), sha }),
         turn: None,
+        unconfirmed: Vec::new(),
         beat_at: Instant::now(),
         refused: Vec::new(),
       }),
@@ -559,6 +571,7 @@ impl Claim {
       parent: parent.to_string(),
       entry: None,
       turn: None,
+      unconfirmed: Vec::new(),
       beat_at: Instant::now(),
       refused: Vec::new(),
     }
@@ -597,7 +610,7 @@ impl Claim {
         new: sha.clone(),
       });
     }
-    match self.site.push(&changes, &[]).await? {
+    match self.push_beat(&changes, &sha).await? {
       Pushed::Done => {
         self.turn = Some(sha.clone());
         if let Some(entry) = &mut self.entry {
@@ -641,7 +654,7 @@ impl Claim {
     if changes.is_empty() {
       return Ok(Pushed::Done);
     }
-    let pushed = self.site.push(&changes, &[]).await?;
+    let pushed = self.push_beat(&changes, &sha).await?;
     if pushed == Pushed::Done {
       self.parent = parent.to_string();
       if self.turn.is_some() {
@@ -651,6 +664,17 @@ impl Claim {
         entry.sha = sha;
       }
       self.beat_at = Instant::now();
+    }
+    Ok(pushed)
+  }
+
+  /// Pushes `changes`, which move this claim's refs to the heartbeat `sha`. The claim knows `sha` before the push
+  /// starts, so a stop that drops this call leaves `release` able to delete a ref that the push moved.
+  async fn push_beat(&mut self, changes: &[Change], sha: &str) -> anyhow::Result<Pushed> {
+    self.unconfirmed.push(sha.to_string());
+    let pushed = self.site.push(changes, &[]).await?;
+    if pushed == Pushed::Done {
+      self.unconfirmed.clear();
     }
     Ok(pushed)
   }
@@ -706,9 +730,13 @@ impl Claim {
     if view.entries.iter().any(|(entry, _)| entry.refname() == self.holder) {
       anyhow::bail!("the queue entry of {} was superseded while it waited: {removal}", self.holder);
     }
-    let site = self.site.clone();
-    let parent = self.parent.clone();
-    *self = Claim::enter(&site, &name, &parent).await?;
+    let sha = self.site.commit_beat(&self.parent, &self.holder).await?;
+    let change = Change::Create { refname: name.refname(), new: sha.clone() };
+    if let Pushed::Refused(err) = self.push_beat(&[change], &sha).await? {
+      anyhow::bail!("could not enter the landing queue as {}: {err}", self.holder);
+    }
+    self.entry = Some(Ref { refname: name.refname(), sha });
+    self.beat_at = Instant::now();
     eprintln!(
       "{} was removed while it waited ({removal}); re-entered at its original key",
       self.holder
@@ -733,51 +761,6 @@ impl Claim {
   /// fails is named beside an error, so the error shows the refs that are left.
   pub async fn release_on_end<T>(&mut self, end: anyhow::Result<T>) -> anyhow::Result<T> {
     keep_end(self.release().await, end)
-  }
-
-  /// Deletes the refs this claim still holds. A ref that a pruner or a newer head moved is forgotten, and the rest are
-  /// deleted in a further push, because the atomic push deleted nothing while one of its leases failed. A refusal
-  /// with every held ref still in place is an error.
-  pub async fn release(&mut self) -> anyhow::Result<()> {
-    loop {
-      let changes = self.held_deletes();
-      if changes.is_empty() {
-        return Ok(());
-      }
-      match self.site.push(&changes, &[]).await? {
-        Pushed::Done => {
-          self.turn = None;
-          self.entry = None;
-          return Ok(());
-        }
-        Pushed::Refused(err) => {
-          let view = self.site.read().await?;
-          let moved: Vec<&Change> =
-            changes.iter().filter(|change| !self.is_held_in(&view, change)).collect();
-          if moved.is_empty() {
-            anyhow::bail!("could not release the landing queue refs of {}: {err}", self.holder);
-          }
-          for change in moved {
-            if change.refname() == TURN_REF {
-              self.turn = None;
-            } else {
-              self.entry = None;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  fn held_deletes(&self) -> Vec<Change> {
-    let mut changes = Vec::new();
-    if let Some(turn) = &self.turn {
-      changes.push(Change::Delete { refname: TURN_REF.to_string(), from: turn.clone() });
-    }
-    if let Some(entry) = &self.entry {
-      changes.push(Change::Delete { refname: entry.refname.clone(), from: entry.sha.clone() });
-    }
-    changes
   }
 
   fn is_held_in(&self, view: &QueueView, change: &Change) -> bool {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use charliebot_session_api::Handles;
 use charliebot_store::ChatEvent;
+use charliebot_store::CompactValue;
 use serde_json::{Value, json};
 
 use crate::archive_policy;
@@ -61,7 +62,8 @@ async fn take_into(
   // reopened for it.
   let held = arrival::stored_arrival(features, platform, session_id, &mention.id)?;
   if held.is_some_and(|event| {
-    event.to_value()[platform.name][arrival::LISTENER_ARRIVAL].as_str()
+    let block = event.get(platform.name);
+    block.and_then(|block| block.get(arrival::LISTENER_ARRIVAL)).and_then(CompactValue::as_str)
       == Some(arrival::ARRIVAL_MENTION)
   }) {
     return Ok(None);

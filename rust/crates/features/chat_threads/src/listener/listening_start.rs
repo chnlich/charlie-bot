@@ -20,7 +20,8 @@ pub fn listening_start_millis(
   session_id: &str,
 ) -> Result<Option<i64>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(session_id)?;
-  let Some(event) = events.iter().rev().map(|event| event.event_value()).find(starts_listening)
+  let Some(event) =
+    events.iter().rev().find(|event| starts_listening(*event)).map(ThreadEventData::event_value)
   else {
     return Ok(None);
   };
@@ -44,8 +45,8 @@ pub fn posted_before(platform: &ThreadPlatform, id: &str, start: Option<i64>) ->
   start.zip(platform.id_key.epoch_millis(id)).is_some_and(|(start, posted)| posted < start)
 }
 
-fn starts_listening(event: &Value) -> bool {
-  let field = |name: &str| event.get(name).and_then(Value::as_str);
+fn starts_listening(event: &impl ThreadEventData) -> bool {
+  let field = |name: &str| event.text_field(name);
   field("type") == Some(event_types::SYSTEM)
     && field("subtype") == Some(event_types::LISTENER_SUBTYPE)
     && field(event_types::LISTENER_SCOPE) == Some("channel")

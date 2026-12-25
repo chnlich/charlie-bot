@@ -216,11 +216,10 @@ fn thread_of_message(
 ) -> Result<Option<String>, ThreadReplyError> {
   let events = features.store.load_all_facts_view_sync(session_id)?;
   Ok(events.iter().rev().find_map(|event| {
-    let event = event.event_value();
-    let block = event.get(platform.name)?;
+    let block = event.field_value(platform.name)?;
     let stored = block.get("message_id").or_else(|| block.get(platform.mention_key))?.as_str()?;
     (platform.id_key.bare(stored) == platform.id_key.bare(id))
-      .then(|| (platform.listener.thread_of)(block))
+      .then(|| (platform.listener.thread_of)(&block))
       .flatten()
   }))
 }

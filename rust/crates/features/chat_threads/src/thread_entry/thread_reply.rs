@@ -49,9 +49,12 @@ pub(crate) async fn check_reply_to_thread(
   }
   let events = load_chat_events(features, session_id).await?;
   let has_other = events.iter().any(|event| {
-    let value = event.event_value();
     stored_message_id(platform, event, &thread_id).is_some()
-      && value.get(platform.name).and_then(|block| block.get(SENDER_ROLE)).and_then(Value::as_str)
+      && event
+        .field_value(platform.name)
+        .as_ref()
+        .and_then(|block| block.get(SENDER_ROLE))
+        .and_then(Value::as_str)
         == Some(SenderRole::Other.as_str())
   });
   if !has_other {

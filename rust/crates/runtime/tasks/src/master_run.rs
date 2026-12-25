@@ -1293,10 +1293,9 @@ pub(crate) async fn resume_cc(
   }
   if let Some(state) = &midturn_state {
     state.settle_turn().await?;
-    let delivered = crate::midturn_delivery::delivered_input_ids(
-      &features.store.load_all_facts(&session_id)?,
-      &resume_run_id,
-    );
+    let delivered =
+      crate::resumed_inputs::recorded_input_ids(&features.store, &session_id, &resume_run_id)
+        .await?;
     crate::midturn_delivery::reattach_resumed(
       state,
       input_fifo,

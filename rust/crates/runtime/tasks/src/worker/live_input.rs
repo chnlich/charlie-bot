@@ -57,10 +57,12 @@ impl Worker {
     midturn_run_id: Option<&str>,
     is_alive: &Arc<dyn Fn() -> bool + Send + Sync>,
   ) -> anyhow::Result<()> {
-    let delivered = midturn_delivery::delivered_input_ids(
-      &self.features.store.load_all_facts(&self.session_id)?,
+    let delivered = crate::resumed_inputs::recorded_input_ids(
+      &self.features.store,
+      &self.session_id,
       &self.thread_id,
-    );
+    )
+    .await?;
     midturn_delivery::reattach_resumed(
       state,
       input_fifo,

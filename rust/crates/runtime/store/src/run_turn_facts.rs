@@ -11,7 +11,7 @@ impl Store {
   /// The run's facts of the given types, newest first.
   ///
   /// The walk reads back from the end of the live log and stops at the first finish record of another run that is older
-  /// than this run's start, so a turn end does not read the archives. A finish record is stamped under the control lock
+  /// than this run's start, so a run that started after the last archiving reads no archive. A finish record is stamped under the control lock
   /// that appends it, so the run's later events lie after it. A turn end is stamped before that lock and can land after
   /// the run's input, so it never stops the walk. A run without a start time, and a run without an earlier finish,
   /// walks the whole history.
@@ -22,7 +22,13 @@ impl Store {
     types: &[&str],
   ) -> StoreResult<Vec<ChatEvent>> {
     let run = self.read_run_sync(session_id, run_id)?;
-    let started = run.and_then(|run| run.claimed_at.or(run.started_at));
+    // The earlier of the two times: the finish claim moves `claimed_at` past the inputs the run already received.
+    let started = run.and_then(|run| {
+      [run.claimed_at, run.started_at]
+        .into_iter()
+        .flatten()
+        .reduce(|a, b| if b < a { b } else { a })
+    });
     let before_the_run = |event: &ChatEvent| {
       let written = event
         .get("timestamp")

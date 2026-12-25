@@ -72,7 +72,7 @@ fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String
     recent.push(line);
   }
   recent.reverse();
-  let mut text = format!("{}\n\n【状态】\n{status}", rules.trim_end());
+  let mut text = format!("{}\n\n【你知道的事】\n{status}", rules.trim_end());
   if !recent.is_empty() {
     text.push_str("\n【最近的对话】（User 是他说的，Voice 是你说的）\n");
     text.push_str(&recent.join("\n"));
@@ -219,7 +219,7 @@ mod tests {
       (0..200).map(|i| session(&format!("s{i:03}"), Some(&"x".repeat(100)))).collect();
     let talk: Vec<String> = (0..200).map(|i| format!("User: line{i:03}")).collect();
     let text = instruction("rules", &many, &talk);
-    assert!(text.starts_with("rules\n\n【状态】\n- s000："), "{text}");
+    assert!(text.starts_with("rules\n\n【你知道的事】\n- s000："), "{text}");
     assert!(!text.contains("s199"));
     assert!(text.contains("line199") && !text.contains("line000"));
     assert!(text.chars().count() < SESSIONS_BUDGET + TALK_BUDGET + 100);

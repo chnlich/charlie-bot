@@ -197,6 +197,16 @@ impl Store {
     }
   }
 
+  /// Whether [`Store::live_history`] would answer [`LiveHistory::Cached`]. This read stats no file and adds no cache
+  /// entry, so the index build asks it for every session.
+  pub(crate) fn holds_cached_history(&self, session_id: &str) -> bool {
+    if self.loading_marks.of(session_id).is_some() {
+      return false;
+    }
+    let entry = lock(&self.events_cache, "event cache mutex").get(session_id).cloned();
+    entry.is_some_and(|entry| lock(&entry, "session event cache mutex").is_some())
+  }
+
   /// Visit the session's events whose type is in `types`, newest first, and stop at the first value `visit` returns.
   ///
   /// The live log is read backward from byte `live_end`, the size an identity stat reported, so the walk sees the

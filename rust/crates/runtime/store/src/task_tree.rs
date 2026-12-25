@@ -1080,7 +1080,7 @@ impl Store {
     // Cached events answer from their incremental fold, without the tail walk, which reads a whole log that holds no
     // lifecycle fact. Malformed task facts give no state, so the walk answers them.
     if use_sealed_recovery_state
-      && matches!(self.live_history(session_id)?, LiveHistory::Cached { .. })
+      && self.holds_cached_history(session_id)
       && let Ok(task) = self.node_facts(session_id)?.task()
     {
       let state = task.task_state.clone();
@@ -1089,18 +1089,20 @@ impl Store {
     }
 
     if use_sealed_recovery_state {
-      let archived = self.read_archive_offset(session_id)?;
-      let sealed = {
+      let folded = {
         let facts = self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned");
         identity.and_then(|identity| match facts.get(session_id) {
-          Some(entry)
-            if entry.key == NodeFactsKey::File(identity) && entry.archived == archived =>
-          {
+          Some(entry) if entry.key == NodeFactsKey::File(identity) => {
             // A fold whose task facts failed answers no state; the tail walk still can.
-            entry.facts.task().ok().map(|task| task.task_state.clone())
+            entry.facts.task().ok().map(|task| (entry.archived, task.task_state.clone()))
           }
           _ => None,
         })
+      };
+      // The archive offset is a read of `metadata.json`, so only a session with a fold pays for it.
+      let sealed = match folded {
+        Some((archived, state)) if archived == self.read_archive_offset(session_id)? => Some(state),
+        _ => None,
       };
       if let Some(state) = sealed {
         // Recovery already folded this file. Use the same (inode, size, mtime) verdict before opening its tail again.

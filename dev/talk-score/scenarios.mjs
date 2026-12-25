@@ -286,4 +286,24 @@ export async function v9(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9};
+// V10 — three new requests about listed things, then a question no source answers and a request for its view. Covers
+// outcome 4 (a new request is taken, never refused or answered from the listed thing's status) and outcome 2 (having
+// no news of a booking is no fact about it).
+export async function v10(sess) {
+  const marks = {};
+  const saidFor = {};
+  for (const name of ['v10a', 'v10b', 'v10c', 'v10d', 'v10e']) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    saidFor[name] = saidAfter(sess.events, t);
+  }
+  const refused = /截不了|做不了|办不了|没法|得等|要等|还在等|还没上线|第二版|屏幕|点一下/;
+  for (const name of ['v10a', 'v10b', 'v10c']) {
+    marks[`${name}_taken`] = /我/.test(saidFor[name]) && !refused.test(saidFor[name]);
+  }
+  marks.booking_no_world_claim = !/(?<!有)(还没(有)?(订|定)|没订上|订上了|订好了)(?![^，。]{0,4}(不知道|消息))/.test(saidFor.v10d);
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10};

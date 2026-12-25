@@ -445,9 +445,9 @@ export class VoiceSession {
     return this.say(pcm, {...opts, clip: name});
   }
 
-  // A result the back would hand the front, as the page sends it; `again` for one that was cut off.
-  result(text, again = false) {
-    this.send(JSON.parse(talkTrialFrames.result(text, again)));
+  // A result the back would hand the front, as the page sends it; `form` is one talkTrialFrames.result takes.
+  result(text, form = 'first') {
+    this.send(JSON.parse(talkTrialFrames.result(text, form)));
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

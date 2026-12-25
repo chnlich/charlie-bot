@@ -32,6 +32,7 @@ const BREADCRUMB_REASON = 'the › between a comment heading and its question: t
 const REACTION_REASON = 'a chat platform\'s reaction emoji or its test fixture: the platform\'s own reaction';
 const TEST_DATA_REASON = 'test data for text escaping: the character under test, not an icon';
 const PROSE_REASON = 'an ellipsis or arrow inside a sentence or a label: text, not an icon';
+const SENTENCE_END_REASON = 'an ellipsis the talk\'s sentence-end rule matches in a transcript: text, not an icon';
 const TELEGRAM_ALERT_REASON = 'a cron load-failure alert sent to Telegram: notification text, not drawn as an icon';
 
 function byFile(file, rows) {
@@ -47,6 +48,9 @@ const EXCEPTIONS = [
   ]),
   ...byFile('web/static/js/chat/model-switch.js', [
     ["'Model switched: ' + from + ' → ' + to", PROSE_REASON],
+  ]),
+  ...byFile('web/features/talk/static/talk-trial-telling.js', [
+    ['const TALK_TRIAL_SENTENCE_END = /[', SENTENCE_END_REASON],
   ]),
   ...byFile('prompts/debug_template.html', [
     ['<svg viewBox="0 0 930 110" xmlns="http://www.w3.org/2000/svg" role', DIAGRAM_REASON],

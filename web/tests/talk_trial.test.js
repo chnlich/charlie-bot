@@ -7,7 +7,8 @@ const vm = require('node:vm');
 const {readPackageStatic} = require('./lib/static_sources');
 const {createTalkVoice} = require('./lib/talk_voice');
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-outbox.js',
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-telling.js',
+  'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
 function load() {
@@ -539,7 +540,7 @@ for (const cause of ['the person speaks over it', 'the connection drops', 'the t
     assert.equal(results.length, 2);
     for (const text of results) assert.match(text, /^\[回音\]（[^）]+）answer$/);
     assert.notEqual(results[1], results[0]);
-    serve({serverContent: {turnComplete: true}});
+    serve({serverContent: {outputTranscription: {text: 'said.'}, turnComplete: true}});
     await tick();
     await tick();
     assert.equal(results.length, 2);
@@ -1097,7 +1098,7 @@ function sharedSession() {
         const text = pending.shift();
         said.push(text);
         socket.onmessage({data: JSON.stringify(
-          {serverContent: {outputTranscription: {text: `heard ${said.length}`}, turnComplete: true}})});
+          {serverContent: {outputTranscription: {text: `heard ${said.length}.`}, turnComplete: true}})});
       }
     }
     client.stop();
@@ -1228,4 +1229,77 @@ test('a late response from a closed talk cannot restore its queue or replace the
   await Promise.all([pending, closing]);
   assert.equal(sent.length, 2);
   assert.deepEqual(JSON.parse(deps.storage.getItem('charliebot-talk-trial-outbox-s')).lines, []);
+});
+
+// A rig whose front has just been handed one result. `pass` moves the clock in ticks, `words` serves the front's words.
+async function tellingRig() {
+  const messages = [separator(1)];
+  const rig = trialRig(messages);
+  await rig.start();
+  rig.hear(0.002, 10);
+  await rig.tick();
+  messages.push(assistant('result-text', 2), separator(3));
+  rig.hear(0.002, 15);
+  await rig.tick();
+  await rig.tick();
+  assert.equal(rig.results.length, 1);
+  rig.pass = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      rig.hear(0.002, 5);
+      await rig.tick();
+    }
+  };
+  rig.words = (text) => {
+    rig.serve(rig.audio(rig.pcm(0.1)));
+    rig.serve({outputTranscription: {text}});
+  };
+  return rig;
+}
+
+test('a telling that stops after a comma and goes quiet has its rest told once, and a second stop ends it', async () => {
+  const rig = await tellingRig();
+  rig.words('one thing, ');
+  await rig.pass(3000);
+  assert.equal(rig.results.length, 1, 'not before the quiet has lasted');
+  await rig.pass(4000);
+  assert.equal(rig.results.length, 2);
+  assert.notEqual(rig.results[1], rig.results[0]);
+  // The end of the turn that stopped arrives late: it ends nothing of the new telling.
+  rig.serve({interrupted: true});
+  rig.serve({turnComplete: true});
+  rig.words('and another, ');
+  await rig.pass(30000);
+  assert.equal(rig.results.length, 2);
+});
+
+test('a telling the service ends after a comma has its rest told once', async () => {
+  const rig = await tellingRig();
+  rig.words('one thing, ');
+  rig.serve({turnComplete: true});
+  await rig.pass(1000);
+  assert.equal(rig.results.length, 2);
+  rig.words('and another, ');
+  rig.serve({turnComplete: true});
+  await rig.pass(30000);
+  assert.equal(rig.results.length, 2);
+});
+
+test('a complete telling in other words than the result is not told again', async () => {
+  const rig = await tellingRig();
+  rig.words('简单说就是办好了。');
+  rig.serve({turnComplete: true});
+  await rig.pass(30000);
+  assert.equal(rig.results.length, 1);
+});
+
+test('a slow telling whose gaps stay under the limit is not cut', async () => {
+  const rig = await tellingRig();
+  for (const text of ['one, ', 'two, ', 'three, ']) {
+    rig.words(text);
+    await rig.pass(4500);
+  }
+  rig.words('done.');
+  rig.serve({turnComplete: true});
+  await rig.pass(30000);
+  assert.equal(rig.results.length, 1);
 });

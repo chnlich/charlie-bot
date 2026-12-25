@@ -37,6 +37,7 @@ const STATIC_FILES = {
   '/static/css/tailwind.css': path.join(WEB_DIR, 'static', 'css', 'tailwind.css'),
   '/static/js/view-requests.js': path.join(WEB_DIR, 'static', 'js', 'view-requests.js'),
   '/static/features/artifacts/artifacts.css': path.join(WEB_DIR, 'features', 'artifacts', 'static', 'artifacts.css'),
+  '/static/js/artifact-link.js': path.join(WEB_DIR, 'static', 'js', 'artifact-link.js'),
   '/static/js/utils.js': path.join(WEB_DIR, 'static', 'js', 'utils.js'),
   '/static/features/artifacts/plan-panel.js': path.join(WEB_DIR, 'features', 'artifacts', 'static', 'plan-panel.js'),
 };
@@ -94,6 +95,7 @@ function escapeHtmlAttr(value) {
 }
 </script>
 <script src="/static/js/view-requests.js"></script>
+<script src="/static/js/artifact-link.js"></script>
 <script src="/static/js/utils.js"></script>
 <script src="/static/features/artifacts/plan-panel.js"></script>
 </body></html>`;

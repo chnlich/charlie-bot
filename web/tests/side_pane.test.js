@@ -13,7 +13,7 @@ function loadPane() {
     window: {location: new URL('http://pane.test/?session=open')},
     document: {addEventListener() {}, getElementById: () => ({addEventListener() {}})},
   });
-  for (const name of ['utils.js', 'side-pane-open.js', 'side-pane.js']) vm.runInContext(readStatic(name), context);
+  for (const name of ['artifact-link.js', 'utils.js', 'side-pane-open.js', 'side-pane.js']) vm.runInContext(readStatic(name), context);
   return context.SidePane;
 }
 

@@ -69,8 +69,6 @@ function scopedModules(prefix) {
   return files;
 }
 
-const UTILS_JS = readStatic('utils.js');
-
 // The page's FOR_YOU_RULE: the store's for_you::page_rule(), which the Rust test the_page_rule_is_the_fixture_the_js_harness_loads
 // checks against this file.
 const FOR_YOU_RULE = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'for_you_rule.json'), 'utf8'));
@@ -96,6 +94,7 @@ const SPLIT_SCRIPTS = {
 const LOADER_PREREQUISITES = {
   'chat/status-panel.js': ['reply_shortcuts.js', 'chat/status-shortcuts.js'],
   'markdown-renderer.js': ['highlight-lazy.js'],
+  'utils.js': ['artifact-link.js'],
 };
 
 // The script names a loader runs for one name: its prerequisites, then the name's parts when it is split, else the name.
@@ -134,7 +133,7 @@ function runStaticModules(context, files) {
   if (context.FOR_YOU_RULE === undefined) context.FOR_YOU_RULE = FOR_YOU_RULE;
   if (typeof context.expandSessionColumns !== 'function') {
     const stubs = Object.entries(context);
-    vm.runInContext(UTILS_JS, context, {filename: 'utils.js'});
+    loadScripts(context, ['utils.js']);
     for (const [name, value] of stubs) context[name] = value;
   }
   runIconModule(context);

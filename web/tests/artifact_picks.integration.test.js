@@ -294,7 +294,7 @@ test('the browser parser reads the shared fixture and offers a button per option
 });
 
 test('a stamped link that names a section opens at it and answers to the stamped session', async () => {
-  const url = vm.runInNewContext(`${readStatic('utils.js')}\nstampViewingSessionFragment(href, session)`,
+  const url = vm.runInNewContext(`${readStatic('artifact-link.js')}\nstampViewingSessionFragment(href, session)`,
     {href: `${PAGE_PATH}#fork-2`, session: VIEWER, Intl});
   await withPlanPage(async (page) => {
     await sleep(FRAME_WAIT_MS);

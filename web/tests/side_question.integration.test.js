@@ -44,6 +44,7 @@ function pageHtml() {
     + '<main><div id="chat-view-toggle"><button data-chat-view-option="status">Status</button></div>'
     + '<div id="messages"><div class="prose-msg"><p>The cache expires after one hour.</p></div></div>'
     + '<textarea id="msg-input"></textarea></main>'
+    + script('artifact-link', readStatic('artifact-link.js'))
     + script('utils', readStatic('utils.js'))
     + script('stubs', stubs)
     + script('open', readPackageStatic('features', 'side_question', 'side-question-open.js'))

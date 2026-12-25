@@ -202,7 +202,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       layoutColumn();
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
     }
-    // A stamped link carries its section as `&section=` (utils.js), so the scroll the browser makes for `#<name>` is
+    // A stamped link carries its section as `&section=` (artifact-link.js), so the scroll the browser makes for `#<name>` is
     // made here. The second pass follows content that loads above the section.
     function showLinkedSection() {
       var stamped = /&section=([^&]+)/.exec(window.location.hash);

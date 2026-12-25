@@ -19,6 +19,9 @@ const TALK_TRIAL_MIN_RMS = 0.01;
 const TALK_TRIAL_ECHO_TAIL_MS = 400;
 // The audio kept from before the speech was noticed, so the first sound is kept.
 const TALK_TRIAL_LEAD_MS = 300;
+// Loud sounds over the front that lie no further apart than TALK_TRIAL_END_MS are one speech: a short opener, a pause,
+// then the 0.4 s that stop the front. The lead reaches back to the first of them, at most this far before that run.
+const TALK_TRIAL_OPENER_MS = 1500;
 
 function talkRms(samples) {
   let sum = 0;
@@ -35,13 +38,16 @@ function createTalkEars(output) {
   let speaking = false;
   // Over the front: when the unbroken loud run began, and when the speech was last loud.
   let runStart = null;
-  let runLast = 0;
+  let runLast = -Infinity;
+  // Where the loud sounds that lead up to `runLast` began.
+  let openStart = null;
   // Whether the current speech began over the front; then the echo gate also judges its end.
   let overFront = false;
 
   function keep(samples, ms, at) {
     recent.push({samples, ms, at});
-    while (recent.length && at - recent[0].at > TALK_TRIAL_BARGE_MS + TALK_TRIAL_LEAD_MS + 200) recent.shift();
+    const kept = TALK_TRIAL_OPENER_MS + TALK_TRIAL_BARGE_MS + TALK_TRIAL_LEAD_MS + 200;
+    while (recent.length && at - recent[0].at > kept) recent.shift();
   }
 
   function since(atMs) {
@@ -72,6 +78,7 @@ function createTalkEars(output) {
           speaking = false;
           overFront = false;
           runStart = null;
+          openStart = null;
           return {event: 'end', lead: [], loudAt: runLast};
         }
         return {event: null, lead: []};
@@ -80,9 +87,13 @@ function createTalkEars(output) {
         runStart = null;
         if (detector.feed(samples, nowMs) !== 'start') return {event: null, lead: []};
         speaking = true;
-        return {event: 'start', lead: since(nowMs - ms - TALK_TRIAL_LEAD_MS)};
+        // Speech that began while the front's echo still lasted keeps its opener too.
+        const from = openStart !== null && nowMs - ms - runLast <= TALK_TRIAL_END_MS ? openStart : nowMs - ms;
+        openStart = null;
+        return {event: 'start', lead: since(from - TALK_TRIAL_LEAD_MS)};
       }
       if (rms >= threshold) {
+        if (openStart === null || nowMs - ms - runLast > TALK_TRIAL_END_MS) openStart = nowMs - ms;
         if (runStart === null) runStart = nowMs - ms;
         runLast = nowMs;
       } else {
@@ -91,12 +102,16 @@ function createTalkEars(output) {
       if (runStart === null || nowMs - runStart < TALK_TRIAL_BARGE_MS) return {event: null, lead: []};
       speaking = true;
       overFront = true;
-      return {event: 'start', lead: since(runStart - TALK_TRIAL_LEAD_MS)};
+      const from = Math.max(openStart, runStart - TALK_TRIAL_OPENER_MS);
+      openStart = null;
+      return {event: 'start', lead: since(from - TALK_TRIAL_LEAD_MS)};
     },
     reset() {
       speaking = false;
       overFront = false;
       runStart = null;
+      runLast = -Infinity;
+      openStart = null;
       recent = [];
     },
   };

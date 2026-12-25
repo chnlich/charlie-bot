@@ -214,6 +214,18 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   const events = [0.2, 0.2, 0.2, 0.2].map(() => feed(0.2));
   assert.equal(events.at(-1).event, 'start');
   assert.ok(events.at(-1).lead.length >= 4, 'the audio from before the decision goes first');
+  // A short opener, a pause, then the rest: the opener goes too.
+  ears.reset();
+  for (let i = 0; i < 20; i++) feed(0.015);
+  for (const level of [0.3, 0.3, 0.015, 0.015, 0.015, 0.2, 0.2, 0.2]) feed(level);
+  const late = feed(0.2);
+  assert.equal(late.event, 'start');
+  assert.equal(late.lead.filter((samples) => Math.abs(samples[0]) > 0.25).length, 2);
+  // A click further than a pause before the speech is no part of it.
+  ears.reset();
+  for (const level of [0.3, 0.015, 0.015, 0.015, 0.015, 0.015, 0.015]) assert.equal(feed(level).event, null);
+  for (const level of [0.2, 0.2, 0.2, 0.2]) feed(level);
+  assert.ok(feed(0.2).lead.every((samples) => Math.abs(samples[0]) < 0.25));
 });
 
 test('a long pause inside the speech loses only its middle, and the quiet around the speech goes out whole', () => {

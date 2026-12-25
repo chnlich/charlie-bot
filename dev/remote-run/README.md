@@ -375,9 +375,9 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
      missing, and its targets otherwise;
    - the environment: the runner's cargo, uv, and node first, then `~/.local/go/bin`,
      `~/.pixi/bin`, and `~/.local/bin`.
-7. The command: cargo and cargo-capable uv commands take one of four build slots, get sccache and
-   `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and log their slot wait to
-   `slot-waits.log`; every command runs under
+7. The command: cargo, cargo-capable uv commands, and commands that name `--cargo-build` take one of four build
+   slots, get sccache and `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and
+   log their slot wait to `slot-waits.log`; every command runs under
    `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
    Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted.
    On a kernel below ABI 6, `sudo -n` puts the run in a new PID and mount namespace with its own `/proc` and drops back

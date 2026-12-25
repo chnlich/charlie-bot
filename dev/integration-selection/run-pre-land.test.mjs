@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync,
+  writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import reporter, { countMatches, filterPackages, namePatterns, parseNextestFailures } from './pre-land-legs.mjs';
-import { planRounds, runPreLand } from './run-pre-land.mjs';
+import { makeBaseTree, planRounds, runPreLand } from './run-pre-land.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
 const round = (rustFailures = [], extra = {}) => ({ rustFailures, nodeFailures: [], rustFilter: 'f', ...extra });
@@ -62,6 +67,40 @@ test('all() narrows to the touched crates and the mapped binaries', () => {
   const plan = planRounds({ rustFilter: 'all()', rustFilters: ['all()'], nodeFiles: [] },
     ['rust/crates/x/a.rs', 'Cargo.lock'], mapping);
   assert.equal(plan.rustFilter, 'binary_id(y::z) + package(=x)');
+});
+
+test('a fixed base tree path is reused and keeps the file time of unchanged files only', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pre-land-base-tree-'));
+  const fixed = path.join(root, 'base');
+  const commit = path.join(root, 'commit');
+  mkdirSync(fixed);
+  mkdirSync(commit);
+  // Both versions of changed.rs have one size and an archive date older than the tree, as an older commit's would.
+  const old = new Date('2001-01-01T00:00:00Z');
+  const built = new Date('2002-01-01T00:00:00Z');
+  for (const [file, before, after] of [['same.rs', 'same', 'same'], ['changed.rs', 'one', 'two']]) {
+    writeFileSync(path.join(fixed, file), before);
+    utimesSync(path.join(fixed, file), built, built);
+    writeFileSync(path.join(commit, file), after);
+    utimesSync(path.join(commit, file), old, old);
+  }
+  writeFileSync(path.join(fixed, 'stale.txt'), 'an older base commit');
+  // Only the archive step is stubbed, with the files of `commit`.
+  const run = (command, args) => {
+    const [name, argv] = command === 'git'
+      ? ['tar', ['-cf', args.find((arg) => arg.startsWith('--output=')).slice('--output='.length), '-C', commit, '.']]
+      : [command, args];
+    assert.equal(spawnSync(name, argv).status, 0);
+  };
+  const directory = makeBaseTree('base-sha', fixed, run);
+  assert.equal(directory, path.resolve(fixed));
+  assert.equal(existsSync(path.join(directory, 'stale.txt')), false);
+  assert.equal(existsSync(path.join(directory, '.pre-land/pre-land-legs.mjs')), true);
+  assert.equal(existsSync(path.join(directory, '.pre-land/run-filter.mjs')), true);
+  assert.equal(statSync(path.join(directory, 'same.rs')).mtimeMs, built.getTime());
+  assert.equal(readFileSync(path.join(directory, 'changed.rs'), 'utf8'), 'two');
+  assert.ok(statSync(path.join(directory, 'changed.rs')).mtimeMs > built.getTime());
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('the nextest report, list and filter readers', () => {

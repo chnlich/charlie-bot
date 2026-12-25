@@ -1,6 +1,6 @@
 //! The diff-selected integration tests of a landing: a base branch that carries `dev/integration-selection/
 //! run-pre-land.mjs` has them run on the head. A review starts the run beside itself (`start`), and `charliebot land`
-//! reads the result for the head it is about to write (`check`), running the script itself when the head has none.
+//! reads only the completed result for the exact head it will write. A rebase can leave that head without a result.
 //!
 //! Only `failed_real` refuses a landing: a test that failed twice on the head and passed on the merge base. A run that
 //! did not finish (`timed_out`, `error`, no result) lets the landing go on, since main's Integration run still precedes
@@ -10,7 +10,8 @@
 //! The run works in a detached checkout of the head under the session directory, never in the task's worktree:
 //! `dev/remote-run/run.sh` holds one lock per tree, so a run there would refuse the reviewer's own builds. The path is
 //! the same for every head of the session, so the build host keeps its build outputs between them, and one file lock
-//! lets one run at a time use it.
+//! lets one run at a time use it. The base round's `git archive` tree reuses a fixed path beside it for the same
+//! reason: the build host maps a local path to one remote tree, so its `target/` outputs stay warm across runs.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write as _;
@@ -36,10 +37,10 @@ const SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
 const HISTORY_NAME: &str = "selected-integration-history.jsonl";
 const LOCK_NAME: &str = "selected-integration.lock";
 const TREE_NAME: &str = "selected-integration-tree";
-/// The budget of a run beside a review, which leaves room for the rerun and the base round without delaying anyone.
-const REVIEW_BUDGET: Duration = Duration::from_secs(480);
-/// The longest a landing waits for the result, its wait for an in-flight run included.
-const LAND_BUDGET: Duration = Duration::from_secs(300);
+const BASE_TREE_NAME: &str = "selected-integration-base-tree";
+/// The budget of a run beside a review, which leaves room for a build-slot wait, the rerun and the base round
+/// without delaying anyone.
+const REVIEW_BUDGET: Duration = Duration::from_secs(900);
 /// How long past its own `--timeout-secs` the script may take to write its result before it is stopped.
 const KILL_GRACE: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(500);
@@ -101,25 +102,21 @@ pub(crate) fn start(target: Target) {
 
 /// Refuses the landing of `target` when its selected integration tests found a confirmed regression.
 pub(crate) async fn check(target: &Target) -> anyhow::Result<()> {
-  check_with(target, "node", LAND_BUDGET).await
-}
-
-async fn check_with(target: &Target, program: &str, budget: Duration) -> anyhow::Result<()> {
   if !declared(target).await {
     return Ok(());
   }
-  let result = match run_once(target, program, budget).await {
+  let result = match read_result(&target.result_path()) {
     Ok(Some(result)) => result,
-    Ok(None) => RunResult { outcome: "timed_out".to_string(), ..RunResult::default() },
+    Ok(None) => RunResult { outcome: "not_ready".to_string(), ..RunResult::default() },
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, error = %format!("{error:#}"),
-        "selected_integration_run_failed");
+        "selected_integration_read_failed");
       RunResult { outcome: "error".to_string(), ..RunResult::default() }
     }
   };
   let refused = result.outcome == "failed_real";
   match result.outcome.as_str() {
-    "passed" | "empty" | "failed_real" => {}
+    "passed" | "empty" | "not_ready" | "failed_real" => {}
     "failed_flaky_or_base_red" => {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, flaky = ?result.flaky_failures,
         base_red = ?result.base_red_failures, "selected_integration_flaky_or_base_red");
@@ -262,7 +259,9 @@ async fn run_script(
   command
     .arg(SCRIPT)
     .args(["--base", &target.base_ref, "--head", &target.sha])
-    .args(["--timeout-secs", &timeout_secs.to_string(), "--result-file"])
+    .args(["--timeout-secs", &timeout_secs.to_string(), "--base-tree"])
+    .arg(target.session_dir.join(BASE_TREE_NAME))
+    .args(["--result-file"])
     .arg(target.result_path())
     .current_dir(tree)
     .stdin(Stdio::null())
@@ -361,14 +360,11 @@ mod tests {
     text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
   }
 
-  /// A program that cannot start: a check that runs anything shows it as an `error` outcome.
-  const NO_PROGRAM: &str = "/nonexistent/node";
-
   #[tokio::test]
   async fn a_base_without_the_script_is_not_checked() {
     let root = tempfile::tempdir().unwrap();
     let target = target(root.path(), false);
-    check_with(&target, NO_PROGRAM, LAND_BUDGET).await.unwrap();
+    check(&target).await.unwrap();
     assert!(history(&target).is_empty());
   }
 
@@ -378,7 +374,7 @@ mod tests {
     let target = target(root.path(), true);
     for outcome in ["passed", "empty", "failed_flaky_or_base_red", "timed_out", "error"] {
       fs::write(target.result_path(), result_json(outcome, &[])).unwrap();
-      check_with(&target, NO_PROGRAM, LAND_BUDGET).await.unwrap();
+      check(&target).await.unwrap();
       let line = history(&target).pop().unwrap();
       assert_eq!(
         (line["outcome"].as_str(), line["refused"].as_bool()),
@@ -387,7 +383,7 @@ mod tests {
     }
     fs::write(target.result_path(), result_json("failed_real", &["crate t::one", "b > two"]))
       .unwrap();
-    let text = check_with(&target, NO_PROGRAM, LAND_BUDGET).await.unwrap_err().to_string();
+    let text = check(&target).await.unwrap_err().to_string();
     assert!(text.contains("crate t::one") && text.contains("b > two"), "{text}");
     let line = history(&target).pop().unwrap();
     assert_eq!(line["refused"], true);
@@ -408,18 +404,55 @@ mod tests {
       ),
     );
     let program = program.to_str().unwrap();
-    let text = check_with(&target, program, LAND_BUDGET).await.unwrap_err().to_string();
+    run_once(&target, program, REVIEW_BUDGET).await.unwrap().unwrap();
+    let text = check(&target).await.unwrap_err().to_string();
     assert!(text.contains("crate t::one"), "{text}");
     assert!(!target.session_dir.join(TREE_NAME).exists());
   }
 
   #[tokio::test]
-  async fn a_run_that_outlives_the_landing_budget_does_not_refuse() {
+  async fn the_run_is_given_the_fixed_base_tree_of_the_session() {
     let root = tempfile::tempdir().unwrap();
     let target = target(root.path(), true);
-    let held = lock(&target.session_dir.join(LOCK_NAME), Instant::now()).await.unwrap();
-    assert!(held.is_some());
-    check_with(&target, NO_PROGRAM, Duration::ZERO).await.unwrap();
-    assert_eq!(history(&target).pop().unwrap()["outcome"], "timed_out");
+    let program = root.path().join("node");
+    let args_file = root.path().join("script-args.txt");
+    // The last argument is the result file; every argument is recorded for the assertion.
+    write_executable(
+      &program,
+      format!(
+        "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' '{}' >\"${{@: -1}}\"\nexit 1\n",
+        args_file.display(),
+        result_json("failed_real", &["crate t::one"])
+      ),
+    );
+    let program = program.to_str().unwrap();
+    run_once(&target, program, REVIEW_BUDGET).await.unwrap().unwrap();
+    let args = fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let at = lines.iter().position(|line| *line == "--base-tree").expect("--base-tree passed");
+    assert_eq!(lines[at + 1], target.session_dir.join(BASE_TREE_NAME).display().to_string());
+  }
+
+  #[test]
+  fn the_beside_review_budget_covers_a_build_slot_wait_and_the_base_round() {
+    assert_eq!(REVIEW_BUDGET, Duration::from_secs(900));
+  }
+
+  #[tokio::test]
+  async fn landing_without_a_result_neither_starts_a_run_nor_waits_for_one() {
+    let root = tempfile::tempdir().unwrap();
+    let target = target(root.path(), true);
+    let path = target.session_dir.join(LOCK_NAME);
+    check(&target).await.unwrap();
+    assert!(!path.exists());
+
+    let _held = lock(&path, Instant::now()).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), check(&target)).await.unwrap().unwrap();
+    let lines = history(&target);
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+      assert_eq!(line["outcome"], "not_ready");
+      assert_eq!(line["refused"], false);
+    }
   }
 }

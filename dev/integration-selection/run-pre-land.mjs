@@ -4,13 +4,15 @@
 // recorded for telemetry.
 //
 //   node dev/integration-selection/run-pre-land.mjs [--base <ref>] [--head <sha>]
-//       [--timeout-secs <N>] [--result-file <path>]
+//       [--timeout-secs <N>] [--result-file <path>] [--base-tree <path>]
 //
 // --head must be the checked-out commit of a clean worktree, because the head round runs the worktree. --timeout-secs
 // defaults to PRE_LAND_INTEGRATION_TIMEOUT_SECS, else 300, and bounds the whole run. With
 // `charliebot config get remote_run.hosts` set, each round (pre-land-legs.mjs) runs through dev/remote-run/run.sh;
 // without it, on this host. One round holds both legs, because run.sh locks its tree for the whole command.
-// The base round runs in a `git archive` of the merge base in a temporary directory.
+// The base round runs in a `git archive` of the merge base. --base-tree names the directory that holds it: a fixed
+// path keeps the remote build tree warm between runs (makeBaseTree); without it, a temporary directory is made and
+// removed.
 // Exit: 0 passed, empty or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -173,17 +175,34 @@ function hasBuildHosts() {
   return done.status === 0 && done.stdout.trim() !== '';
 }
 
-// A tree of the base commit, with the round runner copied in: the base may not hold it.
-function makeBaseTree(baseSha) {
-  const directory = mkdtempSync(path.join(tmpdir(), 'pre-land-base-'));
-  const archive = path.join(directory, '.base.tar');
-  capture('git', ['archive', '--format=tar', `--output=${archive}`, baseSha]);
-  capture('tar', ['-xf', archive, '-C', directory]);
+// A tree of the base commit, with the round runner copied in: the base may not hold it. A fixed path is reused, so the
+// build host's tree of it keeps its build outputs between runs; a temporary one is removed after. Cargo rebuilds by
+// file time and `git archive` dates every file at its commit, so a fixed path is updated from a staging extraction:
+// only files whose content differs are written, dated now, and files the commit lacks are deleted.
+export function makeBaseTree(baseSha, fixedPath, run = capture) {
+  const staging = mkdtempSync(path.join(tmpdir(), 'pre-land-base-'));
+  let directory = staging;
+  if (fixedPath !== undefined) {
+    directory = path.resolve(fixedPath);
+    for (const source of [process.cwd(), repositoryRoot]) {
+      if (path.relative(directory, source).split(path.sep)[0] !== '..') {
+        throw new Error(`Refusing to clear a base tree containing ${source}`);
+      }
+    }
+  }
+  const archive = path.join(staging, '.base.tar');
+  run('git', ['archive', '--format=tar', `--output=${archive}`, baseSha]);
+  run('tar', ['-xf', archive, '-C', staging]);
   rmSync(archive);
-  const runner = path.join(directory, '.pre-land');
+  const runner = path.join(staging, '.pre-land');
   mkdirSync(runner);
   for (const file of ['pre-land-legs.mjs', 'run-filter.mjs']) {
     copyFileSync(path.join(selectorDirectory, file), path.join(runner, file));
+  }
+  if (fixedPath !== undefined) {
+    mkdirSync(directory, { recursive: true });
+    run('rsync', ['-rlp', '--checksum', '--delete', `${staging}/`, `${directory}/`]);
+    rmSync(staging, { recursive: true, force: true });
   }
   return directory;
 }
@@ -222,6 +241,7 @@ async function main() {
     head: { type: 'string', default: 'HEAD' },
     'timeout-secs': { type: 'string', default: process.env.PRE_LAND_INTEGRATION_TIMEOUT_SECS ?? '300' },
     'result-file': { type: 'string' },
+    'base-tree': { type: 'string' },
   } });
   const timeoutSecs = Number(values['timeout-secs']);
   if (!Number.isInteger(timeoutSecs) || timeoutSecs <= 0) {
@@ -231,7 +251,7 @@ async function main() {
   let baseSha;
   let baseTree;
   const runRound = (request, tree) => {
-    if (tree === 'base') baseTree = makeBaseTree(baseSha);
+    if (tree === 'base') baseTree = makeBaseTree(baseSha, values['base-tree']);
     const cwd = tree === 'base' ? baseTree : repositoryRoot;
     const legs = tree === 'base' ? '.pre-land/pre-land-legs.mjs' : 'dev/integration-selection/pre-land-legs.mjs';
     const args = [legs, Buffer.from(JSON.stringify(request)).toString('base64')];
@@ -250,7 +270,9 @@ async function main() {
     },
     runRound,
   });
-  if (baseTree !== undefined) rmSync(baseTree, { recursive: true, force: true });
+  if (baseTree !== undefined && values['base-tree'] === undefined) {
+    rmSync(baseTree, { recursive: true, force: true });
+  }
   if (values['result-file'] !== undefined) writeResult(values['result-file'], record);
   for (const name of record.real_failures) process.stdout.write(`selected-integration failed: ${name}\n`);
   process.stdout.write(`run-pre-land: ${record.outcome} in ${Math.round(record.duration_ms / 1000)} s\n`);

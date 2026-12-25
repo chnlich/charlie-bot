@@ -28,6 +28,14 @@ function scrollToBottom() {
   hideScrollToBottom();
 }
 
+// The button itself. A reader who presses it leaves the open's "new since" divider, so the divider scroll ends
+// before the jump; the automatic callers of scrollToBottom leave it in force.
+function pressScrollToBottom() {
+  const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
+  if (engine) engine.releaseNewSinceScroll();
+  scrollToBottom();
+}
+
 // Shared post-render scroll rule. *wasAtBottom* is the pin state each render
 // path captured before mutating the container: reading it afterwards would
 // see the grown scrollHeight. A render landing while the reader is pinned
@@ -98,6 +106,7 @@ document.addEventListener('DOMContentLoaded', () => {
 Chat.wire({
   showScrollToBottom,
   scrollToBottom,
+  pressScrollToBottom,
   restoreBottomPin,
 }, {
   hideScrollToBottom,

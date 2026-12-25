@@ -557,6 +557,10 @@
       if (typeof showScrollToBottom === 'function') showScrollToBottom();
       return true;
     },
+    // Ends the open's divider scroll: no later projection puts the list back at the divider.
+    releaseNewSinceScroll() {
+      this.newSinceScrollArmed = false;
+    },
     // True while the open's divider scroll still holds and the divider sits where it put it: the reader has neither
     // scrolled nor been moved elsewhere. A change above the list then re-places the divider (applyNewSinceScroll),
     // whose write is an engine write, so it does not read as the reader's scroll.

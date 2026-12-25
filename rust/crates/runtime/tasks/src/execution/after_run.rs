@@ -663,6 +663,7 @@ impl TaskExecutionAdapter {
       .await?;
     guard.release().await?;
     self.launch(session_id, &run_id)?;
+    self.start_selected_integration(session_id, &run_id)?;
     Ok(ReviewSpawnOutcome::Pending(run_id))
   }
 

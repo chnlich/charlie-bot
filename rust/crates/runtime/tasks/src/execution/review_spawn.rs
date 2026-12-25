@@ -8,10 +8,12 @@
 
 use super::model::*;
 use super::support::*;
-use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record};
+use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record, selected_integration};
 use crate::later_run::{EndSource, success_report_held};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
+use crate::review_text;
 use charliebot_agents::backend_pool::BackendRoute;
+use charliebot_core::git::remote_ref;
 use charliebot_store::ControlGuard;
 use charliebot_store::control_events;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
@@ -107,6 +109,7 @@ impl TaskExecutionAdapter {
       .await?;
     guard.release().await?;
     self.launch(session_id, &run_id)?;
+    self.start_selected_integration(session_id, &run_id)?;
     Ok(true)
   }
 
@@ -253,6 +256,31 @@ impl TaskExecutionAdapter {
       )
       .await?;
     Ok(run_id)
+  }
+
+  /// Starts the diff-selected integration tests of the head that the registered review `run_id` reads, beside it
+  /// (`land::selected_integration`). A review with no repository or head has none. Call it without the control lock.
+  pub(super) fn start_selected_integration(
+    &self,
+    session_id: &str,
+    run_id: &str,
+  ) -> anyhow::Result<()> {
+    let store = &self.features.store;
+    let Some(run) = store.read_run_sync(session_id, run_id)? else {
+      return Ok(());
+    };
+    let (Some(repo), Some(base), Some(sha)) =
+      (run.repo_path, run.base_branch, run.review_start_sha)
+    else {
+      return Ok(());
+    };
+    selected_integration::start(selected_integration::Target {
+      session_dir: store.session_dir(session_id),
+      repo: repo.into(),
+      base_ref: remote_ref(review_text::review_published_branch(&base)),
+      sha,
+    });
+    Ok(())
   }
 
   /// Reports to the parent that the reviews of `head` ended without landing `work_run`, with their verdicts. The report
@@ -418,6 +446,7 @@ impl TaskExecutionAdapter {
       .await?;
     guard.release().await?;
     self.launch(session_id, &run_id)?;
+    self.start_selected_integration(session_id, &run_id)?;
     Ok(true)
   }
 

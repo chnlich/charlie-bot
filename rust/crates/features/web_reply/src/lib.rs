@@ -32,6 +32,7 @@ mod pending_wake_timing;
 mod plan_close_rounds;
 mod plan_links;
 mod post_timing;
+pub mod project_wake;
 mod reach;
 pub mod remaining_reminder;
 mod remaining_rounds;

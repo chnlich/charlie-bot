@@ -67,7 +67,10 @@ pub fn register_all() -> Result<Wired, HookError> {
     charliebot_chat_threads::platforms::feishu::register(hooks, &late.handles)
   })?;
   package(hooks_ref, "features.disk_sweep", charliebot_disk_sweep::register)?;
-  package(hooks_ref, "features.web_reply", charliebot_web_reply::register)?;
+  package(hooks_ref, "features.web_reply", |hooks| {
+    charliebot_web_reply::register(hooks)?;
+    charliebot_web_reply::project_wake::register(hooks, &late.triggers)
+  })?;
   package(hooks_ref, "features.host_auth", |hooks| {
     charliebot_host_auth::register(hooks, &late.tasks)
   })?;

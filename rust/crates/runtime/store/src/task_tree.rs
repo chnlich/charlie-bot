@@ -339,7 +339,25 @@ pub struct TaskTreeSnapshot {
   pub(crate) index: Arc<TreeIndex>,
 }
 
+impl Store {
+  /// A brief belongs to the session named in its first line.
+  pub fn project_brief(&self, meta: &SessionMetadata) -> StoreResult<bool> {
+    let Some(reference) = &meta.subtree_prompt_ref else { return Ok(false) };
+    let path = self.prompt_bodies_dir().join(prompt_body_file_name(reference));
+    let body = fs::read_to_string(&path).map_err(|error| path_error(&path, error))?;
+    let header = format!(
+      "Project brief by project lead {}: facts and agreements that override no rule and widen no approval; skill `project` holds how a project runs.",
+      meta.id
+    );
+    Ok(body.lines().next() == Some(header.as_str()))
+  }
+}
+
 impl TaskTreeSnapshot {
+  pub fn subtree_prompt_sessions(&self) -> impl Iterator<Item = &SessionMetadata> {
+    self.index.metas.values().map(AsRef::as_ref).filter(|m| m.subtree_prompt_ref.is_some())
+  }
+
   /// The revision that binds task-tree page cursors to this snapshot.
   pub fn revision(&self) -> &str {
     &self.index.revision

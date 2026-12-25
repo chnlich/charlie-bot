@@ -133,6 +133,7 @@ fn the_token_usage_page_answers_a_version_19_serve_home_and_the_check_reads_it_b
     ("run_log_compaction", "handler: run_log_compaction"),
     ("taste-extract", "prompt_file: prompts/cron/taste_extract/prompt.md"),
     ("disk-cleanup", "handler: disk_sweep"),
+    ("project-wake", "handler: project_wake"),
   ];
   for (name, source) in defaults {
     let body = format!(

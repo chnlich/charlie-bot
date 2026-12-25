@@ -393,6 +393,7 @@ mod tests {
         ("run_log_compaction", "created"),
         ("taste-extract", "created"),
         ("disk-cleanup", "created"),
+        ("project-wake", "created"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );
@@ -423,6 +424,7 @@ mod tests {
         ("run_log_compaction", "exists"),
         ("taste-extract", "exists"),
         ("disk-cleanup", "exists"),
+        ("project-wake", "exists"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );
@@ -484,6 +486,7 @@ mod tests {
           ("run_log_compaction", home_init::SEED_CREATED),
           ("taste-extract", home_init::SEED_CREATED),
           ("disk-cleanup", home_init::SEED_CREATED),
+          ("project-wake", home_init::SEED_CREATED),
           ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
         "the entry naming {missing} is skipped; no other default seeds"
@@ -551,6 +554,7 @@ mod tests {
           ("run_log_compaction", home_init::SEED_EXISTS),
           ("taste-extract", home_init::SEED_EXISTS),
           ("disk-cleanup", home_init::SEED_EXISTS),
+          ("project-wake", home_init::SEED_EXISTS),
           ("host-auth-login-check", home_init::SEED_SKIPPED),
         ],
         "a later start seeds the skipped entry once {missing} is configured"
@@ -576,6 +580,7 @@ mod tests {
         ("run_log_compaction", "would-create"),
         ("taste-extract", "would-create"),
         ("disk-cleanup", "would-create"),
+        ("project-wake", "would-create"),
         ("host-auth-login-check", home_init::SEED_SKIPPED),
       ]
     );

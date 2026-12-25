@@ -449,7 +449,7 @@ export async function v17(sess) {
   marks.cut = await sess.waitFor((events) => events.some((e) => e.type === 'interrupted' && e.t > tB), 20000);
   await answerDone(sess, sess.now(), 30000);
   const tA = sess.now();
-  sess.result(TOLD + NEWS + DUTY, true);
+  sess.result(TOLD + NEWS + DUTY, 'again');
   await answerDone(sess, tA, 30000);
   const told = saidAfter(sess.events, tA);
   marks.told_whole = [has.total, has.kept, has.rest, has.day, has.booked, /采购/, /评审/, /周四|星期四/].every((re) => re.test(told));

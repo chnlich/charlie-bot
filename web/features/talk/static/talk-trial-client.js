@@ -79,11 +79,14 @@ function createTalkTrialClient(deps, sessionId) {
   let polling = false;
   let lookedAt = -Infinity;
   let looking = false;
-  // The result handed to the front and not yet heard: {index, from, ended}, where `from` is when its audio starts and
-  // `ended` says the front's turn is over, so all its audio is in the play queue.
+  // The result handed to the front and not yet heard: {index, from, ended, said, stale}, where `from` is when its audio
+  // starts, `ended` says the front's turn is over, so all its audio is in the play queue, `said` is the front's words of
+  // it, and `stale` says the service had not closed the turn before it, whose end is then not this one's.
   let telling = null;
   // The index of the result that was cut off early once; its next telling counts however far it gets.
   let cutOnce = null;
+  // The index of the result whose telling stopped in the middle: it is handed over for its rest, this once.
+  let stoppedOnce = null;
 
   const frontSpeaking = () => deps.now() < playEnd;
   // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
@@ -246,15 +249,18 @@ function createTalkTrialClient(deps, sessionId) {
       modelBusy = true;
       lastModelAt = deps.now();
       said += event.text;
+      if (telling) telling.said += event.text;
       deps.ui.line('Talk', said, `t${saidId}`);
     } else if (event.type === 'interrupted') {
       // While the answer is held, the interrupted one was never heard, and the person's line goes on.
       if (answer) return dropAnswer();
+      if (telling?.stale) return;
       cutResult();
       stopPlayback();
       finishTurn();
     } else if (event.type === 'turnComplete') {
-      finishTurn();
+      if (telling?.stale) telling.stale = false;
+      else finishTurn();
     } else if (event.type === 'reconnect') {
       socket.close(1000);
     } else if (event.type === 'error') {
@@ -396,7 +402,10 @@ function createTalkTrialClient(deps, sessionId) {
     if (!running) return;
     if (speechHold && deps.now() >= speechHold.until) releaseSpeechHold();
     release();
-    if (modelBusy && !frontSpeaking() && deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS) finishTurn();
+    const stalled = telling && talkTrialMidSentence(telling.said)
+      ? deps.now() - Math.max(lastModelAt, playEnd) > TALK_TRIAL_STALL_MS
+      : deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS;
+    if (modelBusy && !frontSpeaking() && stalled) finishTurn();
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
     const quietSent = !utterance && lastWordsAt !== null && heardUntil(lastWordsAt + TALK_TRIAL_SEND_QUIET_MS);
     if (quietSent) finishHeard();
@@ -415,14 +424,22 @@ function createTalkTrialClient(deps, sessionId) {
         .then((data) => { if (running) deps.ui.looked(data); })
         .catch(deps.report).finally(() => { looking = false; });
     }
-    if (telling?.ended && !frontSpeaking()) told();
+    if (telling?.ended && !frontSpeaking()) {
+      if (talkTrialStopped(telling) && stoppedOnce !== telling.index) {
+        stoppedOnce = telling.index;
+        telling = null;
+      } else {
+        told();
+      }
+    }
     const result = replies.next();
     const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
-      send(talkTrialFrames.result(result.text, result.again));
+      const form = result.index === stoppedOnce ? 'rest' : result.again ? 'again' : 'first';
+      send(talkTrialFrames.result(result.text, form));
       replies.handed();
-      telling = {index: result.index, from: null, ended: false};
+      telling = {index: result.index, from: null, ended: false, said: '', stale: turnOpen};
       modelBusy = true;
       lastModelAt = deps.now();
     }

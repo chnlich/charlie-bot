@@ -1,7 +1,9 @@
 //! The status page's task subtree, whose lifecycle facts must already be exact before a status read uses them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use charliebot_core::parallel_walk;
 
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::task_tree::{archived_with, descendant_ids_until};
@@ -44,7 +46,7 @@ impl Store {
     };
     let mut never_stop = || false;
     let mut archive_memo = HashMap::new();
-    let mut task_states: HashMap<String, TaskState> = HashMap::new();
+    let mut task_states = self.read_status_states_ahead(&index, session_id);
     let mut state_of = |id: &str| {
       if let Some(state) = task_states.get(id) {
         return Ok(state.clone());
@@ -76,5 +78,43 @@ impl Store {
       open.push(meta.clone());
     }
     Ok((children, open, closed))
+  }
+
+  /// The task states of the session, its ancestors and its descendants, read across threads. After a restart each read
+  /// parses that node's checkpoint or log, and one thread spends seconds on a subtree of thousands of nodes.
+  ///
+  /// A state that fails to read is left out: the walk reads it again if its answer depends on it, and raises then.
+  fn read_status_states_ahead(
+    &self,
+    index: &TreeIndex,
+    session_id: &str,
+  ) -> HashMap<String, TaskState> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut node = index.metas.get(session_id);
+    for _ in 0..TASK_ANCESTOR_HOP_LIMIT {
+      let Some(meta) = node else { break };
+      seen.insert(meta.id.as_str());
+      ids.push(meta.id.as_str());
+      node = meta.task_parent_id.as_ref().and_then(|parent_id| index.metas.get(parent_id));
+    }
+    let mut stack = vec![session_id];
+    while let Some(parent_id) = stack.pop() {
+      for child_id in index.children.get(&Some(parent_id.to_string())).into_iter().flatten() {
+        if seen.insert(child_id) {
+          ids.push(child_id);
+          stack.push(child_id);
+        }
+      }
+    }
+    let states = parallel_walk::map_until_around(&ids, &|| false, &|work| work(), |id| {
+      self.status_task_state(id)
+    })
+    .expect("the no-stop state read completes");
+    ids
+      .into_iter()
+      .zip(states)
+      .filter_map(|(id, state)| state.ok().map(|state| (id.to_string(), state)))
+      .collect()
   }
 }

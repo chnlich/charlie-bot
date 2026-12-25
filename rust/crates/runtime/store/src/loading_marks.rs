@@ -7,10 +7,19 @@
 //! released.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
+
+use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::off_worker::off_worker;
 
 use crate::event_types::FileIdentity;
 use crate::lock::lock;
+
+/// How often a reader that found the cache lock held looks again for the holder's mark.
+const RECHECK: Duration = Duration::from_millis(1);
+/// A reader that waited this long for the cache lock writes one `status_read_lock_wait` line.
+const LOGGED_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct LoadingMarks(Mutex<HashMap<String, FileIdentity>>);
@@ -41,5 +50,48 @@ impl LoadingMarks {
 
   pub(crate) fn of(&self, session_id: &str) -> Option<FileIdentity> {
     lock(&self.0, "loading marks mutex").get(session_id).copied()
+  }
+
+  /// The session's cache lock, or the identity a load holding it published.
+  ///
+  /// A reader can queue for the lock before the load that takes it next has published: the lock's holder is then an
+  /// append or another reader. Blocking on the lock would sleep through the mark and the whole load, so a reader that
+  /// finds the lock held looks for the mark again until one of the two answers.
+  pub(crate) fn lock_unless_loading<'a, T>(
+    &self,
+    session_id: &str,
+    entry: &'a Mutex<T>,
+  ) -> Result<MutexGuard<'a, T>, FileIdentity> {
+    if let Some(identity) = self.of(session_id) {
+      return Err(identity);
+    }
+    if let Ok(guard) = entry.try_lock() {
+      return Ok(guard);
+    }
+    let started = Instant::now();
+    // As in `lock`, the wait leaves the runtime's workers free. A poisoned lock panics in the loop.
+    let answer = off_worker(|| {
+      loop {
+        if let Some(identity) = self.of(session_id) {
+          break Err(identity);
+        }
+        match entry.try_lock() {
+          Ok(guard) => break Ok(guard),
+          Err(TryLockError::WouldBlock) => std::thread::sleep(RECHECK),
+          Err(TryLockError::Poisoned(_)) => panic!("session event cache mutex is not poisoned"),
+        }
+      }
+    });
+    let waited = started.elapsed();
+    if waited >= LOGGED_WAIT {
+      tracing::info!(
+        target: STORE_LOG_TARGET,
+        session = %session_id,
+        wait_ms = waited.as_millis() as u64,
+        loading = answer.is_err(),
+        "status_read_lock_wait"
+      );
+    }
+    answer
   }
 }

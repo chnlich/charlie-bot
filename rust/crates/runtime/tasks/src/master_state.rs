@@ -63,6 +63,27 @@ pub struct SessionCallbacks {
 pub trait RunTracking: Send + Sync {
   /// The metadata of the turns running in other sessions.
   fn running_turns_except(&self, session_id: &str) -> Vec<SessionMetadata>;
+  /// Records the conversation the session's running turn works in, replacing the previous record.
+  fn record_live_conversation(&self, session_id: &str, conversation: LiveConversation);
+  /// Records where the session's latest model request ran.
+  fn record_request(&self, session_id: &str, identity: RequestIdentity);
+}
+
+/// The login and model of one model request. A prompt cache serves only requests that keep both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestIdentity {
+  pub account_label: Option<String>,
+  pub model: String,
+}
+
+/// The conversation a running manager turn works in, as its latest process was launched. The session's metadata gets
+/// the backend's own conversation id only when the turn ends.
+#[derive(Clone, Debug)]
+pub struct LiveConversation {
+  /// The backend's own conversation id, `None` until the process names it.
+  pub native_id: Option<String>,
+  pub option: BackendOption,
+  pub account_label: Option<String>,
 }
 
 /// The task-tree run whose manager turn owns one work item.

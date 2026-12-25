@@ -27,14 +27,15 @@ use crate::master_run;
 use crate::master_run::{TurnCancelled, TurnLetGo};
 use crate::master_state::{MasterResumeRequest, MasterTurnRequest, WorkItem};
 use crate::running_changed::broadcast_running_changed;
+use crate::session_conversations::SessionConversations;
 use crate::turn_hooks;
 use crate::turn_hooks::Checkpoint;
 
-use crate::master_state::RunTracking;
 pub use crate::master_state::{
   AfterRoundFn, ContextStateFn, MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn,
   PersistNativeIdFn, SessionCallbacks, TaskTreeActivityFn,
 };
+use crate::master_state::{LiveConversation, RequestIdentity, RunTracking};
 
 #[derive(Default)]
 struct QueueState {
@@ -60,6 +61,7 @@ pub struct MasterQueue {
   usage: Arc<SessionUsage>,
   /// The idle compaction runner tests install; the round's backend supplies its own when this is `None`.
   pub(crate) compaction: Option<CompactionRunFn>,
+  pub conversations: SessionConversations,
 }
 
 struct PersistedAccountLabel {
@@ -69,7 +71,13 @@ struct PersistedAccountLabel {
 
 impl MasterQueue {
   pub fn new(backend_pool: Arc<BackendPool>, usage: Arc<SessionUsage>) -> Self {
-    Self { state: Mutex::new(QueueState::default()), backend_pool, usage, compaction: None }
+    Self {
+      state: Mutex::new(QueueState::default()),
+      backend_pool,
+      usage,
+      compaction: None,
+      conversations: Default::default(),
+    }
   }
 
   /// The queue with the idle compaction runner the trigger path starts. Tests replace only the runner.
@@ -83,7 +91,17 @@ impl MasterQueue {
       backend_pool,
       usage,
       compaction: Some(compaction),
+      conversations: Default::default(),
     }
+  }
+
+  /// The time of the session's last model request, as the context usage reads it.
+  pub fn last_request_at(
+    &self,
+    session_id: &str,
+    metadata: &SessionMetadata,
+  ) -> anyhow::Result<Option<UtcDateTime>> {
+    Ok(self.usage.context_state(session_id, metadata)?.1)
   }
 
   pub fn session_callbacks(
@@ -392,7 +410,10 @@ impl MasterQueue {
                 last_turn = Some(item.callbacks.clone());
                 item
               }
-              None => break Self::retire_locked(&mut state, &session_id, &turn, active),
+              None => {
+                self.conversations.end_turn(&session_id);
+                break Self::retire_locked(&mut state, &session_id, &turn, active);
+              }
             }
           }
         }
@@ -406,6 +427,7 @@ impl MasterQueue {
         let mut state = self.state.lock().expect("master queue mutex is not poisoned");
         state.current_items.remove(&session_id);
         state.running_turns.remove(&session_id);
+        self.conversations.end_turn(&session_id);
       }
       if let Err(error) = outcome {
         if error.downcast_ref::<TurnLetGo>().is_none()
@@ -470,6 +492,7 @@ impl MasterQueue {
     turn: &SessionCallbacks,
   ) -> (SessionCallbacks, anyhow::Result<bool>) {
     let active = (turn.task_tree_activity)(session_id).map(|(active, _)| active);
+    self.conversations.end_turn(session_id);
     let mut state = self.state.lock().expect("master queue mutex is not poisoned");
     Self::retire_locked(&mut state, session_id, turn, active)
   }
@@ -845,6 +868,14 @@ impl IdleStartGate for QueueIdleStartGate {
 
 /// The queue's run tracking, as the live turn module reads it.
 impl RunTracking for MasterQueue {
+  fn record_live_conversation(&self, session_id: &str, conversation: LiveConversation) {
+    self.conversations.record_live(session_id, conversation);
+  }
+
+  fn record_request(&self, session_id: &str, identity: RequestIdentity) {
+    self.conversations.record_request(session_id, identity);
+  }
+
   fn running_turns_except(&self, session_id: &str) -> Vec<SessionMetadata> {
     let metadata = {
       let state = self.state.lock().expect("master queue mutex is not poisoned");

@@ -299,7 +299,7 @@ entry, `charliebot-store = { path = "...", features = ["write-faults"] }`. No ot
 
 ## Not store-owned
 
-The feature request's plan files, explain results, voice files, host-auth data, usage ledger, trace
+The feature request's plan files, voice files, host-auth data, usage ledger, trace
 cache, models, backup, trigger files, worktrees, and transport files remain owned by their feature or
 runtime components. `charliebot-store` supplies metadata and chat-event access in S1 through S3 and the event,
 message, projection, and busy-state model in S4. Usage storage's raw metadata scan is read-only and is

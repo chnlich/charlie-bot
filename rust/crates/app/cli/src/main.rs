@@ -18,7 +18,7 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 44] = [
+const COMMANDS: [&str; 45] = [
   "artifact",
   "backend",
   "backup",
@@ -48,6 +48,7 @@ const COMMANDS: [&str; 44] = [
   "publish",
   "push-guard",
   "read-budget",
+  "read-only-guard",
   "release-helper",
   "router",
   "scan-guard",
@@ -66,8 +67,8 @@ const COMMANDS: [&str; 44] = [
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 4] =
-  ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard"];
+const INTERNAL_COMMANDS: [&str; 5] =
+  ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard", "read-only-guard"];
 
 fn public_commands() -> impl Iterator<Item = &'static str> {
   COMMANDS.iter().copied().filter(|command| !INTERNAL_COMMANDS.contains(command))
@@ -163,6 +164,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
       Ok(())
     }
     "read-budget" => commands::read_budget::main(args),
+    "read-only-guard" => commands::read_only_guard::main(),
     "release-helper" => commands::release_helper::main(args),
     "router" => {
       commands::router::main(args);

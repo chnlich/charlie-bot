@@ -44,7 +44,6 @@
 //                                 web/static/js/chat/turn-engine.js (the page's check, run after each projection that ran)
 //     Chat.registerSeparatorButton
 //                                 web/static/js/chat/rendering.js (a button on each separator line)
-//     Chat.registerSeparatorPanel web/static/js/chat/turn-engine.js (a panel under a separator line that the engine reopens)
 //     registerBackendSwitcher     web/static/js/session-header.js (what posts a pick of the header's backend switch)
 //     registerCodeHighlightFlush  web/static/js/markdown-renderer.js (the flush that markdown-render.js registers)
 //     registerGroupMenuItem       web/static/js/sidebar/groups.js (an item of a group header's menu)

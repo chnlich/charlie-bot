@@ -1,7 +1,0 @@
-  {#- The explain button decorates each round, so the page's first render builds it into every round group. Its markup,
-      state and registration are explain-button.js, included inline before app.js starts that render. The panel, the
-      click and the status load are explain.js, which the page fetches after its document. -#}
-  <script>{% include 'explain/explain-button.js' %}</script>
-  <script>
-    loadPageScripts('explain', ['/static/features/explain/explain.js']);
-  </script>

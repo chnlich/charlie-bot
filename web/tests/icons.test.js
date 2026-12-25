@@ -14,10 +14,10 @@ const iconScript = fs.readFileSync(path.join(webDirectory, 'static', 'js', 'icon
 test('the icon table has the approved meanings and licensed Lucide files', () => {
   const expectedKeys = [
     'add', 'add-page', 'archive', 'attachment', 'back', 'cancelled', 'clone', 'close', 'comment', 'delegated', 'delete', 'diff', 'disclosure',
-    'disclosure-open', 'done', 'download', 'dot', 'events', 'expand-down', 'expand-up', 'explain', 'failed', 'file',
+    'disclosure-open', 'done', 'download', 'dot', 'events', 'expand-down', 'expand-up', 'failed', 'file',
     'folder', 'home', 'leads-to', 'listener', 'listener-paused', 'loading', 'menu', 'more', 'notification', 'open',
     'plan', 'rate-down', 'rate-up',
-    'resize', 'retry', 'ring', 'scheduled', 'scroll-bottom', 'send', 'settings', 'star', 'starred', 'stop',
+    'resize', 'retry', 'ring', 'scheduled', 'scroll-bottom', 'send', 'settings', 'side-question', 'star', 'starred', 'stop',
     'subtasks-running', 'unarchive', 'voice', 'waiting', 'waiting-on-you', 'warning', 'worker',
     'offline-panel',
   ];

@@ -17,7 +17,7 @@ const vendorRoot = path.join(repoRoot, 'web', 'static', 'vendor');
 // The chat page's own static files: each one is fetched on every chat page load.
 const CHAT_STATIC_FILES = [
   'web/features/cron/static/cron.js',
-  'web/features/explain/static/explain.js',
+  'web/features/side_question/static/side-question.js',
   'web/features/usage/static/usage.css',
   'web/features/usage/static/ext_usage.js',
   'web/features/voice/static/voice-overlay.css',

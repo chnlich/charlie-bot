@@ -112,6 +112,7 @@ pub mod run_support;
 mod running_changed;
 pub mod session_anchors;
 pub mod session_archive;
+pub mod session_conversations;
 pub mod session_input;
 pub mod session_relay;
 pub mod session_turn;

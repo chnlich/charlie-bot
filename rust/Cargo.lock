@@ -878,29 +878,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "charliebot-explain"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "charliebot-agents",
- "charliebot-compat",
- "charliebot-core",
- "charliebot-services",
- "charliebot-store",
- "charliebot-tasks",
- "futures-util",
- "http 1.5.0",
- "serde",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
 name = "charliebot-failure-triage"
 version = "0.1.0"
 dependencies = [
@@ -1279,6 +1256,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-side-question"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "charliebot-agents",
+ "charliebot-compat",
+ "charliebot-core",
+ "charliebot-services",
+ "charliebot-store",
+ "charliebot-tasks",
+ "http 1.5.0",
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "charliebot-slack-auto-reply"
 version = "0.1.0"
 dependencies = [
@@ -1627,7 +1626,6 @@ dependencies = [
  "charliebot-diff-view",
  "charliebot-disk-sweep",
  "charliebot-drafts",
- "charliebot-explain",
  "charliebot-failure-triage",
  "charliebot-files",
  "charliebot-github",
@@ -1636,6 +1634,7 @@ dependencies = [
  "charliebot-memory",
  "charliebot-services",
  "charliebot-session-api",
+ "charliebot-side-question",
  "charliebot-slack-auto-reply",
  "charliebot-store",
  "charliebot-talk-page",

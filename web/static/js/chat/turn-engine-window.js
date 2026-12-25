@@ -659,7 +659,6 @@
         this.resizeObserver = null;
       }
       this.entries = [];
-      this.forYouPanelSlots.clear();
       this.messageRecords.clear();
       this.segments = [];
       this.readingAnchor = null;

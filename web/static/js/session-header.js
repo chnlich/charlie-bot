@@ -101,6 +101,7 @@ let renderedSwitchMarkup = null;
 function updateActiveBackendBadges() {
   const activeBackendId = getActiveBackendId();
   const activeBackendLabel = backendDisplayLabel(activeBackendId);
+  globalThis.syncAskAside?.();
 
   const backendBadge = document.getElementById('backend-badge');
   if (backendBadge) {

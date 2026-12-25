@@ -168,6 +168,8 @@
   // its fragment would not load at all.
   globalThis.showSidePane = function(target, sessionId) {
     if (!currentRoom()) return;
+    // The two panes share the right side of the chat.
+    globalThis.closeSideQuestion?.();
     if (!pane) build();
     pane.sessionId = sessionId;
     if (pane.frame) pane.frame.remove();
@@ -178,6 +180,7 @@
   };
 
   globalThis.SidePane.pageAddress = pageAddress;
+  globalThis.closeSidePane = close;
 
   // A switch, a new session and the welcome view all announce the session they show.
   document.addEventListener('charliebot:active-session-changed', () => {

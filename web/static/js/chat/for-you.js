@@ -123,7 +123,7 @@ function items(entries) {
 // carries in its bubble, keyed by the reply's entry. The entries are the head
 // rows followed by the store's rows, in order. A round still running has no
 // end event, so its reply carries no group. A run-end round is nobody's to
-// rate or explain, so its reply carries none either.
+// rate, so its reply carries none either.
 function roundButtonRows(entries) {
   const rows = new Map();
   if (isWorker()) return rows;
@@ -208,6 +208,7 @@ function renderToggle(view, statusShown) {
       : !statusShown && btn.dataset.chatViewOption === view;
     btn.setAttribute('aria-pressed', String(selected));
   });
+  globalThis.syncAskAside?.();
 }
 
 // The one function that applies a session's two view values: the message view

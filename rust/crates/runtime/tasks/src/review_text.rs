@@ -131,7 +131,8 @@ reports `landed`. \
 Any other `landing-error` names its cause in `error`: end the run blocked and name it. On `review-needed` \
 from this run's own `charliebot land`, the head holds a change that this review did not read, \
 such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a \
-new review of that head. For every other state, end the run blocked and name the \
+new review of that head. When `charliebot land` prints a line that starts `landed without a review:`, repeat that \
+line in your closing report. For every other state, end the run blocked and name the \
 state.";
 
 const BRANCH_STEP: &str = "11. This step is the review's delivery, not a skill. The task spec's `## Delivery` section \

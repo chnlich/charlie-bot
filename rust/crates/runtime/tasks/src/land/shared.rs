@@ -318,6 +318,12 @@ pub(crate) trait LandRemote {
     ctx: &TaskLanding,
     run: &ObservedRun,
   ) -> impl Future<Output = anyhow::Result<Vec<String>>>;
+  /// The plain-text log of one job.
+  fn job_log(
+    &self,
+    ctx: &TaskLanding,
+    run: &ObservedRun,
+  ) -> impl Future<Output = anyhow::Result<String>>;
   fn close_task_prs(
     &self,
     ctx: &TaskLanding,

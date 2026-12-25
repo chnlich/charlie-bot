@@ -198,6 +198,10 @@ mod tests {
       unreachable!("the verdict walk reads no report")
     }
 
+    async fn job_log(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<String> {
+      unreachable!("this wait reads no job log")
+    }
+
     async fn failed_steps(
       &self,
       _ctx: &TaskLanding,

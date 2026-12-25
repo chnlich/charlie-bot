@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ci_gate::{self, Expectation, ObservedRun, WorkflowJobs};
@@ -77,6 +78,10 @@ impl LandRemote for Jobs {
     run: &ObservedRun,
   ) -> anyhow::Result<Option<JobFailures>> {
     Ok(Some(JobFailures::Tests(failing_tests(&self.of(run).0)?)))
+  }
+
+  async fn job_log(&self, _ctx: &TaskLanding, _run: &ObservedRun) -> anyhow::Result<String> {
+    Ok(String::new())
   }
 
   async fn failed_steps(
@@ -205,12 +210,12 @@ async fn a_step_that_fails_only_on_the_head_counts_beside_an_inherited_test() {
 
 #[test]
 fn a_shared_failed_step_stays_inherited_when_another_step_fails() {
-  let shared = Failed::Step("shared failure".to_string());
+  let shared = Failed::Step("shared failure".to_string(), BTreeSet::new());
   let mut main = Reds::default();
   main.add("job", vec![shared.clone()]);
   let findings = ["shared failure", "head-only failure"].map(|step| Finding {
     check: "job".to_string(),
-    failed: Some(Failed::Step(step.to_string())),
+    failed: Some(Failed::Step(step.to_string(), BTreeSet::new())),
     url: Some("https://example.test/run/1".to_string()),
     cut_off: None,
   });

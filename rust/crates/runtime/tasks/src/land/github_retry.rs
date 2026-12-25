@@ -230,6 +230,15 @@ pub(super) async fn failed_steps(
     .await
 }
 
+/// `junit::github_job_log`, tried again through a server error.
+pub(super) async fn job_log(
+  workdir: &Path,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<String> {
+  retry_transient("the job log", async || junit::github_job_log(workdir, repo, run).await).await
+}
+
 /// Marks the gated pull request ready, tried again through a server error while the turn is held. The write reads the
 /// draft state before it marks anything, so a try after a lost answer marks nothing twice.
 pub(super) async fn ready_pr<R: LandRemote>(

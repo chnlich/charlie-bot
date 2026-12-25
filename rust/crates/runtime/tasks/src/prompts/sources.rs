@@ -36,13 +36,14 @@ const MANAGER_BASE_SECTIONS: [&str; 4] = [
 ];
 
 /// The base sections of a worker and a review contract: the coding principles, the schema rule, the shared rules, the
-/// worker's runtime guards, the profile home, the remote scratch rule and the text-writing pointer.
-const WORKER_BASE_SECTIONS: [&str; 7] = [
+/// worker's runtime guards, the profile home, the lessons search, the remote scratch rule and the text-writing pointer.
+const WORKER_BASE_SECTIONS: [&str; 8] = [
   spawner_prompt::CODING_PRINCIPLES_SECTION,
   spawner_prompt::MINIMAL_SCHEMA_SECTION,
   spawner_prompt::SHARED_RULES_SECTION,
   spawner_prompt::WORKER_RUNTIME_GUARDS_SECTION,
   spawner_prompt::PROFILE_HOME_SECTION,
+  spawner_prompt::LESSONS_SECTION,
   spawner_prompt::REMOTE_SCRATCH_SECTION,
   spawner_prompt::TEXT_MODEL_READS_SECTION,
 ];

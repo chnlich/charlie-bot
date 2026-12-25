@@ -62,6 +62,16 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
   the login works means the read that failed needs repair. Register again if the watch ends while the row still needs the
   user; when the row is gone, report the blocker. Never send the user a device code.
 
+<!-- section: lessons -->
+## Lessons
+`$CHARLIEBOT_HOME/LESSONS.md` records past incidents; a profile home without this file has none to search. When a
+command or step fails for a reason you do not know, and before a step that is risky or hard to undo, search it by the
+error, command or feature name:
+`grep -niF -- '<term>' "$CHARLIEBOT_HOME/LESSONS.md" | tail -n 30 | cut -c1-300`
+Open a hit's entry by its line number. An entry is a dated record: check that it still holds; the task spec and the
+rules take precedence. Leave the file unchanged; put a new incident worth keeping in your report for your manager to
+record.
+
 <!-- section: worker_runtime_guards -->
 ## Worker Runtime Guards
 - **Waiting on a user-only action**: when a worker run waits on an action that only the user can take, the run ends with a blocker report. The report starts with `BLOCKED:` and names the action; the manager that receives the report carries the wait. A run that only waits for its own trigger, with no action for the user, ends with a plain status line, without `BLOCKED:`.

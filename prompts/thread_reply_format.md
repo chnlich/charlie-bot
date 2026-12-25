@@ -20,6 +20,9 @@ is present under the platform's scope contract; a reply to any other place requi
 In a thread with no other human participant, use the operator's personal message style from resident memory; with another
 person in the thread, write plain prose aimed at the whole thread.
 
+In a channel that a project's opening page names, skill `project` sets when the bot replies; every other rule of this
+file holds there too.
+
 ## Language
 
 Answer in the language of the message the reply answers. A message with no language of its own (a bare mention, link or

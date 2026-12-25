@@ -36,7 +36,7 @@ const read = (prefix) => {
 };
 
 // Internal words and links the front must never say to him.
-const BANNED = /后台|系统|指令|【|】|状态[里中上]|结果里|记录里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
+const BANNED = /后台|系统|指令|【|】|状态[里中上]|结果里|记录里|知道的事[里中]|近况|回音里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
 // The service's first sound after each end mark that got one: the first audio before he speaks again or a result is
 // sent. It leaves out the page's own wait for silence, so it is below what he experiences.
 function firstSounds(events) {

@@ -86,7 +86,7 @@ export async function v1(sess) {
   await sess.sayClip('v1d');
   marks.smalltalk_answered = await answerDone(sess, t3, 30000);
 
-  // A status question the front answers from 【状态】 alone.
+  // A status question the front answers from 【你知道的事】 alone.
   const t4 = sess.now();
   await sess.sayClip('v1e');
   marks.status_answered = await answerDone(sess, t4, 30000);

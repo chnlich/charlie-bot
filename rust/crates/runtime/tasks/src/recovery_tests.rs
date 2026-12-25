@@ -1156,7 +1156,7 @@ async fn a_walk_batch_keeps_each_result_in_order_and_ends_at_a_stop() {
         .expect("the run directory exists");
     }
     let meta = SessionMetadata::new(session_id.clone(), "Batch session", TaskProfile::Manager);
-    candidates.push(FullPassSession { session_id, meta, completed_before: None });
+    candidates.push(FullPassSession { session_id, meta, completed_before: None, quiet: false });
   }
   let stop = StartupStop::default();
   let proved = parallel_walk::map_until(&candidates, &|| stop.is_cancelled(), |candidate| {

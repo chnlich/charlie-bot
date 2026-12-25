@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use charliebot_core::io_ledger;
 use charliebot_core::parallel_walk;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
@@ -52,6 +53,7 @@ pub struct PassCounters {
 /// [`parallel_walk::MIN_ITEMS`] runs on the calling thread, as the walk's reads did before they
 /// were batched.
 pub(super) async fn blocking_batch<T, R>(
+  category: &'static str,
   items: Vec<T>,
   costs: Option<Vec<u64>>,
   stop: &StartupStop,
@@ -61,11 +63,13 @@ where
   T: Send + Sync + 'static,
   R: Send + 'static,
 {
-  let map = move |items: &[T], stop: &StartupStop| match &costs {
-    Some(costs) => {
-      parallel_walk::map_until_costliest_first(items, costs, &|| stop.is_cancelled(), &job)
-    }
-    None => parallel_walk::map_until(items, &|| stop.is_cancelled(), &job),
+  let map = move |items: &[T], stop: &StartupStop| {
+    io_ledger::measured(category, || match &costs {
+      Some(costs) => {
+        parallel_walk::map_until_costliest_first(items, costs, &|| stop.is_cancelled(), &job)
+      }
+      None => parallel_walk::map_until(items, &|| stop.is_cancelled(), &job),
+    })
   };
   if items.len() < parallel_walk::MIN_ITEMS {
     let results = map(&items, stop);

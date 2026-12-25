@@ -83,10 +83,11 @@ fn boot_skip_check(
   // The walk holds every session's run listings, so this listing is kept for the node's pass, which
   // would otherwise read the same run records again.
   let runs = features.store.list_run_records_sync(session_id)?;
+  // Asked of every run first: the other two reasons then hold only for a session whose runs have all ended.
+  if runs.iter().any(|run| run.ended_at.is_none()) {
+    return Ok(SkipCheck::Keep("run_unended"));
+  }
   for run in &runs {
-    if run.ended_at.is_none() {
-      return Ok(SkipCheck::Keep("run_unended"));
-    }
     if run.sequence_ref.is_some() {
       return Ok(SkipCheck::Keep("sequence_ref"));
     }
@@ -341,6 +342,8 @@ struct FullPassSession {
   /// one. A run whose end is older had its follow-up applied by that pass, so this boot's replay
   /// serves it instead of re-running it.
   completed_before: Option<UtcDateTime>,
+  /// See [`DeferredLaunch::quiet`].
+  quiet: bool,
 }
 
 /// One session directory's verdict from the walk's skip check.
@@ -450,15 +453,15 @@ pub(crate) async fn walk_task_tree(
   // their verdicts are applied in the walk's order. A check reads one session's files, so its
   // error fails that session alone.
   let check_features = Arc::clone(features);
-  let (_, entries) = blocking_batch(session_dirs, None, &stop, move |session_dir| {
-    examine_session_dir(&check_features, session_dir, marker.as_ref(), &skip_proof).unwrap_or_else(
-      |error| WalkEntry::Failed {
-        session_id: session_dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        error,
-      },
-    )
-  })
-  .await?;
+  let (_, entries) =
+    blocking_batch("recovery_skip_check", session_dirs, None, &stop, move |session_dir| {
+      examine_session_dir(&check_features, session_dir, marker.as_ref(), &skip_proof)
+        .unwrap_or_else(|error| WalkEntry::Failed {
+          session_id: session_dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+          error,
+        })
+    })
+    .await?;
   let Some(entries) = entries else {
     return Ok(PassEnd::Done(counters));
   };
@@ -509,14 +512,16 @@ pub(crate) async fn walk_task_tree(
   // read them does. Each proof also takes its log's size, the scan's cost below; a log that cannot
   // be stat'ed costs nothing there, and its scan reports the error.
   let proof_features = Arc::clone(features);
-  let (candidates, proofs) = blocking_batch(candidates, None, &stop, move |candidate| {
-    let _session_timer =
-      SessionTimer { session_id: candidate.session_id.clone(), started: Instant::now() };
-    let log_bytes = std::fs::metadata(proof_features.store.chat_events_path(&candidate.session_id))
-      .map_or(0, |metadata| metadata.len());
-    (proof_features.store.has_no_task_node(&candidate.meta), log_bytes)
-  })
-  .await?;
+  let (candidates, proofs) =
+    blocking_batch("recovery_absence_proof", candidates, None, &stop, move |candidate| {
+      let _session_timer =
+        SessionTimer { session_id: candidate.session_id.clone(), started: Instant::now() };
+      let log_bytes =
+        std::fs::metadata(proof_features.store.chat_events_path(&candidate.session_id))
+          .map_or(0, |metadata| metadata.len());
+      (proof_features.store.has_no_task_node(&candidate.meta), log_bytes)
+    })
+    .await?;
   let Some(proofs) = proofs else {
     return Ok(PassEnd::Done(counters));
   };
@@ -536,14 +541,19 @@ pub(crate) async fn walk_task_tree(
     .map(|(candidate, no_node)| (candidate.session_id.clone(), matches!(no_node, Ok(false))))
     .collect();
   let scan_features = Arc::clone(features);
-  let (_, scans) =
-    blocking_batch(pass_nodes, Some(log_bytes), &stop, move |(session_id, takes_pass)| {
+  let (_, scans) = blocking_batch(
+    "recovery_fact_scan",
+    pass_nodes,
+    Some(log_bytes),
+    &stop,
+    move |(session_id, takes_pass)| {
       takes_pass.then(|| {
         scan_features.store.list_run_records_sync(session_id)?;
         scan_features.store.scan_live_facts(session_id)
       })
-    })
-    .await?;
+    },
+  )
+  .await?;
   let Some(scans) = scans else {
     return Ok(PassEnd::Done(counters));
   };
@@ -588,6 +598,7 @@ pub(crate) async fn walk_task_tree(
     }
     let session_id = candidate.session_id;
     let completed_before = candidate.completed_before;
+    let quiet = candidate.quiet;
     let mut pass_timer = NodePassTimer::start(&features.store, session_id.clone());
     let result = match no_node {
       Ok(true) => Some(Err(anyhow::Error::new(
@@ -619,7 +630,7 @@ pub(crate) async fn walk_task_tree(
     step_totals.add(&pass_timer.steps);
     match result {
       Ok(Some(dead_runs)) => {
-        launches.push(DeferredLaunch { session_id, completed_before, dead_runs })
+        launches.push(DeferredLaunch { session_id, completed_before, quiet, dead_runs })
       }
       Ok(None) => {}
       Err(error) => record_pass_failure(adapter, &session_id, error, &mut failed_sessions)?,
@@ -707,6 +718,7 @@ fn examine_session_dir(
           session_id,
           meta: meta.as_ref().clone(),
           completed_before: None,
+          quiet: false,
         }),
       });
     }
@@ -732,12 +744,16 @@ fn examine_session_dir(
     },
   };
   let completed_before = marker.map(|marker| marker.pass_started_at);
+  // Both reasons follow the checks that keep an open task, a changed file and an unended run.
+  let quiet =
+    completed_before.is_some() && matches!(reason, Some("sequence_ref" | "worktree_exists"));
   Ok(WalkEntry::Kept {
     reason,
     session: Box::new(FullPassSession {
       session_id,
       meta: meta.as_ref().clone(),
       completed_before,
+      quiet,
     }),
   })
 }

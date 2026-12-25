@@ -4,6 +4,7 @@
 //! touches only its own session's files. The walk maps those reads across threads and applies the results in the
 //! items' order, so its verdicts and its first error are the ones a sequential walk gives.
 
+use crate::io_ledger;
 use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -84,19 +85,22 @@ fn claim_until<T: Sync, R: Send>(
   }
   let next = AtomicUsize::new(0);
   let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+  let category = io_ledger::current();
   std::thread::scope(|scope| {
     for _ in 0..workers {
       scope.spawn(|| {
-        around(&mut || {
-          loop {
-            let claim = next.fetch_add(1, Ordering::Relaxed);
-            if claim >= items.len() || should_stop() {
-              return;
+        io_ledger::inherit(category, || {
+          around(&mut || {
+            loop {
+              let claim = next.fetch_add(1, Ordering::Relaxed);
+              if claim >= items.len() || should_stop() {
+                return;
+              }
+              let index = claim_order[claim];
+              let result = job(&items[index]);
+              *slots[index].lock().expect("walk slot mutex is not poisoned") = Some(result);
             }
-            let index = claim_order[claim];
-            let result = job(&items[index]);
-            *slots[index].lock().expect("walk slot mutex is not poisoned") = Some(result);
-          }
+          });
         });
       });
     }

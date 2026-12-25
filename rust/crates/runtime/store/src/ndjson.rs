@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use charliebot_core::fsutil::{self, FileBytes};
+use charliebot_core::io_ledger;
 use charliebot_core::text_repr::{self, JsonStyle};
 use memchr::memchr_iter;
 use serde::de::DeserializeSeed;
@@ -91,14 +92,16 @@ pub(crate) fn read_file_compact_sized_until_indexed(
   path: &Path,
   should_stop: &mut impl FnMut() -> bool,
 ) -> StoreResult<(Option<IndexedLines>, u64)> {
-  if should_stop() {
-    return Ok((None, 0));
-  }
-  let map = match open_log_map(path)? {
-    Some(map) => map,
-    None => return Ok((Some((Vec::new(), 0)), 0)),
-  };
-  Ok((indexed_mapped_lines(&map, should_stop), map.len() as u64))
+  io_ledger::measured("chat_log", || {
+    if should_stop() {
+      return Ok((None, 0));
+    }
+    let map = match open_log_map(path)? {
+      Some(map) => map,
+      None => return Ok((Some((Vec::new(), 0)), 0)),
+    };
+    Ok((indexed_mapped_lines(&map, should_stop), map.len() as u64))
+  })
 }
 
 /// Every `\n`-bounded line of `bytes` plus the final fragment, each parsed event paired with its line index,

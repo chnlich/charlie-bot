@@ -18,6 +18,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
+use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 
@@ -160,6 +161,10 @@ impl Store {
 
   /// Reconcile the corpus with the disk. The caller holds the flight.
   fn check_listing(&self) -> StoreResult<()> {
+    io_ledger::measured("session_list_check", || self.check_listing_disk())
+  }
+
+  fn check_listing_disk(&self) -> StoreResult<()> {
     #[cfg(test)]
     self.listing_corpus.checks.fetch_add(1, Ordering::Relaxed);
     let listed = self.list_session_dirs()?;

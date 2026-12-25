@@ -48,6 +48,7 @@ pub mod service_task;
 pub mod session_news;
 pub mod session_path_removal;
 pub mod sidebar;
+pub mod startup_deferral;
 mod startup_stop;
 pub mod startup_timing;
 mod sudo_request_ledger;

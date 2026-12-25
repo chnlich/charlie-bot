@@ -13,6 +13,7 @@
 //! The switch `USE_TREE_INDEX_SINGLE_FLIGHT` turns the foreground sharing off. Each foreground miss then builds on its
 //! own, as before the flight. The background refresh keeps its one-build flight in both states.
 
+use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -158,7 +159,9 @@ impl Store {
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
     let cause = self.tree_rebuild_cause();
     let timer = RebuildTimer::start(&self.tree_index_flight);
-    let Some(built) = build_tree_index_until(self, should_stop)? else {
+    let Some(built) =
+      io_ledger::measured("tree_index_build", || build_tree_index_until(self, should_stop))?
+    else {
       return Ok(None);
     };
     #[cfg(test)]

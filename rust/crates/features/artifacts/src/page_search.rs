@@ -5,8 +5,8 @@
 //! only then asks the store which of the rows that can enter the answer their sessions delivered
 //! ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when their file changes.
 //! A query with words reads them for every page; the list before typing only for its rows. A read-ahead fills both
-//! after the server starts, then runs the list before typing once, so the store holds those sessions' links. Nothing is
-//! stored.
+//! after the first session list, then runs the list before typing once, so the store holds those
+//! sessions' links. Nothing is stored.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
@@ -25,6 +25,7 @@ use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::urlquote::query_value;
+use charliebot_core::io_ledger;
 use charliebot_html::dom::{self, Child, Element};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
@@ -102,7 +103,7 @@ pub(crate) fn routes(features: &Arc<FeatureContext>, search: &Arc<PageSearch>) -
   Router::new().route(PAGE_SEARCH_PATH, get_only(search_pages)).with_state(state)
 }
 
-/// Reads every page's heading and session name once the server is ready, so the first search with words finds them
+/// Reads every page's heading and session name after the first session list, so the first search with words finds them
 /// in memory, then asks for the list before typing, so the first opening finds its sessions' links in the store. It
 /// holds no lock of the search that a search waits on.
 pub(crate) struct ReadAhead(pub(crate) Arc<PageSearch>);
@@ -118,13 +119,24 @@ impl Service for ReadAhead {
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     let search = Arc::clone(&self.0);
-    let store = Arc::clone(&ctx.features.store);
+    let features = Arc::clone(&ctx.features);
     Box::pin(async move {
-      Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
-        if let Err(error) = search.read_ahead(&store) {
+      tokio::spawn(async move {
+        if !features.services.wait_deferred_reads().await {
+          return;
+        }
+        let store = Arc::clone(&features.store);
+        let spawned = Builder::new().name("page-read-ahead".to_owned()).spawn(move || {
+          io_ledger::measured("page_read_ahead", || {
+            if let Err(error) = search.read_ahead(&store) {
+              tracing::warn!(%error, "page_search_read_ahead_failed");
+            }
+          });
+        });
+        if let Err(error) = spawned {
           tracing::warn!(%error, "page_search_read_ahead_failed");
         }
-      })?;
+      });
       Ok(())
     })
   }
@@ -445,6 +457,7 @@ fn in_parallel<T: Sync, R: Send>(
   work: impl Fn(&T) -> io::Result<R> + Sync,
 ) -> io::Result<Vec<R>> {
   let next = AtomicUsize::new(0);
+  let category = io_ledger::current();
   let worker = || {
     let mut done = Vec::new();
     loop {
@@ -454,7 +467,9 @@ fn in_parallel<T: Sync, R: Send>(
     }
   };
   let mut results = std::thread::scope(|scope| {
-    let workers: Vec<_> = (0..items.len().min(threads)).map(|_| scope.spawn(worker)).collect();
+    let workers: Vec<_> = (0..items.len().min(threads))
+      .map(|_| scope.spawn(|| io_ledger::inherit(category, worker)))
+      .collect();
     let mut results = Vec::with_capacity(items.len());
     for worker in workers {
       results.extend(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?);

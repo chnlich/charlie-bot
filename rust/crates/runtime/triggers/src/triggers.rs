@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::env_switch;
+use charliebot_core::io_ledger;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_core::{event_types, text_repr};
@@ -425,7 +426,9 @@ impl TriggerManager {
     let walk_stop = stop.clone();
     let store = Arc::clone(&self.features.store);
     let walk = tokio::task::spawn_blocking(move || {
-      read_session_triggers(&sessions_dir, &walk_stop, &index, &store)
+      io_ledger::measured("trigger_walk", || {
+        read_session_triggers(&sessions_dir, &walk_stop, &index, &store)
+      })
     })
     .await
     .context("trigger recovery walk task failed")?;

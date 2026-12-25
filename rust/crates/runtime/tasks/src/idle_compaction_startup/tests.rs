@@ -233,8 +233,9 @@ async fn start_returns_and_the_background_scan_arms_the_idle_session() {
   };
 
   service.start(context).await.unwrap();
-  // The scan waits for the port: its session list builds the task-tree index.
+  // The scan waits for the port and then for the first session list.
   features.services.open_port();
+  features.services.list_served();
 
   tokio::time::timeout(Duration::from_secs(10), async {
     while !IdleCompaction::shared().has_timer(&meta.id) {

@@ -9,6 +9,7 @@ use charliebot_core::RepoRoot;
 use tokio::sync::watch::{self, Sender};
 
 use crate::child_env::AgentBaseEnvironment;
+use crate::startup_deferral::StartupDeferral;
 use crate::startup_stop::StartupStop;
 use crate::templating::Templating;
 
@@ -30,6 +31,7 @@ pub struct RuntimeServices {
   pub ready_at: OnceLock<Instant>,
   /// Turned on once the listener is bound. Work that may run after the port opens waits for it.
   port_open: Sender<bool>,
+  deferral: StartupDeferral,
 }
 
 impl RuntimeServices {
@@ -42,12 +44,15 @@ impl RuntimeServices {
     startup_stop: StartupStop,
   ) -> Self {
     let port_open = watch::channel(false).0;
-    Self { repo_root, templating, startup_stop, agent_base, ready_at: OnceLock::new(), port_open }
+    let ready_at = OnceLock::new();
+    let deferral = StartupDeferral::new();
+    Self { repo_root, templating, startup_stop, agent_base, ready_at, port_open, deferral }
   }
 
   /// Records that the listener is bound. The boot calls it once, right after the ready instant is
   /// set.
   pub fn open_port(&self) {
+    self.deferral.port_opened();
     self.port_open.send_replace(true);
   }
 
@@ -63,6 +68,33 @@ impl RuntimeServices {
     tokio::select! {
       waited = open.wait_for(|open| *open) => waited.is_ok(),
       () = self.startup_stop.cancelled() => false,
+    }
+  }
+
+  /// Records that a whole session list was served.
+  pub fn list_served(&self) {
+    self.deferral.list_served();
+  }
+
+  /// Waits until the first session list is served, or the bound of [`crate::startup_deferral`] passes. False when a
+  /// stop request arrives first.
+  pub async fn wait_first_list(&self) -> bool {
+    if !self.wait_port_open().await {
+      return false;
+    }
+    tokio::select! {
+      () = self.deferral.first_list_or_bound() => true,
+      () = self.startup_stop.cancelled() => false,
+    }
+  }
+
+  /// Where a background disk read of a server start waits its turn ([`crate::startup_deferral`]). False when a stop
+  /// request arrives first.
+  pub async fn wait_deferred_reads(&self) -> bool {
+    if StartupDeferral::holds_reads() {
+      self.wait_first_list().await
+    } else {
+      self.wait_port_open().await
     }
   }
 }

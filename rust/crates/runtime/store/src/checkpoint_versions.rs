@@ -1,6 +1,6 @@
 //! The fact-checkpoint files that superseded versions left. A release reads only the file its own format version wrote
 //! ([`crate::layout::fact_checkpoint_file_name`]), so the legacy name and each older version's file are dead once this
-//! release serves. The server removes them after its port opens, which is after a switch has stopped the server that
+//! release serves. The server removes them after the first session list, which is after a switch has stopped the server that
 //! wrote them.
 //!
 //! A file of a newer version stays. A release that a switch moves back to reads its own files and leaves a newer
@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::Builder;
 
+use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::layout;
@@ -19,7 +20,7 @@ use crate::{Store, StoreResult};
 /// Start the thread that removes the superseded checkpoint files of `store`'s sessions. It runs once.
 pub fn spawn_remove_superseded(store: Arc<Store>) -> std::io::Result<()> {
   Builder::new().name("checkpoint-versions".to_string()).spawn(move || {
-    match store.remove_superseded_fact_checkpoints() {
+    match io_ledger::measured("checkpoint_versions", || store.remove_superseded_fact_checkpoints()) {
       Ok(removed) => tracing::info!(target: STORE_LOG_TARGET, removed, "superseded_fact_checkpoints_removed"),
       Err(error) => {
         tracing::error!(target: STORE_LOG_TARGET, error = %error, "superseded_fact_checkpoint_cleanup_failed")

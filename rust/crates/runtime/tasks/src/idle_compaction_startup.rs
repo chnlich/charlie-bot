@@ -28,7 +28,7 @@ pub const IDLE_CACHE_WINDOW: Duration = Duration::from_secs(60 * 60);
 /// request, so a log untouched for longer than the window plus this margin predates any request inside the window.
 const CHAT_LOG_SLACK: Duration = Duration::from_secs(5 * 60);
 
-/// The service that arms the idle timers of the sessions a restart found idle, once the server is ready.
+/// The service that arms the idle timers of the sessions a restart found idle, after the first session list.
 pub struct IdleCompactionStartupService {
   runtime: Late<TaskRuntime>,
   /// The background scan that `start` spawned, which `stop` cancels when it is still running.
@@ -67,13 +67,13 @@ impl Service for IdleCompactionStartupService {
     Phase::Ready
   }
 
-  /// The scan runs in the background once the port is open: its session list builds the task-tree
-  /// index, which the port does not wait for. A failed scan leaves the timers unarmed until the
+  /// The scan runs in the background after the first session list (`startup_deferral`): it reads whole
+  /// chat logs. A failed scan leaves the timers unarmed until the
   /// sessions' next rounds; the server keeps starting.
   fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     let runtime = self.runtime.get();
     self.start_scan(async move {
-      if !runtime.features.services.wait_port_open().await {
+      if !runtime.features.services.wait_deferred_reads().await {
         return Ok(());
       }
       arm_startup_timers(&runtime).await

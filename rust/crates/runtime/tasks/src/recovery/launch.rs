@@ -27,6 +27,9 @@ use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
 pub(crate) struct DeferredLaunch {
   pub(crate) session_id: String,
   pub(crate) completed_before: Option<UtcDateTime>,
+  /// The task is closed, every run has ended, and neither its log nor its metadata changed since the last completed
+  /// pass, so its replay dispatches nothing and waits for the first session list (`startup_deferral`).
+  pub(crate) quiet: bool,
   pub(crate) dead_runs: Vec<String>,
 }
 
@@ -71,10 +74,11 @@ async fn scan_recipients(
     })
     .collect();
   let scan_features = Arc::clone(features);
-  let (recipients, scans) = blocking_batch(recipients, Some(costs), stop, move |recipient| {
-    scan_features.store.scan_live_facts(recipient)
-  })
-  .await?;
+  let (recipients, scans) =
+    blocking_batch("recovery_recipient_scan", recipients, Some(costs), stop, move |recipient| {
+      scan_features.store.scan_live_facts(recipient)
+    })
+    .await?;
   let Some(scans) = scans else {
     return Ok(None);
   };
@@ -160,9 +164,14 @@ pub(crate) async fn run(
   let recipient_scan_ms = recipient_started.elapsed().as_millis() as u64;
   let mut history = Vec::new();
   let mut waiting = Vec::new();
+  let mut quiet = Vec::new();
   for launch in ready {
     if stop.is_cancelled() {
       return Ok(counters);
+    }
+    if launch.quiet {
+      quiet.push(launch);
+      continue;
     }
     match has_waiting_work(adapter, &launch.session_id) {
       Ok(true) => waiting.push(launch),
@@ -170,9 +179,23 @@ pub(crate) async fn run(
       Err(error) => record_pass_failure(adapter, &launch.session_id, error, &mut failed_sessions)?,
     }
   }
-  for launch in waiting.into_iter().chain(history) {
+  let mut quiet_wait_ms = 0;
+  let quiet_nodes = quiet.len();
+  let mut ordered: Vec<(DeferredLaunch, bool)> =
+    waiting.into_iter().chain(history).map(|launch| (launch, false)).collect();
+  ordered.extend(quiet.into_iter().enumerate().map(|(index, launch)| (launch, index == 0)));
+  for (launch, first_quiet) in ordered {
     if stop.is_cancelled() {
       return Ok(counters);
+    }
+    if first_quiet && features.services.port_is_open() {
+      // The landing reads held for the launches can dispatch, so they are released before the wait.
+      crate::deferred_landing::release_after_launches(Arc::new(adapter.clone()));
+      let wait_started = Instant::now();
+      if !features.services.wait_deferred_reads().await {
+        return Ok(counters);
+      }
+      quiet_wait_ms = wait_started.elapsed().as_millis() as u64;
     }
     let mut timer = NodePassTimer::start(&features.store, launch.session_id.clone());
     // The walk's reads hold the index's age, so the index it built serves every node of the pass.
@@ -216,6 +239,8 @@ pub(crate) async fn run(
     target: "charliebot_tasks",
     nodes = launch_nodes,
     launch_ms,
+    quiet_nodes,
+    quiet_wait_ms,
     launch_step_ms = %launch_step_ms,
     file_read_scope = "store",
     launch_step_file_reads = %launch_step_file_reads,

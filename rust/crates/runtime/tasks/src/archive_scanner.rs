@@ -192,13 +192,22 @@ async fn scan_loop(runtime: Arc<TaskRuntime>) {
   if !runtime.features.services.wait_port_open().await {
     return;
   }
+  // The held runs that a restart left are dispatch, so they do not wait with the first scan.
+  start_held_runs(&runtime).await;
+  if !runtime.features.services.wait_deferred_reads().await {
+    return;
+  }
   loop {
     if let Err(error) = scan_once(&runtime).await {
       tracing::error!(error = %error, "session_archive_scan_error");
     }
-    if let Err(error) = runtime.adapter.start_held_runs(UtcDateTime::now()).await {
-      tracing::error!(error = %error, "held_run_pass_error");
-    }
+    start_held_runs(&runtime).await;
     tokio::time::sleep(SCAN_INTERVAL).await;
+  }
+}
+
+async fn start_held_runs(runtime: &TaskRuntime) {
+  if let Err(error) = runtime.adapter.start_held_runs(UtcDateTime::now()).await {
+    tracing::error!(error = %error, "held_run_pass_error");
   }
 }

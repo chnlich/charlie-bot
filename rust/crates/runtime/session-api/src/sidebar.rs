@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
+use charliebot_core::io_ledger;
 use charliebot_core::memo::BoundedMemo;
 use charliebot_core::parallel_walk;
 use charliebot_core::timefmt;
@@ -183,7 +184,9 @@ pub(crate) fn resolve_sidebar_state(
   let bytes_before = store.history_work().file_read_bytes;
   let probes_started = Instant::now();
   let timed_probes = spread_across_threads(&selected, |session_id| {
-    sidebar_probe::probe_row(store, registry, session_id, &signatures[session_id])
+    io_ledger::measured("sidebar_probe", || {
+      sidebar_probe::probe_row(store, registry, session_id, &signatures[session_id])
+    })
   });
   let probes_wall = probes_started.elapsed();
   let probe_max = timed_probes.iter().map(|row| row.wall).max();

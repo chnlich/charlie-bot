@@ -403,6 +403,7 @@ async fn list_active(
   // The open session the first screen keeps visible, whatever its rank in the list. A page names it so the reader's
   // own row stays painted after a filter switch.
   let active = query.get("active").map(str::to_string);
+  let services = Arc::clone(&features);
   let response = blocking_store_logged(&uri, move || {
     // The sidebar corpus is already filtered to the rows the Workspace lists, and it is kept until the corpus, the
     // subtree roots or the overlays move.
@@ -423,7 +424,11 @@ async fn list_active(
     })
   })
   .await;
-  response.unwrap_or_else(store_error)
+  let response = response.unwrap_or_else(store_error);
+  if !response.status().is_server_error() {
+    services.services.list_served();
+  }
+  response
 }
 
 pub(crate) async fn list_archived(

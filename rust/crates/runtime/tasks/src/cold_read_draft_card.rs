@@ -3,15 +3,19 @@
 //! The body is read by the probe a web reply uses, with the reply questions that `cold_read_draft` names. The server
 //! answers whether a submission still reads (the web reply's `draft_rounds`). A held body prints its findings and
 //! registers nothing: the command exits 3, the code a held reply exits with. The third submission registers the body.
+//!
+//! The platform's command names who receives the draft. With recipients, the read also asks whether the text greets a
+//! person who is not one of them. When the command cannot name them, it prints a warning and reads the draft without
+//! that question. A draft for no particular people gets no recipients and no warning.
 
-use charliebot_agents::cli_host::LazyHost;
+use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::{client, draft as draft_register, resolve};
 use charliebot_core::config::CallClass;
 use serde_json::{Value, json};
 
 use crate::cold_read;
-use crate::cold_read_draft::{self, DRAFT_UNREAD_PATH};
+use crate::cold_read_draft::{self, DRAFT_UNREAD_PATH, Recipient};
 use crate::cold_read_probe::{read_probe, text_probe_prompt};
 use crate::page_read::COLD_READ_CHECK_PATH;
 
@@ -31,8 +35,9 @@ pub(crate) struct DraftReading {
 }
 
 /// Registers a draft card after its cold read. `platform` names the draft platform, and `target` and `body` are the
-/// validated target and the body. `answers` names the message an auto-reply body answers. A held body prints its
-/// findings and exits 3 without registering.
+/// validated target and the body. `answers` names the message an auto-reply body answers. `recipients` gives the people
+/// who receive the body, empty when the target is not people; it runs only when the body is read. A held body prints
+/// its findings and exits 3 without registering.
 pub fn register_draft(
   lazy_host: &LazyHost,
   platform: &str,
@@ -40,12 +45,13 @@ pub fn register_draft(
   body: String,
   replaces: Option<&str>,
   answers: Option<&str>,
+  recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
   let read_needed = read_needed(&session_id, &body)?;
   let held = verdict(
     read_needed,
-    || read_draft(lazy_host, &body),
+    || read_draft(lazy_host, &body, recipients),
     |reading| record_held(&session_id, &body, reading),
   )?;
   if let Some(findings) = held {
@@ -89,25 +95,29 @@ pub(crate) fn verdict(
   Ok(Some(reading.findings))
 }
 
-/// One probe read of the draft body, with the questions the draft reuses.
-fn read_draft(lazy_host: &LazyHost, body: &str) -> Result<DraftReading, CliExit> {
+/// One probe read of the draft body, with the questions the draft reuses and, with recipients, the recipient question.
+fn read_draft(
+  lazy_host: &LazyHost,
+  body: &str,
+  recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
+) -> Result<DraftReading, CliExit> {
   let host = lazy_host.get().map_err(anyhow_exit)?;
   let checkout = host.repo_root.clone();
+  let recipients = recipients(host).unwrap_or_else(|error| {
+    eprintln!("Warning: the recipient was not checked: {error:#}");
+    Vec::new()
+  });
+  let asked = !recipients.is_empty();
+  let parse = |answer: &str| cold_read_draft::draft_findings(answer, asked);
   let (system_prompt, questions) =
-    cold_read_draft::draft_prompt_pair(&checkout).map_err(anyhow_exit)?;
+    cold_read_draft::draft_prompt_pair(&checkout, &recipients).map_err(anyhow_exit)?;
   let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
-  let probe = read_probe(
-    host,
-    CallClass::ColdRead,
-    &probe_prompt,
-    &system_prompt,
-    cold_read_draft::draft_findings,
-  )
-  .map_err(anyhow_exit)?;
+  let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, parse)
+    .map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
     return Err(CliExit::error(no_backend_message(&probe.attempts)));
   };
-  let findings = cold_read_draft::draft_findings(&answer).map_err(anyhow_exit)?;
+  let findings = parse(&answer).map_err(anyhow_exit)?;
   Ok(DraftReading { backend, answer, findings })
 }
 
@@ -142,7 +152,7 @@ mod tests {
   use super::*;
 
   fn reading(answer: &str) -> Result<DraftReading, CliExit> {
-    let findings = cold_read_draft::draft_findings(answer).map_err(anyhow_exit)?;
+    let findings = cold_read_draft::draft_findings(answer, false).map_err(anyhow_exit)?;
     Ok(DraftReading { backend: "probe".to_string(), answer: answer.to_string(), findings })
   }
 
@@ -169,7 +179,10 @@ mod tests {
   fn a_probe_finding_on_question_two_holds_the_draft_too() {
     let answer = "(2) 开关未解释。\n(6) none";
 
-    assert_eq!(cold_read_draft::draft_findings(answer).unwrap(), vec!["开关未解释。".to_string()]);
+    assert_eq!(
+      cold_read_draft::draft_findings(answer, false).unwrap(),
+      vec!["开关未解释。".to_string()]
+    );
     assert_eq!(
       verdict(true, || reading(answer), |_| Ok(())).unwrap(),
       Some(vec!["开关未解释。".to_string()])
@@ -198,9 +211,9 @@ mod tests {
   #[test]
   fn the_probe_answers_only_the_draft_questions() {
     // Question (1) names codes and question (3) asks for decision facts; neither is a draft question.
-    assert!(cold_read_draft::draft_findings("(2) none\n(6) none").unwrap().is_empty());
+    assert!(cold_read_draft::draft_findings("(2) none\n(6) none", false).unwrap().is_empty());
     assert!(
-      cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none")
+      cold_read_draft::draft_findings("(1) CODES: a6799847a\n(2) none\n(6) none", false)
         .unwrap()
         .is_empty()
     );

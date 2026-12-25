@@ -8,7 +8,9 @@
 //! process, sends one request and prints the response body. `download` reads one Slack
 //! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
 //! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
-//! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. A
+//! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. For a
+//! target that is people (`--users`, or a direct message's channel id), the command reads the recipients' names
+//! (`draft_recipients`), and the cold read also holds a body that greets someone else. A
 //! body starting with `[AI auto reply]` names the message it answers with `--answers` and is sent after registration,
 //! unless the operator has posted in that conversation since that message; then the card waits for the operator's
 //! click. Other bodies wait for the click. The server sends the body from the operator's own account.
@@ -41,6 +43,7 @@ use crate::platforms::slack::config as slack_config;
 use crate::platforms::slack::dm_post_guard;
 use crate::platforms::slack::download;
 use crate::platforms::slack::draft_answers::answers_of;
+use crate::platforms::slack::draft_recipients;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::post_mention;
 use crate::platforms::slack::slack_client::USER;
@@ -170,6 +173,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
   let answers = answers_of(args.answers.as_deref(), &body)?;
+  let people = target.clone();
   cold_read_draft_card::register_draft(
     host,
     slack_config::NAME,
@@ -177,6 +181,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
     body,
     args.replaces.as_deref(),
     answers.as_deref(),
+    |host| draft_recipients::recipients(host, &people),
   )
 }
 

@@ -1,6 +1,7 @@
 //! How a Slack draft's card shows it: the target as a person names it, and the body's mention, channel and link tokens
 //! as Slack will show them. Names are read with the operator's token when the card is read. A name that cannot be read
-//! stays as its raw id or token, and the sent bytes are always the registered body.
+//! stays as its raw id or token, and the sent bytes are always the registered body. `draft_recipients` reads a draft's
+//! recipients through the same `NameReader`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -31,8 +32,20 @@ impl NameReader {
     Self { http, api_base, token }
   }
 
+  /// The names `users.info` gives for one user, the display name before the real name and no empty one, or `None`
+  /// when the read fails.
+  pub(crate) async fn user_names(&self, id: &str) -> Option<Vec<String>> {
+    let payload = self.read(USERS_INFO, &[(USER, id)]).await?;
+    let names = ["/user/profile/display_name", "/user/profile/real_name"]
+      .iter()
+      .filter_map(|pointer| payload.pointer(pointer).and_then(Value::as_str))
+      .filter(|name| !name.is_empty())
+      .map(str::to_string);
+    Some(names.collect())
+  }
+
   /// The payload of an `ok` answer to one read, else `None` with the failure logged.
-  async fn read(&self, method: &str, query: &[(&str, &str)]) -> Option<Value> {
+  pub(crate) async fn read(&self, method: &str, query: &[(&str, &str)]) -> Option<Value> {
     let mut url = Url::parse(&format!("{}{method}", self.api_base)).ok()?;
     url.query_pairs_mut().extend_pairs(query);
     let response = async {
@@ -107,14 +120,7 @@ impl Names {
     if let Some(name) = self.users.get(id) {
       return name.clone();
     }
-    let payload = self.reader.read(USERS_INFO, &[(USER, id)]).await;
-    let name = payload.as_ref().and_then(|payload| {
-      ["/user/profile/display_name", "/user/profile/real_name"]
-        .iter()
-        .filter_map(|pointer| payload.pointer(pointer).and_then(Value::as_str))
-        .find(|name| !name.is_empty())
-        .map(str::to_string)
-    });
+    let name = self.reader.user_names(id).await.and_then(|names| names.into_iter().next());
     self.users.insert(id.to_string(), name.clone());
     name
   }

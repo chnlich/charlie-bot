@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
   GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, output_within,
+  tracked_diff_args,
 };
 use charliebot_core::paths::{PYCACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
@@ -203,7 +204,7 @@ pub(crate) fn main_checkout(repo: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn tracked_diff(path: &Path) -> Result<Vec<u8>> {
-  git_output(path, &["diff", "--binary", "HEAD"], None)
+  git_output(path, &tracked_diff_args(), None)
 }
 
 fn git_output(path: &Path, arguments: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>> {

@@ -1,6 +1,7 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
 //! streams a caller reads, the command for a run that no inherited environment redirects, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
-//! of the object-existence probe, of the merge-base queries and of the worktree add, remove and prune commands, the
+//! of the object-existence probe, of the merge-base queries, of the tracked-change diff an archive keeps and of the
+//! worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
 //! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
@@ -339,6 +340,12 @@ pub fn worktree_remove_forced_args(path: &str) -> [&str; 4] {
 /// The arguments that drop the records of worktrees whose directories are gone: `git worktree prune`.
 pub fn worktree_prune_args() -> [&'static str; 2] {
   ["worktree", "prune"]
+}
+
+/// The arguments of the diff an archive keeps of a checkout's tracked changes: `git diff --binary HEAD`. The diff
+/// covers staged and unstaged changes and embeds binary content, so `git apply` restores both.
+pub fn tracked_diff_args() -> [&'static str; 3] {
+  ["diff", "--binary", "HEAD"]
 }
 
 #[cfg(test)]

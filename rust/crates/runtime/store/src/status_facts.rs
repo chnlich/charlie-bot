@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
-use crate::lock::lock;
 use crate::log_prefix::ArchiveMark;
 use crate::task_tree_state::{LatestClose, NodeFacts, NodeFactsKey};
 use crate::waiting_clicks::ClickRecord;
@@ -108,18 +107,17 @@ impl Store {
   /// that holds exactly the events of that history.
   fn status_capture(&self, session_id: &str) -> StoreResult<StatusCapture> {
     // A load in progress holds the lock and has published the identity this capture would read after waiting.
-    let loading = self.loading_marks.of(session_id);
     let cache_entry = self.events_cache_entry(session_id);
-    let cache = loading.is_none().then(|| lock(&cache_entry, "session event cache mutex"));
-    let identity = match loading {
-      Some(identity) => Some(identity),
-      None => FileIdentity::read(&self.chat_events_path(session_id))?,
+    let cache = self.loading_marks.lock_unless_loading(session_id, &cache_entry);
+    let identity = match &cache {
+      Err(loading) => Some(*loading),
+      Ok(_) => FileIdentity::read(&self.chat_events_path(session_id))?,
     };
     let archived = self.read_archive_offset(session_id)?;
     let archive_marks = (archived > 0).then(|| self.archive_marks(session_id)).transpose()?;
     let history = match &cache {
-      Some(cache) => LiveHistory::under_cache_lock(cache, identity),
-      None => LiveHistory::Cold(identity),
+      Ok(cache) => LiveHistory::under_cache_lock(cache, identity),
+      Err(_) => LiveHistory::Cold(identity),
     };
     Ok(StatusCapture { history, identity, archived, archive_marks })
   }
@@ -302,11 +300,13 @@ mod tests {
   use std::future::Future;
   use std::sync::Arc;
   use std::task::{Context, Poll, Waker};
+  use std::time::Duration;
 
   use charliebot_core::fsutil;
   use serde_json::{Value, json};
 
   use super::STATUS_READ_PAUSE;
+  use crate::event_types::FileIdentity;
   use crate::fact_checkpoint::FactCheckpoint;
   use crate::fact_scan::checkpoint_line;
   use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -534,6 +534,58 @@ mod tests {
       "open",
       "failed",
     );
+  }
+
+  /// A status read that queued for the session lock before a load published its mark answers from the mark, while the
+  /// load still holds the lock.
+  #[tokio::test]
+  async fn a_queued_status_read_does_not_wait_for_a_load_that_publishes_after_it() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "status-read-queued", None, TaskProfile::Manager).await;
+    let identity = FileIdentity::read(&store.chat_events_path(&node.id)).unwrap();
+    let entry = store.events_cache_entry(&node.id);
+
+    std::thread::scope(|scope| {
+      let held = entry.lock().unwrap();
+      let (answer, answered) = std::sync::mpsc::channel();
+      let (reading, id) = (&store, &node.id);
+      scope.spawn(move || answer.send(reading.status_task_state(id).unwrap()).unwrap());
+      // The read finds no mark and waits for the lock.
+      assert!(answered.recv_timeout(Duration::from_millis(50)).is_err());
+      let mark = store.loading_marks.publish(&node.id, identity);
+      let state = answered.recv_timeout(Duration::from_secs(10));
+      drop(mark);
+      drop(held);
+      assert_eq!(state.unwrap(), "open");
+    });
+  }
+
+  /// A status read that waits for the session lock on a runtime worker hands the worker's other tasks on.
+  #[test]
+  fn a_queued_status_read_leaves_the_runtime_worker_free() {
+    let runtime =
+      tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    let node =
+      runtime.block_on(create_node(&store, "status-read-worker", None, TaskProfile::Manager));
+    let entry = store.events_cache_entry(&node.id);
+    let held = entry.lock().unwrap();
+
+    let (started, reading) = std::sync::mpsc::channel();
+    let reader = Arc::clone(&store);
+    let read = runtime.spawn(async move {
+      started.send(()).unwrap();
+      reader.status_task_state(&node.id).unwrap()
+    });
+    reading.recv().unwrap();
+    let (ran, other) = std::sync::mpsc::channel();
+    runtime.spawn(async move { ran.send(()).unwrap() });
+    let other = other.recv_timeout(Duration::from_secs(10));
+    drop(held);
+    assert!(other.is_ok(), "the waiting read held the only runtime worker");
+    assert_eq!(runtime.block_on(read).unwrap(), "open");
   }
 
   /// An archived session holds the same rule. Its warm read folds the archive and the live prefix it captured, and the

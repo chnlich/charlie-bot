@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::http::StatusCode;
 use charliebot_compat::extract::{EXTRA_FORBIDDEN, FIELD_REQUIRED};
@@ -1111,19 +1112,21 @@ pub async fn read_status(
   // The exact click fold is needed only when the session stores waiting items; see has_unanswered_waiting above.
   let own_has_waiting = stored.as_ref().is_some_and(|status| !status.waiting.is_empty());
   let metadata_archived = meta.status == SessionStatus::Archived;
-  let (tree, own_task_state, own_clicked, archived) = tree_read_reply(&features.store, {
+  let (tree, own_task_state, own_clicked, archived, walked) = tree_read_reply(&features.store, {
     let session_id = session_id.to_string();
     move |store| {
       let tree = read_status_tree(store, &session_id)?;
+      let walked = Instant::now();
       let own_task_state = store.status_task_state(&session_id)?;
       let own_clicked =
         if own_has_waiting { store.status_clicked(&session_id)? } else { Vec::new() };
       let archived =
         archived::payload(store, &session_id, metadata_archived, tree.closed.as_ref())?;
-      Ok((tree, own_task_state, own_clicked, archived))
+      Ok((tree, own_task_state, own_clicked, archived, walked))
     }
   })
   .await?;
+  timing.lap_at("tree_walk", walked);
   timing.lap("tree");
   let mut holders = HashSet::from([session_id.to_string()]);
   holders.extend(tree.open.iter().cloned());

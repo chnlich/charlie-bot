@@ -21,7 +21,11 @@ impl ReadTiming {
 
   /// Records the time since the previous lap under `name`.
   pub(crate) fn lap(&mut self, name: &'static str) {
-    let now = Instant::now();
+    self.lap_at(name, Instant::now());
+  }
+
+  /// Records the time from the previous lap to `now` under `name`, for a lap that ended inside blocking work.
+  pub(crate) fn lap_at(&mut self, name: &'static str, now: Instant) {
     self.laps.push((name, now.duration_since(self.last).as_millis()));
     self.last = now;
   }

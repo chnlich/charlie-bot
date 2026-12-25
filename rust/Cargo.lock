@@ -510,6 +510,7 @@ dependencies = [
  "anyhow",
  "charliebot-core",
  "charliebot-services",
+ "charliebot-web-paths",
  "ignore",
  "proc-macro2",
  "quote",
@@ -630,6 +631,7 @@ dependencies = [
  "charliebot-triggers",
  "charliebot-usage-page",
  "charliebot-voice",
+ "charliebot-web-paths",
  "charliebot-web-reply",
  "charliebot-wiring",
  "chrono",
@@ -1193,6 +1195,7 @@ dependencies = [
  "charliebot-core",
  "charliebot-html",
  "charliebot-store",
+ "charliebot-web-paths",
  "futures-util",
  "ignore",
  "libc",
@@ -1370,6 +1373,7 @@ dependencies = [
  "charliebot-tasks",
  "charliebot-user-text-checks",
  "charliebot-voice",
+ "charliebot-web-paths",
  "charliebot-web-reply",
  "flate2",
  "futures-util",
@@ -1564,6 +1568,18 @@ dependencies = [
  "tower",
  "tracing",
  "unsafe-libopus",
+]
+
+[[package]]
+name = "charliebot-web-paths"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "syn 2.0.119",
+ "tempfile",
 ]
 
 [[package]]

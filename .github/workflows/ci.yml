@@ -20,6 +20,8 @@ on:
       - main
   workflow_dispatch:
 
+# The repository's build caches share GitHub's 10 GB limit, and GitHub drops the oldest entries past it. Only a run on
+# main stores a cargo cache (`save-if`); pull requests and runs on other branches restore main's.
 jobs:
   frontend-test:
     if: github.event.action != 'closed'
@@ -96,6 +98,7 @@ jobs:
         with:
           workspaces: rust
           key: frontend-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Write the served inline scripts
         working-directory: rust
@@ -291,6 +294,7 @@ jobs:
         with:
           workspaces: rust
           key: release-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # No tests build here. A `cargo test` in the same target directory relinks this binary with the
       # dev-dependency features unified in.
@@ -359,6 +363,7 @@ jobs:
         with:
           workspaces: rust
           shared-key: rust-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # nextest runs each test in its own process and writes a JUnit report with a per-test `time`
       # attribute; `cargo test` cannot report per-test times on stable Rust. Pinned to one version,
@@ -524,6 +529,7 @@ jobs:
         with:
           workspaces: rust
           key: rust-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         working-directory: rust

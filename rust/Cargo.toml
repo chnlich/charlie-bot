@@ -4,6 +4,7 @@ members = [
     "crates/backends/all",
     "crates/runtime/agents",
     "crates/infra/core",
+    "crates/infra/web_paths",
     "crates/infra/shell-harness",
     "crates/infra/compat",
     "crates/infra/cli-common",
@@ -196,6 +197,7 @@ charliebot-user-text-checks = { path = "crates/runtime/user_text_checks" }
 charliebot-voice = { path = "crates/features/voice" }
 charliebot-web-reply = { path = "crates/features/web_reply" }
 charliebot-web-search = { path = "crates/features/web_search" }
+charliebot-web-paths = { path = "crates/infra/web_paths" }
 
 # Line tables keep backtrace file and line numbers; full debug info bloats each test binary to ~400 MB.
 [profile.dev]

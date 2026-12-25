@@ -3009,6 +3009,11 @@ fn owner_failures(
   failures
 }
 
+/// The crate that the `screenshots-status` workflow builds alone, cold, and the owned names it spells itself: it
+/// depends on no workspace crate, so it cannot import them from their owners.
+const STANDALONE_SPELLINGS: (&str, [&str; 3]) =
+  ("infra/web_paths", ["git", "merge-base", "prompts"]);
+
 fn owner_row_failures(
   sites: &[Site],
   rows: &[OwnerRow],
@@ -3016,8 +3021,14 @@ fn owner_row_failures(
 ) -> Vec<String> {
   let mut failures = Vec::new();
   for row in rows {
-    let outside: Vec<&Site> =
-      sites.iter().filter(|site| site.krate != row.owner && name_matches(site, row.name)).collect();
+    let (standalone, spelled) = STANDALONE_SPELLINGS;
+    let outside: Vec<&Site> = sites
+      .iter()
+      .filter(|site| {
+        site.krate != row.owner && !(site.krate == standalone && spelled.contains(&row.name))
+      })
+      .filter(|site| name_matches(site, row.name))
+      .collect();
     if !outside.is_empty() {
       let heading = format!("{}: owner {}; spelled outside it at:", row.name, row.owner);
       failures.push(site_failure(&heading, &outside, row.hint));

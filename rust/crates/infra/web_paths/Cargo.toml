@@ -1,0 +1,18 @@
+# The `screenshots-status` workflow builds this crate alone, cold, from the base commit of a change, and that build keeps
+# the job under a minute. A dependency added here is paid on every run of the job.
+[package]
+name = "charliebot-web-paths"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+regex.workspace = true
+tempfile.workspace = true

@@ -25,6 +25,9 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_services::backend::ReviewImageReads;
 use charliebot_tasks::land::LandingRecord;
 use charliebot_tasks::web_screenshots::{self, ViewLine, WebPagePath};
+use charliebot_web_paths::{
+  parse_changed_paths, print_protected, print_undecided, print_web_change,
+};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use tokio::runtime::{Builder, Runtime};
@@ -162,8 +165,7 @@ fn check(options: CheckOptions) -> Result<(), CliExit> {
   std::io::stdin().read_to_string(&mut input).map_err(|error| {
     CliExit::error(format!("cannot read the changed paths from stdin: {error}"))
   })?;
-  let changed: Vec<String> =
-    input.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+  let changed = parse_changed_paths(&input);
   if changed.is_empty() {
     return Err(CliExit::error(
       "the changed paths on stdin are empty; pipe in the change's changed paths, one per line, so the check classifies \
@@ -179,26 +181,13 @@ fn check(options: CheckOptions) -> Result<(), CliExit> {
   let base = options.base.as_deref();
   let pages =
     runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
-  for page in &pages {
-    if let Some(reason) = &page.undecided {
-      eprintln!("{} counts as a web page change: {reason}", page.path);
-    }
-  }
+  print_undecided(&pages);
   if let Some(landing) = &options.landing {
     return check_landing(&runtime, &worktree, base, &options.head, &pages, landing);
   }
   match &options.dir {
     None => classify(&runtime, &worktree, &options, &changed, &pages),
     Some(dir) => check_round(&runtime, dir, &options, &worktree, &pages),
-  }
-}
-
-/// Prints the web page line of a change that alters a web page. An exempt change also prints the logging-only line, which
-/// says that it needs no screenshots and no View line; the scripts that merge a change read that line.
-fn print_web_change(pages: &[WebPagePath], exempt: bool) {
-  println!("web page change: {} path(s)", pages.len());
-  if exempt {
-    println!("logging-only web page change: {} path(s), which needs no screenshots", pages.len());
   }
 }
 
@@ -223,12 +212,7 @@ fn classify(
   if !pages.is_empty() {
     print_web_change(pages, exempt);
   }
-  let protected = web_screenshots::protected::protected_paths(changed);
-  if !protected.is_empty() {
-    println!("protected path: {} path(s)", protected.len());
-    for path in &protected {
-      println!("{path}");
-    }
+  if print_protected(changed) {
     return Err(CliExit::contract(
       json!({"error": "the changed paths include protected files, which reach main only through `charliebot land` or \
                        `dev/improve/github-post.sh pr-merge`"}),

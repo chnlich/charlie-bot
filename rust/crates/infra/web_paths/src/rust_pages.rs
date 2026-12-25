@@ -3,8 +3,8 @@
 //! and the rows, USD figures and dates that the /token-usage page renders.
 //!
 //! `PAGE_SOURCES` is the classifier's list. Its HTML assets count as web page changes by their path
-//! (`web_screenshots::is_web_page_path`). A listed Rust file counts by its served code (`alters_served_code`, decided
-//! in `change_gate`), so an edit confined to its test code needs no screenshots. A listed Rust file counts for each
+//! (`is_web_page_path`). A listed Rust file counts by its served code (`alters_served_code`, decided
+//! by `web_page_paths`), so an edit confined to its test code needs no screenshots. A listed Rust file counts for each
 //! change to its non-test code, refactors included: the text cannot tell a refactor from a change of served output.
 //! The harness check, in the test module at the end of this file, keeps the markup sources complete. It scans the Rust
 //! tree, and each `.html` file under `rust/`, outside test code, for the page markers it names, and it fails on each
@@ -16,7 +16,7 @@
 //! served-form strip of a page's markup (`without_comments(`). A helper that builds no markup of its own is not a page
 //! source.
 
-use charliebot_backend_check::test_lines::test_gated_lines;
+use crate::test_lines::test_gated_lines;
 
 /// The Rust sources and HTML assets that build a page or a page fragment a browser receives, and the Rust sources whose
 /// output a page renders, by path from the repository root.

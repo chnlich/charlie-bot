@@ -1,7 +1,7 @@
 //! The test-gated lines of a Rust file: the line ranges that `rust_scan` leaves out as test code. A build without tests
 //! compiles none of their lines, so a change inside these ranges alters no production build.
 //!
-//! The gates are `rust_scan`'s: an item, an impl or trait item, a `let` statement or a statement macro whose attributes
+//! The gates are those of the backend check's `rust_scan`: an item, an impl or trait item, a `let` statement or a statement macro whose attributes
 //! mark it test code (`is_test_gated`). A gated node's range runs from its first token, its outer attributes included,
 //! to its last token. A node inside a gated node adds no range of its own. A macro body is not parsed as items, so a
 //! test item written inside one adds no range: its lines count as production code.
@@ -11,9 +11,7 @@ use std::ops::RangeInclusive;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::visit::{self, Visit};
-use syn::{ImplItem, Item, Local, StmtMacro, TraitItem};
-
-use crate::rust_scan::{impl_item_attrs, is_test_gated, item_attrs, trait_item_attrs};
+use syn::{Attribute, ImplItem, Item, Local, Meta, StmtMacro, TraitItem};
 
 /// The test-gated line ranges of `source`, in source order. A source that does not parse is an error: its test code
 /// cannot be read.
@@ -96,6 +94,57 @@ fn end_line(tree: &TokenTree) -> usize {
   match tree {
     TokenTree::Group(group) => group.span_close().end().line,
     other => other.span().end().line,
+  }
+}
+
+/// Whether attributes mark an item as test code: `#[test]`, or `#[cfg(test)]` exactly. A `cfg(not(test))` is production.
+pub fn is_test_gated(attrs: &[Attribute]) -> bool {
+  attrs.iter().any(|attr| match &attr.meta {
+    Meta::Path(path) => path.is_ident("test"),
+    Meta::List(list) => list.path.is_ident("cfg") && list.tokens.to_string() == "test",
+    Meta::NameValue(_) => false,
+  })
+}
+
+pub fn item_attrs(item: &Item) -> &[Attribute] {
+  match item {
+    Item::Const(item) => &item.attrs,
+    Item::Enum(item) => &item.attrs,
+    Item::ExternCrate(item) => &item.attrs,
+    Item::Fn(item) => &item.attrs,
+    Item::ForeignMod(item) => &item.attrs,
+    Item::Impl(item) => &item.attrs,
+    Item::Macro(item) => &item.attrs,
+    Item::Mod(item) => &item.attrs,
+    Item::Static(item) => &item.attrs,
+    Item::Struct(item) => &item.attrs,
+    Item::Trait(item) => &item.attrs,
+    Item::TraitAlias(item) => &item.attrs,
+    Item::Type(item) => &item.attrs,
+    Item::Union(item) => &item.attrs,
+    Item::Use(item) => &item.attrs,
+    // A verbatim item keeps no attributes apart from its tokens, and syn adds variants over time.
+    _ => &[],
+  }
+}
+
+pub fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+  match item {
+    ImplItem::Const(item) => &item.attrs,
+    ImplItem::Fn(item) => &item.attrs,
+    ImplItem::Macro(item) => &item.attrs,
+    ImplItem::Type(item) => &item.attrs,
+    _ => &[],
+  }
+}
+
+pub fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+  match item {
+    TraitItem::Const(item) => &item.attrs,
+    TraitItem::Fn(item) => &item.attrs,
+    TraitItem::Macro(item) => &item.attrs,
+    TraitItem::Type(item) => &item.attrs,
+    _ => &[],
   }
 }
 

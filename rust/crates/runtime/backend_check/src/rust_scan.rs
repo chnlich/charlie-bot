@@ -14,9 +14,13 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
   Attribute, Expr, ExprArray, ExprCall, ExprClosure, ExprLit, ExprMethodCall, FieldValue, ImplItem,
-  ImplItemConst, Item, ItemConst, ItemStatic, Lit, LitStr, Local, Macro, Member, Meta, Stmt,
-  StmtMacro, Token, TraitItem,
+  ImplItemConst, Item, ItemConst, ItemStatic, Lit, LitStr, Local, Macro, Member, Stmt, StmtMacro,
+  Token, TraitItem,
 };
+
+use charliebot_web_paths::test_lines::{impl_item_attrs, item_attrs, trait_item_attrs};
+
+pub use charliebot_web_paths::test_lines::is_test_gated;
 
 use crate::rules::{self, CALL_MARKERS, Class, FIXED_COMMANDS, Found, fixed_command};
 use crate::text_scan;
@@ -338,57 +342,6 @@ fn is_path(func: &Expr, segments: &[&str]) -> bool {
     path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
   names.len() >= segments.len()
     && names.iter().rev().zip(segments.iter().rev()).all(|(name, want)| name == want)
-}
-
-/// Whether attributes mark an item as test code: `#[test]`, or `#[cfg(test)]` exactly. A `cfg(not(test))` is production.
-pub fn is_test_gated(attrs: &[Attribute]) -> bool {
-  attrs.iter().any(|attr| match &attr.meta {
-    Meta::Path(path) => path.is_ident("test"),
-    Meta::List(list) => list.path.is_ident("cfg") && list.tokens.to_string() == "test",
-    Meta::NameValue(_) => false,
-  })
-}
-
-pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
-  match item {
-    Item::Const(item) => &item.attrs,
-    Item::Enum(item) => &item.attrs,
-    Item::ExternCrate(item) => &item.attrs,
-    Item::Fn(item) => &item.attrs,
-    Item::ForeignMod(item) => &item.attrs,
-    Item::Impl(item) => &item.attrs,
-    Item::Macro(item) => &item.attrs,
-    Item::Mod(item) => &item.attrs,
-    Item::Static(item) => &item.attrs,
-    Item::Struct(item) => &item.attrs,
-    Item::Trait(item) => &item.attrs,
-    Item::TraitAlias(item) => &item.attrs,
-    Item::Type(item) => &item.attrs,
-    Item::Union(item) => &item.attrs,
-    Item::Use(item) => &item.attrs,
-    // A verbatim item keeps no attributes apart from its tokens, and syn adds variants over time.
-    _ => &[],
-  }
-}
-
-pub(crate) fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
-  match item {
-    ImplItem::Const(item) => &item.attrs,
-    ImplItem::Fn(item) => &item.attrs,
-    ImplItem::Macro(item) => &item.attrs,
-    ImplItem::Type(item) => &item.attrs,
-    _ => &[],
-  }
-}
-
-pub(crate) fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
-  match item {
-    TraitItem::Const(item) => &item.attrs,
-    TraitItem::Fn(item) => &item.attrs,
-    TraitItem::Macro(item) => &item.attrs,
-    TraitItem::Type(item) => &item.attrs,
-    _ => &[],
-  }
 }
 
 #[cfg(test)]

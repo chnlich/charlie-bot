@@ -7,9 +7,11 @@
 #
 # GitHub blocks pull_request_target on public repositories, so that trigger never starts this job. GitHub runs the
 # pull request's own copy of this file, so a pull request that edits it can post its own status and request other token
-# scopes. The changed paths are classified by the CLI built from the base commit: the job checks out the base commit
-# (the pull request's base, or main before the push), builds the CLI there, and classifies the changed paths with that
-# build. A fork pull request gets a read-only token and no status.
+# scopes. The changed paths are classified by code of the base commit: the job checks out the base commit (the pull
+# request's base, or main before the push), builds `charliebot-web-paths` there, and classifies the changed paths with
+# that binary. The crate holds the decision of `charliebot screenshots check` and builds cold in under a minute, so the
+# job stores and restores no cache, and no run can hand another run a binary. A fork pull request gets a read-only token
+# and no status.
 name: screenshots-status
 
 # Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
@@ -53,9 +55,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.0
 
-      - name: Build the CLI from the base commit
+      # A base commit older than `charliebot-web-paths` holds the decision in the CLI only.
+      - name: Build the classifier from the base commit
         working-directory: rust
-        run: cargo build --locked -p charliebot-cli
+        run: |
+          if [[ -f crates/infra/web_paths/Cargo.toml ]]; then
+            cargo build --locked -p charliebot-web-paths
+            echo "CLASSIFY=rust/target/debug/charliebot-web-paths" >> "$GITHUB_ENV"
+          else
+            cargo build --locked -p charliebot-cli
+            echo "CLASSIFY=rust/target/debug/charliebot screenshots check" >> "$GITHUB_ENV"
+          fi
 
       - name: Classify the changed paths and write or require the status
         env:
@@ -83,11 +93,11 @@ jobs:
             git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" | xargs -0 -r printf '%s\n' > changed.txt
           fi
           set +e
-          rust/target/debug/charliebot screenshots check --base "$BASE_SHA" --head "$HEAD_SHA" < changed.txt > classify.out
+          $CLASSIFY --base "$BASE_SHA" --head "$HEAD_SHA" < changed.txt > classify.out
           status=$?
           set -e
           cat classify.out
-          # A protected file exits 3; a web page change exits 1 and names itself, since this call passes no --dir.
+          # A protected file exits 3; a web page change exits 1 and names itself.
           routed=0
           if (( status == 3 )) || grep -q '^web page change: ' classify.out; then
             routed=1

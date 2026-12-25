@@ -14,7 +14,6 @@ pub mod exemptions;
 pub mod gate;
 pub mod rules;
 pub mod rust_scan;
-pub mod test_lines;
 pub mod text_scan;
 pub mod vocabulary;
 

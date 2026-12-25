@@ -686,4 +686,56 @@ mod tests {
     wait_until("the background build to finish", || !store.tree_index_flight.in_flight());
     ticker.abort();
   }
+
+  /// Run one async store call on a private runtime, for a test thread that must block on the index or the lock.
+  fn block_on_store<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .expect("a test runtime builds")
+      .block_on(future)
+  }
+
+  #[tokio::test]
+  async fn a_writer_that_waits_for_the_index_before_the_lock_leaves_the_lock_free() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    create_node(&store, "index-then-lock", None, TaskProfile::Manager).await;
+    store.invalidate_tree_index();
+    let hold = hold_leader(&store, || Ok(()));
+
+    // The cold build's leader holds its walk open.
+    let leader = spawn_snapshot(&store);
+    wait_until("the leader to hold the build", || hold.reached.load(Ordering::Acquire));
+
+    // A writer on the fixed path waits for the index before it asks for the control lock, so it
+    // parks on the flight instead of holding the lock through the walk.
+    let index_writer = {
+      let store = Arc::clone(&store);
+      std::thread::spawn(move || -> StoreResult<()> {
+        let lock = store.control_lock_after_tree_index()?;
+        block_on_store(async move {
+          let guard = lock.await?;
+          guard.release().await
+        })
+      })
+    };
+    wait_until("the index writer to wait on the build", || store.tree_index_flight.waiters() == 1);
+
+    // A plain control-lock writer completes while the build is still held.
+    let lock_writer = {
+      let store = Arc::clone(&store);
+      std::thread::spawn(move || -> StoreResult<()> {
+        block_on_store(async move {
+          let guard = store.control_lock().await;
+          guard.release().await
+        })
+      })
+    };
+    join_within(lock_writer).unwrap().unwrap();
+
+    hold.released.store(true, Ordering::Release);
+    join_within(leader).unwrap().unwrap();
+    join_within(index_writer).unwrap().unwrap();
+  }
 }

@@ -192,7 +192,11 @@ impl Dispatcher {
     let mut restore_announcements = Vec::new();
     let event = {
       let lock_holder = self.store.control_lock_holder();
-      let guard = self.store.control_lock().await;
+      let guard = if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
+        self.store.control_lock_after_tree_index()?.await?
+      } else {
+        self.store.control_lock().await
+      };
       lap_with("lock", lock_holder);
       let meta = self.store.load_task_meta(session_id).await?;
       let state = self.store.node_state(session_id)?;

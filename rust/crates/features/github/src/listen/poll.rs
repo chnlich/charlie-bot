@@ -123,7 +123,7 @@ async fn listened_pulls(handles: &Arc<Handles>) -> Result<Vec<Listened>> {
   let home = store.config().charliebot_home.clone();
   let mut listened = Vec::new();
   for (key, file) in listener_files::list_listeners(&home, NAME)? {
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_after_tree_index()?.await?;
     if is_archived(handles, &file.session_id)? {
       if listener_files::read_listener(&home, NAME, &key)?
         .is_some_and(|current| current.session_id == file.session_id)
@@ -221,7 +221,7 @@ async fn deliver(
   let epoch = store.prime_aggregator(session_id).await?;
   let mut appended = Vec::new();
   {
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_after_tree_index()?.await?;
     let Some(mut file) = listener_files::read_listener(&home, NAME, &listened.key)?
       .filter(|file| file.session_id == session_id)
     else {

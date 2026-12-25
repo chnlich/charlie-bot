@@ -155,7 +155,11 @@ impl Dispatcher {
     reason: &str,
   ) -> StoreResult<Vec<String>> {
     let (restored, announcements) = {
-      let guard = self.store.control_lock().await;
+      let guard = if sender.is_some() {
+        self.store.control_lock_after_tree_index()?.await?
+      } else {
+        self.store.control_lock().await
+      };
       let actor = match sender {
         None => ACTOR_USER,
         Some(sender) => {

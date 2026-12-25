@@ -25,7 +25,7 @@ use crate::task_tree::{PatchTask, read_tree_input};
 use crate::task_tree_state::{
   TASK_ANCESTOR_HOP_LIMIT, TreeIndex, TreeIndexInput, revision_of, structural_line,
 };
-use crate::{ControlGuard, Store, StoreError, StoreResult};
+use crate::{Store, StoreError, StoreResult};
 
 /// One dirty session's values read from disk: what a merge applies to the cached index.
 struct SessionRefresh {
@@ -37,20 +37,6 @@ struct SessionRefresh {
 }
 
 impl Store {
-  /// Build the index from disk, then take the control lock.
-  ///
-  /// An archive decides on the index under the lock. The build walks every session of the home, and every session's
-  /// writes share the lock, so the walk runs before the wait for the lock. A change after the walk marks its session,
-  /// and the holder's first read of the index merges the marks.
-  #[track_caller]
-  pub fn control_lock_after_tree_rebuild(
-    &self,
-  ) -> StoreResult<impl Future<Output = ControlGuard> + Send + use<>> {
-    self.invalidate_tree_index();
-    self.tree_index()?;
-    Ok(self.control_lock())
-  }
-
   /// Mark one session's cached entry stale. A reader patches it in before the index is returned.
   ///
   /// With the switch off, the whole cached index is cleared, as before the patch.
@@ -789,6 +775,30 @@ pub(crate) mod tests {
       store.task_tree_index.lock().unwrap().cached.is_none(),
       "the invalid snapshot stays cleared"
     );
+  }
+
+  #[tokio::test]
+  async fn a_queued_writer_sees_archive_and_reopen_without_building_under_the_lock() {
+    for incremental in [true, false] {
+      let home = tempfile::tempdir().unwrap();
+      let mut store = make_store(home.path());
+      store.incremental_tree_index = incremental;
+      let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
+      let child = create_node(&store, "child", Some(&parent.id), TaskProfile::Manager).await;
+      for archived in [true, false] {
+        let queued = store.control_lock_after_tree_index().unwrap();
+        if archived {
+          archive_session(&store, &parent.id).await;
+        } else {
+          reopen_session(&store, &parent.id).await;
+        }
+        let guard = queued.await.unwrap();
+        let builds = store.task_tree_index_build_count();
+        assert_eq!(store.archived_of(&child.id).unwrap(), archived);
+        assert_eq!(store.task_tree_index_build_count(), builds);
+        guard.release().await.unwrap();
+      }
+    }
   }
 
   #[tokio::test]

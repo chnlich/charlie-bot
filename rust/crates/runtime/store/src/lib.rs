@@ -121,6 +121,7 @@ mod task_tree_wake;
 pub mod test_conditions;
 mod thinking;
 mod tool_rows;
+mod tree_index_control;
 mod tree_index_flight;
 mod tree_index_flight_state;
 mod tree_index_hold;

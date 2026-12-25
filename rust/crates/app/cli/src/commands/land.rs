@@ -5,9 +5,9 @@
 //! different session. Only a review run may land: a work run of any task type, a manager turn, an
 //! iteration and a scheduled step are refused (`landing_caller::verify_land_caller`). The task's review
 //! run lands an implement task after its clean verdict. A blocked landing's recovery is a new implement
-//! delegation (skills/charliebot/SKILL.md, "Worker & Review Workflow"). The JSON record goes
-//! to stdout after any notice lines, with the record `landing.json` also holds, and each state carries its own exit code
-//! (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exit 10).
+//! delegation (skills/charliebot/SKILL.md, "Worker & Review Workflow"). Stdout carries only
+//! the JSON landing record, the one `landing.json` also holds, and notice lines go to stderr. Each state carries its own
+//! exit code (`landed`, `landed-no-ci` and the branch delivery's `approved-not-landed` exit 0; `review-needed` exit 10).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

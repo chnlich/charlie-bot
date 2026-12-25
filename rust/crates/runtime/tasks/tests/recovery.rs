@@ -3101,6 +3101,8 @@ fn record_landing(
 ) -> anyhow::Result<()> {
   let sha = repo_commit(repo, branch)?;
   repo.name_origin_as_github()?;
+  // A push dated before the branch's last commit does not verify, so the push is stamped now.
+  let pushed_at = UtcDateTime::now().to_str();
   let record = json!({
     "state": "landed",
     "repo": "synthetic/repo",
@@ -3108,8 +3110,8 @@ fn record_landing(
     "sha": sha,
     "pr_url": null,
     "checks": [],
-    "head_pushed_at": "2026-01-01T00:00:00Z",
-    "pushed_at": "2026-01-01T00:00:00Z",
+    "head_pushed_at": pushed_at,
+    "pushed_at": pushed_at,
     "rebase_retries": 0,
     "queue_ref": null,
     "base_before": null,

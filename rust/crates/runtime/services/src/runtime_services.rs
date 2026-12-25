@@ -2,6 +2,7 @@
 //! page templates, the agent environment and the stop request. Each field is a concrete type of
 //! this crate's layer or below.
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -32,6 +33,8 @@ pub struct RuntimeServices {
   /// Turned on once the listener is bound. Work that may run after the port opens waits for it.
   port_open: Sender<bool>,
   deferral: StartupDeferral,
+  /// Turned on once a full session list has been answered. Work that would slow that answer waits for it.
+  session_list_answered: Sender<bool>,
 }
 
 impl RuntimeServices {
@@ -44,9 +47,31 @@ impl RuntimeServices {
     startup_stop: StartupStop,
   ) -> Self {
     let port_open = watch::channel(false).0;
-    let ready_at = OnceLock::new();
-    let deferral = StartupDeferral::new();
-    Self { repo_root, templating, startup_stop, agent_base, ready_at, port_open, deferral }
+    let session_list_answered = watch::channel(false).0;
+    Self {
+      repo_root,
+      templating,
+      startup_stop,
+      agent_base,
+      ready_at: OnceLock::new(),
+      port_open,
+      deferral: StartupDeferral::new(),
+      session_list_answered,
+    }
+  }
+
+  /// Records that the server computed a full session list. The list route calls it on every such answer; only the
+  /// first one wakes the waiters.
+  pub fn note_session_list_answered(&self) {
+    self.session_list_answered.send_if_modified(|answered| !std::mem::replace(answered, true));
+  }
+
+  /// The wait for the first full session list, which returns at once when the list was answered before the call.
+  /// It returns false when the services are dropped first. The future does not borrow the services, and a stop
+  /// request does not end it, so its owner drops it on stop.
+  pub fn session_list_answered(&self) -> impl Future<Output = bool> + Send + 'static {
+    let mut answered = self.session_list_answered.subscribe();
+    async move { answered.wait_for(|answered| *answered).await.is_ok() }
   }
 
   /// Records that the listener is bound. The boot calls it once, right after the ready instant is

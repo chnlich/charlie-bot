@@ -114,6 +114,9 @@ pub(super) fn moved_head(
 /// The files that the notice of an unreviewed head names before it only counts the rest.
 const NAMED_FILES: usize = 5;
 
+/// The start of the notice of an unreviewed head. A report finds the notice in a conclusion by it (`report_excerpt`).
+pub(crate) const UNREVIEWED_PREFIX: &str = "landed without a review: ";
+
 /// `landed without a review: <files, lines>`: what `head` changes beyond the clean rebase of a change that a review
 /// read. Of `reviewed`, the one closest to `head` counts: the approved change can be newer than the review's start, or
 /// older. Where a rebase conflicts, the merged tree holds conflict markers, and their lines count too.
@@ -152,7 +155,7 @@ async fn unreviewed_notice<'a>(
     files.truncate(NAMED_FILES);
     files.push(format!("and {rest} more files"));
   }
-  Ok(format!("landed without a review: {}", files.join(", ")))
+  Ok(format!("{UNREVIEWED_PREFIX}{}", files.join(", ")))
 }
 
 /// Whether `head`'s tree is the clean rebase of the change that `reviewed` holds onto `head`'s base. The change is

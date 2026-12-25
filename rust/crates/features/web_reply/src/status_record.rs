@@ -6,6 +6,7 @@
 //! `web_status` field, so every write to that field passes the gate.
 
 use charliebot_core::event_types;
+use charliebot_services::hooks::StatusHolds;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -90,9 +91,14 @@ pub(crate) fn read_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebSt
   }
 }
 
-/// Whether the session's stored Waiting on you list holds an item. Every kind of item counts.
-pub fn holds_waiting(meta: &SessionMetadata) -> anyhow::Result<bool> {
-  Ok(read_stored(meta)?.is_some_and(|status| !status.waiting.is_empty()))
+/// The open work the session's stored status lists: whether a Waiting on you item of any kind stands, and the Remaining
+/// items.
+pub fn status_holds(meta: &SessionMetadata) -> anyhow::Result<StatusHolds> {
+  let status = read_stored(meta)?;
+  Ok(StatusHolds {
+    waiting: status.as_ref().is_some_and(|status| !status.waiting.is_empty()),
+    remaining: status.map(|status| status.remaining).unwrap_or_default(),
+  })
 }
 
 /// The status Goal text the session stores, or `None` before it sets one. An unreadable status is an error that names

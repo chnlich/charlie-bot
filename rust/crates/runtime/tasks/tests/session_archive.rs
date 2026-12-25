@@ -994,7 +994,7 @@ async fn a_parent_approved_session_with_a_page_closes_at_the_run_end() {
 }
 
 // ---------------------------------------------------------------------------
-// What waits for the user or for an approved plan holds the idle close
+// What waits for the user, for an approved plan or on the Remaining list holds the idle close
 // ---------------------------------------------------------------------------
 
 async fn store_waiting(h: &Harness, session_id: &str, kind: Option<&str>) {
@@ -1164,4 +1164,110 @@ async fn an_unreadable_status_or_registry_holds_its_session_and_the_round_goes_o
     assert_eq!(h.state(session).await, "open", "{session}");
     assert!(pending_ids(&h, session).is_empty());
   }
+}
+
+async fn store_status(h: &Harness, session_id: &str, waiting: bool, remaining: &[&str]) {
+  let waiting =
+    if waiting { json!([{"text": "Decide", "link": null, "kind": null}]) } else { json!([]) };
+  let status = json!({"goal": null, "now": null, "waiting": waiting, "remaining": remaining});
+  let values = Map::from_iter([(event_types::WEB_STATUS.to_string(), status)]);
+  h.features
+    .store
+    .update_slot_fields(session_id, event_types::WEB_REPLY, values)
+    .await
+    .expect("the status stores");
+}
+
+fn pending_text(h: &Harness, session_id: &str) -> String {
+  let pending = h.dispatcher.pending_inputs(session_id).expect("the pending inputs read");
+  pending[0]["content"].as_str().expect("the input text").to_string()
+}
+
+#[tokio::test]
+async fn a_remaining_item_holds_the_close_with_one_wake_for_each_deadline() {
+  let h = idle_harness();
+  let session = h.create_ttl("ttl-remaining", hours_ago(3)).await;
+  store_status(&h, &session.id, false, &["Publish the valve report"]).await;
+
+  assert_eq!(scan(&h).await, 0);
+  assert_eq!(scan(&h).await, 0);
+  let wakes = pending_ids(&h, &session.id);
+  assert_eq!(wakes.len(), 1, "a repeated round adds no second wake: {wakes:?}");
+  assert!(pending_text(&h, &session.id).contains("Publish the valve report"));
+
+  // The wake's turn ends, the next idle period passes, and the list is still filled.
+  acknowledge(&h, &session.id, &wakes[0]).await;
+  h.finish_run_at(&session.id, "wake-run", minutes_ago(90)).await;
+  assert_eq!(scan(&h).await, 0);
+  let next = pending_ids(&h, &session.id);
+  assert_eq!(next.len(), 1);
+  assert_ne!(next, wakes);
+
+  acknowledge(&h, &session.id, &next[0]).await;
+  store_status(&h, &session.id, false, &[]).await;
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&session.id).await, "archived");
+}
+
+#[tokio::test]
+async fn a_remaining_item_beside_a_plan_shares_one_wake_and_beside_other_holds_gets_none() {
+  let h = idle_harness();
+  let both = h.create_ttl("ttl-remaining-plan", hours_ago(2)).await;
+  store_status(&h, &both.id, false, &["Publish the valve report"]).await;
+  write_plan(&h, &both.id, true, false);
+  let waiting = h.create_ttl("ttl-remaining-waiting", hours_ago(2)).await;
+  store_status(&h, &waiting.id, true, &["Publish the valve report"]).await;
+  let triggered = h.create_ttl("ttl-remaining-trigger", hours_ago(2)).await;
+  store_status(&h, &triggered.id, false, &["Publish the valve report"]).await;
+  let trigger = PendingTrigger {
+    id: trigger_files::fresh_uuid(),
+    session_id: triggered.id.clone(),
+    fire_at: UtcDateTime::now(),
+    message: "wait".to_string(),
+    created_at: UtcDateTime::now(),
+    status: TriggerStatus::Pending,
+    fired_at: None,
+    watch_targets: vec![],
+    fire_reason: None,
+    renewed_at: Vec::new(),
+  };
+  trigger_files::write_trigger(&h.features.store.session_dir(&triggered.id), &trigger).unwrap();
+
+  assert_eq!(scan(&h).await, 0);
+  assert_eq!(pending_ids(&h, &both.id).len(), 1);
+  let text = pending_text(&h, &both.id);
+  assert!(
+    text.contains("Publish the valve report") && text.contains("Replace the valves"),
+    "{text}"
+  );
+  for session in [&waiting.id, &triggered.id] {
+    assert_eq!(h.state(session).await, "open");
+    assert!(pending_ids(&h, session).is_empty());
+  }
+
+  // The operator's archive does not wait.
+  h.completion
+    .archive_subtree(&both.id, None, "closed by hand", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .expect("the operator archives");
+  assert_eq!(h.state(&both.id).await, "archived");
+}
+
+#[tokio::test]
+async fn an_archived_subtree_member_holds_nothing() {
+  let h = idle_harness();
+  let parent = h.create_ttl("ttl-parent", hours_ago(2)).await;
+  let child = h.create_manager("archived-child", Some(&parent.id), Map::new()).await;
+  store_status(&h, &child.id, true, &["Publish the valve report"]).await;
+  write_plan(&h, &child.id, true, false);
+  h.completion
+    .archive_subtree(&child.id, None, "closed by hand", &[], &[], &ArchiveAuthority::Operator)
+    .await
+    .expect("the operator archives");
+  for id in pending_ids(&h, &parent.id) {
+    acknowledge(&h, &parent.id, &id).await;
+  }
+
+  assert_eq!(scan(&h).await, 1);
+  assert_eq!(h.state(&parent.id).await, "archived");
 }

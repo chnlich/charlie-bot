@@ -69,7 +69,7 @@ mod waiting_kind;
 
 pub use entry::register;
 pub use reply::visible_reply_chars;
-pub use status_record::holds_waiting;
+pub use status_record::status_holds;
 
 #[cfg(test)]
 mod test_support;

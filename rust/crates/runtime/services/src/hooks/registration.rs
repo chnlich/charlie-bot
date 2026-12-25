@@ -5,8 +5,8 @@ use super::contracts::{
   AgentBackend, BackendReadingLimitsFn, BackendReadingLimitsRegistration, CheckFn, ChildEnvFn,
   ContextLimits, DiffRootFn, ForkAssertionsFn, HomeCard, HookError, LaunchArgs, PathClaim,
   PathMatch, Phase, PlanAnswer, PlanRegistryFn, ReadingLimitsFn, ResumeStyle, RuleSegment,
-  ServeTransport, SessionPathRemovalFn, TemplateGlobalScope, UsageResolverConstructor,
-  WaitingListFn, WorktreeRemovalFn,
+  ServeTransport, SessionPathRemovalFn, StatusHoldsFn, TemplateGlobalScope,
+  UsageResolverConstructor, WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
   BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext,
@@ -337,19 +337,19 @@ impl RuntimeHooks {
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no plan registry"))
   }
 
-  /// The registration of the reader of the stored Waiting on you list, which the idle close reads.
-  pub fn waiting_list(&mut self, read: WaitingListFn) -> Result<(), HookError> {
-    self.waiting_list.insert_single("waiting_list", read)
+  /// The registration of the reader of a stored status's open work, which the idle close reads.
+  pub fn status_holds(&mut self, read: StatusHoldsFn) -> Result<(), HookError> {
+    self.status_holds.insert_single("status_holds", read)
   }
 
-  /// The registered Waiting on you list reader; a server with none fails rather than closing a session that waits.
-  pub fn waiting_list_reader(&self) -> anyhow::Result<WaitingListFn> {
+  /// The registered status holds reader; a server with none fails rather than closing a session with open work.
+  pub fn status_holds_reader(&self) -> anyhow::Result<StatusHoldsFn> {
     self
-      .waiting_list
+      .status_holds
       .values()
       .next()
       .copied()
-      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no Waiting on you list reader"))
+      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no status holds reader"))
   }
 
   /// Registers the reader of a session's `/plans` answer, which the bootstrap answer carries.

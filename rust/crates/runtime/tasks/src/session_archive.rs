@@ -75,7 +75,7 @@ pub enum ArchiveMode {
   /// The session's own completion decides and archives it, as the close flow has always done.
   #[serde(rename = "self")]
   SelfMode,
-  /// The server archives the idle session once its TTL passes and its subtree has no unfinished work.
+  /// The server archives the idle session once its TTL passes and `archive_gate::commit_gate` finds nothing to hold.
   #[serde(rename = "ttl")]
   Ttl,
 }

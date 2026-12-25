@@ -20,8 +20,9 @@ use crate::config::VoiceSettings;
 use crate::transcription::{Backend, TranscriptKind};
 
 /// How long after an utterance's end its text is waited for. A sound without words gets no answer at all, so this
-/// also bounds how long such a sound holds the lines after it.
-const FINAL_BOUND: Duration = Duration::from_secs(3);
+/// stays under the 2 s of quiet after which the page sends its lines (talk-trial-outbox.js): such a sound then delays
+/// no send. The words of an utterance came within 0.3 s (measured 2026-12-24).
+const FINAL_BOUND: Duration = Duration::from_millis(1500);
 
 /// The backend that transcribes the utterances, with the words it is told to expect. It gets no language codes: with
 /// them and a long vocabulary, the Gemini transcriber wrote 「万分之一」 as 「1/1000」 (measured 2026-12-24).

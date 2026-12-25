@@ -20,7 +20,7 @@ const clips = arg('--only') ? arg('--only').split(',') : all;
 const outDir = arg('--out', path.join(HERE, 'out'));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The words of one clip, and how long after the end mark they came. No words in 3 s is the relay's empty text.
+// The words of one clip, and how long after the end mark they came. No words in 1.5 s is the relay's empty text.
 async function transcribe(clip) {
   const ws = new WebSocket(`${endpoint}?key=${credential(credentialRef)}`);
   ws.binaryType = 'arraybuffer';
@@ -58,7 +58,7 @@ async function transcribe(clip) {
   }
   endAt = performance.now();
   ws.send(JSON.stringify({realtimeInput: {activityEnd: {}}}));
-  await Promise.race([heard, sleep(3000)]);
+  await Promise.race([heard, sleep(1500)]);
   ws.close(1000);
   return {clip, text, ms, ...clipScore(clip, text)};
 }

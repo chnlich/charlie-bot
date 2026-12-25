@@ -141,6 +141,10 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
   non-deterministic. This is a recurring bug.
 - A package registers its `metadata.json` keys as a `MetadataSlot` (`rust/crates/infra/core/src/metadata_slot.rs`); the
   store writes them and keeps unregistered keys.
+- A closed session keeps `active` as its stored `status` in `metadata.json`. To tell whether a session is open, run
+  `charliebot web status show --session <id>` for a manager (a closed one's first line starts with `Archived`); for a
+  worker, which that command refuses, read `archived` in its row of
+  `charliebot session tree --root <task_parent_id> --include-archived`.
 - A manager turn's instructions are written to `CLAUDE.md` or `AGENTS.md` in its session cwd, a worker's or review's to
   `harness_instructions.md` in its run directory; each run pins them in `prompt_snapshot.json`.
 - The main chat panel shows only worker started/ended lines; full logs belong in the worker panel.

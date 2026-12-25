@@ -49,7 +49,7 @@ nothing, so act on its findings and submit again.
 - The status is in the chat's language.
 - **Remaining** holds one item for each open milestone whose next step is this session's or its workers', and what it waits on;
   the last item is the Goal's completion condition. A date appears when something real sets it. The list is empty once the Goal is
-  delivered.
+  delivered. An item that waits on another person or team names the message that asked them and when it was sent.
 - **Now** is one or two sentences, under 200 characters.
 - **Waiting on you** holds one item for each decision or action that only the user can settle, and drops it once settled. Its
   `text` opens with the problem or goal; `context` says what each answer changes, what the line does now, and why now. A
@@ -85,5 +85,6 @@ nothing, so act on its findings and submit again.
   stored again with the reason in its context, which reopens it.
 - In a `[Status · Waiting on you]` message, `▸` gives the item id that `charliebot web status show` lists. `↳ Reply` closes the
   item: act on its text, and store the item again when it still needs the user. `↳ Done` settles an action, fact, review or
-  `read` item and gives no take off or approval; on a `read` item it is the user's word that the reading is finished. A
-  second `↳` line gives the clicked button's request.
+  `read` item and gives no take off or approval; on a `read` item it is the user's word that the reading is finished.
+  After a Done click a `takeoff` item stays on the list: store it again with the reason in its context until the step has
+  its take off or is done or dropped. A second `↳` line gives the clicked button's request.

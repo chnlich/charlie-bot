@@ -469,6 +469,8 @@ pub(super) struct SessionTriggers {
   /// The non-pending files this session's walk proved, for the next boot's index.
   pub(super) index_rows: Vec<TriggerIndexRow>,
   pub(super) read_time: Duration,
+  /// Why the session's pending triggers are withheld from `triggers`; it fails the walk.
+  pub(super) withheld: Option<anyhow::Error>,
 }
 
 /// The sessions [`read_session_triggers`] read, the rows they proved, and how the walk ended: an error ends it at the

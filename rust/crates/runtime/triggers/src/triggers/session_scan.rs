@@ -65,7 +65,10 @@ pub(super) fn read_session_triggers(
   let mut index_rows = Vec::new();
   for read in reads {
     match read {
-      Ok(Some(session)) => {
+      Ok(Some(mut session)) => {
+        if let Some(error) = session.withheld.take() {
+          end = Err(error);
+        }
         index_rows.extend(session.index_rows.iter().cloned());
         sessions.push(session);
       }
@@ -120,12 +123,22 @@ pub(super) fn read_one_session_triggers(
     }
     triggers.push((path, loaded));
   }
-  if triggers.iter().any(|(_, loaded)| {
+  let has_pending = triggers.iter().any(|(_, loaded)| {
     loaded.as_ref().is_ok_and(|trigger| trigger.status == TriggerStatus::Pending)
-  }) {
-    let runs = store.list_run_records_sync(&session_id)?;
-    if store.hold_foreign_session(&session_id, &runs)? {
-      triggers.clear();
+  });
+  let mut withheld = None;
+  if has_pending || triggers.iter().any(|(_, loaded)| loaded.is_err()) {
+    let held = store
+      .list_run_records_sync(&session_id)
+      .and_then(|runs| store.hold_foreign_session(&session_id, &runs));
+    match held {
+      Ok(true) => triggers.clear(),
+      Ok(false) => {}
+      // Whether the session is a copy is unknown, so no trigger starts. An unreadable file is still reported.
+      Err(error) => {
+        triggers.retain(|(_, loaded)| loaded.is_err());
+        withheld = has_pending.then(|| error.into());
+      }
     }
   }
   Ok(Some(SessionTriggers {
@@ -133,5 +146,6 @@ pub(super) fn read_one_session_triggers(
     triggers,
     index_rows,
     read_time: started.elapsed(),
+    withheld,
   }))
 }

@@ -2,20 +2,22 @@
 //! its controller goes on once the port is open. The durable records say where: the newest iteration Run on the loop's
 //! child names the iteration and its attempt. The controller runs that iteration's steps again. Each step is stable:
 //! the Run is followed rather than relaunched, and the report, the final report and the close land once by their ids.
-//! A loop that cannot be taken over is marked `interrupted` and its owner is told why.
+//! A loop that cannot be taken over is marked `interrupted` and its owner is told why. A loop that cannot be read, or
+//! whose takeover fails, keeps its state and its lock, its owner is told, and the walk goes on.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::event_types;
 use charliebot_core::parallel_walk;
 use charliebot_core::str_methods::take_chars;
 use charliebot_services::Late;
 use charliebot_services::lifespan::spawn_after_port;
 use charliebot_services::sequence::SequenceTree;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events;
+use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_tasks::git;
 use charliebot_tasks::recovery;
@@ -46,7 +48,9 @@ pub struct Takeover {
 }
 
 /// Takes over, or marks interrupted, every running loop of a server that is gone, and closes what ended. A loop under
-/// this process's pid is left alone: its controller is live. Runs before the port opens.
+/// this process's pid is left alone: its controller is live. Runs before the port opens. An error of one loop, or of
+/// one session's loops directory, is reported to that session; only the listing of the sessions directory fails the
+/// walk.
 pub async fn reconcile_interrupted_sequences(
   cfg: &CharlieBotConfig,
   tree: &dyn SequenceTree,
@@ -71,7 +75,11 @@ pub async fn reconcile_interrupted_sequences(
   // the repairs below write, so they run in parallel before the repairs.
   let Some(holds_loops) =
     parallel_walk::map_until(&session_dirs, &|| stop.is_cancelled(), |session_dir| {
-      session_dir.is_dir() && command::loops_dir_of(session_dir).is_dir()
+      session_dir.is_dir()
+        && !matches!(
+          command::loops_dir_of(session_dir).metadata(),
+          Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
     })
   else {
     return Ok(takeovers);
@@ -85,35 +93,102 @@ pub async fn reconcile_interrupted_sequences(
     }
     let session_id =
       session_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
-    let mut loop_ids = Vec::new();
-    for entry in std::fs::read_dir(command::loops_dir_of(&session_dir))? {
-      let Ok(entry) = entry else { continue };
-      if !entry.path().join(command::STATE_FILE).exists() {
+    let loop_ids = match list_loop_ids(&session_dir) {
+      Ok(loop_ids) => loop_ids,
+      Err(error) => {
+        report_unrecovered(tree, &session_id, None, &error).await;
         continue;
       }
-      if let Some(loop_id) = entry.file_name().to_str().and_then(|name| name.parse::<i64>().ok()) {
-        loop_ids.push(loop_id);
-      }
-    }
-    loop_ids.sort_unstable();
+    };
     for loop_id in loop_ids {
       if stop.is_cancelled() {
         return Ok(takeovers);
       }
-      let child_id = sequence::improve_child_id(&session_id, loop_id);
-      if crate::foreign_runs::child_has_foreign_run(tree, &child_id)? {
-        continue;
+      match reconcile_loop(cfg, tree, &session_id, loop_id, pid).await {
+        Ok(takeover) => takeovers.extend(takeover),
+        Err(error) => report_unrecovered(tree, &session_id, Some(loop_id), &error).await,
       }
-      if let Some(state) = command::load_loop_state(cfg, &session_id, loop_id)?
-        && state.server_pid != Some(pid)
-      {
-        takeovers.extend(take_over(cfg, tree, &session_id, state, pid).await?);
-      }
-      // The startup pass is the close step's crash-window repair. It returns by itself for loops still running or busy.
-      sequence::close_ended_loop_child(tree, cfg, &session_id, loop_id).await;
     }
   }
   Ok(takeovers)
+}
+
+fn list_loop_ids(session_dir: &Path) -> anyhow::Result<Vec<i64>> {
+  let loops_dir = command::loops_dir_of(session_dir);
+  let read = || format!("read {}", loops_dir.display());
+  let mut loop_ids = Vec::new();
+  for entry in std::fs::read_dir(&loops_dir).with_context(read)? {
+    let entry = entry.with_context(read)?;
+    if let Some(loop_id) = entry.file_name().to_str().and_then(|name| name.parse::<i64>().ok()) {
+      loop_ids.push(loop_id);
+    }
+  }
+  loop_ids.sort_unstable();
+  Ok(loop_ids)
+}
+
+async fn reconcile_loop(
+  cfg: &CharlieBotConfig,
+  tree: &dyn SequenceTree,
+  session_id: &str,
+  loop_id: i64,
+  pid: i64,
+) -> anyhow::Result<Option<Takeover>> {
+  let state_path = command::loop_dir(cfg, session_id, loop_id).join(command::STATE_FILE);
+  if !state_path.try_exists().with_context(|| format!("stat {}", state_path.display()))? {
+    return Ok(None);
+  }
+  let child_id = sequence::improve_child_id(session_id, loop_id);
+  if crate::foreign_runs::child_has_foreign_run(tree, &child_id)? {
+    return Ok(None);
+  }
+  let mut takeover = None;
+  if let Some(state) = command::load_loop_state(cfg, session_id, loop_id)?
+    && state.server_pid != Some(pid)
+  {
+    takeover = take_over(cfg, tree, session_id, state, pid).await?;
+  }
+  // The startup pass is the close step's crash-window repair. It returns by itself for loops still running or busy.
+  sequence::close_ended_loop_child(tree, cfg, session_id, loop_id).await;
+  Ok(takeover)
+}
+
+/// Logs a loop (or, without `loop_id`, a session's loops directory) that the walk could not recover, and sends its
+/// open session one input per loop over all server starts. The node pass launches the input once the port is open.
+async fn report_unrecovered(
+  tree: &dyn SequenceTree,
+  session_id: &str,
+  loop_id: Option<i64>,
+  error: &anyhow::Error,
+) {
+  let reason = format!("{error:#}");
+  tracing::error!(target: LOG_TARGET, session = session_id, loop_id, error = reason.as_str(), "improve_loop_recovery_failed");
+  let (input_id, subject) = match loop_id {
+    Some(loop_id) => (
+      format!("improve-loop-unrecovered:{loop_id}"),
+      format!("Improve loop {loop_id} of this session"),
+    ),
+    None => {
+      ("improve-loops-unreadable".to_string(), "The improve loops of this session".to_string())
+    }
+  };
+  let content = format!(
+    "{subject} could not be recovered at the server start: {reason}. Its files are left as they are, and nobody runs it until a later server start recovers it."
+  );
+  let sent: anyhow::Result<()> = async {
+    if tree.task_state(session_id)? == "open" {
+      let fields = json!({ (event_types::INPUT_ID): input_id });
+      tree
+        .dispatch()
+        .admit_input(session_id, event_types::SCHEDULED_TRIGGER, &content, ACTOR_SYSTEM, fields)
+        .await?;
+    }
+    Ok(())
+  }
+  .await;
+  if let Err(error) = sent {
+    tracing::error!(target: LOG_TARGET, session = session_id, loop_id, error = format!("{error:#}").as_str(), "improve_loop_recovery_unreported");
+  }
 }
 
 /// Whether the session's active lock names `loop_id`: its controller had not finished the loop.
@@ -147,10 +222,10 @@ async fn take_over(
   if finish_reported_end(cfg, tree, session_id, &mut state).await? {
     return Ok(None);
   }
-  let takeover = match plan_takeover(cfg, tree, session_id, &state).await {
+  let takeover = match plan_takeover(cfg, tree, session_id, &state).await? {
     Ok(takeover) => takeover,
-    Err(error) => {
-      interrupt(cfg, tree, session_id, state, &format!("{error:#}")).await?;
+    Err(reason) => {
+      interrupt(cfg, tree, session_id, state, &reason).await?;
       return Ok(None);
     }
   };
@@ -189,43 +264,55 @@ async fn finish_reported_end(
   Ok(true)
 }
 
-/// What the takeover of an unfinished loop needs. An error is the reason the loop cannot be taken over.
+/// Only a confirmed missing prerequisite interrupts the loop. Read errors leave the decision
+/// to a later start.
 async fn plan_takeover(
   cfg: &CharlieBotConfig,
   tree: &dyn SequenceTree,
   session_id: &str,
   state: &ImproveState,
-) -> anyhow::Result<Takeover> {
+) -> anyhow::Result<Result<Takeover, String>> {
   let loop_id = state.loop_id;
   let child_id = sequence::improve_child_id(session_id, loop_id);
-  anyhow::ensure!(tree.load_meta(&child_id).await?.is_some(), "its worker task was never created");
-  anyhow::ensure!(tree.task_state(&child_id)? == "open", "its worker task is closed");
+  if tree.load_meta(&child_id).await?.is_none() {
+    return Ok(Err("its worker task was never created".into()));
+  }
+  if tree.task_state(&child_id)? != "open" {
+    return Ok(Err("its worker task is closed".into()));
+  }
+  let goal = command::loop_goal_path(cfg, session_id, loop_id);
+  if !goal.try_exists()? {
+    return Ok(Err(format!("improve loop goal file missing: {}", goal.display())));
+  }
   command::read_loop_goal(&command::loop_dir(cfg, session_id, loop_id))?;
-  anyhow::ensure!(state.backend.is_some(), "its state records no backend");
-  anyhow::ensure!(
-    Path::new(&state.repo_path).is_dir(),
-    "its repository {} is missing",
-    state.repo_path
-  );
+  if state.backend.is_none() {
+    return Ok(Err("its state records no backend".into()));
+  }
+  let repo = Path::new(&state.repo_path);
+  if !repo.try_exists()? || !repo.metadata()?.is_dir() {
+    return Ok(Err(format!("its repository {} is missing", state.repo_path)));
+  }
   let (iterations, uncounted) = match state.iterations {
     Some(iterations) => (iterations, false),
     None => match announced_total(tree, session_id, &child_id)? {
       Some(total) => (total, false),
       None => {
-        let newest = newest_iteration(tree, &child_id)?.context(
-          "it started under a server version that did not record its iteration count, and none had started",
-        )?;
+        let Some(newest) = newest_iteration(tree, &child_id)? else {
+          return Ok(Err(
+          "it started under a server version that did not record its iteration count, and none had started".into(),
+          ));
+        };
         (newest, true)
       }
     },
   };
-  Ok(Takeover {
+  Ok(Ok(Takeover {
     session_id: session_id.to_string(),
     loop_id,
     iterations,
     goal: state.goal.clone(),
     uncounted,
-  })
+  }))
 }
 
 /// The iteration count that an earlier iteration's progress event named.

@@ -4116,3 +4116,37 @@ async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {
   }
   assert!(line.contains("seen_gone_at="), "the server did see the target gone: {line}");
 }
+
+#[tokio::test]
+async fn an_unreadable_trigger_file_wakes_its_open_session_once() -> anyhow::Result<()> {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  let (open, archived) = (SESSION_ID, "archived-wait");
+  add_task_node(&features, open).await;
+  add_task_node(&features, archived).await;
+  archive_task(&features, archived).await;
+  let text = r#"{"id":"future","watch_targets":[{"kind":"future_kind"}]}"#;
+  for session_id in [open, archived] {
+    manager
+      .save_trigger(&pending_trigger("watched", session_id, near_future(3600), Vec::new()))
+      .await?;
+    std::fs::write(manager.trigger_path(session_id, "future"), text)?;
+  }
+  let ended = r#"{"id":"ended","status":"fired","watch_targets":[{"kind":"future_kind"}]}"#;
+  std::fs::write(manager.trigger_path(open, "ended"), ended)?;
+
+  manager.recover_pending().await?;
+  stop_waiters(&manager);
+  manager.recover_pending().await?;
+
+  let inputs = scheduled_inputs(&features);
+  assert_eq!(inputs.len(), 1, "{inputs:?}");
+  assert!(inputs[0].contains("Trigger future "), "{inputs:?}");
+  assert!(manager.tasks.lock().unwrap().contains_key("watched"));
+  assert_eq!(std::fs::read_to_string(manager.trigger_path(open, "future"))?, text);
+  let facts = features.store.load_all_facts(archived)?;
+  assert!(!facts.iter().any(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
+  }));
+  Ok(())
+}

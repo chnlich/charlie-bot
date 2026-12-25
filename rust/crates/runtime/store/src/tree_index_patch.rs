@@ -300,7 +300,7 @@ impl Store {
         continue;
       }
       let input = read_tree_input(&dir, session_id, &mut relative)?;
-      let present = match self.read_metadata_fresh(session_id)? {
+      let present = match self.tree_index_metadata(session_id) {
         Some(meta) => {
           let task_state = self.task_state_for_tree_index(session_id)?;
           Some((Arc::new(meta), task_state))

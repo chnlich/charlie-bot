@@ -21,6 +21,7 @@ use charliebot_store::{StoreError, layout};
 use charliebot_tasks::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use charliebot_tasks::dispatch::Dispatcher;
 use futures_util::future::{BoxFuture, join_all};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 
@@ -437,12 +438,7 @@ impl TriggerManager {
         let trigger = match loaded {
           Ok(trigger) => trigger,
           Err(error) => {
-            tracing::warn!(
-              target: TRIGGERS_LOG_TARGET,
-              path = %path.display(),
-              error = %error,
-              "trigger_recovery_load_failed"
-            );
+            self.report_unreadable_trigger(&session.dir, &path, &error).await;
             continue;
           }
         };
@@ -470,6 +466,62 @@ impl TriggerManager {
       tracing::warn!(target: TRIGGERS_LOG_TARGET, error = %error, "trigger_index_write_failed");
     }
     Ok(())
+  }
+
+  /// Logs a trigger file the boot walk cannot read, and wakes its open session if the file may hold a wait. The input
+  /// id names the trigger, so later starts add nothing. The file stays for a release that can read it.
+  async fn report_unreadable_trigger(
+    &self,
+    session_dir: &Path,
+    path: &Path,
+    error: &anyhow::Error,
+  ) {
+    let reason = format!("{error:#}");
+    tracing::error!(
+      target: TRIGGERS_LOG_TARGET,
+      path = %path.display(),
+      error = %reason,
+      "trigger_recovery_load_failed"
+    );
+    // A file removed since the walk listed it holds no wait.
+    if is_not_found(error) {
+      return;
+    }
+    let session_id = session_dir.file_name().unwrap_or_default().to_string_lossy();
+    let stored = std::fs::read(path)
+      .ok()
+      .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+      .unwrap_or_default();
+    // A fired or cancelled trigger is no wait, whatever else of its file does not read.
+    if matches!(
+      TriggerStatus::deserialize(&stored["status"]),
+      Ok(TriggerStatus::Fired | TriggerStatus::Cancelled)
+    ) {
+      return;
+    }
+    let trigger_id = stored["id"]
+      .as_str()
+      .map(str::to_string)
+      .unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+    let message = format!(
+      "Trigger {trigger_id} of this session could not be read at the server start: {reason}. Nobody watches this wait until a release that can read it starts. Its file is left in place."
+    );
+    let sent: anyhow::Result<()> = async {
+      if self.dormancy_reason(&session_id).await?.is_none() {
+        self.admit_wake(&session_id, &format!("trigger-unreadable:{trigger_id}"), &message).await?;
+      }
+      Ok(())
+    }
+    .await;
+    if let Err(error) = sent {
+      tracing::error!(
+        target: TRIGGERS_LOG_TARGET,
+        trigger_id,
+        session = %session_id,
+        error = %format!("{error:#}"),
+        "trigger_unreadable_unreported"
+      );
+    }
   }
 
   /// Starts the trigger's waiter unless a waiter for the same trigger is already registered, and

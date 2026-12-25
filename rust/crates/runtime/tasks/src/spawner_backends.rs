@@ -87,12 +87,17 @@ pub fn resolve_run_option(
   pool: &BackendPool,
   backend_id: &str,
   model: Option<&str>,
+  needs_images: bool,
 ) -> anyhow::Result<BackendOption> {
   if cfg.backends.pool(backend_id).is_none() {
-    return resolve_backend_option(cfg, backend_id, model);
+    let option = resolve_backend_option(cfg, backend_id, model)?;
+    if needs_images && !pool.selector(cfg).reads_images(&option)? {
+      return Err(value_error(format!("backend '{backend_id}' cannot read images")));
+    }
+    return Ok(option);
   }
   let selector = pool.selector(cfg);
-  let ctx = SelectionContext::new(UtcDateTime::now());
+  let ctx = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
   let Some(member) = selector.peek(backend_id, &ctx)?.choice.map(|choice| choice.option) else {
     return Err(value_error(selector.exhausted_message(backend_id, &ctx)?));
   };
@@ -126,7 +131,7 @@ pub fn resolve_reattached_run_option(
       recorded_member = ?recorded,
       "task_recovery_reattach_member_unknown"
     );
-    return resolve_run_option(cfg, pool, backend_id, model);
+    return resolve_run_option(cfg, pool, backend_id, model, meta.needs_images());
   };
   let option = cfg.get_backend_option(member_id).ok_or_else(|| {
     value_error(format!("recorded member '{member_id}' is not in backends.options"))
@@ -309,6 +314,7 @@ pub(crate) fn session_current_member(
 ///
 /// `child_session_id` names the child task that the selection dispatches: its pending hold is keyed by it, so the child's
 /// launch takes over the hold. `None` writes no pending hold.
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_requested_subagent_backend_model(
   cfg: &CharlieBotConfig,
   store: &Store,
@@ -317,6 +323,7 @@ pub async fn resolve_requested_subagent_backend_model(
   role: SubagentRole,
   pool: &BackendPool,
   child_session_id: Option<&str>,
+  needs_images: bool,
 ) -> anyhow::Result<SubagentBackend> {
   let meta = store.require_session(session_id).await.map_err(|error| match error {
     StoreError::NotFound(_) => value_error(format!("session '{session_id}' not found")),
@@ -332,12 +339,11 @@ pub async fn resolve_requested_subagent_backend_model(
       None | Some(CallTarget::Session) => inherited_backend_id(cfg, &meta)?,
     },
   };
-  let mut ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+  let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
+  let mut ctx = base.clone().excluding(&excluded);
   ctx.pending_hold_key = child_session_id.map(session_hold_key);
   let Some(member) = selector.select(&backend_id, &ctx)?.choice.map(|choice| choice.option) else {
-    return Err(value_error(
-      selector.exhausted_message(&backend_id, &SelectionContext::new(ctx.now))?,
-    ));
+    return Err(value_error(selector.exhausted_message(&backend_id, &base)?));
   };
   let model = member.required_model("backend").map_err(value_error)?;
   let session_backend =
@@ -353,6 +359,7 @@ pub async fn select_verify_backend(
   class: CallClass,
   tried_backends: &[String],
   pool: &BackendPool,
+  needs_images: bool,
 ) -> anyhow::Result<Option<(String, Option<String>, Vec<String>)>> {
   let meta = store.require_session(session_id).await?;
   let (session_backend, session_model) = resolve_session_default_backend_model(cfg, &meta)?;
@@ -361,6 +368,7 @@ pub async fn select_verify_backend(
     cfg,
     &selector,
     class,
+    needs_images,
     ReviewScope {
       route: None,
       worker_backend: &session_backend,
@@ -450,7 +458,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let pool =
       charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
-    let error = resolve_run_option(&pool_config(), &pool, "retired-pool", Some("model-1"))
+    let error = resolve_run_option(&pool_config(), &pool, "retired-pool", Some("model-1"), false)
       .unwrap_err()
       .to_string();
     assert!(error.contains("'retired-pool'") && error.contains("backends.options"), "{error}");
@@ -466,7 +474,7 @@ mod tests {
       charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
     let mut cfg = pool_config();
     cfg.backends.options.iter_mut().for_each(|option| option.model.clear());
-    let error = resolve_run_option(&cfg, &pool, POOL_ID, None).unwrap_err().to_string();
+    let error = resolve_run_option(&cfg, &pool, POOL_ID, None, false).unwrap_err().to_string();
     assert!(error.contains("'synthetic'") && error.contains("no default model"), "{error}");
   }
 
@@ -515,6 +523,7 @@ mod tests {
       SubagentRole::Improve,
       &pool,
       None,
+      false,
     )
     .await
     .unwrap();
@@ -531,6 +540,7 @@ mod tests {
       SubagentRole::Improve,
       &pool,
       None,
+      false,
     )
     .await
     .unwrap();
@@ -555,6 +565,7 @@ mod tests {
         SubagentRole::Improve,
         &pool,
         None,
+        false,
       )
       .await
       .unwrap_err()

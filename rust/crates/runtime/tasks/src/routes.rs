@@ -93,6 +93,7 @@ pub const DELEGATE_DESCRIPTION_FIELD: &str = "description";
 pub const DELEGATE_TASK_TYPE_FIELD: &str = TASK_TYPE_FIELD;
 pub const DELEGATE_REPO_PATH_FIELD: &str = REPO_PATH_FIELD;
 pub const DELEGATE_BASE_BRANCH_FIELD: &str = BASE_BRANCH_FIELD;
+pub const DELEGATE_NEEDS_IMAGES_FIELD: &str = "needs_images";
 pub const DELEGATE_TASK_SPEC_FILE_FIELD: &str = "task_spec_file";
 pub const DELEGATE_REVIEWER_CONTEXT_FILE_FIELD: &str = "reviewer_context_file";
 pub const DELEGATE_BACKEND_FIELD: &str = BACKEND_FIELD;
@@ -183,6 +184,8 @@ struct DelegateInvocationBody {
 /// The body of a delegate request. Its nested objects are checked as their own models and kept as sent.
 #[derive(Deserialize)]
 struct DelegateBody {
+  #[serde(default)]
+  needs_images: bool,
   session_id: String,
   description: String,
   base_branch: Option<String>,
@@ -204,6 +207,7 @@ struct DelegateBody {
 /// The fields a bound delegation refuses when the request carries them, present or null. Each one has a default in
 /// the unbound path, so its presence is read from the body before the default is filled in.
 const BOUND_REFUSED_FIELDS: &[&str] = &[
+  DELEGATE_NEEDS_IMAGES_FIELD,
   DELEGATE_BACKEND_FIELD,
   DELEGATE_TASK_TYPE_FIELD,
   KEEP_WORKTREE_FIELD,
@@ -215,6 +219,7 @@ const BOUND_REFUSED_FIELDS: &[&str] = &[
 ];
 
 struct DelegateRequest {
+  needs_images: bool,
   session_id: String,
   description: String,
   base_branch: Option<String>,
@@ -243,6 +248,7 @@ fn parse_delegate_request(json: Option<Value>) -> Result<DelegateRequest, Box<Re
     .collect();
   let ValidatedJson(body) = ValidatedJson::<DelegateBody>::from_json(json)?;
   Ok(DelegateRequest {
+    needs_images: body.needs_images,
     session_id: body.session_id,
     description: body.description,
     base_branch: body.base_branch,
@@ -314,6 +320,7 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
 fn delegate_task_spec(request: &DelegateRequest) -> TaskSpec {
   TaskSpec {
     goal: request.description.clone(),
+    needs_images: request.needs_images,
     repo_path: request.repo_path.clone(),
     base_branch: request.base_branch.clone(),
     task_type: Some(request.task_type),
@@ -584,6 +591,7 @@ async fn run_delegation(
       request.task_type.into(),
       &pool,
       Some(&child_session_id),
+      request.needs_images,
     )
     .await
     .map(Some)
@@ -600,6 +608,7 @@ async fn run_delegation(
       class,
       &[],
       &pool,
+      request.needs_images,
     )
     .await
     .map(|resolved| {
@@ -616,6 +625,7 @@ async fn run_delegation(
       request.task_type.into(),
       &pool,
       Some(&child_session_id),
+      request.needs_images,
     )
     .await
     .map(Some)

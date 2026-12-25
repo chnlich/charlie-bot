@@ -273,14 +273,19 @@ pub fn select_checker_backend(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
   class: CallClass,
+  needs_images: bool,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<Option<ReviewerBackendSelection>> {
   let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends } = scope;
   let caller = class.key();
-  let worker_fallback = || {
+  let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
+  let worker_fallback = || -> anyhow::Result<_> {
+    if needs_images && selector.peek(worker_backend, &base)?.choice.is_none() {
+      return Ok(None);
+    }
     let mut tried = tried_backends.to_vec();
     tried.push(worker_backend.to_string());
-    Some((worker_backend.to_string(), worker_model.map(str::to_string), tried))
+    Ok(Some((worker_backend.to_string(), worker_model.map(str::to_string), tried)))
   };
   let mut excluded = vec![worker_backend.to_string()];
   excluded.extend(used_backends.iter().cloned());
@@ -296,20 +301,18 @@ pub fn select_checker_backend(
   match cfg.backends.calls.get(class) {
     None | Some(CallTarget::Session) => {
       let Some(route) = route.filter(|route| !route.backends.is_empty()) else {
-        return Ok(worker_fallback());
+        return worker_fallback();
       };
-      let ctx = SelectionContext::new(UtcDateTime::now()).excluding(&excluded);
+      let ctx = base.clone().excluding(&excluded);
       let picked = selector.ordered(&route.backends, &ctx)?.map(|choice| choice.option);
       let Some(option) = picked else {
-        return Ok(worker_fallback());
+        return worker_fallback();
       };
       let model = option.required_model("route member").map_err(anyhow::Error::msg)?;
       return Ok(Some((option.id, Some(model), tried_backends.to_vec())));
     }
     Some(CallTarget::Backend(target)) => {
-      if let Some(option) =
-        option_of(selector, target, SelectionContext::new(UtcDateTime::now()).excluding(&excluded))?
-      {
+      if let Some(option) = option_of(selector, target, base.clone().excluding(&excluded))? {
         let model = option.required_model("calls target").map_err(anyhow::Error::msg)?;
         let mut tried = tried_backends.to_vec();
         tried.push(option.id.clone());
@@ -330,7 +333,7 @@ pub fn select_checker_backend(
     tried = ?tried_backends,
     "reviewer_fallback_to_worker_backend"
   );
-  Ok(worker_fallback())
+  worker_fallback()
 }
 
 pub(crate) fn read_worker_error_file(worker_log_path: &Path) -> anyhow::Result<Option<String>> {

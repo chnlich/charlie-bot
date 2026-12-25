@@ -2083,6 +2083,7 @@ impl Store {
             cold_read: task.cold_read,
             approver,
             improve_host: task.improve_host,
+            needs_images: meta.task.as_ref().is_some_and(|current| current.needs_images),
             force_push_branch,
           });
         }

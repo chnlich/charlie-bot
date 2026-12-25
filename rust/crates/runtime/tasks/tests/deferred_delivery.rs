@@ -42,6 +42,7 @@ async fn node(
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   Ok(

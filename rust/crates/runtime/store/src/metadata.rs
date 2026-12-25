@@ -423,6 +423,8 @@ pub struct ColdReadSpec {
 /// Task body carried by a v2 session.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TaskSpec {
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub needs_images: bool,
   #[serde(default)]
   pub goal: String,
   #[serde(default)]
@@ -471,6 +473,8 @@ impl<'de> Deserialize<'de> for TaskSpec {
       #[serde(default)]
       improve_host: Option<String>,
       #[serde(default)]
+      needs_images: bool,
+      #[serde(default)]
       force_push_branch: Option<String>,
     }
     let fields = Fields::deserialize(deserializer)?;
@@ -491,6 +495,7 @@ impl<'de> Deserialize<'de> for TaskSpec {
       cold_read: fields.cold_read,
       approver: fields.approver,
       improve_host: fields.improve_host,
+      needs_images: fields.needs_images,
       force_push_branch: fields.force_push_branch,
     })
   }
@@ -889,6 +894,10 @@ impl SessionMetadata {
   /// Read an extra top-level key.
   pub fn extra(&self, name: &str) -> Option<&Value> {
     self.extra.get(name)
+  }
+
+  pub fn needs_images(&self) -> bool {
+    self.task.as_ref().is_some_and(|task| task.needs_images)
   }
 
   /// The ssh alias of the improve host that this run's process executes on, when its task names one. A run with a host
@@ -1327,6 +1336,7 @@ mod tests {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      needs_images: false,
       force_push_branch: None,
     };
     let plain_json = serde_json::to_string(&plain).unwrap();
@@ -1343,6 +1353,7 @@ mod tests {
       cold_read: plain.cold_read,
       approver: plain.approver,
       improve_host: Some("remote-test-host".to_string()),
+      needs_images: false,
       force_push_branch: None,
     };
     let keyed_json = serde_json::to_value(&keyed).unwrap();

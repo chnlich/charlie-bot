@@ -255,6 +255,7 @@ async fn add_task_node(features: &FeatureContext, session_id: &str) {
           cold_read: None,
           approver: TaskApprover::User,
           improve_host: None,
+          needs_images: false,
           force_push_branch: None,
         }),
         name: Some("Synthetic trigger task".to_string()),

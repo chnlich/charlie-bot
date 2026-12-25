@@ -340,6 +340,7 @@ fn worker_task(goal: &str, repo_path: Option<&str>) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   }
 }
@@ -521,6 +522,7 @@ async fn verify_task_gets_the_verify_contract() {
         cold_read: None,
         approver: TaskApprover::User,
         improve_host: None,
+        needs_images: false,
         force_push_branch: None,
       }),
       "V",
@@ -544,6 +546,7 @@ fn type_less_task_renders_the_implement_contract() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   assert_eq!(prompt_task_type(Some(&quick)), TaskType::QuickEdit);
@@ -562,6 +565,7 @@ fn harness_sections_and_after_run_branch_agree_on_reviewer_presence() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   let cases: [(&str, Option<TaskSpec>, bool); 6] = [
@@ -610,6 +614,7 @@ async fn implement_work_harness_keeps_the_reviewer_stop_line() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   let leaf =
@@ -659,6 +664,7 @@ fn repo_task(task_type: Option<TaskType>) -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   }
 }
@@ -1149,6 +1155,7 @@ fn cold_read_task() -> TaskSpec {
     }),
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   }
 }

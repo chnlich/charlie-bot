@@ -245,6 +245,7 @@ async fn typed_child(harness: &Harness, parent: &str, task_type: TaskType) -> Se
     cold_read,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   harness

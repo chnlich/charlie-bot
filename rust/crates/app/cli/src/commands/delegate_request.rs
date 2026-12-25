@@ -27,6 +27,7 @@ pub struct DelegateInvocation<'a> {
 
 /// A worker spawn. The optional fields are sent only when the caller set them.
 pub struct SpawnRequest<'a> {
+  pub needs_images: bool,
   pub session_id: &'a str,
   pub description: &'a str,
   pub keep_worktree: bool,
@@ -45,6 +46,9 @@ impl Serialize for SpawnRequest<'_> {
     map.serialize_entry("session_id", self.session_id)?;
     map.serialize_entry("description", self.description)?;
     map.serialize_entry(KEEP_WORKTREE_FIELD, &self.keep_worktree)?;
+    if self.needs_images {
+      map.serialize_entry(charliebot_tasks::routes::DELEGATE_NEEDS_IMAGES_FIELD, &true)?;
+    }
     map.serialize_entry(TASK_TYPE_FIELD, self.task_type)?;
     map.serialize_entry(DELEGATE_INVOCATION, &self.invocation)?;
     entry_if_some(&mut map, BASE_BRANCH_FIELD, &self.base_branch)?;
@@ -102,6 +106,7 @@ mod tests {
       backend: Some("b"),
       repo_path: Some("/r"),
       request_id: Some("q"),
+      needs_images: true,
       force_push_branch: Some("b"),
     };
     let body = to_value(spawn).unwrap();
@@ -111,6 +116,7 @@ mod tests {
         "session_id",
         "description",
         KEEP_WORKTREE_FIELD,
+        task_routes::DELEGATE_NEEDS_IMAGES_FIELD,
         TASK_TYPE_FIELD,
         event_types::DELEGATE_INVOCATION,
         BASE_BRANCH_FIELD,

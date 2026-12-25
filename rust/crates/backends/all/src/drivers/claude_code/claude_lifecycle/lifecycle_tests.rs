@@ -365,6 +365,7 @@ fn keyed_task() -> TaskSpec {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: Some("remote-test-host".to_string()),
+    needs_images: false,
     force_push_branch: None,
   }
 }

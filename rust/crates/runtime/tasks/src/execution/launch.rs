@@ -178,7 +178,7 @@ impl TaskExecutionAdapter {
       return Ok(LaunchSettlement { outcome: None, withheld: Some(format!("withheld: {reason}")) });
     }
 
-    let option = match self.resolve_run_backend(&cfg, &run) {
+    let option = match self.resolve_run_backend(&cfg, &meta, &run) {
       Ok(option) => option,
       Err(error) => {
         self.land_launch_failure(&meta, &run, &error, "ValueError").await;
@@ -399,10 +399,17 @@ impl TaskExecutionAdapter {
   pub(crate) fn resolve_run_backend(
     &self,
     cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
     run: &RunRecord,
   ) -> anyhow::Result<BackendOption> {
     let backend = run_backend_id(run)?;
-    spawner_backends::resolve_run_option(cfg, &self.pool, backend, run.model.as_deref())
+    spawner_backends::resolve_run_option(
+      cfg,
+      &self.pool,
+      backend,
+      run.model.as_deref(),
+      run.kind == RunKind::Work && meta.needs_images(),
+    )
   }
 
   /// The option a live run that a restart reattached runs on: its session's recorded member, see

@@ -240,6 +240,7 @@ async fn create_replay_and_slot_updates_preserve_the_original_node() {
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      needs_images: false,
       force_push_branch: None,
     }),
     name: Some("Child".to_string()),
@@ -434,6 +435,7 @@ async fn agent_create_allows_worker_without_user_message_and_blocks_closed_chain
       cold_read: None,
       approver: TaskApprover::User,
       improve_host: None,
+      needs_images: false,
       force_push_branch: None,
     }),
     request_id: "closed-ancestor-verify".to_string(),
@@ -3393,6 +3395,7 @@ fn task_spec_hash_matches_canonical_text() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   let text = serde_json::to_string(&implement).unwrap();
@@ -3417,6 +3420,7 @@ fn task_spec_hash_matches_canonical_text() {
     cold_read: None,
     approver: TaskApprover::User,
     improve_host: None,
+    needs_images: false,
     force_push_branch: None,
   };
   assert_eq!(

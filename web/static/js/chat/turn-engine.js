@@ -139,6 +139,7 @@
     return {
       headRole: turn.head.msg.role,
       headKind: turn.head.msg.kind || null,
+      headPlatform: Chat.summonPlatformOf(turn.head.msg),
       headText: Chat.messageRowText(turn.head.msg),
       headTs: turn.head.msg.timestamp || null,
       conclusionText: turn.conclusion ? String(turn.conclusion.msg.content || '') : null,

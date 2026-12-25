@@ -464,11 +464,13 @@ function buildTurnRowFromSpec(spec) {
   row.setAttribute('title', 'Open this turn');
   row.onclick = function() { setTurnOverride(this.parentNode, true); };
 
-  // A Run's turn (stimulus-free, headed by its header line) reads Run. Every
-  // other head normalizes through the role table.
+  // A Run's turn (stimulus-free, headed by its header line) reads Run. A chat-platform
+  // summon reads as its platform. Every other head normalizes through the role table.
   const label = spec.headRole === 'system' && spec.headKind === 'run_header'
     ? 'Run'
-    : (TURN_TYPE_LABELS[spec.headRole] || 'Turn');
+    : spec.headPlatform
+      ? platformLabel(spec.headPlatform)
+      : (TURN_TYPE_LABELS[spec.headRole] || 'Turn');
   row.appendChild(turnRowField('turn-row-tag turn-row-tag-' + label.toLowerCase(), label));
   const title = turnRowTitleFromText(spec.headRole, spec.headText);
   row.appendChild(turnRowField('turn-row-title', title));
@@ -512,6 +514,7 @@ function buildTurnRow(turn) {
   return buildTurnRowFromSpec({
     headRole: renderedMessageRole(turn.head),
     headKind: turn.head.dataset.messageKind || null,
+    headPlatform: turn.head.dataset.summonPlatform || null,
     headText: messageSourceText(turn.head),
     headTs: turn.head.dataset.messageTs || null,
     conclusionText: turn.conclusion ? messageSourceText(turn.conclusion) : null,

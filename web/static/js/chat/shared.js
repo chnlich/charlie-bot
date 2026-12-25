@@ -285,6 +285,9 @@ function messageIdentityAttrs(msg) {
   // The worker-only run_header tag lets the turn fold label that Run's row.
   // Ordinary manager messages keep their existing rendered attributes.
   if (msg && msg.kind === 'run_header') attrs += ' data-message-kind="run_header"';
+  // The turn row labels a turn that a chat-platform summon opened by this platform.
+  const platform = msg && summonPlatformOf(msg);
+  if (platform) attrs += ' data-summon-platform="' + escapeHtmlAttr(platform) + '"';
   // The turn fold row reads its time field from here — a message without a
   // timestamp emits no attribute and the row's time field stays empty.
   if (msg && msg.timestamp) attrs += ' data-message-ts="' + escapeHtmlAttr(msg.timestamp) + '"';

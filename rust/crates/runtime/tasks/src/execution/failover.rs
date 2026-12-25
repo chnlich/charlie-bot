@@ -275,7 +275,7 @@ impl TaskExecutionAdapter {
           "child_report_into_archived_parent_kept_as_history"
         );
       } else {
-        self.dispatch.wake_parent(parent_id, &report).await?;
+        self.dispatch.wake_parent_or_retry(parent_id, &report, "worker_failure_report").await;
       }
     }
     let archive_run = deciding_run.unwrap_or(run);

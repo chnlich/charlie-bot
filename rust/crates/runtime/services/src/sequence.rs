@@ -290,11 +290,13 @@ pub trait SequenceDispatch: Send + Sync {
     recipient: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<(ChatEvent, bool)>>;
 
-  fn wake_parent<'a>(
+  /// Wake the parent for a stored report. A failed wake is logged under `wake` and tried again.
+  fn wake_parent_or_retry<'a>(
     &'a self,
     parent_id: &'a str,
     report: ChatEvent,
-  ) -> BoxFuture<'a, StoreResult<bool>>;
+    wake: &'static str,
+  ) -> BoxFuture<'a, ()>;
 }
 
 /// A restore's result: the restored ids, topmost first, and one
@@ -758,12 +760,13 @@ mod tests {
       Box::pin(async { Err(StoreError::new("dispatch test seam was called")) })
     }
 
-    fn wake_parent<'a>(
+    fn wake_parent_or_retry<'a>(
       &'a self,
       _parent_id: &'a str,
       _report: ChatEvent,
-    ) -> BoxFuture<'a, StoreResult<bool>> {
-      Box::pin(async { Err(StoreError::new("dispatch test seam was called")) })
+      _wake: &'static str,
+    ) -> BoxFuture<'a, ()> {
+      Box::pin(async { panic!("dispatch test seam was called") })
     }
   }
 

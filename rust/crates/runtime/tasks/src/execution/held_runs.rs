@@ -585,7 +585,7 @@ impl TaskExecutionAdapter {
 
   /// Deliver the run's wait report once it has waited `REPORT_AFTER` since its first hold. A later pass finds the report
   /// and delivers nothing.
-  async fn report_long_wait(
+  pub(super) async fn report_long_wait(
     &self,
     now: UtcDateTime,
     session_id: &str,
@@ -626,7 +626,7 @@ impl TaskExecutionAdapter {
     };
     if created {
       self.features.store.announce_appended_event(parent, &report, parent_epoch).await?;
-      self.dispatch.wake_parent(parent, &report).await?;
+      self.dispatch.wake_parent_or_retry(parent, &report, "held_wait_report").await;
     }
     Ok(())
   }

@@ -882,7 +882,7 @@ async fn finish_successful_chain(
   }
 }
 
-async fn deliver_boundary_report(
+pub(crate) async fn deliver_boundary_report(
   tree: &dyn SequenceTree,
   leaf_id: &str,
   recipient: &str,
@@ -913,7 +913,7 @@ async fn deliver_boundary_report(
   };
   if created {
     tree.session_events().announce_appended_event(recipient, &report, epoch).await?;
-    tree.dispatch().wake_parent(recipient, report).await?;
+    tree.dispatch().wake_parent_or_retry(recipient, report, "cron_sequence_report").await;
   }
   if outcome == Failed
     && let Some(run_id) = tree.last_ended_run_id(leaf_id)?

@@ -2,7 +2,6 @@
 
 mod close_request_guard;
 mod structured_refs;
-mod wake_retry;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -819,7 +818,7 @@ impl TaskCompletion {
       && let Err(error) = self.dispatcher()?.wake_parent(parent_id, &report).await
     {
       tracing::warn!(target: "charliebot_tasks", session_id, parent = parent_id, report = ?report.get("id"), error = %error, "archive_parent_wake_failed");
-      self.retry_parent_wake(parent_id, session_id, "archive_parent_wake_failed");
+      self.dispatcher()?.retry_parent_wake(parent_id, session_id, "archive_parent_wake_failed");
     }
     Ok(archived)
   }
@@ -1237,7 +1236,7 @@ impl TaskCompletion {
       && let Err(error) = self.dispatcher()?.wake_parent(parent_id, &report).await
     {
       tracing::warn!(target: "charliebot_tasks", session_id, parent = parent_id, report = ?report.get("id"), error = %error, "close_parent_wake_failed");
-      self.retry_parent_wake(parent_id, session_id, "close_parent_wake_failed");
+      self.dispatcher()?.retry_parent_wake(parent_id, session_id, "close_parent_wake_failed");
     }
     Ok(Some((
       200,
@@ -2014,7 +2013,11 @@ impl TaskCompletion {
       && let Err(error) = self.dispatcher()?.wake_parent(parent_id, &report).await
     {
       tracing::warn!(target: "charliebot_tasks", session_id, parent = parent_id, report = ?report.get("id"), error = %error, "sequence_close_parent_wake_failed");
-      self.retry_parent_wake(parent_id, session_id, "sequence_close_parent_wake_failed");
+      self.dispatcher()?.retry_parent_wake(
+        parent_id,
+        session_id,
+        "sequence_close_parent_wake_failed",
+      );
     }
     // A closed task's pending triggers go with it: none may wake the ended sequence.
     let failures = self.cancel_worker_triggers(session_id).await.failures;

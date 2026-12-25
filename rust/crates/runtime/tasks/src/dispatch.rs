@@ -37,6 +37,7 @@ pub mod deferred_delivery;
 mod input_body;
 mod message_sent;
 mod page_answer;
+mod wake_retry;
 
 pub(crate) use admission::Admission;
 pub use archived_relay::check_session_reopen;
@@ -75,12 +76,14 @@ pub trait RunFinishedCompletion: Send + Sync {
 }
 
 /// The task input, run claim, and child report owner over the shared store.
+#[derive(Clone)]
 pub struct Dispatcher {
   store: Arc<Store>,
   features: Arc<FeatureContext>,
   sequence_completion: Arc<dyn SequenceCompletion>,
   run_completion: Arc<dyn RunFinishedCompletion>,
-  executor: RwLock<Option<Arc<dyn DispatchExecutor>>>,
+  /// Shared with the clones that the wake retries hold, so they launch through the installed executor.
+  executor: Arc<RwLock<Option<Arc<dyn DispatchExecutor>>>>,
 }
 
 impl Dispatcher {
@@ -91,7 +94,7 @@ impl Dispatcher {
     sequence_completion: Arc<dyn SequenceCompletion>,
     run_completion: Arc<dyn RunFinishedCompletion>,
   ) -> Dispatcher {
-    Dispatcher { store, features, sequence_completion, run_completion, executor: RwLock::new(None) }
+    Dispatcher { store, features, sequence_completion, run_completion, executor: Arc::default() }
   }
 
   /// Install the execution adapter used by later dispatch decisions.
@@ -865,7 +868,7 @@ impl Dispatcher {
         );
         return Ok((report, true));
       }
-      self.wake_parent(recipient, &report).await?;
+      self.wake_parent_or_retry(recipient, &report, "close_report_delivery").await;
     }
     Ok((report, created))
   }
@@ -1124,12 +1127,13 @@ impl SequenceDispatch for Dispatcher {
     })
   }
 
-  fn wake_parent<'a>(
+  fn wake_parent_or_retry<'a>(
     &'a self,
     parent_id: &'a str,
     report: ChatEvent,
-  ) -> BoxFuture<'a, StoreResult<bool>> {
-    Box::pin(async move { Dispatcher::wake_parent(self, parent_id, &report).await })
+    wake: &'static str,
+  ) -> BoxFuture<'a, ()> {
+    Box::pin(async move { Dispatcher::wake_parent_or_retry(self, parent_id, &report, wake).await })
   }
 }
 

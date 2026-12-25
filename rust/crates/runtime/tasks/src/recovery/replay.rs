@@ -286,6 +286,10 @@ pub(super) async fn replay_followups_with_records(
         let follow_up_started = Instant::now();
         completion.after_run_finished(session_id, &run.id).await?;
         log_slow_recovery_step(session_id, "after_run_finished", follow_up_started);
+        // A declared blocker owns the run's end, as at the live end: no check and no review follow it.
+        if adapter.report_declared_blocker_to_parent(&meta, run, EndSource::Recovered).await? {
+          continue;
+        }
         // The conditions check that the newest work run still owes: the worker's chain applies the live end's rule.
         if conditions_check::requires_check(meta.task.as_ref()).map_err(anyhow::Error::msg)?
           && review_facts.owes_review(task_facts.task_state == "open", run)
@@ -294,9 +298,12 @@ pub(super) async fn replay_followups_with_records(
             .after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered)
             .await?;
         }
+        // A registered review, a failed one included, takes its own follow-up in the review branch below.
         if meta.task.is_some()
           && spawner_prompt::reviewer_run_follows(meta.task.as_ref())
-          && run.repo_path.is_some()
+          && !run_records
+            .iter()
+            .any(|candidate| candidate.review_of_run_id.as_deref() == Some(run.id.as_str()))
           && completion.pause_delivery(session_id, &run.id)?.is_none()
           && review_facts.owes_review(task_facts.task_state == "open", run)
           && let ReviewSpawnOutcome::NoReviewer(reason) =

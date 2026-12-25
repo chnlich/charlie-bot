@@ -17,11 +17,9 @@ pub async fn withdraw_draft(
   draft_id: &str,
   actor: &str,
 ) -> Result<(), DraftError> {
-  let _guard = lock::acquire(session_id, draft_id).await;
-  let events = features
-    .store
-    .load_all_facts_view_sync(session_id)
-    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  let lock::LockedDraft { guard: _guard, session_id, events } =
+    lock::acquire_held(features, session_id, draft_id).await?;
+  let session_id = session_id.as_str();
   match log::state(events.iter(), draft_id) {
     None => Err(DraftError::NotRegistered(format!(
       "draft {draft_id} is not registered in session {session_id}"

@@ -2,6 +2,7 @@
 //!
 //! The log is the only truth the send path reads: a registered draft with no `draft_sent`, no `draft_withdrawn` and no
 //! later draft that names it in `replaces` can be sent. Nothing else is stored.
+//! A copied draft is read from the log of the session that registered it (`charliebot_store::draft_origin`).
 
 use charliebot_core::event_types;
 use charliebot_services::draft::DraftFailureOutcome;
@@ -53,11 +54,11 @@ pub enum DraftState {
     sent_at: String,
     url: String,
   },
-  /// The platform refused the last send, so nothing was posted.
+  /// Every send so far was refused, so nothing was posted.
   Failed {
     detail: String,
   },
-  /// The last send's result is unknown: the target may hold the message.
+  /// A send's result is unknown: the target may hold the message.
   Unknown {
     detail: String,
   },
@@ -92,7 +93,11 @@ pub fn state<'a>(
           url: text(event, URL).to_string(),
         });
       }
-      Some(event_types::DRAFT_FAILED) if text(event, DRAFT_ID) == draft_id => {
+      // A later refusal says nothing about an earlier post that may be out, so an unknown outcome stays.
+      Some(event_types::DRAFT_FAILED)
+        if text(event, DRAFT_ID) == draft_id
+          && !matches!(failed, Some(DraftState::Unknown { .. })) =>
+      {
         let detail = text(event, ERROR).to_string();
         failed = Some(if text(event, OUTCOME) == DraftFailureOutcome::Unknown.as_str() {
           DraftState::Unknown { detail }
@@ -139,6 +144,15 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
     Some(_) if withdrawn => Sendability::Withdrawn,
     Some(draft) => Sendability::Sendable(Box::new(draft)),
   }
+}
+
+/// Whether a send of `draft_id` ever ended without a known result, so that the target may hold the message.
+pub fn may_be_out<'a>(mut events: impl Iterator<Item = &'a ChatEvent>, draft_id: &str) -> bool {
+  events.any(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::DRAFT_FAILED)
+      && text(event, DRAFT_ID) == draft_id
+      && text(event, OUTCOME) == DraftFailureOutcome::Unknown.as_str()
+  })
 }
 
 /// One event's string field, or `""` when it is absent or not a string.

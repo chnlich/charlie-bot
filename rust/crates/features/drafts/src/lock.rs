@@ -7,7 +7,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
+use charliebot_services::FeatureContext;
+use charliebot_store::ChatEventHistory;
+use charliebot_store::draft_origin::DraftLogs;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+use crate::error::DraftError;
 
 static LOCKS: LazyLock<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -28,6 +33,35 @@ pub async fn acquire(session_id: &str, draft_id: &str) -> OwnedMutexGuard<()> {
     }
   };
   lock.lock_owned().await
+}
+
+/// One draft locked where its state is held: in `session_id`, or in the session it was copied from.
+pub struct LockedDraft {
+  pub guard: OwnedMutexGuard<()>,
+  pub session_id: String,
+  pub events: Arc<ChatEventHistory>,
+}
+
+/// Locks `draft_id` as `session_id` carries it, and reads the log that holds its state under that lock.
+pub async fn acquire_held(
+  features: &FeatureContext,
+  session_id: &str,
+  draft_id: &str,
+) -> Result<LockedDraft, DraftError> {
+  let read = |session: &str| {
+    features
+      .store
+      .draft_log(&mut DraftLogs::new(), session, draft_id)
+      .map_err(|error| DraftError::Internal(error.to_string()))
+  };
+  let mut guard = acquire(session_id, draft_id).await;
+  let (holder, mut events) = read(session_id)?;
+  if holder != session_id {
+    drop(guard);
+    guard = acquire(&holder, draft_id).await;
+    events = read(&holder)?.1;
+  }
+  Ok(LockedDraft { guard, session_id: holder, events })
 }
 
 #[cfg(test)]

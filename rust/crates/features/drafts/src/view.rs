@@ -9,6 +9,7 @@ use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{DraftDisplay, DraftPart};
+use charliebot_store::draft_origin::DraftLogs;
 use serde::Serialize;
 use serde_json::json;
 
@@ -55,9 +56,9 @@ async fn read(
     Ok(None) => return Err(DraftError::SessionMissing),
     Err(error) => return Err(internal(error.to_string())),
   }
-  let events = features
+  let (_, events) = features
     .store
-    .load_all_facts_view_sync(session_id)
+    .draft_log(&mut DraftLogs::new(), session_id, draft_id)
     .map_err(|error| internal(error.to_string()))?;
   let Some((draft, state)) = log::state(events.iter(), draft_id) else {
     return Err(DraftError::NotRegistered(format!(

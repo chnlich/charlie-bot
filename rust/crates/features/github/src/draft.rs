@@ -64,15 +64,24 @@ impl GithubDraftPlatform {
       .await
       .map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
     let status = response.status();
-    let bytes = response
-      .bytes()
-      .await
-      .map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
-    let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let bytes = response.bytes().await;
     if !status.is_success() {
-      let message = payload.get("message").and_then(Value::as_str).unwrap_or("no message");
-      return Err(DraftSendFailure::rejected(format!("POST {path}: HTTP {status}: {message}")));
+      let payload: Option<Value> = bytes.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+      let message = payload
+        .as_ref()
+        .and_then(|payload| payload.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("no message");
+      let detail = format!("POST {path}: HTTP {status}: {message}");
+      return Err(if status.is_server_error() {
+        DraftSendFailure::unknown(detail)
+      } else {
+        DraftSendFailure::rejected(detail)
+      });
     }
+    let bytes =
+      bytes.map_err(|error| DraftSendFailure::unknown(format!("POST {path}: {error}")))?;
+    let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let sender = payload
       .pointer("/user/login")
       .and_then(Value::as_str)
@@ -344,6 +353,25 @@ mod tests {
     assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
     assert!(failure.detail.contains("Not Found"), "{}", failure.detail);
     assert_eq!(stub.requests().len(), 1, "the sender never retries");
+  }
+
+  #[tokio::test]
+  async fn a_server_error_on_the_write_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    for target in [
+      json!({"repo": "o/r", "number": 7}),
+      json!({"repo": "o/r", "title": "T", "head": "feature", "base": "main"}),
+    ] {
+      let stub = Stub::start(502, json!({"message": "Server Error"}));
+
+      let failure = platform(&stub.base, Some(token_script(dir.path())))
+        .send(&target, "the text")
+        .await
+        .unwrap_err();
+
+      assert_eq!(failure.outcome, DraftFailureOutcome::Unknown, "{}", failure.detail);
+      assert_eq!(stub.requests().len(), 1, "the sender never retries");
+    }
   }
 
   #[tokio::test]

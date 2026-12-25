@@ -9,6 +9,7 @@ use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::NewDraft;
 use charliebot_store::control_events::ACTOR_FIELD;
+use charliebot_store::draft_origin::DraftLogs;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::cold_read_advice;
 use serde_json::json;
@@ -17,6 +18,7 @@ use uuid::Uuid;
 use crate::error::DraftError;
 use crate::log;
 use crate::send::platform;
+use crate::withdraw::withdraw_draft;
 
 /// Validates the draft and appends its `draft_registered` event. Returns the new draft id.
 pub async fn register_draft(
@@ -35,11 +37,12 @@ pub async fn register_draft(
     Ok(None) => return Err(DraftError::SessionMissing),
     Err(error) => return Err(DraftError::Internal(error.to_string())),
   }
+  let mut copied_from = None;
   if let Some(replaces) = draft.replaces.as_deref() {
-    // A card loses its button only when `replaces` is the full id of a draft in this log.
-    let events = features
+    // A card loses its button only when `replaces` is the full id of a draft that this session carries.
+    let (holder, events) = features
       .store
-      .load_all_facts_view_sync(&draft.session_id)
+      .draft_log(&mut DraftLogs::new(), &draft.session_id, replaces)
       .map_err(|error| DraftError::Internal(error.to_string()))?;
     if log::state(events.iter(), replaces).is_none() {
       return Err(DraftError::Invalid(format!(
@@ -47,6 +50,7 @@ pub async fn register_draft(
          session"
       )));
     }
+    copied_from = (holder != draft.session_id).then_some(holder);
   }
   let platform = platform(features, &draft.platform)?;
   let target = platform.validate_target(&draft.target).map_err(DraftError::Invalid)?;
@@ -57,6 +61,13 @@ pub async fn register_draft(
   let sha256 = sha256_hex(&draft.body);
   let created_at = UtcDateTime::now().to_isoformat_text();
   let draft_id = Uuid::new_v4().to_string();
+  // The old card of a copied draft ends where it was registered too, before the new card can be sent.
+  if let (Some(holder), Some(replaces)) = (copied_from, draft.replaces.as_deref()) {
+    match withdraw_draft(features, &holder, replaces, draft.actor).await {
+      Ok(()) | Err(DraftError::AlreadySent(_) | DraftError::Replaced(_)) => {}
+      Err(error) => return Err(error),
+    }
+  }
   let event = json!({
     "type": event_types::DRAFT_REGISTERED,
     "id": draft_id.clone(),

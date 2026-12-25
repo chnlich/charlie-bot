@@ -21,7 +21,7 @@ use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::detached_run;
 use charliebot_tasks::dispatch::Dispatcher;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::DraftError;
 use crate::lock;
@@ -36,11 +36,11 @@ pub async fn send_draft(
   draft_id: &str,
   origin: Origin<'_>,
 ) -> Result<SendOutcome, DraftError> {
-  let guard = lock::acquire(session_id, draft_id).await;
-  let events = features
-    .store
-    .load_all_facts_view_sync(session_id)
-    .map_err(|error| DraftError::Internal(error.to_string()))?;
+  // A copied draft is checked, locked and recorded in the session that registered it.
+  let named = session_id;
+  let lock::LockedDraft { guard, session_id, events } =
+    lock::acquire_held(features, named, draft_id).await?;
+  let session_id = session_id.as_str();
   let draft = match log::sendability(events.iter(), draft_id) {
     Sendability::Sendable(draft) => *draft,
     Sendability::Missing => {
@@ -79,7 +79,13 @@ pub async fn send_draft(
     }
     Origin::Automatic(check) => {
       let reply_to = automatic_reply_to(&draft)?;
-      let verdict = check.check(&draft, &reply_to).await.map_err(DraftError::Check)?;
+      let verdict = match check.check(&draft, &reply_to).await.map_err(DraftError::Check)? {
+        // The program never posts again a message that may be out. The operator can, after a look at the target.
+        Verdict::Send if log::may_be_out(events.iter(), draft_id) => {
+          Verdict::Hold("an earlier send may have posted the message".to_string())
+        }
+        verdict => verdict,
+      };
       (verdict, false)
     }
   };
@@ -94,11 +100,11 @@ pub async fn send_draft(
   // not free the draft for a second send or a withdrawal before the outcome is stored.
   let features = Arc::clone(features);
   let dispatch = Arc::clone(dispatch);
-  let session_id = session_id.to_string();
+  let sessions = SendSessions { holder: session_id.to_string(), named: named.to_string() };
   let work = async move {
     let _held = guard;
     Ok::<_, StoreError>(
-      post_and_record(&features, &dispatch, &session_id, &draft, platform, posted, wake).await,
+      post_and_record(&features, &dispatch, &sessions, &draft, platform, posted, wake).await,
     )
   };
   match detached_run::run_to_end(work).await {
@@ -107,12 +113,19 @@ pub async fn send_draft(
   }
 }
 
+/// The two sessions of one send: `holder` registered the draft and holds its state; `named` is the session that the
+/// send named. They differ when `named` is a copy.
+struct SendSessions {
+  holder: String,
+  named: String,
+}
+
 /// Posts the draft unless the platform already holds it, then appends `draft_sent`, or `draft_failed` for a refused or
 /// unanswered post.
 async fn post_and_record(
   features: &FeatureContext,
   dispatch: &Dispatcher,
-  session_id: &str,
+  sessions: &SendSessions,
   draft: &RegisteredDraft,
   platform: Arc<dyn DraftPlatform>,
   posted: Option<DraftSent>,
@@ -132,14 +145,14 @@ async fn post_and_record(
         });
         features
           .store
-          .persist_and_broadcast(session_id, event)
+          .persist_and_broadcast(&sessions.holder, event)
           .await
           .map_err(|error| DraftError::Internal(error.to_string()))?;
         return Err(DraftError::Failed(failure));
       }
     },
   };
-  append_sent(features, dispatch, session_id, draft, &sent, wake).await?;
+  append_sent(features, dispatch, sessions, draft, &sent, wake).await?;
   Ok(sent)
 }
 
@@ -156,18 +169,29 @@ fn automatic_reply_to(draft: &RegisteredDraft) -> Result<ReplyTo, DraftError> {
   })
 }
 
-/// Appends `draft_sent` for a sent draft, with the items it closes, and wakes the session after an operator's send.
+/// Appends `draft_sent` for a sent draft, with the items it closes, and wakes the named session after an operator's
+/// send. The holder's record is the draft's state. A named copy gets the same record, so the result is heard where the
+/// send was asked for; the holder's record then carries the no-wake mark.
 async fn append_sent(
   features: &FeatureContext,
   dispatch: &Dispatcher,
-  session_id: &str,
+  sessions: &SendSessions,
   draft: &RegisteredDraft,
   sent: &DraftSent,
   wake: bool,
 ) -> Result<(), DraftError> {
-  // Two sends of one page's drafts must not each read the other as unsent.
-  let _page = if wake { Some(lock::acquire(session_id, "page-close").await) } else { None };
-  let closed = if wake { closed_items(features, session_id, &draft.draft_id).await } else { None };
+  let SendSessions { holder, named } = sessions;
+  let copy = (named != holder).then_some(named);
+  // Two sends of one page's drafts must not each read the other as unsent. The id order keeps two sends that share both
+  // sessions from waiting on each other.
+  let mut pages = Vec::new();
+  if wake {
+    let mut ids: Vec<&String> = std::iter::once(holder).chain(copy).collect();
+    ids.sort();
+    for id in ids {
+      pages.push(lock::acquire(id, "page-close").await);
+    }
+  }
   let mut event = json!({
     "type": event_types::DRAFT_SENT,
     "content": format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url),
@@ -178,6 +202,30 @@ async fn append_sent(
     log::URL: sent.url,
     log::SENT_AT: UtcDateTime::now().to_isoformat_text(),
   });
+  let link = DraftLink { session_id: holder.clone(), draft_id: draft.draft_id.clone() };
+  if let Some(copy) = copy {
+    let mut held = event.clone();
+    held[event_types::NO_WAKE] = json!(true);
+    record_sent(features, holder, held, &link, wake).await?;
+    record_sent(features, copy, event, &link, wake).await?;
+  } else {
+    record_sent(features, holder, event.take(), &link, wake).await?;
+  }
+  if wake && let Err(error) = dispatch.dispatch_pending(named).await {
+    tracing::error!(session_id = %named, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
+  }
+  Ok(())
+}
+
+/// Appends one `draft_sent` record to `session_id`, with the items of that session that the send closes.
+async fn record_sent(
+  features: &FeatureContext,
+  session_id: &str,
+  mut event: Value,
+  sent: &DraftLink,
+  close_items: bool,
+) -> Result<(), DraftError> {
+  let closed = if close_items { closed_items(features, session_id, sent).await } else { None };
   if let Some((_, ids)) = &closed {
     event[event_types::ANSWERED_ITEMS] = json!(ids);
   }
@@ -191,9 +239,6 @@ async fn append_sent(
   {
     tracing::warn!(session_id, error = %format!("{error:#}"), "draft_close_notice_failed");
   }
-  if wake && let Err(error) = dispatch.dispatch_pending(session_id).await {
-    tracing::error!(session_id, draft_id = %draft.draft_id, %error, "draft_sent_wake_failed");
-  }
   Ok(())
 }
 
@@ -202,13 +247,13 @@ async fn append_sent(
 async fn closed_items(
   features: &FeatureContext,
   session_id: &str,
-  draft_id: &str,
+  sent: &DraftLink,
 ) -> Option<(PageAnswerClose, Vec<String>)> {
   let close = features.hooks.page_answer_close()?;
-  let sent = DraftLink { session_id: session_id.to_string(), draft_id: draft_id.to_string() };
-  match page_close::closed_items(features, &close, &sent).await {
+  match page_close::closed_items(features, &close, session_id, sent).await {
     Ok(ids) => (!ids.is_empty()).then_some((close, ids)),
     Err(error) => {
+      let draft_id = sent.draft_id.as_str();
       tracing::warn!(session_id, draft_id, error = %format!("{error:#}"), "draft_close_check_failed");
       None
     }
@@ -230,14 +275,12 @@ pub fn platform(
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::reply_to::{Kind, Place};
-  use charliebot_core::run_token::RunTokenClaims;
-  use charliebot_services::caller_identity::CallerIdentity;
-  use serde_json::Value;
-
   use super::*;
   use crate::registration::register_draft;
   use crate::test_support::{self, Reply, SyntheticPlatform};
+  use charliebot_core::reply_to::{Kind, Place};
+  use charliebot_core::run_token::RunTokenClaims;
+  use charliebot_services::caller_identity::CallerIdentity;
   use charliebot_services::draft::{AutomaticSendCheck, NewDraft, OperatorPost};
   use futures_util::future::BoxFuture;
 
@@ -457,6 +500,32 @@ mod tests {
 
     assert!(matches!(error, DraftError::Internal(ref detail) if detail.contains("no reply_to")));
     assert!(platform.calls().is_empty());
+  }
+
+  #[tokio::test]
+  async fn an_automatic_send_does_not_post_again_after_an_unknown_outcome() {
+    let platform =
+      SyntheticPlatform::scripted(vec![Reply::unknown("timed out"), Reply::rejected("refused")]);
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "automatic-unknown").await;
+    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let check = Fixed(Verdict::Send);
+    let operator = CallerIdentity::Operator { session_id: None };
+    let automatic =
+      || send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check));
+
+    assert!(matches!(automatic().await, Err(DraftError::Failed(_))));
+    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
+    // A later refusal says nothing about the earlier post.
+    let click = Origin::Caller { caller: &operator, answers: None };
+    let clicked = send_draft(&features, &tasks.dispatch, &session, &draft_id, click).await;
+    assert!(matches!(clicked, Err(DraftError::Failed(_))));
+    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
+    assert_eq!(platform.calls().len(), 2);
+    // The card keeps saying that the message may be out.
+    let events = features.store.load_all_facts_view_sync(&session).unwrap();
+    let state = log::state(events.iter(), &draft_id).map(|(_, state)| state);
+    assert!(matches!(state, Some(log::DraftState::Unknown { .. })), "{state:?}");
   }
 
   #[tokio::test]

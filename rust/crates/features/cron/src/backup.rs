@@ -11,6 +11,8 @@ pub(crate) use entry::{HANDLER_NAME, notify_cut};
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -25,6 +27,7 @@ use charliebot_core::home::{
 use charliebot_core::paths::PYCACHE_DIR_NAME;
 use charliebot_services::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
+use serde_json::{Deserializer, Value};
 
 use crate::backup::config::{BackupConfig, ResticSettings};
 
@@ -32,8 +35,8 @@ use crate::backup::config::{BackupConfig, ResticSettings};
 #[derive(Debug)]
 pub(crate) struct PartialSnapshot(Vec<String>);
 
-impl std::fmt::Display for PartialSnapshot {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for PartialSnapshot {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     write!(formatter, "the snapshot was saved, but {}", self.0.join("; "))
   }
 }
@@ -272,11 +275,10 @@ impl ResticSettings {
     }
     let output = command.output().with_context(|| format!("running {}", program.display()))?;
     let output = checked(output, "restic ls")?;
-    let mut records =
-      serde_json::Deserializer::from_slice(&output.stdout).into_iter::<serde_json::Value>();
+    let mut records = Deserializer::from_slice(&output.stdout).into_iter::<Value>();
     let header = records.next().context("restic ls omitted the snapshot")??;
     let resolved = serde_json::from_value(header).context("invalid restic ls snapshot header")?;
-    let mut missing: std::collections::HashSet<_> =
+    let mut missing: HashSet<_> =
       selections.iter().map(|selected| selected.absolute.as_path()).collect();
     for record in records {
       if let Some(path) = record?["path"].as_str() {

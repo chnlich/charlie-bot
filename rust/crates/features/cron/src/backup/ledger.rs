@@ -3,6 +3,7 @@
 //! [`crate::backup::ResticSettings::restore_paths`] renames the staged copy into the ledger's place on restore.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -104,7 +105,7 @@ pub fn adopt(home: &Path, target: &Path) -> anyhow::Result<()> {
 fn remove_if_present(path: &Path) -> anyhow::Result<()> {
   match fs::remove_file(path) {
     Ok(()) => Ok(()),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
     Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
   }
 }

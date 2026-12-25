@@ -3,6 +3,7 @@
 //! what git can change around each snapshot and takes the snapshot again when it moved.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
@@ -38,7 +39,7 @@ pub(super) fn state(home: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     Ok(entries) => entries
       .map(|entry| entry.map(|entry| entry.file_name().into_encoded_bytes()))
       .collect::<Result<Vec<_>, _>>()?,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
     Err(error) => return Err(error).context("listing the memory store's packs"),
   };
   packs.sort();

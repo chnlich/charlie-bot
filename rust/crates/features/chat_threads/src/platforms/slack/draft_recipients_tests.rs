@@ -1,5 +1,5 @@
-//! `slack draft` with a recipient lookup, end to end. Each case runs the command in a child test process, which owns its
-//! environment, against a loopback Slack, a loopback server and a scripted reader.
+//! `slack draft` with a recipient lookup and an auto reply's hold, end to end. Each case runs the command in a child
+//! test process, which owns its environment, against a loopback Slack, a loopback server and a scripted reader.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -98,13 +98,28 @@ struct Ran {
   home: tempfile::TempDir,
 }
 
-/// Runs `draft <target>` over `BODY` with the Slack answers `slack` and the reader's `answer`.
+/// Runs `draft <target>` over `BODY` with the Slack answers `slack` and the reader's `answer`. The server answers the
+/// unread readback, then one call: the record of a held read, or the registration.
 fn run_draft(target: &str, slack: &[(u16, Value)], answer: &str) -> Ran {
+  run_body(BODY, target, &[json!({"unread": true}), registration()], slack, answer)
+}
+
+fn registration() -> Value {
+  json!({"draft_id": "d1", "card": "synthetic-card"})
+}
+
+/// Runs `draft <target>` over `text`, with `replies` as the server's answers, one for each request the command must
+/// send.
+fn run_body(
+  text: &str,
+  target: &str,
+  replies: &[Value],
+  slack: &[(u16, Value)],
+  answer: &str,
+) -> Ran {
   let home = tempfile::tempdir().unwrap();
   let body = home.path().join("body.txt");
-  std::fs::write(&body, BODY).unwrap();
-  // The server answers the unread readback, then one call: the record of a held read, or the registration.
-  let replies = [json!({"unread": true}), json!({"draft_id": "d1", "card": "synthetic-card"})];
+  std::fs::write(&body, text).unwrap();
   let server = LoopbackServer::start(
     replies.iter().map(|reply| (200, reply.to_string().into_bytes())).collect(),
   );
@@ -134,7 +149,7 @@ fn run_draft(target: &str, slack: &[(u16, Value)], answer: &str) -> Ran {
   let routes = (0..replies.len())
     .map(|_| server.next_request().split(' ').nth(1).unwrap().to_string())
     .collect();
-  assert!(server.no_request(), "the command sent a third request");
+  assert!(server.no_request(), "the command sent an unscripted request");
   Ran {
     code: output.status.code().unwrap(),
     stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -191,6 +206,81 @@ fn a_greeting_of_someone_else_holds_the_draft_and_registers_nothing() {
   assert_eq!(ran.code, 3, "{}", ran.stderr);
   assert!(ran.stdout.contains("FAIL: \"Hi Ann\" greets a person other than"), "{}", ran.stdout);
   assert!(!ran.routes.iter().any(|route| route == REGISTER), "{:?}", ran.routes);
+}
+
+#[test]
+fn a_quoted_greeting_that_closes_with_pass_registers_the_draft() {
+  for question_seven in ["(7) \"Hi Ann\"\nPASS", "(7) no greeting\nPASS"] {
+    let answer = format!("(2) none\n(6) none\n{question_seven}");
+
+    let ran = run_draft("--users U1", &[user("Ann", "Ann Synthetic")], &answer);
+
+    assert_eq!(ran.code, 0, "{question_seven}: {}", ran.stderr);
+    assert_eq!(ran.routes.last().map(String::as_str), Some(REGISTER));
+  }
+}
+
+#[test]
+fn a_quoted_wrong_greeting_without_pass_holds_the_draft_and_prints_it() {
+  let answer =
+    "(2) none\n(6) none\n(7) \"Hi Ann\"\nThe greeting \"Hi Ann\" misses the recipient bo.";
+
+  let ran = run_draft("--users U1", &[user("bo", "Bo Synthetic")], answer);
+
+  assert_eq!(ran.code, 3, "{}", ran.stderr);
+  assert!(ran.stdout.contains("\"Hi Ann\" misses the recipient bo"), "{}", ran.stdout);
+  assert!(!ran.routes.iter().any(|route| route == REGISTER), "{:?}", ran.routes);
+}
+
+const AUTO_BODY: &str = "[AI auto reply] The build is green.";
+const AUTO_TARGET: &str = "--channel C1 --answers 1700000000.000100";
+
+#[test]
+fn a_third_submission_of_an_auto_reply_registers_a_card_and_sends_nothing() {
+  let replies = [json!({"unread": false}), registration()];
+
+  let ran = run_body(AUTO_BODY, AUTO_TARGET, &replies, &[], CLEAN);
+
+  assert_eq!(ran.code, 0, "{}", ran.stderr);
+  assert_eq!(ran.routes.last().map(String::as_str), Some(REGISTER));
+  // The test harness writes around the command's output, so the readback is the first JSON value from its brace.
+  let mut values = serde_json::Deserializer::from_str(&ran.stdout[ran.stdout.find('{').unwrap()..])
+    .into_iter::<Value>();
+  let readback = values.next().unwrap().unwrap();
+  assert_eq!(readback["outcome"], "held");
+  assert_eq!(readback["card"], "synthetic-card");
+  assert!(readback["reason"].as_str().unwrap().contains("not read again"), "{readback}");
+}
+
+#[test]
+fn a_revised_auto_reply_that_passes_its_read_is_sent_without_a_click() {
+  let sent = json!({"sender": "U-SYNTHETIC", "url": "synthetic-message"});
+  let replies = [json!({"unread": true}), registration(), sent];
+
+  let ran = run_body(AUTO_BODY, AUTO_TARGET, &replies, &[], CLEAN);
+
+  assert_eq!(ran.code, 0, "{}", ran.stderr);
+  assert_eq!(
+    ran.routes.last().map(String::as_str),
+    Some("/api/sessions/synthetic-session/drafts/d1/send")
+  );
+}
+
+#[test]
+fn a_third_submission_of_a_click_body_registers_as_before() {
+  let replies = [json!({"unread": false}), registration()];
+
+  let ran = run_body(
+    "[AI reply, reviewed by Bo] The build is green.",
+    "--channel C1",
+    &replies,
+    &[],
+    CLEAN,
+  );
+
+  assert_eq!(ran.code, 0, "{}", ran.stderr);
+  assert_eq!(ran.routes.last().map(String::as_str), Some(REGISTER));
+  assert!(!ran.stdout.contains("held"), "{}", ran.stdout);
 }
 
 #[test]

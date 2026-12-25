@@ -1,19 +1,20 @@
 //! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
 //!
 //! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to
-//! several places or a whole channel names the one to reply to with `--thread`. Each `--image` picture uploads before the text and
-//! shares into that thread after it. A picture Slack refuses leaves no part of the reply in the thread, and the server
-//! refuses the reply before anything posts when a picture is missing, not an image, or over Slack's limit. `ack` marks
-//! thread messages read by their ids, which releases a reply refused for them. `request` reads the token inside this
-//! process, sends one request and prints the response body. `download` reads one Slack
-//! file's bytes into a named path. The user token is read-only in this CLI. It admits only the read methods in
-//! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method.
-//! `draft` registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. For a
-//! target that is people (`--users`, or a direct message's channel id), the command reads the recipients' names
-//! (`draft_recipients`), and the cold read also holds a body that greets someone else. A
-//! body starting with `[AI auto reply]` names the message it answers with `--answers` and is sent after registration,
-//! unless the operator has posted in that conversation since that message; then the card waits for the operator's
-//! click. Other bodies wait for the click. The server sends the body from the operator's own account.
+//! several places or a whole channel names the one to reply to with `--thread`. Each `--image` picture uploads before
+//! the text and shares into that thread after it. A picture Slack refuses leaves no part of the reply in the thread,
+//! and the server refuses the reply before anything posts when a picture is missing, not an image, or over Slack's
+//! limit. `ack` marks thread messages read by their ids, which releases a reply refused for them. `request` reads the
+//! token inside this process, sends one request and prints the response body. `download` reads one Slack file's bytes
+//! into a named path. The user token is read-only in this CLI. It admits only the read methods in
+//! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method. `draft`
+//! registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. For a target
+//! that is people (`--users`, or a direct message's channel id), the command reads the recipients' names
+//! (`draft_recipients`), and the cold read also holds a body that greets someone else. A body starting with `[AI auto
+//! reply]` names the message it answers with `--answers` and is sent after registration, unless the operator has posted
+//! in that conversation since that message, or the body registers at its third submission after two held reads; then
+//! the card waits for the operator's click. Other bodies wait for the click. The server sends the body from the
+//! operator's own account.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -73,7 +74,8 @@ enum SlackCommand {
   Request(RequestCommand),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
-  /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`
+  /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers` and
+  /// waits for the click if its cold read held it
   Draft(DraftCommand),
   /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
   AutoReply(AutoReplyCommand),

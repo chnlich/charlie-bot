@@ -57,10 +57,18 @@ pub fn run(action: &DraftAction) -> Result<(), CliExit> {
   Ok(())
 }
 
+/// What an auto-reply body does once it registers. Other bodies always wait for the operator's click.
+#[derive(Clone, Copy)]
+pub enum AutoReply<'a> {
+  /// Send it. `answers` names the message that the body answers, and the send carries it.
+  Send { answers: Option<&'a str> },
+  /// Leave it on its card for the operator's click, for `reason`.
+  Hold { reason: &'a str },
+}
+
 /// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
 ///
-/// `answers` names the message that the body answers, and the send carries it. The server holds the send for the
-/// operator's click when the operator has posted there since that message.
+/// The server holds the send for the operator's click when the operator has posted there since the answered message.
 ///
 /// The caller validates the target and reads the body first: a failed validation never reaches this call, so an
 /// unparseable target registers nothing. A sent or held draft prints one readback with its card and message links.
@@ -69,13 +77,11 @@ pub fn register(
   target: Value,
   body: String,
   replaces: Option<&str>,
-  answers: Option<&str>,
+  auto_reply: AutoReply<'_>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
-  let readback =
-    register_draft(&session_id, platform, target, body, replaces, answers, |endpoint, payload| {
-      client::post(endpoint, payload, None, &[])
-    })?;
+  let post = |endpoint: &str, payload: Value| client::post(endpoint, payload, None, &[]);
+  let readback = register_draft(&session_id, platform, target, body, replaces, auto_reply, post)?;
   print!("{}", json_out::render(&readback, None));
   Ok(())
 }
@@ -86,7 +92,7 @@ fn register_draft(
   target: Value,
   body: String,
   replaces: Option<&str>,
-  answers: Option<&str>,
+  auto_reply: AutoReply<'_>,
   mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
 ) -> Result<Value, CliExit> {
   let auto_send = body.starts_with(AI_AUTO_REPLY_PREFIX);
@@ -104,6 +110,10 @@ fn register_draft(
 
   let draft_id = registered[DRAFT_ID].as_str().expect("draft registration returns a draft_id");
   let card = registered["card"].as_str().expect("draft registration returns a card link");
+  let answers = match auto_reply {
+    AutoReply::Send { answers } => answers,
+    AutoReply::Hold { reason } => return Ok(held_readback(draft_id, card, reason, json!([]))),
+  };
   let send_path = route::fill(SEND_PATH, &[session_id, draft_id]);
   let send_body = match answers {
     Some(answers) => json!({"answers": answers}),
@@ -123,14 +133,7 @@ fn register_draft(
   };
   if sent["outcome"] == "held" {
     let reason = sent["reason"].as_str().expect("a held send response returns a reason");
-    return Ok(json!({
-      (DRAFT_ID): draft_id,
-      "card": card,
-      "outcome": "held",
-      "sent": false,
-      "reason": reason,
-      "posts": sent["posts"],
-    }));
+    return Ok(held_readback(draft_id, card, reason, sent["posts"].clone()));
   }
   let sender = sent["sender"].as_str().expect("draft send response returns a sender");
   let url = sent["url"].as_str().expect("draft send response returns a message link");
@@ -141,6 +144,18 @@ fn register_draft(
     "sender": sender,
     "url": url,
   }))
+}
+
+/// The readback of an auto-reply draft that waits for the operator's click.
+fn held_readback(draft_id: &str, card: &str, reason: &str, posts: Value) -> Value {
+  json!({
+    (DRAFT_ID): draft_id,
+    "card": card,
+    "outcome": "held",
+    "sent": false,
+    "reason": reason,
+    "posts": posts,
+  })
 }
 
 #[cfg(test)]
@@ -164,7 +179,7 @@ mod tests {
       json!({"channel": "C1"}),
       body.clone(),
       None,
-      Some("1700000000.000100"),
+      AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -202,7 +217,7 @@ mod tests {
       json!({"channel": "C1"}),
       "Hello".to_string(),
       None,
-      None,
+      AutoReply::Send { answers: None },
       |path, payload| {
         requests.push((path.to_string(), payload));
         Ok(registered())
@@ -225,7 +240,7 @@ mod tests {
       json!({"channel": "C1"}),
       format!("{AI_AUTO_REPLY_PREFIX} Hello"),
       None,
-      Some("1700000000.000100"),
+      AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -258,7 +273,7 @@ mod tests {
       json!({"channel": "C1"}),
       format!("{AI_AUTO_REPLY_PREFIX} Hello"),
       None,
-      Some("1700000000.000100"),
+      AutoReply::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {

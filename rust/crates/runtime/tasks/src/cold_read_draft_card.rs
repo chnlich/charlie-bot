@@ -2,15 +2,18 @@
 //!
 //! The body is read by the probe a web reply uses, with the reply questions that `cold_read_draft` names. The server
 //! answers whether a submission still reads (the web reply's `draft_rounds`). A held body prints its findings and
-//! registers nothing: the command exits 3, the code a held reply exits with. The third submission registers the body.
+//! registers nothing: the command exits 3, the code a held reply exits with. The third submission registers the body
+//! without a read; an `[AI auto reply]` body then waits for the operator's click, because nothing read the text that
+//! was held.
 //!
 //! The platform's command names who receives the draft. With recipients, the read also asks whether the text greets a
 //! person who is not one of them. When the command cannot name them, it prints a warning and reads the draft without
 //! that question. A draft for no particular people gets no recipients and no warning.
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
+use charliebot_cli_common::draft::{self as draft_register, AutoReply};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::{client, draft as draft_register, resolve};
+use charliebot_cli_common::{client, resolve};
 use charliebot_core::config::CallClass;
 use serde_json::{Value, json};
 
@@ -24,8 +27,11 @@ const HELD_EXIT_CODE: i32 = 3;
 /// The error that a held draft's exit carries, after its findings print.
 const HELD_MESSAGE: &str = concat!(
   "Nothing was registered: the cold read holds the draft. ",
-  "Revise the body and run the command again; the third submission registers it at the latest."
+  "Revise the body and run the command again; the third submission registers it at the latest, ",
+  "and an [AI auto reply] body then waits for the operator's click."
 );
+/// Why an `[AI auto reply]` body that registers without a read waits for the operator's click.
+const UNREAD_HOLD_REASON: &str = "the cold read held this text and it was not read again";
 
 /// One model read of a draft body: the backend that answered, its verbatim answer, and the findings of that answer.
 pub(crate) struct DraftReading {
@@ -60,7 +66,12 @@ pub fn register_draft(
     }
     return Err(CliExit::contract(json!({"error": HELD_MESSAGE}), HELD_EXIT_CODE));
   }
-  draft_register::register(platform, target, body, replaces, answers)
+  let auto_reply = if read_needed {
+    AutoReply::Send { answers }
+  } else {
+    AutoReply::Hold { reason: UNREAD_HOLD_REASON }
+  };
+  draft_register::register(platform, target, body, replaces, auto_reply)
 }
 
 /// Whether the server's rounds read this submission: `unread` in the readback of the draft-unread route.

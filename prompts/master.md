@@ -184,7 +184,7 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
   that message there. A new pull request's body carries neither prefix, and the pull request opens directly with
   `gh` without waiting for a draft-card click. A message that starts a conversation with a colleague still waits for
   the click. Other such writes wait for the full draft and take off.
-  A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it.
+  A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it, and an `[AI auto reply]` one then waits for the click.
   Withdraw a registered draft (`charliebot slack draft withdraw`, `charliebot github draft withdraw`) as soon as the
   user decides against it or newer facts overtake it.
 - Other Slack writes use the bot token; other GitHub writes use `gh`.

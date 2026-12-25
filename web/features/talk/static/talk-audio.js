@@ -157,6 +157,13 @@ function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
     speaking() {
       return speaking;
     },
+    // Takes over speech that was judged elsewhere and was last heard at `atMs`: its end is judged here.
+    resume(atMs) {
+      speaking = true;
+      startedAt = atMs;
+      lastLoud = atMs;
+      loudSince = null;
+    },
     // When the newest loud chunk arrived.
     lastLoudAt: () => lastLoud,
     silent() {

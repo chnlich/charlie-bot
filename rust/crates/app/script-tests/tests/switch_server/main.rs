@@ -2129,6 +2129,34 @@ fn test_scan_blocks_a_stopped_loop_whose_controller_still_runs() {
   assert!(blocks[0].contains(&controller.to_string()), "{}", blocks[0]);
 }
 
+/// A target release that takes over running loops need not wait for them: the scan passes a running or stopped loop
+/// whose controller lives. The release says so in its own tree, so a release from before that still blocks.
+#[test]
+#[ignore = "integration"]
+fn test_scan_passes_a_loop_that_the_target_release_takes_over() {
+  let mut world = World::new();
+  let controller = world.spawn_live();
+  seed_improve_loop(&world, controller, "running");
+  assert_eq!(scan_blocks(&world).len(), 1, "the earlier target waits for the loop");
+
+  // The target release carries this checkout's takeover module.
+  let takeover = "rust/crates/features/improve/src/resume.rs";
+  let path = world.clone.join(takeover);
+  fs::create_dir_all(path.parent().expect("the module directory")).expect("the module directory");
+  fs::copy(harness::repo_root().join(takeover), &path).expect("the takeover module");
+  world.git(&world.clone, &["add", takeover]);
+  world.git(&world.clone, &["commit", "-qm", "take over running loops"]);
+  world.rust_sha = world.git(&world.clone, &["rev-parse", "HEAD"]);
+  install_release(&world.releases, &world.rust_sha);
+
+  for status in ["running", "stopped"] {
+    seed_improve_loop(&world, controller, status);
+    assert!(scan_blocks(&world).is_empty(), "{status}: {}", world.home_helper("scan").stdout);
+  }
+  seed_improve_loop(&world, controller, "completed");
+  assert_eq!(scan_blocks(&world).len(), 1, "a leaked lock of an ended loop still blocks");
+}
+
 /// The loop's end removes the active lock: the same loop then no longer blocks, whatever its state file holds.
 #[test]
 #[ignore = "integration"]

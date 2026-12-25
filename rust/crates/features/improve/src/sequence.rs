@@ -10,8 +10,11 @@
 //! a quota or loop failure.
 //!
 //! Re-entry is stable: the child id derives from (parent, `improve:<loop id>`), and each iteration Run id from (child,
-//! `improve:<loop id>:iter:<n>`). A replayed admission or finalization never duplicates either. After a restart the
-//! loop is never resumed: the startup pass marks it `interrupted`, clears its lock and closes what the crash left open.
+//! `improve:<loop id>:iter:<n>`). A replayed admission or finalization never duplicates either. That is what lets a
+//! restarted server go on with a running loop (`resume`): it runs the newest iteration's steps again.
+//!
+//! An end writes its final report first and its terminal status after it, so a restart between the two finds the
+//! report and finishes the end without a second one.
 
 use std::path::{Path, PathBuf};
 
@@ -22,7 +25,7 @@ use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
-use charliebot_core::parallel_walk;
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
 use charliebot_services::sequence::SequenceTree;
@@ -45,12 +48,14 @@ use serde_json::{Map, Value, json};
 
 use crate::LOG_TARGET;
 use crate::command::{self, ImproveState, LoopStatus};
+use crate::crash_point;
 use crate::judgment::{
   ITERATION_SUMMARIES_HEADING, LOOP_FAILURE_ERROR_PREFIX, RUNNER_FALLBACK_REPORT_MARKER,
   ReportValidity, WORKTREE_CREATE_ERROR_PREFIX, iteration_blocker,
 };
 use crate::landing;
 use crate::outside_stop::{self, Followed, STOPPED_AGAIN_REASON};
+use crate::reentry::{Resume, UNCOUNTED_REASON, deliver_final_report};
 use crate::wire;
 
 /// The sequence kind every iteration Run carries.
@@ -341,13 +346,32 @@ pub async fn run_improve_sequence(
   pool: &BackendPool,
   adapter: &TaskExecutionAdapter,
 ) {
+  resume_improve_sequence(spec, Resume::default(), cfg, tree, repo_root, pool, adapter).await;
+}
+
+/// [`run_improve_sequence`] from the point `resume` names.
+pub(crate) async fn resume_improve_sequence(
+  spec: &LoopSpec<'_>,
+  resume: Resume,
+  cfg: &CharlieBotConfig,
+  tree: &dyn SequenceTree,
+  repo_root: &RepoRoot,
+  pool: &BackendPool,
+  adapter: &TaskExecutionAdapter,
+) {
   let mut progress = Progress {
     goal: spec.goal.to_string(),
-    previous_summaries: Vec::new(),
+    previous_summaries: resume.summaries.clone(),
     blocked: None,
-    completed_iterations: 0,
+    completed_iterations: resume.iteration - 1,
   };
-  if let Err(error) = run_loop(spec, cfg, tree, repo_root, pool, adapter, &mut progress).await {
+  if let Err(error) =
+    run_loop(spec, &resume, cfg, tree, repo_root, pool, adapter, &mut progress).await
+  {
+    // A server that is going down ends its waits with errors. The loop stays `running` for the next server.
+    if adapter.is_letting_go() || tree.startup_stop().is_cancelled() {
+      return;
+    }
     tracing::error!(
       target: LOG_TARGET,
       session = spec.session_id,
@@ -368,6 +392,16 @@ async fn settle_failure(
   progress: &Progress,
   error: &anyhow::Error,
 ) {
+  let report = json!({
+    "type": IMPROVE_FAILED,
+    "goal": progress.goal,
+    "error": format!("{LOOP_FAILURE_ERROR_PREFIX}{error:#}"),
+    "iterations_completed": progress.completed_iterations,
+  });
+  if let Err(report_error) = deliver_final_report(tree, spec.session_id, spec.loop_id, report).await
+  {
+    tracing::error!(target: LOG_TARGET, session = spec.session_id, error = %report_error, "improve_sequence_failure_report_failed");
+  }
   let loaded = command::load_loop_state(cfg, spec.session_id, spec.loop_id);
   match loaded {
     Ok(Some(mut state)) => {
@@ -389,21 +423,14 @@ async fn settle_failure(
   if let Err(clear_error) = command::clear_active_loop_lock(cfg, spec.session_id) {
     tracing::error!(target: LOG_TARGET, session = spec.session_id, error = format!("{clear_error:#}").as_str(), "improve_sequence_lock_clear_failed");
   }
-  let report = json!({
-    "type": IMPROVE_FAILED,
-    "goal": progress.goal,
-    "error": format!("{LOOP_FAILURE_ERROR_PREFIX}{error:#}"),
-    "iterations_completed": progress.completed_iterations,
-  });
-  if let Err(report_error) = tree.deliver_to_successor(spec.session_id, report).await {
-    tracing::error!(target: LOG_TARGET, session = spec.session_id, error = %report_error, "improve_sequence_failure_report_failed");
-  }
   close_ended_loop_child(tree, cfg, spec.session_id, spec.loop_id).await;
 }
 
 /// The controller's main path. Each early return has settled the loop before it returns.
+#[allow(clippy::too_many_arguments)]
 async fn run_loop(
   spec: &LoopSpec<'_>,
+  resume: &Resume,
   cfg: &CharlieBotConfig,
   tree: &dyn SequenceTree,
   repo_root: &RepoRoot,
@@ -422,25 +449,36 @@ async fn run_loop(
 
   let wt_path =
     PathBuf::from(&cfg.paths.worktree_dir).join(git::git_worktree_dir_name(&work_branch));
-  let base_branch = match create_worktree(cfg, spec, &state, &resolved_repo, &wt_path).await {
+  let base_branch = match create_worktree(
+    cfg,
+    spec,
+    &state,
+    &resolved_repo,
+    &wt_path,
+    resume.taken_over,
+  )
+  .await
+  {
     Ok(canonical) => canonical,
     Err(error) => {
-      let mut failed = state.clone();
+      tracing::error!(target: LOG_TARGET, session = spec.session_id, loop_id = spec.loop_id, error = format!("{error:#}").as_str(), "improve_sequence_worktree_failed");
+      deliver_final_report(
+        tree,
+        spec.session_id,
+        spec.loop_id,
+        json!({
+          "type": IMPROVE_FAILED,
+          "goal": spec.goal,
+          "error": format!("{WORKTREE_CREATE_ERROR_PREFIX}{error:#}"),
+        }),
+      )
+      .await?;
+      // The report's await gave a stop its window: the state is read again with no await before the write.
+      let mut failed = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
       failed.status = LoopStatus::Failed;
       failed.end_error = Some(format!("{WORKTREE_CREATE_ERROR_PREFIX}{error:#}"));
       command::save_loop_state(cfg, spec.session_id, &failed)?;
       command::clear_active_loop_lock(cfg, spec.session_id)?;
-      tracing::error!(target: LOG_TARGET, session = spec.session_id, loop_id = spec.loop_id, error = format!("{error:#}").as_str(), "improve_sequence_worktree_failed");
-      tree
-        .deliver_to_successor(
-          spec.session_id,
-          json!({
-            "type": IMPROVE_FAILED,
-            "goal": spec.goal,
-            "error": format!("{WORKTREE_CREATE_ERROR_PREFIX}{error:#}"),
-          }),
-        )
-        .await?;
       close_ended_loop_child(tree, cfg, spec.session_id, spec.loop_id).await;
       return Ok(());
     }
@@ -451,12 +489,19 @@ async fn run_loop(
   // keep off it. The round ends with its judgment, which clears the list.
   let mut token_short_left: Vec<String> = Vec::new();
   // A token-short attempt starts no round: its iteration number runs again on another member, under the next attempt.
-  let mut iteration = 0;
-  let mut attempt = 0;
+  let mut iteration = resume.iteration - 1;
+  let mut attempt = resume.attempt;
   while iteration < spec.iterations {
     iteration += 1;
     let state = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
-    if state.status == LoopStatus::Stopped {
+    // A run that an earlier server registered for this attempt. It is followed and judged even under a stop, as
+    // the controller that launched it would have.
+    let run_id = control_events::stable_run_id(
+      spec.child_id,
+      &iteration_run_request_id(spec.loop_id, iteration, attempt),
+    );
+    let registered = tree.get_run(spec.child_id, &run_id).await?;
+    if state.status == LoopStatus::Stopped && registered.is_none() {
       break;
     }
     // The live goal and plan are re-read every iteration, so a mid-loop edit steers the next one.
@@ -464,24 +509,34 @@ async fn run_loop(
     let plan = command::read_loop_plan(&loop_dir)?;
     let description =
       compose_iteration_description(&progress.goal, plan.as_deref(), &progress.previous_summaries);
-    let tip_before = git::git_rev_parse(&wt_path, "HEAD").await.unwrap_or_default();
+    let tip_before = match registered.as_ref().and_then(|run| run.started_at) {
+      Some(started_at) => landing::tip_at(&wt_path, &work_branch, started_at).await,
+      None => git::git_rev_parse(&wt_path, "HEAD").await.unwrap_or_default(),
+    };
 
     let backend_id = state.backend.as_deref().expect("an improve loop records its backend id");
     let selector = pool.selector(cfg);
     let now = UtcDateTime::now();
-    let member = match next_pool_member.take() {
-      Some(member) => Some(member),
-      None => selector.select(backend_id, &SelectionContext::new(now))?.choice,
-    };
-    let (iteration_backend, iteration_model) = match member {
-      Some(member) => (member.option.id, Some(member.option.model)),
+    let recorded =
+      registered.as_ref().and_then(|run| Some((run.backend.clone()?, run.model.clone())));
+    let (iteration_backend, iteration_model) = match recorded {
+      Some(recorded) => recorded,
       None => {
-        progress.blocked = Some((
-          iteration,
-          selector.exhausted_message(backend_id, &SelectionContext::new(now))?,
-          String::new(),
-        ));
-        break;
+        let member = match next_pool_member.take() {
+          Some(member) => Some(member),
+          None => selector.select(backend_id, &SelectionContext::new(now))?.choice,
+        };
+        match member {
+          Some(member) => (member.option.id, Some(member.option.model)),
+          None => {
+            progress.blocked = Some((
+              iteration,
+              selector.exhausted_message(backend_id, &SelectionContext::new(now))?,
+              String::new(),
+            ));
+            break;
+          }
+        }
       }
     };
     let iteration_pool_id = state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some());
@@ -496,13 +551,15 @@ async fn run_loop(
       work_branch: &work_branch,
       worktree_path: &worktree,
     };
+    crash_point::reach("before_admit", iteration).await;
     let run =
       register_iteration_run(tree, spec, cfg, iteration, attempt, &pin, iteration_pool_id).await?;
+    crash_point::reach("admitted", iteration).await;
     let mut outcome = tree.terminal_outcome_of(spec.child_id, &run.id).await?;
     if outcome.is_none() {
       // The loop may have been stopped after its top check and before this registration. Its stop's second pass lists
       // the iterations before it runs, so an iteration registered after that pass is ended here, unlaunched.
-      if loop_stopped(cfg, spec)? {
+      if run.pid.is_none() && loop_stopped(cfg, spec)? {
         break;
       }
       // The iteration's full context is composed here, where the repo root is in hand: the controller's launch hook
@@ -648,15 +705,22 @@ async fn run_loop(
 
     attempt = 0;
     token_short_left.clear();
+    crash_point::reach("run_ended", iteration).await;
     let judgment =
       judge_iteration(tree, spec, &run.id, iteration, &wt_path, &loop_dir, &tip_before).await?;
+    crash_point::reach("judged", iteration).await;
     progress.previous_summaries.push(judgment.summary.clone());
     broadcast_iteration_progress(tree, spec, &run.id, iteration, &outcome, &judgment).await?;
     deliver_iteration_report(tree, spec, &run, iteration, &outcome, &judgment).await?;
+    crash_point::reach("reported", iteration).await;
   }
 
   let state = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
   let stopped_by_user = state.status == LoopStatus::Stopped;
+  if resume.uncounted && progress.blocked.is_none() && !stopped_by_user {
+    progress.blocked = Some((spec.iterations, UNCOUNTED_REASON.to_string(), String::new()));
+  }
+  crash_point::reach("before_landing", spec.iterations).await;
   let mut merge_result = None;
   let mut end_error = None;
   if progress.blocked.is_none() && !stopped_by_user {
@@ -674,6 +738,7 @@ async fn run_loop(
     end_error = landing.end_error;
   }
 
+  crash_point::reach("landed", spec.iterations).await;
   let mut state = state;
   if let Some((iteration, reason, _)) = &progress.blocked {
     state.status = LoopStatus::Failed;
@@ -691,8 +756,11 @@ async fn run_loop(
   if let Some(end_error) = end_error {
     state.end_error = Some(end_error);
   }
+  // The details the close step reads are saved ahead of the report, under the old status.
+  let status = state.status;
+  state.status = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?.status;
   command::save_loop_state(cfg, spec.session_id, &state)?;
-  command::clear_active_loop_lock(cfg, spec.session_id)?;
+  state.status = status;
 
   let payload_type = match state.status {
     LoopStatus::Completed => IMPROVE_COMPLETED,
@@ -714,7 +782,12 @@ async fn run_loop(
   if let Some(merge) = merge_result {
     payload.insert("merge_result".to_string(), merge);
   }
-  tree.deliver_to_successor(spec.session_id, Value::Object(payload)).await?;
+  deliver_final_report(tree, spec.session_id, spec.loop_id, Value::Object(payload)).await?;
+  crash_point::reach("final_reported", spec.iterations).await;
+  command::save_loop_state(cfg, spec.session_id, &state)?;
+  crash_point::reach("status_saved", spec.iterations).await;
+  command::clear_active_loop_lock(cfg, spec.session_id)?;
+  crash_point::reach("unlocked", spec.iterations).await;
   close_ended_loop_child(tree, cfg, spec.session_id, spec.loop_id).await;
   Ok(())
 }
@@ -726,18 +799,33 @@ async fn create_worktree(
   state: &ImproveState,
   resolved_repo: &Path,
   wt_path: &Path,
+  taken_over: bool,
 ) -> anyhow::Result<String> {
   std::fs::create_dir_all(&cfg.paths.worktree_dir).context("create the worktree directory")?;
   let base = match state.base_branch.as_deref().filter(|branch| !branch.is_empty()) {
     Some(branch) => branch.to_string(),
     None => git::git_current_branch(resolved_repo).await?,
   };
-  let resolution =
-    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None).await?;
-  let mut saved = state.clone();
-  saved.base_branch = Some(resolution.canonical.clone());
+  // A taken-over loop keeps the worktree it has, and attaches its branch again when the directory is gone. Its base
+  // was resolved and checked when the loop first started, so a takeover reads no origin: the restart must not depend
+  // on the remote, nor on the local base still matching it.
+  let canonical = if taken_over && wt_path.join(GIT_DIR_NAME).exists() {
+    base.clone()
+  } else if taken_over && git::git_rev_parse(resolved_repo, &state.work_branch).await.is_some() {
+    git::git_attach_worktree(resolved_repo, &state.work_branch, wt_path).await?;
+    base.clone()
+  } else {
+    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None)
+      .await?
+      .canonical
+  };
+  crash_point::pause("state_save", 0).await;
+  // The git calls awaited: a stop may have been written meanwhile. The state is read again with no await before the
+  // write, so the save keeps that status.
+  let mut saved = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
+  saved.base_branch = Some(canonical.clone());
   command::save_loop_state(cfg, spec.session_id, &saved)?;
-  Ok(resolution.canonical)
+  Ok(canonical)
 }
 
 /// The settlement of a loop whose iteration launch was withheld. No terminal fact will arrive, so the state is
@@ -752,10 +840,6 @@ async fn settle_withheld_iteration(
   run_id: &str,
   reason: &str,
 ) -> anyhow::Result<()> {
-  let mut state = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
-  state.status = LoopStatus::Blocked;
-  command::save_loop_state(cfg, spec.session_id, &state)?;
-  command::clear_active_loop_lock(cfg, spec.session_id)?;
   tracing::warn!(
     target: LOG_TARGET,
     session = spec.session_id,
@@ -771,7 +855,11 @@ async fn settle_withheld_iteration(
   payload.insert("reason".to_string(), json!(reason));
   payload.insert("withheld_run_id".to_string(), json!(run_id));
   payload.insert("iterations_requested".to_string(), json!(spec.iterations));
-  tree.deliver_to_successor(spec.session_id, Value::Object(payload)).await?;
+  deliver_final_report(tree, spec.session_id, spec.loop_id, Value::Object(payload)).await?;
+  let mut state = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
+  state.status = LoopStatus::Blocked;
+  command::save_loop_state(cfg, spec.session_id, &state)?;
+  command::clear_active_loop_lock(cfg, spec.session_id)?;
   close_ended_loop_child(tree, cfg, spec.session_id, spec.loop_id).await;
   Ok(())
 }
@@ -823,6 +911,18 @@ async fn judge_iteration(
       report_path,
     });
   }
+  let written = std::fs::read_to_string(&report_path)
+    .with_context(|| format!("read {}", report_path.display()))?;
+  // The fallback that an earlier server wrote for this iteration reads as the missing report it stands for.
+  if let Some(fallback) = written.strip_prefix(RUNNER_FALLBACK_REPORT_MARKER) {
+    return Ok(IterationJudgment {
+      summary: fallback.to_string(),
+      validity: ReportValidity::Invalid("no report file"),
+      tip: tip_after,
+      commits_added,
+      report_path,
+    });
+  }
   let validity = crate::judgment::iter_report_validity(&report_path, iteration, commits_added)?;
   let summary = if validity.is_valid() {
     take_chars(
@@ -853,6 +953,14 @@ async fn broadcast_iteration_progress(
   judgment: &IterationJudgment,
 ) -> anyhow::Result<()> {
   let total = spec.iterations;
+  let announced = tree.load_events_sync(spec.session_id)?.iter().any(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(IMPROVE_ITERATION_COMPLETED)
+      && event.get(wire::CHILD_SESSION_ID).and_then(CompactValue::as_str) == Some(spec.child_id)
+      && event.get("iteration").and_then(CompactValue::as_i64) == Some(iteration)
+  });
+  if announced {
+    return Ok(());
+  }
   tree
     .deliver_to_successor(
       spec.session_id,
@@ -890,9 +998,9 @@ async fn deliver_iteration_report(
     return Ok(());
   };
   let events = tree.load_events_sync(spec.child_id)?;
+  // The first such fact: the report's id stays the same if a later one lands.
   let finished = events
     .iter()
-    .rev()
     .find(|event| {
       event.get("type").and_then(CompactValue::as_str) == Some(RUN_FINISHED)
         && event.get(RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())
@@ -1172,110 +1280,4 @@ async fn loop_close_verdict(
     LoopStatus::Running => bail!("improve loop {loop_id} has the non-terminal status running"),
   };
   Ok((outcome, evidence))
-}
-
-/// The reconciliation of every improve loop whose controller died with the old process, closing what ended. A loop
-/// whose state says `running` under this process's pid is left alone: its controller is live. Returns how many loops
-/// were marked.
-pub async fn reconcile_interrupted_sequences(
-  cfg: &CharlieBotConfig,
-  tree: &dyn SequenceTree,
-  boot_pid: Option<i64>,
-) -> anyhow::Result<usize> {
-  let stop = tree.startup_stop();
-  let pid = boot_pid.unwrap_or_else(|| i64::from(std::process::id()));
-  let sessions_dir = cfg.sessions_dir();
-  if !sessions_dir.is_dir() {
-    return Ok(0);
-  }
-  let mut repaired = 0;
-  let mut session_dirs = Vec::new();
-  for entry in std::fs::read_dir(&sessions_dir)? {
-    if stop.is_cancelled() {
-      return Ok(repaired);
-    }
-    session_dirs.push(entry?.path());
-  }
-  session_dirs.sort();
-  // Only a session directory with a loops directory holds a loop. The stats that find those directories read nothing
-  // the repairs below write, so they run in parallel before the repairs.
-  let Some(holds_loops) =
-    parallel_walk::map_until(&session_dirs, &|| stop.is_cancelled(), |session_dir| {
-      session_dir.is_dir() && command::loops_dir_of(session_dir).is_dir()
-    })
-  else {
-    return Ok(repaired);
-  };
-  let session_dirs_with_holds_loops = session_dirs.into_iter().zip(holds_loops);
-  for (session_dir, holds_loops) in session_dirs_with_holds_loops {
-    if stop.is_cancelled() {
-      return Ok(repaired);
-    }
-    if !holds_loops {
-      continue;
-    }
-    let session_id =
-      session_dir.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
-    let loops_dir = command::loops_dir_of(&session_dir);
-    let mut loop_ids = Vec::new();
-    for entry in std::fs::read_dir(&loops_dir)? {
-      if stop.is_cancelled() {
-        return Ok(repaired);
-      }
-      let Ok(entry) = entry else { continue };
-      if !entry.path().join(command::STATE_FILE).exists() {
-        continue;
-      }
-      if let Some(loop_id) = entry.file_name().to_str().and_then(|name| name.parse::<i64>().ok()) {
-        loop_ids.push(loop_id);
-      }
-    }
-    loop_ids.sort_unstable();
-    for loop_id in loop_ids {
-      if stop.is_cancelled() {
-        return Ok(repaired);
-      }
-      if crate::foreign_runs::child_has_foreign_run(tree, &improve_child_id(&session_id, loop_id))?
-      {
-        continue;
-      }
-      if let Some(mut state) = command::load_loop_state(cfg, &session_id, loop_id)?
-        && state.status == LoopStatus::Running
-        && state.server_pid != Some(pid)
-      {
-        let recorded_pid = state.server_pid;
-        state.status = LoopStatus::Interrupted;
-        command::save_loop_state(cfg, &session_id, &state)?;
-        let active = command::active_lock_path(cfg, &session_id);
-        if active.exists() {
-          std::fs::remove_file(&active).with_context(|| format!("remove {}", active.display()))?;
-        }
-        repaired += 1;
-        tracing::warn!(
-          target: LOG_TARGET,
-          session = session_id.as_str(),
-          loop_id,
-          recorded_pid,
-          "improve_sequence_interrupted"
-        );
-        if tree.load_meta(&session_id).await?.is_some() {
-          tree
-            .deliver_to_successor(
-              &session_id,
-              json!({
-                "type": IMPROVE_FAILED,
-                "goal": state.goal,
-                "error": format!(
-                  "Improve loop {loop_id} was interrupted by a server restart; the loop is NOT resumed automatically (the existing improve boundary). Its state is marked interrupted, the stale lock is cleared, and the launched iteration's terminal fact was reconciled. Restart the loop explicitly if you want it to continue."
-                ),
-              }),
-            )
-            .await?;
-        }
-      }
-      // The startup pass is the close step's crash-window repair. It returns by itself for loops still running or busy.
-      close_ended_loop_child(tree, cfg, &session_id, loop_id).await;
-    }
-  }
-  Ok(repaired)
 }

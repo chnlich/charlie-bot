@@ -126,8 +126,9 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
       }
     }
   }
-  // A loop's controller runs inside the server process. A restart never resumes it
-  // (rust/crates/runtime/tasks/src/recovery.rs).
+  // A loop's controller runs inside the server process. A release that takes over running loops at its start goes on
+  // with them (rust/crates/features/improve/src/resume.rs), so only a restart to an older release waits for them.
+  let target_resumes_loops = resumes_loops(&repo, &target_sha).map_err(failed)?;
   // The controller's end path saves the terminal status and then removes the session's active lock
   // (rust/crates/features/improve/src/sequence.rs). `charliebot improve stop` saves `stopped` while the current
   // iteration still runs, so the saved status is no liveness signal. The active lock is one: the controller holds it
@@ -158,7 +159,10 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
         controller.server_pid
       )));
     };
-    if process::alive(pid) {
+    // A stopped loop still holds its lock while its iteration runs, and is taken over as a running one is.
+    let taken_over =
+      target_resumes_loops && matches!(controller.status.as_str(), "running" | "stopped");
+    if process::alive(pid) && !taken_over {
       println!(
         "block\timprove loop {loop_id} of session {session_id} (status {}) is alive: its active lock is present and \
          server pid {pid} runs",
@@ -167,6 +171,19 @@ pub fn scan(args: &[OsString]) -> Result<(), CliExit> {
     }
   }
   Ok(())
+}
+
+/// The file of a release that takes over running improve loops, and the line that says so.
+const LOOP_TAKEOVER_FILE: &str = "rust/crates/features/improve/src/resume.rs";
+const LOOP_TAKEOVER_LINE: &str = "pub const RESUMES_LOOPS_AFTER_RESTART: bool = true;";
+
+/// Whether build `sha` takes over running improve loops at its start. A build without the file predates that.
+fn resumes_loops(repo: &Path, sha: &str) -> Result<bool> {
+  let shown = git(repo, &["show", &format!("{sha}:{LOOP_TAKEOVER_FILE}")])?;
+  Ok(
+    shown.status.success()
+      && String::from_utf8_lossy(&shown.stdout).lines().any(|line| line == LOOP_TAKEOVER_LINE),
+  )
 }
 
 /// The backend options' id-to-type map, which the scan uses to find a run's registered type.

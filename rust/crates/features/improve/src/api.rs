@@ -174,6 +174,7 @@ async fn start_improve_sequence(
     merge_back: req.merge_back,
     resolved_backend: &resolved_backend,
     resolved_model: resolved_model.as_deref().unwrap_or_default(),
+    iterations: req.iterations,
   };
   let state =
     command::reserve_loop_state(&cfg, &req.session_id, &reservation).map_err(|error| {

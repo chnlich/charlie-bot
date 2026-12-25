@@ -1,5 +1,5 @@
-//! The improve sequence controller. It owns every Run whose `sequence_ref.kind` is `improve`. Recovery never resumes a
-//! loop: an ended loop's close step closes its child, and an interrupted loop is marked for the operator to restart.
+//! The improve sequence controller. It owns every Run whose `sequence_ref.kind` is `improve`. At startup it takes over
+//! the running loops of a server that is gone (`resume`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,21 +10,26 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::sequence::{
   EndedRunStop, QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
 };
-use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_store::RunRecord;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use crate::LOG_TARGET;
 use crate::command::{self, LoopStatus};
+use crate::resume;
 use crate::sequence::{
   SEQUENCE_KIND, close_ended_loop_child, improve_close_request_id, is_improve_child_request,
-  reconcile_interrupted_sequences,
 };
 
-/// The improve controller. It is stateless: the iteration context is composed by the runner, which holds the repo root.
-pub struct ImproveSequenceController;
+/// The improve controller. It keeps no loop state: the iteration context is composed by the runner, which holds the
+/// repo root. The task objects run the loops it takes over at startup.
+#[derive(Default)]
+pub struct ImproveSequenceController {
+  tasks: Late<TaskRuntime>,
+}
 
 impl SequenceController for ImproveSequenceController {
   fn sequence_kind(&self) -> &'static str {
@@ -85,7 +90,8 @@ impl SequenceController for ImproveSequenceController {
     tree: &'a dyn SequenceTree,
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      reconcile_interrupted_sequences(tree.config(), tree, None).await?;
+      let takeovers = resume::reconcile_interrupted_sequences(tree.config(), tree, None).await?;
+      resume::spawn_takeovers(&self.tasks, takeovers);
       Ok(())
     })
   }
@@ -168,8 +174,9 @@ async fn close_loop_for_run(run: &RunRecord, tree: &dyn SequenceTree) -> anyhow:
 }
 
 /// The improve controller, registered under its sequence kind.
-pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.sequence_controller(SEQUENCE_KIND, Arc::new(ImproveSequenceController))
+pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
+  let controller = ImproveSequenceController { tasks: tasks.clone() };
+  registry.sequence_controller(SEQUENCE_KIND, Arc::new(controller))
 }
 
 #[cfg(test)]
@@ -179,11 +186,11 @@ mod tests {
 
   #[test]
   fn a_loop_worker_does_not_resume_on_reopen_and_other_workers_do() {
-    assert!(!ImproveSequenceController.resumes_reopened_worker(Some(&improve_child_request_id(7))));
+    let controller = ImproveSequenceController::default();
+    assert!(!controller.resumes_reopened_worker(Some(&improve_child_request_id(7))));
     assert!(
-      ImproveSequenceController
-        .resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf"))
+      controller.resumes_reopened_worker(Some("cron:nightly:2026-11-06T03:00:00-08:00:leaf"))
     );
-    assert!(ImproveSequenceController.resumes_reopened_worker(None));
+    assert!(controller.resumes_reopened_worker(None));
   }
 }

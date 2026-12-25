@@ -33,10 +33,12 @@ use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::execution::RunEndPoint;
 use charliebot_tasks::git::GitWriteTimeoutOverride;
 use charliebot_tasks::spawner_backends::{self, SubagentRole};
+use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
 use charliebot_tasks::test_support::recovery_support::{self, Scripts, Stack, SyntheticRepo};
 use futures_util::future::BoxFuture;
 use std::time::Instant;
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 /// A pool over the empty quota ledger of a fresh home. These sites never record.
@@ -155,7 +157,7 @@ fn register_improve_port(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     TEST_BACKEND_TYPE,
     BackendTraits {
       resume: ResumeStyle::CliFlag,
-      restart_reattach: false,
+      restart_reattach: true,
       preassigned_session_id: false,
       family_prefix: None,
       manual_compact: false,
@@ -165,7 +167,17 @@ fn register_improve_port(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     },
     Some(Arc::new(QuotaOnceLifecycle)),
   ))?;
-  register(registry, &Late::default())
+  let tasks = Late::default();
+  *REGISTERED_TASKS.lock().expect("registered tasks cell is not poisoned") = Some(tasks.clone());
+  register(registry, &tasks)
+}
+
+/// The late cell of the newest registration: the harness fills it once its stack is built, as the wiring does.
+static REGISTERED_TASKS: Mutex<Option<Late<TaskRuntime>>> = Mutex::new(None);
+
+fn fill_tasks(stack: &Stack) {
+  let cell = REGISTERED_TASKS.lock().expect("registered tasks cell is not poisoned").take();
+  cell.expect("the improve package registered").set(Arc::clone(&stack.tasks));
 }
 
 struct ControllerTask {
@@ -184,6 +196,7 @@ impl Drop for AbortOnDrop {
 struct LoopHarness {
   stack: Stack,
   _repo: SyntheticRepo,
+  retired: Vec<Stack>,
   manager: SessionMetadata,
   child: SessionMetadata,
   state: ImproveState,
@@ -227,8 +240,14 @@ impl LoopHarness {
     )
     .await?;
     stack.dispatch.set_executor(Some(Arc::new(ParentWakes(Arc::clone(&self.wakes)))));
+    fill_tasks(&stack);
+    // A stopped server's launches end with it.
+    charliebot_tasks::recovery::let_go_step(Arc::clone(&self.stack.adapter)).await?;
     stack.boot().await?;
-    self.stack = stack;
+    // The listener is bound: the takeovers start.
+    stack.features.services.open_port();
+    // The earlier stack lives to the test's end: dropping it kills the agents, which a restart leaves running.
+    self.retired.push(std::mem::replace(&mut self.stack, stack));
     Ok(())
   }
 
@@ -267,6 +286,7 @@ impl LoopHarness {
       ("test.improve_port", register_improve_port),
     )
     .await?;
+    fill_tasks(&stack);
     if keyed {
       install_local_improve_launcher(&stack)?;
     }
@@ -312,6 +332,7 @@ impl LoopHarness {
         merge_back: false,
         resolved_backend,
         resolved_model,
+        iterations: 3,
       },
     )?;
     let repo_path = repo.repo.to_str().expect("synthetic repo path is UTF-8");
@@ -343,6 +364,7 @@ impl LoopHarness {
     Ok(LoopHarness {
       stack,
       _repo: repo,
+      retired: Vec::new(),
       manager,
       child,
       state,
@@ -365,6 +387,11 @@ impl LoopHarness {
     let child_id = self.child.id.clone();
     let goal = self.state.goal.clone();
     let loop_id = self.state.loop_id;
+    // The count the start request records, which a takeover reads.
+    let mut state =
+      command::require_loop_state(&cfg, &session_id, loop_id).expect("the state reads");
+    state.iterations = Some(iterations);
+    command::save_loop_state(&cfg, &session_id, &state).expect("the state is written");
     let handle = tokio::spawn(async move {
       let spec =
         LoopSpec { session_id: &session_id, loop_id, iterations, child_id: &child_id, goal: &goal };
@@ -1899,8 +1926,8 @@ async fn a_run_stop_of_a_held_iteration_blocks_the_loop_and_closes_its_child() -
   Ok(())
 }
 
-/// A restart while an iteration is held keeps it held, and the boot finds the loop interrupted. Once the floor is
-/// lowered, the held-run pass starts the iteration once. An interrupted loop is not resumed.
+/// A restart while an iteration is held keeps it held, and the loop goes on. Once the floor is lowered, the held-run
+/// pass starts the iteration once.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_restart_while_an_iteration_is_held_starts_it_once_when_space_returns()
@@ -1918,24 +1945,14 @@ async fn a_restart_while_an_iteration_is_held_starts_it_once_when_space_returns(
   let child = harness.child.id.clone();
   let key = (child.clone(), run_id.clone());
   recovery_support::settle_until(|| Ok(harness.stack.adapter.held_runs().contains(&key))).await?;
-  let run =
-    harness.stack.store().read_run_sync(&child, &run_id)?.expect("the held iteration is recorded");
-  assert!(run.pid.is_none(), "still held after the restart while the disk is low");
   assert_eq!(builds_of_run(&harness, &run_id), 0);
-  assert_eq!(loop_status(&harness)?, LoopStatus::Interrupted);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Running);
 
   harness.stack.set_min_free_disk_gib(0)?;
   harness.stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   harness.stack.wait_terminal(&child, &run_id).await?;
-  recovery_support::settle_until(|| Ok(child_close_facts(&harness.events(&child)).len() == 1))
-    .await?;
   harness.track_processes();
-  assert_eq!(
-    builds_of_run(&harness, &run_id),
-    1,
-    "the held iteration starts once across the restart"
-  );
-  assert_eq!(harness.stack.run_records(&child)?.len(), 1, "an interrupted loop is not resumed");
+  assert_eq!(builds_of_run(&harness, &run_id), 1, "the held iteration starts once");
   Ok(())
 }
 
@@ -2052,5 +2069,371 @@ async fn a_held_iteration_of_a_stopped_loop_ends_without_a_build_when_space_retu
   assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
   assert_eq!(harness.final_reports().len(), 1);
+  Ok(())
+}
+
+/// The file each process of a restart test adds a line to when it starts.
+const STARTS: &str = "starts";
+
+/// A script that records its start under `dir`, waits for `gate` when one is named, and ends with a result.
+fn counted_script(dir: &std::path::Path, gate: Option<&std::path::Path>) -> String {
+  let wait = gate.map_or(String::new(), |gate| {
+    format!("until [ -e '{}' ]; do sleep 0.05; done; ", gate.display())
+  });
+  format!(
+    "echo start >> '{}'; {wait}{}",
+    dir.join(STARTS).display(),
+    recovery_support::result_script("done")
+  )
+}
+
+/// The events of one type in the manager's history.
+fn manager_events(harness: &LoopHarness, event_type: &str) -> usize {
+  harness
+    .events(&harness.manager.id)
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(event_type))
+    .count()
+}
+
+fn final_report_events(harness: &LoopHarness) -> usize {
+  [sequence::IMPROVE_COMPLETED, sequence::IMPROVE_FAILED, sequence::IMPROVE_STOPPED]
+    .iter()
+    .map(|event_type| manager_events(harness, event_type))
+    .sum()
+}
+
+async fn closed(harness: &LoopHarness) -> anyhow::Result<()> {
+  recovery_support::settle_until(|| {
+    harness.track_processes();
+    Ok(child_close_facts(&harness.events(&harness.child.id)).len() == 1)
+  })
+  .await
+}
+
+/// What a loop of `iterations` iterations leaves, however often its server restarted.
+async fn assert_complete(
+  harness: &LoopHarness,
+  dir: &std::path::Path,
+  iterations: usize,
+) -> anyhow::Result<()> {
+  closed(harness).await?;
+  let runs = harness.stack.run_records(&harness.child.id)?;
+  assert_eq!(runs.len(), iterations, "one run per iteration");
+  for run in &runs {
+    assert!(run.pid.is_some(), "each iteration ran");
+  }
+  let starts = std::fs::read_to_string(dir.join(STARTS)).unwrap_or_default();
+  assert_eq!(starts.lines().count(), iterations, "no iteration runs twice");
+  assert_eq!(harness.iteration_reports().len(), iterations);
+  assert_eq!(manager_events(harness, sequence::IMPROVE_ITERATION_COMPLETED), iterations);
+  assert_eq!(final_report_events(harness), 1);
+  assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert_ne!(loop_status(harness)?, LoopStatus::Running);
+  assert!(!command::active_lock_path(&harness.stack.cfg, &harness.manager.id).exists());
+  Ok(())
+}
+
+/// A loop whose iterations wait for their gate files.
+async fn gated_loop(iterations: usize) -> anyhow::Result<(LoopHarness, Vec<PathBuf>, TempDir)> {
+  let gates_dir = tempfile::tempdir()?;
+  let gates: Vec<PathBuf> =
+    (1..=iterations).map(|n| gates_dir.path().join(format!("gate{n}"))).collect();
+  let scripts = gates.iter().map(|gate| counted_script(gates_dir.path(), Some(gate))).collect();
+  let harness = LoopHarness::new(&[], &[], scripts).await?;
+  Ok((harness, gates, gates_dir))
+}
+
+async fn running_run(harness: &LoopHarness, count: usize) -> anyhow::Result<()> {
+  recovery_support::settle_until(|| {
+    harness.track_processes();
+    let runs = harness.stack.run_records(&harness.child.id)?;
+    Ok(runs.len() == count && runs.iter().all(|run| run.pid.is_some()))
+  })
+  .await
+}
+
+async fn restart_at(point: &'static str, iteration: i64) -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let scripts = vec![counted_script(dir.path(), None), counted_script(dir.path(), None)];
+  let mut harness = LoopHarness::new(&[], &[], scripts).await?;
+  let reached = charliebot_improve::crash_point::arm(point, iteration);
+  let task = harness.start_loop(2);
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  harness.track_processes();
+  drop(task);
+  harness.restart(0).await?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+macro_rules! restart_point_tests {
+  ($($name:ident: $point:literal at $iteration:literal,)*) => {$(
+    #[tokio::test]
+    #[ignore = "integration"]
+    async fn $name() -> anyhow::Result<()> {
+      restart_at($point, $iteration).await
+    }
+  )*};
+}
+
+restart_point_tests! {
+  a_restart_before_the_run_is_admitted_completes_the_loop: "before_admit" at 2,
+  a_restart_after_the_run_is_admitted_completes_the_loop: "admitted" at 2,
+  a_restart_after_the_run_ends_completes_the_loop: "run_ended" at 1,
+  a_restart_after_the_judgment_completes_the_loop: "judged" at 1,
+  a_restart_between_a_report_and_the_next_iteration_completes_the_loop: "reported" at 1,
+  a_restart_before_the_merge_back_completes_the_loop: "before_landing" at 2,
+  a_restart_after_the_merge_back_completes_the_loop: "landed" at 2,
+  a_restart_after_the_final_report_completes_the_loop: "final_reported" at 2,
+  a_restart_after_the_end_status_completes_the_loop: "status_saved" at 2,
+  a_restart_before_the_close_completes_the_loop: "unlocked" at 2,
+}
+
+/// Runs one server's lifetime on a runtime of its own. Its end takes every task of that server with it, as a process
+/// exit does, and leaves the agent processes running.
+fn server_lifetime<T>(
+  life: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+  let result = runtime.block_on(life);
+  runtime.shutdown_background();
+  result
+}
+
+#[test]
+#[ignore = "integration"]
+fn repeated_restarts_leave_one_controller_and_a_complete_loop() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = server_lifetime(async {
+    let (harness, gates, dir) = gated_loop(3).await?;
+    let task = harness.start_loop(3);
+    running_run(&harness, 1).await?;
+    drop(task);
+    Ok((harness, gates, dir))
+  })?;
+  // Two restarts a moment apart, then one restart in each iteration.
+  server_lifetime(harness.restart(0))?;
+  server_lifetime(harness.restart(0))?;
+  for (index, gate) in gates.iter().enumerate().take(2) {
+    server_lifetime(async {
+      harness.restart(0).await?;
+      std::fs::write(gate, "")?;
+      running_run(&harness, index + 2).await
+    })?;
+  }
+  server_lifetime(async {
+    harness.restart(0).await?;
+    std::fs::write(&gates[2], "")?;
+    assert_complete(&harness, dir.path(), 3).await
+  })
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_recorded_while_no_server_runs_ends_the_taken_over_loop() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  command::mark_loop_stopped(&harness.stack.cfg, &harness.manager.id, state)?;
+  harness.restart(0).await?;
+  std::fs::write(&gates[0], "")?;
+  assert_complete(&harness, dir.path(), 1).await?;
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_right_after_the_restart_ends_the_taken_over_loop() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  harness.restart(0).await?;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  std::fs::write(&gates[0], "")?;
+  assert_complete(&harness, dir.path(), 1).await?;
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  Ok(())
+}
+
+/// A taken-over loop reads no origin: its worktree and base were settled before the restart, so a remote that is gone
+/// does not stop it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_taken_over_loop_completes_with_origin_unreachable() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let status = std::process::Command::new("git")
+    .args(["remote", "set-url", "origin", "/nonexistent/origin.git"])
+    .current_dir(&harness._repo.repo)
+    .status()?;
+  anyhow::ensure!(status.success(), "git remote set-url failed");
+  harness.restart(0).await?;
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+/// A taken-over loop reads no origin: a local base commit that origin lacks is one a fresh start's base resolution
+/// would refuse, and the takeover goes on regardless.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_taken_over_loop_completes_with_a_local_base_commit_that_is_not_pushed()
+-> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let status = std::process::Command::new("git")
+    .args(["commit", "-q", "--allow-empty", "-m", "local base work"])
+    .current_dir(&harness._repo.repo)
+    .status()?;
+  anyhow::ensure!(status.success(), "git commit failed");
+  harness.restart(0).await?;
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+/// A stop written while a new loop's controller is inside the worktree step survives the step's state save: the save
+/// keeps the status it finds, and the loop ends stopped before any iteration launches.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_worktree_state_save_ends_a_new_loop() -> anyhow::Result<()> {
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![recovery_support::result_script("done"), recovery_support::result_script("done")],
+  )
+  .await?;
+  let (reached, release) = charliebot_improve::crash_point::hold("state_save", 0);
+  let task = harness.start_loop(2);
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  release.send(()).expect("the held controller is waiting");
+  harness.finish_loop(task).await;
+
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  assert!(harness.stack.run_records(&harness.child.id)?.is_empty());
+  assert!(harness.scripts.builds().is_empty());
+  closed(&harness).await?;
+  Ok(())
+}
+
+/// The same stop for a taken-over loop: the running iteration is still followed and judged, and the loop ends stopped
+/// before the next one launches.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_the_worktree_state_save_ends_a_taken_over_loop() -> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let (reached, release) = charliebot_improve::crash_point::hold("state_save", 0);
+  harness.restart(0).await?;
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  release.send(()).expect("the held controller is waiting");
+  std::fs::write(&gates[0], "")?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 1).await?;
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_STOPPED), 1);
+  Ok(())
+}
+
+/// The fields a server from before the takeover reads. It ignores any other.
+#[derive(serde::Deserialize)]
+struct EarlierState {
+  status: LoopStatus,
+  server_pid: Option<i64>,
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_state_without_the_iteration_count_is_taken_over_and_an_earlier_server_reads_the_new_one()
+-> anyhow::Result<()> {
+  let (mut harness, gates, dir) = gated_loop(2).await?;
+  std::fs::write(&gates[0], "")?;
+  let task = harness.start_loop(2);
+  running_run(&harness, 2).await?;
+  drop(task);
+  let path = command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)
+    .join(command::STATE_FILE);
+  let text = std::fs::read_to_string(&path)?;
+  let earlier: EarlierState = serde_json::from_str(&text)?;
+  assert_eq!(earlier.status, LoopStatus::Running);
+  assert!(earlier.server_pid.is_some());
+  let mut state: Value = serde_json::from_str(&text)?;
+  state.as_object_mut().expect("the state is an object").remove("iterations");
+  std::fs::write(&path, state.to_string())?;
+  harness.restart(0).await?;
+  std::fs::write(&gates[1], "")?;
+  assert_complete(&harness, dir.path(), 2).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_loop_that_cannot_be_taken_over_is_interrupted_and_reported() -> anyhow::Result<()> {
+  let (mut harness, gates, _dir) = gated_loop(1).await?;
+  let task = harness.start_loop(1);
+  running_run(&harness, 1).await?;
+  drop(task);
+  let dir = command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
+  std::fs::remove_file(dir.join(command::GOAL_FILE))?;
+  harness.restart(0).await?;
+  assert_eq!(loop_status(&harness)?, LoopStatus::Interrupted);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_FAILED), 1);
+  assert!(!command::active_lock_path(&harness.stack.cfg, &harness.manager.id).exists());
+  std::fs::write(&gates[0], "")?;
+  closed(&harness).await
+}
+
+/// The push happened and the server stopped before the report: the base has moved on by the time the next server lands
+/// again, and the loop still reads as landed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_after_a_merge_back_reports_it_landed_when_the_base_moved_on()
+-> anyhow::Result<()> {
+  let commit =
+    format!("git commit -q --allow-empty -m work; {}", recovery_support::result_script("done"));
+  let mut harness = LoopHarness::new(&[], &[], vec![commit]).await?;
+  let mut state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  state.merge_back = true;
+  command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
+  let reached = charliebot_improve::crash_point::arm("landed", 1);
+  let task = harness.start_loop(1);
+  tokio::time::timeout(Duration::from_secs(30), reached).await??;
+  drop(task);
+  let repo = PathBuf::from(&state.repo_path);
+  for args in [
+    &["fetch", "-q", "origin"][..],
+    &["reset", "-q", "--hard", "origin/main"],
+    &["commit", "-q", "--allow-empty", "-m", "another landing"],
+    &["push", "-q", "origin", "HEAD:main"],
+  ] {
+    let status = std::process::Command::new("git").args(args).current_dir(&repo).status()?;
+    anyhow::ensure!(status.success(), "git {args:?} failed");
+  }
+  harness.restart(0).await?;
+  recovery_support::settle_until(|| Ok(loop_status(&harness)? != LoopStatus::Running)).await?;
+  assert_eq!(loop_status(&harness)?, LoopStatus::Completed);
+  assert_eq!(manager_events(&harness, sequence::IMPROVE_COMPLETED), 1);
   Ok(())
 }

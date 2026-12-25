@@ -354,8 +354,8 @@ enum WalkEntry {
 }
 
 /// Reconcile every node this home owns, in sorted directory order
-/// (`task_recovery.reconcile_task_tree`). The sequence controllers mark their interrupted state
-/// first.
+/// (`task_recovery.reconcile_task_tree`). The sequence controllers repair their state first: the
+/// improve controller takes over its running loops.
 ///
 /// A pass that runs to its end logs `task_tree_recovery_phases`, the milliseconds of each phase in
 /// run order: the sequence controllers' reconcile, the session listing, the skip checks, the

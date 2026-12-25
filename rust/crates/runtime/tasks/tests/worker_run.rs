@@ -6845,6 +6845,12 @@ struct StagedDevinCall<'a> {
 /// A staged call that answers with the recorded rate-limit incident and exits 1.
 const DEVIN_RATE_LIMIT: StagedDevinCall<'static> =
   StagedDevinCall { error: DEVIN_INCIDENT, exit_code: 1, succeeded: false };
+// Review preparation runs Git under a Tokio timeout. Keep real time for subprocesses and
+// stage a short reset so even three retries fit inside the terminal wait.
+fn short_reset_error() -> String {
+  DEVIN_INCIDENT.replace("22 seconds", "1 second")
+}
+
 /// A staged call that ends in the answer.
 const DEVIN_SUCCESS: StagedDevinCall<'static> =
   StagedDevinCall { error: "", exit_code: 0, succeeded: true };
@@ -6995,20 +7001,22 @@ fn devin_call_count(fake_bin: &Path) -> anyhow::Result<String> {
 
 /// A worker whose devin run hits the stated rate limit with no other pool member waits it out on devin, and the retry's success
 /// opens the review; nothing cools and nothing fails over.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<()> {
   // The review and the manager turn take the two scripts; the third staged call only covers a devin review pick.
   let scripts = vec![result_script("settled"), result_script("manager noted")];
-  let run =
-    launch_devin_error_worker(false, scripts, &[DEVIN_RATE_LIMIT, DEVIN_SUCCESS, DEVIN_SUCCESS])
-      .await?;
+  let error = short_reset_error();
+  let limit = StagedDevinCall { error: &error, ..DEVIN_RATE_LIMIT };
+  let calls = [limit, DEVIN_SUCCESS, DEVIN_SUCCESS];
+  let run = launch_devin_error_worker(false, scripts, &calls).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Success);
   assert_eq!(run.first.backend.as_deref(), Some("devin"));
   assert!(run.fake_bin.join("call-2-argv.txt").is_file(), "devin took a second call");
   let pool = Arc::clone(&run.stack.pool);
-  assert!(cooled_until(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
+  // The stored record, since a wrong one-second hold would have expired during the retry wait.
+  assert!(recorded(&pool, "devin")?.is_none(), "a retried reset does not cool the member");
   assert!(
     quota_failover_events(&run.stack, &run.worker_id)?.is_empty(),
     "no failover event is written"
@@ -7026,7 +7034,7 @@ async fn a_devin_worker_retries_in_place_and_reaches_review() -> anyhow::Result<
 
 /// A pool-chosen worker does not wait out devin's stated reset: it cools devin at that reset after one call and fails
 /// the run over to the pool's next member.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_pool_chosen_devin_worker_cools_at_the_reset_and_fails_over_at_the_first_refusal()
 -> anyhow::Result<()> {
@@ -7064,7 +7072,7 @@ async fn a_pool_chosen_devin_worker_cools_at_the_reset_and_fails_over_at_the_fir
 }
 
 /// The worker records the absolute daily reset from Devin's quota rejection even when the retry wait exceeds the cap.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_devin_worker_records_the_daily_reset_outside_the_automatic_wait_cap()
 -> anyhow::Result<()> {
@@ -7138,7 +7146,7 @@ async fn a_devin_manager_turn_records_the_daily_reset_outside_the_automatic_wait
 
 /// A subscription devin option runs under a login, as a configured devin model does, and its driver names no login on the
 /// run. The rate-limit rejection still holds the member out of the pool until the stated clock.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_clock()
 -> anyhow::Result<()> {
@@ -7182,12 +7190,16 @@ async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_c
 
 /// A worker pinned on devin records devin out and does not fail over: the exhausted run's report carries devin's exhausted
 /// line with its recovery time, then the run's own error text.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 #[ignore = "integration"]
 async fn a_pinned_devin_worker_exhausts_retries_records_it_out_and_reports_the_error()
 -> anyhow::Result<()> {
   let scripts = vec![result_script("manager noted")];
-  let run = launch_devin_error_worker(false, scripts, &[DEVIN_RATE_LIMIT; 4]).await?;
+  let error = short_reset_error();
+  let limit = StagedDevinCall { error: &error, ..DEVIN_RATE_LIMIT };
+  // The last refusal is not retried, so its full stated reset keeps the hold active for the assertion below.
+  let run =
+    launch_devin_error_worker(false, scripts, &[limit, limit, limit, DEVIN_RATE_LIMIT]).await?;
 
   assert_eq!(run.outcome, RunOutcomeKind::Failed);
   assert_eq!(devin_call_count(&run.fake_bin)?, "4");

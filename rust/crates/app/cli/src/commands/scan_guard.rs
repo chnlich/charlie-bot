@@ -1,5 +1,6 @@
 //! The `PreToolUse` hook for unbounded scans, new home-directory entries and virtualenvs or caches under tmpfs, for
-//! Claude Code, Codex and Devin. The tmpfs rule is `tmp_env`, which reads a Bash command's environment and paths.
+//! Claude Code, Codex and Devin. The tmpfs rule is `tmp_env`, which reads a Bash command's environment and paths;
+//! `tmp_delete` refuses deletes by pattern or age in folders that several sessions share.
 //! A refused scan is one of six shell-level forms. One is one process per session directory.
 //! Another is a search from `/`, `/home` or the home directory that neither limits depth nor
 //! prunes the session store. A third is a recursive search of the session store or a parent of

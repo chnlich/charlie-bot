@@ -1,32 +1,48 @@
-//! The tmp wildcard-delete guard: refuses a Bash command that deletes by wildcard under a tmpfs root.
+//! The wildcard-delete guard: refuses a Bash command that deletes by pattern or age among files it did not name.
 //!
 //! A wildcard delete under `/tmp` or `/var/tmp` removes files the command did not name:
 //! `rm -rf /tmp/*`, `find /tmp -name '*.log' -delete` and `find /tmp -exec rm {} +` each reach entries no one
-//! chose. An exact removal of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
+//! chose. The same delete that starts at a shared folder (see `shared`) reaches other sessions' files. An exact removal
+//! of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
 //!
 //! The guard reads the command the way the shell does, with the same helpers as `tmp_env`: wrappers are removed,
 //! `--` tails and nested shell texts are read as the commands they run, and `cd` moves the directory that relative
-//! paths resolve against. A word with an unexpanded `$` or a substitution names no known path, so a relative operand
-//! of `rm` or `find` resolves against the tracked directory only.
+//! paths resolve against. It also reads a script that the command writes and then starts, and follows a variable that
+//! the text sets to a fixed value. A word that the text does not fix names no known path.
+//!
+//! A delete typed out in the command is refused anywhere below a temporary root. A delete that the guard reads through
+//! a variable or a written script is refused only when it starts at a shared folder, so an agent's own folder below one
+//! stays free to clean up.
+
+mod shared;
+#[cfg(test)]
+mod shared_tests;
+mod vars;
+mod written;
 
 use std::ops::ControlFlow;
 
 use charliebot_core::ssh::SSH_PROGRAM;
 
+use self::shared::{Host, TMP_ROOTS};
+use self::vars::Vars;
+use self::written::Written;
 use super::command::{self as words, base_name, ssh_call};
-use super::tmp_env::{cd_target, resolve};
-use crate::commands::shell_lexer::{self, Command};
-
-/// The temporary roots a wildcard delete must not reach.
-const TMPFS_ROOTS: &[&str] = &["/tmp", "/var/tmp"];
+use super::tmp_env::{cd_target, option_texts, resolve};
+use crate::commands::shell_lexer::{self, Command, SUBSTITUTION};
 
 /// The home directory a remote shell starts in; a directory the guard cannot resolve is read as there.
 const HOME_DIR: &str = "~";
 
-/// The refusal for a Bash command that wildcard-deletes under a tmpfs root, or `None` when the command runs.
+/// The refusal for a Bash command that deletes by pattern or age where it must not, or `None` when the command runs.
 /// `cwd` is the hook's working directory. A command the guard cannot read is refused.
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
-  match check_text(command, cwd) {
+  refusal_on(&Host::of_process(), command, cwd)
+}
+
+fn refusal_on(host: &Host<'_>, command: &str, cwd: &str) -> Option<String> {
+  let mut guard = Guard { host, written: Written::default() };
+  match guard.check_text(command, Shell::at(cwd), false) {
     Ok(path) => path.map(|path| refusal_text(&path)),
     Err(error) => {
       Some(format!("tmp_delete guard could not check this command, so it refuses it: {error}"))
@@ -36,121 +52,307 @@ pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
 
 fn refusal_text(path: &str) -> String {
   format!(
-    "This command deletes by wildcard under {path}, a tmpfs path. A wildcard delete removes entries the command \
-     did not name; delete the exact paths instead, or move the tree out of the tmpfs root first."
+    "This command deletes by wildcard or age in {path}, which holds files of other sessions. Such a delete removes \
+     entries the command did not name; delete the exact paths instead. For a disk clean-up, delete what \
+     `charliebot disk-sweep list` selects."
   )
 }
 
-/// The tmpfs path that the first refused command of `text` deletes by wildcard under, reading `text` in `dir`.
-fn check_text(text: &str, dir: &str) -> Result<Option<String>, String> {
-  words::each_command_in_dir(text, dir, |command, dir| {
-    Ok(check_command(command, dir)?.map_or(ControlFlow::Continue(()), ControlFlow::Break))
-  })
+/// What the guard knows of one shell scope.
+#[derive(Clone)]
+struct Shell {
+  dir: String,
+  /// Whether `dir` is where the commands run. After a `cd` to a path the text does not fix it is not.
+  dir_known: bool,
+  /// Whether `dir` came from a variable, so that a relative operand is not typed out.
+  dir_from_variable: bool,
+  vars: Vars,
 }
 
-/// The tmpfs path that one simple command refuses, or `None`. `dir` is the directory the command runs in, and a `cd`
-/// command moves it.
-fn check_command(command: &Command, dir: &mut String) -> Result<Option<String>, String> {
-  let invocation = words::unwrap(&command.words)?;
-  let argv = invocation.argv.as_slice();
-  let here = dir.clone();
-  let command_dir =
-    invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
-  let Some(first) = argv.first() else {
-    return Ok(None);
-  };
-  let name = base_name(first);
-  if name == "cd" {
-    *dir = cd_target(argv.get(1).map(String::as_str), &here);
-    return Ok(None);
+impl Shell {
+  fn at(dir: &str) -> Shell {
+    Shell { dir: dir.to_string(), dir_known: true, dir_from_variable: false, vars: Vars::default() }
   }
-  if name == "rm"
-    && let Some(path) = wildcard_rm(&argv[1..], &command_dir)
-  {
-    return Ok(Some(path));
-  } else if name == "find"
-    && let Some(path) = deleting_find(&argv[1..], &command_dir)
-  {
-    return Ok(Some(path));
-  } else if name == SSH_PROGRAM
-    && let Some(path) = check_ssh(&argv[1..], command.stdin.as_deref())?
-  {
-    return Ok(Some(path));
+
+  /// The shell of a child process: the same directory, and the exported variables.
+  fn child(&self) -> Shell {
+    Shell { vars: self.vars.exported(), ..self.clone() }
   }
-  if let Some(index) = argv.iter().position(|arg| arg == "--")
-    && index + 1 < argv.len()
-  {
-    let tail = Command {
-      words: argv[index + 1..].to_vec(),
-      expansions: vec![false; argv.len() - index - 1],
-      redirects: Vec::new(),
-      stdin: command.stdin.clone(),
-      heredoc_expansions: command.heredoc_expansions,
-      scope: command.scope.clone(),
-      piped: command.piped,
-      line: command.line,
+
+  fn cd(&mut self, target: Option<&str>, quoted: bool, home: &str) {
+    let Some(target) = target else {
+      (self.dir, self.dir_known, self.dir_from_variable) = (HOME_DIR.to_string(), true, false);
+      return;
     };
-    let mut tail_dir = command_dir.clone();
-    if let Some(path) = check_command(&tail, &mut tail_dir)? {
-      return Ok(Some(path));
+    if target == "-" {
+      return;
     }
-  }
-  let mut texts: Vec<String> = option_texts(argv).into_iter().map(str::to_string).collect();
-  texts.extend(words::nested_text(argv));
-  for text in texts {
-    if let Some(path) = check_text(&text, &command_dir)? {
-      return Ok(Some(path));
-    }
-  }
-  match command.stdin.as_deref() {
-    Some(script) if words::SHELLS.contains(&name) => check_text(script, &command_dir),
-    _ => Ok(None),
+    let values = self.vars.expand(target, quoted, home);
+    let [value] = values.as_slice() else {
+      (self.dir, self.dir_known) = (HOME_DIR.to_string(), false);
+      return;
+    };
+    let anchored = value.starts_with(['/', '~']);
+    self.dir = cd_target(Some(value), &self.dir);
+    self.dir_known |= anchored;
+    self.dir_from_variable = target.contains('$') || (self.dir_from_variable && !anchored);
   }
 }
 
-/// The remote text of one ssh call, read as the command it runs. The remote home is unknown, so a relative operand
-/// resolves against `~`; an absolute tmpfs operand needs no directory.
-fn check_ssh(args: &[String], stdin: Option<&str>) -> Result<Option<String>, String> {
-  let Some((_, remote)) = ssh_call(args)? else {
-    return Ok(None);
-  };
-  let mut commands = shell_lexer::commands(&remote.join(" "))?;
-  let mut stdin_attached = false;
-  if stdin.is_some() {
-    for command in commands.iter_mut().rev() {
-      let invocation = words::unwrap(&command.words)?;
-      if invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name))) {
-        command.stdin = stdin.map(str::to_string);
-        stdin_attached = true;
-        break;
+struct Guard<'a, 'h> {
+  host: &'a Host<'h>,
+  written: Written,
+}
+
+impl Guard<'_, '_> {
+  /// The folder that the first refused command of `text` deletes in. `scripted` marks the text of a written script.
+  fn check_text(
+    &mut self,
+    text: &str,
+    shell: Shell,
+    scripted: bool,
+  ) -> Result<Option<String>, String> {
+    self.check_commands(shell_lexer::commands(text)?, shell, scripted)
+  }
+
+  fn check_commands(
+    &mut self,
+    commands: Vec<Command>,
+    shell: Shell,
+    scripted: bool,
+  ) -> Result<Option<String>, String> {
+    words::each_lexed_command_in_scope(commands, shell, |command, shell| {
+      let found = self.check_command(command, shell, scripted)?;
+      Ok(found.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+    })
+  }
+
+  /// The folder that one simple command is refused for, or `None`. `shell` takes what the command changes.
+  fn check_command(
+    &mut self,
+    command: &Command,
+    shell: &mut Shell,
+    scripted: bool,
+  ) -> Result<Option<String>, String> {
+    let invocation = words::unwrap(&command.words)?;
+    let argv = invocation.argv.as_slice();
+    // Whether each word of `argv` had a quoted expansion. A wrapper that rewrites words leaves them unquoted.
+    let quoted: Vec<bool> = if command.words.ends_with(argv) {
+      command.expansions[command.words.len() - argv.len()..].to_vec()
+    } else {
+      vec![false; argv.len()]
+    };
+    let home = &self.host.home;
+    let mut here = shell.clone();
+    for target in &invocation.chdir {
+      here.cd(Some(target), true, home);
+    }
+    let file = |word: &str| {
+      let values = here.vars.expand(word, true, home);
+      let word = values.first().map_or(word, String::as_str);
+      resolve(word, &here.dir).map_or_else(|| word.to_string(), |path| self.host.absolute(&path))
+    };
+    self.written.record(command, argv, &here.vars, file);
+    let started = self.written.take_started(command, argv, file);
+    shell.vars.apply(&invocation.env, argv, &quoted, home);
+    let Some(first) = argv.first() else {
+      return Ok(None);
+    };
+    let name = base_name(first);
+    if name == "cd" {
+      let quoted = quoted.get(1).copied().unwrap_or(false);
+      shell.cd(argv.get(1).map(String::as_str), quoted, home);
+      return Ok(None);
+    }
+    if let Some(started) = started {
+      let mut inner = if started.sourced { here.clone() } else { here.child() };
+      inner.vars.merge(started.written_vars());
+      inner.vars.set_env(&invocation.env, home);
+      let found = self.check_text(started.body(), inner, true);
+      self.written.give_back(started);
+      if let Some(path) = found? {
+        return Ok(Some(path));
       }
     }
+    let deleted = match name {
+      "rm" => self.wildcard_rm(&argv[1..], &quoted[1..], &here, scripted),
+      "find" => self.deleting_find(&argv[1..], &quoted[1..], &here, scripted),
+      SSH_PROGRAM => self.check_ssh(&argv[1..], command.stdin.as_deref(), scripted)?,
+      _ => None,
+    };
+    if deleted.is_some() {
+      return Ok(deleted);
+    }
+    if let Some(index) = argv.iter().position(|arg| arg == "--")
+      && index + 1 < argv.len()
+    {
+      let tail = Command {
+        words: argv[index + 1..].to_vec(),
+        expansions: quoted[index + 1..].to_vec(),
+        redirects: Vec::new(),
+        stdin: command.stdin.clone(),
+        heredoc_expansions: command.heredoc_expansions,
+        scope: command.scope.clone(),
+        piped: command.piped,
+        line: command.line,
+      };
+      if let Some(path) = self.check_command(&tail, &mut here.clone(), scripted)? {
+        return Ok(Some(path));
+      }
+    }
+    // A text that the outer shell expands sees every variable; `eval` runs in the outer shell itself.
+    let inner = if name == "eval" || command.expansions.iter().any(|quoted| *quoted) {
+      here.clone()
+    } else {
+      here.child()
+    };
+    let mut texts: Vec<String> = option_texts(argv).into_iter().map(str::to_string).collect();
+    texts.extend(words::nested_text(argv));
+    for text in texts {
+      if let Some(path) = self.check_text(&text, inner.clone(), scripted)? {
+        return Ok(Some(path));
+      }
+    }
+    match command.stdin.as_deref() {
+      Some(script) if words::SHELLS.contains(&name) => {
+        let inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        self.check_text(script, inner, scripted)
+      }
+      _ => Ok(None),
+    }
   }
-  if let Some(path) = words::each_lexed_command_in_dir(commands, HOME_DIR, |command, dir| {
-    Ok(check_command(command, dir)?.map_or(ControlFlow::Continue(()), ControlFlow::Break))
-  })? {
-    return Ok(Some(path));
-  }
-  match stdin.filter(|_| !stdin_attached) {
-    Some(script) => check_text(script, HOME_DIR),
-    None => Ok(None),
-  }
-}
 
-/// The tmpfs path that `rm`'s operands wildcard-delete, or `None`. Every word after `--`, and every word not shaped
-/// like an option, is an operand; an operand with a glob metacharacter that resolves under a tmpfs root refuses.
-fn wildcard_rm(args: &[String], dir: &str) -> Option<String> {
-  let mut options_done = false;
-  args.iter().find_map(|arg| {
-    if !options_done && arg == "--" {
-      options_done = true;
+  /// The remote text of one ssh call, read as the command it runs. The remote home is unknown, so a relative operand
+  /// resolves against `~`; an absolute operand needs no directory.
+  fn check_ssh(
+    &mut self,
+    args: &[String],
+    stdin: Option<&str>,
+    scripted: bool,
+  ) -> Result<Option<String>, String> {
+    let Some((_, remote)) = ssh_call(args)? else {
+      return Ok(None);
+    };
+    let mut commands = shell_lexer::commands(&remote.join(" "))?;
+    let mut stdin_attached = false;
+    if stdin.is_some() {
+      for command in commands.iter_mut().rev() {
+        let invocation = words::unwrap(&command.words)?;
+        if invocation.argv.first().is_some_and(|name| words::SHELLS.contains(&base_name(name))) {
+          command.stdin = stdin.map(str::to_string);
+          stdin_attached = true;
+          break;
+        }
+      }
+    }
+    // The remote host holds none of the files written here.
+    let local = std::mem::take(&mut self.written);
+    let mut found = self.check_commands(commands, Shell::at(HOME_DIR), scripted);
+    if let (Ok(None), Some(script)) = (&found, stdin.filter(|_| !stdin_attached)) {
+      found = self.check_text(script, Shell::at(HOME_DIR), scripted);
+    }
+    self.written = local;
+    found
+  }
+
+  /// The folder that `rm`'s operands wildcard-delete in, or `None`. Every word after `--`, and every word not shaped
+  /// like an option, is an operand; only an operand with a glob metacharacter is a delete by pattern.
+  fn wildcard_rm(
+    &self,
+    args: &[String],
+    quoted: &[bool],
+    shell: &Shell,
+    scripted: bool,
+  ) -> Option<String> {
+    let mut options_done = false;
+    args.iter().zip(quoted).find_map(|(arg, quoted)| {
+      if !options_done && arg == "--" {
+        options_done = true;
+        return None;
+      }
+      if !options_done && arg.starts_with('-') && arg != "-" {
+        return None;
+      }
+      self.refused_operand(arg, *quoted, shell, scripted, true)
+    })
+  }
+
+  /// The folder that `find` deletes in, or `None`. `find` refuses when its expression deletes — `-delete`, or
+  /// `-exec`/`-execdir`/`-ok`/`-okdir` running `rm` — and one of its roots is refused. With no root operand `find`
+  /// reads `.`, so the command's own directory decides.
+  fn deleting_find(
+    &self,
+    args: &[String],
+    quoted: &[bool],
+    shell: &Shell,
+    scripted: bool,
+  ) -> Option<String> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+      let global = matches!(arg.as_str(), "-H" | "-L" | "-P")
+        || arg.starts_with("-D")
+        || arg.starts_with("-O");
+      if !global {
+        break;
+      }
+      index += 1;
+    }
+    let mut roots = Vec::new();
+    while let Some(arg) = args.get(index) {
+      if arg.starts_with('-') || arg == "!" || arg == "(" {
+        break;
+      }
+      roots.push((arg.as_str(), quoted[index]));
+      index += 1;
+    }
+    let expression = &args[index..];
+    let deletes = expression.iter().any(|arg| arg == "-delete");
+    let exec_rm = expression.windows(2).any(|pair| {
+      matches!(pair[0].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
+        && base_name(pair[1].as_str()) == "rm"
+    });
+    if !deletes && !exec_rm {
       return None;
     }
-    if !options_done && arg.starts_with('-') && arg != "-" {
+    if roots.is_empty() {
+      roots.push((".", false));
+    }
+    roots
+      .into_iter()
+      .find_map(|(root, quoted)| self.refused_operand(root, quoted, shell, scripted, false))
+  }
+
+  /// The folder that a delete of `word` is refused for. `pattern_only` marks `rm`, which deletes by pattern only
+  /// through a glob.
+  fn refused_operand(
+    &self,
+    word: &str,
+    quoted: bool,
+    shell: &Shell,
+    scripted: bool,
+    pattern_only: bool,
+  ) -> Option<String> {
+    if word.contains(SUBSTITUTION) {
       return None;
     }
-    if has_glob(arg) { tmpfs_path(arg, dir) } else { None }
-  })
+    let variable = word.contains('$');
+    shell.vars.expand(word, quoted, &self.host.home).iter().find_map(|value| {
+      if pattern_only && !has_glob(value) {
+        return None;
+      }
+      let anchored = value.starts_with(['/', '~']);
+      if !anchored && !shell.dir_known {
+        return None;
+      }
+      let path = resolve(value, &shell.dir)?;
+      let typed = !scripted && !variable && (anchored || !shell.dir_from_variable);
+      if typed && under_tmp(&path) {
+        return Some(path);
+      }
+      let start = start_folder(&self.host.absolute(&path));
+      self.host.is_shared(&start).then_some(start)
+    })
+  }
 }
 
 /// Whether `word` carries a glob metacharacter: `*`, `?` or a `[` class opener. A literal bracket the shell would not
@@ -159,64 +361,18 @@ fn has_glob(word: &str) -> bool {
   word.contains(['*', '?', '['])
 }
 
-/// The tmpfs root that `find` deletes by wildcard under, or `None`. `find` refuses when its expression deletes —
-/// `-delete`, or `-exec`/`-execdir`/`-ok`/`-okdir` running `rm` — and one of its roots resolves under a tmpfs root.
-/// With no root operand `find` reads `.`, so the command's own directory decides.
-fn deleting_find(args: &[String], dir: &str) -> Option<String> {
-  let mut index = 0;
-  while let Some(arg) = args.get(index) {
-    let global =
-      matches!(arg.as_str(), "-H" | "-L" | "-P") || arg.starts_with("-D") || arg.starts_with("-O");
-    if !global {
-      break;
-    }
-    index += 1;
+/// The folder a delete of `path` starts at: the path itself, or what comes before its first glob component.
+fn start_folder(path: &str) -> String {
+  if !has_glob(path) {
+    return path.to_string();
   }
-  let mut roots = Vec::new();
-  while let Some(arg) = args.get(index) {
-    if arg.starts_with('-') || arg == "!" || arg == "(" {
-      break;
-    }
-    roots.push(arg.as_str());
-    index += 1;
-  }
-  let expression = &args[index..];
-  let deletes = expression.iter().any(|arg| arg == "-delete");
-  let exec_rm = expression.windows(2).any(|pair| {
-    matches!(pair[0].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")
-      && base_name(pair[1].as_str()) == "rm"
-  });
-  if !deletes && !exec_rm {
-    return None;
-  }
-  if roots.is_empty() {
-    roots.push(".");
-  }
-  roots.iter().find_map(|root| tmpfs_path(root, dir))
+  let parts: Vec<&str> = path.split('/').take_while(|part| !has_glob(part)).collect();
+  let folder = parts.join("/");
+  if folder.is_empty() && path.starts_with('/') { "/".to_string() } else { folder }
 }
 
-/// The `--cmd` and `--command` option texts, in their separate and `=` forms.
-fn option_texts(argv: &[String]) -> Vec<&str> {
-  let mut texts = Vec::new();
-  for (index, arg) in argv.iter().enumerate() {
-    if arg == "--cmd" || arg == "--command" {
-      texts.extend(argv.get(index + 1).map(String::as_str));
-    } else if let Some(text) = arg.strip_prefix("--cmd=").or_else(|| arg.strip_prefix("--command="))
-    {
-      texts.push(text);
-    }
-  }
-  texts
-}
-
-/// The tmpfs path that `word` names in `dir`, when it lies under a tmpfs root. A word with an expansion names no
-/// known path.
-fn tmpfs_path(word: &str, dir: &str) -> Option<String> {
-  resolve(word, dir).filter(|path| under_tmpfs(path))
-}
-
-fn under_tmpfs(path: &str) -> bool {
-  TMPFS_ROOTS
+fn under_tmp(path: &str) -> bool {
+  TMP_ROOTS
     .iter()
     .any(|root| path == *root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/')))
 }

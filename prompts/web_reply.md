@@ -68,8 +68,9 @@ nothing, so act on its findings and submit again.
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
   checks first. For every draft card, Slack or GitHub, the item links a waiting page that carries the card: the link that the
   draft command prints, with `class="draft-card"`. The card shows the message, its target and the send button, so the
-  page does not repeat them. `/host-auth#sudo:<id>` links directly; a browser login waits through its
-  login watch (Browser Login Watch).
+  page does not repeat them. From the third open question on, one waiting page holds them all, and each merged question
+  rests on facts read again at the merge, with the time of the read on the page. `/host-auth#sudo:<id>` links directly;
+  a browser login waits through its login watch (Browser Login Watch).
 - **`keep_improving`** marks a line that the user asked to keep improving. Set it in the turn that brings the request,
   and clear it when the user accepts the product or says stop. It also covers the managers below the session. While it
   is set, a wait on the user or on a later trigger leaves time for other work; a trigger for a time alone fires but is

@@ -59,11 +59,13 @@ mod click_marks;
 mod confirmation;
 mod derived_waiting;
 mod isolation;
+mod item_identity;
 pub(crate) mod open_items;
 pub(crate) mod page_answer;
 pub(super) mod seed;
 mod stored;
 
+use self::item_identity::{assign_since, refuse_scattered_additions};
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
 
 pub use self::stored::OWNER;
@@ -231,65 +233,6 @@ fn require_current_plan_links(
     return Err(WebReplyError::refused(StatusCode::CONFLICT, plan_links::stale_detail(&stale)));
   }
   Ok(links)
-}
-
-/// The new items with each one's start time kept from the stored item it continues.
-///
-/// An item whose text equals a stored item's text keeps that item's time. The remaining items pair in order within
-/// groups of one link target: a registered plan lineage, another link, or no link at all.
-fn assign_since(
-  new_items: &[WaitingItem],
-  stored_items: &[WaitingItem],
-  links: &mut PlanLinks,
-  now: UtcDateTime,
-) -> Result<Vec<WaitingItem>, WebReplyError> {
-  let mut available: Vec<Option<&WaitingItem>> = stored_items.iter().map(Some).collect();
-  let mut assigned: Vec<Option<WaitingItem>> = vec![None; new_items.len()];
-  let numbered_new_items = new_items.iter().enumerate();
-  for (index, item) in numbered_new_items {
-    let Some(match_slot) =
-      available.iter().position(|stored| stored.is_some_and(|stored| stored.text == item.text))
-    else {
-      continue;
-    };
-    let stored = available[match_slot].take().expect("the matched slot holds a stored item");
-    assigned[index] =
-      Some(WaitingItem { since: stored.since, since_exact: stored.since_exact, ..item.clone() });
-  }
-  let mut new_groups: HashMap<String, Vec<usize>> = HashMap::new();
-  let mut stored_groups: HashMap<String, Vec<usize>> = HashMap::new();
-  let numbered_items_to_group = new_items.iter().enumerate();
-  for (index, item) in numbered_items_to_group {
-    if assigned[index].is_none() {
-      new_groups.entry(links.target(item)?).or_default().push(index);
-    }
-  }
-  let numbered_available = available.iter().enumerate();
-  for (slot, stored) in numbered_available {
-    if let Some(stored) = stored {
-      stored_groups.entry(links.target(stored)?).or_default().push(slot);
-    }
-  }
-  for indices in new_groups.values() {
-    let target = links.target(&new_items[indices[0]])?;
-    let paired = stored_groups.get(&target).map(Vec::as_slice).unwrap_or_default();
-    let numbered_indices = indices.iter().enumerate();
-    for (position, index) in numbered_indices {
-      assigned[*index] = Some(match paired.get(position).and_then(|slot| available[*slot]) {
-        Some(stored) => WaitingItem {
-          since: stored.since,
-          since_exact: stored.since_exact,
-          ..new_items[*index].clone()
-        },
-        None => {
-          WaitingItem { since: Some(now), since_exact: Some(true), ..new_items[*index].clone() }
-        }
-      });
-    }
-  }
-  let result: Vec<WaitingItem> = assigned.into_iter().flatten().collect();
-  assert_eq!(result.len(), new_items.len(), "every new item is assigned a start time");
-  Ok(result)
 }
 
 /// One `WaitingItem` parsed with the `item` model's refusal.
@@ -632,7 +575,10 @@ pub async fn unread_waiting(
       page_link_refusal_detail(&page_refusals),
     ));
   }
-  require_current_plan_links(features, &prospective, &scan_context)?;
+  let mut links = require_current_plan_links(features, &prospective, &scan_context)?;
+  if patch.waiting.is_some() {
+    refuse_scattered_additions(&prospective, &stored_waiting, &mut links)?;
+  }
   let ask_log = ask_rounds::log(features, session_id).await?;
   let unread = unread_items(items, &ask_log)?;
   let turn = session_turn::current_turn(features, session_id)?;
@@ -906,6 +852,11 @@ pub async fn set_status(
       Err(error @ WebReplyError::Failed(_)) => return Err(error),
     }
   };
+  if patch.waiting.is_some()
+    && let Some(links) = links.as_mut()
+  {
+    refuse_scattered_additions(&prospective, &stored_waiting, links)?;
+  }
   let turn = session_turn::current_turn(features, session_id)?;
   if let Some(items) = patch.waiting.as_deref()
     && !items.is_empty()

@@ -55,6 +55,7 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+rusqlite.workspace = true
 charliebot-agents = { workspace = true, features = ["test-support"] }
 charliebot-backends.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }

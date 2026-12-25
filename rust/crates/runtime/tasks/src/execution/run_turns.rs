@@ -690,6 +690,11 @@ impl TaskExecutionAdapter {
           .ok_or_else(|| anyhow!("prompt snapshot {path} has no prompt_hash"))
       })
       .transpose()?;
+    let reloads_instructions = self
+      .features
+      .hooks
+      .backend_type_of(&option.backend_type)
+      .is_some_and(|registration| registration.traits.worker_resume_reloads_instructions);
     let matched = native_continuation_matches(
       previous.native_session_id.as_deref(),
       prior_hash.as_deref(),
@@ -698,8 +703,8 @@ impl TaskExecutionAdapter {
       &snapshot.prompt_hash(),
       option,
       // A worker's instructions reach some backends through a channel that a resumed conversation does not reload
-      // (Codex takes them as a `--profile`), so a changed prompt hash starts a worker's follow-up run fresh.
-      false,
+      // (Codex takes them as a `--profile`), so there a changed prompt hash starts a follow-up run fresh.
+      reloads_instructions,
     );
     // A review that cannot resume the conversation it follows starts fresh, as a spawned review does: the earlier
     // review's handoff is not the new review's own context.

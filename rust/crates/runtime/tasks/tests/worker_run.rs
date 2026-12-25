@@ -55,9 +55,9 @@ use charliebot_tasks::{
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
-  TOKEN_FIELD, cold_read_body, init_repo_with_origin, last_child_report, post_delegate,
-  result_script, scripted_type, settle_until, synthetic_git, synthetic_run, task_spec_markdown,
-  write_sitrep,
+  TOKEN_FIELD, WORKER_RELOAD_BACKEND_TYPE, cold_read_body, init_repo_with_origin,
+  last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git,
+  synthetic_run, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
@@ -5907,6 +5907,7 @@ fn refused_traits() -> charliebot_services::backend::BackendTraits {
     manual_compact: false,
     compact_hint: None,
     resume_reloads_instructions: true,
+    worker_resume_reloads_instructions: false,
     review_image_reads: charliebot_services::backend::ReviewImageReads::None,
   }
 }
@@ -9047,6 +9048,7 @@ fn register_fallback_backend(
       manual_compact: false,
       compact_hint: None,
       resume_reloads_instructions: true,
+      worker_resume_reloads_instructions: false,
       review_image_reads: charliebot_services::backend::ReviewImageReads::None,
     },
     Some(Arc::new(FallbackLifecycle)),
@@ -9147,5 +9149,85 @@ async fn a_cancelled_worker_run_keeps_the_fallback_notice() -> anyhow::Result<()
   let log = run_log(&stack, &worker.id, "run-work")?;
   assert_eq!(fallback_notices(&log).len(), 1, "the cancelled run keeps its notice: {log:?}");
   process_guard.track_all()?;
+  Ok(())
+}
+
+/// A follow-up after a changed instruction line resumes its conversation on a type that receives the instructions again,
+/// and starts fresh on a type that is not shown to.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_follow_up_after_a_changed_rule_resumes_only_where_the_type_reloads_instructions()
+-> anyhow::Result<()> {
+  for (backend_type, resumes) in [(WORKER_RELOAD_BACKEND_TYPE, true), (BACKEND_TYPE, false)] {
+    let dir = tempfile::tempdir()?;
+    let started = dir.path().join("started");
+    let gate = dir.path().join("gate");
+    let init = json!({"type": "system", "subtype": "init", "session_id": "native-1"});
+    let held = format!(
+      "touch '{}'; while [ ! -f '{}' ]; do sleep 0.05; done; printf '%s\\n' '{init}'; {}",
+      started.display(),
+      gate.display(),
+      result_script("did the work")
+    );
+    let scripts = Scripts::new(vec![held, result_script("followed up")]);
+    let stack = Stack::start_with(
+      vec![scripts.option(BACKEND_ID, backend_type)],
+      vec![BACKEND_ID.to_string()],
+    )
+    .await?;
+    stack.write_access_key()?;
+    let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
+    let worker = stack
+      .node(
+        "w",
+        Some(&manager.id),
+        TaskProfile::Worker,
+        Some(spec("bump the host cron schedule line", Some(TaskType::QuickEdit))),
+      )
+      .await?;
+    let rule = |text: &str| PatchTask {
+      name: None,
+      task_parent_id: None,
+      profile: None,
+      task: None,
+      subtree_prompt: None,
+      node_prompt: Some(Some(format!("{text}\n"))),
+      approver: None,
+    };
+    stack
+      .store()
+      .patch_task(&worker.id, rule("first rule line"), TaskCaller::Operator, &*stack.dispatch)
+      .await?;
+    stack
+      .dispatch
+      .admit_input(&worker.id, event_types::USER, "Start the work.", "user", json!({}))
+      .await?;
+    let run1 = launched_run_id(&stack.dispatch.dispatch_pending(&worker.id).await?)?;
+    settle_until(|| Ok(started.is_file())).await?;
+    stack
+      .store()
+      .patch_task(&worker.id, rule("changed rule line"), TaskCaller::Operator, &*stack.dispatch)
+      .await?;
+    stack.dispatch.admit_input(&worker.id, event_types::USER, "Go on.", "user", json!({})).await?;
+    std::fs::write(&gate, "")?;
+    assert_eq!(stack.wait_terminal(&worker.id, &run1).await?, RunOutcomeKind::Success);
+    settle_until(|| Ok(stack.run_ids_of_kind(&worker.id, RunKind::Work)?.len() == 2)).await?;
+    let run2 = stack
+      .run_ids_of_kind(&worker.id, RunKind::Work)?
+      .into_iter()
+      .find(|id| *id != run1)
+      .expect("checked above");
+    assert_eq!(stack.wait_terminal(&worker.id, &run2).await?, RunOutcomeKind::Success);
+
+    let builds = scripts.builds();
+    let instructions = builds[1].launch.instructions_content.clone().unwrap_or_default();
+    assert!(instructions.contains("changed rule line"), "{backend_type}: {instructions}");
+    assert_eq!(
+      builds[1].launch.extra_flags == ["--resume", "native-1"],
+      resumes,
+      "{backend_type}: {:?}",
+      builds[1].launch.extra_flags
+    );
+  }
   Ok(())
 }

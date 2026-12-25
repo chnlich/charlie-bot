@@ -92,6 +92,8 @@ pub const FIXED_INSTRUCTIONS_BACKEND_TYPE: &str = "recovery_script_fixed_instruc
 /// A scripted backend type named for an improve member kind (`codex`), so a keyed improve-host session
 /// on it passes the improve member-kind rule. `BACKEND_TYPE` has no member kind and is refused there.
 pub const IMPROVE_KIND_BACKEND_TYPE: &str = charliebot_core::backend_types::CODEX;
+/// A scripted backend type whose resumed worker conversation receives the resuming launch's instructions.
+pub const WORKER_RELOAD_BACKEND_TYPE: &str = "recovery_script_worker_reload";
 
 /// The option the synthetic nodes are created with.
 pub const BACKEND_ID: &str = "fake";
@@ -377,10 +379,11 @@ impl Translate for IdentityTranslate {
 pub fn register_scripted_backend(
   registry: &mut RuntimeHooks,
 ) -> Result<(), charliebot_services::HookError> {
-  for (type_name, resume_reloads_instructions) in [
-    (BACKEND_TYPE, true),
-    (FIXED_INSTRUCTIONS_BACKEND_TYPE, false),
-    (IMPROVE_KIND_BACKEND_TYPE, true),
+  for (type_name, resume_reloads_instructions, worker_resume_reloads_instructions) in [
+    (BACKEND_TYPE, true, false),
+    (FIXED_INSTRUCTIONS_BACKEND_TYPE, false, false),
+    (IMPROVE_KIND_BACKEND_TYPE, true, false),
+    (WORKER_RELOAD_BACKEND_TYPE, true, true),
   ] {
     registry.backend_type(BackendTypeRegistration {
       type_name,
@@ -395,6 +398,7 @@ pub fn register_scripted_backend(
         manual_compact: false,
         compact_hint: None,
         resume_reloads_instructions,
+        worker_resume_reloads_instructions,
       },
       option_model: |_| Ok(()),
       factory: Arc::new(ScriptFactory),

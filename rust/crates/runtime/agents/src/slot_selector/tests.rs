@@ -266,6 +266,7 @@ fn register_fake(registry: &mut RuntimeHooks) -> Result<(), HookError> {
         manual_compact: false,
         compact_hint: None,
         resume_reloads_instructions: true,
+        worker_resume_reloads_instructions: false,
         review_image_reads: charliebot_services::backend::ReviewImageReads::None,
       },
       option_model: |_| Ok(()),

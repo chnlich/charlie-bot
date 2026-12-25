@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::event_types::{DEVIN_EDIT_TOOL, DEVIN_SHELL_TOOL, DEVIN_WRITE_TOOL};
 use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
-use charliebot_store::layout;
+use charliebot_store::{devin_store, layout};
 use serde_json::{Map, Value, json};
 
 use super::hook::{
@@ -51,13 +51,7 @@ pub fn devin_session_database() -> io::Result<PathBuf> {
       PathBuf::from(home).join(".local/share")
     }
   };
-  Ok(devin_session_database_in(&data_home))
-}
-
-/// The Devin session store under the XDG data directory `data_home`, which a Devin login with its own `XDG_DATA_HOME`
-/// writes to.
-pub fn devin_session_database_in(data_home: &Path) -> PathBuf {
-  data_home.join("devin/cli/sessions.db")
+  Ok(devin_store::database_in(&data_home))
 }
 
 /// The Devin config path in the CharlieBot session directory that owns `run_dir`.

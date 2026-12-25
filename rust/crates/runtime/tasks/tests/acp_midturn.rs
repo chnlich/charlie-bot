@@ -1483,6 +1483,14 @@ async fn a_resumed_devin_worker_run_records_the_conversation_it_loaded() -> anyh
   let bin_dir = home.path().join("bin");
   fs::create_dir_all(&bin_dir)?;
   write_executable(&bin_dir.join("devin"), devin_resuming_script(&state_dir));
+  // The store a real Devin leaves behind: a reopened task resumes only a conversation that it still holds.
+  let data_home = home.path().join("devin-data");
+  let database = charliebot_store::devin_store::database_in(&data_home);
+  fs::create_dir_all(database.parent().context("the database has a directory")?)?;
+  rusqlite::Connection::open(&database)?.execute_batch(
+    "CREATE TABLE sessions (id TEXT PRIMARY KEY, last_activity_at INTEGER);
+     INSERT INTO sessions VALUES ('devin-sess', 1);",
+  )?;
   let calls = CallsConfig::from_iter([
     (CallClass::NewSession, CallTarget::Backend("devin-test".to_string())),
     (CallClass::Worker, CallTarget::Backend("devin-test".to_string())),
@@ -1494,7 +1502,7 @@ async fn a_resumed_devin_worker_run_records_the_conversation_it_loaded() -> anyh
     prompt_overlay: None,
     billing: None,
     backend_type: "devin".to_string(),
-    type_fields: Mapping::new(),
+    type_fields: Mapping::from_iter([("data_home".into(), data_home.display().to_string().into())]),
     visible: true,
   };
   let stack =

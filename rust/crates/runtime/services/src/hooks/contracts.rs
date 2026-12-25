@@ -140,6 +140,10 @@ pub struct BackendTraits {
   /// whose resumed conversation holds the text of its first launch sets this false, and a manager turn whose
   /// instruction text changed then starts a fresh conversation on that type.
   pub resume_reloads_instructions: bool,
+  /// True when a resumed worker conversation receives the instruction text of the launch that resumes it. A worker's
+  /// launch can carry the text over another channel than a manager's, so it is declared apart. A worker follow-up whose
+  /// instruction text changed starts a fresh conversation on a type that sets this false.
+  pub worker_resume_reloads_instructions: bool,
 }
 
 /// Validates one `backends.options[]` entry's type-specific keys.

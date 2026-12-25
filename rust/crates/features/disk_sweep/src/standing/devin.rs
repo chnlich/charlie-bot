@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
+use charliebot_store::devin_store::{self, CLI_DIR, last_activity, open, strings};
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::age;
 use super::closed::ClosedSessions;
@@ -27,12 +27,6 @@ use super::types::{Candidate, Judge, SkippedRoot};
 use super::{guards, records::PathResult};
 use crate::config::ClassName;
 
-/// The CLI's database under its `devin/cli` directory.
-const DATABASE: &str = "sessions.db";
-/// The end of a Devin CLI directory under its data home. `devin rm` reaches no other place.
-const CLI_DIR: &str = "devin/cli";
-/// How long a read waits for a writer's lock before it gives up.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long one `devin rm` may run before it is killed. SQLite rolls back a delete that was cut.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The longest the delete stage uses one read of the resume ids, counted from the end of the read, so a slow read is
@@ -44,7 +38,7 @@ const OWNERS_REFRESH: Duration = Duration::from_secs(300);
 /// Whether `root` is a Devin CLI directory: it holds `sessions.db`, or it is a `devin/cli` directory whose database is
 /// missing, which is reported.
 pub(super) fn is_root(root: &Path) -> bool {
-  root.join(DATABASE).is_file() || (root.ends_with(CLI_DIR) && root.is_dir())
+  devin_store::database(root).is_file() || (root.ends_with(CLI_DIR) && root.is_dir())
 }
 
 /// Who owns a conversation, as one class sees it.
@@ -97,7 +91,7 @@ pub(super) fn select(
   skipped: &mut Vec<SkippedRoot>,
 ) -> Result<bool> {
   let real_root = paths::realpath(root);
-  guards::check_entry(&real_root, &real_root.join(DATABASE), protected, None)?;
+  guards::check_entry(&real_root, &devin_store::database(&real_root), protected, None)?;
   let conversations = match data_home(&real_root).and_then(|_| conversations(&real_root)) {
     Ok(conversations) => conversations,
     Err(error) => {
@@ -131,37 +125,12 @@ pub(super) fn select(
   Ok(false)
 }
 
-/// The data home that `devin rm` must be given to reach the database of `root`.
+/// The data home that `devin rm` must be given to reach the database of `root`; it reaches no other place.
 fn data_home(root: &Path) -> Result<&Path> {
   if !root.ends_with(CLI_DIR) {
     bail!("not a <data home>/{CLI_DIR} directory, so `devin rm` cannot reach its database");
   }
   root.ancestors().nth(2).context("the Devin CLI directory has no data home")
-}
-
-/// The database of `root`, opened read-only, with the columns this module reads checked.
-fn open(root: &Path) -> Result<Connection> {
-  let path = root.join(DATABASE);
-  if !path.is_file() {
-    bail!("{} is missing", path.display());
-  }
-  let database = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-    .with_context(|| format!("opening {}", path.display()))?;
-  database.busy_timeout(BUSY_TIMEOUT)?;
-  let columns = strings(&database, "SELECT name FROM pragma_table_info('sessions')")
-    .with_context(|| format!("reading {}", path.display()))?;
-  for needed in ["id", "last_activity_at"] {
-    if !columns.iter().any(|column| column == needed) {
-      bail!("unknown table layout in {}: no column sessions.{needed}", path.display());
-    }
-  }
-  Ok(database)
-}
-
-fn strings(database: &Connection, query: &str) -> Result<Vec<String>> {
-  let mut statement = database.prepare(query)?;
-  let rows = statement.query_map([], |row| row.get(0))?;
-  Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Every conversation of `root` with its last activity in epoch seconds, in id order.
@@ -171,16 +140,7 @@ fn conversations(root: &Path) -> Result<Vec<(String, i64)>> {
   let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
   rows
     .collect::<rusqlite::Result<_>>()
-    .with_context(|| format!("unknown table layout in {}", root.join(DATABASE).display()))
-}
-
-/// The last activity of the conversation whose id is exactly `id`.
-fn last_activity(root: &Path, id: &str) -> Result<Option<i64>> {
-  let database = open(root)?;
-  database
-    .query_row("SELECT last_activity_at FROM sessions WHERE id = ?1", [id], |row| row.get(0))
-    .optional()
-    .with_context(|| format!("reading conversation {id}"))
+    .with_context(|| format!("unknown table layout in {}", devin_store::database(root).display()))
 }
 
 /// The tables of `root` that still hold a row of the conversation `id`: `sessions`, and every table with a

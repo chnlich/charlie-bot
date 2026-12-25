@@ -20,7 +20,8 @@ pub async fn apply_sequence_wake_duties(
 
 /// Whether a held native conversation can continue under this snapshot and backend. The backend and the model must
 /// match the recorded ones. The prompt hash must match too, unless `reloads_instructions` says the resumed
-/// conversation receives this launch's instruction text (`BackendTraits::resume_reloads_instructions`).
+/// conversation receives this launch's instruction text (`BackendTraits::resume_reloads_instructions` for a manager,
+/// `BackendTraits::worker_resume_reloads_instructions` for a worker).
 pub fn native_continuation_matches(
   held_id: Option<&str>,
   recorded_hash: Option<&str>,

@@ -27,6 +27,7 @@ mod covered_facts;
 #[cfg(test)]
 mod covered_facts_tests;
 mod cron_binding;
+pub mod devin_store;
 mod dialog_projection;
 mod error;
 mod event_cache;

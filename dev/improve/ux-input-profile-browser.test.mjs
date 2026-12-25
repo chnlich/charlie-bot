@@ -1,6 +1,6 @@
 // Tests of the improve-ux input profile in the pinned Chrome. Each case starts the browser that IMPROVE_BROWSER names,
 // with INPUT_BROWSER_ARGS, and drives one chain of the window sizes on one page. The fake-page cases are in
-// ux-input-profile.test.mjs. The Integration workflow runs this file with the pinned Chrome installed, and the build
+// ux-input-profile.test.mjs. ci.yml's node-integration-support job runs this file with the pinned Chrome installed, and the build
 // host runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its pinned Chrome.
 
 import assert from 'node:assert/strict';

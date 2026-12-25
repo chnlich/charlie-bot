@@ -1,6 +1,6 @@
 // Tests of the live read-only sample in the pinned Chrome. live-sample.mjs captures a fixture session page and a fixture
 // HTML artifact at each window size, through the read guard, against a local server that answers as the access gate and
-// the app do. The browser-free shell cases are in live-sample.test.sh. The Integration workflow runs this file with the
+// the app do. The browser-free shell cases are in live-sample.test.sh. ci.yml's node-integration-support job runs this file with the
 // pinned Chrome installed, and the build host runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its
 // pinned Chrome.
 //   IMPROVE_BROWSER=<pinned Chrome> node --test dev/improve/live-sample.test.mjs

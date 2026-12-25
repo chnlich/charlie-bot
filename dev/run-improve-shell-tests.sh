@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the improve kit's shell tests, every dev/improve/*.test.sh, for the Integration workflow. A failing file is named
+# Runs the improve kit's shell tests, every dev/improve/*.test.sh, for ci.yml's node-integration-support job. A failing file is named
 # and the files after it still run; the exit status is 1 when any file failed.
 #
 #   dev/run-improve-shell-tests.sh <run selected: true|false> [test dir]
 #
-# The files in SELECTED_ONLY run only when the Integration selection names a node test. Every other file always runs, so
+# The files in SELECTED_ONLY run only when the integration selection names a node test. Every other file always runs, so
 # a new file needs no edit here.
 set -uo pipefail
 

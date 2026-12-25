@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: build-rust.sh OUTPUT_DIR
-# Compiles the workspace once for the Integration shards. It writes OUTPUT_DIR/tests.tar.zst, a nextest archive of the
+# Compiles the workspace once for the rust-integration shards. It writes OUTPUT_DIR/tests.tar.zst, a nextest archive of the
 # test binaries with the programs of their packages, and OUTPUT_DIR/extra.tar.zst with what the tests also run and the
 # archive leaves out: the cargo examples, and the programs of the packages that have no integration test (tests look
 # those up beside their test binary through the shell harness's `built_binary`).

@@ -43,7 +43,7 @@ latest_before=$(gh run list --workflow "$WORKFLOW" --branch "$branch" --event wo
   --limit 1 --json databaseId --jq '.[0].databaseId // empty')
 
 # Dispatch. gh prints its own error and exits non-zero; no retry.
-gh workflow run "$WORKFLOW" --ref "$branch"
+GH_PROMPT_DISABLED=1 gh workflow run "$WORKFLOW" --ref "$branch"
 
 # Find the dispatched run.
 run_id=''

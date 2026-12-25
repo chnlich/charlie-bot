@@ -900,7 +900,7 @@ pub fn own_uid() -> u32 {
 /// `systemd-run --scope` replaces itself with that program, so a kill of the command reaches the program itself.
 ///
 /// The runner's leftover-review check reads the cgroup of its own process, and the test processes of one run share one
-/// cgroup: the integration job starts the whole Rust run in a single scope (`.github/workflows/integration.yml`). A
+/// cgroup: the integration shard starts the whole Rust run in a single scope (`.github/workflows/ci.yml`). A
 /// review that one test's round leaves running would then fail another test's round, so each runner start names a scope
 /// of its own.
 pub fn scoped_command(env: &Env) -> Command {

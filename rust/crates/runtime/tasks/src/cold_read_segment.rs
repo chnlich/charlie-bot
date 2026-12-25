@@ -70,7 +70,7 @@ mod tests {
   use super::*;
 
   // Each #[ignore = "integration"] test below builds `Jieba::new()` from the 349k-entry embedded dictionary (~0.20 s
-  // per nextest process, over the 0.15 s unit gate), so Integration runs them.
+  // per nextest process, over the 0.15 s unit gate), so the integration jobs run them.
 
   #[test]
   #[ignore = "integration"]

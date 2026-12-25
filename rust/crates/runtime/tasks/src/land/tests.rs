@@ -786,6 +786,9 @@ const DEPENDENCY_JOBS: [&str; 4] = [
   "node-integration-support",
 ];
 
+/// CI runs on pull requests, but these jobs only run on pushes and manual runs that select integration tests.
+const AGGREGATE_JOBS: [&str; 2] = ["rust-integration", "node-integration"];
+
 /// The jobs that neither gate reads: `contract-check` holds `improve/*` pull request bodies to their `## Evidence`
 /// section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
 const NON_GATED_JOBS: [&str; 2] = ["contract-check", "key-file-growth"];
@@ -821,6 +824,7 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
         !STATUS_JOBS.contains(&job)
           && !DEPENDENCY_JOBS.contains(&job)
           && !NON_GATED_JOBS.contains(&job)
+          && (event != "pull_request" || !AGGREGATE_JOBS.contains(&job))
       })
       .collect();
     jobs.sort();
@@ -883,12 +887,10 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
     let events = events_of(name);
     assert_eq!(events, ["pull_request", "push"], "{name} runs on {events:?}");
   }
-  for name in DEPENDENCY_JOBS {
-    let events = events_of(name);
-    assert!(
-      events.contains(&"push") && !events.contains(&"pull_request"),
-      "{name} runs on {events:?}"
-    );
+  // workflow_concurrency checks the job conditions. The landing must also keep these jobs out of its head wait.
+  for name in DEPENDENCY_JOBS.into_iter().chain(AGGREGATE_JOBS) {
+    assert_eq!(events_of(name), ["pull_request", "push", "workflow_dispatch"]);
+    assert!(!followers.head_missing(&[]).contains(&format!("{name} (pull_request)")));
   }
 }
 
@@ -896,10 +898,9 @@ fn the_required_list_names_the_job_of_each_pull_request_workflow() {
 /// failed or was cancelled then fails the job; a job that a failed need skips would count as green.
 #[test]
 fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one() {
-  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
-  let content = std::fs::read_to_string(path).expect("the integration workflow reads");
-  let doc: serde_yaml::Value =
-    serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/ci.yml");
+  let content = std::fs::read_to_string(path).expect("ci.yml reads");
+  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("ci.yml parses");
   let job = &doc["jobs"]["rust-integration"];
   let needs: Vec<&str> = job["needs"]
     .as_sequence()
@@ -916,10 +917,9 @@ fn the_required_integration_job_waits_for_the_shards_and_runs_after_a_failed_one
 /// reason as `rust-integration`.
 #[test]
 fn the_required_node_job_waits_for_the_split_jobs_and_runs_after_a_failed_one() {
-  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/integration.yml");
-  let content = std::fs::read_to_string(path).expect("the integration workflow reads");
-  let doc: serde_yaml::Value =
-    serde_yaml::from_str(&content).expect("the integration workflow parses");
+  let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../.github/workflows/ci.yml");
+  let content = std::fs::read_to_string(path).expect("ci.yml reads");
+  let doc: serde_yaml::Value = serde_yaml::from_str(&content).expect("ci.yml parses");
   let job = &doc["jobs"]["node-integration"];
   let needs: Vec<&str> = job["needs"]
     .as_sequence()

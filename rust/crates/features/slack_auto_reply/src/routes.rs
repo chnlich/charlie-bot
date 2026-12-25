@@ -192,7 +192,7 @@ async fn seen(
       "id": Uuid::new_v4().to_string(),
       ACTOR_FIELD: ACTOR_USER,
       "channel": body.channel,
-      "ts": message.mark_ts,
+      "ts": message.key.ts,
     });
     if let Err(error) = features.store.persist_and_broadcast(&session_id, event).await {
       return responses::internal_error("RuntimeError", error.to_string());
@@ -499,7 +499,7 @@ mod tests {
       .method(Method::POST)
       .uri(paths::seen_link(&session_id))
       .header(http::header::CONTENT_TYPE, "application/json")
-      .body(Body::from(json!({"channel": "D1", "ts": "1000.0"}).to_string()))
+      .body(Body::from(json!({"channel": "D1", "ts": "1000.6"}).to_string()))
       .expect("the request builds");
     let response = routes(&features, &pool).oneshot(request).await.expect("the router answers");
     assert_eq!(response.status(), StatusCode::OK);
@@ -508,5 +508,55 @@ mod tests {
       events.iter().filter(|event| event["type"] == event_types::AUTO_REPLY_SEEN).collect();
     assert_eq!(marks.len(), 1, "the Done click writes one mark");
     assert_eq!(marks[0]["ts"], "1000.6", "the mark names the burst's last covered message");
+  }
+
+  #[tokio::test]
+  async fn a_done_on_one_of_two_open_rows_of_a_thread_closes_that_row_alone() {
+    let home = TempDir::new().expect("a temporary home");
+    let _home_env = HomeEnv::point_at(home.path());
+    let features = features_at_home(home.path());
+    let pool = build_pool(home.path(), Arc::clone(&features.hooks), false);
+    let session_id = session(&features).await;
+    for (draft_id, covered) in [("d1", "1000.5"), ("d2", "1000.9")] {
+      let registered = crate::fixtures::thread_registered(
+        draft_id,
+        "1000.0",
+        &[covered],
+        "needs_operator",
+        "[AI auto reply] held",
+      );
+      features
+        .store
+        .persist_and_broadcast(&session_id, registered)
+        .await
+        .expect("the draft is logged");
+    }
+    let request = Request::builder()
+      .method(Method::POST)
+      .uri(paths::seen_link(&session_id))
+      .header(http::header::CONTENT_TYPE, "application/json")
+      .body(Body::from(json!({"channel": "D1", "ts": "1000.5"}).to_string()))
+      .expect("the request builds");
+    let response = routes(&features, &pool).oneshot(request).await.expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let events = session_events(&features.store, &session_id).expect("the log reads");
+    let marks: Vec<&Value> =
+      events.iter().filter(|event| event["type"] == event_types::AUTO_REPLY_SEEN).collect();
+    assert_eq!(marks.len(), 1, "the Done click writes one mark");
+    assert_eq!(
+      marks[0]["ts"], "1000.5",
+      "the mark is the first burst's key, the one the handler's log reads for that burst"
+    );
+    let messages = derive(&events).expect("the log derives");
+    let handled = |ts: &str| {
+      messages
+        .iter()
+        .find(|message| message.key.ts == ts)
+        .expect("the burst's row is listed")
+        .handled
+    };
+    assert!(handled("1000.5"), "the clicked row is done");
+    assert!(!handled("1000.9"), "the thread's other row stays open");
   }
 }

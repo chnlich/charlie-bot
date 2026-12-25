@@ -75,7 +75,9 @@ mod tests {
   use serde_json::Value;
 
   use super::*;
-  use crate::fixtures::{registered, reply_to, seen, sent, skipped};
+  use crate::fixtures::{
+    registered, reply_to, seen, sent, skipped, thread_registered, thread_skipped,
+  };
 
   fn row_of(events: &[Value]) -> Option<OpenWaitingRow> {
     session_row("e3c1", &derive(events).unwrap())
@@ -129,6 +131,20 @@ mod tests {
       seen("1000.0"),
     ];
     assert!(row_of(&events).is_none());
+  }
+
+  #[test]
+  fn a_later_no_reply_burst_of_a_thread_still_counts_the_earlier_open_row() {
+    let events = vec![
+      thread_registered("d1", "1000.0", &["1000.5"], "needs_operator", "[AI auto reply] held"),
+      sent("d1"),
+      thread_skipped("1000.0", &["1000.9"], "no_reply"),
+    ];
+    let row = row_of(&events).expect("the held row still waits");
+    assert_eq!(row.text, "1 Slack message needs you");
+    let oldest =
+      UtcDateTime::from(OffsetDateTime::UNIX_EPOCH + Duration::microseconds(1_000_500_000));
+    assert_eq!(row.since.to_str(), oldest.to_str());
   }
 
   #[test]

@@ -81,7 +81,7 @@ fn row(session_id: &str, message: &Message, zone: &TimeZone) -> anyhow::Result<V
     "text": message.text,
     "tag": tag(message.state).map(|(label, class)| json!({"label": label, "class": class})),
     "handled": message.handled,
-    "slack_link": charliebot_core::slack_permalink::message_link(&message.key.channel, &message.key.ts),
+    "slack_link": charliebot_core::slack_permalink::message_link(&message.key.channel, &message.record_ts),
     "draft": draft,
     "sources": message.sources,
     "send": message.state == State::DraftToSend,
@@ -121,10 +121,10 @@ fn place_plural(place: Place) -> &'static str {
   }
 }
 
-/// The Slack thread a correction posts into: the thread that the draft's reply goes to, else the asking message's own
-/// `ts`, which starts a thread of its own when the draft names no thread or the row has no draft.
+/// The Slack thread a correction posts into: the thread that the draft's reply goes to, else the record's own time (the
+/// thread parent for a thread burst, else the asking message), which starts a thread of its own when the draft names no thread or the row has no draft.
 fn correction_thread(message: &Message) -> &str {
-  message.draft.as_ref().and_then(|draft| draft.thread.as_deref()).unwrap_or(&message.key.ts)
+  message.draft.as_ref().and_then(|draft| draft.thread.as_deref()).unwrap_or(&message.record_ts)
 }
 
 #[cfg(test)]
@@ -143,10 +143,10 @@ mod tests {
       text: "Can we have 8 GPUs next week?".to_string(),
       place: Place::Dm,
       sources: Vec::new(),
+      record_ts: ts.to_string(),
       state,
       draft: None,
       handled,
-      mark_ts: ts.to_string(),
       slack_ts: ts.parse().expect("fixture ts is a number"),
     }
   }
@@ -212,6 +212,55 @@ mod tests {
       sent: false,
       thread: thread.map(str::to_string),
     })
+  }
+
+  #[test]
+  fn each_row_of_a_thread_keeps_its_own_text_and_draft_for_the_correction() {
+    let burst = |ts: &str, text: &str, body: &str| {
+      let mut burst = message(ts, State::DraftToSend, false);
+      burst.place = Place::PublicChannel;
+      burst.text = text.to_string();
+      burst.draft = Some(Draft {
+        draft_id: format!("d{ts}"),
+        body: body.to_string(),
+        sent: false,
+        thread: Some("1000.0".to_string()),
+      });
+      burst
+    };
+    let messages = vec![
+      burst("1000.9", "and when does it ship?", "[AI auto reply] later"),
+      burst("1000.5", "what are the release notes?", "[AI auto reply] first"),
+    ];
+
+    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
+    let rows = context["groups"]["drafts"].as_array().expect("draft rows are an array");
+
+    assert_eq!(rows.len(), 2, "two bursts of one thread are two rows");
+    assert_eq!(rows[0]["ts"], json!("1000.9"));
+    assert_eq!(rows[0]["text"], json!("and when does it ship?"));
+    assert_eq!(rows[0]["draft"]["id"], json!("d1000.9"));
+    assert_eq!(rows[0]["draft"]["body"], json!("[AI auto reply] later"));
+    assert_eq!(rows[0]["target_thread"], json!("1000.0"));
+    assert_eq!(rows[1]["ts"], json!("1000.5"));
+    assert_eq!(rows[1]["text"], json!("what are the release notes?"));
+    assert_eq!(rows[1]["draft"]["id"], json!("d1000.5"));
+    assert_eq!(rows[1]["draft"]["body"], json!("[AI auto reply] first"));
+    assert_eq!(rows[1]["target_thread"], json!("1000.0"));
+  }
+
+  #[test]
+  fn a_thread_row_without_a_draft_links_and_corrects_into_the_thread() {
+    let events = [crate::fixtures::thread_skipped("1000.0", &["1000.5"], "sensitive")];
+    let mut messages = crate::derive(&events).expect("the log derives");
+    messages[0].place = Place::PublicChannel;
+
+    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
+    let row = &context["groups"]["needs"][0];
+
+    assert_eq!(row["ts"], json!("1000.5"));
+    assert_eq!(row["slack_link"], json!("https://slack.com/archives/D1/p10000"));
+    assert_eq!(row["target_thread"], json!("1000.0"));
   }
 
   #[test]

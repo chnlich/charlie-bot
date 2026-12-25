@@ -27,6 +27,8 @@ const WORKSPACE_FILES = new Set([
   'dev/integration-paths.toml',
 ]);
 const SELECTOR_DIRECTORY = 'dev/integration-selection/';
+// The workflows that define how the integration tests run. Every other workflow follows its mapping entries.
+const INTEGRATION_WORKFLOWS = new Set(['.github/workflows/ci.yml', '.github/workflows/integration.yml']);
 // A node integration test file is named by its suffix. Every tracked file with that suffix is one, and a node glob in
 // the mapping may select only those files.
 const NODE_INTEGRATION_FILE = /\.integration\.test\.m?js$/;
@@ -420,7 +422,7 @@ function resolveNodePatterns(patterns, trackedFiles) {
 }
 
 export function workspaceFileReason(file) {
-  if (WORKSPACE_FILES.has(file) || file.startsWith('.github/workflows/') || file.startsWith(SELECTOR_DIRECTORY)) {
+  if (WORKSPACE_FILES.has(file) || INTEGRATION_WORKFLOWS.has(file) || file.startsWith(SELECTOR_DIRECTORY)) {
     return 'workspace-level file';
   }
   return null;

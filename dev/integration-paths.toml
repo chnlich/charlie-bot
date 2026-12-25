@@ -304,3 +304,45 @@ rust = "package(charliebot-cli) & (test(/switch_helper/) | test(/release_helper/
 [[entry]]
 paths = ["configs/**", "web/features/**"]
 rust = "binary_id(charliebot-server::fresh_home_index)"
+
+# The release entry points' run-kind gate test copies the entry points and the scripts they load into its own root.
+[[entry]]
+paths = [
+  "scripts/release.sh",
+  "scripts/switch-server.sh",
+  "scripts/systemd-user.sh",
+  "scripts/home-paths.sh",
+  "scripts/release/lock.sh",
+  "scripts/release/executor.sh",
+  "scripts/switch/live-runs.sh",
+  "scripts/switch/readback.sh",
+  "scripts/switch/server-state.sh",
+  "scripts/switch/prior-check.sh",
+  "scripts/switch/config.sh",
+  "scripts/switch/delegation-removal.sh",
+  "scripts/switch/skill-sync.sh",
+  "scripts/switch/disk.sh",
+  "scripts/switch/parallel.sh",
+  "scripts/switch/finish.sh",
+  "scripts/switch/holder.sh",
+  "rust/crates/app/script-tests/tests/release_executor/**",
+]
+rust = "binary_id(charliebot-script-tests::release_executor)"
+
+[[entry]]
+paths = ["scripts/server-down-alert.sh", "scripts/home-paths.sh", "scripts/release/lock.sh", "rust/crates/app/script-tests/tests/server_down_alert/**"]
+rust = "binary_id(charliebot-script-tests::server_down_alert)"
+
+[[entry]]
+paths = [".github/workflows/screenshots-status.yml", "rust/crates/app/script-tests/tests/screenshots_status/**"]
+rust = "binary_id(charliebot-script-tests::screenshots_status)"
+
+# The concurrency test reads every workflow file to find the ones that run on pull requests.
+[[entry]]
+paths = [".github/workflows/**", "rust/crates/app/script-tests/tests/workflow_concurrency/**"]
+rust = "binary_id(charliebot-script-tests::workflow_concurrency)"
+
+# The helpers that script-test binaries include by path.
+[[entry]]
+paths = ["rust/crates/app/script-tests/tests/common/**"]
+rust = "binary_id(charliebot-script-tests::improve_remote) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::release_follow) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::switch_server)"

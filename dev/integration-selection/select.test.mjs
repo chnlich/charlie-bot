@@ -15,6 +15,7 @@ const SELECTION_DIR = path.dirname(fileURLToPath(import.meta.url));
 const COMMITTED_MAPPING = path.resolve(SELECTION_DIR, '../integration-paths.toml');
 const IMPROVE_DIR = path.resolve(SELECTION_DIR, '../improve');
 const WORKFLOWS_DIR = path.resolve(SELECTION_DIR, '../../.github/workflows');
+const SCRIPT_TESTS_DIR = path.resolve(SELECTION_DIR, '../../rust/crates/app/script-tests/tests');
 
 function mapping(source, cratePackages = [], trackedFiles = []) {
   return { ...parseIntegrationPaths(source), cratePackages, trackedFiles };
@@ -232,6 +233,31 @@ test('the Rust run keeps the selected tests and drops only the subprocess entrie
     runFilterset('binary_id(charliebot-cli::foreground_call)'),
     '(binary_id(charliebot-cli::foreground_call)) and not test(/_subprocess_entry$/)',
   );
+});
+
+// A script test reads scripts and workflows that no Cargo dependency names, so only an entry selects it for them.
+test('every script-test binary is named by a mapping entry', () => {
+  const { entries } = mapping(readFileSync(COMMITTED_MAPPING, 'utf8'));
+  const binaries = readdirSync(SCRIPT_TESTS_DIR, { withFileTypes: true })
+    .filter((item) => item.isDirectory() && item.name !== 'common')
+    .map((item) => item.name);
+  const unnamed = binaries.filter(
+    (name) => !entries.some((entry) => entry.rust?.includes(`binary_id(charliebot-script-tests::${name})`)),
+  );
+  assert.deepEqual(unnamed, [], `no entry of dev/integration-paths.toml names: ${unnamed.join(', ')}`);
+});
+
+test('a workflow that only its tests read selects those tests, and an unmapped workflow selects all', () => {
+  const parsed = mapping(readFileSync(COMMITTED_MAPPING, 'utf8'));
+  const selection = selectIntegrationTests(['.github/workflows/screenshots-status.yml'], parsed);
+
+  assert.equal(selection.all, false);
+  assert.equal(
+    selection.rustFilter,
+    'binary_id(charliebot-script-tests::screenshots_status) + binary_id(charliebot-script-tests::workflow_concurrency)',
+  );
+  const unmapped = mapping('[[entry]]\npaths = ["docs/**"]\nnone = true\n');
+  assert.equal(selectIntegrationTests(['.github/workflows/new.yml'], unmapped).all, true);
 });
 
 // Every dev/improve Node test must be named by a CI job: ci.yml's Test step, the node-integration split jobs' steps,

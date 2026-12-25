@@ -161,6 +161,9 @@ const EXCEPTIONS = [
     ['r#"<svg viewBox="0 0 10 10"></svg>"#,', FIXTURE_REASON],
     ['r#"<svg viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="5"', FIXTURE_REASON],
   ]),
+  ...byFile('rust/crates/app/cli/src/commands/delegate_page_pictures.rs', [
+    ['write("drawing.html", "<svg></svg>")', 'a verify fixture for a page with only an inline drawing'],
+  ]),
   ...byFile('rust/crates/runtime/tasks/src/cold_read.rs', [
     ['<body><svg viewBox="0 0 10 10"><rect', COLD_READ_FIXTURE_REASON],
   ]),

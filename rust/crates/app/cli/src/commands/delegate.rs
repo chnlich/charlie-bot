@@ -39,7 +39,7 @@ use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
-use crate::commands::{delegate_dispatch_read, delegate_test_conditions};
+use crate::commands::{delegate_dispatch_read, delegate_page_pictures, delegate_test_conditions};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.
@@ -209,7 +209,8 @@ struct DelegateCli {
   backend: Option<String>,
   #[arg(
     long,
-    help = "Set when the task must look at screenshots or pictures.",
+    help = "Set when the task must look at screenshots or pictures; a verify brief that names a local HTML page holding \
+            `<img` or `data:image` gets it without the flag.",
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
   )]
   needs_images: bool,
@@ -379,6 +380,15 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     cli.repo.as_deref().map(Path::new),
     &home,
   )?;
+  let pictured_page = if task_type_kind == StoreTaskType::Verify && !cli.needs_images {
+    delegate_page_pictures::page_with_pictures(&task_spec, &home)
+  } else {
+    None
+  };
+  if let Some(page) = &pictured_page {
+    eprintln!("{page} holds pictures: dispatching with --needs-images");
+  }
+  let needs_images = cli.needs_images || pictured_page.is_some();
   delegate_dispatch_read::check(
     lazy_host,
     &delegate_dispatch_read::Dispatch {
@@ -388,7 +398,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
       task_spec_file,
       task_spec: &task_spec,
       backend: cli.backend.as_deref(),
-      needs_images: cli.needs_images,
+      needs_images,
       request_id: cli.request_id.as_deref(),
     },
   )?;
@@ -399,7 +409,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     session_id: &session_id,
     description: &task_spec,
     keep_worktree,
-    needs_images: cli.needs_images,
+    needs_images,
     task_type,
     invocation: DelegateInvocation {
       task_type,
@@ -431,7 +441,11 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     ))
   };
   let result: Value =
-    client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])?;
+    client::post_typed(task_routes::DELEGATE_PATH, &request, Some(Box::new(readback)), &[])
+      .map_err(|exit| match &pictured_page {
+        Some(page) => delegate_page_pictures::name_pictured_page(exit, page),
+        None => exit,
+      })?;
   if expected_outputs.is_empty() {
     eprintln!("expected outputs: (none)");
   } else {

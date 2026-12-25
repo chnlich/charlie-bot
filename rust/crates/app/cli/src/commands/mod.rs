@@ -8,6 +8,7 @@ pub mod compaction_context;
 pub mod config;
 pub mod delegate;
 pub mod delegate_dispatch_read;
+pub mod delegate_page_pictures;
 pub mod delegate_request;
 pub mod delegate_test_conditions;
 pub mod disk_sweep;

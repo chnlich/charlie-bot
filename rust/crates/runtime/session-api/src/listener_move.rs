@@ -71,10 +71,9 @@ pub async fn move_place_locked(
     read_points: place.file.read_points.clone(),
   };
   let home = handles.features.config.get().map_err(store_error)?.charliebot_home.clone();
-  // The file names the new session only once the facts the move wrote are durable: a rolled-back
-  // listener_moved record or input must not leave the place moved with its record or messages lost.
+  // The file names the new session only once the listener_moved record is durable: a rolled-back record would leave
+  // the inputs pending in a session that no longer holds the place. The copies were durable before the record.
   guard.wait_appends_durable(&store.chat_events_path(from)).await?;
-  guard.wait_appends_durable(&store.chat_events_path(place.to)).await?;
   listener_files::write_listener(&home, place.platform, place.key, &file, guard)?;
   let arrival = json!({
     "type": event_types::SYSTEM,
@@ -137,12 +136,97 @@ fn store_error(error: impl Display) -> StoreError {
   StoreError::new(error.to_string())
 }
 
-/// One place the elone's source holds, with its platform's hook.
+/// One place a session holds, with its platform's hook.
 struct Held {
   platform: &'static str,
   hook: Arc<dyn ListenerPlatform>,
   key: String,
   file: ListenerFile,
+}
+
+/// Every place `session_id` holds, on every registered platform.
+fn held_places(handles: &Handles, session_id: &str) -> StoreResult<Vec<Held>> {
+  let features = &handles.features;
+  let home = features.config.get().map_err(store_error)?.charliebot_home.clone();
+  let mut held = Vec::new();
+  for (platform, hook) in features.hooks.listener_platforms() {
+    for (key, file) in listener_files::listeners_of_session(&home, platform, session_id)? {
+      held.push(Held { platform, hook: Arc::clone(&hook), key, file });
+    }
+  }
+  Ok(held)
+}
+
+/// The keys that may name the place of an input's platform `block`, the thread's before its channel's. A listener
+/// arrival names its place. A summons names none: its block spells the keys (Feishu), or lacks a field of them and the
+/// session's stored origin of that thread spells them (Slack, Discord). A Discord block's channel id may be the thread
+/// itself, so only the thread id is compared.
+fn place_keys(
+  hook: &dyn ListenerPlatform,
+  block: &Value,
+  session: Option<&SessionMetadata>,
+) -> Vec<String> {
+  if let Some(key) = block.get(event_types::LISTENER_PLACE).and_then(Value::as_str) {
+    return vec![key.to_string()];
+  }
+  let place = hook.place();
+  let keys_of = |origin: &Value| -> Vec<String> {
+    [(place.key_of)(origin), (place.channel_key_of)(origin)].into_iter().flatten().collect()
+  };
+  let keys = keys_of(block);
+  if !keys.is_empty() {
+    return keys;
+  }
+  let thread = (place.thread_of)(block);
+  session
+    .and_then(|meta| meta.extra(hook.origin_field()))
+    .filter(|origin| thread.is_some() && (place.thread_of)(origin) == thread)
+    .map(keys_of)
+    .unwrap_or_default()
+}
+
+/// The session's waiting inputs of each held place, by its index in `held`. Each returned input names its place in its
+/// platform block, so the session it moves to finds it again without the source's stored origin.
+fn waiting_by_place(
+  handles: &Handles,
+  session_id: &str,
+  held: &[Held],
+) -> StoreResult<BTreeMap<usize, Vec<Value>>> {
+  let mut by_place: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
+  if held.is_empty() {
+    return Ok(by_place);
+  }
+  let session = handles.features.store.get_session_cached_or_read_sync(session_id)?;
+  for input in handles.tasks.dispatch.all_pending_inputs(session_id)? {
+    let mut input = input.to_value();
+    let found = held.iter().enumerate().find_map(|(index, place)| {
+      let block = input.get(place.platform)?;
+      let keys = place_keys(place.hook.as_ref(), block, session.as_deref());
+      // The thread's own place is preferred over its channel's.
+      let own = keys.iter().find(|key| {
+        held.iter().any(|other| other.platform == place.platform && other.key == **key)
+      })?;
+      (*own == place.key).then_some((index, place))
+    });
+    if let Some((index, place)) = found {
+      input[place.platform][event_types::LISTENER_PLACE] = json!(place.key);
+      by_place.entry(index).or_default().push(input);
+    }
+  }
+  Ok(by_place)
+}
+
+/// The waiting inputs of the place `key` on `platform` that `session_id` holds.
+pub fn waiting_inputs_of_place(
+  handles: &Handles,
+  session_id: &str,
+  platform: &str,
+  key: &str,
+) -> StoreResult<Vec<Value>> {
+  let held = held_places(handles, session_id)?;
+  let index = held.iter().position(|place| place.platform == platform && place.key == key);
+  let mut by_place = waiting_by_place(handles, session_id, &held)?;
+  Ok(index.and_then(|index| by_place.remove(&index)).unwrap_or_default())
 }
 
 /// What an elone moved: the two sessions, and the platforms it reached with their counts of moved waiting messages.
@@ -162,53 +246,6 @@ pub struct EloneMove {
 impl EloneMove {
   pub fn new(handles: Arc<Handles>) -> Self {
     Self { handles, moved: Mutex::new(None) }
-  }
-
-  /// Every place `session_id` holds, on every registered platform.
-  fn held(&self, session_id: &str) -> StoreResult<Vec<Held>> {
-    let features = &self.handles.features;
-    let home = features.config.get().map_err(store_error)?.charliebot_home.clone();
-    let mut held = Vec::new();
-    for (platform, hook) in features.hooks.listener_platforms() {
-      for (key, file) in listener_files::listeners_of_session(&home, platform, session_id)? {
-        held.push(Held { platform, hook: Arc::clone(&hook), key, file });
-      }
-    }
-    Ok(held)
-  }
-
-  /// The source's waiting inputs of each held place, by its index in `held`. A summons names no place in its block, so
-  /// its thread's key, then its channel's, names the place.
-  fn waiting(&self, session_id: &str, held: &[Held]) -> StoreResult<BTreeMap<usize, Vec<Value>>> {
-    let mut by_place: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
-    if held.is_empty() {
-      return Ok(by_place);
-    }
-    for input in self.handles.tasks.dispatch.all_pending_inputs(session_id)? {
-      let input = input.to_value();
-      let index = held.iter().enumerate().find_map(|(index, place)| {
-        let block = input.get(place.platform)?;
-        let keys = match block.get(event_types::LISTENER_PLACE).and_then(Value::as_str) {
-          Some(key) => vec![key.to_string()],
-          None => {
-            let listener = place.hook.place();
-            [(listener.key_of)(block), (listener.channel_key_of)(block)]
-              .into_iter()
-              .flatten()
-              .collect()
-          }
-        };
-        // The thread's own place is preferred over its channel's.
-        let own = keys.iter().find(|key| {
-          held.iter().any(|other| other.platform == place.platform && other.key == **key)
-        })?;
-        (*own == place.key).then_some(index)
-      });
-      if let Some(index) = index {
-        by_place.entry(index).or_default().push(input);
-      }
-    }
-    Ok(by_place)
   }
 
   /// Re-home the wakes and refresh both sidebar rows after the elone ran. A platform whose waiting messages moved, or
@@ -237,10 +274,9 @@ impl EloneMove {
 
 impl ElonePlaces for EloneMove {
   fn waiting_place_inputs(&self, source_id: &str) -> StoreResult<HashSet<String>> {
-    let held = self.held(source_id)?;
+    let held = held_places(&self.handles, source_id)?;
     Ok(
-      self
-        .waiting(source_id, &held)?
+      waiting_by_place(&self.handles, source_id, &held)?
         .into_values()
         .flatten()
         .filter_map(|input| input.get("id").and_then(Value::as_str).map(str::to_string))
@@ -255,8 +291,8 @@ impl ElonePlaces for EloneMove {
     successor_id: &'a str,
   ) -> StoreHookFuture<'a, ()> {
     Box::pin(async move {
-      let held = self.held(source_id)?;
-      let mut waiting = self.waiting(source_id, &held)?;
+      let held = held_places(&self.handles, source_id)?;
+      let mut waiting = waiting_by_place(&self.handles, source_id, &held)?;
       *self.moved.lock().expect("the elone move record is not poisoned") = Some(Moved {
         source: source_id.to_string(),
         successor: successor_id.to_string(),

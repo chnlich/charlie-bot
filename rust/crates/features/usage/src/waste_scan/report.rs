@@ -29,6 +29,7 @@ pub(crate) fn to_json(
       "lookback_start_utc": window.lookback_utc(),
     },
     "totals": analysis.totals,
+    "scheduled": analysis.scheduled,
     "patterns": analysis.patterns,
     "rates": analysis.rates,
     "guardrails": analysis.guardrails,
@@ -285,10 +286,49 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
       .filter(|value| !value.is_empty())
       .unwrap_or_else(|| "none recorded".to_string())
   ));
+  scheduled_table(&mut lines, &snapshot["scheduled"]);
   if lines.len() > 110 {
     bail!("scan Markdown summary has {} lines; the limit is 110", lines.len());
   }
   Ok(lines.join("\n") + "\n")
+}
+
+fn scheduled_table(lines: &mut Vec<String>, scheduled: &Value) {
+  let Some(rows) = scheduled.as_array() else { return };
+  lines.extend([
+    String::new(),
+    "## Scheduled jobs and watches".into(),
+    String::new(),
+    "| Session | Kind | Job | Turns | Quiet turns | Turn USD | Worker USD | Quiet USD (F) |".into(),
+    "|---|---|---|---:|---:|---:|---:|---:|".into(),
+  ]);
+  let (shown, rest) = rows.split_at(rows.len().min(20));
+  for row in shown {
+    let cell = |key: &str| {
+      row[key].as_str().unwrap_or_default().replace('|', "\\|").replace(['\r', '\n'], " ")
+    };
+    lines.push(format!(
+      "| {} | {} | {} | {} | {} | {} | {} | {} |",
+      cell("session"),
+      cell("kind"),
+      cell("job_name"),
+      integer(&row["turns"]),
+      integer(&row["quiet_turns"]),
+      usd_text(number(&row["turn_usd"])),
+      usd_text(number(&row["worker_usd"])),
+      usd_text(number(&row["quiet_usd"]))
+    ));
+  }
+  if !rest.is_empty() {
+    let sum = |key: &str| usd_text(rest.iter().map(|row| number(&row[key])).sum());
+    lines.push(format!(
+      "| {} other rows | | | | | {} | {} | {} |",
+      rest.len(),
+      sum("turn_usd"),
+      sum("worker_usd"),
+      sum("quiet_usd")
+    ));
+  }
 }
 
 fn number(value: &Value) -> f64 {
@@ -495,6 +535,7 @@ mod tests {
         "token_kind_usd": {"cache_read": 0.0, "cache_write": 0.0, "output": 0.0, "fresh": 0.0},
         "top_models": [], "top_roles": []
       },
+      "scheduled": vec![json!({}); 21],
       "patterns": patterns,
       "rates": rates,
       "guardrails": guardrails

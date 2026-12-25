@@ -90,7 +90,7 @@ pub(crate) struct RunLogSummary {
   pub launch_prompt_chars: Option<usize>,
   pub prompt_snapshot_chars: Option<f64>,
   pub user_wake: bool,
-  pub trigger_wake: bool,
+  pub schedule: Option<super::scheduled::Kind>,
 }
 
 pub(crate) fn scan_runs(runs: &[&RunMeta]) -> anyhow::Result<Vec<RunLogSummary>> {
@@ -185,7 +185,8 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
   let launch =
     launch_prompt.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()).unwrap_or_default();
   let user_wake = user_wake_regex().is_match(launch);
-  let trigger_wake = only_triggers(launch, run.input_count);
+  let schedule =
+    only_triggers(launch, run.input_count).then(|| super::scheduled::Kind::from_launch(launch));
   Ok(RunLogSummary {
     run_id: run.id.clone(),
     calls,
@@ -194,7 +195,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
     launch_prompt_chars: launch_prompt.map(|bytes| String::from_utf8_lossy(&bytes).chars().count()),
     prompt_snapshot_chars,
     user_wake,
-    trigger_wake,
+    schedule,
   })
 }
 

@@ -8,8 +8,8 @@ use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
 use charliebot_store::metadata::{
-  EXIT_CODE_FIELD, SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD, TASK_TYPE_FIELD,
-  read_metadata_value,
+  CREATED_AT_FIELD, EXIT_CODE_FIELD, SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
+  TASK_TYPE_FIELD, read_metadata_value,
 };
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
@@ -58,10 +58,15 @@ fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
     let profile = string_field(&value, "profile").unwrap_or("").to_string();
     let task_type =
       value.get("task").and_then(|task| string_field(task, TASK_TYPE_FIELD)).map(str::to_string);
-    let scheduled = value.get(SCHEDULED_TASK).and_then(Value::as_str).is_some()
-      || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
+    let job_name = string_field(&value, SCHEDULED_TASK).map(str::to_owned);
+    let created_at = timestamp_field(&value, CREATED_AT_FIELD, &metadata_path)?;
+    let scheduled =
+      job_name.is_some() || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
     let parent_id = string_field(&value, TASK_PARENT_ID_FIELD).map(str::to_string);
-    sessions.insert(id.clone(), SessionMeta { id, parent_id, profile, task_type, scheduled });
+    sessions.insert(
+      id.clone(),
+      SessionMeta { id, parent_id, profile, task_type, scheduled, job_name, created_at },
+    );
   }
   Ok(sessions)
 }

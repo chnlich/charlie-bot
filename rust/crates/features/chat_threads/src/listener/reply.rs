@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::listener::reply_list::{self, newest_stored_in_thread};
 use crate::listener::thread_choice::{Holder, choose_thread};
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
+use crate::thread_entry::step_times::StepTimes;
 use crate::thread_event::ThreadEventData;
 use crate::thread_message::ThreadMessage;
 
@@ -89,13 +90,14 @@ fn thread_id_of(platform: &ThreadPlatform, origin: &Value) -> Result<String, Thr
 /// Reads the thread the reply goes to, as the platform's gate read holds it (`read_for_reply`), and judges the reply on
 /// it (`assert_fresh`). A failed read is refused by name (`THREAD_READ_FAILED`). Returns the messages the read holds,
 /// which the post reads its own posts from.
-pub async fn judge_reply(
+pub(crate) async fn judge_reply(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   session_id: &str,
   reply: &ReplyTarget,
   summon: Option<&str>,
   config: &CharlieBotConfig,
+  steps: &mut StepTimes,
 ) -> Result<Vec<ThreadMessage>, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
@@ -116,6 +118,7 @@ pub async fn judge_reply(
       return Err(named_refusal(THREAD_READ_FAILED, StatusCode::BAD_GATEWAY, &message));
     }
   };
+  steps.mark("thread_read");
   assert_fresh(adapter, handles, session_id, reply, summon, &messages).await?;
   Ok(messages)
 }

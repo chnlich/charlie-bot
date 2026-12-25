@@ -58,6 +58,14 @@ that answers, with no room check and no cleaning, also when that host is below t
 host and says that no room check ran. A sweep that runs before each command (`ENABLE_HOURLY_TREE_SWEEP=0`) still
 removes trees as step 3 of "What one run does" describes.
 
+A command that takes a build slot goes to the host that the rules of this section pick when that host has a free slot.
+These commands take one: cargo other than `cargo fmt`, `uv run`, `uv sync`, and a command with a `--cargo-build` word.
+When all its slots are held, the run goes to the next host, in the same order, that answers, has room and has a free
+slot, and one line names the move and its reason. When no host has a free slot, the other rules stand. A pinned run, a
+bench run, `run.sh --pick-host` and a run that needs the user service manager keep their host. The probe reads the number
+of free slots from `/proc/locks` and takes none, so two runs that read the same free slot may both go there. A host whose
+answer has no readable count counts as unknown and is not passed over.
+
 A command that needs room also wants 25,000 MiB of `MemAvailable` on its host; the probe that reads the tree's last use
 reads it too. A host below it is passed over, with a line that names the host, the measured MiB and the floor and with no
 build directory removed there, for a host that has both the memory and the disk floor. Memory only chooses between hosts:
@@ -75,10 +83,12 @@ host that has no remote base yet is measured at its nearest existing directory. 
 - Any other host only reports its free space. If the floor is free, the run goes there, with no removal on that host; if
   not, the next host is tried.
 
-The table's first five rows are the disk rule, for hosts that have the memory.
+The table's first row is the slot rule, for a command that takes a slot. Its next five rows are the disk rule, for
+hosts that have the memory.
 
 | Tried first | Result there | Next host tried | Outcome |
 | --- | --- | --- | --- |
+| The tree's host, or the cleaning host | All build slots held, another host has a free one | the hosts with a free slot, in order | the run goes to the first of them with room |
 | The tree's host, or the cleaning host | Floor free, or reached by cleaning | none | the run goes there |
 | The cleaning host | Still short after cleaning | the next answering host | the run goes to the next host with the floor free |
 | Any other host | Floor free | none | the run goes there, and that host removes nothing |
@@ -377,7 +387,7 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
      `~/.pixi/bin`, and `~/.local/bin`.
 7. The command: cargo, cargo-capable uv commands, and commands that name `--cargo-build` take one of four build
    slots, get sccache and `CARGO_BUILD_JOBS=4` (each run has its own sccache server, see "The sccache servers"), and
-   log their slot wait to `slot-waits.log`; every command runs under
+   log their slot wait to `slot-waits.log` (`cargo fmt` builds nothing and takes neither); every command runs under
    `nice -n 19`, with `REMOTE_RUN_EXEC=1` in its environment to mark the execution endpoint, inside a
    Landlock signal scope (ABI 6) that lets it signal only processes it started, with writes unrestricted.
    On a kernel below ABI 6, `sudo -n` puts the run in a new PID and mount namespace with its own `/proc` and drops back

@@ -5526,6 +5526,72 @@ fn a_scoped_python_cannot_signal_a_process_it_did_not_start() {
   assert_scope_probe(&run, &mut outside);
 }
 
+/// Creates the four build slots of `base` and holds the first `held` of them, as running commands do, until the
+/// returned files are dropped.
+fn hold_slots(base: &Path, held: usize) -> Vec<File> {
+  fs::create_dir_all(base.join("slots")).expect("the slots directory");
+  let mut locks = Vec::new();
+  for index in 1..=4 {
+    let lock = File::create(base.join(format!("slots/slot-{index}.lock"))).expect("a slot lock");
+    if index <= held {
+      // SAFETY: `lock` is open here, so its descriptor is valid; `flock` reads no memory.
+      let status = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+      assert_eq!(status, 0, "hold slot {index}");
+      locks.push(lock);
+    }
+  }
+  locks
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_build_leaves_a_host_with_every_slot_held_for_one_with_a_free_slot() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let build = ["cargo", "build"];
+  let moved = "moved this run to build host build-b: no free build slot on build-a";
+
+  // build-b has no slot files, so its count is unknown, and an unknown host is not passed over.
+  let first = hold_slots(&probe_base(&sandbox, "build-a"), 4);
+  let run = run_runner(&env, &project, &build);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(moved), "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-b (free"), "{}", run.describe());
+
+  let second = hold_slots(&probe_base(&sandbox, "build-b"), 4);
+  let run = run_runner(&env, &project, &build);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a (free"), "{}", run.describe());
+  assert!(!run.stderr.contains("moved this run"), "{}", run.describe());
+
+  drop(second);
+  let mut pinned = env.clone();
+  pinned.insert("ENABLE_BUILD_HOST_FAILOVER".to_string(), "0".to_string());
+  let run = run_runner(&pinned, &project, &build);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("using build host build-a (free"), "{}", run.describe());
+
+  // A command without cargo that takes a slot gets no room check, and it moves too. build-b has one slot left.
+  let _three = hold_slots(&probe_base(&sandbox, "build-b"), 3);
+  let run = run_runner(&env, &project, &["uv", "run", "check"]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains(moved), "{}", run.describe());
+  drop(first);
+}
+
+#[test]
+#[ignore = "integration"]
+fn cargo_fmt_starts_while_every_build_slot_is_held() {
+  let sandbox = Sandbox::new();
+  install_remote_state(&sandbox);
+  let _held = hold_slots(&sandbox.root().join("scripts/remote-run"), 4);
+  let env = remote_exec_env(&sandbox);
+  let run = spawn_remote_exec(&env, &payload(".", "", &["cargo", "fmt", "--check"]));
+  let output = finish_within(run, 30);
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_cargo_command_without_slots_is_refused() {

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use charliebot_backend_check::{Hit, Roots, Vocabulary, gate};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
+use charliebot_core::log_events;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceExecutor;
 use charliebot_store::metadata::{
@@ -647,7 +648,7 @@ impl CronScheduler {
         ),
         Err(error) => {
           let text = chain_text(&self.features, &error);
-          tracing::error!(task = %task.name, error = %text, "handler_task_error");
+          tracing::error!(task = %task.name, error = %text, "{}", log_events::HANDLER_TASK_ERROR);
           (
             "failed",
             Some(

@@ -14,6 +14,7 @@ use anyhow::{Context, Result};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_core::log_dir::server_log_stamp;
+use charliebot_core::log_events;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::layout::{metadata_path, runs_dir};
@@ -223,7 +224,7 @@ fn delivered_fires(log_dir: &Path) -> Result<HashMap<String, Vec<Timestamp>>> {
     for line in BufReader::new(file).split(b'\n') {
       let line = line.with_context(|| format!("reading {}", path.display()))?;
       let line = String::from_utf8_lossy(&line);
-      if !line.contains("scheduled_fire_delivered") {
+      if !line.contains(log_events::SCHEDULED_FIRE_DELIVERED) {
         continue;
       }
       let Some(record) = parse_log_line(&line) else { continue };

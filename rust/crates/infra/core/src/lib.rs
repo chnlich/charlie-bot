@@ -35,6 +35,7 @@ pub mod io_ledger;
 pub mod linear_config;
 pub mod list_price;
 pub mod log_dir;
+pub mod log_events;
 pub mod logging;
 pub mod logline;
 pub mod memo;

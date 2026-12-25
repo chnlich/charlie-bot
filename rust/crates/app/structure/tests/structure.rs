@@ -1593,6 +1593,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::metadata::SCHEDULE_ALLOW_FAILURE`.",
   },
   OwnerRow {
+    name: "handler_task_error",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::log_events::HANDLER_TASK_ERROR`.",
+  },
+  OwnerRow {
+    name: "scheduled_fire_delivered",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::log_events::SCHEDULED_FIRE_DELIVERED`.",
+  },
+  OwnerRow {
     name: "scheduled_task",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::SCHEDULED_TASK`.",

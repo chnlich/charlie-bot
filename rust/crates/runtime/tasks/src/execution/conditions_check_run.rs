@@ -1,7 +1,7 @@
 //! The conditions check that a finished script-run task's work run starts: a run of the work run's sandbox that
 //! compares the spec's listed test conditions with the scripts. Its rules say that it changes no file, commits nothing,
-//! reruns no script and starts no other run. In code it has no landing path and no fix round, and its end decides how
-//! the work run delivers (`conditions_check`).
+//! reruns no script and starts no other run. In code it has no landing path and no fix round, and its end gives the
+//! work run's completion summary (`conditions_check`).
 
 use std::collections::HashSet;
 
@@ -14,8 +14,8 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, Ru
 use super::model::*;
 use super::support::*;
 use crate::completion_evidence::{REVIEW_REF_PREFIX, RUN_REF_PREFIX};
-use crate::conditions_check::{self, Delivery};
-use crate::later_run::later_run_follows_in_store;
+use crate::conditions_check;
+use crate::later_run::{EndSource, later_run_follows_in_store, run_reported_in_store};
 use crate::prompts;
 use crate::review::{self, ReviewerBackendDecision};
 use crate::review_text;
@@ -27,6 +27,7 @@ impl TaskExecutionAdapter {
     &self,
     meta: &SessionMetadata,
     work_run: &RunRecord,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
@@ -58,9 +59,8 @@ impl TaskExecutionAdapter {
         ReviewerBackendDecision::Selected(selection) => selection,
         ReviewerBackendDecision::Unavailable { reason } => {
           let reason = format!("no reviewer backend could run the check: {reason}");
-          return self
-            .complete_work(meta, work_run, None, conditions_check::delivery(Err(reason), None))
-            .await;
+          let summary = conditions_check::delivery(Err(reason), None);
+          return self.complete_work(meta, work_run, None, &summary, source).await;
         }
       };
     let run_id =
@@ -117,14 +117,16 @@ impl TaskExecutionAdapter {
     Ok(prompts::conditions_check_task_context(&worker_log_path, &spec, report.as_deref()))
   }
 
-  /// The end of a conditions check: its conclusion's first line decides the work run's delivery. A check that ends
-  /// without a verdict leaves the work run complete, with the reason in its summary. A check of a work run that another
-  /// work run follows decides nothing.
+  /// The end of a conditions check: its conclusion's first line leads the summary the work run completes with,
+  /// whatever the verdict — a mismatch completes the task with `CONDITIONS: mismatch` and its table. A check that ends
+  /// without a verdict completes the work run as not checked, with the reason in its summary. A check of a work run
+  /// that another work run follows decides nothing.
   pub(super) async fn after_conditions_check_run(
     &self,
     meta: &SessionMetadata,
     check_run: &RunRecord,
     durable_outcome: &str,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let work_run = self.work_run_of_check(session_id, check_run)?;
@@ -156,66 +158,54 @@ impl TaskExecutionAdapter {
     });
     let judgment =
       judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
-    let delivery = conditions_check::delivery(judgment, fallback.as_deref());
-    self.complete_work(meta, &work_run, Some(check_run), delivery).await
+    let summary = conditions_check::delivery(judgment, fallback.as_deref());
+    self.complete_work(meta, &work_run, Some(check_run), &summary, source).await
   }
 
-  /// Delivers the work run's result: a complete run finishes its task, and a blocked one reports its summary to the
-  /// parent. A trigger or an input that is pending by now pauses either delivery. Both deliveries name the work run and,
-  /// when a check ran, the check run among their result refs. The check run decides a blocked delivery's close: it is
-  /// the task's last ended run.
+  /// Delivers the work run's result through the completion path: the check's summary leads the report, and the
+  /// completion's own gates still apply — a missing expected output reports the task blocked, and a trigger or an
+  /// input that is pending by now pauses the delivery. The delivery names the work run and, when a check ran, the
+  /// check run among its result refs. A recovered end whose work run the parent already heard about sends nothing
+  /// more: an older server's blocked report stands, and the task is archived as that report left it.
   async fn complete_work(
     &self,
     meta: &SessionMetadata,
     work_run: &RunRecord,
     check_run: Option<&RunRecord>,
-    delivery: Delivery,
+    summary: &str,
+    source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     if self.completion.pause_delivery(session_id, &work_run.id)?.is_some() {
       return Ok(());
     }
+    if source == EndSource::Recovered
+      && run_reported_in_store(&self.features.store, meta, work_run)?
+    {
+      let archive_run = check_run.unwrap_or(work_run);
+      self.completion.archive_unsuccessful_worker(session_id, &archive_run.id, "blocked").await?;
+      return Ok(());
+    }
     let mut refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
     refs.extend(check_run.map(|run| format!("{REVIEW_REF_PREFIX}{}", run.id)));
-    match delivery {
-      Delivery::Complete(summary) => {
-        match self
-          .completion
-          .evaluate_automatic_completion(
-            session_id,
-            &work_run.id,
-            Some(&summary),
-            Some(&refs),
-            None,
-            None,
-          )
-          .await
-        {
-          Ok(_) => Ok(()),
-          Err(StoreError::Conflict(blockers)) => {
-            tracing::info!(target: "charliebot_tasks", session_id, run_id = %work_run.id, blockers = ?blockers, "conditions_check_completion_blocked");
-            Ok(())
-          }
-          Err(error) => Err(error.into()),
-        }
+    match self
+      .completion
+      .evaluate_automatic_completion(
+        session_id,
+        &work_run.id,
+        Some(summary),
+        Some(&refs),
+        None,
+        None,
+      )
+      .await
+    {
+      Ok(_) => Ok(()),
+      Err(StoreError::Conflict(blockers)) => {
+        tracing::info!(target: "charliebot_tasks", session_id, run_id = %work_run.id, blockers = ?blockers, "conditions_check_completion_blocked");
+        Ok(())
       }
-      Delivery::Blocked(summary) => {
-        // A blocked report is posted with its summary as it stands, so the work run's own report is appended here. A
-        // complete one is judged against the same report by `evaluate_automatic_completion`, which prepends the check.
-        let report =
-          crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
-        let summary = format!("{summary}\n\n{}", report.summary);
-        self
-          .report_failure_to_parent_with_refs_and_decider(
-            session_id,
-            work_run,
-            "blocked",
-            Some(&summary),
-            check_run,
-            &refs,
-          )
-          .await
-      }
+      Err(error) => Err(error.into()),
     }
   }
 

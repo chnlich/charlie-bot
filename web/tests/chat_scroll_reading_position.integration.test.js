@@ -119,6 +119,20 @@ test('a clamp echo after a shrink does not read as an upward wheel', () => {
   assert.equal(state.engine.pinnedIntent, false, 'a real upward wheel still unpins');
 });
 
+test('a reader scroll that follows a small shrink still unpins', () => {
+  // The content lost a few pixels after the engine last read its height. The reader's next scroll ends far above
+  // the new bottom, which no clamp does.
+  const state = mountEngine(ePage('shrink_up_', 4), {clientHeight: 300, clampScrollTop: true});
+  openAllTurns(state.engine);
+  settle(state.timers);
+  assert.equal(state.engine.pinnedIntent, true, 'mounted pinned');
+
+  state.root.scrollHeight = state.root.scrollHeight - 2;
+  state.root.scrollTop -= 200;
+  state.root.fire('scroll');
+  assert.equal(state.engine.pinnedIntent, false, 'the reader left the bottom');
+});
+
 test('pagination prepend keeps the reading message at its viewport offset', () => {
   const rig = readingRig('rp_', 12, 6);
   const beforeTop = rig.root.scrollTop;

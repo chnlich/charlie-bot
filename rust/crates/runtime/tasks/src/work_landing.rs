@@ -6,7 +6,8 @@
 //! report of a work run that main holds reads it as landed.
 //!
 //! The record is read before the branch. A landing rebases the work branch one or more times and leaves the branch in
-//! whatever shape its reflog gives, so a record that main holds decides the delivery whatever the branch tip is.
+//! whatever shape its reflog gives, so a record that main holds decides the delivery whatever the branch tip is. One
+//! fact overrides it: a commit that the branch's reflog dates after the record's write, which that landing cannot hold.
 
 use std::path::Path;
 
@@ -39,7 +40,8 @@ impl WorkLanding {
 ///
 /// The session's landing record is settled against main first. When main holds the record's commit, that commit is the
 /// landed commit, whatever the branch tip is: a landing that rebased the branch one or more times leaves a tip the run
-/// did not make, and the record still decides. Only when main does not hold the record's commit, or the session has no
+/// did not make, and the record still decides. A commit made on the branch after the record's `pushed_at` refuses the
+/// delivery, since the record's commit does not hold it (see `commits_after_landing`). Only when main does not hold the record's commit, or the session has no
 /// record, is the branch judged (see `branch_commit`), and a refusal then names the fact that failed.
 pub(crate) async fn landing_for_work(
   work_run: &RunRecord,
@@ -68,7 +70,17 @@ pub(crate) async fn landing_for_work(
   };
   let record = settled.as_ref().map(|standing| &standing.record);
   let commit = match settled.as_ref().filter(|standing| standing.on_main) {
-    Some(standing) => standing.record.sha.clone(),
+    Some(standing) => {
+      let later = commits_after_landing(repo, branch_name, &standing.record).await?;
+      if later > 0 {
+        return Ok(WorkLanding {
+          delivered: None,
+          on_main: Some(standing.record.sha.clone()),
+          reason: format!("branch {branch_name} holds {later} commit(s) made after that landing"),
+        });
+      }
+      standing.record.sha.clone()
+    }
     None => match branch_commit(repo_path, branch_name, worktree_path, &target, record).await? {
       Ok(commit) => commit,
       Err(refusal) => return Ok(WorkLanding::refused(refusal)),
@@ -89,6 +101,24 @@ pub(crate) async fn landing_for_work(
       reason: format!("the landing gate check failed: {error:#}"),
     }),
   }
+}
+
+/// The commits made on the work branch after the write that `record` names. The landing's own rebases and squash come
+/// before that write, so they do not count. Zero when the record names no write time, or when the branch no longer
+/// exists and so has no reflog to read.
+async fn commits_after_landing(
+  repo: &Path,
+  branch_name: &str,
+  record: &LandingRecord,
+) -> anyhow::Result<usize> {
+  let Some(pushed_at) = record.pushed_at.as_deref() else {
+    return Ok(0);
+  };
+  if git::git_rev_parse(repo, branch_name).await.is_none() {
+    return Ok(0);
+  }
+  let pushed_at = land::watch_clock::parse_time(pushed_at)?.unix_timestamp();
+  work_branch::run_commits_after(repo, branch_name, pushed_at).await
 }
 
 /// The commit that the work branch delivers to `target`, or the refusal that names why it delivers none. Reached only

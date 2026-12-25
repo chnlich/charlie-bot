@@ -2,7 +2,8 @@
 //!
 //! The command validates the target and reads the body before anything is sent, so an unparseable target registers
 //! nothing. The body's cold read runs before the card registers. A body starting with `[AI auto reply]` is sent after
-//! registration; other bodies wait for the operator's click. The server sends the body from the operator's own GitHub
+//! registration, unless it registers at its third submission after two held reads; other bodies wait for the operator's
+//! click. The server sends the body from the operator's own GitHub
 //! account.
 
 use std::ffi::OsString;
@@ -28,7 +29,8 @@ struct GithubCli {
 
 #[derive(Subcommand)]
 enum GithubCommand {
-  /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click
+  /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click unless its cold read
+  /// held it
   Draft(DraftCommand),
   /// Add a pull request link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -118,6 +120,10 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
   let body = files::read_exact_text(&args.file)?;
   Ok((target, body))
 }
+
+#[cfg(test)]
+#[path = "cli_auto_reply_tests.rs"]
+mod auto_reply_tests;
 
 #[cfg(test)]
 mod tests {

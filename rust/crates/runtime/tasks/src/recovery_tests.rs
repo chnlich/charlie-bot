@@ -2267,9 +2267,9 @@ async fn the_last_input_precedes_history_and_stays_claimed_across_a_stopped_pass
 -> anyhow::Result<()> {
   let (home, tasks) = startup_features().await;
   let features = &tasks.features;
-  for index in 0..16 {
-    closed_worker_node(features, &format!("history-{index}"), 4).await;
-  }
+  // One history node is enough: the sort below puts it ahead of the waiting node, so only the
+  // launch order keeps its replay behind the launch.
+  closed_worker_node(features, "history", 1).await;
   let last =
     synthetic_node(features, "waiting", TaskProfile::Manager, RunKind::ManagerTurn, 0, false).await;
   tasks
@@ -2287,7 +2287,7 @@ async fn the_last_input_precedes_history_and_stays_claimed_across_a_stopped_pass
     anyhow::bail!("expected deferred launches");
   };
   tail.launches.sort_by_key(|node| node.session_id == last);
-  assert_eq!(tail.launches.len(), 17);
+  assert_eq!(tail.launches.len(), 2);
   let stopped = launch::run(&tasks.adapter, tail).await?;
   assert_eq!(stopped.followups, 0);
   assert!(read_boot_recovery_marker(home.path())?.is_none());
@@ -2298,7 +2298,7 @@ async fn the_last_input_precedes_history_and_stays_claimed_across_a_stopped_pass
   let boot = crate::test_support::task_runtime_over(fresh);
   boot.adapter.dispatch.set_executor(Some(recorder.clone()));
   let completed = reconcile_task_tree(&boot.features, &boot.adapter).await?;
-  assert_eq!(completed.followups, 65);
+  assert_eq!(completed.followups, 2);
   assert!(read_boot_recovery_marker(home.path())?.is_some());
   assert_eq!(*recorder.launched.lock().unwrap(), vec![last]);
   Ok(())

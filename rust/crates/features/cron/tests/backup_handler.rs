@@ -1,4 +1,5 @@
-//! The scheduled handler end to end: a failed run DMs the host owner the reason, and a successful run sends nothing.
+//! The scheduled handler end to end: a failed run, one that saved a partial snapshot included, DMs the host owner the
+//! reason, and a successful run sends nothing.
 
 use std::fs;
 use std::path::Path;
@@ -90,9 +91,26 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   );
   let features = features_over(&home);
   let result = Runtime::new().unwrap().block_on(handler(Arc::clone(&features), Map::new()));
-  assert!(result.is_ok(), "{result:?}");
+  assert!(!result.unwrap().contains(&settings.repository));
   assert!(
     DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),
     "a successful run sends no DM"
   );
+
+  // A ledger file that is no database fails its copy, so the snapshot is saved with that part missing.
+  fs::create_dir_all(home.join("usage")).unwrap();
+  fs::write(home.join("usage").join("ledger.sqlite3"), b"not a sqlite ledger").unwrap();
+  let error = Runtime::new()
+    .unwrap()
+    .block_on(handler(Arc::clone(&features), Map::new()))
+    .expect_err("a run with a part missing fails");
+  assert!(error.to_string().starts_with("the snapshot was saved"), "{error:#}");
+  let dms = DMS.lock().expect("the synthetic DM record is never poisoned").clone();
+  assert_eq!(dms.len(), 1, "{dms:?}");
+  assert!(
+    dms[0].contains("the snapshot was saved") && dms[0].contains("usage ledger"),
+    "{}",
+    dms[0]
+  );
+  assert!(!dms[0].contains(&settings.repository), "{}", dms[0]);
 }

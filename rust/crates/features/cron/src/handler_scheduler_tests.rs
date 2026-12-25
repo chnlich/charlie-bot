@@ -69,7 +69,7 @@ async fn a_slow_handler_does_not_hold_up_another_due_handler() {
   wait_for_status(&features, fast_session, "b-fast-handler", "success").await;
   assert!(scheduler.handler_is_running("a-slow-handler"));
   let slow_meta = features.store.get_session(slow_session).await.unwrap().unwrap();
-  assert_ne!(task_status(&slow_meta, "a-slow-handler"), Some(json!("success")));
+  assert_eq!(task_status(&slow_meta, "a-slow-handler"), Some(json!("running")));
 
   // The slow handler is held open by the test, so the fast task's success above happened during its run.
   release_slow_handler();
@@ -143,10 +143,22 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
   let first = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
   let second = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
 
-  first.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
-
+  first.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await.unwrap();
   let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
   let session_id = binding["session_id"].as_str().unwrap();
+  features
+    .store
+    .update_slot_entry_fields(
+      session_id,
+      "cron",
+      TASK_SCHEDULE_SLOTS,
+      "aborted-sweep",
+      json!({LAST_RUN_STATUS: "success"}).as_object().unwrap().clone(),
+    )
+    .await
+    .unwrap();
+  first.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await.unwrap();
+
   tokio::time::timeout(Duration::from_secs(5), aborted_first_handler_started())
     .await
     .expect("the first fire starts");
@@ -154,6 +166,8 @@ async fn a_fire_aborted_at_the_stop_runs_once_at_the_next_start() {
   // A zero grace aborts the first fire at once, while it still waits in its handler.
   first.fire_runs().stop(Duration::ZERO).await.unwrap();
   assert!(!first.handler_is_running("aborted-sweep"));
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "aborted-sweep"), Some(json!("success")), "the status is put back");
   assert_eq!(handler_result_count(&features, session_id), 0, "an aborted fire posts no row");
   assert!(
     !capture.text().contains("ERROR"),
@@ -271,7 +285,11 @@ async fn a_tick_that_reaches_the_stop_starts_no_handler() {
     .get(TASK_SCHEDULE_SLOTS)
     .and_then(|slots| slots.get("stopped-sweep"))
     .and_then(|slot| slot.get(LAST_SCHEDULED_RUN));
-  assert_eq!(last_run, None, "a tick at the stop records no fire");
+  assert_eq!(
+    last_run.and_then(Value::as_str),
+    Some("2026-01-05T09:16:30+00:00"),
+    "a tick at the stop leaves the fire due"
+  );
 }
 
 /// A `remote_tree_sweep` fire whose runner exits 87 is recorded as failed, and its `handler_result` row carries the
@@ -423,7 +441,11 @@ async fn a_due_fire_is_skipped_while_a_run_now_of_its_handler_runs() {
   let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
   let session_id = binding["session_id"].as_str().unwrap();
   let meta = features.store.get_session(session_id).await.unwrap().unwrap();
-  assert_eq!(task_status(&meta, "gated-run-now"), Some(json!("skipped")));
+  assert_eq!(
+    task_status(&meta, "gated-run-now"),
+    Some(json!("running")),
+    "a skip leaves the run in flight as the slot's status"
+  );
   let events = features.store.load_chat_events_sync(session_id).unwrap();
   let skipped = events
     .iter()
@@ -488,4 +510,51 @@ async fn a_task_naming_a_removed_handler_loads_and_only_its_own_fires_fail() {
     .expect("the leftover task's fire is logged");
   assert!(line.contains("Unknown handler"), "{line}");
   assert!(line.contains("cool_storage"), "{line}");
+}
+
+/// A handler slot still `running` at the server start belongs to a run that a crash cut off: it becomes `failed` with
+/// one row, and a second start adds none.
+#[tokio::test]
+async fn a_run_cut_off_by_a_crash_is_recorded_failed_once() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task_path = write_task(
+    home.path(),
+    "cut-sweep",
+    &json!({"cron":"17 * * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  scheduler.tick_at(Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await.unwrap();
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  features
+    .store
+    .update_slot_entry_fields(
+      session_id,
+      "cron",
+      TASK_SCHEDULE_SLOTS,
+      "cut-sweep",
+      json!({LAST_RUN_STATUS: "running", LAST_SCHEDULED_RUN: "2026-01-05T09:17:00+00:00"})
+        .as_object()
+        .unwrap()
+        .clone(),
+    )
+    .await
+    .unwrap();
+
+  for _ in 0..2 {
+    CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).fail_cut_handler_runs().await;
+  }
+
+  let meta = features.store.get_session(session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "cut-sweep"), Some(json!("failed")));
+  let events = features.store.load_chat_events_sync(session_id).unwrap();
+  let rows = events
+    .iter()
+    .filter(|event| event["type"].as_str() == Some(charliebot_core::event_types::ASSISTANT_ERROR))
+    .collect::<Vec<_>>();
+  assert_eq!(rows.len(), 1, "{events:?}");
+  let text = rows[0]["content"].as_str().unwrap();
+  assert!(text.contains("cut-sweep") && text.contains("2026-01-05T09:17:00+00:00"), "{text}");
+  assert_eq!(handler_result_count(&features, session_id), 0, "the job is not run again");
 }

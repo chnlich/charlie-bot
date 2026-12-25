@@ -18,5 +18,7 @@ derive.
 - the `scheduler` service and its 60-second tick, which wakes on the minute grid; each due fire writes one outcome line
   to the server log, and a late fire's line and session message name its delay and cause (`fire_log.rs`,
   `fire_timing.rs`, and the prompt-fire admission in `scheduler/admission.rs`)
+- the notice of a task file that stops loading (`scheduler/broken_files.rs`), and the record of a handler run that a
+  crash cut off (`scheduler/cut_runs.rs`)
 - the cron sequence binding, the stale-anchor wake duties, the weekly chat-history recycle and the recovery hooks
 - the scheduled handler registration and lookup

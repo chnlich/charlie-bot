@@ -378,3 +378,42 @@ fn install_turn_execution(tasks: &TaskRuntime) {
   )
   .unwrap();
 }
+
+/// A steps fire that finds no free model records the run as failed.
+#[tokio::test]
+async fn a_steps_fire_with_no_free_model_records_failed() {
+  let (home, tasks) = feature_context_with_auto(&["member-a"]);
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  put_out(&tasks, Utc::now() + Duration::hours(2));
+  let node = bound_task(&tasks, "UTC").await;
+  let prompt = home.path().join("step.md");
+  std::fs::write(
+    &prompt,
+    charliebot_tasks::test_support::recovery_support::task_spec_markdown("Synthetic step."),
+  )
+  .unwrap();
+  crate::test_support::write_task(
+    home.path(),
+    "exhausted-steps",
+    &serde_json::json!({
+      "cron": "0 3 * * *", "session_id": node.id,
+      "steps": [{"name": "only", "prompt_file": prompt}],
+    }),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+
+  scheduler.run_now("exhausted-steps").await.ok().expect("the refused fire is reported");
+
+  let meta = features.store.get_session(&node.id).await.unwrap().unwrap();
+  let status = &meta.extra[charliebot_store::metadata::TASK_SCHEDULE_SLOTS]["exhausted-steps"]
+    [charliebot_store::metadata::LAST_RUN_STATUS];
+  assert_eq!(status, "failed");
+  let errors = events_of_type(&features, &node.id, event_types::ASSISTANT_ERROR);
+  assert_eq!(errors.len(), 1, "{errors:?}");
+  assert_eq!(
+    errors[0].get(event_types::QUOTA_EXHAUSTED).and_then(CompactValue::as_bool),
+    Some(true),
+    "{errors:?}"
+  );
+}

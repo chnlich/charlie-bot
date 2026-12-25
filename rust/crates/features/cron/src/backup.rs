@@ -27,6 +27,18 @@ use charliebot_store::run_records::THREADS_DIR_NAME;
 
 use crate::backup::config::{BackupConfig, ResticSettings};
 
+/// A run that saved its snapshot and then has problems to report, each named. It fails the run.
+#[derive(Debug)]
+pub(crate) struct PartialSnapshot(Vec<String>);
+
+impl std::fmt::Display for PartialSnapshot {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(formatter, "the snapshot was saved, but {}", self.0.join("; "))
+  }
+}
+
+impl std::error::Error for PartialSnapshot {}
+
 /// The retention policy every run applies after its snapshot: three daily snapshots plus the last snapshot of each
 /// week within 15 days, relative to the newest snapshot.
 pub const RETENTION_ARGS: &[&str] =
@@ -81,7 +93,7 @@ pub struct RestoredSnapshot {
 }
 
 /// What a backup run reports besides its snapshot: the problems it hit that did not stop it, each worded so the
-/// run's result can name them to the operator.
+/// run's failure can name them to the operator.
 #[derive(Debug, Default)]
 pub struct BackupReport {
   pub warnings: Vec<String>,
@@ -98,8 +110,8 @@ impl ResticSettings {
   }
 
   /// A preflight, the staged usage-ledger copy, `restic backup` with [`exclude_patterns`], and the retention pass.
-  /// A ledger copy that fails is a warning on the report, not a failed backup: the snapshot of everything else
-  /// still runs, and the staged file is kept out of it.
+  /// A ledger copy that fails is a warning on the report and does not stop the backup: the snapshot of everything
+  /// else still runs, and the staged file is kept out of it.
   pub fn backup(&self, home: &Path) -> anyhow::Result<BackupReport> {
     let program = self.backup_preflight()?;
     let mut warnings = Vec::new();
@@ -317,16 +329,14 @@ impl ResticSettings {
 pub(crate) fn run_snapshot(features: &FeatureContext) -> anyhow::Result<String> {
   let cfg = features.config.get()?;
   let settings = cfg.section::<BackupConfig>(config::NAME).settings(&cfg.charliebot_home)?;
-  let report = settings.backup(&cfg.charliebot_home)?;
-  let mut message = format!(
-    "restic backup of {} to {} completed",
-    cfg.charliebot_home.display(),
-    settings.repository
-  );
-  for warning in report.warnings {
-    message.push_str(&format!("; warning: {warning}"));
+  let report = settings.backup(&cfg.charliebot_home).map_err(|error| {
+    anyhow::Error::msg(format!("{error:#}").replace(&settings.repository, "[repository]"))
+  })?;
+  // The failure names no setting: a repository address may carry a credential.
+  if !report.warnings.is_empty() {
+    return Err(PartialSnapshot(report.warnings).into());
   }
-  Ok(message)
+  Ok(format!("restic backup of {} completed", cfg.charliebot_home.display()))
 }
 
 /// One `--path` value after validation: `given` is the value as passed, `absolute` the snapshot path it names

@@ -39,6 +39,8 @@ use crate::task_slots::update_task_slot;
 use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
 
 mod admission;
+mod broken_files;
+mod cut_runs;
 mod handler_run;
 
 /// The scheduler: each tick reads the cron tree and starts each task's tick work as a run of its own. It tracks those
@@ -49,11 +51,17 @@ pub struct CronScheduler {
   pub(crate) features: Arc<FeatureContext>,
   pub(crate) tasks: Arc<TaskRuntime>,
   fire_runs: FireRuns,
+  broken_files: broken_files::BrokenFiles,
 }
 
 impl CronScheduler {
   pub(super) fn new(tasks: Arc<TaskRuntime>, fire_runs: FireRuns) -> Self {
-    Self { features: Arc::clone(&tasks.features), tasks, fire_runs }
+    Self {
+      features: Arc::clone(&tasks.features),
+      tasks,
+      fire_runs,
+      broken_files: broken_files::BrokenFiles::default(),
+    }
   }
 
   pub(super) fn fire_runs(&self) -> &FireRuns {
@@ -122,6 +130,10 @@ impl CronScheduler {
     self.fire_runs.reap_finished().await;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
+    for error in &snapshot.errors {
+      tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
+    }
+    self.broken_files.tell(&self.features, &snapshot.errors).await;
     if snapshot.tasks.is_empty() {
       if default_manager::tick_needs_reconcile(&self.features, &cfg, &snapshot.tasks).await? {
         self.reconcile_default_manager().await?;
@@ -153,9 +165,6 @@ impl CronScheduler {
     }
     if default_manager::tick_needs_reconcile(&self.features, &cfg, &tasks).await? {
       self.reconcile_default_manager().await?;
-    }
-    for error in snapshot.errors {
-      tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
     Ok(())
   }
@@ -343,15 +352,15 @@ impl CronScheduler {
 
   /// Starts a due handler fire as its own task, so the tick loop does not wait for the handler. Returns `false` when
   /// the task's handler run still runs, whether a scheduled fire or a run-now started it. The fire's slot is written when
-  /// it starts; when the stop aborts the fire, that write is undone to `last_run`, the value the fire was due from, so
-  /// the next start runs the fire once.
+  /// it starts; when the stop aborts the fire, `before_fire` is written back to the slot (the time the fire was due from
+  /// and the status of the run before), so the next start runs the fire once.
   fn start_scheduled_handler(
     &self,
     task: ScheduledTaskConfig,
     firing: String,
     cfg: CharlieBotConfig,
     session_id: &str,
-    last_run: String,
+    before_fire: Value,
     timing: TickTiming,
   ) -> bool {
     let name = task.name.clone();
@@ -360,10 +369,7 @@ impl CronScheduler {
       let features = Arc::clone(&self.features);
       let session_id = session_id.to_string();
       let task_name = task.name.clone();
-      async move {
-        update_task_slot(&features, &session_id, &task_name, json!({LAST_SCHEDULED_RUN: last_run}))
-          .await
-      }
+      async move { update_task_slot(&features, &session_id, &task_name, before_fire).await }
     };
     self
       .fire_runs
@@ -402,7 +408,9 @@ impl CronScheduler {
       tracing::info!(task = %task.name, old = ?last_cron, new = %task.cron, "scheduler_cron_changed");
       return Ok(());
     }
-    let base = match task_slot_string(&session, &task.name, LAST_SCHEDULED_RUN) {
+    let last_run = task_slot_string(&session, &task.name, LAST_SCHEDULED_RUN);
+    let first_sight = last_run.is_none();
+    let base = match last_run {
       Some(value) => match DateTime::parse_from_rfc3339(&value) {
         Ok(value) => value.with_timezone(&timezone),
         Err(error) => {
@@ -413,6 +421,17 @@ impl CronScheduler {
       None => now - Duration::seconds(TICK_SECONDS),
     };
     let due = CronExpression::parse(&task.cron)?.next_after(base)?;
+    if first_sight {
+      // The catch-up starting point. A run due now keeps the time it is due from, so it stays due.
+      let start = if due > now { now } else { base };
+      update_task_slot(
+        &self.features,
+        &session.id,
+        &task.name,
+        json!({LAST_SCHEDULED_RUN: isoformat_text(&start)?, LAST_SCHEDULED_CRON: task.cron}),
+      )
+      .await?;
+    }
     if due > now {
       return Ok(());
     }
@@ -464,7 +483,10 @@ impl CronScheduler {
         isoformat_text(&due)?,
         cfg.clone(),
         &session.id,
-        isoformat_text(&base)?,
+        json!({
+          LAST_SCHEDULED_RUN: isoformat_text(&base)?,
+          LAST_RUN_STATUS: task_slot_string(&session, &task.name, LAST_RUN_STATUS),
+        }),
         *timing,
       ) {
         self
@@ -539,13 +561,12 @@ impl CronScheduler {
     reason: String,
   ) -> anyhow::Result<()> {
     fire_log::skipped(task_name, due, &skipped_at, false, &reason);
-    update_task_slot(
-      &self.features,
-      session_id,
-      task_name,
-      json!({LAST_SCHEDULED_RUN: skipped_at, LAST_RUN_STATUS: "skipped"}),
-    )
-    .await?;
+    let mut slot = json!({LAST_SCHEDULED_RUN: skipped_at});
+    // A handler run in flight keeps its `running`, which the next server start reads if the run is cut off.
+    if !self.fire_runs.is_running(FireRunKind::Handler, task_name) {
+      slot[LAST_RUN_STATUS] = json!("skipped");
+    }
+    update_task_slot(&self.features, session_id, task_name, slot).await?;
     self
       .features
       .store
@@ -610,14 +631,13 @@ impl CronScheduler {
         fire_log::delivered(&task.name, &firing, &isoformat_text(&now)?, false, delay);
       }
       let late = delay.as_ref().and_then(FireDelay::late_sentence);
-      self.record_bound_fire(&session, &task, now, None).await?;
-      let handler = self
-        .features
-        .hooks
-        .scheduled_handler_named(handler)
-        .ok_or_else(|| anyhow::anyhow!("Unknown handler: {handler:?}"))?;
+      let Some(run_handler) = self.features.hooks.scheduled_handler_named(handler) else {
+        self.record_bound_fire(&session, &task, now, Some("failed")).await?;
+        anyhow::bail!("Unknown handler: {handler:?}");
+      };
+      self.record_bound_fire(&session, &task, now, Some("running")).await?;
       let args = task.handler_args.clone().unwrap_or_default();
-      let (status, event) = match handler(Arc::clone(&self.features), args).await {
+      let (status, event) = match run_handler(Arc::clone(&self.features), args).await {
         // An empty summary is a fire with nothing to report, so it posts no row to the bound session.
         Ok(message) if message.is_empty() && late.is_none() => ("success", None),
         Ok(message) => (
@@ -661,7 +681,7 @@ impl CronScheduler {
         StepMember::Exhausted(message) => {
           fire_log::refused_if(scheduled, &task.name, &firing, &isoformat_text(&now)?, &message);
           self.post_fire_error(&session, &message, true).await?;
-          self.record_bound_fire(&session, &task, now, None).await?;
+          self.record_bound_fire(&session, &task, now, Some("failed")).await?;
           return Ok(TaskRunResult { session_id: session.id, thread_id: None });
         }
       };

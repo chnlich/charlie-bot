@@ -2677,3 +2677,89 @@ async fn a_run_now_refuses_a_prompt_checkout_behind_origin_and_runs_one_at_origi
   }
   assert_eq!(triggers(), admitted, "the refused fire queues no trigger input");
 }
+
+/// A task file that stops loading is told once in the session it names, which turns unread. A file whole again at the
+/// next tick is not told, and a file that names no session is told in the default manager's.
+#[tokio::test]
+async fn a_task_file_that_stops_loading_is_told_once_in_the_session_it_names() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let path = write_task(
+    home.path(),
+    "breaking",
+    &json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":false}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  scheduler.tick().await.unwrap();
+  let whole = std::fs::read_to_string(&path).unwrap();
+  let binding: Value = serde_yaml::from_str(&whole).unwrap();
+  let session_id = binding["session_id"].as_str().unwrap();
+  let broken = whole.replace("enabled: false", "enabled: synthetic-secret-value");
+  let unread =
+    || async { features.store.get_session(session_id).await.unwrap().unwrap().has_unread };
+
+  std::fs::write(&path, &broken).unwrap();
+  scheduler.tick().await.unwrap();
+  std::fs::write(&path, &whole).unwrap();
+  scheduler.tick().await.unwrap();
+  assert!(posted_errors(&features, session_id).is_empty(), "one broken tick is not told");
+  assert!(!unread().await);
+
+  std::fs::write(&path, &broken).unwrap();
+  for _ in 0..3 {
+    scheduler.tick().await.unwrap();
+  }
+  let errors = posted_errors(&features, session_id);
+  assert_eq!(errors.len(), 1, "{errors:?}");
+  assert!(errors[0].contains("'breaking' does not run"), "{errors:?}");
+  assert!(errors[0].contains(&path.display().to_string()), "{errors:?}");
+  assert!(errors[0].contains("expected a boolean"), "{errors:?}");
+  assert!(!errors[0].contains("synthetic-secret-value"), "{errors:?}");
+  assert!(unread().await);
+
+  std::fs::write(&path, &whole).unwrap();
+  scheduler.tick().await.unwrap();
+  std::fs::write(&path, whole.replace("enabled: false", "enabled: 87654321")).unwrap();
+  scheduler.tick().await.unwrap();
+  scheduler.tick().await.unwrap();
+  assert_eq!(posted_errors(&features, session_id).len(), 2, "a second break is told again");
+
+  assert!(!posted_errors(&features, session_id)[1].contains("87654321"));
+  std::fs::write(&path, "cron: [unclosed\n").unwrap();
+  std::fs::write(path.with_file_name("unreadable.yaml"), "cron: [unclosed\n").unwrap();
+  scheduler.tick().await.unwrap();
+  scheduler.tick().await.unwrap();
+  let manager = crate::default_manager::default_manager_session_id();
+  let errors = posted_errors(&features, &manager);
+  assert!(
+    errors.iter().any(|error| error.contains("'unreadable' does not run")),
+    "a file that names no session is told to the default manager: {errors:?}"
+  );
+}
+
+/// A task seen before its first due minute runs that fire at the next start when the server was away at the minute. A
+/// task first seen after an occurrence does not run it.
+#[tokio::test]
+async fn a_first_run_missed_while_the_server_is_away_is_caught_up_once() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let task =
+    json!({"cron":"0 8 * * *","handler":"synthetic_handler","enabled":true,"timezone":"UTC"});
+  let seen = write_task(home.path(), "seen-early", &task);
+  let at = |hour| Utc.with_ymd_and_hms(2026, 1, 5, hour, 30, 0).unwrap();
+
+  CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).tick_at(at(7)).await.unwrap();
+  let new = write_task(home.path(), "seen-late", &task);
+  let next = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  for hour in [9, 10] {
+    next.tick_at(at(hour)).await.unwrap();
+    next.wait_for_handlers().await;
+  }
+
+  let session = |path: &Path| {
+    let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    binding["session_id"].as_str().unwrap().to_string()
+  };
+  assert_eq!(handler_results(&features, &session(&seen)), 1);
+  assert_eq!(handler_results(&features, &session(&new)), 0);
+}

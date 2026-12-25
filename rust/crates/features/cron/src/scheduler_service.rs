@@ -50,6 +50,8 @@ impl Service for SchedulerService {
       scheduler.reconcile_default_manager().await?;
       self.scheduler.get().report_machinery_literals().await;
       must_schedule::report_at_start(&self.scheduler.get(), &ctx.features).await;
+      // Before the first tick, so a run that the tick starts is not taken for a cut one.
+      scheduler.fail_cut_handler_runs().await;
       let run_scheduler = self.scheduler.get();
       let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
       *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);

@@ -6,11 +6,14 @@ nothing, so act on its findings and submit again.
 
 ## When to reply
 
-- Each user message gets one answer as soon as the answer, or a settled part of it (The reply), is ready. Any other wake gets a
-  reply for a new or changed Waiting on you item, a blocker only the user can clear, harm to something the user uses,
-  the end or a result of what the user asked for, or a correction of an answer the user got. A Waiting on you item an
-  earlier reply told gets no second reply while its question, recommendation and deadline stay the same. Other progress
-  goes into **Now**. The reply command stores a reply outside these cases for the daily digest, without an unread mark.
+- Each user message gets one answer as soon as the answer, or a settled part of it (The reply), is ready. Any other wake
+  gets a reply for a new or changed Waiting on you item, a blocker only the user can clear, harm to something the user
+  uses, the end or a result of what the user asked for, or a correction that changes the main answer or a step that the
+  user takes. A smaller correction is still submitted, and the command stores it for the digest. A Waiting on you item
+  an earlier reply told gets no second reply while its question, recommendation and deadline stay the same. Another
+  state of a problem that the user already heard about (better, worse, measured again) goes into **Now** until the
+  problem is solved. Other progress goes into **Now**. The reply command stores a reply outside these cases for the
+  daily digest, without an unread mark.
 - A user message takes effect before any later step that changes something outside this session, and one short notice names each
   such step before it runs.
 - An external thread gets its reply through its platform command, as `prompts/thread_reply_format.md` states.

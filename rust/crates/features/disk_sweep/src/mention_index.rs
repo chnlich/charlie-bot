@@ -4,6 +4,8 @@
 //! index holds the suffix of each string that starts at one of those, sorted. A lookup is a binary search, whatever the
 //! records' size.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 /// The suffixes of the records' strings that a path form can start, sorted by their bytes.
@@ -34,16 +36,24 @@ impl MentionIndex {
 
   /// The position of the first record that names one of `forms`, or `None` when no record does.
   pub(crate) fn first_naming(&self, forms: &[String]) -> Option<usize> {
-    forms.iter().filter_map(|form| self.first_naming_form(form)).min()
+    forms.iter().flat_map(|form| self.naming_form(form)).min()
   }
 
-  fn first_naming_form(&self, form: &str) -> Option<usize> {
-    let suffix = |&(text, offset): &(usize, usize)| &self.texts[text].1[offset..];
+  /// The positions of every record that names one of `forms`, in order.
+  pub(crate) fn naming(&self, forms: &[String]) -> BTreeSet<usize> {
+    forms.iter().flat_map(|form| self.naming_form(form)).collect()
+  }
+
+  fn naming_form<'a>(&'a self, form: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let suffix = move |&(text, offset): &(usize, usize)| &self.texts[text].1[offset..];
     // The suffixes that start with `form` are contiguous, and begin where the sort would place `form` itself.
-    let start = self.suffixes.partition_point(|entry| suffix(entry).as_bytes() < form.as_bytes());
+    let start =
+      self.suffixes.partition_point(move |entry| suffix(entry).as_bytes() < form.as_bytes());
     self.suffixes[start..]
       .iter()
-      .map_while(|entry| suffix(entry).strip_prefix(form).map(|rest| (self.texts[entry.0].0, rest)))
+      .map_while(move |entry| {
+        suffix(entry).strip_prefix(form).map(|rest| (self.texts[entry.0].0, rest))
+      })
       .filter(|(_, rest)| {
         rest
           .chars()
@@ -51,7 +61,6 @@ impl MentionIndex {
           .is_none_or(|next| !(next.is_alphanumeric() || next == '-' || next == '_'))
       })
       .map(|(record, _)| record)
-      .min()
   }
 }
 

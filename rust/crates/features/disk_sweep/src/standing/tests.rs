@@ -18,6 +18,7 @@ use super::apply::Removal;
 use super::deadline::{Deadline, StepClock};
 use super::guard_records::GuardRecords;
 use super::records::{PathOutcome, PathResult};
+use super::session_files::FILE_BYTE_LIMIT;
 use super::types::Judge;
 use super::{
   AgeLine, ApplyContext, Candidate, ClassSelection, Guard, HostServices, Inputs, apply,
@@ -3001,4 +3002,83 @@ fn test_a_devin_database_of_an_unknown_layout_skips_its_root_with_the_reason() {
     panic!("expected one skipped root, got {:?}", selections[0].skipped);
   };
   assert!(skipped.reason.contains("unknown table layout"), "{}", skipped.reason);
+}
+
+/// A session directory under `home` whose chat log was last written `idle_days` before the fixed time, with `files`.
+fn session_with_files(
+  home: &Path,
+  id: &str,
+  status: &str,
+  idle_days: i64,
+  files: &[(&str, String)],
+) {
+  let session = home.join("sessions").join(id);
+  fs::create_dir_all(session.join("data")).unwrap();
+  fs::write(session.join("metadata.json"), json!({"id": id, "status": status}).to_string())
+    .unwrap();
+  for (name, text) in files {
+    let path = session.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+  }
+  let log = session.join("data/chat_events.jsonl");
+  if !log.exists() {
+    fs::write(&log, "").unwrap();
+  }
+  set_mtime(&log, days_before_now(idle_days));
+}
+
+#[test]
+fn test_the_memo_and_scripts_of_an_open_recent_session_keep_the_scratch_entries_they_name() {
+  let (_base, root) = temp_root();
+  let home = root.join("home");
+  let scratch = home.join("scripts");
+  let names =
+    ["memo", "memo-longer", "script", "tilde", "dollar", "closed", "idle", "archived", "unnamed"];
+  let entry = |name: &str| scratch.join(name);
+  for name in names {
+    let tree = make_tree(&entry(name));
+    set_tree_mtime(&tree, days_before_now(5));
+  }
+  let path = |name: &str| entry(name).display().to_string();
+  let close = json!({"type": "task_closed", "timestamp": "2026-12-04T00:00:00Z"}).to_string();
+  session_with_files(
+    &home,
+    "open",
+    "active",
+    13,
+    &[
+      ("memo.md", format!("inputs in {}/data and {}-old\n", path("memo"), path("memo-longer"))),
+      ("scripts/run.sh", format!("cd {}\n", path("script"))),
+      ("keep/job.py", "p = '~/scripts/tilde'\n".to_string()),
+      ("watch.mjs", "read('$HOME/scripts/dollar')\n".to_string()),
+    ],
+  );
+  session_with_files(
+    &home,
+    "closed",
+    "active",
+    1,
+    &[("memo.md", path("closed")), ("data/chat_events.jsonl", close + "\n")],
+  );
+  session_with_files(&home, "idle", "active", 15, &[("memo.md", path("idle"))]);
+  session_with_files(&home, "archived", "archived", 1, &[("memo.md", path("archived"))]);
+  // A memo that cannot be read (too large, so the test holds as root too) is reported and stops nothing.
+  let oversized = "x".repeat(usize::try_from(FILE_BYTE_LIMIT).unwrap() + 1);
+  session_with_files(&home, "unreadable", "active", 1, &[("memo.md", oversized)]);
+
+  let selection =
+    select_with_deadline(&section_for("tmp", &[&scratch], 24), inputs_at(&home), &never_expires())
+      .unwrap();
+
+  assert_eq!(
+    candidate_paths(&selection.classes, ClassName::Tmp),
+    ["archived", "closed", "idle", "memo-longer", "unnamed"].map(entry)
+  );
+  let kept: Vec<PathBuf> =
+    kept_rows(&selection.classes, ClassName::Tmp).into_iter().map(|(path, ..)| path).collect();
+  assert_eq!(kept, ["dollar", "memo", "script", "tilde"].map(entry));
+  let report = selection.session_files.unwrap();
+  assert_eq!(report.kept, 4);
+  assert_eq!(report.unread.keys().collect::<Vec<_>>(), [&home.join("sessions/unreadable")]);
 }

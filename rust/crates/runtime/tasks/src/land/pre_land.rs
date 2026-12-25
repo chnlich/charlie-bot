@@ -1,76 +1,73 @@
-//! The pre-land check: the model-free tests that a base branch declares, run on the head before a landing writes it.
+//! The pre-land check: the model-free tests that a base branch declares, run on a head before a landing writes it.
 //!
 //! The base declares the check by carrying `dev/check-pre-land.sh` at its tip, as it declares the leak scanner. The
 //! landing runs the base's copy of the script, read from the base, on the head: a head that edits the script changes no
-//! check that runs. A base without the script has no check. The head is tested as committed, so a worktree with
-//! uncommitted changes to tracked files refuses: the script would test those changes instead. A failing script refuses
-//! the landing and quotes the last lines of its output, which name each failed test.
+//! check that runs. A base without the script has no check.
 //!
-//! `check` runs in the session's worktree at a `land` call, before any push. The queued write runs no check again: the
-//! patch it writes is the one the first call checked.
+//! The queued command owns the run (`entry_checks`), so no `land` call waits for it: a run waits for build slots and
+//! can outlast a foreground command. It tests the committed head in the session's own checkout, `pre-land-tree` under
+//! the session directory, never in the task's worktree. The checkout stays between landings and moves to each head with
+//! `git checkout`, which rewrites only the files that differ: the build host keeps one remote tree per local path, and
+//! Cargo there rebuilds what has a new file time. One file lock lets one run at a time use it. The script's output goes
+//! to `pre-land.log` in the session directory. The run has a process group of its own, which ends with the run's future.
+//!
+//! The queued write runs no check again: the patch it writes is the one this run checked.
 
+use std::fs::File;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use tokio::process::{Child, Command};
 
-use super::shared::GIT_READ_TIMEOUT;
+use super::selected_integration::lock;
+use super::shared::{GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, TaskLanding};
 use crate::git;
 
 /// The script that a base declares to run its pre-land check, relative to the repository root.
 pub(crate) const PRE_LAND_CHECK: &str = "dev/check-pre-land.sh";
-/// How long one run of the check may take before its landing refuses it.
-const PRE_LAND_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// The last lines of the check's output that a refusal quotes.
+/// How long one check may take, its waits for the checkout and for build slots included.
+pub(super) const PRE_LAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const TREE_NAME: &str = "pre-land-tree";
+const LOCK_NAME: &str = "pre-land.lock";
+const LOG_NAME: &str = "pre-land.log";
+/// The line that the script prints for each failing check, before the check's name.
+const FAILED_PREFIX: &str = "pre-land check failed: ";
+/// The last lines of the check's output that a record quotes.
 const TAIL_LINES: usize = 40;
-/// The changed tracked paths that a refusal lists.
-const DIRTY_LINES: usize = 20;
+/// How long a stopped check's processes may take to end on SIGTERM before they are killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// Runs the check of `base` on the head of `worktree` when `base` declares one. A check that does not pass refuses the
-/// landing.
-pub(crate) async fn check(worktree: &Path, base: &str) -> anyhow::Result<()> {
-  let Some(script) = declared_check(worktree, base).await? else {
-    return Ok(());
-  };
-  let child = start(worktree, &script)?;
-  let output = tokio::time::timeout(PRE_LAND_TIMEOUT, child.wait_with_output())
-    .await
-    .map_err(|_| timed_out())?
-    .with_context(|| format!("waiting for {PRE_LAND_CHECK} in {}", worktree.display()))?;
-  judge(output)
+/// How one check ended.
+#[derive(Debug)]
+pub(super) enum Verdict {
+  Passed,
+  /// `failed` holds each failing check as the script's line names it. `cause` is the exit status and the last lines of
+  /// the output.
+  Failed {
+    failed: Vec<String>,
+    cause: String,
+  },
+  /// The check did not end within its bound; `cause` names the step and the last lines of the output.
+  TimedOut {
+    cause: String,
+  },
 }
 
-/// The script that `base` declares for the check, or None when the base declares none. The worktree must show no change
-/// to a tracked file, since the check tests the head as committed; a base that declares no check is answered before the
-/// worktree is read.
-async fn declared_check(worktree: &Path, base: &str) -> anyhow::Result<Option<String>> {
-  let spec = format!("{base}:{PRE_LAND_CHECK}");
+/// The script that `base_ref` declares for the check, or None when it declares none.
+pub(super) async fn declared(worktree: &Path, base_ref: &str) -> anyhow::Result<Option<String>> {
+  let spec = format!("{base_ref}:{PRE_LAND_CHECK}");
   if !git::git_stdout(worktree, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
     .await
     .0
   {
     return Ok(None);
-  }
-  let (ok, dirty, err) = git::git_stdout(
-    worktree,
-    &["status", "--porcelain", "--untracked-files=no"],
-    GIT_READ_TIMEOUT,
-    "git status",
-  )
-  .await;
-  if !ok {
-    anyhow::bail!("git status failed in {}: {err}", worktree.display());
-  }
-  if !dirty.trim().is_empty() {
-    let listed: Vec<&str> = dirty.lines().take(DIRTY_LINES).collect();
-    anyhow::bail!(
-      "landing refused before the write: the pre-land check tests the committed head, and {} has uncommitted \
-       changes:\n{}",
-      worktree.display(),
-      listed.join("\n")
-    );
   }
   let (ok, script, err) =
     git::git_stdout(worktree, &["show", &spec], GIT_READ_TIMEOUT, "git show").await;
@@ -80,40 +77,160 @@ async fn declared_check(worktree: &Path, base: &str) -> anyhow::Result<Option<St
   Ok(Some(script))
 }
 
-/// Starts `script`, the base's copy of the check, in `worktree`. The child ends with its run's future, so a dropped run
-/// stops the check.
-fn start(worktree: &Path, script: &str) -> anyhow::Result<Child> {
-  Command::new("bash")
+/// Runs `script`, the base's copy of the check, on the commit `sha` of the task's repository, within `bound`.
+pub(super) async fn run(
+  ctx: &TaskLanding,
+  script: &str,
+  sha: &str,
+  bound: Duration,
+) -> anyhow::Result<Verdict> {
+  let started = Instant::now();
+  let log = ctx.session_dir.join(LOG_NAME);
+  let ended = tokio::time::timeout(bound, run_in_tree(ctx, script, sha, &log, bound)).await;
+  let (verdict, word) = match ended {
+    Ok(Ok(Some(status))) if status.success() => (Verdict::Passed, "passed"),
+    Ok(Ok(Some(status))) => {
+      let output = read_log(&log)?;
+      let mut failed: Vec<String> =
+        output.lines().filter(|line| line.starts_with(FAILED_PREFIX)).map(str::to_string).collect();
+      if failed.is_empty() {
+        failed.push(format!("{FAILED_PREFIX}{PRE_LAND_CHECK}"));
+      }
+      let cause = format!(
+        "{PRE_LAND_CHECK} {status} on {sha}
+{}",
+        tail(&output)
+      );
+      (Verdict::Failed { failed, cause }, "failed")
+    }
+    Ok(Ok(None)) | Err(_) => {
+      let output = if log.exists() { read_log(&log)? } else { String::new() };
+      let cause = format!(
+        "the pre-land check {PRE_LAND_CHECK} of {sha} did not end within {} s
+{}",
+        bound.as_secs(),
+        tail(&output)
+      );
+      (Verdict::TimedOut { cause }, "timed out")
+    }
+    Ok(Err(error)) => return Err(error),
+  };
+  eprintln!("pre-land check of {sha}: {word} after {} s", started.elapsed().as_secs());
+  Ok(verdict)
+}
+
+/// The script's exit status, or None when another run of the session still holds the checkout after `bound`.
+async fn run_in_tree(
+  ctx: &TaskLanding,
+  script: &str,
+  sha: &str,
+  log: &Path,
+  bound: Duration,
+) -> anyhow::Result<Option<ExitStatus>> {
+  std::fs::create_dir_all(&ctx.session_dir)
+    .with_context(|| format!("cannot create {}", ctx.session_dir.display()))?;
+  let Some(_lock) = lock(&ctx.session_dir.join(LOCK_NAME), Instant::now() + bound).await? else {
+    return Ok(None);
+  };
+  let tree = ctx.session_dir.join(TREE_NAME);
+  check_out(&ctx.repo_path, &tree, sha).await?;
+  let output = File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
+  let errors = output.try_clone().with_context(|| format!("cannot open {}", log.display()))?;
+  let mut command = std::process::Command::new("bash");
+  command
     .arg("-c")
     .arg(script)
-    .current_dir(worktree)
+    .current_dir(&tree)
     .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true)
+    .stdout(output)
+    .stderr(errors)
+    .process_group(0);
+  let child = Command::from(command)
     .spawn()
-    .with_context(|| format!("cannot run {PRE_LAND_CHECK} in {}", worktree.display()))
+    .with_context(|| format!("cannot run {PRE_LAND_CHECK} in {}", tree.display()))?;
+  // Declared after the lock, so the processes end before the next run can take the checkout.
+  let mut group = Group::of(child)?;
+  let status = group.child.wait().await;
+  status.map(Some).with_context(|| format!("waiting for {PRE_LAND_CHECK} in {}", tree.display()))
 }
 
-/// The landing's refusal for a check that did not pass: the script's exit status and the last lines of its output.
-fn judge(output: Output) -> anyhow::Result<()> {
-  if output.status.success() {
-    return Ok(());
+/// Puts the checkout at `tree` on `sha`, with nothing of an earlier run left beside the committed files. A checkout that
+/// cannot be moved, such as one that a killed `git` left broken, is made again.
+async fn check_out(repo: &Path, tree: &Path, sha: &str) -> anyhow::Result<()> {
+  if tree.join(GIT_DIR_NAME).exists() {
+    let checkout = ["checkout", "-q", "--force", "--detach", sha];
+    let (moved, _, err) = git::git_stdout(tree, &checkout, GIT_WRITE_TIMEOUT, "git checkout").await;
+    let cleaned = moved
+      && git::git_stdout(tree, &["clean", "-q", "-ffd"], GIT_WRITE_TIMEOUT, "git clean").await.0;
+    if cleaned {
+      return Ok(());
+    }
+    tracing::warn!(target: "charliebot_tasks", tree = %tree.display(), error = %err, "pre_land_tree_remade");
   }
-  let text = format!(
-    "{}{}",
-    String::from_utf8_lossy(&output.stdout),
-    String::from_utf8_lossy(&output.stderr)
-  );
-  let lines: Vec<&str> = text.lines().collect();
-  let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
-  anyhow::bail!("landing refused before the write: {PRE_LAND_CHECK} {}\n{tail}", output.status)
+  if tree.exists() {
+    std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
+  }
+  let (ok, _, err) =
+    git::git_stdout(repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune").await;
+  anyhow::ensure!(ok, "git worktree prune failed in {}: {err}", repo.display());
+  let path = tree.display().to_string();
+  let (ok, _, err) = git::git_stdout(
+    repo,
+    &worktree_add_detached_args(&path, sha),
+    GIT_WRITE_TIMEOUT,
+    "git worktree add",
+  )
+  .await;
+  anyhow::ensure!(ok, "git worktree add --detach {path} {sha} failed: {err}");
+  Ok(())
 }
 
-fn timed_out() -> anyhow::Error {
-  anyhow::anyhow!(
-    "landing refused before the write: {PRE_LAND_CHECK} did not end within {} minutes",
-    PRE_LAND_TIMEOUT.as_secs() / 60
+/// The running script and every process it started. Dropping it stops the ones still running and returns once they are
+/// gone.
+struct Group {
+  child: Child,
+  id: Pid,
+}
+
+impl Group {
+  fn of(child: Child) -> anyhow::Result<Self> {
+    let id = child.id().context("the started check has no process id")?;
+    Ok(Self { child, id: Pid::from_raw(i32::try_from(id)?) })
+  }
+
+  /// Signals the group. `false` once it holds no process. An ended child is reaped first, so it does not count.
+  fn signal(&mut self, signal: Option<Signal>) -> bool {
+    // A failed reap leaves the child in the group, which the kill after the grace then covers.
+    let _ = self.child.try_wait();
+    killpg(self.id, signal).is_ok()
+  }
+}
+
+impl Drop for Group {
+  fn drop(&mut self) {
+    // A drop cannot await, and the caller's next step must find the processes gone, so this waits in place.
+    let deadline = Instant::now() + STOP_GRACE;
+    let mut alive = self.signal(Some(Signal::SIGTERM));
+    while alive && Instant::now() < deadline {
+      std::thread::sleep(STOP_POLL);
+      alive = self.signal(None);
+    }
+    if alive {
+      self.signal(Some(Signal::SIGKILL));
+    }
+  }
+}
+
+fn read_log(log: &Path) -> anyhow::Result<String> {
+  let bytes = std::fs::read(log).with_context(|| format!("cannot read {}", log.display()))?;
+  Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn tail(output: &str) -> String {
+  let lines: Vec<&str> = output.lines().collect();
+  lines[lines.len().saturating_sub(TAIL_LINES)..].join(
+    "
+",
   )
 }
 
@@ -174,13 +291,26 @@ mod tests {
     repo
   }
 
+  /// Runs the check that the repository's first commit declares on its last commit, for a task whose session files sit
+  /// beside the repository.
+  async fn check(repo: &Path, bound: Duration) -> Option<Verdict> {
+    let script = declared(repo, "HEAD~1").await.expect("the base reads")?;
+    let mut ctx = TaskLanding::for_pull_request(repo, "synthetic/synthetic", "main");
+    ctx.session_dir = repo.parent().expect("the repository has a parent").join("session");
+    let output = StdCommand::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output();
+    let sha = String::from_utf8(output.expect("git runs").stdout).expect("the sha is UTF-8");
+    Some(run(&ctx, &script, sha.trim(), bound).await.expect("the check runs"))
+  }
+
+  const BOUND: Duration = Duration::from_secs(60);
+
   #[tokio::test]
   async fn a_base_that_declares_no_check_runs_nothing() {
     let root = tempfile::tempdir().expect("temporary directory is available");
     // The head's check would fail; the base declares none, so the landing never runs it.
     let repo =
       repo_with_checks(root.path(), &[None, Some("echo 'pre-land check failed: probe'\nexit 1")]);
-    check(&repo, "HEAD~1").await.expect("an undeclared base has no check to refuse the landing");
+    assert!(check(&repo, BOUND).await.is_none());
   }
 
   #[tokio::test]
@@ -191,37 +321,39 @@ mod tests {
       root.path(),
       &[Some("echo 'pre-land check failed: no_crate_has_a_module_cycle'\nexit 1"), Some("exit 0")],
     );
-    let text = format!(
-      "{:#}",
-      check(&repo, "HEAD~1").await.expect_err("the base's failing check refuses the head")
-    );
-    assert!(text.contains("no_crate_has_a_module_cycle"), "{text}");
-    assert!(text.contains(PRE_LAND_CHECK), "{text}");
+    let Some(Verdict::Failed { failed, cause }) = check(&repo, BOUND).await else {
+      panic!("the base's failing check fails the head");
+    };
+    assert_eq!(failed, ["pre-land check failed: no_crate_has_a_module_cycle"]);
+    assert!(cause.contains(PRE_LAND_CHECK), "{cause}");
   }
 
   #[tokio::test]
-  async fn a_passing_base_check_lands_the_head() {
+  async fn the_check_tests_the_committed_head_in_one_checkout_that_it_keeps() {
     let root = tempfile::tempdir().expect("temporary directory is available");
-    let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
-    check(&repo, "HEAD~1").await.expect("the passing check lands the head");
+    let script = "test ! -e left.txt && grep -q 'exit 0' dev/check-pre-land.sh && touch left.txt";
+    let repo = repo_with_checks(root.path(), &[Some(script), Some("exit 0")]);
+    // The worktree's edit is no part of the head, and what one run leaves is gone before the next.
+    fs::write(repo.join(PRE_LAND_CHECK), "uncommitted\n").expect("the tracked file is edited");
+    for _ in 0..2 {
+      assert!(matches!(check(&repo, BOUND).await, Some(Verdict::Passed)));
+    }
+    assert!(root.path().join("session").join(TREE_NAME).join("left.txt").exists());
   }
 
   #[tokio::test]
-  async fn uncommitted_changes_to_a_tracked_file_refuse_before_the_check_runs() {
+  #[ignore = "integration"]
+  async fn a_check_past_its_bound_times_out_and_leaves_no_process() {
     let root = tempfile::tempdir().expect("temporary directory is available");
-    let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
-    fs::write(repo.join(PRE_LAND_CHECK), "#!/usr/bin/env bash\nexit 1\n")
-      .expect("the tracked file is edited");
-    let text =
-      format!("{:#}", check(&repo, "HEAD~1").await.expect_err("the dirty worktree refuses"));
-    assert!(text.contains("uncommitted changes") && text.contains(PRE_LAND_CHECK), "{text}");
-  }
-
-  #[tokio::test]
-  async fn an_untracked_file_does_not_refuse_the_head() {
-    let root = tempfile::tempdir().expect("temporary directory is available");
-    let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
-    fs::write(repo.join("notes.txt"), "scratch\n").expect("the untracked file is written");
-    check(&repo, "HEAD~1").await.expect("the committed head is what the check tests");
+    let pid_file = root.path().join("pid");
+    let script = format!("sleep 600 &\necho $! > {}\nwait", pid_file.display());
+    let repo = repo_with_checks(root.path(), &[Some(&script), Some("exit 0")]);
+    let Some(Verdict::TimedOut { cause }) = check(&repo, Duration::from_secs(2)).await else {
+      panic!("the check outlives its bound");
+    };
+    assert!(cause.contains(PRE_LAND_CHECK), "{cause}");
+    let pid = fs::read_to_string(&pid_file).expect("the script recorded its child");
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+    assert!(stat.is_empty() || stat.contains(") Z "), "the script's child still runs: {stat}");
   }
 }

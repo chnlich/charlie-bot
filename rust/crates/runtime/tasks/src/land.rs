@@ -15,9 +15,10 @@
 //! texts plus the commit identities and designated doc blobs for the local host patterns and the generic leak
 //! rules; a repository that never declared the scanner keeps the credential stage alone.
 //!
-//! Before the write, the base's declared pre-land check runs on the head (`pre_land`): a failing static check, format
-//! check or structure test refuses the landing and names the check. Then the head's diff-selected integration tests are
-//! read (`selected_integration`): a confirmed regression refuses the landing and names the test.
+//! Before the call registers the queued command, the head's diff-selected integration tests are read
+//! (`selected_integration`): a confirmed regression refuses the landing and names the test.
+//!
+//! The call waits for no check and bounds itself (`call_bound`).
 //!
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens
@@ -28,8 +29,11 @@
 //! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
 //! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for
 //! the branch, and registers the landing queue's command (`charliebot land queue run --sha`, `land_queue`), so the
-//! record reads `waiting`. Before that command enters the queue, it waits, with no queue entry and no turn, for the
-//! pull_request checks of the head (`head_gate`). A green head enters at once. A failure that the newest concluded main
+//! record reads `waiting`; an ungated head gets the same command with no PR. Before that command enters the queue, it
+//! waits, with no queue entry and no turn, for the pull_request checks of the head (`head_gate`), and at the same time
+//! runs the base's declared pre-land check on the head (`pre_land`, `entry_checks`), gated or not. A failing static
+//! check, format check or structure test records `ci-failed` and names the check; a check that does not end within 60
+//! minutes records `ci-timeout`. A green head enters at once. A failure that the newest concluded main
 //! commit also has does not count. A failure that it lacks is inherited when the base commit the head was cut from, a
 //! newer main commit, has it once that commit's pending runs conclude (`main_verdict::concluded_main`). Any other
 //! failure records `ci-failed` with `new_failures` and the head does not enter the queue; a check that does not start
@@ -104,12 +108,15 @@ use crate::landing_worktree::{self, LandingWorktree};
 use crate::review_text;
 use crate::web_screenshots::{self, ViewLine};
 use applicability::{GateApplicability, gate_applicability};
+use call_bound::step;
 
 mod already_landed;
 mod applicability;
+mod call_bound;
 pub(crate) mod ci_gate;
 mod concluded_wait;
 pub(crate) mod delivery;
+mod entry_checks;
 mod expectation;
 mod failure_key;
 mod github_retry;
@@ -840,7 +847,7 @@ pub async fn land(
   let ctx = TaskLanding::load(home, task_session_id, &session_cgroup).await?;
   let mut options = options.clone();
   options.review = ReviewGuard::of_run(caller.as_ref().map(|caller| &caller.run));
-  land_in(&ctx, registry, home, &options).await
+  call_bound::within(land_in(&ctx, registry, home, &options)).await
 }
 
 /// The body of `land` on a task venue that the caller has loaded. `land` reads the venue from `home` and calls this.
@@ -856,6 +863,7 @@ async fn land_in(
   }
   let published = review_text::review_published_branch(&ctx.base_branch);
   let base_ref = remote_ref(published);
+  step("fetching the base");
   fetch_base(&ctx.worktree, published).await?;
   let landed_head = head_sha(&ctx.worktree).await?;
   let prev = read_landing_record(&ctx.session_dir)?;
@@ -921,6 +929,7 @@ async fn land_in(
   // The change a review approved stays the chain's approved change until a later review approves another one.
   let approved_sha =
     approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
+  step("checking the review evidence");
   // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
   // view the live server cannot resolve is refused here.
   let review_base = replay_from.as_deref().unwrap_or(&base_ref);
@@ -948,6 +957,7 @@ async fn land_in(
     } else {
       None
     };
+  step("scanning the outgoing text");
   outbound_checks(
     home,
     &ctx.worktree,
@@ -957,6 +967,7 @@ async fn land_in(
     pre_change_text.as_ref(),
   )
   .await?;
+  step("rebasing onto the base");
   let mut retries = prev.as_ref().map_or(0, |record| record.rebase_retries);
   match rebase_onto_base(&ctx.worktree, &base_ref, replay_from.as_deref()).await? {
     RebaseStep::Conflict => {
@@ -995,8 +1006,8 @@ async fn land_in(
   squash::squash_landing(ctx, published, options).await?;
 
   carry_view_trailers(&ctx.worktree, &views).await?;
+  step("checking the backend literals");
   backend_literal_check(registry, home, &ctx.worktree, &base_ref).await?;
-  pre_land::check(&ctx.worktree, &base_ref).await?;
   let sha = head_sha(&ctx.worktree).await?;
   selected_integration::check(&selected_integration::Target {
     session_dir: ctx.session_dir.clone(),
@@ -1031,6 +1042,7 @@ async fn land_in(
   let checked_text = pre_change_text.as_ref().or(post_change_text.as_ref());
   outbound_checks(home, &ctx.worktree, &ctx.repo_path, &ctx.branch_name, &base_ref, checked_text)
     .await?;
+  step("publishing the task branch and its pull request");
   let (pr_url, pr_number) = if gated && !commits_ahead(&ctx.worktree, &base_ref).await?.is_empty() {
     let pr_text = resolve_draft_pr_text(&ctx.worktree, published, options).await?;
     push_task_branch(ctx, &ctx.branch_name).await?;
@@ -1065,6 +1077,7 @@ async fn land_in(
   };
   // The record comes first: the queued command reads it before it writes main, and a repeat call re-arms from it when
   // the registration failed.
+  step("registering the queued command");
   write_landing_record(&ctx.session_dir, &record)?;
   land_queue::arm_landing(
     &ctx.queue_site(),
@@ -1288,7 +1301,7 @@ async fn queued_landing_in<R: LandRemote>(
     retries: prev.rebase_retries,
   };
 
-  let order_ms = match head_gate::queue_order(&lane, &round, start_sha, remote).await? {
+  let order_ms = match entry_checks::queue_order(&lane, &round, remote).await? {
     Ok(order_ms) => order_ms,
     Err(end) => return Ok(end),
   };
@@ -1566,7 +1579,7 @@ async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Res
   for view in missing {
     amended.push_str(&format!("{view}\n"));
   }
-  // `--only` with no path rewrites the message alone: a staged file stays staged, and `pre_land::check` refuses it.
+  // `--only` with no path rewrites the message alone: a staged file stays staged, out of the commit.
   let args = ["commit", "--amend", "--only", "-q", "-m", amended.as_str()];
   let (ok, _, err) =
     git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git commit --amend").await;

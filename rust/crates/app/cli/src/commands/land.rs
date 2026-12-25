@@ -32,8 +32,11 @@ const ABOUT: &str = "Deliver an implement task onto its base branch. The review 
      `landed without a review: <files, lines>`. Each failure that the CI gate does not count is printed. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow and the head holds dev/required-checks.txt), push the task \
      branch, keep one draft PR, and queue the \
-     write of the commit to the base. The queued command first waits, \
-     with no queue entry or turn, for the pull_request checks of the \
+     write of the commit to the base. The call runs no check of its own. The queued command runs the base's \
+     dev/check-pre-land.sh, when the base declares it, on the queued head, gated or not, in a checkout of the \
+     session's own: a failing check records ci-failed and names each `pre-land check failed: <name>` in \
+     new_failures, and a check that does not end within 60 minutes records ci-timeout. At the same time, and \
+     with no queue entry or turn, the command waits for the pull_request checks of the \
      head. A green head enters the queue at once. While no commit of main's last 10 has concluded its runs, a failure \
      waits for the first that has. \
      A failure that the newest concluded main commit also has does not count; a failure that it \

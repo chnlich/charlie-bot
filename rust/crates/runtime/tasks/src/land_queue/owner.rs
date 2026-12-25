@@ -25,7 +25,8 @@ pub const WAKE_MAX_WAIT_SECS: i64 = 14400;
 /// The longest wait a queued landing command registers, in seconds. Under one `timeout`, the command watches the
 /// checks of its head, then waits for its turn for up to `WAKE_MAX_WAIT_SECS` and writes main. The watch runs at most
 /// `TIMEOUT_SECS` of counted time, `QUEUE_WAIT` of runner queue time and `RATE_LIMIT_WAIT` of rate-limit time, so the
-/// wake outlives the watch and the turn.
+/// wake outlives the watch and the turn. The pre-land check runs beside the watch and its bound is under `TIMEOUT_SECS`,
+/// so it adds nothing.
 pub const LANDING_WAKE_MAX_WAIT_SECS: i64 = WAKE_MAX_WAIT_SECS
   + QUEUE_WAIT.as_secs() as i64
   + TIMEOUT_SECS

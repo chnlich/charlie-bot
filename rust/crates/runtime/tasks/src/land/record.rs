@@ -106,8 +106,8 @@ pub struct LandingRecord {
   /// main.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub screenshot_check: Option<ScreenshotCheck>,
-  /// The cause of a `landing-error` record, as the landing names it; a `ci-not-started` or `ci-timeout` record names
-  /// the unsettled checks here; a `rebase-conflict` record names its conflicting paths and the base commit.
+  /// The cause of a `landing-error` record, as the landing names it; a `ci-failed` record of the pre-land check quotes its
+  /// output here; a `ci-not-started` or `ci-timeout` record names the unsettled checks here; a `rebase-conflict` record names its conflicting paths and the base commit.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

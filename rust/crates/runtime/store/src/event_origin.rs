@@ -31,6 +31,22 @@ pub(crate) fn writers<'a, E: Borrow<ChatEvent>>(
   Ok(writers)
 }
 
+/// The session that the log names as the writer of the first event that `is_event` picks, or `None` when the log owns
+/// that event or holds none. As with [`writers`], a fork cut inside copied history names a later session than the first
+/// writer, whose own log names the one before it.
+pub(crate) fn copied_from<'a>(
+  mut events: impl Iterator<Item = &'a ChatEvent>,
+  is_event: impl Fn(&ChatEvent) -> bool,
+) -> StoreResult<Option<&'a str>> {
+  if !events.any(is_event) {
+    return Ok(None);
+  }
+  events
+    .find(|event| event.get("type").and_then(CompactValue::as_str) == Some(CLONE_START))
+    .map(marker_source)
+    .transpose()
+}
+
 /// The record of run `run_id`, named by an event that `writers` gives to the session `writer`, another session than the
 /// reader.
 ///
@@ -71,7 +87,7 @@ fn earlier_writer(store: &Store, session_id: &str, run_id: &str) -> StoreResult<
 }
 
 /// The source session that a `clone_start` marker names.
-fn marker_source(marker: &ChatEvent) -> StoreResult<&str> {
+pub(crate) fn marker_source(marker: &ChatEvent) -> StoreResult<&str> {
   marker
     .get(PARENT_SESSION_ID)
     .and_then(CompactValue::as_str)

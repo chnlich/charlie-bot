@@ -131,6 +131,47 @@ fn tree(root: &Path) -> Vec<String> {
 
 #[test]
 #[ignore = "integration"]
+fn restore_reports_the_snapshot_it_read() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  let settings = &fixture.settings;
+  let days = ["2026-11-05", "2026-11-06"];
+  for day in days {
+    fs::write(home.join("config.yaml"), day).unwrap();
+    let status = restic_command(settings)
+      .arg("backup")
+      .arg(&home)
+      .arg("--time")
+      .arg(format!("{day} 04:45:00"))
+      .status()
+      .unwrap();
+    assert!(status.success());
+  }
+  let output = restic_command(settings).args(["snapshots", "--json"]).output().unwrap();
+  assert!(output.status.success());
+  let mut snapshots: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+  snapshots.sort_by_key(|snapshot| snapshot["time"].as_str().unwrap().to_owned());
+  assert_eq!(snapshots.len(), 2);
+  let older = snapshots[0]["id"].as_str().unwrap();
+  for (selector, index) in [("latest", 1), (older, 0)] {
+    for partial in [false, true] {
+      let target = tempfile::tempdir().unwrap();
+      let restored = if partial {
+        settings.restore_paths(&home, selector, target.path(), &["config.yaml".into()])
+      } else {
+        settings.restore(&home, selector, target.path())
+      }
+      .unwrap();
+      assert_eq!(snapshots[index]["id"], restored.id);
+      assert_eq!(snapshots[index]["time"], restored.time);
+      assert_eq!(fs::read_to_string(target.path().join("config.yaml")).unwrap(), days[index]);
+    }
+  }
+}
+
+#[test]
+#[ignore = "integration"]
 fn backup_and_restore_round_trip() {
   let fixture = Fixture::new();
   let home = fixture.home();

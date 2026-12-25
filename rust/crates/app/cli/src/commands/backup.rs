@@ -50,9 +50,9 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     .section::<BackupConfig>(NAME)
     .settings(&cfg.charliebot_home)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  settings
+  let restored = settings
     .restore_paths(&cfg.charliebot_home, &snapshot, &target, &path)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  println!("Restored snapshot {snapshot} into {}", target.display());
+  println!("Restored snapshot {} from {} into {}", restored.id, restored.time, target.display());
   Ok(())
 }

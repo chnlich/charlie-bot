@@ -6,7 +6,8 @@
 //!
 //! The rule, in the order it reads: the message has the form `charliebot_core::page_answer_message` reads; the candidates are the session's own stored `takeoff` items whose
 //! link resolves to that page; the page is read from disk at that moment and the answer is complete when the page has
-//! at least one open question and this one message picks every open question. "Open" follows the resolved-fork
+//! at least one open question and this one message picks every open question, and no draft card of the page carries an
+//! unsent message (the test of `features/drafts`, reached through the drafts service). "Open" follows the resolved-fork
 //! contract through the registry's page-forks reader, so an open question with no number counts as unanswered.
 
 use std::collections::HashSet;
@@ -54,12 +55,12 @@ pub(crate) async fn answered_items(
   }
   let references: HashSet<String> =
     page_answer_message::entries(content).into_iter().map(|entry| entry.reference).collect();
-  let numbers = open_fork_numbers(features, page).await?;
+  let numbers = open_fork_numbers(features, page.clone()).await?;
   let complete = !numbers.is_empty()
     && numbers
       .iter()
       .all(|number| number.as_ref().is_some_and(|n| references.contains(&format!("Q{n}"))));
-  if !complete {
+  if !complete || !features.hooks.draft_ops()?.page_is_settled(features, &page).await? {
     return Ok(Vec::new());
   }
   let mut ids: Vec<String> = candidates.iter().map(|item| waiting_id::item_id(item)).collect();

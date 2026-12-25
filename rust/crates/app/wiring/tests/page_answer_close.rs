@@ -112,6 +112,29 @@ fn write_page(dir: &Path, name: &str, forks: &[(&str, bool)]) -> PathBuf {
   path
 }
 
+/// Add one draft card per id to the page, each naming a draft of `session_id`.
+fn add_cards(page: &Path, session_id: &str, draft_ids: &[&str]) {
+  let cards: String = draft_ids
+    .iter()
+    .map(|id| format!("<a class=\"draft-card\" href=\"/?session={session_id}#draft-{id}\">m</a>"))
+    .collect();
+  let body = fs::read_to_string(page).expect("the page reads");
+  fs::write(page, body.replace("</body>", &format!("{cards}</body>"))).expect("the page writes");
+}
+
+/// Append one draft event to the session log, with `extra` beside its type and draft id.
+async fn draft_event(
+  server: &Server,
+  session_id: &str,
+  event_type: &str,
+  draft_id: &str,
+  extra: Value,
+) {
+  let mut event = json!({"type": event_type, "draft_id": draft_id});
+  event.as_object_mut().unwrap().extend(extra.as_object().expect("an object").clone());
+  server.store().persist_and_broadcast(session_id, event).await.expect("the event stores");
+}
+
 /// The `/absolute_filepath/...` form a page's comment header and a status item link both carry.
 fn file_link(path: &Path) -> String {
   format!("/absolute_filepath{}", path.display())
@@ -555,4 +578,79 @@ async fn the_facts_fold_and_the_answer_record_agree_with_the_status_read() {
     clicked.iter().find(|record| record.item_id == item_id).expect("the item has a record");
   assert!(record.closes_item(), "the Answer record closes its item");
   assert_eq!(record.label, "Answer");
+}
+
+/// A page with one open question and the given cards, linked by two `takeoff` items of a new session; the drafts `d1`
+/// (and, for `replaced`, its replacement `d2`) are registered in the session's log. Returns the page and the item ids.
+async fn card_page(server: &Server, session_id: &str, cards: &[&str]) -> (PathBuf, [String; 2]) {
+  let pages = server.home.join("pages");
+  fs::create_dir_all(&pages).expect("the pages directory is created");
+  let page = write_page(&pages, &format!("{session_id}_v1.html"), &[("1", false)]);
+  add_cards(&page, session_id, cards);
+  let link = file_link(&page);
+  let items = ["Pick a store", "Pick a label"];
+  let stored = items.map(|text| waiting_item(text, None, Some(&link), "takeoff"));
+  add_session(server, session_id, Some(status_with(stored.to_vec())));
+  draft_event(server, session_id, event_types::DRAFT_REGISTERED, "d1", json!({})).await;
+  (page, items.map(|text| item_id_of(text, None, Some(&link))))
+}
+
+/// Answer the page's question and return whether each item then reads answered.
+async fn answer_and_read(
+  server: &Server,
+  session_id: &str,
+  page: &Path,
+  item_ids: &[String; 2],
+) -> [bool; 2] {
+  let app = server.app();
+  let content = answer_message(page, &[("Q1", "Keep it")]);
+  let response = post_message(&app, session_id, &content, "req-card").await;
+  assert_eq!(response.status(), StatusCode::ACCEPTED, "the message is admitted");
+  let log =
+    fs::read_to_string(server.store().session_dir(session_id).join("data/chat_events.jsonl"))
+      .expect("the log reads");
+  assert!(log.contains("req-card"), "the message is stored");
+  let status = get_status(&app, session_id).await;
+  [0, 1].map(|index| item_answered(&status, &item_ids[index]))
+}
+
+#[tokio::test]
+async fn a_page_with_an_unsent_message_closes_nothing() {
+  let server = Server::new();
+  let (page, ids) = card_page(&server, "s-unsent", &["d1"]).await;
+  assert_eq!(answer_and_read(&server, "s-unsent", &page, &ids).await, [false, false]);
+}
+
+#[tokio::test]
+async fn a_sent_or_withdrawn_message_lets_the_answer_close() {
+  let server = Server::new();
+  for (session_id, event_type) in
+    [("s-sent", event_types::DRAFT_SENT), ("s-withdrawn", event_types::DRAFT_WITHDRAWN)]
+  {
+    let (page, ids) = card_page(&server, session_id, &["d1"]).await;
+    draft_event(&server, session_id, event_type, "d1", json!({})).await;
+    assert_eq!(answer_and_read(&server, session_id, &page, &ids).await, [true, true]);
+  }
+}
+
+#[tokio::test]
+async fn a_replaced_draft_stands_for_its_replacement() {
+  let server = Server::new();
+  for (session_id, sent, closes) in [("s-old-sent", false, false), ("s-new-sent", true, true)] {
+    let (page, ids) = card_page(&server, session_id, &["d1"]).await;
+    let replaces = json!({"replaces": "d1"});
+    draft_event(&server, session_id, event_types::DRAFT_REGISTERED, "d2", replaces).await;
+    if sent {
+      draft_event(&server, session_id, event_types::DRAFT_SENT, "d2", json!({})).await;
+    }
+    assert_eq!(answer_and_read(&server, session_id, &page, &ids).await, [closes, closes]);
+  }
+}
+
+#[tokio::test]
+async fn a_card_whose_draft_is_not_found_closes_nothing() {
+  let server = Server::new();
+  let (page, ids) = card_page(&server, "s-unknown", &["d1", "no-such-draft"]).await;
+  draft_event(&server, "s-unknown", event_types::DRAFT_SENT, "d1", json!({})).await;
+  assert_eq!(answer_and_read(&server, "s-unknown", &page, &ids).await, [false, false]);
 }

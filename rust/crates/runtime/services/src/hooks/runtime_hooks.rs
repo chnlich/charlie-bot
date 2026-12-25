@@ -105,6 +105,14 @@ pub trait DraftOps: Send + Sync {
     origin: Origin<'a>,
   ) -> BoxFuture<'a, anyhow::Result<SendOutcome>>;
 
+  /// Whether no draft card of the page file carries an unsent message: each card's draft, or the newest draft that
+  /// replaced it, is sent or withdrawn. A page that is no file is not settled.
+  fn page_is_settled<'a>(
+    &'a self,
+    features: &'a FeatureContext,
+    page: &'a Path,
+  ) -> BoxFuture<'a, anyhow::Result<bool>>;
+
   /// The platform that sends the drafts of one name, built from the feature context.
   fn platform(
     &self,

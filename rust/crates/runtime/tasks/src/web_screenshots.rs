@@ -5,7 +5,7 @@
 //! A web page change is a changed path that the server serves or renders, a page template directly under `prompts/`
 //! (`*_template.html`), which the plan, understanding, sitrep and report pages follow, or a file that the protected
 //! list marks as a web change (`protected::PROTECTED_PATHS`). The served set is the registry's
-//! (`pages::is_served_path`), so a new page package under `web/features/` or `web/backends/` is counted without an
+//! (`served::is_served_path`), so a new page package under `web/features/` or `web/backends/` is counted without an
 //! edit here. The counted set is:
 //!
 //! - `web/templates/**` and `web/static/**`, such as `web/static/js/websocket.js` and `web/templates/index.html`;
@@ -17,9 +17,9 @@
 //!   `rust/crates/features/files/src/error_page.rs` (the file server's 403 page) and
 //!   `rust/crates/app/server/src/login_page.html`, and the Rust sources whose output a page renders, such as
 //!   `rust/crates/features/usage/src/ext_usage.rs` (the usage panel's entries). `rust_pages::PAGE_SOURCES` lists them.
-//!   The harness check in `rust_pages.rs` fails a new markup source until it is listed; a data source is listed by
+//!   The harness check in `charliebot-web-paths`'s `rust_pages.rs` fails a new markup source until it is listed; a data source is listed by
 //!   hand. A listed Rust source counts only when its served code changes between the base and the head
-//!   (`change_gate`), and an undecided one counts as a change;
+//!   (`charliebot_web_paths::web_page_paths`), and an undecided one counts as a change;
 //! - the files and directories that `protected::PROTECTED_PATHS` marks with `counts_as_web`, counted by path alone.
 //!   The list names them, so this module does not repeat them.
 //!
@@ -65,18 +65,16 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, bail};
 use charliebot_cli_common::client;
-use charliebot_services::pages::is_served_path;
+pub use charliebot_web_paths::{WebPagePath, is_web_page_path, protected};
 use views::{PATH_WRAPPERS, StatusOf};
 
 mod change_gate;
 mod landing_check;
 mod logging_only;
-pub mod protected;
 mod review_reads;
-mod rust_pages;
 mod views;
 
-pub use change_gate::{WebPagePath, range_web_pages, web_page_paths};
+pub use change_gate::{range_web_pages, web_page_paths};
 pub use landing_check::{ScreenshotCheck, judge_landing, judge_round, logging_only_exempt};
 pub use review_reads::declared_reads_for_round;
 pub use views::{ViewLine, check_view_in_record, check_view_resolves, view_lines_of_message};
@@ -113,7 +111,7 @@ pub fn window_sizes() -> &'static [WindowSize] {
 /// What a web page change is, as `charliebot land --help` states it: a served web asset or page template, an HTML page
 /// source, the non-test code of a listed Rust source (server code that builds a page or the data a page renders,
 /// `rust_pages::PAGE_SOURCES`), or a file that the protected list marks as a web change. The gate counts that last set
-/// by path (`change_gate`), from the same list (`protected::counts_as_web`).
+/// by path (`charliebot_web_paths`), from the same list (`protected::counts_as_web`).
 pub fn web_page_change() -> String {
   format!(
     "A web page change is a change to a served web asset or page template, to an HTML page source, to the non-test \
@@ -137,18 +135,6 @@ const PNG_HEADER_LEN: usize = 24;
 
 /// The line prefix that names the approved demo in a PR body.
 const DEMO_PREFIX: &str = "Demo:";
-
-/// Whether a changed path alters a CharlieBot web page by its path alone: a file the server serves or renders
-/// (`is_served_path`), a page template directly under `prompts/`, or an HTML page source that builds a served page or
-/// fragment (`rust_pages::PAGE_SOURCES`). A listed Rust source is not decided by its path: `change_gate` decides it by
-/// its served code.
-pub fn is_web_page_path(path: &str) -> bool {
-  is_served_path(path)
-    || (rust_pages::is_page_source(path) && !rust_pages::is_rust_page_source(path))
-    || path
-      .strip_prefix("prompts/")
-      .is_some_and(|name| !name.contains('/') && name.ends_with("_template.html"))
-}
 
 /// The window sizes as help and refusal text writes them: each `WIDTHxHEIGHT`, in the list's order, comma-separated.
 pub fn window_sizes_text() -> String {
@@ -1023,7 +1009,9 @@ mod tests {
   #[test]
   fn a_listed_rust_source_is_decided_by_its_served_code_not_its_path() {
     assert!(!is_web_page_path("rust/crates/features/files/src/error_page.rs"));
-    assert!(rust_pages::is_rust_page_source("rust/crates/features/files/src/error_page.rs"));
+    assert!(charliebot_web_paths::rust_pages::is_rust_page_source(
+      "rust/crates/features/files/src/error_page.rs"
+    ));
   }
 
   #[test]

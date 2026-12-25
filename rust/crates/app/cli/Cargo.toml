@@ -41,6 +41,7 @@ charliebot-tasks.workspace = true
 charliebot-triggers.workspace = true
 charliebot-usage-page.workspace = true
 charliebot-voice.workspace = true
+charliebot-web-paths.workspace = true
 charliebot-web-reply.workspace = true
 chrono.workspace = true
 clap.workspace = true

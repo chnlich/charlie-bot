@@ -12,9 +12,10 @@ pub struct ProtectedPath {
   pub counts_as_web: bool,
 }
 
-/// The protected list. The five entries that count as web changes are the classifier files: a change to one can let the
+/// The protected list. The six entries that count as web changes are the classifier files: a change to one can let the
 /// web page decision miss a new interface, so it needs the screenshots that a page change needs.
 pub const PROTECTED_PATHS: &[ProtectedPath] = &[
+  ProtectedPath { path: "rust/crates/infra/web_paths/", counts_as_web: true },
   ProtectedPath { path: "rust/crates/runtime/tasks/src/web_screenshots.rs", counts_as_web: true },
   ProtectedPath { path: "rust/crates/runtime/tasks/src/web_screenshots/", counts_as_web: true },
   ProtectedPath { path: "rust/crates/runtime/services/src/pages.rs", counts_as_web: true },
@@ -94,11 +95,22 @@ mod tests {
 
   #[test]
   fn only_the_classifier_files_count_as_web_changes() {
+    assert!(counts_as_web("rust/crates/infra/web_paths/src/rust_pages.rs"));
     assert!(counts_as_web("dev/window-sizes.json"));
     assert!(counts_as_web("rust/crates/runtime/services/src/pages.rs"));
     assert!(counts_as_web("rust/crates/runtime/tasks/src/web_screenshots/change_gate.rs"));
     assert!(!counts_as_web("dev/improve/github-post.sh"));
     assert!(!counts_as_web(".github/workflows/ci.yml"));
+  }
+
+  #[test]
+  fn a_rename_out_of_a_protected_directory_is_protected_by_its_old_name() {
+    // The workflow lists both names of a rename.
+    let changed = vec![
+      "docs/protected.rs".to_string(),
+      "rust/crates/infra/web_paths/src/protected.rs".to_string(),
+    ];
+    assert_eq!(protected_paths(&changed), ["rust/crates/infra/web_paths/src/protected.rs"]);
   }
 
   #[test]

@@ -1,51 +1,36 @@
-//! The one web page decision of `charliebot land`, `charliebot screenshots check` and an improve round's merge. A
-//! changed path counts when `is_web_page_path` counts it by its path, or when the protected list marks it as a web
-//! change (the classifier files, `protected::counts_as_web`). A listed Rust source (`rust_pages::PAGE_SOURCES`, markup
-//! or the data a page renders) counts when its served code changes between the merge base of the base revision and the
-//! head (`rust_pages::alters_served_code`), so a change confined to its test code needs no screenshots.
-//!
-//! The decision fails safe. A Rust page source that cannot be compared counts as a web page change, and its
-//! `WebPagePath::undecided` names why: no base revision was given, git cannot read a revision or a text, or the source
-//! does not parse.
+//! The web page decision (`charliebot_web_paths`) over this server's git subprocesses, for `charliebot land`,
+//! `charliebot screenshots check` and an improve round's merge.
 
 use std::path::Path;
 
-use anyhow::Context;
-use charliebot_core::git::merge_base_args;
+use charliebot_web_paths::{GitRead, WebPagePath};
 
-use super::{is_web_page_path, protected, rust_pages};
 use crate::git::{self, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC};
 
-/// A changed path that counts toward a web page change. `undecided` is None when the path counts by its decision, and
-/// names why the served code could not be read when the path counts by fail-safe.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WebPagePath {
-  pub path: String,
-  pub undecided: Option<String>,
+/// The decision's git reads in one worktree, each under the read timeout.
+struct WorktreeGit<'a>(&'a Path);
+
+impl GitRead for WorktreeGit<'_> {
+  async fn read(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    let what = format!("git {}", args.first().copied().unwrap_or_default());
+    let (ok, bytes, err) =
+      git::git_bytes(self.0, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, &what).await;
+    if ok {
+      Ok(bytes)
+    } else {
+      Err(format!("git {} failed in {}: {err}", args.join(" "), self.0.display()))
+    }
+  }
 }
 
-/// The changed paths, in the order given, that count toward a web page change. `base` is the revision whose merge base
-/// with `head` is the old side of each listed Rust page source's comparison. None names no base, so each listed Rust
-/// page source counts as undecided.
+/// The changed paths of `worktree` that count toward a web page change (`charliebot_web_paths::web_page_paths`).
 pub async fn web_page_paths(
   worktree: &Path,
   base: Option<&str>,
   head: &str,
   changed: &[String],
 ) -> Vec<WebPagePath> {
-  let mut pages = Vec::new();
-  for path in changed {
-    if rust_pages::is_rust_page_source(path) {
-      match served_code_altered(worktree, base, head, path).await {
-        Ok(true) => pages.push(WebPagePath { path: path.clone(), undecided: None }),
-        Ok(false) => {}
-        Err(reason) => pages.push(WebPagePath { path: path.clone(), undecided: Some(reason) }),
-      }
-    } else if is_web_page_path(path) || protected::counts_as_web(path) {
-      pages.push(WebPagePath { path: path.clone(), undecided: None });
-    }
-  }
-  pages
+  charliebot_web_paths::web_page_paths(&WorktreeGit(worktree), base, head, changed).await
 }
 
 /// The web page paths of the task branch's changes, so the landing knows whether it needs screenshots. The range is
@@ -60,60 +45,6 @@ pub async fn range_web_pages(worktree: &Path, base_ref: &str) -> anyhow::Result<
     }
   }
   Ok(pages)
-}
-
-/// Whether a listed Rust page source's served code changes between the merge base of `base` and `head`. The error names
-/// why the change is undecided.
-async fn served_code_altered(
-  worktree: &Path,
-  base: Option<&str>,
-  head: &str,
-  path: &str,
-) -> Result<bool, String> {
-  let Some(base) = base else {
-    return Err(format!(
-      "no base revision was given, so the served code of {path} cannot be compared"
-    ));
-  };
-  let old_rev = merge_base(worktree, base, head).await.map_err(|error| format!("{error:#}"))?;
-  let before = text_at(worktree, &old_rev, path).await.map_err(|error| format!("{error:#}"))?;
-  let after = text_at(worktree, head, path).await.map_err(|error| format!("{error:#}"))?;
-  rust_pages::alters_served_code(&before, &after)
-    .map_err(|error| format!("cannot read the test code of {path}: {error}"))
-}
-
-/// The merge base of `base` and `head`: the old side of the three-dot range.
-async fn merge_base(worktree: &Path, base: &str, head: &str) -> anyhow::Result<String> {
-  let (ok, merged, err) = git::git_stdout(
-    worktree,
-    &merge_base_args(base, head),
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-    "git merge-base",
-  )
-  .await;
-  anyhow::ensure!(ok, "git merge-base {base} {head} failed in {}: {err}", worktree.display());
-  Ok(merged)
-}
-
-/// The text of `path` at `revision`, read untrimmed so that each line keeps its number. A revision that does not hold
-/// the file gives an empty text: an added file has none before the change, and a deleted file none after it.
-async fn text_at(worktree: &Path, revision: &str, path: &str) -> anyhow::Result<String> {
-  let (ok, listed, err) = git::git_stdout(
-    worktree,
-    &["ls-tree", "--name-only", revision, "--", path],
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-    "git ls-tree",
-  )
-  .await;
-  anyhow::ensure!(ok, "git ls-tree {revision} -- {path} failed in {}: {err}", worktree.display());
-  if listed.is_empty() {
-    return Ok(String::new());
-  }
-  let spec = format!("{revision}:{path}");
-  let (ok, bytes, err) =
-    git::git_bytes(worktree, &["show", &spec], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git show").await;
-  anyhow::ensure!(ok, "git show {spec} failed in {}: {err}", worktree.display());
-  String::from_utf8(bytes).with_context(|| format!("{spec} is not UTF-8"))
 }
 
 #[cfg(test)]

@@ -68,6 +68,7 @@ async function converse(run) {
         const heard = frame.serverContent?.inputTranscription?.text;
         if (heard) log('heard', {text: heard});
       });
+      ws.addEventListener('close', (close) => log('close', {message: `${close.code} ${close.reason}`}));
       return ws;
     },
     relayUrl: (url) => BASE.replace(/^http/, 'ws') + url,

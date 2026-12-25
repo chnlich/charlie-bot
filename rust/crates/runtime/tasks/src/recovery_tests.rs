@@ -896,6 +896,111 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
   );
 }
 
+/// A declared stop that a later successful run follows asks the parent's history whether that run already reported. A
+/// closed worker owes nothing, so its replay must not read that history; an open one sends its report once.
+#[tokio::test]
+async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker() {
+  for closed in [true, false] {
+    let (_home, tasks) = startup_features().await;
+    let features = &tasks.features;
+    let store = &features.store;
+    let parent = store
+      .create_task(
+        CreateTask {
+          request_id: "declared-stop-parent".to_string(),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some("Synthetic report recipient".to_string()),
+          backend: Some("synthetic".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::Operator,
+        Map::new(),
+      )
+      .await
+      .unwrap();
+    let child_id =
+      synthetic_worker_child(features, &parent.id, "declared-stop-child", TaskType::Implement)
+        .await;
+    let history = "x".repeat(4 * 1024 * 1024);
+    append_raw_chat_line(
+      store,
+      &parent.id,
+      &format!("{{\"id\":\"large-history\",\"type\":\"assistant\",\"content\":\"{history}\"}}\n"),
+    );
+    let guard = store.control_lock().await;
+    for (run_id, started_at) in
+      [("stopped-run", "2026-12-15T08:00:00Z"), ("later-run", "2026-12-15T09:00:00Z")]
+    {
+      let mut record = run(run_id, RunKind::Work, Some(started_at));
+      record.session_id = child_id.clone();
+      store.register_run_locked(&guard, &child_id, record, None).await.unwrap();
+      store
+        .record_finish_locked(&guard, &child_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+        .await
+        .unwrap();
+    }
+    if closed {
+      store
+        .append_control_fact(
+          &guard,
+          &child_id,
+          json!({"type":"task_closed", "outcome":"cancelled"}),
+        )
+        .await
+        .unwrap();
+    }
+    drop(guard);
+    let run_dir = store.run_dir(&child_id, "stopped-run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(
+      run_dir.join(charliebot_store::run_conclusion::REPORT_FILE_NAME),
+      "BLOCKED: approve the login\n",
+    )
+    .unwrap();
+    seal_and_evict(features, &parent.id);
+    seal_and_evict(features, &child_id);
+
+    // Only the stopped run replays: the later run's own follow-up is not under test.
+    let records = [store.read_run_sync(&child_id, "stopped-run").unwrap().unwrap()];
+    let replay = async || {
+      replay_followups_with_records(
+        features,
+        &tasks.adapter,
+        &child_id,
+        &mut PassCounters::default(),
+        &records,
+        None,
+        None,
+      )
+      .await
+      .unwrap();
+    };
+    let before = store.history_work();
+    replay().await;
+    let read_bytes = store.history_work().file_read_bytes - before.file_read_bytes;
+    replay().await;
+
+    let reports = store
+      .load_all_facts_view_sync(&parent.id)
+      .unwrap()
+      .iter()
+      .filter(|event| {
+        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+          == Some(charliebot_core::event_types::CHILD_REPORT)
+      })
+      .count();
+    if closed {
+      assert_eq!(read_bytes, 0, "a closed worker's replay reads no history");
+      assert_eq!(reports, 0);
+    } else {
+      assert_eq!(reports, 1, "an open worker's report is sent exactly once");
+    }
+  }
+}
+
 /// Measure the old whole-history report check against the indexed recovery walk on a 700 MB parent
 /// log and 20 children.
 #[tokio::test]

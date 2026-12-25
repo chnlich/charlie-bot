@@ -46,25 +46,36 @@ pub(crate) fn later_run_claims_report_in_store(
       return Ok(true);
     }
   }
-  let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
   if later.is_empty() {
     return Ok(false);
   }
   let later_ids = later.iter().map(|other| other.id.as_str()).collect::<Vec<_>>();
-  let parent_facts = store.load_all_facts_view_sync(parent_id)?;
-  Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, &later_ids)))
+  parent_needs_no_report(store, meta, &later_ids)
 }
 
-/// Whether the parent already holds a report from `run`'s session that names `run` itself, as a failed run's own report
-/// does. A replay of such a failed run owes the parent nothing more.
+/// Whether the parent needs no report about `run`: it holds one that names `run` itself, as a failed run's own report
+/// does, or the task is not open. A replay of such a failed run owes the parent nothing more.
 pub(crate) fn run_reported_in_store(
   store: &Store,
   meta: &SessionMetadata,
   run: &RunRecord,
 ) -> StoreResult<bool> {
+  parent_needs_no_report(store, meta, &[run.id.as_str()])
+}
+
+/// Whether the task of `meta` owes its parent no further report: the task is not open, or the parent holds a report of
+/// it that names one of `run_ids`. The state is read first, because the parent's history can be large.
+fn parent_needs_no_report(
+  store: &Store,
+  meta: &SessionMetadata,
+  run_ids: &[&str],
+) -> StoreResult<bool> {
   let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
+  if store.task_state(&meta.id)? != "open" {
+    return Ok(true);
+  }
   let parent_facts = store.load_all_facts_view_sync(parent_id)?;
-  Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, &[run.id.as_str()])))
+  Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, run_ids)))
 }
 
 /// Whether a later run of `run`'s task is queued or live, read from the store. A recovered end of a failed or

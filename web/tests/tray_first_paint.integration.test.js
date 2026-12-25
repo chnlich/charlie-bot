@@ -27,7 +27,8 @@
 //
 // The last case covers the list's other block above the rows, the older-messages sentinel: an open with new replies
 // scrolls the "new since your last visit" divider to the list's top, and every painted frame must hold it there. The
-// divider also stays there when the status poll names a trigger after the first paint and the tray appears.
+// divider also stays there when the status poll names a trigger after the first paint and the tray appears. A reader who
+// presses the jump button leaves the divider: the list then stays at its bottom through the tray and later redraws.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -205,8 +206,8 @@ after(async () => {
 
 // Opens the store's chat page at one size, samples it until the stable screen, and returns the frames. With
 // `scrolledUp`, the reader scrolls the list away from its bottom before the status poll names the trigger; with
-// `atTop`, the reader scrolls the list to its top instead.
-async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, proof = false} = {}) {
+// `atTop`, the reader scrolls the list to its top instead; with `jumped`, the reader presses the jump button.
+async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, jumped = false, proof = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -229,6 +230,11 @@ async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, p
       await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
       await page.evaluate("(() => { const list = document.getElementById('messages');"
         + ` list.scrollTop = ${target}; })()`);
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+    }
+    if (jumped) {
+      await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
+      await page.evaluate("document.getElementById('scroll-to-bottom').click()");
       await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
     }
     await page.evaluate('globalThis.pollSessionStatus()');
@@ -394,4 +400,14 @@ for (const size of SIZES) {
       assert.ok(after.dividerTop !== null && Math.abs(after.dividerTop - DIVIDER_TOP_PX) <= SLACK_PX,
         `the divider lies ${after.dividerTop} px under the list's top, not ${DIVIDER_TOP_PX} px`);
     });
+}
+
+for (const size of SIZES) {
+  test(`the jump button on an open with new replies leaves the list at its bottom (${size.name})`, async () => {
+    const frames = await openFirstPaint(CASES.returningTrigger, size, {jumped: true, proof: true});
+    const after = frames[frames.length - 1];
+    assert.equal(after.trayShown, true, 'the tray showed');
+    assert.equal(after.atBottom, true,
+      `the list is off its bottom, its divider ${after.dividerTop} px under the list's top`);
+  });
 }

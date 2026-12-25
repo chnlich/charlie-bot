@@ -1,5 +1,6 @@
 //! The part of a run's conclusion that the run's report quotes. A paragraph is a run of non-blank lines.
 
+use crate::land::review_rebase::UNREVIEWED_PREFIX;
 use crate::verify_trailer;
 
 /// The most `char`s an excerpt holds.
@@ -15,6 +16,9 @@ const CLAIM_CHARS: usize = 100;
 ///
 /// The trailer stands before every other line so that no verdict line precedes it. The taste gate therefore reads an
 /// excerpt of a longer verdict report as incomplete (`verdict_report::is_complete`) and reads the conclusion instead.
+///
+/// The conclusion's notice of an unreviewed landing ([`unreviewed_line`]) is always in the excerpt, whole. Where the
+/// text above does not show it, it follows that text, outside the cap.
 pub(crate) fn excerpt(conclusion: &str) -> String {
   let mut paragraphs = paragraphs(conclusion).into_iter();
   let first = paragraphs.next().unwrap_or_default();
@@ -42,7 +46,27 @@ pub(crate) fn excerpt(conclusion: &str) -> String {
       taken.join("\n\n")
     }
   };
-  cut(&text, EXCERPT_CHARS).to_string()
+  let shown = cut(&text, EXCERPT_CHARS);
+  let Some(notice) = unreviewed_line(conclusion) else { return shown.to_string() };
+  if shown.lines().any(|line| line.trim() == notice) {
+    return shown.to_string();
+  }
+  // Leaving the notice out before the cut keeps a cut piece of it from standing beside the whole line.
+  let others = text.lines().filter(|line| line.trim() != notice).collect::<Vec<_>>().join("\n");
+  format!("{}\n\n{notice}", cut(&others, EXCERPT_CHARS).trim_end())
+}
+
+/// The last line of `text` that is a notice of an unreviewed landing, trimmed. The notice starts the line, after at
+/// most a list marker and the marks of bold or code.
+pub(crate) fn unreviewed_line(text: &str) -> Option<&str> {
+  text.lines().rev().map(str::trim).find(|line| {
+    let item = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let item = match item.strip_prefix(['.', ')']) {
+      Some(rest) if item.len() < line.len() => rest,
+      _ => line.strip_prefix(['-', '+', '*']).filter(|rest| rest.starts_with(' ')).unwrap_or(line),
+    };
+    item.trim_start_matches([' ', '*', '_', '`']).starts_with(UNREVIEWED_PREFIX)
+  })
 }
 
 fn paragraphs(text: &str) -> Vec<Vec<&str>> {
@@ -169,6 +193,29 @@ mod tests {
   fn a_trailer_in_the_first_paragraph_is_not_repeated() {
     let first = "confirmed | one | a | b\nRESULT: clean";
     assert_eq!(excerpt(&format!("{first}\n\nNotes.")), first);
+  }
+
+  #[test]
+  fn the_notice_of_an_unreviewed_landing_follows_the_first_paragraph_whole() {
+    let notice = format!("{UNREVIEWED_PREFIX}a.rs (+2 -24), b.rs (+40 -0)");
+    for line in [
+      notice.clone(),
+      format!("`{notice}`"),
+      format!("**{notice}**"),
+      format!("- `{notice}`"),
+      format!("2. {notice}"),
+    ] {
+      let conclusion = format!("Landed.\n\n{line}\n\nDetail.");
+      assert_eq!(excerpt(&conclusion), format!("Landed.\n\n{line}"));
+      let first = format!("Landed.\n{line}");
+      assert_eq!(excerpt(&format!("{first}\n\nDetail.")), first);
+    }
+    let long = "界".repeat(EXCERPT_CHARS - 10);
+    for conclusion in [format!("{long}\n\n{notice}"), format!("{long}\n{notice}")] {
+      assert_eq!(excerpt(&conclusion), format!("{long}\n\n{notice}"));
+    }
+    let prose = format!("Landed.\n\nThe command prints `{UNREVIEWED_PREFIX}<files>` then.");
+    assert_eq!(excerpt(&prose), "Landed.");
   }
 
   #[test]

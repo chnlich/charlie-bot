@@ -1,5 +1,6 @@
 //! What a worker's report to its lead says about its runs beyond the run it cites: the model lines of every run since
-//! the last report ([`crate::model_share`]), and each earlier review of the same work that the report does not quote.
+//! the last report ([`crate::model_share`]), each earlier review of the same work that the report does not quote, and
+//! an earlier review's notice of an unreviewed landing when the report holds none.
 //!
 //! Nothing here fails a report: what cannot be read is logged, and the report goes out without it.
 
@@ -15,6 +16,7 @@ use time::Duration;
 
 use crate::completion_evidence::{CompletionEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX};
 use crate::model_share::{self, RunLog};
+use crate::report_excerpt;
 
 /// The start of the summary of a report about a launch that the server withheld.
 pub(crate) const LAUNCH_WITHHELD_PREFIX: &str = "launch withheld: ";
@@ -74,7 +76,8 @@ struct ReportRuns {
   logs: Vec<RunLog>,
   /// The review the report is about, when it is about one.
   cited_review: Option<String>,
-  /// The run ids and saved conclusions of the successful reviews of the same work that ended before the cited one.
+  /// The run ids and saved conclusions of the successful reviews of the same work that ended before the cited one,
+  /// in the order they ended.
   earlier_reviews: Vec<(String, PathBuf)>,
 }
 
@@ -126,7 +129,9 @@ impl ReportRuns {
     report.cited_review = Some(cited.id.clone());
     let facts = store.node_facts(session_id)?;
     let task = facts.task()?;
-    for review in &runs {
+    let mut reviews: Vec<&RunRecord> = runs.iter().collect();
+    reviews.sort_by_key(|run| run.ended_at);
+    for review in reviews {
       let earlier = review.kind == RunKind::Review
         && review.id != cited.id
         && review.review_of_run_id == cited.review_of_run_id
@@ -142,18 +147,24 @@ impl ReportRuns {
   fn annotate(&self, session_id: &str, summary: &str) -> String {
     let command =
       |run_id: &str| format!("charliebot session conclusion --session {session_id} --run {run_id}");
-    let unquoted: Vec<String> = self
-      .earlier_reviews
-      .iter()
-      .filter(|(run_id, path)| match std::fs::read_to_string(path) {
-        Ok(words) => !summary.contains(words.trim()),
+    let mut notice = None;
+    let mut unquoted = Vec::new();
+    for (run_id, path) in &self.earlier_reviews {
+      match std::fs::read_to_string(path) {
+        Ok(words) => {
+          if let Some(line) = report_excerpt::unreviewed_line(&words) {
+            notice = Some(line.to_string());
+          }
+          if summary.contains(words.trim()) {
+            continue;
+          }
+        }
         Err(error) => {
           tracing::warn!(target: "charliebot_tasks", session_id, run_id, error = %error, "earlier_review_unread");
-          true
         }
-      })
-      .map(|(run_id, _)| format!("Earlier review of this work: {}", command(run_id)))
-      .collect();
+      }
+      unquoted.push(format!("Earlier review of this work: {}", command(run_id)));
+    }
     let mut annotated = summary.to_string();
     if !unquoted.is_empty() {
       // Beside the cited review's command when the report holds it, else at the end.
@@ -166,6 +177,10 @@ impl ReportRuns {
         }
         None => annotated = format!("{summary}\n\n{}", unquoted.join("\n")),
       }
+    }
+    // The excerpt of the cited review holds its own notice, so a report without one takes an earlier review's.
+    if let Some(notice) = notice.filter(|_| report_excerpt::unreviewed_line(summary).is_none()) {
+      annotated = format!("{annotated}\n\n{notice}");
     }
     model_share::place(&annotated, &model_share::model_lines(&self.logs))
   }
@@ -223,5 +238,11 @@ mod tests {
       runs.annotate("s", "BLOCKED: not landed"),
       "BLOCKED: not landed\n\nEarlier review of this work: charliebot session conclusion --session s --run r1"
     );
+
+    let notice = "`landed without a review: a.rs (+1 -0)`";
+    std::fs::write(&runs.earlier_reviews[0].1, format!("Landed.\n\n{notice}")).unwrap();
+    assert!(runs.annotate("s", "Landed.").ends_with(&format!("--run r1\n\n{notice}")));
+    let held = format!("Landed.\n\n{notice}");
+    assert_eq!(runs.annotate("s", &held), held);
   }
 }

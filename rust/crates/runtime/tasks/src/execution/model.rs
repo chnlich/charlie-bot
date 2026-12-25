@@ -101,13 +101,15 @@ pub(crate) struct DeferredLanding {
 }
 
 /// The process-local state of the recovery: the resume follows this process drives, the nodes that run an end-landing
-/// retry, the nodes whose recorded failure is an upstream refusal, and the recovered review runs whose landing read
+/// retry, the nodes whose last pass failed, the nodes whose recorded failure is an upstream refusal, and the recovered review runs whose landing read
 /// waits for readiness and for the boot pass's launches. The refused set is the boot marker's `refused_sessions`; every
 /// change writes it through to the marker (`recovery.rs`).
 #[derive(Default)]
 pub(crate) struct RecoveryState {
   pub(crate) resume_follows: Mutex<HashSet<(String, String)>>,
   pub(crate) landing_retries: Mutex<HashSet<String>>,
+  /// The boot marker's `failed_sessions` of this process: a pass failed and no retry has succeeded since.
+  pub(crate) failed_nodes: Mutex<BTreeSet<String>>,
   pub(crate) refused_nodes: Mutex<BTreeSet<String>>,
   pub(crate) deferred_landings: Mutex<Vec<DeferredLanding>>,
   /// Set from the boot pass's hand-off to its launches until the launches end. The launches run after the port, when

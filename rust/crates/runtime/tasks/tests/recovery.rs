@@ -6434,14 +6434,14 @@ async fn boot_retry_repairs_a_half_written_end_record_after_a_follow_up_failure(
   Ok(())
 }
 
-/// A boot follow-up that fails for a reason other than space starts no retry. The node stays open until a later pass
-/// completes it.
+/// A boot follow-up that fails for a reason other than space is tried again while the server runs.
 #[tokio::test]
 #[ignore = "integration"]
-async fn boot_non_space_follow_up_failure_starts_no_retry() -> anyhow::Result<()> {
+async fn boot_non_space_follow_up_failure_is_tried_again() -> anyhow::Result<()> {
   let log = LogCapture::default();
   let _subscriber = log.install();
   let stack = Stack::start("exit 0").await?;
+  stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
   let worker = stack.node("worker", None, TaskProfile::Worker, None).await?;
   let eacces = std::io::Error::from_raw_os_error(libc::EACCES).to_string();
   stack.queue_run(&worker.id, "run-finished", RunKind::Work).await?;
@@ -6460,10 +6460,111 @@ async fn boot_non_space_follow_up_failure_starts_no_retry() -> anyhow::Result<()
     "the boot pass logs the failed node: {}",
     log.text()
   );
-  tokio::time::sleep(Duration::from_millis(200)).await;
-  assert_eq!(stack.store().task_state(&worker.id)?, "open", "no retry completed the follow-up");
+  settle_until(|| Ok(stack.store().task_state(&worker.id)? == "completed")).await?;
+  settle_until(|| Ok(marker_failed_sessions(&stack)? == Value::Null)).await?;
+  Ok(())
+}
+
+/// A node whose boot pass fails while its turn's process is dead is tried again: the turn's end is recorded and the
+/// waiting message starts one run, without a restart.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_pass_is_tried_until_the_waiting_message_starts_a_run() -> anyhow::Result<()> {
+  let (stack, _manager_id, worker_id) =
+    ending_worker(false, vec![result_script("done"); 4]).await?;
+  stack.adapter.set_landing_retry_interval(Duration::from_millis(20));
+  ending_run(&stack, &worker_id, "run-dead", Vec::new()).await?;
+  stack.launch(&worker_id, "run-dead", DEAD_PID, DEAD_PID_START).await?;
+  stage_raw_result(&stack.store().run_dir(&worker_id, "run-dead"), Duration::from_secs(60))?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&worker_id, event_types::USER, "queued before the boot", "user", json!({}))
+    .await?;
+  let input_id = admitted["id"].as_str().context("the admitted input has an id")?.to_string();
+  let consuming = |stack: &Stack| -> anyhow::Result<usize> {
+    let records = stack.run_records(&worker_id)?;
+    Ok(records.iter().filter(|run| run.input_event_ids.contains(&input_id)).count())
+  };
+  stack.adapter.inject_failure_for_test(&worker_id, Some(SYNTHETIC_PASS_FAILURE));
+
   stack.boot().await?;
-  assert_eq!(stack.store().task_state(&worker.id)?, "completed", "the next pass completes it");
+  settle_until(|| Ok(stack.adapter.injected_failure_hits_for_test(&worker_id) >= 3)).await?;
+  assert_eq!(consuming(&stack)?, 0);
+  assert_eq!(marker_failed_sessions(&stack)?, json!([worker_id]), "written down until a success");
+  stack.adapter.inject_failure_for_test(&worker_id, None);
+
+  settle_until(|| Ok(stack.adapter.landing_retry_nodes().is_empty())).await?;
+  settle_until(|| Ok(consuming(&stack)? == 1)).await?;
+  assert!(run_records::terminal_outcome(&stack.run_events(&worker_id)?, "run-dead")?.is_some());
+  assert_eq!(marker_failed_sessions(&stack)?, Value::Null);
+  assert_eq!(consuming(&stack)?, 1, "one run for the one input");
+  Ok(())
+}
+
+/// The retry of a failed pass waits while this process follows the node's run, and starts no second follow.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_pass_retry_starts_no_second_follow() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start("exit 0").await?;
+  stack.adapter.set_landing_retry_interval(Duration::from_millis(20));
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  stack.queue_run(&worker.id, "run-live", RunKind::Work).await?;
+  stage_raw_result(&stack.store().run_dir(&worker.id, "run-live"), Duration::from_secs(1))?;
+  let mut live = Command::new("/bin/sleep")
+    .arg("30")
+    .env(CHARLIEBOT_HOME_ENV, stack.home.path())
+    .process_group(0)
+    .spawn()?;
+  guard.track(live.id());
+  let pid_start = identity::pin_process_identity(live.id())
+    .pid_start
+    .context("the live process has a stat line")?;
+  stack.launch(&worker.id, "run-live", live.id(), &pid_start).await?;
+  stack.node_pass(&worker.id).await?;
+  let key = (worker.id.clone(), "run-live".to_string());
+  settle_until(|| Ok(stack.adapter.resume_follows().contains(&key))).await?;
+  let passes = stack.adapter.reconcile_node_calls();
+
+  stack.adapter.start_failed_pass_retry_for_test(&worker.id);
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert_eq!(stack.adapter.reconcile_node_calls(), passes, "no pass over a followed run");
+  assert_eq!(stack.adapter.resume_follows().len(), 1);
+
+  live.kill()?;
+  live.wait()?;
+  settle_until(|| Ok(stack.adapter.landing_retry_nodes().is_empty())).await?;
+  Ok(())
+}
+
+/// The retry of a failed pass leaves alone a closed node, and a node whose work went on after the failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_pass_retry_leaves_a_closed_or_moved_on_node_alone() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  stack.adapter.set_landing_retry_interval(Duration::from_millis(100));
+  let closed = add_recovery_worker(
+    &stack,
+    "closed-worker",
+    "run-closed",
+    RecoveryWorkerOptions {
+      outcome: Some(RunOutcomeKind::Success),
+      close: true,
+      ..RecoveryWorkerOptions::default()
+    },
+  )
+  .await?;
+  let moved = stack.node("moved-worker", None, TaskProfile::Worker, None).await?;
+  let passes = stack.adapter.reconcile_node_calls();
+
+  stack.adapter.start_failed_pass_retry_for_test(&closed.id);
+  stack.adapter.start_failed_pass_retry_for_test(&moved.id);
+  stack.queue_run(&moved.id, "run-later", RunKind::Work).await?;
+  stack.launch(&moved.id, "run-later", DEAD_PID, DEAD_PID_START).await?;
+  stack.record_terminal(&moved.id, "run-later", RunOutcomeKind::Success).await?;
+
+  settle_until(|| Ok(stack.adapter.landing_retry_nodes().is_empty())).await?;
+  assert_eq!(stack.adapter.reconcile_node_calls(), passes, "neither node takes a pass");
   Ok(())
 }
 
@@ -7620,7 +7721,6 @@ async fn a_failed_node_pass_is_retried_at_the_next_boot_while_the_marker_advance
   let log = LogCapture::default();
   let _subscriber = log.install();
   let stack = Stack::start("exit 0").await?;
-  stack.adapter.set_landing_retry_interval(Duration::from_millis(50));
   let clean_worker = add_recovery_worker(
     &stack,
     "clean-worker",
@@ -7647,14 +7747,11 @@ async fn a_failed_node_pass_is_retried_at_the_next_boot_while_the_marker_advance
     event_types::CHILD_REPORT,
     &[root_manager.id.as_str()],
     1,
-    libc::ENOSPC,
+    libc::EACCES,
   );
 
   let failing = stack.boot().await?;
-  assert!(
-    fault.hits().contains(&Hit::Failed),
-    "the out-of-space report failed during the boot pass"
-  );
+  assert!(fault.hits().contains(&Hit::Failed), "the report failed during the boot pass");
   assert!(log.text().contains("task_recovery_node_failed"), "the failed node pass is logged");
   assert_eq!(
     marker_failed_sessions(&stack)?,
@@ -7667,8 +7764,6 @@ async fn a_failed_node_pass_is_retried_at_the_next_boot_while_the_marker_advance
     "the marker advances past the first boot"
   );
   assert!(failing.skipped >= 1, "the clean worker is skipped on the marker's word: {failing:?}");
-  settle_until(|| Ok(!stack.child_reports(&root_manager.id)?.is_empty())).await?;
-  settle_until(|| Ok(stack.adapter.landing_retry_nodes().is_empty())).await?;
 
   let retried = stack.boot().await?;
   assert_eq!(

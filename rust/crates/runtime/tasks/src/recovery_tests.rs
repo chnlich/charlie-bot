@@ -1,6 +1,9 @@
 use super::replay::{
   replay_followups_with_records, replay_review_facts_until, resume_spawn_callback,
 };
+use super::retry::{
+  Attempt, DRIVEN_RUN_RELEASE_POLL_INTERVAL, retry_until_settled, wait_for_triggering_run_release,
+};
 use super::shared::SLOW_RECOVERY_STEP_MS;
 use super::*;
 use crate::review_supersession::review_superseded;
@@ -219,37 +222,22 @@ fn the_closed_task_stop_id_is_the_launch_paths_id() {
 }
 
 #[tokio::test]
-async fn the_retry_repeats_out_of_space_rounds_and_stops_at_the_first_clean_round() {
-  let mut rounds = 0;
-  let result = retry_while_out_of_space(Duration::ZERO, "synthetic-node", Some("run-1"), || {
-    rounds += 1;
-    let round = rounds;
+async fn the_retry_repeats_failed_and_waiting_tries_until_one_settles() {
+  let mut tries = 0;
+  let settled = retry_until_settled(Duration::ZERO, "synthetic-node", None, None, || {
+    tries += 1;
+    let attempt = tries;
     async move {
-      if round < 3 {
-        Err(
-          anyhow::Error::new(io::Error::from_raw_os_error(libc::ENOSPC))
-            .context("landing the end record"),
-        )
-      } else {
-        Ok(())
+      match attempt {
+        1 => Err(anyhow!("synthetic defect in the end path")),
+        2 => Ok(Attempt::Wait),
+        _ => Ok(Attempt::Done),
       }
     }
   })
   .await;
-  assert!(result.is_ok());
-  assert_eq!(rounds, 3);
-}
-
-#[tokio::test]
-async fn the_retry_ends_on_a_non_space_error_without_a_second_round() {
-  let mut rounds = 0;
-  let result = retry_while_out_of_space(Duration::ZERO, "synthetic-node", Some("run-1"), || {
-    rounds += 1;
-    async { Err(anyhow!("synthetic defect in the end path")) }
-  })
-  .await;
-  assert!(result.is_err());
-  assert_eq!(rounds, 1);
+  assert_eq!(settled, Attempt::Done);
+  assert_eq!(tries, 3);
 }
 
 #[tokio::test]

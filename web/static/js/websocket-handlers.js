@@ -20,6 +20,8 @@ function _commitMessage(msg) {
     }
     return;
   }
+  // Another page's send, live or replayed: the server holds it.
+  if (msg.role === 'user' && msg.request_id) removePendingSend(SESSION_ID, msg.request_id);
   if (engine && engine.hasMessage(msg)) return;
   // A committed draft the page streamed arrives without its text, thinking or tool rows: they are what the
   // page already holds. An assistant or plan message closes the draft, and the server starts the next draft's

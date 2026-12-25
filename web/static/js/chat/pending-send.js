@@ -97,6 +97,34 @@ function takeUnreadablePendingSends(sessionId) {
   return text;
 }
 
+// Queue the lock before publishing the record. A sleeping tab keeps it. Destroying the document
+// releases it even when the POST never settles or the session switch still holds the action.
+function sendLockName(requestId) {
+  return 'charliebot-send-' + requestId;
+}
+
+function holdSendLock(requestId) {
+  if (!globalThis.navigator?.locks) return;
+  let release;
+  const done = new Promise((resolve) => { release = resolve; });
+  navigator.locks.request(sendLockName(requestId), () => done).catch(console.error);
+  return release;
+}
+
+// An unanswered ownership check leaves the text in the store for a later render.
+async function recoverableSendIds(entries) {
+  if (!globalThis.navigator?.locks) return new Set();
+  let locks;
+  try {
+    locks = await navigator.locks.query();
+  } catch (error) {
+    console.error(error);
+    return new Set();
+  }
+  const active = new Set([...locks.held, ...locks.pending].map((lock) => lock.name));
+  return new Set(entries.map((entry) => entry.request_id).filter((id) => !active.has(sendLockName(id))));
+}
+
 function recordPendingSend(sessionId, requestId, content) {
   const entries = readPendingSends(sessionId);
   entries.push({request_id: requestId, content});

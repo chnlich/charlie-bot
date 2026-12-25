@@ -106,21 +106,32 @@ function showInFlightSend(sessionId, message) {
   appendMessageObject(message, sessionId, true);
 }
 
-// A session render's reconciliation treats the in-flight bubbles and the store's entries. A bubble or an entry
-// the loaded history carries is proof the server took it. An in-flight bubble of this session that the history
-// lacks is drawn again: the render replaced it. The store's entries this page did not record return to the
-// composer in click order, ahead of the draft, and become the draft.
-function reconcilePendingSends(sessionId, messages) {
+// A session render's reconciliation: draws this page's in-flight sends again, drops the records the history proves,
+// and recovers the rest. A stored copy's history is behind the server, so its recovery waits for page-current.
+async function reconcilePendingSends(sessionId, messages, stored) {
   const historyIds = new Set(messages.filter((msg) => msg.request_id).map((msg) => msg.request_id));
   for (const [requestId, bubble] of inFlightSendBubbles) {
     if (bubble.sessionId === sessionId && !historyIds.has(requestId)) showInFlightSend(sessionId, bubble.message);
   }
   const entries = readPendingSends(sessionId);
-  if (!entries.length) return;
   const kept = entries.filter((entry) => !historyIds.has(entry.request_id));
-  const returned = kept.filter((entry) => !inFlightSendBubbles.has(entry.request_id));
-  if (returned.length) putIntoComposer(returned.map((entry) => entry.content).join('\n'));
-  writePendingSends(sessionId, kept.filter((entry) => inFlightSendBubbles.has(entry.request_id)));
+  if (kept.length !== entries.length) writePendingSends(sessionId, kept);
+  if (!stored) await recoverPendingSends(sessionId);
+}
+
+// Returns to the composer, in click order, the records that neither this page nor another open tab is delivering.
+async function recoverPendingSends(sessionId) {
+  const candidates = readPendingSends(sessionId).filter((entry) => !inFlightSendBubbles.has(entry.request_id));
+  if (!candidates.length) return;
+
+  const recover = await recoverableSendIds(candidates);
+  if (!recover.size || composerTargetSession().id !== sessionId) return;
+  // A receipt or another render can consume a record while the browser answers the lock query.
+  const current = readPendingSends(sessionId);
+  const returned = current.filter((entry) => recover.has(entry.request_id));
+  if (!returned.length) return;
+  putIntoComposer(returned.map((entry) => entry.content).join('\n'));
+  writePendingSends(sessionId, current.filter((entry) => !recover.has(entry.request_id)));
 }
 
 // Puts text into the composer ahead of its draft; the combined text becomes the draft.
@@ -159,16 +170,20 @@ document.addEventListener('charliebot:client-send-echo', (event) => {
 });
 
 // A session render is where the loaded history exists beside the composer: the reconciliation runs here
-// (sidebar/session-view.js announces it).
+// (sidebar/session-open.js announces it).
 document.addEventListener('charliebot:session-rendered', (event) => {
-  reconcilePendingSends(event.detail.sessionId, event.detail.messages || []);
+  reconcilePendingSends(event.detail.sessionId, event.detail.messages || [], event.detail.stored);
   renderPendingSendNotice(event.detail.sessionId);
 });
+
+// An open's catch-up has ended (sidebar/last-state.js): the replay has delivered what a stored copy lacked, and each
+// replayed receipt has consumed its record (websocket-handlers.js).
+document.addEventListener('charliebot:page-current', (event) => recoverPendingSends(event.detail.sessionId));
 
 // A transcript reset repaints the open session without a session render (sidebar/session-view.js announces it): the
 // sends still in flight are drawn again, as a render draws them.
 document.addEventListener('charliebot:transcript-repainted', (event) => {
-  reconcilePendingSends(event.detail.sessionId, event.detail.messages);
+  reconcilePendingSends(event.detail.sessionId, event.detail.messages, false);
 });
 
 // A row a refused send adds to the list: a system line that For you shows in every session, as it shows the
@@ -216,6 +231,7 @@ async function sendMessage() {
   const requestId = crypto.randomUUID();
   // The record lands before the composer clears: until a proof of receipt, it is the only copy the
   // browser keeps of this text (chat/pending-send.js).
+  const release = content ? holdSendLock(requestId) : undefined;
   if (content) recordPendingSend(target.id, requestId, content);
   reportSendStep('click', requestId, {bound_session: target.id});
 
@@ -239,7 +255,7 @@ async function sendMessage() {
     // Only a send that started the thinking round above ends it on refusal. /compact never starts one.
     if (!accepted) stopThinking();
   };
-  return bindOutgoingMessage(target.id, optimisticMessage, finish);
+  return bindOutgoingMessage(target.id, optimisticMessage, () => finish().finally(release));
 }
 
 // A send or /compact binds to the session the page displays at press. Its bubble shows at once, pending, and the post

@@ -3,17 +3,15 @@ use std::fs::{self, File};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
-use charliebot_core::timefmt;
 use lru::LruCache;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -30,6 +28,9 @@ use crate::event_types::SharedChatEvent;
 use crate::held_run_lists::HeldRunLists;
 use crate::hooks::{EventRenderer, RuntimeEventHooks};
 use crate::layout;
+use crate::listing_corpus_state::{
+  CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, stat_signature,
+};
 use crate::loading_marks::LoadingMarks;
 use crate::lock::lock;
 use crate::metadata::{
@@ -55,8 +56,6 @@ use crate::unsettled_runs::UnsettledRuns;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::WriteFaults;
 use crate::{ControlGuard, StoreError, StoreResult};
-
-pub(crate) const METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Backend lifecycle owner for the account label held by a session.
 pub trait AccountLabelKeeper: Send + Sync {
@@ -156,15 +155,6 @@ pub struct StoreHooks {
   pub sequence_binding_mover: Option<Arc<dyn SequenceBindingMover>>,
 }
 
-#[derive(Clone)]
-pub(crate) struct CachedMetadata {
-  pub(crate) value: Arc<SessionMetadata>,
-  pub(crate) at: Instant,
-  pub(crate) signature: Option<(i64, i64)>,
-  /// Changes only when a cache entry is replaced.
-  pub(crate) identity: Arc<()>,
-}
-
 /// One status corpus in newest-first order, kept while the corpus it sorted still holds.
 pub(crate) struct CachedSortedListing {
   /// The immutable corpus the sorted rows came from.
@@ -241,19 +231,10 @@ pub(crate) struct HistoryWorkCounters {
   pub(crate) checkpoint_parses: AtomicU64,
 }
 
-/// The sessions directory's entry names at the root signature that produced them (`_dir_names_memo`).
-pub(crate) struct DirNames {
-  pub(crate) signature: (i64, i64),
-  pub(crate) names: Arc<Vec<String>>,
-}
-
-/// One status filter's listing and what it was walked at: the listings revision, the time, and the sessions root's
-/// signature.
+/// One status filter's listing and the listings revision it was assembled at.
 pub(crate) struct CachedListing {
   pub(crate) revision: u64,
   pub(crate) generation: u64,
-  pub(crate) at: Instant,
-  pub(crate) root: (i64, i64),
   pub(crate) rows: Arc<Vec<Arc<SessionMetadata>>>,
 }
 
@@ -455,12 +436,12 @@ pub struct Store {
   pub(crate) listings_revision: AtomicU64,
   /// Identifies each status-filtered metadata corpus refresh for search memo invalidation.
   pub(crate) next_listing_generation: AtomicU64,
-  /// The last listing walked for each status filter (see [`Store::load_session_metas`]).
+  /// The last listing assembled for each status filter (see [`Store::load_session_metas`]).
   pub(crate) listings_memo: StdMutex<HashMap<Option<SessionStatus>, CachedListing>>,
   /// The newest-first order of each status filter's last corpus.
   pub(crate) sorted_listings: StdMutex<HashMap<Option<SessionStatus>, CachedSortedListing>>,
-  /// The sessions directory's entry names at the root signature that produced them (`_dir_names_memo`).
-  pub(crate) dir_names_memo: StdMutex<Option<DirNames>>,
+  /// The session list's in-memory corpus and its disk check.
+  pub(crate) listing_corpus: ListingCorpus,
   #[cfg(test)]
   pub(crate) directory_scans: AtomicU64,
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
@@ -553,9 +534,10 @@ pub struct Store {
   /// The identity the next task-tree index build takes, so a reader can tell two builds apart.
   pub(crate) next_tree_index_build_id: AtomicU64,
   pub(crate) task_tree_generation: AtomicU64,
-  /// The store's own handle, set once by [`Store::enable_tree_index_background_refresh`]. While it is set, a read
-  /// that finds the index past its TTL serves the cached snapshot and rebuilds it on a background thread.
-  pub(crate) tree_index_self: OnceLock<Weak<Store>>,
+  /// The store's own handle, set once by [`Store::enable_background_refresh`]. While it is set, a read
+  /// that finds the task-tree index past its TTL or the list's disk check due serves what memory holds and does the
+  /// disk work on a background thread.
+  pub(crate) self_handle: OnceLock<Weak<Store>>,
   /// The single-flight coordinator of the index's cold build, shared by foreground reads and background refreshes.
   pub(crate) tree_index_flight: Arc<TreeIndexFlight>,
   /// The live-log fact scans in flight, by session. A reader of a log that a scan is reading joins that scan.
@@ -625,7 +607,7 @@ impl Store {
       next_listing_generation: AtomicU64::new(1),
       listings_memo: StdMutex::new(HashMap::new()),
       sorted_listings: StdMutex::new(HashMap::new()),
-      dir_names_memo: StdMutex::new(None),
+      listing_corpus: ListingCorpus::default(),
       #[cfg(test)]
       directory_scans: AtomicU64::new(0),
       subtree_roots_cache: StdMutex::new(None),
@@ -691,7 +673,7 @@ impl Store {
       task_tree_index_builds: AtomicU64::new(0),
       next_tree_index_build_id: AtomicU64::new(0),
       task_tree_generation: AtomicU64::new(0),
-      tree_index_self: OnceLock::new(),
+      self_handle: OnceLock::new(),
       tree_index_flight: Arc::new(TreeIndexFlight::new()),
       scan_flights: ScanFlights::default(),
       unbuilt_checkpoints: UnbuiltCheckpointLog::default(),
@@ -858,8 +840,9 @@ impl Store {
   /// Forget the session's cached metadata and activity after an external write or a deletion. The new generation makes
   /// any verdict still being derived for the session stale when it is stored.
   pub(crate) fn invalidate_metadata_cache_entry(&self, session_id: &str) {
-    self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").remove(session_id);
-    self.listings_revision.fetch_add(1, Ordering::AcqRel);
+    self.write_listing_entry(session_id, true, |cache| {
+      cache.remove(session_id);
+    });
     self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
     self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
   }
@@ -886,13 +869,7 @@ impl Store {
     };
     let path = self.metadata_path(session_id);
     #[cfg(test)]
-    {
-      let hook =
-        self.metadata_stat_hook.lock().expect("metadata stat hook mutex is not poisoned").clone();
-      if let Some(hook) = hook {
-        hook(&path);
-      }
-    }
+    self.run_metadata_stat_hook(&path);
     let current_signature = stat_signature(&path);
     let mut cache = self.metadata_cache.lock().expect("metadata cache mutex is not poisoned");
     let Some(current) = cache.get_mut(session_id) else { return Ok(None) };
@@ -908,6 +885,15 @@ impl Store {
     // this eviction proved stale.
     self.listings_revision.fetch_add(1, Ordering::AcqRel);
     Ok(None)
+  }
+
+  #[cfg(test)]
+  pub(crate) fn run_metadata_stat_hook(&self, path: &Path) {
+    let hook =
+      self.metadata_stat_hook.lock().expect("metadata stat hook mutex is not poisoned").clone();
+    if let Some(hook) = hook {
+      hook(path);
+    }
   }
 
   pub(crate) fn fresh_cached_metas_until(
@@ -998,12 +984,13 @@ impl Store {
     let parsed =
       Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
     let signature = stat_signature(&path);
-    self.metadata_cache.lock().expect("metadata cache mutex is not poisoned").insert(
-      meta.id.clone(),
-      CachedMetadata { value: parsed, at: Instant::now(), signature, identity: Arc::new(()) },
-    );
+    self.write_listing_entry(&meta.id, true, |cache| {
+      cache.insert(
+        meta.id.clone(),
+        CachedMetadata { value: parsed, at: Instant::now(), signature, identity: Arc::new(()) },
+      );
+    });
     crate::sidebar_state::mark_sidebar_dirty(&meta.id);
-    self.listings_revision.fetch_add(1, Ordering::AcqRel);
     Ok(())
   }
 
@@ -1450,6 +1437,9 @@ impl Store {
     charliebot_core::cgroup::cleanup_session_cgroup(&base_dir, session_id);
     self.drop_session_runtime_state(session_id);
     self.invalidate_metadata_cache_entry(session_id);
+    self.write_listing_entry(session_id, false, |cache| {
+      cache.remove(session_id);
+    });
     crate::sidebar_state::mark_sidebar_dirty(session_id);
     self.metadata_locks.lock().expect("metadata lock map mutex is not poisoned").remove(session_id);
     tracing::info!(session_id, "session_deleted_permanently");
@@ -1574,14 +1564,6 @@ impl Store {
       })
       .await
   }
-}
-
-fn stat_signature(path: &Path) -> Option<(i64, i64)> {
-  let metadata = fs::metadata(path).ok()?;
-  Some((
-    timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
-    metadata.size() as i64,
-  ))
 }
 
 fn validate_slots(slots: &[MetadataSlot]) -> StoreResult<()> {

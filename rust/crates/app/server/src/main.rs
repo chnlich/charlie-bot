@@ -423,7 +423,7 @@ async fn run(
   // A page read that finds the task-tree index past its TTL rebuilds it on a background thread
   // instead of stalling for the walk over the home. The store needs its own handle for that, so it
   // is installed once the boot's recovery has finished.
-  features.store.enable_tree_index_background_refresh();
+  features.store.enable_background_refresh();
   // The checkpoint refresh folds each session's due tail on a timer, so a boot after long uptime
   // folds a short tail.
   charliebot_store::checkpoint_refresh::spawn(Arc::clone(&features.store))

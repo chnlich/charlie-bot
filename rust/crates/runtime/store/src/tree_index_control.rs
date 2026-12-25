@@ -45,10 +45,10 @@ impl Store {
     let generation = self.task_tree_generation.load(Ordering::Acquire);
     // A retained snapshot applies its marks to a private copy without joining the flight.
     if cached.generation < generation {
-      return self.tree_index_self.get().is_some();
+      return self.self_handle.get().is_some();
     }
     !slot.has_pending_marks()
-      && (self.tree_index_self.get().is_some()
+      && (self.self_handle.get().is_some()
         || cached.built_at.elapsed() < crate::task_tree::TREE_INDEX_TTL
         || crate::tree_index_hold::tree_index_age_held())
   }

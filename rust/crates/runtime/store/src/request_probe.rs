@@ -37,6 +37,20 @@ pub struct RequestProbe {
   // comparable with the request's total.
   /// Reading the session metadata snapshot.
   pub metas_snapshot: Option<Duration>,
+  // The parts of a metadata snapshot read, inside `metas_snapshot`. The directory listing and the stats run on the
+  // request only during the first build after start (or in a store that runs its check inline).
+  /// Assembling the rows from memory, the reads and lock waits below included.
+  pub metas_assembly: Option<Duration>,
+  /// Listing the sessions directory.
+  pub metas_dir_list: Option<Duration>,
+  /// Stat calls on metadata files.
+  pub metas_stat: Option<Duration>,
+  /// Reading metadata files.
+  pub metas_read: Option<Duration>,
+  /// Waiting for the metadata cache's lock.
+  pub metas_cache_lock_wait: Option<Duration>,
+  /// Whether the snapshot came from the memo.
+  pub metas_memo_hit: Option<bool>,
   /// Reading the derived archive ids, which builds or patches the task-tree index and waits for another thread's build.
   pub archived_ids: Option<Duration>,
   /// Reading the sequence and view subtree roots.

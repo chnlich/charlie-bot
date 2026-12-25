@@ -2,21 +2,15 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
-use charliebot_core::timefmt;
 use serde_json::{Map, Value};
 
 use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
-use crate::store::{
-  CachedListing, CachedMetadata, CachedSortedListing, CachedSubtreeRoots, DirNames,
-};
-use crate::{Store, StoreResult};
+use crate::store::{CachedListing, CachedSortedListing, CachedSubtreeRoots};
+use crate::{Store, StoreResult, request_probe};
 
 /// One read-only view of session metadata and the sequence fields derived for its rows.
 #[derive(Clone, Debug)]
@@ -60,9 +54,6 @@ pub struct ArchivedPage {
   /// Group counts over the entire archived listing set.
   pub groups: Vec<(Option<String>, usize)>,
 }
-
-/// How long a memoized listing answers before the next call walks the sessions again (`_LISTINGS_SWEEP_INTERVAL`).
-const LISTINGS_SWEEP_INTERVAL: Duration = Duration::from_secs(10);
 
 /// One filtered listing kept while the sorted corpus and the derived-archive set that shaped it still hold.
 ///
@@ -130,10 +121,9 @@ fn remember_filtered_listing(
 impl Store {
   /// Read all metadata rows, optionally restricted to one stored status.
   ///
-  /// Each filter's result is memoized on the listings revision, the sessions root's
-  /// signature and a [`LISTINGS_SWEEP_INTERVAL`] clock. A metadata write through this store moves the revision, and a
-  /// created or removed session directory moves the root's signature, so both walk again on the next call. The sweep
-  /// bounds an out-of-band edit to the cache entry's expiry plus one interval.
+  /// Each filter's result is memoized on the listings revision. A metadata write through this store moves it, so the
+  /// next call sees the write. An edit by another process arrives through the background check
+  /// ([`crate::listing_corpus`]), which states how late.
   pub fn load_session_metas(
     &self,
     status: Option<SessionStatus>,
@@ -156,145 +146,49 @@ impl Store {
     self.load_session_metas_snapshot_versioned(status)
   }
 
-  /// The metadata corpus the listing memo already holds, when every condition the next read checks still holds.
+  /// The metadata corpus the listing memo already holds, when no write or check has moved it.
   ///
-  /// `None` means the next read would walk the sessions directory and its metadata files. A caller that must not wait
-  /// on a file read then takes the same blocking path that read needs. [`Self::load_session_metas_snapshot_versioned`]
-  /// answers the conditions this checks with the very corpus it returns. So a caller that finds `Some` here reads what
-  /// that call would have returned.
+  /// `None` means the next read would assemble the corpus. [`Self::load_session_metas_snapshot_versioned`] returns this
+  /// very corpus while it holds, so a caller that finds `Some` here reads what that call would have returned. This read
+  /// waits on no file, and starts the disk check when it is due.
   pub fn cached_session_metas_snapshot(&self) -> Option<Arc<Vec<Arc<SessionMetadata>>>> {
-    let signature = stat_signature(&self.cfg.sessions_dir())?;
-    let memo = self.listings_memo.lock().expect("listings memo mutex is not poisoned");
-    let hit = memo.get(&None)?;
-    let fresh = hit.revision == self.listings_revision.load(Ordering::Acquire)
-      && hit.at.elapsed() < LISTINGS_SWEEP_INTERVAL
-      && hit.root == signature;
-    fresh.then(|| Arc::clone(&hit.rows))
+    let rows = {
+      let memo = self.listings_memo.lock().expect("listings memo mutex is not poisoned");
+      let hit = memo.get(&None)?;
+      (hit.revision == self.listings_revision.load(Ordering::Acquire))
+        .then(|| Arc::clone(&hit.rows))?
+    };
+    self.check_listing_in_background().then_some(rows)
   }
 
   /// Read the immutable metadata corpus and its generation without cloning its rows.
   ///
+  /// The corpus comes from memory ([`crate::listing_corpus`]): only the first build after start waits on the disk.
   /// Search holds the same listing snapshot across its query memo and borrows only the matching rows while the
   /// list identity remains current.
   pub fn load_session_metas_snapshot_versioned(
     &self,
     status: Option<SessionStatus>,
   ) -> StoreResult<(Arc<Vec<Arc<SessionMetadata>>>, u64)> {
-    let root = self.cfg.sessions_dir();
-    // The signature is read before the walk, so a directory created during the walk moves it past the memo's.
-    let root_signature = stat_signature(&root);
-    if let Some(signature) = root_signature
-      && let Some(hit) =
-        self.listings_memo.lock().expect("listings memo mutex is not poisoned").get(&status)
-      && hit.revision == self.listings_revision.load(Ordering::Acquire)
-      && hit.at.elapsed() < LISTINGS_SWEEP_INTERVAL
-      && hit.root == signature
-    {
-      return Ok((Arc::clone(&hit.rows), hit.generation));
-    }
+    self.prepare_listing_corpus()?;
     let revision = self.listings_revision.load(Ordering::Acquire);
-    let names = match self.session_dir_names(&root, root_signature)? {
-      Some(names) => names,
-      // No readable root: the walk has nothing to list.
-      None => return Ok((Arc::new(Vec::new()), 0)),
-    };
-    let mut rows = Vec::new();
-    for session_id in names.iter() {
-      // Each row is asked for by name, and its path is built only on a miss: a walk over tens of thousands of cached
-      // sessions then costs one lookup each.
-      let meta = match self.fresh_cached_meta(session_id)? {
-        Some(meta) => Some(meta),
-        None => {
-          let metadata_path = root.join(session_id).join(METADATA_FILE_NAME);
-          let signature = stat_signature(&metadata_path);
-          match self.read_metadata_path(&metadata_path) {
-            Ok(Some(meta)) => {
-              let meta = Arc::new(meta);
-              self
-                .metadata_cache
-                .lock()
-                .expect("metadata cache mutex is not poisoned")
-                .entry(session_id.clone())
-                .or_insert_with(|| CachedMetadata {
-                  value: Arc::clone(&meta),
-                  at: Instant::now(),
-                  signature,
-                  identity: Arc::new(()),
-                });
-              Some(meta)
-            }
-            // A directory without metadata.json drops out silently, as `load_session_metas` skips a missing file.
-            Ok(None) if !metadata_path.exists() => continue,
-            Ok(None) => {
-              tracing::warn!(path = %metadata_path.display(), "session_metadata_empty");
-              continue;
-            }
-            // A malformed file logs at warning level and drops out of the listing, the way
-            // `session_store.load_session_metas` reports `session_load_failed` and skips.
-            Err(error) => {
-              tracing::warn!(session_id = %session_id, error = %error, "session_load_failed");
-              continue;
-            }
-          }
-        }
-      };
-      let Some(meta) = meta else { continue };
-      if status.is_none_or(|status| meta.status == status) {
-        rows.push(Arc::clone(&meta));
-      }
+    let hit = self
+      .listings_memo
+      .lock()
+      .expect("listings memo mutex is not poisoned")
+      .get(&status)
+      .filter(|hit| hit.revision == revision)
+      .map(|hit| (Arc::clone(&hit.rows), hit.generation));
+    // A request reads several filters: it hit only when each of them did.
+    request_probe::note(|probe| *probe.metas_memo_hit.get_or_insert(true) &= hit.is_some());
+    if let Some(hit) = hit {
+      return Ok(hit);
     }
+    let rows = Arc::new(self.assemble_listing(status));
     let generation = self.next_listing_generation.fetch_add(1, Ordering::AcqRel);
-    let rows: Arc<Vec<Arc<SessionMetadata>>> = Arc::new(rows);
-    if let Some(root) = root_signature {
-      let listing =
-        CachedListing { revision, generation, at: Instant::now(), root, rows: Arc::clone(&rows) };
-      self
-        .listings_memo
-        .lock()
-        .expect("listings memo mutex is not poisoned")
-        .insert(status, listing);
-    }
+    let listing = CachedListing { revision, generation, rows: Arc::clone(&rows) };
+    self.listings_memo.lock().expect("listings memo mutex is not poisoned").insert(status, listing);
     Ok((rows, generation))
-  }
-
-  /// The sessions directory's entry names, from the memo when the root signature still matches.
-  ///
-  /// The key is the sessions root's `(mtime_ns, size)` and nothing else. A create or delete moves the signature, so
-  /// an unchanged signature proves the name list unchanged and no time bound is needed. A hit costs one stat instead
-  /// of a scandir plus one `file_type` per entry, which the production copy pays about 6,000 times per listing walk.
-  fn session_dir_names(
-    &self,
-    root: &Path,
-    signature: Option<(i64, i64)>,
-  ) -> StoreResult<Option<Arc<Vec<String>>>> {
-    if let Some(signature) = signature
-      && let Some(memo) =
-        self.dir_names_memo.lock().expect("dir names memo mutex is not poisoned").as_ref()
-      && memo.signature == signature
-    {
-      return Ok(Some(Arc::clone(&memo.names)));
-    }
-    let entries = match fs::read_dir(root) {
-      Ok(entries) => entries,
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-      Err(error) => return Err(crate::path_error(root, error)),
-    };
-    #[cfg(test)]
-    self.directory_scans.fetch_add(1, Ordering::Relaxed);
-    let mut names = Vec::new();
-    for entry in entries {
-      let entry = entry.map_err(|error| crate::path_error(root, error))?;
-      if !entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?.is_dir() {
-        continue;
-      }
-      names.push(entry.file_name().to_string_lossy().into_owned());
-    }
-    let names = Arc::new(names);
-    if let Some(signature) = signature {
-      *self.dir_names_memo.lock().expect("dir names memo mutex is not poisoned") =
-        Some(DirNames { signature, names: Arc::clone(&names) });
-    }
-    Ok(Some(names))
   }
 
   /// List sessions with optional stored-status, star, and sequence ownership filters.
@@ -425,7 +319,7 @@ impl Store {
   ///
   /// The memo key reuses both maps while the cached metadata list remains the same, and rebuilds after a metadata
   /// cache identity or directory membership changes. The corpus is shared with the listing memo rather than copied,
-  /// so a hit costs one stat and two `Arc` clones.
+  /// so a hit costs two `Arc` clones.
   pub fn subtree_roots_shared(&self) -> StoreResult<SharedSubtreeRoots> {
     let (rows, _) = self.load_session_metas_snapshot_versioned(None)?;
     let mut cached =
@@ -662,15 +556,6 @@ impl Store {
   }
 }
 
-fn stat_signature(path: &Path) -> Option<(i64, i64)> {
-  use std::os::unix::fs::MetadataExt;
-  let metadata = fs::metadata(path).ok()?;
-  Some((
-    timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
-    metadata.size() as i64,
-  ))
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -680,6 +565,7 @@ mod tests {
   use serde_json::json;
   use std::sync::Arc;
   use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::time::{Duration, Instant};
 
   struct Labels;
   impl crate::AccountLabelKeeper for Labels {
@@ -836,78 +722,123 @@ mod tests {
     std::fs::write(&path, meta.to_json_string(&store.slots, true)).unwrap();
   }
 
-  /// `load_session_metas`' memo: within the sweep interval a listing answers again until a write through the store or
-  /// a new session directory moves its key.
+  fn names(store: &Store) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = store
+      .load_session_metas(None)
+      .unwrap()
+      .into_iter()
+      .map(|meta| (meta.id, meta.name))
+      .collect();
+    rows.sort();
+    rows
+  }
+
+  fn ids(store: &Store) -> Vec<String> {
+    names(store).into_iter().map(|(id, _)| id).collect()
+  }
+
+  /// Writes through the store reach the next listing; another process's writes wait for the disk check.
   #[tokio::test]
-  async fn a_listing_answers_again_until_a_store_write_or_a_new_session_directory() {
+  async fn a_listing_sees_store_writes_at_once_and_outside_writes_at_the_next_check() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
-    let names = |store: &Store| {
-      let mut rows: Vec<(String, String)> = store
-        .load_session_metas(None)
-        .unwrap()
-        .into_iter()
-        .map(|meta| (meta.id, meta.name))
-        .collect();
-      rows.sort();
-      rows
-    };
-    assert_eq!(
-      names(&store),
-      [("alpha".to_string(), "alpha".to_string()), ("beta".to_string(), "beta".to_string())]
-    );
+    assert_eq!(ids(&store), ["alpha", "beta"]);
+    let (_, generation) = store.load_session_metas_snapshot_versioned(None).unwrap();
 
-    // An out-of-band edit moves no key, so the memoized rows answer even after the entry's cache window.
+    // A check that finds nothing keeps the generation.
+    store.listing_corpus.make_check_due();
+    assert_eq!(store.load_session_metas_snapshot_versioned(None).unwrap().1, generation);
+
+    let mut beta = store.get_session("beta").await.unwrap().unwrap();
+    beta.name = "beta renamed".to_string();
+    store.save_metadata_locked(&mut beta, false).unwrap();
+    assert_eq!(names(&store)[1].1, "beta renamed");
+    assert!(store.delete_session_permanently("beta").await.unwrap());
+    assert_eq!(ids(&store), ["alpha"]);
+
     let edited = SessionMetadata::new("alpha", "alpha renamed", TaskProfile::Manager);
     std::fs::write(store.metadata_path("alpha"), edited.to_json_string(&store.slots, true))
       .unwrap();
     store.metadata_cache.lock().unwrap().get_mut("alpha").unwrap().at =
-      Instant::now() - crate::store::METADATA_CACHE_TTL - Duration::from_secs(1);
-    assert_eq!(names(&store)[0].1, "alpha");
-
-    // A write through the store moves the revision: the walk revalidates the expired entry and reads the edit.
-    let mut beta = store.get_session("beta").await.unwrap().unwrap();
-    beta.group = Some("grouped".to_string());
-    store.save_metadata_locked(&mut beta, false).unwrap();
-    assert_eq!(names(&store)[0].1, "alpha renamed");
-
-    // A new session directory moves the sessions root's signature.
+      Instant::now() - crate::listing_corpus_state::METADATA_CACHE_TTL - Duration::from_secs(1);
     write_metadata(&store, "gamma", SessionStatus::Active, "2025-02-03T00:00:00Z", None);
-    assert_eq!(names(&store).len(), 3);
+    assert_eq!(names(&store), [("alpha".to_string(), "alpha".to_string())]);
+    store.listing_corpus.make_check_due();
+    assert_eq!(
+      names(&store),
+      [
+        ("alpha".to_string(), "alpha renamed".to_string()),
+        ("gamma".to_string(), "gamma".to_string())
+      ]
+    );
+
+    std::fs::remove_dir_all(store.session_dir("gamma")).unwrap();
+    store.listing_corpus.make_check_due();
+    assert_eq!(ids(&store), ["alpha"]);
+
+    // A failed check keeps the list it has.
+    std::fs::rename(store.cfg.sessions_dir(), home.path().join("moved")).unwrap();
+    store.listing_corpus.make_check_due();
+    assert_eq!(ids(&store), ["alpha"]);
   }
 
-  /// The sessions directory's name list is memoized on the root's signature: a write that moves the listings
-  /// revision re-walks the rows but not the directory.
+  /// A check is one flight off the request: while it is stuck, requests answer from memory and start no second one,
+  /// and the writes made during it survive it.
   #[tokio::test]
-  async fn a_listing_walk_re_reads_the_directory_only_after_the_root_signature_moves() {
+  async fn a_stuck_check_runs_alone_blocks_no_request_and_loses_no_write() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(test_store(home.path()));
+    store.enable_background_refresh();
+    write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
+    write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
+    assert_eq!(ids(&store), ["alpha", "beta"]);
+
+    let (entered, check_entered) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    store.listing_corpus.set_hook(move || {
+      entered.send(()).unwrap();
+      released.lock().unwrap().recv_timeout(Duration::from_secs(60)).unwrap();
+    });
+    store.listing_corpus.make_check_due();
+    std::thread::scope(|scope| {
+      let requests = [scope.spawn(|| ids(&store)), scope.spawn(|| ids(&store))];
+      for request in requests {
+        assert_eq!(request.join().unwrap(), ["alpha", "beta"]);
+      }
+    });
+    check_entered.recv_timeout(Duration::from_secs(60)).unwrap();
+
+    // The check has listed the directory: it has seen "beta" and not "gamma".
+    let mut gamma = SessionMetadata::new("gamma", "gamma", TaskProfile::Manager);
+    store.save_metadata_locked(&mut gamma, false).unwrap();
+    assert!(store.delete_session_permanently("beta").await.unwrap());
+    assert_eq!(ids(&store), ["alpha", "gamma"]);
+
+    release.send(()).unwrap();
+    store.listing_corpus.wait_idle();
+    assert_eq!(ids(&store), ["alpha", "gamma"]);
+    assert_eq!(store.listing_corpus.checks.load(Ordering::Relaxed), 2, "one build, one check");
+  }
+
+  /// The directory is listed again only after the root signature moves.
+  #[tokio::test]
+  async fn a_check_re_reads_the_directory_only_after_the_root_signature_moves() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
     store.load_session_metas(None).unwrap();
-    let scans = store.directory_scans.load(Ordering::Relaxed);
-    assert_eq!(scans, 1, "the first listing walks the directory once");
+    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 1);
+    store.listing_corpus.make_check_due();
+    store.load_session_metas(None).unwrap();
+    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 1);
 
-    // A write through the store moves the listings revision, so the next listing re-walks its rows.
-    let mut alpha = store.get_session("alpha").await.unwrap().unwrap();
-    alpha.group = Some("grouped".to_string());
-    store.save_metadata_locked(&mut alpha, false).unwrap();
-    assert_eq!(store.load_session_metas(None).unwrap().len(), 1);
-    assert_eq!(
-      store.directory_scans.load(Ordering::Relaxed),
-      scans,
-      "an unchanged sessions root reuses the memoized name list"
-    );
-
-    // A new session directory moves the root's signature, so the next walk rescans.
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
+    store.listing_corpus.make_check_due();
     assert_eq!(store.load_session_metas(None).unwrap().len(), 2);
-    assert_eq!(
-      store.directory_scans.load(Ordering::Relaxed),
-      scans + 1,
-      "a new directory moves the key"
-    );
+    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 2);
   }
 
   /// A listing's newest-first order is kept while its corpus holds. A write that moves a row must reach the next
@@ -1000,7 +931,7 @@ mod tests {
   }
 
   /// The chat page reads the subtree maps on every request, over a corpus of every stored session. Keying those maps
-  /// on the memoized corpus keeps a warm read to one stat, two `Arc` clones and no per-row copy.
+  /// on the memoized corpus keeps a warm read to two `Arc` clones and no per-row copy.
   #[test]
   fn a_subtree_map_read_borrows_the_memoized_corpus() {
     let home = tempfile::tempdir().unwrap();

@@ -211,7 +211,7 @@ impl Store {
   /// the renewal fails; a failed renewal is logged first. A build that started is discarded when the tree generation
   /// moved while it ran, exactly as a foreground build's result is.
   fn refresh_tree_index_in_background(&self) -> bool {
-    let Some(store) = self.tree_index_self.get().and_then(Weak::upgrade) else { return false };
+    let Some(store) = self.self_handle.get().and_then(Weak::upgrade) else { return false };
     let Some(leader) = self.tree_index_flight.try_begin() else { return true };
     let generation = self.task_tree_generation.load(Ordering::Acquire);
     let spawned = Builder::new().name("task-tree-index-refresh".to_string()).spawn(move || {
@@ -348,7 +348,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let store = Arc::new(make_store(home.path()));
     create_node(&store, "flight-root", None, TaskProfile::Manager).await;
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     store.invalidate_tree_index();
     let builds_before = store.task_tree_index_build_count();
     let hold = hold_leader(&store, || Ok(()));
@@ -556,7 +556,7 @@ mod tests {
     let store = incremental_store(home.path());
     let root = create_node(&store, "retained-root", None, TaskProfile::Manager).await;
     let store = Arc::new(store);
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     let first = store.tree_index().unwrap();
     let builds_before = store.task_tree_index_build_count();
     let added = create_node(&store, "retained-added", None, TaskProfile::Manager).await;
@@ -599,7 +599,7 @@ mod tests {
     let a = create_node(&store, "first-a", None, TaskProfile::Manager).await;
     let b = create_node(&store, "first-b", None, TaskProfile::Manager).await;
     let store = Arc::new(store);
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     let hold = hold_walk(&store);
     let builds_before = store.task_tree_index_build_count();
 
@@ -619,7 +619,7 @@ mod tests {
     let store = incremental_store(home.path());
     let root = create_node(&store, "failed-root", None, TaskProfile::Manager).await;
     let store = Arc::new(store);
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     store.tree_index().unwrap();
     let built_at = store.task_tree_generation.load(Ordering::Acquire);
     let added = create_node(&store, "failed-added", None, TaskProfile::Manager).await;
@@ -670,7 +670,7 @@ mod tests {
     let store = incremental_store(home.path());
     create_node(&store, "runtime-root", None, TaskProfile::Manager).await;
     let store = Arc::new(store);
-    store.enable_tree_index_background_refresh();
+    store.enable_background_refresh();
     store.tree_index().unwrap();
     create_node(&store, "runtime-added", None, TaskProfile::Manager).await;
     store.invalidate_tree_index();

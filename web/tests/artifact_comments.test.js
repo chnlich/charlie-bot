@@ -540,6 +540,18 @@ async function expectTrayPostsTo(body, calls, sessionId, sessionName, postMessag
     postMessage);
 }
 
+test('the side pane keeps the child item target while the parent session is active', async () => {
+  const calls = [];
+  const {body, window} = loadArtifactCommentsScript(PATH_SESSION_PLAN_PATH, true, {
+    hash: '#cbsession=child&cbpanel=1',
+    parent: {planPanel: {currentSessionId: () => 'parent'}},
+    innerWidth: 1400,
+    fetch: sessionFetchStub(calls, 'child', 'Child'),
+  });
+  window.frameElement = {id: 'side-pane-frame'};
+  await expectTrayPostsTo(body, calls, 'child', 'Child', 'the child receives the answer');
+});
+
 test('framed tray POSTs to the live parent session when it differs from the artifact-URL session', async () => {
   const calls = [];
   const pathName = PATH_SESSION_PLAN_PATH;
@@ -1916,7 +1928,9 @@ test('two picks and a comment share one tray and one Send, and that Send posts o
 
     const posts = postsOf(calls);
     assert.deepEqual(posts.map((call) => call.url), ['/api/chat/viewer/message'], 'one message, to the comment target');
-    assert.equal(posts[0].body.content, [
+    const lines = posts[0].body.content.split('\n');
+    assert.match(lines.splice(1, 1)[0], /owner/);
+    assert.deepEqual(lines, [
       '[Artifact comments · ' + PICK_PAGE_PATH + '] (3)',
       '',
       '1. ▸ Q1',
@@ -1927,7 +1941,7 @@ test('two picks and a comment share one tray and one Send, and that Send posts o
       '',
       '3. ▸ "A paragraph the reader comments on."',
       '   ↳ Check this paragraph.',
-    ].join('\n'));
+    ]);
     assert.equal(trayItemsOf(body).length, 0, 'the sent entries leave the list');
     assert.equal(pickButton(fork1, 'keep').disabled, true, 'a sent question holds its answer until a reload');
   });

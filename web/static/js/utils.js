@@ -1,3 +1,26 @@
+function stampViewingSessionFragment(href, sessionId = typeof SESSION_ID === 'undefined' ? null : SESSION_ID) {
+  if (!sessionId) return href;
+  var raw = String(href || '');
+  var hashIdx = raw.indexOf('#');
+  var base = hashIdx === -1 ? raw : raw.slice(0, hashIdx);
+  return base + '#cbsession=' + encodeURIComponent(String(sessionId));
+}
+
+function isArtifactPage(url) {
+  return url.origin === window.location.origin && /^\/absolute_filepath\/.*\/artifacts\/[^/]+\.html$/.test(url.pathname);
+}
+
+function waitingPageLink(href, sessionId) {
+  if (!href || !href.includes('/artifacts/')) return null;
+  let url;
+  try {
+    url = new URL(href, window.location.href);
+  } catch {
+    return null;
+  }
+  return isArtifactPage(url) ? stampViewingSessionFragment(href, sessionId) : null;
+}
+
 // ---------------------------------------------------------------------------
 // The reader's time label
 // ---------------------------------------------------------------------------

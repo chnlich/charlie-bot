@@ -17,7 +17,8 @@
 
   // The link a waiting item opens in a new tab: an http(s) address, absolute or same-site. Anything else — a
   // javascript: or data: address among them — draws no link and opens nothing.
-  function itemHref(link) {
+  function itemHref(item) {
+    const link = waitingPageLink(item.link, item.session_id) || item.link;
     if (typeof link !== 'string' || link === '') return null;
     let url;
     try {
@@ -57,7 +58,7 @@
   function waitingRow(item) {
     const row = el('a', 'trial-item trial-needs');
     row.dataset.sideKey = `waiting:${item.item_id ?? ''}`;
-    const href = itemHref(item.link);
+    const href = itemHref(item);
     if (href) {
       row.href = href;
       row.target = '_blank';
@@ -105,7 +106,7 @@
     return JSON.stringify([
       handed.slice(0, MAX).map((item) => [item.session_id, item.session_name, item.title, !!item.done]),
       handed.length,
-      waiting.slice(0, MAX).map((item) => [item.item_id, item.session_id, item.session_name, item.text, itemHref(item.link)]),
+      waiting.slice(0, MAX).map((item) => [item.item_id, item.session_id, item.session_name, item.text, itemHref(item)]),
       waiting.length,
     ]);
   }

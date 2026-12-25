@@ -446,9 +446,15 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
   assert!(fixture.posted().is_empty(), "a refused reply leaves nothing in the DM");
 
-  let text = "see https://charliebot.example/absolute_filepath/home/u/page.html";
+  let page = "https://charlie.synthetic.test/absolute_filepath/home/u/artifacts/page.html?diff=1";
+  let original = format!("see {page}#old");
+  let text = original.as_str();
   send(&fixture, "s-dm", text, "live", None).await.expect("the DM audience may open the link");
-  assert!(fixture.posted()[0].text.ends_with(&format!("\n{text}")));
+  let stamped = format!("see {page}#cbsession=s-dm");
+  assert!(fixture.posted()[0].text.ends_with(&stamped));
+  assert_eq!(reply_event(&fixture, "s-dm", text)["content"], text);
+  send(&fixture, "s-dm", text, "again", None).await.expect("the thread accepts the link");
+  assert_eq!(fixture.posted()[1].text, stamped);
 }
 
 pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F: DmFixture>() {

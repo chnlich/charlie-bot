@@ -122,13 +122,14 @@
   const CONTEXT_LINK = /(?:https?:\/\/|(?<=^|[\s(])\/)[^\s<>"']*[^\s<>"'.,;:!?)\]]/g;
 
   // The context text, with each link run rendered through safeLink.
-  function appendContextText(parent, text) {
+  function appendContextText(parent, text, sessionId) {
     let cursor = 0;
     for (const match of text.matchAll(CONTEXT_LINK)) {
       if (match.index > cursor) parent.appendChild(textSpan('', text.slice(cursor, match.index)));
       const anchor = document.createElement('a');
       anchor.className = 'break-all text-blue-400 hover:text-blue-300';
-      anchor.href = safeLink(match[0]);
+      const href = safeLink(match[0]);
+      anchor.href = waitingPageLink(href, sessionId) || href;
       anchor.target = '_blank';
       anchor.rel = 'noopener noreferrer';
       anchor.textContent = match[0];
@@ -140,14 +141,14 @@
 
   // An item's context: one fold under the item's line. Own items open with their
   // context shown. Descendant items keep it folded until the operator clicks.
-  function contextFold(context, open) {
+  function contextFold(context, open, sessionId) {
     const block = document.createElement('div');
     block.className = 'mt-1';
     block.dataset.context = 'true';
     const body = document.createElement('div');
     body.className = (open ? '' : 'hidden ') + 'mt-1 whitespace-pre-wrap text-xs text-slate-300';
     body.dataset.contextBody = 'true';
-    appendContextText(body, context);
+    appendContextText(body, context, sessionId);
     const toggle = foldToggle(
       'flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 transition-colors',
       open,
@@ -441,11 +442,12 @@
       ? {sessionId, itemId: item.item_id, since: item.since, answers: [DONE_ANSWER], text: item.text}
       : null;
     const shortcuts = own ? StatusShortcuts.itemButtons(sessionId, item, true) : null;
-    el.appendChild(itemLine(item.text, item, item.link, click, item.answered === true, shortcuts));
+    const href = waitingPageLink(item.link, sessionId) || item.link;
+    el.appendChild(itemLine(item.text, item, href, click, item.answered === true, shortcuts));
     if (own) for (const node of StatusShortcuts.itemAfterLine(sessionId, item)) el.appendChild(node);
     const notice = own ? itemNotice(sessionId, item.item_id) : null;
     if (notice) el.appendChild(notice);
-    if (item.context) el.appendChild(contextFold(item.context, true));
+    if (item.context) el.appendChild(contextFold(item.context, true, sessionId));
     return el;
   }
 
@@ -476,7 +478,9 @@
     const notice = own ? itemNotice(panelSessionId, own.item_id) : null;
     if (notice) el.appendChild(notice);
     if (row.sources.length > 1) el.appendChild(sourcesLine(row.sources));
-    if (row.context) el.appendChild(contextFold(row.context, true));
+    if (row.context) {
+      el.appendChild(contextFold(row.context, true, own ? panelSessionId : row.sources[0].session_id));
+    }
     return el;
   }
 
@@ -496,14 +500,15 @@
     line.appendChild(textSpan('min-w-0', item.text));
     const age = waitedAgeSpan(item);
     if (age) line.appendChild(age);
-    line.appendChild(openLink('/?session=' + encodeURIComponent(sessionId)));
+    const href = waitingPageLink(safeLink(item.link), sessionId);
+    line.appendChild(openLink(href || '/?session=' + encodeURIComponent(sessionId)));
     el.appendChild(line);
     if (item.answered === true) {
       const marked = textSpan('block text-slate-400', DONE_LABEL);
       marked.dataset.childAnswered = 'true';
       el.appendChild(marked);
     }
-    if (item.context) el.appendChild(contextFold(item.context, false));
+    if (item.context) el.appendChild(contextFold(item.context, false, sessionId));
     return el;
   }
 

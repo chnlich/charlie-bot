@@ -126,14 +126,6 @@ function loadHtmlArtifactSavedSize(filePath) {
   return null;
 }
 
-function stampViewingSessionFragment(href) {
-  if (typeof SESSION_ID === 'undefined' || !SESSION_ID) return href;
-  var raw = String(href || '');
-  var hashIdx = raw.indexOf('#');
-  var base = hashIdx === -1 ? raw : raw.slice(0, hashIdx);
-  return base + '#cbsession=' + encodeURIComponent(String(SESSION_ID));
-}
-
 function saveHtmlArtifactSavedSize(filePath, size) {
   var key = htmlArtifactSizeStorageKey(filePath);
   if (!key) return;

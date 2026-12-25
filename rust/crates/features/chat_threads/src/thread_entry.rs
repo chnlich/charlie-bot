@@ -637,8 +637,9 @@ async fn send_reply(
     LinkForm::Slack => chunk_posted,
     LinkForm::Plain => chunk_text,
   };
+  let dm_text = file_links::stamp_pages(text, config.server.public_url.as_deref(), session_id);
   let dm_bodies =
-    session_root::bodies(features, platform, &config, session_id, text, split).await?;
+    session_root::bodies(features, platform, &config, session_id, &dm_text, split).await?;
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
@@ -728,8 +729,13 @@ async fn send_reply(
       &dm_bodies[0],
     )
     .await?;
-  let bodies =
-    if opens_dm || root_posted { dm_bodies } else { split(text, platform.max_post_chars) };
+  let bodies = if opens_dm || root_posted {
+    dm_bodies
+  } else if dm_text != text && adapter.is_operator_dm(&address).await? {
+    split(&dm_text, platform.max_post_chars)
+  } else {
+    split(text, platform.max_post_chars)
+  };
   let post_keys: Vec<String> =
     (1..=bodies.len()).map(|number| format!("{post_request_id}#{number}")).collect();
   let picture_ids = match early_picture_ids {

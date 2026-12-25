@@ -153,12 +153,46 @@ fn a_sigterm_during_a_switch_waits_for_it_and_starts_no_other() {
 
 #[ignore = "integration"]
 #[test]
+fn a_sigterm_to_both_follower_processes_waits_for_the_switch() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("hold", "");
+  let follower = world.start("f", &[]);
+  until("the switch", || world.switches().len() == 1);
+  // As `pkill -f release-follow.sh` does: the worker gets the signal too.
+  follower.terminate_both();
+  thread::sleep(Duration::from_secs(1));
+  fs::remove_file(world.state.join("hold")).expect("release the switch");
+  let (code, last) = follower.end();
+  assert_eq!(code, 0, "{last}");
+  assert!(last.contains("stopped by SIGTERM"), "{last}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_killed_follower_starts_no_release_or_switch() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  // Holds the pass in its server check, past the loop's own stop check.
+  world.set("version_delay_active", "3");
+  let mut follower = world.start("f", &[]);
+  until("the server check", || world.state.join("version_reading").exists());
+  // As a cancelled trigger does to the first process.
+  follower.kill();
+  follower.says("stopped by SIGTERM");
+  assert!(world.calls("release").is_empty());
+  assert!(world.switches().is_empty());
+}
+
+#[ignore = "integration"]
+#[test]
 fn a_second_follower_waits_for_the_first_and_switches_nothing_twice() {
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
   world.set("hold", "");
   let first = world.start("first", &[]);
   until("the switch", || world.switches().len() == 1);
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_POLL_S".into(), "0".into());
   let second = world.start("second", &[]);
   fs::remove_file(world.state.join("hold")).expect("release the switch");
   first.says(PASSED);
@@ -413,13 +447,13 @@ fn a_short_read_failure_keeps_the_target_wait_count() {
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
   world.set("locked", "");
-  world.env.insert(BUDGET.0.to_string(), "5".to_string());
+  world.env.insert(BUDGET.0.to_string(), "8".to_string());
   let began = Instant::now();
   let follower = world.start("f", &[]);
   follower.says("host release lock");
   // gh fails for a stretch shorter than the budget, then recovers: the target's wait count must not restart.
   world.set("gh_down", "");
-  thread::sleep(Duration::from_millis(2500));
+  thread::sleep(Duration::from_secs(4));
   let newer = world.land_green("fix(x): newer", "rust/b.rs");
   fs::remove_file(world.state.join("gh_down")).expect("restore gh");
   let (code, last) = follower.end();
@@ -427,7 +461,7 @@ fn a_short_read_failure_keeps_the_target_wait_count() {
   assert!(last.contains(&newer), "{last}");
   assert_eq!(code, 5, "{last}");
   assert!(
-    elapsed < Duration::from_millis(7200),
+    elapsed < Duration::from_secs(11),
     "the wait restarted after the read failure: {elapsed:?}"
   );
 }
@@ -902,6 +936,25 @@ fn a_slow_version_answer_after_a_refusal_still_counts() {
   follower.says(PASSED);
   follower.terminate();
   assert_eq!(follower.end().0, 0);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_sigterm_ends_the_wait_for_a_slow_old_server() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("refusal_log", DISK_REFUSAL);
+  world.set("version_delay", "40");
+  let follower = world.start("f", &[]);
+  until("the slow read", || world.state.join("version_delay_active").exists());
+  // The 5 s read fails at once on this delay, so the follower now waits in the long one.
+  thread::sleep(Duration::from_secs(2));
+  follower.terminate();
+  let start = Instant::now();
+  let (code, last) = follower.end();
+  assert_eq!(code, 0, "{last}");
+  assert!(last.contains("stopped by SIGTERM"), "{last}");
+  assert!(start.elapsed() < Duration::from_secs(10), "{last}");
 }
 
 #[ignore = "integration"]

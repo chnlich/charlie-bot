@@ -247,6 +247,7 @@ case "$url" in
     if [ -e "$STATE/version_delay_active" ]; then
       delay=$(cat "$STATE/version_delay_active")
       [ "$delay" -le "$timeout" ] || { printf 000; exit 28; }
+      touch "$STATE/version_reading"
       sleep "$delay"
       rm -f "$STATE/version_delay_active"
     fi ;;
@@ -427,6 +428,28 @@ impl Follower {
   pub fn terminate(&self) {
     // The pid is this test's own child, not yet reaped.
     kill(Pid::from_raw(self.child.id().cast_signed()), Signal::SIGTERM).expect("signal the child");
+  }
+
+  pub fn terminate_both(&self) {
+    let id = self.child.id();
+    let children =
+      fs::read_to_string(format!("/proc/{id}/task/{id}/children")).expect("the children");
+    let worker = children
+      .split_whitespace()
+      .find(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/cmdline"))
+          .is_ok_and(|line| line.contains("release-follow.sh"))
+      })
+      .expect("the worker");
+    kill(Pid::from_raw(worker.parse().expect("a pid")), Signal::SIGTERM)
+      .expect("signal the worker");
+    self.terminate();
+  }
+
+  /// Kills the first process alone and reaps it: the script reads a zombie as alive.
+  pub fn kill(&mut self) {
+    self.child.kill().expect("kill the child");
+    self.child.wait().expect("reap the child");
   }
 
   /// Waits for the exit and returns its code and last output line.

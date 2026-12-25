@@ -109,6 +109,33 @@ set -uo pipefail
 umask 077
 export GIT_OPTIONAL_LOCKS=0
 
+# The program is two processes, because bash 5.2 drops a signal whose trap runs while it parses a $(...). The first
+# one holds the pid a trigger watches: it traps the stop signals, runs no substitution after that, and ends with the
+# exit code of the worker. The worker is a second copy of this script in its own session. A stop signal ends the
+# marker, a tail that also ends when the first process dies; the worker stops once the marker is gone. The worker's own
+# trap does nothing: it only keeps a signal sent to both processes (pkill -f) from ending the worker mid-switch.
+if [ -z "${RELEASE_FOLLOW_STOP_MARKER:-}" ]; then
+  for tool in setsid tail; do
+    command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
+  done
+  tail --pid=$$ -s 0.1 -f /dev/null < /dev/null > /dev/null 2>&1 &
+  marker=$!
+  trap 'stopped=1; kill "$marker" 2> /dev/null' TERM INT
+  RELEASE_FOLLOW_STOP_MARKER=$marker setsid "$BASH" "${BASH_SOURCE[0]}" "$@" &
+  worker=$!
+  while :; do
+    stopped=0
+    wait "$worker"
+    rc=$?
+    (( stopped )) || break
+  done
+  kill "$marker" 2> /dev/null
+  exit "$rc"
+fi
+STOP_MARKER=$RELEASE_FOLLOW_STOP_MARKER
+unset RELEASE_FOLLOW_STOP_MARKER
+trap : TERM
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/home-paths.sh"
 # The caller gate of the release entry points.
@@ -142,7 +169,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for tool in git jq curl flock setsid timeout gh ss node df; do
+for tool in git jq curl flock timeout gh ss node df; do
   command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
 done
 git() { timeout -k 5 60 git "$@"; }
@@ -183,9 +210,6 @@ SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_DIRS[@]/#/:(glob)}"
 SHIPPED=("${SHIPPED[@]/%dev\/improve/dev\/improve/**/*.md}")
 SHIPPED=("${SHIPPED[@]/%dev\/cron/dev\/cron/**/*.md}")
 
-term_pending=0
-trap 'term_pending=1' TERM INT
-
 FOLLOW_LOG=""
 if [ "$DRY_RUN" = 0 ]; then
   mkdir -p "$RELEASE_LOG_DIR" || { echo "release-follow: cannot create $RELEASE_LOG_DIR" >&2; exit 2; }
@@ -213,13 +237,13 @@ one_line() { tail -n 3 "$1" | tr '\n' ' '; }
 WORK=""
 trap '[ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
 
-# guarded ARGS...: runs the command in its own session and waits for it to end, so a SIGTERM sent to this program or
-# its process group never stops a release or a switch.
+# guarded ARGS...: runs the command in its own session and waits for it to end.
 guarded() {
   setsid "$@" 9>&- &
   local pid=$! rc=0
   wait "$pid"
   rc=$?
+  # A signal to the worker ends a wait early.
   while kill -0 "$pid" 2> /dev/null; do
     wait "$pid"
     rc=$?
@@ -227,11 +251,17 @@ guarded() {
   return "$rc"
 }
 
-# pause SECONDS: a sleep that a trapped signal ends early.
-pause() { sleep "$1" & wait $!; }
+stop_requested() { ! kill -0 "$STOP_MARKER" 2> /dev/null; }
+
+# pause SECONDS: a sleep that a stop signal ends early.
+pause() {
+  # A zero poll interval skips the wait. GNU timeout would disable the deadline.
+  [[ "$1" =~ ^(0+([.]0*)?|[.]0+)$ ]] && return 0
+  timeout "$1" tail --pid="$STOP_MARKER" -s 0.1 -f /dev/null || :
+}
 
 exit_on_term() {
-  (( term_pending )) || return 0
+  stop_requested || return 0
   finish 0 "stopped by SIGTERM; live $(live_sha)${POST_TARGET:+, post-switch checks of $POST_TARGET not finished}"
 }
 
@@ -245,10 +275,11 @@ live_sha() {
 
 live_helper() { "$RELEASES_DIR/current/charliebot" switch-helper home-helper "$@"; }
 
-# api PATH OUTFILE TIMEOUT_S: GET from the live server with the key; prints the HTTP status.
+# api PATH OUTFILE TIMEOUT_S: GET from the live server with the key; prints the HTTP status. API_EXEC=exec makes a
+# backgrounded call's pid curl's own.
 api() {
-  curl -sS -m "$3" -o "$2" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$WORK/key")") \
-    "http://127.0.0.1:$PORT$1" 2> /dev/null
+  ${API_EXEC:-} curl -sS -m "$3" -o "$2" -w '%{http_code}' \
+    -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$WORK/key")") "http://127.0.0.1:$PORT$1" 2> /dev/null
 }
 
 server_answers() {
@@ -257,10 +288,18 @@ server_answers() {
 
 # A busy disk can delay even the version response. Leave room for a slow request after the usual probe.
 wait_for_old_server() {
-  local deadline=$((SECONDS + 60)) remaining
+  local deadline=$((SECONDS + 60)) remaining probe
   server_answers && return 0
   while (( (remaining = deadline - SECONDS) > 0 )); do
-    server_answers "$remaining" && return 0
+    API_EXEC=exec api /api/internal/version /dev/null "$remaining" > "$WORK/version.code" 9>&- &
+    probe=$!
+    while kill -0 "$probe" 2> /dev/null; do
+      ! stop_requested || kill "$probe" 2> /dev/null
+      exit_on_term
+      pause 0.2
+    done
+    [ "$(cat "$WORK/version.code")" != 200 ] || return 0
+    exit_on_term
     (( SECONDS < deadline )) && pause 1
   done
   return 1
@@ -464,6 +503,8 @@ capture_stage_clear() {
 install_release() {
   local dir out="$WORK/release.out" rc=0
   dir=$(make_checkout "$1") || finish 3 "cannot build a clean checkout of $1"
+  # A pass can be long: a follower told to stop, or whose first process is gone, starts nothing more.
+  exit_on_term
   say "installing release $1"
   in_checkout "$dir" "$RELEASE_TIMEOUT_S" scripts/release.sh "$1" > "$out" 2>&1 || rc=$?
   cat "$out" >> "$FOLLOW_LOG"
@@ -492,6 +533,7 @@ switch_to() {
   local dir out="$WORK/switch.out" rc=0 pending before
   before=$(live_sha)
   dir=$(make_checkout "$1") || finish 3 "cannot build a clean checkout of $1"
+  exit_on_term
   say "switching the live server to $1"
   in_checkout "$dir" "$SWITCH_TIMEOUT_S" scripts/switch-server.sh rust "$1" > "$out" 2>&1 || rc=$?
   cat "$out" >> "$FOLLOW_LOG"

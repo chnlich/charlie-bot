@@ -7,6 +7,9 @@
 //! finish, so their order in the DOM is not the switch's. Each page's inline scripts must also differ between the two
 //! servers, which shows that the switch changed what the server served.
 //!
+//! A task that fires between a pair's two loads puts a `Last:` line on one row only, so each home holds the seeded cron
+//! tasks on a schedule that has no fire during the run (`seed_unfired_tasks`).
+//!
 //! Chrome is driven through the pipe transport of `support::chrome`. The test is `#[ignore = "integration"]`, so the
 //! rust-integration job runs it with CHARLIEBOT_TEST_CHROME_BIN set to the Chrome CI finds. It panics when that variable
 //! or the server binary is missing, and it never skips.
@@ -18,7 +21,9 @@ use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use charliebot_core::config::BackendOption;
 use charliebot_core::instance_zone;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::timefmt;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_mock_home::generate::generate;
@@ -254,6 +259,50 @@ fn first_session(sessions: &Path) -> Session {
   }
 }
 
+/// Writes the default cron files of `home`, then moves each task to 00:00 on the first day of the month six months after
+/// `now`, so no run that starts at `now` reaches a fire. The server leaves an existing cron file as it is. The tasks stay
+/// enabled, so their sidebar rows show the next run. The seed skips a task whose step backend ids the config lacks, so the
+/// config it gets here names the memory curator's two; only their ids are read.
+fn seed_unfired_tasks(home: &Path, repo_root: &Path, now: SystemTime) {
+  let mut cfg = charliebot_core::config::load_config(home, &Default::default())
+    .expect("the empty config loads");
+  for id in ["claude-opus", "claude-fable"] {
+    cfg.backends.options.push(BackendOption {
+      id: id.to_owned(),
+      label: id.to_owned(),
+      prompt_overlay: None,
+      billing: None,
+      model: format!("{id}-model"),
+      backend_type: "synthetic".to_owned(),
+      type_fields: Default::default(),
+      visible: true,
+    });
+  }
+  let repo = RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the checkout is a repo");
+  charliebot_cron::seed::seed_default_cron_tasks(&cfg, &repo, false)
+    .expect("the default cron tasks are seeded");
+  let month: u32 =
+    timefmt::iso_from_system_time(now)[5..7].parse().expect("the instant's month is digits");
+  let schedule = format!("0 0 1 {} *", (month + 5) % 12 + 1);
+  for task in SEEDED_TASKS {
+    let path = cron_file(home, task);
+    let mut body = read_cron_file(&path);
+    body["cron"] = schedule.as_str().into();
+    let text = serde_yaml::to_string(&body).expect("the cron file is YAML");
+    fs::write(&path, text).expect("the cron file is written");
+  }
+}
+
+fn cron_file(home: &Path, task: &str) -> PathBuf {
+  home.join("config.d/cron.d").join(format!("{task}.yaml"))
+}
+
+fn read_cron_file(path: &Path) -> serde_yaml::Value {
+  let text =
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{} is read: {error}", path.display()));
+  serde_yaml::from_str(&text).expect("the cron file is YAML")
+}
+
 /// Starts the server on `root/<mode>`, a home generated with the sessions and the access key this check uses.
 /// `minified_switch` sets USE_MINIFIED_INLINE_JS when given. Returns once the seeded tasks have sessions.
 fn start_server(
@@ -276,6 +325,7 @@ fn start_server(
   .expect("the mock home is generated");
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
+  seed_unfired_tasks(&home, repo_root, SystemTime::now());
   let log = root.join(format!("{mode}-server.log"));
   let env: Vec<(&str, &str)> =
     minified_switch.map(|value| ("USE_MINIFIED_INLINE_JS", value)).into_iter().collect();
@@ -516,6 +566,43 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
       first_difference(&on_view.text, &off_view.text)
     );
     assert_page_shows_its_content(name, &on_view, &session);
+  }
+}
+
+/// Whether the five fields of `cron` match the minute of `instant`, read in UTC. It knows the field forms of the seeded
+/// schedules, `*` and one number, and fails on any other.
+fn fires_at(cron: &str, instant: SystemTime) -> bool {
+  let iso = timefmt::iso_from_system_time(instant);
+  let part = |range: std::ops::Range<usize>| -> u32 {
+    iso[range].parse().expect("the instant's fields are digits")
+  };
+  let fields: Vec<&str> = cron.split_whitespace().collect();
+  let [minute, hour, day, month, weekday] = fields[..] else {
+    panic!("{cron:?} does not have five fields");
+  };
+  assert_eq!(weekday, "*", "{cron:?} restricts the weekday, which this check does not read");
+  [(minute, part(14..16)), (hour, part(11..13)), (day, part(8..10)), (month, part(5..7))]
+    .into_iter()
+    .all(|(field, value)| {
+      field == "*" || field.parse::<u32>().expect("a cron field is * or one number") == value
+    })
+}
+
+/// No seeded task of a test home has a fire time inside a run that starts just before a full hour. The run is taken as
+/// one hour, and it starts a minute early because a first tick also fires what came due in the minute before it.
+#[test]
+fn no_seeded_task_of_a_test_home_fires_during_a_run() {
+  let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+  let home = tempfile::tempdir().expect("a test home");
+  let now = instant_at("2026-06-15T18:59:30Z");
+  seed_unfired_tasks(home.path(), &repo_root, now);
+  for task in SEEDED_TASKS {
+    let body = read_cron_file(&cron_file(home.path(), task));
+    let cron = body["cron"].as_str().expect("the task names its schedule");
+    for minute in 0..=61u64 {
+      let instant = now - Duration::from_secs(60) + Duration::from_secs(60 * minute);
+      assert!(!fires_at(cron, instant), "{task}: {cron:?} fires {minute} minutes into the window");
+    }
   }
 }
 

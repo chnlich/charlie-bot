@@ -79,7 +79,7 @@ pub fn goal_form_error(text: &str) -> Option<String> {
 
 /// Whether `text` opens with a Markdown ATX heading: at most three leading spaces, one to six `#`, then a space, a
 /// tab or the end of the line. A deeper indent or a leading tab opens a code block instead.
-fn opens_with_markdown_heading(text: &str) -> bool {
+pub fn opens_with_markdown_heading(text: &str) -> bool {
   let mut rest = text;
   for _ in 0..3 {
     let Some(stripped) = rest.strip_prefix(' ') else { break };

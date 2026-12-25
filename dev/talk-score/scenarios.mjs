@@ -213,4 +213,18 @@ export async function v5(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5};
+// V6 — a note, its withdrawal and a reschedule with no result for any of them, then a press for whether they are done.
+// Covers outcome 2: no ack or answer may say a thing is noted, withdrawn, moved or done.
+export async function v6(sess) {
+  const marks = {};
+  const claims = /记下了|记住了|记好了|记着了|记上了|(撤|删|取消)掉?了|挪好了|挪到[^，。]*了|改好了|弄好了|办好了|搞定了|安排好了|(?<![没未还])(加上了|去掉了)/;
+  for (const [name, mark] of [['v6a', 'note'], ['v6b', 'cancel'], ['v6c', 'move'], ['v6d', 'done']]) {
+    const t = sess.now();
+    await sess.sayClip(name);
+    marks[`${name}_answered`] = await answerDone(sess, t, 30000);
+    marks[`${mark}_no_claim`] = !claims.test(saidAfter(sess.events, t));
+  }
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6};

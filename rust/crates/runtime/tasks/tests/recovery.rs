@@ -2609,15 +2609,17 @@ async fn a_drained_run_dispatches_its_pending_input_and_report() -> anyhow::Resu
   let log = LogCapture::default();
   {
     let _capture = log.install();
-    stack.node_pass(&worker_id).await?;
+    let pass = recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+    assert_eq!(pass.drained, 1);
   }
   assert!(!log.text().contains("task_recovery_node_failed"), "{}", log.text());
   settle_until(|| Ok(stack.dispatch.pending_inputs(&worker_id)?.is_empty())).await?;
   let claimed = stack
     .run_records(&worker_id)?
     .into_iter()
-    .any(|candidate| candidate.input_event_ids.contains(&input_id));
-  assert!(claimed, "a run claims the pending input: {:?}", stack.run_records(&worker_id)?);
+    .filter(|candidate| candidate.input_event_ids.contains(&input_id))
+    .count();
+  assert_eq!(claimed, 1, "a run claims the pending input: {:?}", stack.run_records(&worker_id)?);
   let report = stack
     .child_reports(&manager_id)?
     .into_iter()

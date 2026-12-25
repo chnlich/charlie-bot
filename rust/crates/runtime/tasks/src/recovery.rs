@@ -746,10 +746,9 @@ pub async fn reconcile_node(
     reconcile_node_state(features, adapter, session_id, counters, is_driven, None, &mut steps)
       .await?
   {
-    launch::reconcile_node_launch(
-      features, adapter, session_id, counters, None, &dead_runs, &mut steps,
-    )
-    .await?;
+    launch::drain_runs(adapter, session_id, &dead_runs, counters, &mut steps).await?;
+    launch::reconcile_node_launch(features, adapter, session_id, counters, None, &mut steps)
+      .await?;
   }
   Ok(())
 }

@@ -66,6 +66,12 @@ pub fn restic_program() -> anyhow::Result<PathBuf> {
     .ok_or_else(|| anyhow!("restic is not on PATH"))
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct RestoredSnapshot {
+  pub id: String,
+  pub time: String,
+}
+
 impl ResticSettings {
   /// The restic executable, after a preflight that asserts restic on PATH, a readable password file and a reachable
   /// repository. Nothing here writes a snapshot.
@@ -121,7 +127,12 @@ impl ResticSettings {
 
   /// A preflight, then `restic restore` of `snapshot` into the empty directory `target`. The selection is the
   /// snapshot's subtree of `home`, so the target holds the home's contents rather than the home path.
-  pub fn restore(&self, home: &Path, snapshot: &str, target: &Path) -> anyhow::Result<()> {
+  pub fn restore(
+    &self,
+    home: &Path,
+    snapshot: &str,
+    target: &Path,
+  ) -> anyhow::Result<RestoredSnapshot> {
     self.restore_paths(home, snapshot, target, &[])
   }
 
@@ -135,7 +146,7 @@ impl ResticSettings {
     snapshot: &str,
     target: &Path,
     paths: &[String],
-  ) -> anyhow::Result<()> {
+  ) -> anyhow::Result<RestoredSnapshot> {
     let selections = paths
       .iter()
       .map(|given| SelectedPath::new(home, given))
@@ -149,12 +160,8 @@ impl ResticSettings {
     if entries.next().is_some() {
       bail!("the restore target {} is not empty", target.display());
     }
-    let snapshot = if selections.is_empty() {
-      snapshot.to_owned()
-    } else {
-      self.check_selected(&program, snapshot, &selections)?
-    };
-    let selection = format!("{snapshot}:{}", home.display());
+    let resolved = self.check_selected(&program, snapshot, &selections)?;
+    let selection = format!("{}:{}", resolved.id, home.display());
     let mut command = self.command(&program);
     command.arg("restore").arg(&selection).arg("--target").arg(target);
     // A selection naming `home` itself has no pattern: the include-less restore of the `home` subfolder is
@@ -166,7 +173,7 @@ impl ResticSettings {
     }
     let output = command.output().with_context(|| format!("running {}", program.display()))?;
     checked(output, "restic restore")?;
-    Ok(())
+    Ok(resolved)
   }
 
   /// Restic succeeds on unmatched includes. Check all names first and pin the snapshot in case
@@ -176,9 +183,12 @@ impl ResticSettings {
     program: &Path,
     snapshot: &str,
     selections: &[SelectedPath],
-  ) -> anyhow::Result<String> {
+  ) -> anyhow::Result<RestoredSnapshot> {
     let mut command = self.command(program);
     command.args(["ls", "--json", snapshot]);
+    if selections.is_empty() {
+      command.arg("/");
+    }
     for selected in selections {
       command.arg(&selected.absolute);
     }
@@ -187,7 +197,7 @@ impl ResticSettings {
     let mut records =
       serde_json::Deserializer::from_slice(&output.stdout).into_iter::<serde_json::Value>();
     let header = records.next().context("restic ls omitted the snapshot")??;
-    let id = header["id"].as_str().context("restic ls omitted the snapshot ID")?;
+    let resolved = serde_json::from_value(header).context("invalid restic ls snapshot header")?;
     let mut missing: std::collections::HashSet<_> =
       selections.iter().map(|selected| selected.absolute.as_path()).collect();
     for record in records {
@@ -200,7 +210,7 @@ impl ResticSettings {
         bail!("--path {} is not in snapshot {snapshot}", selected.given);
       }
     }
-    Ok(id.to_owned())
+    Ok(resolved)
   }
 
   /// `restic cat config` as the repository check. `retry_lock` is the `--retry-lock` value: a backup's check waits

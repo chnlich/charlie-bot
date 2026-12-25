@@ -292,6 +292,7 @@ pub fn build_bootstrap_payload(
   };
   let object = value.as_object_mut().expect("the bootstrap payload is an object");
   object.insert(OLDER_FOR_YOU_FIELD.to_string(), Value::Array(older_for_you));
+  store.insert_mention_names(&meta.id, &mut value, &["messages", OLDER_FOR_YOU_FIELD])?;
   Ok(BootstrapPayload { value, untrimmed_wire_bytes })
 }
 

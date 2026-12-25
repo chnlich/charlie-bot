@@ -1,0 +1,172 @@
+//! The names behind the mentions in a page's thread replies. A posted reply holds `<@id>`, and the message that names
+//! the id can be older than every message the page loads, so the page's answer carries the pairs it needs.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::ErrorKind;
+
+use charliebot_core::event_types::{
+  AGENT_MESSAGE, FROM_SESSION_NAME, NUDGE_OF, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE,
+};
+use charliebot_core::off_worker::off_worker;
+use serde_json::{Map, Value};
+
+use crate::events::{ChatEvent, FileIdentity};
+use crate::for_you::{SYSTEM_ROLE, legacy_thread_reply, platform_label};
+use crate::lock::lock;
+use crate::{Store, StoreResult};
+
+/// The page answer's field: `{"<platform>:<user id>": name}`. An answer whose replies need no name omits it.
+pub const MENTION_NAMES_FIELD: &str = "mention_names";
+
+/// The platform and text of a thread reply row, legacy system lines included.
+fn thread_reply(message: &Value) -> Option<(&str, &str)> {
+  let content = message["content"].as_str()?;
+  match message["role"].as_str()? {
+    THREAD_REPLY_ROLE => Some((message["platform"].as_str()?, content)),
+    SYSTEM_ROLE => legacy_thread_reply(content),
+    _ => None,
+  }
+}
+
+/// The ids that `text` mentions, as `<@id>` or Discord's `<@!id>`.
+fn mentioned_ids(text: &str) -> impl Iterator<Item = &str> {
+  text.split("<@").skip(1).filter_map(|rest| {
+    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    let (id, _) = rest.split_once('>')?;
+    let is_id = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    is_id.then_some(id)
+  })
+}
+
+/// The name an inbound message gives the sender `id`. The stored name falls back to the id, or to the platform's label
+/// on an old summon, and neither is a name.
+fn sender_name(event: &ChatEvent, platform: &str, id: &str) -> Option<String> {
+  if event.get("type").and_then(ChatEvent::as_str) != Some(AGENT_MESSAGE) {
+    return None;
+  }
+  let block = event.get(platform)?;
+  if block.get(NUDGE_OF).is_some()
+    || block.get("sender_user_id").and_then(ChatEvent::as_str) != Some(id)
+  {
+    return None;
+  }
+  let name = event.get(FROM_SESSION_NAME).and_then(ChatEvent::as_str)?;
+  (!name.is_empty() && name != id && name != platform_label(platform)).then(|| name.to_string())
+}
+
+impl Store {
+  /// Add [`MENTION_NAMES_FIELD`] to a page answer, for the mentions that the session's history names in the thread
+  /// replies of its message arrays `fields`.
+  pub fn insert_mention_names(
+    &self,
+    session_id: &str,
+    answer: &mut Value,
+    fields: &[&str],
+  ) -> StoreResult<()> {
+    let mut wanted = BTreeSet::new();
+    for field in fields {
+      for message in answer[*field].as_array().into_iter().flatten() {
+        let Some((platform, text)) = thread_reply(message) else { continue };
+        let Some(platform) = THREAD_PLATFORM_KEYS.iter().find(|key| **key == platform) else {
+          continue;
+        };
+        wanted.extend(mentioned_ids(text).map(|id| (*platform, id.to_string())));
+      }
+    }
+    if wanted.is_empty() {
+      return Ok(());
+    }
+    let mut names = Map::new();
+    off_worker(|| -> StoreResult<()> {
+      for (platform, id) in &wanted {
+        if let Some(name) = self.mention_name(session_id, platform, id)? {
+          names.insert(format!("{platform}:{id}"), Value::String(name));
+        }
+      }
+      Ok(())
+    })?;
+    if !names.is_empty() {
+      answer[MENTION_NAMES_FIELD] = Value::Object(names);
+    }
+    Ok(())
+  }
+
+  /// The newest name the history gives one sender id: the live log, then each archive, newest first. An archive's
+  /// answer is kept under its size, so a mention that no message names reads each archive once.
+  fn mention_name(
+    &self,
+    session_id: &str,
+    platform: &str,
+    id: &str,
+  ) -> StoreResult<Option<String>> {
+    let needle = format!("\"{id}\"");
+    let mut visit = |event: ChatEvent| sender_name(&event, platform, id);
+    let live = self.chat_events_path(session_id);
+    let live_end = FileIdentity::read(&live)?.map_or(0, |identity| identity.size());
+    if let Some(name) =
+      self.visit_lines_containing(&live, live_end, needle.as_bytes(), &mut visit)?
+    {
+      return Ok(Some(name));
+    }
+    for archive in self.archive_paths(session_id)?.iter().rev() {
+      let len = match fs::metadata(archive) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        Err(error) => return Err(crate::path_error(archive, error)),
+      };
+      let key = (archive.clone(), len, format!("{platform}:{id}"));
+      let known = lock(&self.mention_names_memo, "mention names memo mutex").get(&key).cloned();
+      let name = match known {
+        Some(name) => name,
+        None => {
+          let name = self.visit_lines_containing(archive, len, needle.as_bytes(), &mut visit)?;
+          lock(&self.mention_names_memo, "mention names memo mutex").insert(key, name.clone());
+          name
+        }
+      };
+      if name.is_some() {
+        return Ok(name);
+      }
+    }
+    Ok(None)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use charliebot_core::event_types::USER;
+  use serde_json::json;
+
+  use super::*;
+  use crate::hooks::EmptyRuntimeEventHooks;
+  use crate::metadata::{SessionMetadata, TaskProfile};
+  use crate::store::test_support::make_test_store_with_runtime;
+
+  #[tokio::test]
+  async fn a_reply_takes_the_name_from_a_message_the_answer_does_not_hold() {
+    let (_home, store) = make_test_store_with_runtime(Arc::new(EmptyRuntimeEventHooks));
+    let metadata = SessionMetadata::new("mentions", "synthetic", TaskProfile::Manager);
+    let path = store.metadata_path("mentions");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, metadata.to_json_string(&[], true)).unwrap();
+    for event in [
+      json!({"type": AGENT_MESSAGE, "content": "hi", "from_session_name": "Dana Example",
+        "slack": {"sender_user_id": "U1"}}),
+      json!({"type": AGENT_MESSAGE, "content": "old", "from_session_name": "Slack",
+        "slack": {"sender_user_id": "U2"}}),
+      json!({"type": USER, "content": "question"}),
+    ] {
+      store.append_chat_event("mentions", event).await.unwrap();
+    }
+
+    let mut answer = json!({"messages": [
+      {"role": THREAD_REPLY_ROLE, "platform": "slack", "content": "<@U1> <@U2> <@U3>"},
+      {"role": SYSTEM_ROLE, "content": "Posted to Slack: <@U1>"},
+    ]});
+    store.insert_mention_names("mentions", &mut answer, &["messages"]).unwrap();
+    assert_eq!(answer[MENTION_NAMES_FIELD], json!({"slack:U1": "Dana Example"}));
+  }
+}

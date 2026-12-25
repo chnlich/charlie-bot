@@ -75,7 +75,7 @@ pub fn is_summon_row(message: &Value) -> bool {
 /// label, as `Posted to Slack: ...` does.
 pub fn is_legacy_thread_reply(message: &Value) -> bool {
   message["role"].as_str() == Some(SYSTEM_ROLE)
-    && message["content"].as_str().is_some_and(|text| legacy_thread_platform(text).is_some())
+    && message["content"].as_str().is_some_and(|text| legacy_thread_reply(text).is_some())
 }
 
 /// Whether a message is a thread row: a thread reply, a legacy thread reply, or a platform summon.
@@ -106,16 +106,17 @@ pub fn is_switch_notice(message: &Value) -> bool {
 }
 
 /// The label a platform key takes in a legacy line: its key with a capital first letter (`slack` reads `Slack`).
-fn platform_label(key: &str) -> String {
+pub(crate) fn platform_label(key: &str) -> String {
   let mut chars = key.chars();
   chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-/// The platform a legacy thread reply line names, or `None` for any other text.
-fn legacy_thread_platform(text: &str) -> Option<&'static str> {
+/// The platform and text of a legacy thread reply line, or `None` for any other text.
+pub(crate) fn legacy_thread_reply(text: &str) -> Option<(&'static str, &str)> {
   let rest = text.strip_prefix(LEGACY_THREAD_PREFIX)?;
-  let (label, _) = rest.split_once(": ")?;
-  THREAD_PLATFORM_KEYS.iter().copied().find(|key| platform_label(key) == label)
+  let (label, reply) = rest.split_once(": ")?;
+  let platform = THREAD_PLATFORM_KEYS.iter().copied().find(|key| platform_label(key) == label)?;
+  Some((platform, reply))
 }
 
 /// The page's `FOR_YOU_RULE`: the roles the page shows, the error-row test, and the data of the thread rows. The page

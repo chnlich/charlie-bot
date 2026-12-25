@@ -129,6 +129,11 @@ impl TaskExecutionAdapter {
     source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
+    // Both automatic completion and unsuccessful-worker archival require an open task.
+    // A closed task's pending report is recovered separately from its durable close fact.
+    if source == EndSource::Recovered && self.features.store.task_state(session_id)? != "open" {
+      return Ok(());
+    }
     let work_run = self.work_run_of_check(session_id, check_run)?;
     if later_run_follows_in_store(&self.features.store, session_id, &work_run, &[RunKind::Work])? {
       return Ok(());

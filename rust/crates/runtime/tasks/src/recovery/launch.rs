@@ -183,6 +183,7 @@ pub(crate) async fn run(
     nodes = launch_nodes,
     launch_ms,
     launch_step_ms = %launch_step_ms,
+    file_read_scope = "store",
     launch_step_file_reads = %launch_step_file_reads,
     launch_step_file_read_bytes = %launch_step_file_read_bytes,
     replay_served = counters.replay_served,

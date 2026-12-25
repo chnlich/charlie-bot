@@ -51,7 +51,7 @@ pub(crate) fn later_run_claims_report_in_store(
     return Ok(false);
   }
   let later_ids = later.iter().map(|other| other.id.as_str()).collect::<Vec<_>>();
-  let parent_facts = store.load_all_facts(parent_id)?;
+  let parent_facts = store.load_all_facts_view_sync(parent_id)?;
   Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, &later_ids)))
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn run_reported_in_store(
   run: &RunRecord,
 ) -> StoreResult<bool> {
   let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(false) };
-  let parent_facts = store.load_all_facts(parent_id)?;
+  let parent_facts = store.load_all_facts_view_sync(parent_id)?;
   Ok(parent_facts.iter().any(|event| child_report_names_run(event, &meta.id, &[run.id.as_str()])))
 }
 

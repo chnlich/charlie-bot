@@ -4780,6 +4780,10 @@ async fn restart_after_a_later_review_reported_its_failure_sends_no_second_repor
   }
   assert_eq!(child_reports(&stack, &manager.id)?.len(), 1, "the later review's report is recorded");
 
+  let before = stack.store().history_work();
+  replay_pass(&stack, &worker.id, &mut PassCounters::default()).await?;
+  assert_eq!(stack.store().history_work().owned_event_clones, before.owned_event_clones);
+
   stack.boot().await?;
   let reports = child_reports(&stack, &manager.id)?;
   assert_eq!(reports.len(), 1, "the replayed earlier review adds no second report: {reports:?}");
@@ -8552,4 +8556,36 @@ async fn a_boot_recovers_a_run_this_home_launched_as_before() -> anyhow::Result<
 #[ignore = "integration"]
 async fn a_boot_recovers_a_record_without_a_home_stamp_as_before() -> anyhow::Result<()> {
   boot_recovers_as_before(true).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn closed_conditions_checks_leave_parent_history_alone() -> anyhow::Result<()> {
+  let stack = Stack::start("exit 0").await?;
+  let store = stack.store();
+  let parent = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  for name in ["first", "second"] {
+    let child = stack.node(name, Some(&parent.id), TaskProfile::Worker, None).await?;
+    let id = &child.id;
+    stack.register(queued_run(id, "work", RunKind::Work)).await?;
+    stack.record_terminal(id, "work", RunOutcomeKind::Success).await?;
+    stack
+      .register(RunRecord {
+        review_of_run_id: Some("work".into()),
+        ..queued_run(id, "check", RunKind::ConditionsCheck)
+      })
+      .await?;
+    stack.record_terminal(id, "check", RunOutcomeKind::Success).await?;
+    stack.close(id, "auto:work").await?;
+  }
+
+  // The first child would read the parent log and the second would clone its cached events.
+  store.clear_chat_events_cache(&parent.id);
+  let before = store.history_work();
+  let counters = stack.boot().await?;
+  let after = store.history_work();
+  assert_eq!(counters.followups, 4);
+  assert_eq!(after.file_read_bytes, before.file_read_bytes);
+  assert_eq!(after.owned_event_clones, before.owned_event_clones);
+  Ok(())
 }

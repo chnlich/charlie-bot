@@ -62,6 +62,15 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
     log_skipped(owner_id, wt_path, reason);
     return;
   }
+  // A detached HEAD holds no branch. `checkout --detach` would move nothing and still check every file of the worktree,
+  // at each boot's replay of an ended review. `symbolic-ref` reads HEAD alone and exits 1 on a detached one.
+  if let Ok(proc) =
+    git_proc_bytes(wt_path, &["symbolic-ref", "-q", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+      .await
+    && proc.returncode == 1
+  {
+    return;
+  }
   let error =
     match git_proc_bytes(wt_path, &["checkout", "--detach"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
       .await
@@ -103,10 +112,10 @@ mod tests {
     run_git(repo, args)
   }
 
-  /// A repository with one commit whose `git checkout --detach` fails: a `reference-transaction` hook installed
-  /// through `core.hooksPath` under `hooks`, outside the repository, runs the script *hook_body* returns for the
-  /// repository path.
-  fn repo_with_failing_detach(root: &Path, hook_body: impl FnOnce(&Path) -> String) -> PathBuf {
+  /// A repository with one commit and the hook *name*, installed through `core.hooksPath` under `hooks`, outside the
+  /// repository, which runs the script *hook_body* returns for the repository path. A failing `reference-transaction`
+  /// hook fails `git checkout --detach`.
+  fn repo_with_hook(root: &Path, name: &str, hook_body: impl FnOnce(&Path) -> String) -> PathBuf {
     let repo = root.join("repo");
     fs::create_dir(&repo).expect("repository directory is created");
     assert!(git(&repo, &["init", "-q", "-b", "task-hooked"]).status.success());
@@ -117,7 +126,7 @@ mod tests {
     assert!(git(&repo, &["commit", "-q", "-m", "base"]).status.success());
     let hooks = root.join("hooks");
     fs::create_dir(&hooks).expect("hooks directory is created");
-    let hook = hooks.join("reference-transaction");
+    let hook = hooks.join(name);
     fs::write(&hook, format!("#!/bin/sh\n{}\n", hook_body(&repo))).expect("the hook is written");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
     let hooks_path = hooks.display().to_string();
@@ -177,6 +186,27 @@ mod tests {
     assert_eq!(logs.text(), "");
     // A detached HEAD makes `symbolic-ref` fail.
     assert!(!git(repo, &["symbolic-ref", "-q", "HEAD"]).status.success());
+  }
+
+  #[tokio::test]
+  async fn detach_of_an_already_detached_kept_worktree_runs_no_checkout() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let marker = root.path().join("checkout-ran");
+    // The hook runs on every checkout, one that moves nothing included.
+    let repo =
+      repo_with_hook(root.path(), "post-checkout", |_| format!("touch '{}'", marker.display()));
+    assert!(
+      git(&repo, &["-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach"])
+        .status
+        .success()
+    );
+    let logs = LogCapture::default();
+    let _capture = logs.install();
+
+    detach_kept_worktree(&repo, "thread-detached").await;
+
+    assert!(!marker.exists(), "a checkout ran on a detached HEAD");
+    assert_eq!(logs.text(), "");
   }
 
   #[tokio::test]
@@ -246,8 +276,9 @@ mod tests {
     let root = tempfile::tempdir().expect("temporary directory is available");
     // The hook removes the repository while `checkout --detach` runs, the removal another step makes against the
     // server's detach.
-    let repo =
-      repo_with_failing_detach(root.path(), |repo| format!("rm -rf '{}'\nexit 1", repo.display()));
+    let repo = repo_with_hook(root.path(), "reference-transaction", |repo| {
+      format!("rm -rf '{}'\nexit 1", repo.display())
+    });
     let logs = LogCapture::default();
     let _capture = logs.install();
 
@@ -264,7 +295,7 @@ mod tests {
   async fn detach_of_a_kept_worktree_failing_while_it_stays_logs_the_git_error() {
     let root = tempfile::tempdir().expect("temporary directory is available");
     // The hook's own line reaches git's stderr. git's wording for a refused hook differs between versions.
-    let repo = repo_with_failing_detach(root.path(), |_| {
+    let repo = repo_with_hook(root.path(), "reference-transaction", |_| {
       "echo synthetic-hook-refusal >&2\nexit 1".to_string()
     });
     let logs = LogCapture::default();

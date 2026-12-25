@@ -8469,6 +8469,12 @@ async fn a_boot_on_another_home_leaves_the_runs_it_did_not_launch_untouched() ->
   let other_home = other.path().display().to_string();
   restamp_run_home(stack.store(), &manager, LAUNCHED_RUN, Some(&other_home))?;
   restamp_run_home(stack.store(), &worker, FINISHED_RUN, Some(&other_home))?;
+  stack.dispatch.set_executor(None);
+  stack
+    .dispatch
+    .admit_input(&worker, event_types::USER, "unanswered before boot", "user", json!({}))
+    .await?;
+  stack.dispatch.set_executor(Some(stack.adapter.clone()));
   let runs_before = stack.run_records(&worker)?.len();
   let log = LogCapture::default();
   let _guard = log.install();
@@ -8483,6 +8489,7 @@ async fn a_boot_on_another_home_leaves_the_runs_it_did_not_launch_untouched() ->
     "no outcome lands on a copied run"
   );
   assert_eq!(stack.run_records(&worker)?.len(), runs_before, "no review starts for a copied run");
+  assert_eq!(stack.dispatch.pending_inputs(&worker)?.len(), 1);
   let text = log.text();
   let skipped: Vec<&str> =
     text.lines().filter(|line| line.contains("task_recovery_foreign_run")).collect();

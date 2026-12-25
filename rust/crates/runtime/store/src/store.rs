@@ -506,6 +506,7 @@ pub struct Store {
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
   pub(crate) unsettled_runs: UnsettledRuns,
+  pub(crate) foreign_sessions: StdMutex<BTreeSet<String>>,
   /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
   pub(crate) foreign_runs: StdMutex<BTreeSet<(String, String)>>,
   pub(crate) task_tree_activity_calls: AtomicU64,
@@ -655,6 +656,7 @@ impl Store {
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
       unsettled_runs: Default::default(),
+      foreign_sessions: Default::default(),
       foreign_runs: Default::default(),
       task_tree_activity_calls: AtomicU64::new(0),
       tree_page_locks: TreePageLocks::default(),

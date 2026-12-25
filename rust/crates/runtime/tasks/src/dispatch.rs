@@ -535,12 +535,7 @@ impl Dispatcher {
           continue;
         }
         if self.store.skip_foreign_run(session_id, &run)? {
-          decision.insert("launch".to_string(), Value::Bool(false));
-          decision.insert(
-            "reason".to_string(),
-            json!(format!("run {} was launched under another home", run.id)),
-          );
-          return Ok(Value::Object(decision));
+          continue;
         }
         if run.pid.is_some() {
           crate::midturn_delivery::offer(&self.features, &meta, &run, &pending)

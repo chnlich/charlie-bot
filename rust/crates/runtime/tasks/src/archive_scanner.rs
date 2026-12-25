@@ -34,6 +34,8 @@ fn subtree_of(store: &Store, session_id: &str) -> StoreResult<Vec<String>> {
 ///
 /// Deferred archives are expected and logged as `ttl_archive_deferred`; corrupt metadata and store failures stop the
 /// round so the service's log records them.
+///
+/// A session that another home owns (`Store::hold_foreign_session`) is neither closed nor woken.
 pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
   let features = &runtime.features;
   let completion = &runtime.completion;
@@ -54,6 +56,11 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
     };
     let deadline = deadline_after(activity, ttl_minutes)?;
     if UtcDateTime::now() <= deadline {
+      continue;
+    }
+    // The close reports to the parent and the plan wake starts a run, so another home's session gets neither.
+    let runs = features.store.list_run_records_sync(&meta.id)?;
+    if features.store.hold_foreign_session(&meta.id, &runs)? {
       continue;
     }
     let request_id = format!("ttl-archive-{}-{}", meta.id, deadline.to_str());

@@ -1092,6 +1092,30 @@ async fn an_approved_open_plan_holds_the_close_with_one_wake_for_each_deadline()
 }
 
 #[tokio::test]
+async fn a_session_another_home_owns_is_neither_closed_nor_woken() {
+  let h = idle_harness();
+  let planned = h.create_ttl("ttl-copied-plan", hours_ago(3)).await;
+  write_plan(&h, &planned.id, true, false);
+  let idle = h.create_ttl("ttl-copied-idle", hours_ago(3)).await;
+  let other = tempfile::tempdir().unwrap();
+  for session in [&planned.id, &idle.id] {
+    h.finish_run_at(session, "run-1", hours_ago(3)).await;
+    let mut run = h.features.store.read_run_sync(session, "run-1").unwrap().unwrap();
+    run.charliebot_home = Some(other.path().display().to_string());
+    let text = charliebot_store::run_records::run_record_text(&run);
+    fs::write(h.features.store.run_metadata_path(session, "run-1"), text).unwrap();
+  }
+  let h = h.restart();
+  h.dispatcher.set_executor(None);
+
+  assert_eq!(scan(&h).await, 0);
+  for session in [&planned.id, &idle.id] {
+    assert_eq!(h.state(session).await, "open");
+    assert!(pending_ids(&h, session).is_empty());
+  }
+}
+
+#[tokio::test]
 async fn a_plan_beside_another_hold_wakes_nobody() {
   let h = idle_harness();
   let waiting = h.create_ttl("ttl-plan-waiting", hours_ago(2)).await;

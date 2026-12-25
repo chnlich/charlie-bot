@@ -755,7 +755,13 @@ impl charliebot_tasks::dispatch::DispatchExecutor for RecordingLaunch {
           if run.pid.is_some() {
             return Ok(None);
           }
-          (run_id.to_string(), run.input_event_ids)
+          let batch = if run.input_event_ids.is_empty() {
+            let guard = self.features.store.control_lock().await;
+            dispatch.claim_input_batch_locked(&guard, session_id, run_id, None)?
+          } else {
+            run.input_event_ids
+          };
+          (run_id.to_string(), batch)
         }
         None => {
           let guard = self.features.store.control_lock().await;
@@ -828,7 +834,13 @@ fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
 fn recording_dispatch(
   features: &Arc<FeatureContext>,
 ) -> (Arc<charliebot_tasks::dispatch::Dispatcher>, Arc<RecordingLaunch>) {
-  let dispatch = Arc::clone(&tasks_over(features).dispatch);
+  record_launches(features, Arc::clone(&tasks_over(features).dispatch))
+}
+
+fn record_launches(
+  features: &Arc<FeatureContext>,
+  dispatch: Arc<charliebot_tasks::dispatch::Dispatcher>,
+) -> (Arc<charliebot_tasks::dispatch::Dispatcher>, Arc<RecordingLaunch>) {
   let recorder = Arc::new(RecordingLaunch {
     features: Arc::clone(features),
     dispatch: Arc::downgrade(&dispatch),
@@ -961,6 +973,107 @@ async fn a_restart_delivers_a_pending_report_and_a_due_trigger_once() {
       "input {input_id} is launched or queued once across the restart"
     );
   }
+}
+
+#[tokio::test]
+async fn trigger_recovery_reads_only_pending_sessions() -> anyhow::Result<()> {
+  let (_home, features) = feature_context();
+  let store = &features.store;
+  let manager = manager_over(&features);
+  let mut trigger = pending_trigger("watch", SESSION_ID, near_future(3600), Vec::new());
+  trigger.status = TriggerStatus::Fired;
+  manager.save_trigger(&trigger).await?;
+  let source = manager.trigger_path(SESSION_ID, &trigger.id);
+  for index in 0..300 {
+    let id = format!("idle-{index}");
+    let path = manager.trigger_path(&id, &trigger.id);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::hard_link(&source, path)?;
+    std::fs::create_dir_all(store.run_dir(&id, "old"))?;
+    std::fs::write(
+      store.run_metadata_path(&id, "old"),
+      charliebot_store::run_records::run_record_text(&queued_run(&id, "old")),
+    )?;
+  }
+  let before = store.run_record_read_count();
+  manager.recover_pending().await?;
+  assert_eq!(store.run_record_read_count(), before);
+  Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_run_record_holds_back_only_its_own_session() -> anyhow::Result<()> {
+  let (_home, features) = feature_context();
+  let store = &features.store;
+  let manager = manager_over(&features);
+  let ids = ["a", "b", "broken", "c", "d"];
+  for id in ids {
+    manager.save_trigger(&pending_trigger(id, id, near_future(3600), Vec::new())).await?;
+  }
+  std::fs::create_dir_all(store.run_dir("broken", "bad"))?;
+  std::fs::write(store.run_metadata_path("broken", "bad"), "not json")?;
+  assert!(manager.recover_pending().await.is_err());
+  let armed = manager.tasks.lock().unwrap();
+  assert!(ids.iter().all(|id| armed.contains_key(*id) == (*id != "broken")));
+  Ok(())
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+  std::fs::create_dir_all(to)?;
+  for entry in std::fs::read_dir(from)? {
+    let entry = entry?;
+    let target = to.join(entry.file_name());
+    if entry.file_type()?.is_dir() {
+      copy_tree(&entry.path(), &target)?;
+    } else {
+      std::fs::copy(entry.path(), target)?;
+    }
+  }
+  Ok(())
+}
+
+#[tokio::test]
+async fn copied_pending_work_waits_for_a_live_message() -> anyhow::Result<()> {
+  let (_home, original) = feature_context();
+  let (_copy_home, copy) = feature_context();
+  let id = "copied-queue";
+  add_task_node(&original, id).await;
+  let guard = original.store.control_lock().await;
+  original.store.register_run_locked(&guard, id, queued_run(id, "queued"), None).await?;
+  drop(guard);
+  queueing_dispatch(&original)
+    .admit_input(id, event_types::USER, "before boot", "user", json!({}))
+    .await?;
+  let trigger = pending_trigger("copied-watch", id, near_future(3600), Vec::new());
+  let owner = manager_over(&original);
+  owner.save_trigger(&trigger).await?;
+  copy_tree(&original.store.session_dir(id), &copy.store.session_dir(id))?;
+  let tasks = tasks_over(&copy);
+  let (dispatch, launches) = record_launches(&copy, Arc::clone(&tasks.dispatch));
+  charliebot_tasks::recovery::reconcile_task_tree(&copy, &tasks.adapter).await?;
+  assert!(copy.store.read_run_sync(id, "queued")?.unwrap().pid.is_none());
+  let manager = Arc::new(TriggerManager::new(Arc::clone(&copy), Arc::clone(&dispatch)));
+  let path = manager.trigger_path(id, &trigger.id);
+  let before = std::fs::read(&path)?;
+  manager.recover_pending().await?;
+  assert!(manager.tasks.lock().unwrap().is_empty());
+  assert_eq!(std::fs::read(path)?, before);
+  assert_eq!(dispatch.pending_inputs(id)?.len(), 1);
+  assert!(launches.claimed().is_empty());
+  let original_tasks = tasks_over(&original);
+  let (_, original_launches) = record_launches(&original, Arc::clone(&original_tasks.dispatch));
+  charliebot_tasks::recovery::reconcile_task_tree(&original, &original_tasks.adapter).await?;
+  assert!(original.store.read_run_sync(id, "queued")?.unwrap().pid.is_some());
+  assert_eq!(original_launches.claimed().len(), 1);
+  owner.recover_pending().await?;
+  assert!(owner.tasks.lock().unwrap().contains_key(&trigger.id));
+  dispatch.admit_input(id, event_types::USER, "after boot", "user", json!({})).await?;
+  dispatch.dispatch_pending(id).await?;
+  assert_eq!(launches.claimed().len(), 2);
+  manager.recover_pending().await?;
+  assert!(manager.tasks.lock().unwrap().contains_key(&trigger.id));
+  assert!(copy.store.read_run_sync(id, "queued")?.unwrap().pid.is_none());
+  Ok(())
 }
 
 /// A user message that reaches a due trigger's session before the boot walk queues ahead of the

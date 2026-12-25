@@ -18,6 +18,11 @@ Name each owner by person. Keep these internal to the agent team:
 
 Give the reason in one sentence at most. Default to "do" statements. A link carries the detail.
 
+Before asking a colleague to stop, hold, redo or change something, or telling the user a colleague was not told
+or disagreed, read what the user and the colleague last agreed: their chat with replies under each message, the
+user's calendar, and notes of meetings both joined since work began (skill feishu says how). When such a meeting's
+notes cannot be read, ask the user what was agreed rather than say nothing was.
+
 ## Requirement drafts
 
 Stay high level: include the broad goal, what already exists, and the open

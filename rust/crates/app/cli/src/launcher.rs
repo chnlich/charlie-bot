@@ -10,7 +10,7 @@
 //! detached commands.
 
 use std::fs::OpenOptions;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
@@ -25,7 +25,7 @@ use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};
 use nix::errno::Errno;
 use nix::sys::signal::Signal;
-use nix::sys::wait::waitpid;
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, setsid};
 use time::OffsetDateTime;
 
@@ -35,6 +35,10 @@ const REMOTE_HOME: &str = "$HOME";
 /// The bound on one ssh run: a start, a release, or a remote cleanup.
 const SSH_LAUNCH_TIMEOUT_SECONDS: u64 = 30;
 const SSH_LAUNCH_TIMEOUT: Duration = Duration::from_secs(SSH_LAUNCH_TIMEOUT_SECONDS);
+
+/// The bytes read from the end of an ended command's log: far more than the answer shows, so the secret mask sees each
+/// shown value whole.
+const LOG_END_BYTES: u64 = 64 * 1024;
 
 /// The gate script of a local wrapper: one line on stdin releases it, then `exec` runs the payload in `$1`.
 const LOCAL_GATE: &str = "read -r release || exit 1\nexec bash -lc \"$1\"";
@@ -291,6 +295,77 @@ pub fn launch_remote(
   })
 }
 
+/// A released command that has ended: its exit code and the end of its log.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ended {
+  pub exit_code: i32,
+  pub log_end: String,
+}
+
+/// Wait up to `limit` for the released command of `launch` to end; `None` when it still runs then, or when its wrapper
+/// ended without writing the exit file. The wait ends as soon as the command ends.
+pub fn await_end(launch: &Launch, limit: Duration) -> Result<Option<Ended>, LaunchError> {
+  match &launch.host {
+    None => await_local_end(launch, limit).map_err(|error| LaunchError::Io(error.to_string())),
+    Some(host) => await_remote_end(host, launch, limit),
+  }
+}
+
+fn await_local_end(launch: &Launch, limit: Duration) -> io::Result<Option<Ended>> {
+  let started = Instant::now();
+  // The wrapper is this process's child, and it writes the exit file before it ends.
+  while matches!(
+    waitpid(Pid::from_raw(launch.pid), Some(WaitPidFlag::WNOHANG))?,
+    WaitStatus::StillAlive
+  ) {
+    if started.elapsed() >= limit {
+      return Ok(None);
+    }
+    thread::sleep(Duration::from_millis(10));
+  }
+  let code = match std::fs::read_to_string(&launch.exit_file) {
+    Ok(code) => code,
+    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) => return Err(error),
+  };
+  let exit_code = code.trim().parse().map_err(io::Error::other)?;
+  let mut log = std::fs::File::open(&launch.log)?;
+  let length = log.metadata()?.len();
+  log.seek(SeekFrom::Start(length.saturating_sub(LOG_END_BYTES)))?;
+  let mut bytes = Vec::new();
+  log.read_to_end(&mut bytes)?;
+  Ok(Some(Ended { exit_code, log_end: String::from_utf8_lossy(&bytes).into_owned() }))
+}
+
+/// One ssh run that polls for the exit file on `host`, then prints the exit code and the end of the log.
+fn await_remote_end(
+  host: &str,
+  launch: &Launch,
+  limit: Duration,
+) -> Result<Option<Ended>, LaunchError> {
+  let exit_file = shell_word::quoted_if_needed(&launch.exit_file);
+  let log = shell_word::quoted_if_needed(&launch.log);
+  let polls = limit.as_millis() / 100;
+  let script = format!(
+    "for ((i = 0; i < {polls}; i++)); do [ -s {exit_file} ] && break; sleep 0.1; done; \
+     if [ -s {exit_file} ]; then cat {exit_file} && tail -c {LOG_END_BYTES} {log}; fi"
+  );
+  let quoted = shell_word::quoted_if_needed(&script);
+  let argv = remote_argv(host, &["bash", "-c", quoted.as_str()]);
+  let captured = run_bounded(&argv, limit).map_err(|error| LaunchError::Io(error.to_string()))?;
+  if captured.timed_out {
+    return Ok(None);
+  }
+  let captured = check_status(host, captured)?;
+  let Some((code, log_end)) = captured.stdout.split_once('\n') else {
+    return Ok(None);
+  };
+  let exit_code = code.trim().parse().map_err(|_| {
+    LaunchError::Ssh(format!("the exit file on {host} holds no exit code: {code:?}"))
+  })?;
+  Ok(Some(Ended { exit_code, log_end: log_end.to_string() }))
+}
+
 /// Kill the wrapper's process group and remove its launch directory, the one that holds the log. This undoes a start
 /// whose registration did not land or whose release failed: no wrapper keeps running and no directory stays.
 ///
@@ -338,7 +413,7 @@ fn warn_on_cleanup_failure(
 ) -> Result<(), LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
   let argv = remote_argv(host, &[remote_command]);
-  let captured = run_bounded(&argv).map_err(io)?;
+  let captured = run_bounded(&argv, SSH_LAUNCH_TIMEOUT).map_err(io)?;
   if captured.timed_out {
     eprintln!("warning: remote {what} timed out after {}s", SSH_LAUNCH_TIMEOUT.as_secs());
   } else if !captured.status.success()
@@ -357,7 +432,7 @@ fn warn_on_cleanup_failure(
 fn ssh_checked(host: &str, args: &[&str]) -> Result<Captured, LaunchError> {
   let io = |error: io::Error| LaunchError::Io(error.to_string());
   let argv = remote_argv(host, args);
-  let captured = run_bounded(&argv).map_err(io)?;
+  let captured = run_bounded(&argv, SSH_LAUNCH_TIMEOUT).map_err(io)?;
   if captured.timed_out {
     let stderr = captured.stderr.trim();
     return Err(LaunchError::Ssh(format!(
@@ -365,6 +440,10 @@ fn ssh_checked(host: &str, args: &[&str]) -> Result<Captured, LaunchError> {
       SSH_LAUNCH_TIMEOUT.as_secs()
     )));
   }
+  check_status(host, captured)
+}
+
+fn check_status(host: &str, captured: Captured) -> Result<Captured, LaunchError> {
   if !captured.status.success() {
     let stderr = captured.stderr.trim();
     let code =
@@ -382,8 +461,8 @@ struct Captured {
   stderr: String,
 }
 
-/// Run `argv` with stdout and stderr captured, and kill it once it has run for `SSH_LAUNCH_TIMEOUT`.
-fn run_bounded(argv: &[String]) -> io::Result<Captured> {
+/// Run `argv` with stdout and stderr captured, and kill it once it has run for `limit`.
+fn run_bounded(argv: &[String], limit: Duration) -> io::Result<Captured> {
   let mut child = Command::new(&argv[0])
     .args(&argv[1..])
     .stdout(Stdio::piped())
@@ -396,7 +475,7 @@ fn run_bounded(argv: &[String]) -> io::Result<Captured> {
     if let Some(status) = child.try_wait()? {
       break (status, false);
     }
-    if started.elapsed() >= SSH_LAUNCH_TIMEOUT {
+    if started.elapsed() >= limit {
       child.kill()?;
       break (child.wait()?, true);
     }
@@ -471,6 +550,33 @@ mod tests {
     .expect("the wrapper starts");
     held.release().expect("the release runs");
     held.launch
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn await_end_answers_at_the_commands_end_and_gives_up_at_the_limit() {
+    // Plain children in place of launched wrappers: a wrapper's login shell alone takes most of the unit-test budget.
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let spawn = |script: &str| {
+      let child = Command::new("/bin/sh").args(["-c", script]).current_dir(dir.path()).spawn();
+      let child = child.expect("the child starts");
+      let launch = Launch {
+        pid: i32::try_from(child.id()).expect("a PID"),
+        pid_start: String::new(),
+        host: None,
+        log: dir.path().join("log").display().to_string(),
+        exit_file: dir.path().join("exit").display().to_string(),
+      };
+      (child, launch)
+    };
+    let (mut ended_child, ended) = spawn("echo gone > log; echo 3 > exit");
+    let answer = await_end(&ended, Duration::from_secs(5)).expect("the wait runs").expect("ended");
+    assert_eq!(answer, Ended { exit_code: 3, log_end: "gone\n".to_string() });
+    ended_child.wait().expect_err("await_end has reaped the child");
+    let (mut running_child, running) = spawn("exec sleep 5");
+    assert_eq!(await_end(&running, Duration::from_millis(20)), Ok(None));
+    running_child.kill().expect("the child is killed");
+    running_child.wait().expect("the child is reaped");
   }
 
   #[test]

@@ -13,6 +13,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::base_url;
@@ -25,6 +26,7 @@ use charliebot_compat::host_auth_page::LOGIN_ROW_PREFIX;
 use charliebot_core::config;
 use charliebot_core::int_text;
 use charliebot_core::proc_identity::PID_START_FIELD;
+use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::text_repr;
 use charliebot_core::timefmt;
 use charliebot_store::trigger_files::{
@@ -47,6 +49,13 @@ const ENDPOINT: &str = triggers::SCHEDULE_TRIGGER_PATH;
 
 /// Exit code for a refused or unverified registration: the usage-error code, as the 422 mapping uses.
 const EXIT_VERIFY_REJECTED: i32 = 2;
+
+/// How long a `--cmd` registration waits for a command that ends at once.
+const EARLY_END_WAIT: Duration = Duration::from_secs(5);
+
+/// The most log lines and bytes that the answer shows for an ended command.
+const TAIL_MAX_LINES: usize = 20;
+const TAIL_MAX_BYTES: usize = 2_000;
 
 /// Exit code when the `--cmd` start over ssh failed or the remote PID did not parse.
 const EXIT_SSH_FAILED: i32 = 3;
@@ -308,6 +317,9 @@ const CMD_LONG_HELP: &str = "\
 Start CMD detached and watch the started process. The server accepts the registration before CMD runs, so a refused
 registration starts nothing. Mutually exclusive with --watch.
 
+The answer comes when CMD ends, or after 5 seconds. A CMD that has ended by then adds exit_code and log_tail to it; the
+registration stays, so the wake still comes.
+
 The contract for CMD: CMD may outlive the run that registers it. Once that run has ended, the server refuses a CharlieBot
 API call that CMD makes with the run token, with `run token does not reference an active run`. So CMD writes its result
 to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call.
@@ -517,8 +529,44 @@ fn start_and_register(
   for (key, value) in record {
     output.insert(key, value);
   }
+  report_early_end(&launch, &mut output);
   json_out::print_result(&Value::Object(output));
   Ok(())
+}
+
+/// Add `exit_code` and `log_tail` to the answer when the command has ended within [`EARLY_END_WAIT`]. The registration
+/// stands, so a wait or read that fails is a warning and the answer goes without them.
+fn report_early_end(launch: &Launch, output: &mut Map<String, Value>) {
+  let ended = match launcher::await_end(launch, EARLY_END_WAIT) {
+    Ok(Some(ended)) => ended,
+    Ok(None) => return,
+    Err(LaunchError::Ssh(error) | LaunchError::Io(error)) => {
+      eprintln!("warning: could not check whether the command has ended: {error}");
+      return;
+    }
+  };
+  output.insert("exit_code".to_string(), json!(ended.exit_code));
+  // The log goes out only under the mask: without it the answer names the exit code alone.
+  let mask = charliebot_core::home::charliebot_home_dir()
+    .map_err(|error| error.to_string())
+    .and_then(|home| SecretMask::load(&home).map_err(|error| error.to_string()));
+  match mask {
+    Ok(mask) => {
+      let masked = mask.mask_str(&ended.log_end).unwrap_or(ended.log_end);
+      output.insert("log_tail".to_string(), json!(tail_lines(&masked)));
+    }
+    Err(error) => eprintln!("warning: the log is not shown: {error}"),
+  }
+}
+
+/// The last lines of `text`: at most [`TAIL_MAX_LINES`] and [`TAIL_MAX_BYTES`], newlines counted.
+fn tail_lines(text: &str) -> Vec<&str> {
+  let mut start = text.len().saturating_sub(TAIL_MAX_BYTES);
+  while !text.is_char_boundary(start) {
+    start += 1;
+  }
+  let lines: Vec<&str> = text[start..].lines().collect();
+  lines[lines.len().saturating_sub(TAIL_MAX_LINES)..].to_vec()
 }
 
 /// `session trigger cancel TRIGGER_ID`: the server cancels the trigger if it is pending in the caller's own session.

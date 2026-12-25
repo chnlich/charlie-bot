@@ -22,6 +22,7 @@ use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::RUN_BINARY;
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
+use super::exit_notes::{EXIT_NOTES_ENV, ExitNotes};
 use super::guard::{CgroupGuardHost, GuardHost};
 use super::masked_output::run_masked;
 
@@ -93,7 +94,8 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
       )),
     });
   }
-  let status = match run_in_call(&spec.command, &call_dir, &spec.mask) {
+  let mut notes = ExitNotes::open(&id).ok();
+  let status = match run_in_call(&spec.command, &call_dir, &spec.mask, notes.as_ref()) {
     Ok(status) => status,
     Err(error) => {
       finish_idle(&unit, &call_dir)?;
@@ -108,7 +110,15 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
     return Ok(DEADLINE_EXIT_CODE);
   }
   finish_idle(&unit, &call_dir)?;
-  Ok(exit_code(status))
+  let code = exit_code(status);
+  if code == 0
+    && let Some(notes) = notes.as_mut()
+    && let Ok(Some(line)) = notes.line()
+  {
+    // The leading newline keeps the line apart from output that did not end with one.
+    eprintln!("\n{line}");
+  }
+  Ok(code)
 }
 
 /// Return the call identifier in a call cgroup directory name.
@@ -206,11 +216,21 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
 }
 
 /// Run `command` as `bash -c` with the child moved into the call cgroup before its exec.
-fn run_in_call(command: &str, call_dir: &Path, mask: &SecretMask) -> io::Result<ExitStatus> {
+fn run_in_call(
+  command: &str,
+  call_dir: &Path,
+  mask: &SecretMask,
+  notes: Option<&ExitNotes>,
+) -> io::Result<ExitStatus> {
   let procs = CString::new(call_dir.join(PROCS_FILE_NAME).as_os_str().as_bytes())
     .map_err(|error| io::Error::other(format!("call cgroup path has a NUL byte: {error}")))?;
   let mut child = Command::new("/bin/bash");
   child.arg("-c").arg(command);
+  if let Some(notes) = notes {
+    child.env(EXIT_NOTES_ENV, notes.env_value());
+  } else {
+    child.env_remove(EXIT_NOTES_ENV);
+  }
   // SAFETY: the closure runs after fork and before exec, and calls only open, write and close on a path that was
   // prepared before the fork.
   unsafe {

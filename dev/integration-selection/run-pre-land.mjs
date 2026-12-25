@@ -13,7 +13,8 @@
 // The base round runs in a `git archive` of the merge base. --base-tree names the directory that holds it: a fixed
 // path keeps the remote build tree warm between runs (makeBaseTree); without it, a temporary directory is made and
 // removed.
-// Exit: 0 passed, empty or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
+// A round that has to wait for a build slot is stopped and the run ends not_ready, which leaves the slots to landings.
+// Exit: 0 passed, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
@@ -30,14 +31,18 @@ const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(selectorDirectory, '../..');
 const STRUCTURE_BINARY_ID = 'charliebot-structure::structure';
 const RERUN_CAP_SECS = 120;
+// The line remote-exec.pl prints when a run waits for a build slot. Only the whole line counts: the output of a test
+// that quotes it is indented or prefixed.
+const SLOT_WAIT_LINE = 'remote-exec: waiting for a build slot';
 const EXIT_CODES = {
-  passed: 0, empty: 0, failed_flaky_or_base_red: 0, failed_real: 1, timed_out: 124, error: 2,
+  passed: 0, empty: 0, not_ready: 0, failed_flaky_or_base_red: 0, failed_real: 1, timed_out: 124, error: 2,
 };
 
 const rustKey = (test) => `${test.binary} ${test.name}`;
 const nodeKey = (test) => `${test.file} > ${test.name}`;
 
 class TimedOut extends Error {}
+class Yielded extends Error {}
 
 // Replaces an all() Rust selection with the directly touched crates and the binary_id entries the diff matches, and
 // returns that narrow filter. The structure binary is left to dev/check-pre-land.sh.
@@ -83,6 +88,7 @@ export async function classify(plan, record, runRound, remainingSecs) {
     if (timeoutSecs <= 0) throw new TimedOut();
     const result = await runRound({ ...request, timeoutSecs }, tree);
     if (result.timedOut) throw new TimedOut();
+    if (result.yielded) throw new Yielded();
     if (result.error !== undefined) throw new Error(result.error);
     return result;
   };
@@ -134,6 +140,9 @@ export async function runPreLand(options, { prepare, runRound, now = Date.now })
   } catch (error) {
     if (error instanceof TimedOut) {
       record.outcome = 'timed_out';
+    } else if (error instanceof Yielded) {
+      record.outcome = 'not_ready';
+      process.stderr.write('run-pre-land: every build slot is busy; yielded\n');
     } else {
       process.stderr.write(`run-pre-land: ${error.stack}\n`);
     }
@@ -208,13 +217,24 @@ export function makeBaseTree(baseSha, fixedPath, run = capture) {
 }
 
 // One round as a child process. The grace beyond the round's own limit covers the sync; past it the child is
-// stopped, and run.sh passes the signal on to the build host.
-function spawnRound(command, args, cwd, timeoutSecs) {
+// stopped, and run.sh passes the signal on to the build host. A wait for a build slot stops it the same way.
+export function spawnRound(command, args, cwd, timeoutSecs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let expired = false;
+    let yielded = false;
+    let partialLine = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => {
+      process.stderr.write(chunk);
+      const lines = `${partialLine}${chunk}`.split('\n');
+      partialLine = lines.pop();
+      if (!yielded && lines.includes(SLOT_WAIT_LINE)) {
+        yielded = true;
+        child.kill('SIGTERM');
+      }
+    });
     const timer = setTimeout(() => {
       expired = true;
       child.kill('SIGTERM');
@@ -223,7 +243,8 @@ function spawnRound(command, args, cwd, timeoutSecs) {
     child.on('close', (code) => {
       clearTimeout(timer);
       const line = stdout.split('\n').find((candidate) => candidate.startsWith(RESULT_MARKER));
-      if (expired) resolve({ timedOut: true });
+      if (yielded) resolve({ yielded: true });
+      else if (expired) resolve({ timedOut: true });
       else if (line === undefined) reject(new Error(`${command} exited ${code} with no result`));
       else resolve(JSON.parse(line.slice(RESULT_MARKER.length)));
     });

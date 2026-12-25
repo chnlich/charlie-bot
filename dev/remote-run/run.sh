@@ -198,6 +198,10 @@ handle_signal() {
       printf 'run.sh: ssh guard stopped after signal (status %s)\n' "$wait_status" >&2
     fi
     REMOTE_RUN_SSH_PID=''
+    if ! remote_run_capture "$(remote_run_stop_command "$base/tree-locks/$tree_name.lock")"; then
+      printf 'run.sh: the command may still run on build host %s and hold tree %s\n' \
+        "$REMOTE_RUN_HOST" "$tree_name" >&2
+    fi
   fi
   exit "$status"
 }
@@ -423,6 +427,8 @@ fi
 remote_root="~/$REMOTE_RUN_REMOTE_BASE/trees/$tree_name"
 relative_dir=$REMOTE_RUN_RELATIVE_DIR
 shift
+# Names this run's processes on the build host, for the stop of a signalled run.
+REMOTE_RUN_ID=$$.$EPOCHSECONDS.$RANDOM$RANDOM
 payload=$(remote_run_remote_payload "$remote_root" "$relative_dir" "$python_version" "$command_name" "$@")
 remote_command=$(remote_run_remote_command "$payload" "$base/trees/$tree_name")
 # ssh-guard runs as this shell's direct child. Backgrounding the stream would make a subshell the

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import reporter, { countMatches, filterPackages, namePatterns, parseNextestFailures } from './pre-land-legs.mjs';
-import { makeBaseTree, planRounds, runPreLand } from './run-pre-land.mjs';
+import { makeBaseTree, planRounds, runPreLand, spawnRound } from './run-pre-land.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
 const round = (rustFailures = [], extra = {}) => ({ rustFailures, nodeFailures: [], rustFilter: 'f', ...extra });
@@ -56,6 +56,16 @@ test('a failure twice on head that passes on base blocks', async () => {
 test('a timed out round stops the landing', async () => {
   const late = await run([round([], { timedOut: true })]);
   assert.deepEqual([late.record.outcome, late.exitCode], ['timed_out', 124]);
+});
+
+test('a wait for a build slot stops the round and ends not_ready', async () => {
+  const script = "echo 'remote-exec: waiting for a build slot' >&2; exec sleep 30";
+  const done = await runPreLand({ timeoutSecs: 300 }, {
+    prepare: async () => ({ plan: { rustFilter: 'f', narrowFilter: '', nodeFiles: [], narrowedReason: null },
+      headSha: 'h', baseSha: 'b' }),
+    runRound: () => spawnRound('sh', ['-c', script], tmpdir(), 30),
+  });
+  assert.deepEqual([done.record.outcome, done.exitCode], ['not_ready', 0]);
 });
 
 test('all() narrows to the touched crates and the mapped binaries', () => {

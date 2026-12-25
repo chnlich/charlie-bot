@@ -22,7 +22,7 @@ use crate::event_origin;
 use crate::event_types::ChatEvent;
 use crate::input_receipts::master_done_input_event_ids;
 use crate::metadata::UtcDateTime;
-use crate::run_records::{RunKind, RunRecord, run_not_found_in_task_text};
+use crate::run_records::{RunKind, RunRecord};
 use crate::{CompactValue, Store, StoreError, StoreResult};
 
 /// One input a turn received, with the moment it was received.
@@ -223,10 +223,9 @@ pub fn running_receipt_history(
 
 /// The input ids that the session's finished manager turns received. Each `master_done` contributes its input ids,
 /// united with the receipts of the run it names. Each `run_finished` of a finished manager turn contributes its input
-/// ids, united with the input ids on the run record. Either event written without a run id contributes its recorded
-/// input ids alone, and a `run_finished` of another run kind contributes nothing. An event copied from another session
-/// is judged by the run record of the session that wrote it (`event_origin`). `events` is the session's log or a suffix
-/// of it.
+/// ids, united with the input ids on the run record. If either event lacks a run id or the writing session lacks the run
+/// record, only the event's recorded input ids count. A `run_finished` with a known non-manager run contributes
+/// nothing. For copied events, `event_origin` finds the writing session. `events` is the session's log or a suffix of it.
 pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
   store: &Store,
   session_id: &str,
@@ -234,7 +233,8 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
 ) -> StoreResult<HashSet<String>> {
   let own_runs: HashMap<String, RunRecord> =
     store.list_run_records_sync(session_id)?.into_iter().map(|run| (run.id.clone(), run)).collect();
-  let mut copied_runs: HashMap<&str, RunRecord> = HashMap::new();
+  let mut copied_runs = HashMap::new();
+  let mut missing = HashSet::new();
   let mut received = HashSet::new();
   for (event, writer) in events.iter().zip(event_origin::writers(session_id, events)?) {
     let event: &ChatEvent = event.borrow();
@@ -249,14 +249,18 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
       continue;
     };
     let run = if writer == session_id {
-      own_runs
-        .get(run_id)
-        .ok_or_else(|| StoreError::not_found(run_not_found_in_task_text(run_id, session_id)))?
+      own_runs.get(run_id)
     } else {
-      match copied_runs.entry(run_id) {
+      let record = match copied_runs.entry((writer, run_id)) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => entry.insert(event_origin::copied_run(store, writer, run_id)?),
-      }
+      };
+      record.as_ref()
+    };
+    let Some(run) = run else {
+      missing.insert((writer, run_id));
+      received.extend(master_done_input_event_ids(event));
+      continue;
     };
     if kind == Some(MASTER_DONE) {
       received.extend(master_done_input_event_ids(event));
@@ -265,6 +269,14 @@ pub fn received_by_finished_turns<E: Borrow<ChatEvent>>(
       received.extend(master_done_input_event_ids(event));
       received.extend(run.input_event_ids.iter().cloned());
     }
+  }
+  if !missing.is_empty() {
+    tracing::warn!(
+      target: STORE_LOG_TARGET,
+      session_id,
+      missing_runs = missing.len(),
+      "using finished events' input ids for runs without records"
+    );
   }
   Ok(received)
 }
@@ -548,14 +560,34 @@ mod tests {
   }
 
   #[test]
-  fn a_run_finished_naming_a_missing_run_fails_not_found() {
+  fn run_finished_with_a_missing_record_keeps_its_inputs() {
     let (_home, store) = crate::store::test_support::make_test_store();
-    let events =
-      [event(json!({"type": RUN_FINISHED, "run_id": "missing-run", "outcome": "failed"}))];
+    let events = [event(json!({
+      "type": RUN_FINISHED, "run_id": "lost", "input_event_ids": ["input"]
+    }))];
 
-    let error = received_by_finished_turns(&store, "session", &events).unwrap_err();
+    let received = received_by_finished_turns(&store, "session", &events).unwrap();
+    assert_eq!(received, HashSet::from(["input".to_string()]));
+  }
 
-    assert_eq!(error.status_code(), Some(404));
-    assert_eq!(error.to_string(), "run missing-run not found in task session");
+  #[test]
+  fn master_done_with_a_missing_record_keeps_its_inputs() {
+    let (_home, store) = crate::store::test_support::make_test_store();
+    let events = [event(json!({
+      "type": MASTER_DONE, "run_id": "lost", "input_event_ids": ["input"]
+    }))];
+
+    let received = received_by_finished_turns(&store, "session", &events).unwrap();
+    assert_eq!(received, HashSet::from(["input".to_string()]));
+  }
+
+  #[test]
+  fn a_malformed_record_is_not_a_missing_record() {
+    let (_home, store) = crate::store::test_support::make_test_store();
+    write_run(&store, "session", json!({"id": "bad"}));
+    std::fs::write(store.run_metadata_path("session", "bad"), "{").unwrap();
+    let events = [event(json!({"type": RUN_FINISHED, "run_id": "bad"}))];
+
+    assert!(received_by_finished_turns(&store, "session", &events).is_err());
   }
 }

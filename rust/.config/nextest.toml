@@ -26,6 +26,10 @@ test-group = 'headless-renderer'
 # JUnit report covers every test; the report carries each test's wall-clock time for the unit-test time check.
 [profile.ci]
 fail-fast = false
+# A test still running after 8 periods (440 s) is killed with its process group and fails, so a hung test cannot hold
+# the job to its limit. 440 s is twice the longest test of 16 green main runs (218.5 s, a large-log reply test).
+# The structure and integration profiles inherit this.
+slow-timeout = { period = "55s", terminate-after = 8 }
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -96,6 +100,8 @@ path = "junit.xml"
 inherits = "integration"
 # Improve rounds can use every CPU on the build host.
 test-threads = "num-cpus"
+# A round keeps nextest's default: a slow test is reported and never killed.
+slow-timeout = { period = "60s" }
 default-filter = '''
 binary_id(=charliebot-script-tests::improve_remote) and not (
   test(=a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip) or

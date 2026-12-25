@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import reporter, { buildScope, filterScope, namePatterns, parseNextestFailures,
+import reporter, { buildScope, filterScope, namePatterns, nodeConcurrency, parseNextestFailures, runInOrder,
   rustScope } from './pre-land-legs.mjs';
 import { makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
 
@@ -189,4 +189,27 @@ test('a failed subtest is run again together with its parents', async () => {
   const failures = [];
   for await (const line of reporter(events)) failures.push(JSON.parse(line));
   assert.deepEqual(namePatterns(failures), ['--test-name-pattern=^parent$', '--test-name-pattern=^leaf \\(1\\)$']);
+});
+
+test('the node leg stays within its concurrency bound on any host', () => {
+  assert.ok(nodeConcurrency(64) <= 6);
+  assert.ok(nodeConcurrency(1) >= 1);
+});
+
+test('the legs do not overlap, a failed leg does not stop the next, and a timeout does', async () => {
+  const events = [];
+  let timedOut = false;
+  const leg = (name, end = () => {}) => async () => {
+    events.push(`start ${name}`);
+    await new Promise((resolve) => setImmediate(resolve));
+    events.push(`end ${name}`);
+    end();
+  };
+  const failing = (name) => leg(name, () => { throw new Error(name); });
+  const settled = await runInOrder([failing('rust'), failing('node')], () => timedOut);
+  assert.deepEqual(events, ['start rust', 'end rust', 'start node', 'end node']);
+  assert.deepEqual(settled.map((entry) => entry.reason.message), ['rust', 'node']);
+  events.length = 0;
+  await runInOrder([leg('rust', () => { timedOut = true; }), leg('node')], () => timedOut);
+  assert.deepEqual(events, ['start rust', 'end rust']);
 });

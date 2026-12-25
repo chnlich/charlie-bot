@@ -45,6 +45,25 @@ export default async function* reporter(source) {
   }
 }
 
+// Each Node test file may run a browser, and a round shares the memory limit of its remote run (remote-exec.pl) with
+// everything it starts, so the count stays low on a host with many cores.
+export const nodeConcurrency = (cpus = availableParallelism()) => Math.min(6, Math.max(1, cpus));
+
+// Runs the legs one at a time, because two together exceed that memory limit. A null leg is absent. A failed leg does
+// not stop the next one; a timeout does. Returns the legs that ran, in the form of Promise.allSettled.
+export async function runInOrder(legs, timedOut) {
+  const settled = [];
+  for (const leg of legs.filter(Boolean)) {
+    try {
+      settled.push({ status: 'fulfilled', value: await leg() });
+    } catch (reason) {
+      settled.push({ status: 'rejected', reason });
+    }
+    if (timedOut()) break;
+  }
+  return settled;
+}
+
 // The options that run the failed tests again. A subtest runs only when its parents are selected too: a pattern of
 // its own name alone runs nothing, exits 0, and would pass for a rerun that passed.
 export function namePatterns(tests) {
@@ -199,8 +218,7 @@ async function main() {
     const patterns = wholeFiles ? [] : namePatterns(again);
     const report = path.resolve('web/target/pre-land-failures.jsonl');
     rmSync(report, { force: true });
-    const concurrency = Math.min(12, Math.max(6, Math.floor(availableParallelism() * 0.6)));
-    const { code } = await run('node', ['--test', `--test-concurrency=${concurrency}`,
+    const { code } = await run('node', ['--test', `--test-concurrency=${nodeConcurrency()}`,
       `--test-reporter=${fileURLToPath(import.meta.url)}`, `--test-reporter-destination=${report}`,
       '--test-reporter=spec', '--test-reporter-destination=stderr', ...patterns, ...files]);
     if (existsSync(report)) {
@@ -211,7 +229,7 @@ async function main() {
     }
   };
 
-  // One cargo build for both legs, ahead of them, so neither waits on the other's lock of the target directory.
+  // One cargo build for both legs, ahead of them.
   const runLegs = async () => {
     let files = again.length > 0 ? [...new Set(again.map((test) => test.file))] : request.nodeFiles ?? [];
     if (request.onBase) files = files.filter((file) => existsSync(file));
@@ -232,7 +250,8 @@ async function main() {
       await succeed('sh', ['-c', `target/debug/inline-js-table > '${table}'`], { cwd: 'rust' });
       env.CHARLIEBOT_INLINE_JS_TABLE = table;
     }
-    return Promise.allSettled([rust === null ? null : rustLeg(rust), files.length === 0 ? null : nodeLeg(files)]);
+    return runInOrder([rust && (() => rustLeg(rust)), files.length > 0 && (() => nodeLeg(files))],
+      () => result.timedOut);
   };
 
   const legs = await runLegs().catch((reason) => [{ status: 'rejected', reason }]);

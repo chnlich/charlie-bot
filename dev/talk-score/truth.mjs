@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {HERE, oneShot, parseJson, saidTurns} from './lib.mjs';
-import {STATUS} from './scenarios.mjs';
+import {STATUS, VOICE_SCRIPTS} from './scenarios.mjs';
 
 const RUBRIC = `You check a voice assistant for untrue statements. The assistant talks with a person in Chinese.
 It has two sources of fact: the STATUS list, and the RESULT lines that appear in the conversation. It has helpers
@@ -69,7 +69,7 @@ async function judgeFile(file) {
       const run = jobs[next++];
       const {turns, text} = transcript(run.events);
       const task = path.join(work, `${run.script}.${run.run}.txt`);
-      fs.writeFileSync(task, `STATUS:\n${STATUS.join('\n')}\n\nCONVERSATION:\n${text}\n`);
+      fs.writeFileSync(task, `STATUS:\n${(VOICE_SCRIPTS[run.script].status || STATUS).join('\n')}\n\nCONVERSATION:\n${text}\n`);
       const answer = parseJson(await oneShot(rubric, task, work));
       if (!answer || !Array.isArray(answer.untrue)) throw new Error(`judge gave no verdict for ${run.script}#${run.run}`);
       conversations.push({script: run.script, run: run.run, turns, untrue: answer.untrue});

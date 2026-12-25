@@ -6,8 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import {HERE, VoiceSession, clipPcm, silencePcm, vocabulary} from './lib.mjs';
-import {HINTS, RULES, STATUS} from './scenarios.mjs';
+import {HERE, VoiceSession, clipPcm, silencePcm} from './lib.mjs';
+import {liveHints, RULES, STATUS} from './scenarios.mjs';
 
 const arg = (name, fallback) => {
   const at = process.argv.indexOf(`--${name}`);
@@ -20,7 +20,7 @@ const CLIPS = arg('clips', 'v5a,n2,v3a,v3d,v4a,v6a,v2b').split(',');
 // A 4096-sample block of a 48 kHz microphone, at 16 kHz.
 const BLOCK = 1365;
 // The live name list beside the set's names: which words a transcript loses depends on the list.
-const WORDS = {...HINTS, customVocabulary: [...new Set([...vocabulary(), ...HINTS.customVocabulary])]};
+const WORDS = liveHints();
 
 const page = vm.createContext({console, btoa, atob});
 for (const name of ['talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js']) {

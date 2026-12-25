@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {execFileSync} from 'node:child_process';
-import {HERE, VoiceSession, clipPcm, noisePcm, rumblePcm, vocabulary} from './lib.mjs';
-import {HINTS, RULES, STATUS} from './scenarios.mjs';
+import {HERE, VoiceSession, clipPcm, noisePcm, rumblePcm} from './lib.mjs';
+import {liveHints, RULES, STATUS} from './scenarios.mjs';
 
 const arg = (name, fallback) => {
   const at = process.argv.indexOf(`--${name}`);
@@ -30,7 +30,7 @@ const BLOCK = 1365;
 const FRONT_FROM_MS = 1500;
 // His words start this long after the front.
 const VOICE_FROM_MS = FRONT_FROM_MS + 1000;
-const WORDS = {...HINTS, customVocabulary: [...new Set([...vocabulary(), ...HINTS.customVocabulary])]};
+const WORDS = liveHints();
 
 const STATIC = path.join('web', 'features', 'talk', 'static');
 const ROOT = path.join(HERE, '..', '..');

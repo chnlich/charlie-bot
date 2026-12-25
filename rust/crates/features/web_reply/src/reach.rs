@@ -1,8 +1,10 @@
 //! The reach judgement of a web reply: a reply that answers no user message, while every stored Waiting on you item is
-//! told, is read by one model, and a `digest` answer stores it without an unread mark. An item is told when it has been
-//! on the list, without a break, since a reply without `digest` posted there. The server decides from its stored events
-//! whether a reply is judged and renders the read's input (`input`, `applies`); the `web reply` verb runs the read
-//! (`read_digest`). Every failure leaves the reply posting with its unread mark.
+//! told, is read by one model, and a `digest` answer stores it without an unread mark. The read sees what the session
+//! told the user at once in the last 24 hours, so a correction that changes nothing the user does, and another state of
+//! a problem the user heard about, go to the digest. An item is told when it has been on the list, without a break,
+//! since a reply without `digest` posted there. The server decides from its stored events whether a reply is judged and
+//! renders the read's input (`input`, `applies`); the `web reply` verb runs the read (`read_digest`). Every failure
+//! leaves the reply posting with its unread mark.
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_core::config::CallClass;
@@ -35,6 +37,12 @@ const WOKEN_BY_MAX_CHARS: usize = 600;
 /// The user messages that the read sees, and the characters of each.
 const USER_MESSAGE_COUNT: usize = 3;
 const USER_MESSAGE_MAX_CHARS: usize = 500;
+/// The replies already told to the user that the read sees, their greatest age, and the characters of each.
+const EARLIER_REPLY_COUNT: usize = 4;
+const EARLIER_REPLY_MAX_AGE_SECONDS: i64 = 24 * 60 * 60;
+const EARLIER_REPLY_MAX_CHARS: usize = 500;
+/// The event types of a reply to the user.
+const REPLY_TYPES: [&str; 4] = [WEB_REPLY, SLACK_REPLY, DISCORD_REPLY, FEISHU_REPLY];
 
 /// What the stored events say about a reply that is about to post.
 struct Facts {
@@ -44,6 +52,8 @@ struct Facts {
   untold_item: bool,
   /// The user's messages, oldest first.
   user_messages: Vec<Value>,
+  /// The session's events of the types `facts` reads, oldest first.
+  events: Vec<Value>,
 }
 
 impl Facts {
@@ -79,14 +89,10 @@ pub(crate) fn input(
   let first = facts.user_messages.len().saturating_sub(USER_MESSAGE_COUNT);
   let user_messages: Vec<String> = facts.user_messages[first..]
     .iter()
-    .map(|message| {
-      let at = message["timestamp"].as_str().unwrap_or_default();
-      format!(
-        "[{at}] {}",
-        head(message["content"].as_str().unwrap_or_default(), USER_MESSAGE_MAX_CHARS)
-      )
-    })
+    .map(|message| dated(message, USER_MESSAGE_MAX_CHARS))
     .collect();
+  let now = UtcDateTime::now();
+  let earlier_replies = earlier_replies(&facts.events, now)?;
   let user_messages = if user_messages.is_empty() {
     "none in this session".to_string()
   } else {
@@ -94,9 +100,42 @@ pub(crate) fn input(
   };
   Ok(Some(format!(
     "MESSAGE\n{text}\n\nTIME OF THE MESSAGE\n{}\n\nWOKEN BY\n{woken_by}\n\nSESSION GOAL\n{goal}\n\n\
-     NEW WAITING ITEMS\nnone\n\nUSER'S LAST MESSAGES\n{user_messages}",
-    UtcDateTime::now().to_str()
+     NEW WAITING ITEMS\nnone\n\nEARLIER REPLIES\n{earlier_replies}\n\nUSER'S LAST MESSAGES\n{user_messages}",
+    now.to_str()
   )))
+}
+
+/// The newest replies that reached the user at once, within the age limit, oldest first: one `- ` line each.
+fn earlier_replies(events: &[Value], now: UtcDateTime) -> anyhow::Result<String> {
+  let oldest = now.into_inner().unix_timestamp() - EARLIER_REPLY_MAX_AGE_SECONDS;
+  let mut lines = Vec::new();
+  for reply in events.iter().rev().filter(|event| is_reply(event)) {
+    if reply["type"] == WEB_REPLY && reply[WEB_REPLY][DIGEST_FIELD] == true {
+      continue;
+    }
+    let at = reply["timestamp"].as_str().unwrap_or_default();
+    if lines.len() == EARLIER_REPLY_COUNT
+      || UtcDateTime::parse(at)?.into_inner().unix_timestamp() < oldest
+    {
+      break;
+    }
+    lines.push(format!("- {}", dated(reply, EARLIER_REPLY_MAX_CHARS)));
+  }
+  if lines.is_empty() {
+    return Ok("none".to_string());
+  }
+  lines.reverse();
+  Ok(lines.join("\n"))
+}
+
+fn is_reply(event: &Value) -> bool {
+  REPLY_TYPES.iter().any(|kind| event["type"] == *kind)
+}
+
+/// A stored message as `[<timestamp>] <first characters>`.
+fn dated(event: &Value, chars: usize) -> String {
+  let at = event["timestamp"].as_str().unwrap_or_default();
+  format!("[{at}] {}", head(event["content"].as_str().unwrap_or_default(), chars))
 }
 
 fn head(text: &str, chars: usize) -> String {
@@ -127,7 +166,7 @@ fn facts(features: &FeatureContext, session_id: &str) -> anyhow::Result<Facts> {
     None => false,
   };
   let untold_item = has_untold_item(&events)?;
-  Ok(Facts { pending_message, untold_item, user_messages })
+  Ok(Facts { pending_message, untold_item, user_messages, events })
 }
 
 /// Whether an item of the latest stored list has had no reply without `digest` since it came onto the list.
@@ -178,8 +217,7 @@ fn is_answered(
       .and_then(|run| run.started_at.or(run.claimed_at)),
   };
   let Some(received) = received else { return Ok(false) };
-  let replies = [WEB_REPLY, SLACK_REPLY, DISCORD_REPLY, FEISHU_REPLY];
-  for reply in events.iter().filter(|event| replies.iter().any(|kind| event["type"] == *kind)) {
+  for reply in events.iter().filter(|event| is_reply(event)) {
     let at = reply["timestamp"].as_str().unwrap_or_default();
     if UtcDateTime::parse(at)? > received {
       return Ok(true);
@@ -231,6 +269,7 @@ pub(crate) fn digest_of(answer: &str) -> Option<bool> {
 mod tests {
   use charliebot_cli_common::exit::CliExit;
   use charliebot_store::SIDEBAR_CHANNEL;
+  use charliebot_store::metadata::UtcDateTime;
   use serde_json::{Value, json};
 
   use super::digest_of;
@@ -414,6 +453,45 @@ mod tests {
     assert_eq!(first["digest"], json!(true));
     assert_eq!(first, second);
     assert_eq!(stored(&home, &sid).len(), 1);
+  }
+
+  #[tokio::test]
+  async fn the_read_sees_the_newest_replies_that_reached_the_user() {
+    let home = Home::new();
+    let sid = woken_by_a_report(&home).await;
+    let meta = home.meta(&sid).await;
+    let block = || {
+      let input = super::input(&home.features, &meta, "New.").expect("reads").expect("judged");
+      let (_, rest) = input.split_once("\n\nEARLIER REPLIES\n").expect("the block");
+      rest.split_once("\n\nUSER'S LAST MESSAGES\n").expect("the next block").0.to_string()
+    };
+    assert_eq!(block(), "none");
+
+    let now = UtcDateTime::now().into_inner().unix_timestamp();
+    let at = |age: i64| {
+      let time = time::OffsetDateTime::from_unix_timestamp(now - age).expect("a time");
+      time.format(&time::format_description::well_known::Rfc3339).expect("formats")
+    };
+    let reply = |kind: &str, age: i64, content: &str| json!({"type": kind, "timestamp": at(age), "content": content});
+    let long = "x".repeat(501);
+    let mut digest = reply("web_reply", 30, "stored for the digest");
+    digest["web_reply"] = json!({"digest": true});
+    for event in [
+      reply("web_reply", 25 * 3600, "older than a day"),
+      reply("web_reply", 60, "fifth newest"),
+      reply("slack_reply", 50, "slack"),
+      reply("discord_reply", 40, &long),
+      digest,
+      reply("feishu_reply", 20, "feishu"),
+      reply("web_reply", 10, "web"),
+    ] {
+      home.append(&sid, event).await;
+    }
+
+    let cut = "x".repeat(500);
+    let expected = [(50, "slack"), (40, cut.as_str()), (20, "feishu"), (10, "web")]
+      .map(|(age, content)| format!("- [{}] {content}", at(age)));
+    assert_eq!(block(), expected.join("\n"));
   }
 
   #[test]

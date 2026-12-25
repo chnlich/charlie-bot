@@ -21,6 +21,8 @@ use time::Duration;
 pub const TURN_END_CHECK: &str = "memo-size";
 /// The size, in bytes, that a manager session's memo may not exceed.
 pub const MEMO_BOUND_BYTES: u64 = 20_000;
+/// The size, in bytes, that the message asks an over-bound memo to come down to, so that later entries fit.
+const MEMO_TARGET_BYTES: u64 = 12_000;
 /// The age of a session's last memo message at which the next one is due, while its memo stays over the bound.
 const NOTICE_INTERVAL: Duration = Duration::hours(4);
 
@@ -129,10 +131,13 @@ fn is_memo_block_record(record: &Value) -> bool {
 fn handback_reason(bytes: u64) -> String {
   format!(
     "Your session memo {memo} is {bytes} bytes, over the bound of {MEMO_BOUND_BYTES} bytes. \
-     Move finished work and replaced entries to an archive file beside {memo}, leaving only the \
-     result that later work uses. Each agreement the user set that is still in force, each open \
-     item with its next step, and their sources stay in {memo} as written, also when they sit \
-     inside a section that moves.",
+     In one edit, bring it to about {MEMO_TARGET_BYTES} bytes. Text in force that leaves {memo} \
+     goes to a topic file beside it, and {memo} keeps one line naming its subject and that file; \
+     only text no longer in force, such as replaced entries and finished work, goes to an archive \
+     file. An agreement of the user stays in force until the user changes it, and an option the \
+     user closed or refused is such an agreement. Agreements and open items keep their setter, \
+     source event and next step wherever they sit, and {memo} may stay larger when what must stay \
+     needs it.",
     memo = layout::MEMO_FILE_NAME,
   )
 }

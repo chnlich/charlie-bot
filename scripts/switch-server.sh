@@ -18,8 +18,10 @@
 # unchanged home. After the stop the switch backs up config.yaml, logs the backup path and installs FILE; a switch
 # back restores that backup before checking the old release.
 # The preflight's order: the clone checks, the release checksums and the helper binary come first. Then the target's
-# `switch-helper prewarm-checkpoints`, which builds the live home's fact checkpoints under
-# CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s), and the disk gate start, and run beside the remaining checks: check A, the
+# `switch-helper prewarm-checkpoints`, which builds the live home's missing fact checkpoints and then reads into the
+# page cache what the new server reads before its first session list (a back run skips these reads, since the page may
+# already be down), under CHARLIEBOT_SWITCH_PREWARM_WAIT_S (600 s), and the disk gate start, and run beside the
+# remaining checks: check A, the
 # fetch, the cron prompt check, the backend check, the live-run scan, the launcher and weight controller checks, and
 # the two config checks, which run side by side. The gate's verdict ends the preflight. The switch
 # waits for the prewarm and takes the last disk sample before it stops anything; a timeout or failure of the prewarm

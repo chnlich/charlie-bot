@@ -55,6 +55,8 @@ pub mod process_home;
 pub mod process_signal;
 pub mod providers;
 pub mod proxy_env;
+pub mod read_pace;
+pub mod read_tally;
 pub mod regex_classes;
 pub mod release_start;
 pub mod remote_run_config;

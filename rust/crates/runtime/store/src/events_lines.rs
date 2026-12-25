@@ -155,6 +155,7 @@ impl Store {
       }
     }
 
+    charliebot_core::read_tally::note(&path);
     let bytes = match fs::read(&path) {
       Ok(bytes) => bytes,
       Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -212,6 +213,7 @@ impl Store {
     };
     let index = self.live_line_index(&path, stamp)?;
     let (checkpoint_line, checkpoint_byte) = index.checkpoint_at(first_line);
+    charliebot_core::read_tally::note(&path);
     let file = match File::open(&path) {
       Ok(file) => file,
       Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -356,6 +358,7 @@ impl Store {
     {
       return Ok(index);
     }
+    charliebot_core::read_tally::note(path);
     let file = match File::open(path) {
       Ok(file) => file,
       Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -547,6 +550,7 @@ fn read_ndjson_tail_physical_lines(
   if file_size <= TAIL_WINDOW_SIZE as u64 {
     return Ok(None);
   }
+  charliebot_core::read_tally::note(path);
   let mut file = File::open(path).map_err(|error| crate::path_error(path, error))?;
   file
     .seek(SeekFrom::Start(file_size - TAIL_WINDOW_SIZE as u64))
@@ -584,6 +588,7 @@ pub(crate) fn read_ndjson_tail_lines_from_step(
   first_step: usize,
 ) -> StoreResult<(Vec<Vec<u8>>, usize)> {
   let io_error = |error: std::io::Error| crate::path_error(path, error);
+  charliebot_core::read_tally::note(path);
   let mut file = File::open(path).map_err(io_error)?;
   // The end is the file's length when the read opens it. A rewrite replaces the log by rename, so this handle keeps
   // reading the one file that its end names.
@@ -621,6 +626,7 @@ pub(crate) fn nonblank_window_lines(window: &[u8], first_is_partial: bool) -> Ve
 }
 
 fn read_live_range_suffix(path: &Path, start: usize, size: usize) -> std::io::Result<Vec<u8>> {
+  charliebot_core::read_tally::note(path);
   let mut file = File::open(path)?;
   file.seek(SeekFrom::Start(start as u64))?;
   let mut bytes = Vec::with_capacity(size.saturating_sub(start));
@@ -666,6 +672,7 @@ fn walk_tail_line_texts(
       bytes_read: 0,
     }));
   }
+  charliebot_core::read_tally::note(path);
   let mut file = match File::open(path) {
     Ok(file) => file,
     Err(error) => {

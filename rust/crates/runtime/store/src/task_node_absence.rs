@@ -101,6 +101,7 @@ impl Store {
 /// always read in one piece. That holds however much whitespace the writer put between the key, its colon and its
 /// value.
 fn file_holds_task_event(path: &Path) -> StoreResult<bool> {
+  charliebot_core::read_tally::note(path);
   let file = match File::open(path) {
     Ok(file) => file,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),

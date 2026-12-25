@@ -9,13 +9,18 @@
 //! and the prewarm goes on to the next one. An interrupted prewarm keeps each checkpoint it finished. A boot scans every
 //! session that has none, so an interrupted prewarm changes only the time the boot takes.
 //!
+//! The switch's prewarm also reads, after these writes, what the new server reads before its first session list; that
+//! part stops the store's checkpoint writes ([`Store::stop_checkpoint_writes`]) and writes nothing.
+//!
 //! The prewarm writes only files of the current version. It never touches a file that the old server writes, which
 //! carries the legacy name or an older version.
 
 use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::parallel_walk;
 
 use crate::Store;
 use crate::StoreResult;
+use crate::boot_proof::BootProof;
 use crate::event_types::FileIdentity;
 
 /// What a prewarm did, counted by session.
@@ -64,6 +69,23 @@ impl Store {
       }
     }
     Ok(counts)
+  }
+
+  /// Read what the first build of the task-tree index reads, and build the index. Each session's state is read first
+  /// and alone, so one unreadable history is named and leaves the others read; the build itself fails on it.
+  pub fn prewarm_tree_index(&self) -> StoreResult<()> {
+    let ids = self.session_dir_names_on_disk()?;
+    // The server builds its index inside the boot's lifecycle pass, where a proof row answers for a history without
+    // reading it. The pass lives in this store's memory and is never ended, so it writes no proof.
+    self
+      .begin_boot_lifecycle_pass(BootProof::read(&self.config().charliebot_home).lifecycle_rows());
+    parallel_walk::map(&ids, |session_id| {
+      if let Err(error) = self.task_state_for_tree_index(session_id) {
+        tracing::warn!(target: STORE_LOG_TARGET, session_id = %session_id, error = %error, "tree_index_prewarm_failed");
+      }
+    });
+    self.derived_archived_ids()?;
+    Ok(())
   }
 
   /// The sessions that have a live log, newest log first, with ties in session-id order.

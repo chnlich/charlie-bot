@@ -12,8 +12,9 @@ stop_background() {
   PREWARM_PID=""
 }
 
-# prewarm_start: the target starts to build the live home's current-version fact checkpoints while the old server still
-# serves, so the new boot reads only each log's tail. The preflight starts it, so the build runs beside the checks.
+# prewarm_start: while the old server still serves, the target builds the live home's missing fact checkpoints and reads
+# what the new server reads before its first session list, so the new boot finds it in the page cache. The preflight
+# starts it, so it runs beside the checks. A back run only builds the checkpoints.
 prewarm_start() {
   [ -z "$PREWARM_PID" ] || return 0
   helper_binary

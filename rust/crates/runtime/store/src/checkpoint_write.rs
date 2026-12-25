@@ -4,6 +4,8 @@
 //! A checkpoint that cannot be built is not written, and a scan of that session fails to build one again on every
 //! read. Its reason is logged once per session, so a session that keeps failing does not log on each scan.
 
+use std::sync::atomic::Ordering;
+
 use charliebot_core::logging::STORE_LOG_TARGET;
 
 use crate::Store;
@@ -11,6 +13,11 @@ use crate::StoreResult;
 use crate::fact_checkpoint::CheckpointFile;
 
 impl Store {
+  /// Make every later scan of this store write no checkpoint, for a reader that must change nothing in the home.
+  pub fn stop_checkpoint_writes(&self) {
+    self.checkpoint_writes_stopped.store(true, Ordering::Release);
+  }
+
   /// Write the checkpoint a scan left, and report whether it was written. A checkpoint that cannot be built, or a write
   /// that fails, is logged with its reason rather than failing the scan. The file makes the next cold facts read
   /// faster. Its absence costs that read a full scan and nothing else.
@@ -19,6 +26,9 @@ impl Store {
     session_id: &str,
     checkpoint: StoreResult<CheckpointFile>,
   ) -> bool {
+    if self.checkpoint_writes_stopped.load(Ordering::Acquire) {
+      return true;
+    }
     let checkpoint = match checkpoint {
       Ok(checkpoint) => checkpoint,
       Err(error) => {

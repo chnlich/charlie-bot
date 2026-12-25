@@ -101,6 +101,7 @@ pub type LogLines = Box<dyn Iterator<Item = Result<LogLine, LogReadError>>>;
 pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError> {
   match rule {
     LineRule::PerLine => {
+      charliebot_core::read_tally::note(path);
       let file = File::open(path).map_err(LogReadError::Io)?;
       let owned_path = path.to_path_buf();
       let mut number = 0;
@@ -114,6 +115,7 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
       })))
     }
     LineRule::Lines | LineRule::LossyLines | LineRule::Terminated | LineRule::Universal => {
+      charliebot_core::read_tally::note(path);
       let bytes = fs::read(path).map_err(LogReadError::Io)?;
       let text = match rule {
         LineRule::LossyLines => String::from_utf8_lossy(&bytes).into_owned(),
@@ -173,6 +175,7 @@ fn split_whole(text: &str, rule: LineRule) -> Vec<String> {
 /// The text of a live or archived log with universal newlines: `\r\n` and a lone `\r` end a line as `\n`
 /// does. A reader that polls a growing log calls this on each read and passes the result to `take_complete_lines`.
 pub fn read_universal_text(path: &Path) -> Result<String, LogReadError> {
+  charliebot_core::read_tally::note(path);
   let bytes = fs::read(path).map_err(LogReadError::Io)?;
   Ok(universal_newlines(&strict_text(path, bytes)?))
 }

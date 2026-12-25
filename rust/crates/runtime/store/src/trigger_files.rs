@@ -392,6 +392,7 @@ pub fn read_trigger(path: &Path) -> anyhow::Result<PendingTrigger> {
 }
 
 fn read_trigger_at(path: &Path) -> anyhow::Result<PendingTrigger> {
+  charliebot_core::read_tally::note(path);
   let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
   serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }

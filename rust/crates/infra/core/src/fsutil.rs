@@ -348,6 +348,7 @@ impl Deref for FileBytes {
 /// The mapping is safe against the writers these readers meet because they only append. A rotated log publishes
 /// through `rename` onto a new inode, and a truncating writer is not allowed here.
 pub fn read_or_map_file(path: &Path) -> io::Result<Option<FileBytes>> {
+  crate::read_tally::note(path);
   let mut file = File::open(path)?;
   let len = file.metadata()?.len();
   if len == 0 {

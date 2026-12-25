@@ -24,10 +24,11 @@ use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::ReattachHold;
 use charliebot_services::sequence::{SequenceController, StoreSequenceTree};
+use charliebot_store::ScannedLiveFacts;
 use charliebot_store::boot_proof::{BootProof, SkipProofRow, SkipProofSource};
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
-use charliebot_store::{PromptScope, StoreError};
+use charliebot_store::{PromptScope, Store, StoreError};
 use futures_util::future::BoxFuture;
 
 use crate::boot_marker::{BootMarker, read_boot_recovery_marker};
@@ -49,7 +50,7 @@ enum SkipCheck {
 }
 
 fn boot_skip_check(
-  features: &FeatureContext,
+  store: &Store,
   session_id: &str,
   meta: &SessionMetadata,
   marker: &BootMarker,
@@ -71,7 +72,7 @@ fn boot_skip_check(
   };
 
   // The state decides a keep before any file's age does.
-  if features.store.task_state_fast(session_id)? == "open" {
+  if store.task_state_fast(session_id)? == "open" {
     return Ok(SkipCheck::Keep("state_open"));
   }
   if file_after_marker {
@@ -80,7 +81,7 @@ fn boot_skip_check(
 
   // The walk holds every session's run listings, so this listing is kept for the node's pass, which
   // would otherwise read the same run records again.
-  let runs = features.store.list_run_records_sync(session_id)?;
+  let runs = store.list_run_records_sync(session_id)?;
   // Asked of every run first: the other two reasons then hold only for a session whose runs have all ended.
   if runs.iter().any(|run| run.ended_at.is_none()) {
     return Ok(SkipCheck::Keep("run_unended"));
@@ -108,7 +109,7 @@ fn boot_skip_check(
 
   if meta.task.as_ref().is_some_and(|task| task.task_type == Some(TaskType::ColdRead))
     && let Some(last_work_run) = runs.iter().rfind(|run| run.kind == RunKind::Work)
-    && features.store.node_state(session_id)?.runs.terminal_outcome(&last_work_run.id)?
+    && store.node_state(session_id)?.runs.terminal_outcome(&last_work_run.id)?
       == Some(RunOutcomeKind::Failed)
   {
     return Ok(SkipCheck::Keep("cold_read_failed"));
@@ -240,6 +241,7 @@ impl TaskExecutionAdapter {
 }
 
 pub(crate) mod launch;
+pub mod prewarm;
 mod replay;
 mod retry;
 mod shared;
@@ -453,7 +455,7 @@ pub(crate) async fn walk_task_tree(
   let check_features = Arc::clone(features);
   let (_, entries) =
     blocking_batch("recovery_skip_check", session_dirs, None, &stop, move |session_dir| {
-      examine_session_dir(&check_features, session_dir, marker.as_ref(), &skip_proof)
+      examine_session_dir(&check_features.store, session_dir, marker.as_ref(), &skip_proof)
         .unwrap_or_else(|error| WalkEntry::Failed {
           session_id: session_dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
           error,
@@ -544,12 +546,7 @@ pub(crate) async fn walk_task_tree(
     pass_nodes,
     Some(log_bytes),
     &stop,
-    move |(session_id, takes_pass)| {
-      takes_pass.then(|| {
-        scan_features.store.list_run_records_sync(session_id)?;
-        scan_features.store.scan_live_facts(session_id)
-      })
-    },
+    move |(session_id, takes_pass)| takes_pass.then(|| scan_node(&scan_features.store, session_id)),
   )
   .await?;
   let Some(scans) = scans else {
@@ -674,10 +671,16 @@ pub(crate) async fn walk_task_tree(
   }))
 }
 
+/// What a kept node's pass starts from: its run listing and its live log's facts.
+fn scan_node(store: &Store, session_id: &str) -> Result<Option<ScannedLiveFacts>, StoreError> {
+  store.list_run_records_sync(session_id)?;
+  store.scan_live_facts(session_id)
+}
+
 /// The skip check of one session directory: whether it holds a node, and whether the boot marker or
 /// its skip proof skips that node.
 fn examine_session_dir(
-  features: &FeatureContext,
+  store: &Store,
   session_dir: &Path,
   marker: Option<&BootMarker>,
   proof: &BootProof,
@@ -706,7 +709,7 @@ fn examine_session_dir(
     // A node whose last pass failed takes its full pass, whatever the marker or the proof says
     // about its files.
     if marker.failed_sessions.contains(&session_id) {
-      let Some(meta) = features.store.get_session_cached_or_read_sync(&session_id)? else {
+      let Some(meta) = store.get_session_cached_or_read_sync(&session_id)? else {
         return Ok(WalkEntry::Absent);
       };
       return Ok(WalkEntry::Kept {
@@ -728,12 +731,12 @@ fn examine_session_dir(
       return Ok(WalkEntry::Skipped { session_id, newest_backend, source: Some(source) });
     }
   }
-  let Some(meta) = features.store.get_session_cached_or_read_sync(&session_id)? else {
+  let Some(meta) = store.get_session_cached_or_read_sync(&session_id)? else {
     return Ok(WalkEntry::Absent);
   };
   let reason = match marker {
     None => None,
-    Some(marker) => match boot_skip_check(features, &session_id, &meta, marker, source.as_ref())? {
+    Some(marker) => match boot_skip_check(store, &session_id, &meta, marker, source.as_ref())? {
       SkipCheck::Keep(reason) => Some(reason),
       SkipCheck::Skip { newest_backend } => {
         return Ok(WalkEntry::Skipped { session_id, newest_backend, source });

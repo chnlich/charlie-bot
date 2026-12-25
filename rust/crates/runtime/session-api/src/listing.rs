@@ -43,6 +43,7 @@ pub use page_rows::{LISTING_PROJECTION, PageRowsMemo, apply_listing_fields};
 pub(crate) use page_rows::{metadata_value, run_backend};
 
 mod page_rows;
+pub mod prewarm;
 
 #[derive(Default)]
 struct SessionsListMemoState {

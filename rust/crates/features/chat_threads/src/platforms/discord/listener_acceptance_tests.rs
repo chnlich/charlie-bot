@@ -264,7 +264,8 @@ async fn a_thread_listener_backfills_at_connect_only_when_its_newest_message_is_
 
   let client = discord_client(&home);
   let adapter = listener_adapter(&home.handles, client.as_ref().clone());
-  let landed = backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  let landed =
+    backfill_on_connect(&adapter, &home.handles, &client, &mut Default::default()).await.unwrap();
 
   assert_eq!(landed, 1, "only the thread whose newest message is in the window lands");
   assert!(home.stored("s-recent").contains("recent reply"), "the recent thread is backfilled");
@@ -565,7 +566,7 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
 
   let client = discord_client(&home);
   let adapter = listener_adapter(&home.handles, client.as_ref().clone());
-  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  backfill_on_connect(&adapter, &home.handles, &client, &mut Default::default()).await.unwrap();
   home.features.store.archive_session("s-late").await.unwrap();
   home.features.store.unarchive_session("s-late").await.unwrap();
   let places = session_places(&home.features, "s-late").unwrap();
@@ -578,8 +579,8 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
   home.fake().channels.get_mut(&root).unwrap().push(late_reply);
   let top_post = message(&top, PARENT, OTHER_USER, false, "newer top post");
   home.fake().channels.get_mut(PARENT).unwrap().push(top_post);
-  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
-  backfill_on_connect(&adapter, &home.handles, &client).await.unwrap();
+  backfill_on_connect(&adapter, &home.handles, &client, &mut Default::default()).await.unwrap();
+  backfill_on_connect(&adapter, &home.handles, &client, &mut Default::default()).await.unwrap();
   let stored = home.stored("s-late");
   assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
   assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");

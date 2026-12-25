@@ -266,8 +266,15 @@ fn configure_gateway(home: &Home, gateway: &Gateway, flags: u64) {
 
 async fn run_one_connection(home: &Home, gateway: &Gateway) -> anyhow::Result<ConnectionExit> {
   let (sender, receiver) = ws_client::connect(&gateway.url, &socket_options(), &settings()).await?;
-  let result =
-    run_connection(&sender, receiver, TEST_TOKEN, &home.handles, discord_client(home)).await;
+  let result = run_connection(
+    &sender,
+    receiver,
+    TEST_TOKEN,
+    &home.handles,
+    discord_client(home),
+    &mut Default::default(),
+  )
+  .await;
   let close_result = sender.close().await;
   if let Err(error) = close_result
     && !is_closed(&error)

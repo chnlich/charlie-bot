@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
@@ -680,6 +681,7 @@ async fn run_listener_loop_with_initial_backoff(
   }
   let options = socket_options();
   let mut backoff = Backoff::new(initial_backoff);
+  let mut retry = CatchUpRetry::default();
   loop {
     let url = match client.get_gateway_url().await {
       Ok(url) => url,
@@ -699,7 +701,8 @@ async fn run_listener_loop_with_initial_backoff(
       }
     };
 
-    let result = run_connection(&sender, receiver, &token, &handles, Arc::clone(&client)).await;
+    let result =
+      run_connection(&sender, receiver, &token, &handles, Arc::clone(&client), &mut retry).await;
     let close = sender.close().await;
     let result = match (result, close) {
       (Err(error), Err(close_error)) if !is_closed(&close_error) => {
@@ -770,6 +773,7 @@ async fn run_connection(
   token: &str,
   handles: &Arc<Handles>,
   client: Arc<DiscordClient>,
+  retry: &mut CatchUpRetry,
 ) -> anyhow::Result<ConnectionExit> {
   let _features = &handles.features;
   let hello = match receive_json(&mut receiver, false).await? {
@@ -842,7 +846,7 @@ async fn run_connection(
               .to_string();
             tracing::info!(event = "discord_listener_connected");
             let adapter = listener_adapter(handles, client.as_ref().clone());
-            listener_intake::backfill_on_connect(&adapter, handles, &client).await?;
+            listener_intake::backfill_on_connect(&adapter, handles, &client, retry).await?;
           }
           Some(0) if payload.get("t").and_then(Value::as_str) == Some("MESSAGE_CREATE") => {
             let message = payload.get("d").context("Discord MESSAGE_CREATE has no data")?;

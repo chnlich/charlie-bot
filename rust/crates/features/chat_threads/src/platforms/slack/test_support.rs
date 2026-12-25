@@ -168,6 +168,8 @@ pub(crate) struct FakeState {
   replies_error_on_call: AtomicUsize,
   replies_http_status: AtomicUsize,
   replies_calls: AtomicUsize,
+  replies_dropped: AtomicUsize,
+  history_dropped_channel: Mutex<Option<String>>,
   posts: Mutex<Vec<Value>>,
   plans: Mutex<VecDeque<SocketPlan>>,
   open_failures: AtomicUsize,
@@ -258,6 +260,17 @@ impl FakeApi {
 
   pub(crate) fn set_open_failures(&self, failures: usize) {
     self.state.open_failures.store(failures, Ordering::SeqCst);
+  }
+
+  /// Drops the connection of the first `calls` `conversations.replies` requests unanswered, a transport failure.
+  pub(crate) fn drop_replies(&self, calls: usize) {
+    self.state.replies_dropped.store(calls, Ordering::SeqCst);
+  }
+
+  /// Drops the connection of every `conversations.history` request of `channel` unanswered.
+  pub(crate) fn drop_history_of(&self, channel: &str) {
+    *self.state.history_dropped_channel.lock().expect("the dropped channel is never poisoned") =
+      Some(channel.to_string());
   }
 
   pub(crate) fn set_no_reaction(&self) {
@@ -605,6 +618,12 @@ async fn channel_history(
   Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.history", json!(query));
+  let dropped =
+    state.history_dropped_channel.lock().expect("the dropped channel is never poisoned").clone();
+  assert!(
+    dropped.is_none() || query.get("channel") != dropped.as_ref(),
+    "synthetic dropped connection"
+  );
   let oldest: f64 = query.get("oldest").and_then(|oldest| oldest.parse().ok()).unwrap_or(0.0);
   let messages: Vec<Value> = state
     .channel_history
@@ -631,6 +650,8 @@ async fn thread_replies(
 ) -> Response {
   state.record("GET", "/api/conversations.replies", json!(query));
   let call = state.replies_calls.fetch_add(1, Ordering::SeqCst) + 1;
+  // The handler's panic closes the connection with no response.
+  assert!(call > state.replies_dropped.load(Ordering::SeqCst), "synthetic dropped connection");
   let status = state.replies_http_status.load(Ordering::SeqCst);
   if status != 0 {
     return (

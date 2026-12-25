@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::channel_harness::ChannelHome;
 use crate::config::configured_mode;
+use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::operator_dm_unreceived::{FAILED, TAKEN, UNANSWERING, instruction};
 use crate::listener::{arrival, backfill};
 use crate::session_line::LinkForm;
@@ -296,7 +297,10 @@ pub(crate) async fn the_catch_up_reopens_an_archived_session<F: DmFixture>() {
   let mode = archive_with_other_mode(&fixture).await;
   fixture.hold_unread(&root, &fixture.message_id(1), "while you were away");
 
-  backfill::catch_up_listened_threads(&fixture.adapter(), &fixture.home().handles).await.unwrap();
+  let handles = &fixture.home().handles;
+  let places = backfill::thread_places(&fixture.adapter(), handles).unwrap();
+  let platform = fixture.platform();
+  CatchUpRetry::default().walk(&handles.features, platform, places).await.unwrap();
 
   assert_reopened(&fixture, mode, "while you were away").await;
 }

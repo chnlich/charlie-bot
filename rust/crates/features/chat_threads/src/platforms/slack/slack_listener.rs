@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::listener::arrival::SENDER_USER_ID;
+use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadReplyError};
@@ -147,9 +148,10 @@ async fn accept_app_mention(
 pub async fn backfill_followed_threads(
   handles: &Arc<Handles>,
   client: Arc<SlackClient>,
+  retry: &mut CatchUpRetry,
 ) -> Result<usize, ThreadReplyError> {
   let _features = &handles.features;
-  listener_intake::backfill_on_connect(handles, client).await
+  listener_intake::backfill_on_connect(handles, client, retry).await
 }
 
 /// The report of queued Slack summons lost across a restart.
@@ -185,6 +187,7 @@ async fn run_listener_loop_with_initial_backoff(
   let _features = Arc::clone(&handles.features);
   let mut backoff = Backoff::new(initial_backoff);
   let options = socket_options();
+  let mut retry = CatchUpRetry::default();
   loop {
     let url = match client.open_connection().await {
       Ok(url) => url,
@@ -198,7 +201,8 @@ async fn run_listener_loop_with_initial_backoff(
 
     match ws_client::connect(&url, &options, &ws_settings).await {
       Ok((sender, receiver)) => {
-        let result = serve_socket_mode(&sender, receiver, &handles, Arc::clone(&client)).await;
+        let result =
+          serve_socket_mode(&sender, receiver, &handles, Arc::clone(&client), &mut retry).await;
         sender.abort();
         if let Err(error) = result {
           tracing::warn!(event = "slack_listener_connection_dropped", error = %error);
@@ -218,11 +222,12 @@ async fn serve_socket_mode(
   mut receiver: Receiver,
   handles: &Arc<Handles>,
   client: Arc<SlackClient>,
+  retry: &mut CatchUpRetry,
 ) -> Result<()> {
   let _features = &handles.features;
   expect_hello(&mut receiver).await?;
   tracing::info!(event = "slack_listener_connected");
-  backfill_followed_threads(handles, Arc::clone(&client)).await?;
+  backfill_followed_threads(handles, Arc::clone(&client), retry).await?;
 
   while let Some(message) = receiver.recv().await {
     let envelope = decode_envelope(message?)?;

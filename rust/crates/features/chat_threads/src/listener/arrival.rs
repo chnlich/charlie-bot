@@ -16,6 +16,7 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{ChatEvent, control_events};
 use serde_json::{Map, Value, json};
 
+use crate::listener::catch_up_hold;
 use crate::listener::place::ListenerPlace;
 use crate::listener::post_heirs;
 use crate::listener::sender_role::{BOT_NAME, SENDER_ROLE, SenderRole};
@@ -182,10 +183,11 @@ pub async fn advance_read_point(
   else {
     return Ok(false);
   };
-  if file
-    .read_points
-    .get(&target.read_key)
-    .is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to))
+  if !catch_up_hold::holds_read_points(&home, platform.name, &target.key)
+    && file
+      .read_points
+      .get(&target.read_key)
+      .is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(to))
   {
     file.read_points.insert(target.read_key, to.to_string());
     listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
@@ -239,12 +241,14 @@ pub async fn claim_thread_for_mention(
     channel.read_points.insert(thread.clone(), mention_id.to_string());
     listener_files::write_listener(&home, platform.name, &channel_key, &channel, &guard)?;
   }
-  let mut file =
-    listener_files::read_listener(&home, platform.name, &key)?.unwrap_or_else(|| ListenerFile {
-      session_id: session_id.to_string(),
-      label: label.to_string(),
-      read_points: Default::default(),
-    });
+  let existing = listener_files::read_listener(&home, platform.name, &key)?;
+  // A removed listener can leave its place held; the hold keeps a file's read points and never stops a new listener.
+  let starts_listening = existing.is_none();
+  let mut file = existing.unwrap_or_else(|| ListenerFile {
+    session_id: session_id.to_string(),
+    label: label.to_string(),
+    read_points: Default::default(),
+  });
   if file.session_id != session_id {
     return Ok(());
   }
@@ -252,7 +256,8 @@ pub async fn claim_thread_for_mention(
     .read_points
     .get(&thread)
     .is_none_or(|point| platform.id_key.key(point) < platform.id_key.key(mention_id));
-  if advanced {
+  let holds = catch_up_hold::holds_read_points(&home, platform.name, &key);
+  if starts_listening || (advanced && !holds) {
     file.read_points.insert(thread, mention_id.to_string());
     listener_files::write_listener(&home, platform.name, &key, &file, &guard)?;
   }
@@ -309,9 +314,9 @@ fn sorts_above_read_point(
 
 /// Land one message in the listener `target` names. Under the control lock the file must still name the session and the
 /// message must sort above its thread's read point; then the message is appended as an input and the read point moves
-/// to it. A channel's top-level post also moves the channel's top-level floor, which the catch-up reads. The session's
-/// own posts move the read point but are not stored. `mention` marks a message that mentions the bot. Returns the
-/// appended event, or None when nothing was stored.
+/// to it, unless its place waits for a catch-up (`catch_up_hold`). A channel's top-level post also moves the channel's
+/// top-level floor, which the catch-up reads. The session's own posts move the read point but are not stored. `mention`
+/// marks a message that mentions the bot. Returns the appended event, or None when nothing was stored.
 pub async fn land(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
@@ -379,14 +384,16 @@ pub async fn land(
         Some(features.store.append_chat_event(&target.session_id, event).await?)
       }
     };
-    file.read_points.insert(target.read_key.clone(), message.id.clone());
-    let starts_thread = !target.thread && target.read_key == message.id;
-    if starts_thread
-      && file.read_points.get("").is_none_or(|floor| id_after(platform, &message.id, floor))
-    {
-      file.read_points.insert(String::new(), message.id.clone());
+    if !catch_up_hold::holds_read_points(&home, platform.name, &target.key) {
+      file.read_points.insert(target.read_key.clone(), message.id.clone());
+      let starts_thread = !target.thread && target.read_key == message.id;
+      if starts_thread
+        && file.read_points.get("").is_none_or(|floor| id_after(platform, &message.id, floor))
+      {
+        file.read_points.insert(String::new(), message.id.clone());
+      }
+      listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
     }
-    listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
     guard.release().await?;
     stored
   };

@@ -11,6 +11,7 @@ use crate::channel_harness::read_points;
 use crate::driver::ChannelDriver;
 use crate::listener::arrival::{self, home_of};
 use crate::listener::attach;
+use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::reply;
 use crate::listener::reply_list;
 use crate::listener::turn::is_read_only;
@@ -195,7 +196,12 @@ async fn a_thread_whose_newest_reply_is_in_the_window_is_backfilled_and_an_older
     json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
     json!({"ts": recent_ts(5), "user": "U_ALLOWED", "text": "missed reply"}),
   ]);
-  assert_eq!(backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap(), 1);
+  assert_eq!(
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap(),
+    1
+  );
   assert!(home.stored(&session_id).contains("missed reply"));
 
   let home = Home::new();
@@ -205,7 +211,12 @@ async fn a_thread_whose_newest_reply_is_in_the_window_is_backfilled_and_an_older
     json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
     json!({"ts": "1700000100.000200", "user": "U_ALLOWED", "text": "stale reply"}),
   ]);
-  assert_eq!(backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap(), 0);
+  assert_eq!(
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap(),
+    0
+  );
   assert!(
     !home.stored(&session_id).contains("stale reply"),
     "a reply older than the window is not backfilled"
@@ -225,7 +236,12 @@ async fn an_archived_listener_is_skipped_at_connect_and_backfilled_at_reopen() {
     json!({"ts": recent_ts(7), "user": "U_ALLOWED", "text": "posted while archived"}),
   ]);
 
-  assert_eq!(backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap(), 0);
+  assert_eq!(
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap(),
+    0
+  );
   assert!(
     !home.stored(&session_id).contains("posted while archived"),
     "connect does not read an archived listener"
@@ -307,7 +323,12 @@ async fn a_channel_listener_backfills_the_top_level_posts_missed_at_connect() {
     ),
   ]);
 
-  assert_eq!(backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap(), 1);
+  assert_eq!(
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap(),
+    1
+  );
 
   let stored = home.stored("s-channel");
   assert!(stored.contains("missed top-level post"), "{stored}");
@@ -726,7 +747,9 @@ async fn a_channel_backfill_leaves_a_thread_that_has_its_own_listener_to_that_li
     json!({"ts": reply, "user": "U_ALLOWED", "text": "thread reply"}),
   ]);
 
-  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+    .await
+    .unwrap();
 
   assert!(
     home.stored("s-thread").contains("thread reply"),
@@ -1459,7 +1482,12 @@ async fn an_archived_channel_logs_each_arrival_it_refuses_and_its_catch_up_keeps
       None
     );
   }
-  assert_eq!(backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap(), 0);
+  assert_eq!(
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap(),
+    0
+  );
 
   let refused: Vec<String> =
     decision_lines(&capture).into_iter().filter(|line| line.contains("session_archived")).collect();
@@ -1785,7 +1813,9 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
   });
   home.features.store.append_chat_event("s-late", dm_opened).await.unwrap();
 
-  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+    .await
+    .unwrap();
   home.features.store.archive_session("s-late").await.unwrap();
   home.features.store.unarchive_session("s-late").await.unwrap();
   catch_up_session(&home.handles, "s-late", "unarchive").await.unwrap();
@@ -1811,9 +1841,115 @@ async fn a_channel_catch_up_lands_no_thread_reply_from_before_the_attach_and_eve
     json!({"ts": top, "user": "U_ALLOWED", "text": "newer top post"}),
     root_post,
   ]);
-  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
-  backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+    .await
+    .unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+    .await
+    .unwrap();
   let stored = home.stored("s-late");
   assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
   assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_thread_whose_first_read_drops_is_read_again_and_wakes_the_session_once() {
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.thread_session(&session_id, OLD_ROOT).await;
+  let missed = recent_ts(5);
+  api.set_thread_messages(vec![
+    json!({"ts": OLD_ROOT, "user": "U_ALLOWED", "text": "root"}),
+    json!({"ts": missed, "user": "U_ALLOWED", "text": "missed reply"}),
+  ]);
+  api.drop_replies(1);
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let mut retry = CatchUpRetry::with_waits([Duration::ZERO; 3]);
+
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut retry).await.unwrap();
+  retry.finished().await;
+
+  assert_eq!(stored_for_message(&home, &session_id, &missed).len(), 1);
+  assert_eq!(home.pending_follow_wakes(&SLACK, &session_id).await, 1);
+  let log = log.text();
+  assert!(!log.contains("ERROR"), "{log}");
+}
+
+#[tokio::test]
+async fn a_live_reply_before_the_retry_does_not_hide_the_missed_one() {
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.thread_session(&session_id, OLD_ROOT).await;
+  let (missed, live) = (recent_ts(5), recent_ts(6));
+  let reply =
+    |ts: &str, text: &str| channel_message("U_ALLOWED", ts, text, json!({"thread_ts": OLD_ROOT}));
+  api.set_thread_messages(vec![reply(&missed, "missed reply"), reply(&live, "live reply")]);
+  api.drop_replies(1);
+  // The retry waits past the test's end, so the next connection's walk is what reads the thread again.
+  let mut retry = CatchUpRetry::with_waits([Duration::from_secs(3600); 3]);
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut retry).await.unwrap();
+
+  handle_message(&reply(&live, "live reply"), Some(TEAM), &home.handles, Arc::clone(&api.client))
+    .await
+    .unwrap();
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut retry).await.unwrap();
+
+  assert_eq!(stored_for_message(&home, &session_id, &missed).len(), 1);
+  assert_eq!(stored_for_message(&home, &session_id, &live).len(), 1);
+  assert_eq!(home.pending_follow_wakes(&SLACK, &session_id).await, 1);
+}
+
+#[tokio::test]
+async fn a_channel_whose_history_fails_leaves_the_next_channel_caught_up() {
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.plain_session("s-broken").await;
+  home.plain_session("s-channel").await;
+  home.listen(&SLACK, "T_TEST-C_BROKEN", "s-broken", "Slack #broken", read_points("", None)).await;
+  listen_channel(&home, "s-channel", Some(&recent_ts(1))).await;
+  api.set_channel_history(vec![channel_message(
+    "U_OTHER",
+    &recent_ts(2),
+    "missed post",
+    json!({}),
+  )]);
+  api.drop_history_of("C_BROKEN");
+
+  let landed =
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await;
+
+  assert_eq!(landed.unwrap(), 1);
+  assert!(home.stored("s-channel").contains("missed post"));
+}
+
+#[tokio::test]
+async fn a_mention_after_an_unread_listener_is_removed_starts_listening_again() {
+  let session_id = summon_session_id(TEAM, CHANNEL, OLD_ROOT);
+  let api = FakeApi::start(&[]).await;
+  let home = Home::with_api(&api);
+  home.thread_session(&session_id, OLD_ROOT).await;
+  api.drop_replies(1);
+  let mut retry = CatchUpRetry::with_waits([Duration::from_secs(3600); 3]);
+  backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut retry).await.unwrap();
+  let key = format!("{TEAM}-{CHANNEL}-{OLD_ROOT}");
+  home.unlisten(&SLACK, &key).await;
+
+  let origin = json!({"team_id": TEAM, "channel_id": CHANNEL, "thread_ts": OLD_ROOT});
+  let mention = recent_ts(5);
+  arrival::claim_thread_for_mention(
+    &SLACK,
+    &home.features,
+    &session_id,
+    &origin,
+    "Slack #test",
+    &mention,
+  )
+  .await
+  .unwrap();
+
+  assert_eq!(home.read_point(OLD_ROOT), Some(mention));
 }

@@ -9,6 +9,7 @@ use crate::listener::arrival;
 use crate::listener::arrival::Target;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::catch_up_retry::{self, CatchUpRetry};
 use crate::listener::clock;
 use crate::listener::live;
 use crate::listener::mention;
@@ -247,17 +248,26 @@ pub(crate) async fn handle_mention(
 pub async fn backfill_on_connect(
   handles: &Arc<Handles>,
   client: Arc<SlackClient>,
+  retry: &mut CatchUpRetry,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(&client)));
-  let mut places = backfill::catch_up_listened_threads(&adapter, handles).await?;
-  for (key, file) in catch_up::channel_listeners(features, &SLACK)? {
-    if catch_up_channel(&client, &adapter, handles, &key, &file, None).await? > 0 {
-      places += 1;
-    }
-  }
-  Ok(places)
+  let mut places = backfill::thread_places(&adapter, handles)?;
+  let shared = Arc::clone(handles);
+  places.extend(catch_up_retry::channel_places(
+    features,
+    &SLACK,
+    catch_up::channel_listeners(features, &SLACK)?,
+    move |key, file| {
+      let (client, adapter, handles) =
+        (Arc::clone(&client), Arc::clone(&adapter), Arc::clone(&shared));
+      Box::pin(
+        async move { catch_up_channel(&client, &adapter, &handles, &key, &file, None).await },
+      )
+    },
+  )?);
+  retry.walk(features, &SLACK, places).await
 }
 
 /// The catch-up of one reopened session's listened places, threads and channels. A session that listens to no Slack

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::catch_up_retry::{self, CatchUpRetry};
 use crate::listener::clock;
 use crate::listener::live;
 use crate::listener::mention;
@@ -196,15 +197,23 @@ pub async fn backfill_on_connect(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   client: &DiscordClient,
+  retry: &mut CatchUpRetry,
 ) -> Result<usize, ThreadReplyError> {
   let features = &handles.features;
-  let mut places = backfill::catch_up_listened_threads(adapter, handles).await?;
-  for (key, file) in catch_up::channel_listeners(features, &DISCORD)? {
-    if catch_up_channel(client, adapter, handles, &key, &file, None).await? > 0 {
-      places += 1;
-    }
-  }
-  Ok(places)
+  let mut places = backfill::thread_places(adapter, handles)?;
+  let (client, adapter, shared) = (client.clone(), Arc::clone(adapter), Arc::clone(handles));
+  places.extend(catch_up_retry::channel_places(
+    features,
+    &DISCORD,
+    catch_up::channel_listeners(features, &DISCORD)?,
+    move |key, file| {
+      let (client, adapter, handles) = (client.clone(), Arc::clone(&adapter), Arc::clone(&shared));
+      Box::pin(
+        async move { catch_up_channel(&client, &adapter, &handles, &key, &file, None).await },
+      )
+    },
+  )?);
+  retry.walk(features, &DISCORD, places).await
 }
 
 /// The Discord places a session listens to; empty when it listens to none. A reopen reads them before it builds a

@@ -2,6 +2,7 @@
 //! surface, the refusal type, and the follow-trigger arm and archive checks. Nothing here reads the thread entries or
 //! the listener module, so both may depend on this module without a cycle.
 
+use crate::listener::catch_up_hold;
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -379,7 +380,10 @@ impl ThreadReplyError {
   /// An unplanned failure of a store or runtime call. It is logged here and answered as an unhandled failure
   /// is: 500 with the text "Internal Server Error".
   pub fn failure(error: impl Display) -> Self {
-    tracing::error!(error = %error, "thread_entry_failed");
+    // A connect-time catch-up try keeps the cause and logs it itself, as an error only when its last try fails.
+    if !catch_up_hold::keep_cause(&error) {
+      tracing::error!(error = %error, "thread_entry_failed");
+    }
     Self::refused(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
   }
 }

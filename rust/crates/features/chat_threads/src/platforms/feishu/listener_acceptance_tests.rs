@@ -626,7 +626,8 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
   listen_topic(&home, "s-recent", RECENT_ROOT, Some(OLD_COMPOSITE)).await;
   listen_topic(&home, "s-old", OLD_ROOT, Some(OLD_COMPOSITE)).await;
 
-  let landed = backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  let landed =
+    backfill_on_connect(&home.handles, client(&stub), &mut Default::default()).await.unwrap();
 
   assert_eq!(landed, 1, "only the topic whose newest message is in the window lands");
   assert!(home.stored("s-recent").contains("recent reply"), "the recent topic is backfilled");
@@ -974,7 +975,7 @@ async fn a_group_catch_up_lands_no_topic_reply_from_before_the_attach_and_every_
   let link = format!("https://ws.feishu.cn/messenger/?openChatId={CHAT}");
   attach(&home.handles, "s-late", &link, Some("feishu"), false, false).await.unwrap();
 
-  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  backfill_on_connect(&home.handles, client(&stub), &mut Default::default()).await.unwrap();
   home.features.store.archive_session("s-late").await.unwrap();
   home.features.store.unarchive_session("s-late").await.unwrap();
   catch_up_session(&home.handles, "s-late", "unarchive").await.unwrap();
@@ -990,8 +991,8 @@ async fn a_group_catch_up_lands_no_topic_reply_from_before_the_attach_and_every_
     lists.0.push(late_reply.clone());
     lists.1 = vec![top_post, late_reply, early_reply];
   }
-  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
-  backfill_on_connect(&home.handles, client(&stub)).await.unwrap();
+  backfill_on_connect(&home.handles, client(&stub), &mut Default::default()).await.unwrap();
+  backfill_on_connect(&home.handles, client(&stub), &mut Default::default()).await.unwrap();
   let stored = home.stored("s-late");
   assert_eq!(stored.matches("late reply").count(), 1, "{stored}");
   assert!(stored.contains("newer top post") && !stored.contains("early reply"), "{stored}");

@@ -1,4 +1,4 @@
-//! The catch-up of a listened thread from its read point: the connect-time walk over the thread listener files, the
+//! The catch-up of a listened thread from its read point: the connect-time places of the thread listener files, the
 //! walk of one reopened session, and the catch-up one thread gets. A catch-up reads the thread, lands the messages
 //! above the read point that the listener takes, and arms the session's wake once per batch.
 
@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::archive_policy;
 use crate::listener::arrival::{self, Target, id_after};
+use crate::listener::catch_up_retry::Place;
 use crate::listener::clock;
 use crate::listener::listening_start;
 use crate::listener::operator_dm_place;
@@ -220,32 +221,29 @@ pub async fn land_all(
   Ok(landed)
 }
 
-/// Catch every listened thread of the platform up on a socket connection. Each thread listener file names its session
-/// and its thread; an archived session is skipped, and a failing thread is logged and skipped. Returns the count of
-/// threads that landed messages. A channel's file is the channel's own catch-up (`listener_intake` in the platform
-/// crate).
-pub async fn catch_up_listened_threads(
+/// The places of every listened thread of the platform, for the connect-time walk (`catch_up_retry`). Each thread
+/// listener file names its session and its thread; an archived session takes nothing. A channel's file is the channel's
+/// own catch-up (`listener_intake` in the platform crate).
+pub fn thread_places(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-) -> Result<usize, ThreadReplyError> {
-  let features = &handles.features;
+) -> Result<Vec<Place>, ThreadReplyError> {
   let platform = adapter.platform();
-  let home = arrival::home_of(features)?;
-  let mut landed_threads = 0;
+  let home = arrival::home_of(&handles.features)?;
+  let mut places = Vec::new();
   for (key, file) in listener_files::list_listeners(&home, platform.name)? {
     let Some(origin) = (platform.listener.origin_of_key)(&key) else {
       continue;
     };
-    match catch_up_thread(adapter, handles, &file.session_id, &origin, None).await {
-      Ok(0) => {}
-      Ok(_) => landed_threads += 1,
-      Err(error) => {
-        let event = format!("{}_follow_backfill_thread_failed", platform.name);
-        tracing::warn!(%event, session = %file.session_id, error = %error);
-      }
-    }
+    let (adapter, handles) = (Arc::clone(adapter), Arc::clone(handles));
+    let session_id = file.session_id.clone();
+    places.push(Place::new(key, file.session_id, move || {
+      let (adapter, handles) = (Arc::clone(&adapter), Arc::clone(&handles));
+      let (session_id, origin) = (session_id.clone(), origin.clone());
+      Box::pin(async move { catch_up_thread(&adapter, &handles, &session_id, &origin, None).await })
+    }));
   }
-  Ok(landed_threads)
+  Ok(places)
 }
 
 /// Catch one reopened thread place up. `mention_id` is the id of the message the reopen's mention request names. Returns

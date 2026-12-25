@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::thread_entry::ThreadAdapter;
 use anyhow::{Context, bail};
@@ -83,6 +84,7 @@ async fn run_listener_loop(
   };
   let options = socket_options();
   let mut backoff = Backoff::new(INITIAL_BACKOFF);
+  let mut retry = CatchUpRetry::default();
   loop {
     let endpoint = match client.long_connection_endpoint().await {
       Ok(endpoint) => endpoint,
@@ -109,7 +111,8 @@ async fn run_listener_loop(
       bot_info: bot_info.clone(),
       service_id,
     };
-    let result = run_connection(&sender, receiver, &connection, endpoint.ping_interval).await;
+    let result =
+      run_connection(&sender, receiver, &connection, endpoint.ping_interval, &mut retry).await;
     if let Err(error) = sender.close().await {
       tracing::warn!(event = "feishu_listener_connection_close_failed", error = %error);
     }
@@ -127,8 +130,10 @@ async fn run_connection(
   mut receiver: Receiver,
   connection: &Connection,
   ping_interval: Duration,
+  retry: &mut CatchUpRetry,
 ) -> anyhow::Result<()> {
-  listener_intake::backfill_on_connect(&connection.handles, connection.client.clone()).await?;
+  listener_intake::backfill_on_connect(&connection.handles, connection.client.clone(), retry)
+    .await?;
   let mut ping = tokio::time::interval(ping_interval);
   let mut reassembler = Reassembler::default();
   loop {

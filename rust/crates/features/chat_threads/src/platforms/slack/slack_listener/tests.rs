@@ -377,7 +377,10 @@ async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
   api.set_thread_messages(vec![json!({"ts": TS, "user": COLLEAGUE, "text": "help"})]);
 
   api.set_member_pages(&[&["U_OTHER"]]);
-  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  let armed =
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap();
   assert_eq!(armed, 0, "an unread colleague message that is not admitted arms nothing");
   assert!(triggers.list_triggers(&session_id).await.unwrap().is_empty());
 
@@ -386,7 +389,10 @@ async fn backfill_arms_a_follow_only_for_an_admitted_colleague_thread() {
     json!({"ts": TS, "user": "U_ALLOWED", "text": "status?"}),
     json!({"ts": later, "user": COLLEAGUE, "text": "help"}),
   ]);
-  let armed = backfill_followed_threads(&home.handles, Arc::clone(&api.client)).await.unwrap();
+  let armed =
+    backfill_followed_threads(&home.handles, Arc::clone(&api.client), &mut Default::default())
+      .await
+      .unwrap();
   assert_eq!(armed, 1, "an admitted colleague message arms the follow");
   assert_eq!(triggers.list_triggers(&session_id).await.unwrap().len(), 1);
 }

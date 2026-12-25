@@ -11,6 +11,8 @@ pub mod arrival;
 pub mod attach;
 pub mod backfill;
 pub mod catch_up;
+pub(crate) mod catch_up_hold;
+pub mod catch_up_retry;
 pub(crate) mod clock;
 pub mod hook;
 pub mod listening_start;

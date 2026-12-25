@@ -11,6 +11,7 @@ use std::sync::Arc;
 use crate::listener::arrival;
 use crate::listener::backfill;
 use crate::listener::catch_up;
+use crate::listener::catch_up_retry::{self, CatchUpRetry};
 use crate::listener::clock;
 use crate::listener::live;
 use crate::listener::mention;
@@ -139,19 +140,25 @@ pub async fn accept_mention(
 pub async fn backfill_on_connect(
   handles: &Arc<Handles>,
   client: FeishuClient,
+  retry: &mut CatchUpRetry,
 ) -> anyhow::Result<usize> {
   let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> = Arc::new(FeishuThreadAdapter::with_client(
     Bot::new(Arc::clone(handles), api_base_of(&handles.features)),
     client.clone(),
   ));
-  let mut places = backfill::catch_up_listened_threads(&adapter, handles).await?;
-  for (key, file) in catch_up::channel_listeners(features, &FEISHU)? {
-    if catch_up_chat(&client, &adapter, handles, &key, &file, None).await? > 0 {
-      places += 1;
-    }
-  }
-  Ok(places)
+  let mut places = backfill::thread_places(&adapter, handles)?;
+  let shared = Arc::clone(handles);
+  places.extend(catch_up_retry::channel_places(
+    features,
+    &FEISHU,
+    catch_up::channel_listeners(features, &FEISHU)?,
+    move |key, file| {
+      let (client, adapter, handles) = (client.clone(), Arc::clone(&adapter), Arc::clone(&shared));
+      Box::pin(async move { catch_up_chat(&client, &adapter, &handles, &key, &file, None).await })
+    },
+  )?);
+  Ok(retry.walk(features, &FEISHU, places).await?)
 }
 
 /// The catch-up of one reopened session's listened Feishu places, topics and groups. A session that listens to no

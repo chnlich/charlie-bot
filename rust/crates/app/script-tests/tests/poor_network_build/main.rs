@@ -356,15 +356,17 @@ fn git(case: &Case, tree: &Path, args: &[&str]) -> String {
   run.stdout.trim().to_string()
 }
 
-/// A bench tree that run.sh runs from: a git repository holding the current dev/poor-network, the two repository files
-/// it sources, and a rust directory whose built fixtures the stand-in cargo hands over. Its CLI lists the serve verb
-/// only when `serve_verb` is set. The tree is committed and its origin record names that commit, so the harness check
-/// passes. Returns the tree and its commit.
+/// A bench tree that run.sh runs from: a git repository holding the current dev/poor-network, the repository files it
+/// sources or imports, and a rust directory whose built fixtures the stand-in cargo hands over. Its CLI lists the serve
+/// verb only when `serve_verb` is set. The tree is committed and its origin record names that commit, so the harness
+/// check passes. Returns the tree and its commit.
 fn bench_tree(case: &Case, serve_verb: bool) -> (PathBuf, String) {
   let tree = case.sandbox.root().join("bench");
   let repo = harness::repo_root();
   copy_dir(&repo.join("dev/poor-network"), &tree.join("dev/poor-network"));
-  for file in ["dev/improve/target-cache.sh", "scripts/release/trial-side-cli.sh"] {
+  for file in
+    ["dev/improve/target-cache.sh", "scripts/release/trial-side-cli.sh", "scripts/login_cookie.js"]
+  {
     let to = tree.join(file);
     fs::create_dir_all(to.parent().expect("a parent directory")).expect("the bench directory");
     fs::copy(repo.join(file), &to).unwrap_or_else(|error| panic!("copy {file}: {error}"));

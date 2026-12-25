@@ -309,10 +309,13 @@ mod tests {
           .parse::<u64>()
           .expect(name)
       };
-      let phases: u64 = shared.iter().chain(own).map(|name| number(name)).sum();
+      let summed: Vec<u64> = shared.iter().chain(own).map(|name| number(name)).collect();
+      let phases: u64 = summed.iter().sum();
       assert!(number("memo_lock_wait_ms") >= 1000, "{line:?}");
       assert!(phases + number("blocking_queue_ms") + 250 >= number("total_ms"), "{line:?}");
-      assert!(phases <= number("total_ms"), "{line:?}");
+      // The line rounds each phase and the total on their own, half a millisecond each at most.
+      let rounding = summed.len().div_ceil(2) as u64;
+      assert!(phases <= number("total_ms") + rounding, "{line:?}");
     }
   }
 

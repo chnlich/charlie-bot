@@ -499,9 +499,11 @@
   // Init from URL.
   (async () => {
     const q = readQuery();
-    repoInput.value = q.repo;
-    baseInput.value = q.base;
-    headInput.value = q.head;
+    // A text field a script fills takes it as its default too: only what the user types counts as typed
+    // (release-update.js typedTextHeld).
+    repoInput.value = repoInput.defaultValue = q.repo;
+    baseInput.value = baseInput.defaultValue = q.base;
+    headInput.value = headInput.defaultValue = q.head;
     modeSelect.value = q.mode;
     formatSelect.value = q.outputFormat;
 

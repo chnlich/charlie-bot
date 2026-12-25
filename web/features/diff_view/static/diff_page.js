@@ -225,7 +225,7 @@
     button.textContent = repo.label;
     button.title = repo.path;
     button.addEventListener('click', () => {
-      repoInput.value = repo.path;
+      repoInput.value = repoInput.defaultValue = repo.path;
       loadBranches(repo.path);
       baseInput.focus();
     });

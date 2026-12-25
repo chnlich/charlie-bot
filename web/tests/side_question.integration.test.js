@@ -49,7 +49,8 @@ function pageHtml() {
     + script('open', readPackageStatic('features', 'side_question', 'side-question-open.js'))
     + script('pane', readPackageStatic('features', 'side_question', 'side-question.js'))
     + script('side-pane-open', readStatic('side-pane-open.js'))
-    + script('side-pane', readStatic('side-pane.js'));
+    + script('side-pane', readStatic('side-pane.js'))
+    + script('release-update', readStatic('release-update.js'));
 }
 
 let server = null;
@@ -57,6 +58,9 @@ let chrome = null;
 let profileDir = null;
 let nextAnswer = 'hit';
 const asked = [];
+// A test that sets holdAnswer keeps the next answer back until it calls sendHeldAnswer.
+let holdAnswer = false;
+let sendHeldAnswer = null;
 
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'side-question-'));
@@ -70,8 +74,12 @@ before(async () => {
       req.on('end', () => {
         asked.push(JSON.parse(body));
         const [status, data] = ANSWERS[nextAnswer];
-        res.writeHead(status, {'Content-Type': 'application/json'});
-        res.end(JSON.stringify(data));
+        const answer = () => {
+          res.writeHead(status, {'Content-Type': 'application/json'});
+          res.end(JSON.stringify(data));
+        };
+        if (holdAnswer) sendHeldAnswer = answer;
+        else answer();
       });
       return;
     }
@@ -150,7 +158,14 @@ test('a selection becomes the quote, and the answer joins the draft without send
     await page.evaluate(`document.getElementById('ask-aside-selection').click()`);
     await until(() => page.evaluate(`${PANE} !== null`), 'the pane', WAIT_MS);
     assert.equal(await page.evaluate(`${PANE}.classList.contains('full')`), false);
-    await ask(page, 'why?');
+    holdAnswer = true;
+    const answered = ask(page, 'why?');
+    await until(() => sendHeldAnswer !== null, 'the question at the server', WAIT_MS);
+    assert.equal(await page.evaluate('composerUpdateWouldLoseState()'), true, 'a waiting question holds the switch');
+    holdAnswer = false;
+    sendHeldAnswer();
+    await answered;
+    assert.equal(await page.evaluate('composerUpdateWouldLoseState()'), false);
     assert.equal(asked.at(-1).quote, 'cache');
     assert.match(await page.evaluate(`${PANE}.querySelector('.sq-usage span').textContent`),
       /192,602 from cache · 3,407 new · \$0\.08 · \d+ s/);

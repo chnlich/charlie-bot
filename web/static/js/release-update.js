@@ -71,9 +71,10 @@ function adoptPreparingButton(kind, button) {
 }
 
 // The states a switch would lose that the draft save cannot carry: a voice run's audio, an upload or a chosen
-// attachment still on the page, a held composer action, a send awaiting its echo, a Status reply, text in any other
-// field, a live talk, or a session switch in flight. Any one of them stops the switch that runs by itself; the
-// user's own click takes the update regardless, as the reload it replaces always did.
+// attachment still on the page, a held composer action, a send awaiting its echo, a Status reply, a side question
+// awaiting its answer, unsent diff comments, text in any other field, a live talk, or a session switch in flight.
+// Any one of them stops the switch that runs by itself; the user's own click takes the update regardless, as the
+// reload it replaces always did.
 function composerUpdateWouldLoseState() {
   return Boolean(
       (typeof activeVoiceRun !== 'undefined' && activeVoiceRun !== null) ||
@@ -87,6 +88,8 @@ function composerUpdateWouldLoseState() {
       (typeof switching !== 'undefined' && switching) ||
       talkSessionLive() ||
       statusReplyHeld() ||
+      (typeof sideQuestionWaiting === 'function' && sideQuestionWaiting()) ||
+      diffCommentsHeld(document) ||
       typedTextHeld(document, true));
 }
 
@@ -102,6 +105,13 @@ function typedTextHeld(doc, shownOnly) {
   // contentDocument is null for a sandboxed or cross-origin frame.
   return typed || [...doc.querySelectorAll('iframe')].some(
       (frame) => frame.contentDocument !== null && typedTextHeld(frame.contentDocument, false));
+}
+
+// Added diff comments live only in their diff page's memory, which runs in a frame of this page.
+// contentDocument is null for a sandboxed or cross-origin frame.
+function diffCommentsHeld(doc) {
+  return [...doc.querySelectorAll('iframe')].some((frame) => frame.contentDocument !== null &&
+      (frame.contentWindow.__cbdcHasPending?.() === true || diffCommentsHeld(frame.contentDocument)));
 }
 
 // A talk holds the microphone and a live session on the page; its panel's live section is unhidden while one runs,

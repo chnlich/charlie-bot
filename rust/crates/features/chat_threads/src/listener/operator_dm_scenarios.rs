@@ -447,10 +447,12 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
   assert!(fixture.posted().is_empty(), "a refused reply leaves nothing in the DM");
 
   let page = "https://charlie.synthetic.test/absolute_filepath/home/u/artifacts/page.html?diff=1";
-  let original = format!("see {page}#old");
+  // The page lies in another folder than the posting session's; one link is plain, one already stamped by its maker.
+  let original = format!("see {page}#old and {page}#cbsession=maker&section=fork-2。然后");
   let text = original.as_str();
   send(&fixture, "s-dm", text, "live", None).await.expect("the DM audience may open the link");
-  let stamped = format!("see {page}#cbsession=s-dm");
+  let stamped =
+    format!("see {page}#cbsession=s-dm&section=old and {page}#cbsession=s-dm&section=fork-2。然后");
   assert!(fixture.posted()[0].text.ends_with(&stamped));
   assert_eq!(reply_event(&fixture, "s-dm", text)["content"], text);
   send(&fixture, "s-dm", text, "again", None).await.expect("the thread accepts the link");

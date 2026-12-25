@@ -482,7 +482,7 @@ test('waiting links and context answer to the holder without changing the stored
   const [own, login] = viewWaitingItems(rig.panel);
   for (const [row, id] of [[own, 'session-a'], [viewChildItems(rig.panel)[0], CHILD_ID]]) {
     const expected = link + '#cbsession=' + id;
-    assert.equal(row.querySelector('[data-open-link]').href, expected);
+    assert.equal(row.querySelector('[data-open-link]').href, expected + '&section=old');
     const body = row.querySelector('[data-context-body]');
     assert.equal(allElements(body).find((el) => el.tagName === 'A').href, expected);
   }

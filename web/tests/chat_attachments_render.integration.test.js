@@ -217,7 +217,7 @@ test('embedLinkedHtmlArtifacts stamps artifact prose links and rendered card ope
   context.Chat.embedLinkedHtmlArtifacts(root);
   assert.equal(
     artifactAnchor.getAttribute('href'),
-    '/absolute_filepath/%2Ftmp%2Freport/artifacts/plot.html#cbsession=view-session'
+    '/absolute_filepath/%2Ftmp%2Freport/artifacts/plot.html#cbsession=view-session&section=old'
   );
   assert.equal(plainAnchor.getAttribute('href'), '/absolute_filepath/%2Ftmp%2Freport/readme.txt#keep');
 

@@ -25,6 +25,12 @@ test('a framed or tabbed page takes the open session, whatever session its link 
   artifact.itemSession = 'child';
   assert.equal(new URL(pane.pageAddress(artifact, 'open', true)).hash, '#cbsession=child&cbpanel=1');
   assert.equal(new URL(pane.pageAddress(artifact, 'open', false)).hash, '#cbsession=child');
+  // A section survives each stamp: a plain link, and one the page's maker already stamped.
+  for (const fragment of ['#fork-2', '#cbsession=maker&section=fork-2&cbpanel=1']) {
+    const linked = pane.sidePaneTarget('/absolute_filepath/s/other/artifacts/a.html' + fragment);
+    linked.itemSession = 'child';
+    assert.equal(new URL(pane.pageAddress(linked, 'open', true)).hash, '#cbsession=child&section=fork-2&cbpanel=1');
+  }
   const diff = pane.sidePaneTarget('/diff?repo=%2Fr&base=main&head=x&session=other');
   assert.equal(new URL(pane.pageAddress(diff, 'open', true)).searchParams.get('session'), 'open');
 });

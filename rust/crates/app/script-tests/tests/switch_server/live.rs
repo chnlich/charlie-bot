@@ -325,8 +325,10 @@ fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
     "the switch did not switch back: {}",
     world.report(&run)
   );
-  assert!(run.stdout.contains("live capture stage failed"), "{}", world.report(&run));
-  assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
+  let complete =
+    run.stdout.find("SWITCH COMPLETE:").expect("the switch completes before its captures");
+  let failed = run.stdout.find("live capture stage failed").expect("the capture stage fails");
+  assert!(complete < failed, "{}", world.report(&run));
 }
 
 /// The stage's directory of a switch's capture stage, which the tests below read.
@@ -353,7 +355,6 @@ fn test_a_pending_live_judge_exits_8_and_keeps_the_new_release_serving() {
     world.report(&run)
   );
   assert!(run.stdout.contains("SWITCH COMPLETE, LIVE JUDGE PENDING"), "{}", world.report(&run));
-  assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
 /// The stage of a run that has ended: the live server refuses the run's token at the judge's `backend resolve`.
@@ -1394,7 +1395,6 @@ fn test_a_view_the_live_server_does_not_know_exits_7_through_the_switch_and_stay
   );
   assert!(run.stdout.contains("View line `View: /?session=5f1c0d2e`"), "{}", world.report(&run));
   assert!(run.stdout.contains("live capture stage failed"), "{}", world.report(&run));
-  assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
 fn commit_with_file_and_views(world: &World, message: &str, views: &[&str]) -> (String, String) {
@@ -1453,7 +1453,6 @@ fn test_judge_not_visible_exits_7_logs_commit_view_reason_and_keeps_new_release(
     "{}",
     world.report(&run)
   );
-  assert!(!run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
 }
 
 #[test]
@@ -1832,4 +1831,40 @@ fn test_two_views_sharing_first_80_chars_produce_distinct_png_filenames() {
     .collect();
   assert_eq!(pngs.len(), 2, "two distinct PNGs expected for two long views: {pngs:?}");
   assert_ne!(pngs[0], pngs[1]);
+}
+
+/// A second switch restarts the server under a running capture stage, which holds nothing against it. A call that the
+/// restart broke runs again against the new server, so the first switch's captures are not failed by the second.
+#[test]
+#[ignore = "integration"]
+fn test_a_capture_call_broken_by_a_server_restart_runs_again() {
+  let world = World::new();
+  let marker = world.root().join("restarted");
+  let body = format!(
+    "SERVER_AT_START=1; server_answers() {{ :; }}; \
+     server_instance() {{ if [ -e '{marker}' ]; then echo new; else echo old; fi; }}; \
+     call() {{ if [ ! -e '{marker}' ]; then touch '{marker}'; return 1; fi; echo second; }}; \
+     across_restarts '{out}' call && cat '{out}'",
+    marker = marker.display(),
+    out = world.root().join("call.out").display(),
+  );
+
+  let run = capture_functions(&world, &body);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("second"), "{}", run.describe());
+}
+
+/// The switch frees the host release lock before its capture stage, so the next release or switch is not refused while
+/// the captures run.
+#[test]
+#[ignore = "integration"]
+fn test_the_release_lock_is_free_once_the_switch_frees_it() {
+  let world = World::new();
+  let body = "release_lock_take switch-server.sh abc && ! flock -n \"$RELEASE_LOCK_FILE\" true \
+              && free_release_lock && flock -n \"$RELEASE_LOCK_FILE\" true && [ ! -e \"$RELEASE_LOCK_RECORD\" ]";
+
+  let run = world.disk_command(body);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
 }

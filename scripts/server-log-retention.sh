@@ -29,7 +29,8 @@ fi
 # The newest switch record whose preflight passed: the record that prior_switch_log returns, found in the same order.
 keep_switch=""
 while IFS= read -r log; do
-  if grep -Fq "switch: preflight passed: " "$log"; then
+  if grep -Fq "switch: preflight passed: " "$log" \
+    && ! grep -Fq "switch: preflight failed: disk check failed before the stop" "$log"; then
     keep_switch="$log"
     break
   fi

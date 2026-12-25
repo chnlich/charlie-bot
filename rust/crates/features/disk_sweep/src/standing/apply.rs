@@ -25,6 +25,7 @@ use super::deadline::Deadline;
 use super::priority::{self, Planned};
 use super::process_snapshot::ProcessSnapshot;
 use super::records::{PathOutcome, PathResult};
+use super::release_logs;
 use super::run_files;
 use super::types::AgeLine;
 use super::uv_lock::{self, Admit};
@@ -68,8 +69,7 @@ pub(crate) fn apply_with_ledger(
   let planned: Vec<Planned<'_>> = priority::ordered(selections);
   // Candidates share parents, which this pass resolves once; `remove` rechecks each path afresh.
   let parents = RealpathMemo::default();
-  let bad_root =
-    planned.iter().find_map(|item| check_candidate(item, ctx.protected, Some(&parents)).err());
+  let bad_root = planned.iter().find_map(|item| check_candidate(item, ctx, Some(&parents)).err());
   if let Some(error) = bad_root {
     return stopped_at(&planned, Vec::new(), UnreadableProcesses::new(), format!("{error:#}"));
   }
@@ -103,7 +103,7 @@ fn remove(
   processes: &mut ProcessSnapshot<'_>,
 ) -> Result<(PathResult, u64)> {
   let path = &item.candidate.path;
-  check_candidate(item, ctx.protected, None)?;
+  check_candidate(item, ctx, None)?;
   let metadata = match fs::symlink_metadata(path) {
     Ok(metadata) => metadata,
     Err(error) if age::is_gone(&error) => return Ok((PathResult::Gone, 0)),
@@ -177,18 +177,21 @@ fn remove(
   })
 }
 
-/// The entry check of a selected path, by the class that selected it: a `run_files` entry has its own guard, and every
-/// other entry the two-way protected check.
+/// The entry check of a selected path, by the class that selected it: a `run_files` entry and a release log have their
+/// own guards, and every other entry the two-way protected check.
 fn check_candidate(
   item: &Planned<'_>,
-  protected: &[PathBuf],
+  ctx: &ApplyContext<'_>,
   parents: Option<&RealpathMemo>,
 ) -> Result<PathBuf> {
   let root = &item.candidate.root;
   let path = &item.candidate.path;
   match item.class {
-    ClassName::RunFiles => run_files::check_entry(root, path, protected, parents),
-    _ => guards::check_entry(root, path, protected, parents),
+    ClassName::RunFiles => run_files::check_entry(root, path, ctx.protected, parents),
+    ClassName::ReleaseLogs => {
+      release_logs::check_entry(root, path, ctx.protected, ctx.home, parents)
+    }
+    _ => guards::check_entry(root, path, ctx.protected, parents),
   }
 }
 

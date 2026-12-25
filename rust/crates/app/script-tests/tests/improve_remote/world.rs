@@ -1123,6 +1123,11 @@ impl World {
       &harness::repo_root().join("scripts/home-paths.sh"),
       &sandbox.root().join("repo/scripts/home-paths.sh"),
     );
+    // The browser tools under dev/ import scripts/login_cookie.js, which the runner installs from the commit too.
+    harness::copy_file(
+      &harness::repo_root().join("scripts/login_cookie.js"),
+      &sandbox.root().join("repo/scripts/login_cookie.js"),
+    );
     let local_home = sandbox.dir("local");
     let remote_home = sandbox.dir("remote");
     // The round's browser is the pinned build's Chrome under the runner's home, which the start check runs once.

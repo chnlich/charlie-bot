@@ -6,12 +6,12 @@ use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_services::account_usage::ALL_MODELS;
 
 use super::*;
-use crate::drivers::claude_code::account_provider::account_bucket;
 use crate::drivers::claude_code::claude_accounts::ShortTokenLogin;
 use crate::drivers::claude_code::claude_pool;
 use crate::drivers::claude_code::cli_lock::{
   CLI_LOCK_DIR, CLI_LOCK_OWNER, LOCK_HELD, owner_record, process_start_of,
 };
+use crate::drivers::claude_code::login_windows::account_bucket;
 use crate::drivers::claude_code::test_support::load_config;
 
 /// Seconds of access-token life under the round minimum, and over it.

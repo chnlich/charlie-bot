@@ -29,6 +29,7 @@ use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_selector::{Choice, RotationPositions, SelectionContext, SlotSelector};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
+use crate::usage_refresh::UsageRefresher;
 use charliebot_store::metadata::UtcDateTime;
 
 pub use crate::provider_refusal::{ACCESS_REFUSED_PATTERNS, QUOTA_ERROR_PATTERNS};
@@ -114,6 +115,7 @@ pub struct BackendPool {
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
   positions: Arc<RotationPositions>,
+  usage_reads: UsageRefresher,
 }
 
 impl BackendPool {
@@ -124,7 +126,12 @@ impl BackendPool {
     reservations: Arc<ReservationTable>,
     positions: Arc<RotationPositions>,
   ) -> Self {
-    Self { registry, ledger, reservations, positions }
+    Self { registry, ledger, reservations, positions, usage_reads: UsageRefresher::default() }
+  }
+
+  /// The on-demand usage reads of this pool's turn starts.
+  pub(crate) fn usage_reads(&self) -> &UsageRefresher {
+    &self.usage_reads
   }
 
   /// The quota ledger every caller reads cooldowns from and records failures into.

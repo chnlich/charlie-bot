@@ -13,15 +13,18 @@ use charliebot_core::model_id;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::account_usage::{
-  ALL_MODELS, AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
+  ALL_MODELS, AccountProvider, AccountUsageReading, ProviderAccount, option_bucket,
 };
 use charliebot_services::backend::Env;
-use charliebot_services::usage::{CLAUDE_PROVIDER_ID, PANEL_SCOPE_LABEL};
+use charliebot_services::usage::CLAUDE_PROVIDER_ID;
 use charliebot_store::metadata::SessionMetadata;
-use serde_json::Value;
+use futures_util::future::BoxFuture;
 
 use crate::drivers::claude_code::claude_accounts::{self, ClaudeAccountState};
 use crate::drivers::claude_code::claude_metadata;
+use crate::drivers::claude_code::login_dirs::ClaudeHost;
+use crate::drivers::claude_code::login_windows::{account_bucket, login_windows};
+use crate::drivers::claude_code::usage_quota::QuotaAccounts;
 use crate::drivers::claude_code::{login_dirs, options};
 
 /// The config check that pins each `cc-claude` option to one login. With `accounts.claude` listing logins, every
@@ -61,30 +64,19 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
 /// The Claude Code logins, read from the state the Claude backend shares with its Auto reading and its pool.
 pub struct ClaudeAccounts {
   state: Arc<ClaudeAccountState>,
+  usage_reads: Option<(ClaudeHost, Arc<QuotaAccounts>)>,
 }
 
 impl ClaudeAccounts {
   pub fn new(state: Arc<ClaudeAccountState>) -> Self {
-    Self { state }
+    Self { state, usage_reads: None }
   }
-}
 
-/// The bucket of one login's quota at one scope.
-pub(crate) fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
-  QuotaBucketKey::Account {
-    provider: CLAUDE_PROVIDER_ID.to_string(),
-    account: login.to_string(),
-    scope: scope.to_string(),
+  /// The provider that also reads a login's usage on demand, through the panel's accounts.
+  pub(crate) fn with_usage_reads(mut self, host: ClaudeHost, quota: Arc<QuotaAccounts>) -> Self {
+    self.usage_reads = Some((host, quota));
+    self
   }
-}
-
-/// A window's scope: the lower-cased display name of its model family (`Opus` is `opus`), or `*` for the whole login.
-fn window_scope(window: &Value) -> String {
-  window
-    .get(PANEL_SCOPE_LABEL)
-    .and_then(Value::as_str)
-    .filter(|label| !label.is_empty())
-    .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase)
 }
 
 impl AccountProvider for ClaudeAccounts {
@@ -140,50 +132,8 @@ impl AccountProvider for ClaudeAccounts {
     label: &str,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>> {
-    let panel = claude_accounts::observations(&self.state, label);
-    let event = claude_accounts::event_reading(&self.state, label);
-    // A model family reads the account-wide windows and its own family windows. A sibling family's window is another
-    // bucket of the login, so it neither reads nor constrains this option.
     let family = model_id::family(Some(option.model.as_str()));
-    let of_family = |scope: &str| {
-      scope.is_empty()
-        || scope == ALL_MODELS
-        || claude_accounts::family_scope_matches(scope, &family)
-    };
-    let mut windows = match &panel {
-      Some((sampled_at, panel_windows)) => {
-        quota_windows(panel_windows, *sampled_at, now, window_scope)?
-      }
-      None => Vec::new(),
-    };
-    windows.retain(|window| of_family(&window.scope));
-    // A streamed observation newer than the panel's sample states its windows before the panel samples them.
-    if let Some(event) = &event
-      && panel.as_ref().is_none_or(|(sampled_at, _)| event.at > *sampled_at)
-    {
-      for streamed in event.windows.iter().filter(|streamed| of_family(&streamed.scope)) {
-        match windows.iter_mut().find(|window| {
-          window.window_minutes == streamed.window_minutes && window.scope == streamed.scope
-        }) {
-          Some(window) => {
-            window.utilization = streamed.utilization;
-            // The event states a reset for the window it names; another window keeps the panel's reset, so a near-full
-            // window is not read as healthy for want of a reset.
-            if streamed.resets_at.is_some() {
-              window.resets_at = streamed.resets_at;
-            }
-          }
-          None => windows.push(streamed.clone()),
-        }
-      }
-    }
-    let sampled_at = panel
-      .as_ref()
-      .map(|(sampled_at, _)| *sampled_at)
-      .into_iter()
-      .chain(event.as_ref().map(|event| event.at))
-      .max();
-    let last_event_at = event.as_ref().map(|event| event.at);
+    let observed = login_windows(&self.state, label, &family, now)?;
     let account = claude_accounts::account_by_label(cfg, Some(label))?
       .ok_or_else(|| anyhow!("login {label:?} is not in accounts.claude"))?;
     let token_ttl_seconds = claude_accounts::oauth_with_access_token(&account)
@@ -192,12 +142,22 @@ impl AccountProvider for ClaudeAccounts {
         expires_at.into_inner().unix_timestamp() - now.into_inner().unix_timestamp()
       });
     Ok(Some(AccountUsageReading {
-      sampled_at,
-      windows,
-      last_event_at,
+      sampled_at: observed.sampled_at,
+      windows: observed.windows,
+      last_event_at: observed.last_event_at,
       credentials_present: claude_accounts::credentials_present(&account),
       token_ttl_seconds,
     }))
+  }
+
+  /// One usage request for the login, through the panel's account, so both share the login's backoff.
+  fn refresh_usage(
+    &self,
+    cfg: &CharlieBotConfig,
+    label: &str,
+  ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
+    let (host, quota) = self.usage_reads.as_ref()?;
+    quota.read_now(host, cfg, label)
   }
 
   /// An option names one login, so a run cannot move to another login of that option.

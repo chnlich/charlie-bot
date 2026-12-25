@@ -273,7 +273,7 @@ mod tests {
   }
 
   #[test]
-  fn a_rate_limit_before_the_first_status_read_keeps_the_plan_pool_held_for_a_paid_model() {
+  fn a_rate_limit_holds_a_paid_model_until_a_status_read_shows_use_left_in_the_plan_pool() {
     let logins = logins();
     let cfg = config_with(vec![option("paid", PAID_MODEL, Some(PoolBilling::Subscription))]);
     let home = tempfile::tempdir().unwrap();
@@ -293,11 +293,12 @@ mod tests {
       .unwrap()
       .expect("the refusal records a hold");
 
-    // The first status read names no model free, so the option keeps drawing on the plan pool.
-    logins.login(None).unwrap().state().install_reading(plan_reading(), HashSet::new());
-
     let held = SelectionContext::new(at("2026-11-07T06:00:00Z"));
     assert!(selector.peek("paid", &held).unwrap().choice.is_none());
+
+    // The first status read names no model free and shows use left in the plan pool, so it lifts the hold.
+    logins.login(None).unwrap().state().install_reading(plan_reading(), HashSet::new());
+    assert!(selector.peek("paid", &held).unwrap().choice.is_some());
     for bucket in [account_bucket("main"), own_bucket("paid")] {
       assert!(
         selector.ledger().active(&bucket, at("2026-11-07T06:00:00Z")).unwrap().is_some(),

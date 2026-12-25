@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use time::UtcOffset;
 use time::format_description::FormatItem;
 
+use crate::hold_release;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weight};
@@ -308,6 +309,22 @@ impl<'a> SlotSelector<'a> {
       )
       .map_err(anyhow::Error::msg)?,
     })
+  }
+
+  /// Whether the stored usage reading of `slot`'s login alone keeps the slot out: no hold is in force on it, and a
+  /// live window of the reading is spent.
+  pub fn reading_alone_spent(&self, slot: &Slot, now: UtcDateTime) -> anyhow::Result<bool> {
+    for bucket in self.buckets(slot)? {
+      if self.ledger.active(&bucket, now)?.is_some() {
+        return Ok(false);
+      }
+    }
+    let option = self.option(&slot.option_id)?;
+    let reading = match (self.provider_of(option), slot.account_label.as_deref()) {
+      (Some(provider), Some(label)) => provider.read_usage(self.cfg, option, label, now)?,
+      _ => None,
+    };
+    Ok(!slot_scoring::headroom(reading.as_ref(), 0.0).is_selectable())
   }
 
   /// The quota buckets that constrain `slot`. Its first bucket is the one a run's reservation holds. An account-backed
@@ -700,6 +717,13 @@ impl<'a> SlotSelector<'a> {
     let mut overage: Option<UtcDateTime> = None;
     for bucket in &buckets {
       if let Some(entry) = self.ledger.active(bucket, now)? {
+        if slot.account_label.is_some()
+          && reading.as_ref().is_some_and(|reading| {
+            hold_release::lifts(&entry, &reading.windows, reading.sampled_at)
+          })
+        {
+          continue;
+        }
         if self.ledger.is_overage(bucket, &entry) {
           overage = Some(overage.map_or(entry.out_until, |prev| prev.max(entry.out_until)));
           continue;

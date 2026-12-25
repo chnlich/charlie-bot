@@ -69,6 +69,30 @@ test('a wait for a build slot stops the round and ends not_ready', async () => {
   assert.deepEqual([done.record.outcome, done.exitCode], ['not_ready', 0]);
 });
 
+test('a SIGTERM reaches the round once, and the run waits for the round to clean up', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pre-land-stop-'));
+  const cleaned = path.join(root, 'cleaned');
+  const script = `trap 'sleep 0.02; touch "${cleaned}"; exit' TERM; echo ready >&2; while :; do sleep 0.005; done`;
+  const write = process.stderr.write;
+  // The script's ready line shows that its trap is set.
+  process.stderr.write = (chunk) => {
+    if (String(chunk).includes('ready')) {
+      process.emit('SIGTERM');
+      process.emit('SIGTERM');
+    }
+    return true;
+  };
+  try {
+    const result = await spawnRound('bash', ['-c', script], root, 30);
+    assert.deepEqual(result, { yielded: 'stopped by SIGTERM' });
+    assert.equal(existsSync(cleaned), true);
+    assert.equal(process.listenerCount('SIGTERM'), 0);
+  } finally {
+    process.stderr.write = write;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('all() narrows to the touched crates and the mapped binaries', () => {
   const mapping = {
     cratePackages: [{ path: 'rust/crates/x', name: 'x' }],

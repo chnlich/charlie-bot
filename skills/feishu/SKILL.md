@@ -1,7 +1,7 @@
 ---
 name: feishu
 description: This skill should be used when the user asks to read, create, or edit Feishu/Lark documents, search docs in their Feishu workspace, fetch content from a Feishu wiki or docx URL, read chat messages, or read the meeting notes that AI Notes Assistant sends (docx, wiki or Minutes link).
-version: 2.1.0
+version: 2.2.0
 ---
 
 # Feishu Docs
@@ -55,8 +55,9 @@ needs the `search:docs:read` user scope. Results are in `data.docs_entities[]`, 
 
 ### Chat Messages and Meeting Notes
 
-Meeting notes are read on demand only, when the user asks for the latest notes or names a meeting in a task. Every call
-is a read sent through `charliebot feishu request` as the user.
+Read meeting notes when the user asks for the latest notes, when a task names a meeting, and when a task rests on what
+people said, decided or did together. There is no scheduled reading. Every call is a read sent through `charliebot feishu
+request` as the user.
 
 **Partly verified:** message search (`search/v2/message`) answers live. The chat-list and message calls come from
 Feishu's API docs and stay unverified: a live chat-list read failed with `232025 Bot ability is not activated`, the

@@ -10,9 +10,12 @@
 //! `git checkout`, which rewrites only the files that differ: the build host keeps one remote tree per local path, and
 //! Cargo there rebuilds what has a new file time. One file lock lets one run at a time use it. The script's output goes
 //! to `pre-land.log` in the session directory. The run has a process group of its own, which ends with the run's future.
+//! A run that fails or times out reports its wait for the checkout, its waits for build slots and the rest (the check
+//! time) apart; the slot waits come from the lines that `dev/remote-run/remote-exec.pl` prints into the log.
 //!
 //! The queued write runs no check again: the patch it writes is the one this run checked.
 
+use std::fmt;
 use std::fs::File;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
@@ -38,6 +41,10 @@ const LOCK_NAME: &str = "pre-land.lock";
 const LOG_NAME: &str = "pre-land.log";
 /// The line that the script prints for each failing check, before the check's name.
 const FAILED_PREFIX: &str = "pre-land check failed: ";
+/// The lines of `remote-exec.pl` around a build slot wait. Only a whole line counts: the output of a test that quotes
+/// one is indented or prefixed.
+const SLOT_WAITING_LINE: &str = "remote-exec: waiting for a build slot";
+const SLOT_ACQUIRED_PREFIX: &str = "remote-exec: build slot acquired after ";
 /// The last lines of the check's output that a record quotes.
 const TAIL_LINES: usize = 40;
 /// How long a stopped check's processes may take to end on SIGTERM before they are killed.
@@ -48,13 +55,13 @@ const STOP_POLL: Duration = Duration::from_millis(50);
 #[derive(Debug)]
 pub(super) enum Verdict {
   Passed,
-  /// `failed` holds each failing check as the script's line names it. `cause` is the exit status and the last lines of
-  /// the output.
+  /// `failed` holds each failing check as the script's line names it. `cause` is the exit status, the run's times and
+  /// the last lines of the output.
   Failed {
     failed: Vec<String>,
     cause: String,
   },
-  /// The check did not end within its bound; `cause` names the step and the last lines of the output.
+  /// The check did not end within its bound; `cause` names the step, the run's times and the last lines of the output.
   TimedOut {
     cause: String,
   },
@@ -86,27 +93,32 @@ pub(super) async fn run(
 ) -> anyhow::Result<Verdict> {
   let started = Instant::now();
   let log = ctx.session_dir.join(LOG_NAME);
-  let ended = tokio::time::timeout(bound, run_in_tree(ctx, script, sha, &log, bound)).await;
+  let mut progress = Progress::default();
+  let ended =
+    tokio::time::timeout(bound, run_in_tree(ctx, script, sha, &log, bound, &mut progress)).await;
+  let elapsed = started.elapsed();
+  // Before this run creates its log, the file holds an earlier run's output.
+  let output = if progress.log_created { read_log(&log)? } else { String::new() };
+  // A run that never got the checkout spent all its time waiting for it.
+  let times = Times::of(&output, elapsed, progress.lock_wait.unwrap_or(elapsed));
   let (verdict, word) = match ended {
     Ok(Ok(Some(status))) if status.success() => (Verdict::Passed, "passed"),
     Ok(Ok(Some(status))) => {
-      let output = read_log(&log)?;
       let mut failed: Vec<String> =
         output.lines().filter(|line| line.starts_with(FAILED_PREFIX)).map(str::to_string).collect();
       if failed.is_empty() {
         failed.push(format!("{FAILED_PREFIX}{PRE_LAND_CHECK}"));
       }
       let cause = format!(
-        "{PRE_LAND_CHECK} {status} on {sha}
+        "{PRE_LAND_CHECK} {status} on {sha} ({times})
 {}",
         tail(&output)
       );
       (Verdict::Failed { failed, cause }, "failed")
     }
     Ok(Ok(None)) | Err(_) => {
-      let output = if log.exists() { read_log(&log)? } else { String::new() };
       let cause = format!(
-        "the pre-land check {PRE_LAND_CHECK} of {sha} did not end within {} s
+        "the pre-land check {PRE_LAND_CHECK} of {sha} did not end within {} s ({times})
 {}",
         bound.as_secs(),
         tail(&output)
@@ -115,8 +127,64 @@ pub(super) async fn run(
     }
     Ok(Err(error)) => return Err(error),
   };
-  eprintln!("pre-land check of {sha}: {word} after {} s", started.elapsed().as_secs());
+  eprintln!("pre-land check of {sha}: {word} after {} s ({times})", elapsed.as_secs());
   Ok(verdict)
+}
+
+/// How far a run got, kept outside its future so that it is still known when the bound drops the future.
+#[derive(Default)]
+struct Progress {
+  /// How long the run waited for the checkout; None while it waits.
+  lock_wait: Option<Duration>,
+  log_created: bool,
+}
+
+/// Where one run's time went.
+struct Times {
+  lock_wait: Duration,
+  /// The sum of the slot waits that ended.
+  slot_wait: Duration,
+  /// The run ended while a command still waited for a slot. The log does not tell how long that wait was, so
+  /// `check_time` includes it.
+  still_waiting: bool,
+  check_time: Duration,
+}
+
+impl Times {
+  fn of(output: &str, elapsed: Duration, lock_wait: Duration) -> Self {
+    let mut slot_wait = Duration::ZERO;
+    let mut still_waiting = false;
+    for line in output.lines() {
+      if line == SLOT_WAITING_LINE {
+        still_waiting = true;
+      } else if let Some(wait) = line
+        .strip_prefix(SLOT_ACQUIRED_PREFIX)
+        .and_then(|rest| rest.strip_suffix(" s"))
+        .and_then(|seconds| seconds.parse().ok())
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+      {
+        slot_wait += wait;
+        still_waiting = false;
+      }
+    }
+    let check_time = elapsed.saturating_sub(lock_wait).saturating_sub(slot_wait);
+    Self { lock_wait, slot_wait, still_waiting, check_time }
+  }
+}
+
+impl fmt::Display for Times {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.lock_wait >= Duration::from_secs(1) {
+      write!(f, "checkout lock wait: {} s, ", self.lock_wait.as_secs())?;
+    }
+    let (least, most) = if self.still_waiting { ("at least ", "at most ") } else { ("", "") };
+    let (slot, check) = (self.slot_wait.as_secs(), self.check_time.as_secs());
+    write!(f, "slot wait: {least}{slot} s, check time: {most}{check} s")?;
+    if self.still_waiting {
+      f.write_str(", still waiting for a build slot")?;
+    }
+    Ok(())
+  }
 }
 
 /// The script's exit status, or None when another run of the session still holds the checkout after `bound`.
@@ -126,15 +194,19 @@ async fn run_in_tree(
   sha: &str,
   log: &Path,
   bound: Duration,
+  progress: &mut Progress,
 ) -> anyhow::Result<Option<ExitStatus>> {
   std::fs::create_dir_all(&ctx.session_dir)
     .with_context(|| format!("cannot create {}", ctx.session_dir.display()))?;
+  let waiting = Instant::now();
   let Some(_lock) = lock(&ctx.session_dir.join(LOCK_NAME), Instant::now() + bound).await? else {
     return Ok(None);
   };
+  progress.lock_wait = Some(waiting.elapsed());
   let tree = ctx.session_dir.join(TREE_NAME);
   check_out(&ctx.repo_path, &tree, sha).await?;
   let output = File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
+  progress.log_created = true;
   let errors = output.try_clone().with_context(|| format!("cannot open {}", log.display()))?;
   let mut command = std::process::Command::new("bash");
   command
@@ -326,6 +398,20 @@ mod tests {
     };
     assert_eq!(failed, ["pre-land check failed: no_crate_has_a_module_cycle"]);
     assert!(cause.contains(PRE_LAND_CHECK), "{cause}");
+    assert!(cause.contains("slot wait: 0 s"), "{cause}");
+  }
+
+  #[test]
+  fn ended_slot_waits_are_summed_and_taken_out_of_the_check_time() {
+    let output = "remote-exec: waiting for a build slot
+remote-exec: build slot acquired after 12.3 s
+  remote-exec: build slot acquired after 500.0 s
+remote-exec: build slot acquired after 7.9 s
+";
+    let times = Times::of(output, Duration::from_secs(100), Duration::from_secs(5));
+    assert_eq!(times.slot_wait, Duration::from_millis(20_200));
+    assert_eq!(times.check_time, Duration::from_millis(74_800));
+    assert!(!times.still_waiting);
   }
 
   #[tokio::test]
@@ -346,12 +432,18 @@ mod tests {
   async fn a_check_past_its_bound_times_out_and_leaves_no_process() {
     let root = tempfile::tempdir().expect("temporary directory is available");
     let pid_file = root.path().join("pid");
-    let script = format!("sleep 600 &\necho $! > {}\nwait", pid_file.display());
+    let script = format!(
+      "echo 'remote-exec: build slot acquired after 3.0 s'\necho 'remote-exec: waiting for a build slot'\n\
+       sleep 600 &\necho $! > {}\nwait",
+      pid_file.display()
+    );
     let repo = repo_with_checks(root.path(), &[Some(&script), Some("exit 0")]);
     let Some(Verdict::TimedOut { cause }) = check(&repo, Duration::from_secs(2)).await else {
       panic!("the check outlives its bound");
     };
     assert!(cause.contains(PRE_LAND_CHECK), "{cause}");
+    assert!(cause.contains("slot wait: at least 3 s"), "{cause}");
+    assert!(cause.contains("still waiting for a build slot)"), "{cause}");
     let pid = fs::read_to_string(&pid_file).expect("the script recorded its child");
     let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
     assert!(stat.is_empty() || stat.contains(") Z "), "the script's child still runs: {stat}");

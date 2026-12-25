@@ -168,7 +168,7 @@ fn pre_land_runs_plain_cargo_when_the_charliebot_cli_is_missing() {
   let sandbox = Sandbox::new();
   let checkout = pre_land_checkout(&sandbox);
   let mut env = sandbox.env();
-  let tools = link_tools(&sandbox, &["bash", "cat", "git", "grep", "mktemp", "rm", "sed"]);
+  let tools = link_tools(&sandbox, &["bash", "git", "grep", "mktemp", "rm", "sed", "tee"]);
   env.insert("PATH".to_string(), format!("{}:{}", sandbox.bin().display(), tools.display()));
   let (run, calls) = run_pre_land(&sandbox, &checkout, env);
   assert_eq!(run.code, 0, "{}", run.describe());

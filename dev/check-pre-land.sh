@@ -18,7 +18,8 @@
 # CLI is on PATH and `remote_run.hosts` is set. They run plain `cargo` in this checkout, with the toolchain on PATH,
 # when the CLI is not on PATH (a build host) or when the config reports the key unset. A failing structure run prints
 # `pre-land check failed: <test>` for each test that cargo reports as FAILED, after cargo's output. A failure with no
-# failed test, such as a build error, prints only cargo's output.
+# failed test, such as a build error, prints only cargo's output. Cargo's output passes through `tee` as it arrives,
+# so a run that is stopped at its bound still shows its build slot waits.
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
@@ -53,8 +54,7 @@ else
 fi
 
 status=0
-"${cargo[@]}" fmt --check >"$output" 2>&1 || status=$?
-cat -- "$output"
+"${cargo[@]}" fmt --check 2>&1 | tee "$output" || status=$?
 if (( status != 0 )); then
   # run.sh prints a sync refusal with a "sync:" or "setup:" prefix before cargo starts, so such a run has no format
   # result.
@@ -67,8 +67,7 @@ if (( status != 0 )); then
 fi
 
 status=0
-"${cargo[@]}" test -p charliebot-structure --locked -- --include-ignored >"$output" 2>&1 || status=$?
-cat -- "$output"
+"${cargo[@]}" test -p charliebot-structure --locked -- --include-ignored 2>&1 | tee "$output" || status=$?
 if (( status != 0 )); then
   sed -n 's/^test \(.*\) \.\.\. FAILED$/pre-land check failed: \1/p' "$output"
   exit "$status"

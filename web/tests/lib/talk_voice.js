@@ -108,7 +108,7 @@ function createTalkVoice({firstMs = 100, answerMs = 1000} = {}) {
     }
     if (input?.text) {
       emit(at, {serverContent: {modelTurn: {parts: [{inlineData: {data: pcm(400)}}]}}});
-      emit(at, {serverContent: {outputTranscription: {text: input.text.replace('[后台结果] ', '')}}});
+      emit(at, {serverContent: {outputTranscription: {text: input.text.replace('[回音] ', '')}}});
       emit(at, {serverContent: {turnComplete: true}});
     }
   };

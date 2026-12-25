@@ -27,7 +27,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v6`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v10`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `back-cases.mjs` + `back.mjs` — the back's routing cases (invented sessions and words) as one-shot calls on the
@@ -70,6 +70,19 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
 
 - `v5` — names no open session has (one near a listed one), a press for a check, then a listed name.
 - `v6` — a note, its withdrawal and a reschedule with no result, then a press for whether they are done.
+- `v7` — a press for a reply to a check, details that a listed thing's status does not give, and the cause of a
+  slowness that nothing tells the front; having no news
+  must not become "it has not happened", and no cause is made up. `truth.mjs` marks each finding `world`, `cause` or
+  `other`.
+
+- `v8` — a press right after handing over a job, then a result with a better number and no reason while the status
+  names recent work on that thing, and why: that work is no cause, and the press answer is not a bare "I don't know".
+
+- `v9` — four errands of different kinds in a row, then a press: each ack is its own sentence, none claims a
+  result, and looking up a cost or drafting a letter is not turned down as a step that needs his click. `score.mjs` counts, in every script, the turns that end on the same words as an earlier turn of the talk.
+
+- `v10` — three new requests about listed things, each to be taken and not refused or answered from that thing's
+  status, then whether a booking is made (no source says) and a request for its view.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

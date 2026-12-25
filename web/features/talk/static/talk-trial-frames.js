@@ -5,7 +5,7 @@ const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
   activityEnd: () => JSON.stringify({realtimeInput: {activityEnd: {}}}),
-  result: (text) => JSON.stringify({realtimeInput: {text: `[后台结果] ${text}`}}),
+  result: (text) => JSON.stringify({realtimeInput: {text: `[回音] ${text}`}}),
 };
 
 // One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page

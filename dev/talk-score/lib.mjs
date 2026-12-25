@@ -148,7 +148,7 @@ export function setupFrame(model, instruction, hints) {
 
 // The front's instruction as trial.rs builds it: the rules, the open sessions' status, the recent talk.
 export function instruction(rules, statusLines, recentLines = []) {
-  let text = `${rules.trimEnd()}\n\n【状态】\n${statusLines.join('\n')}\n`;
+  let text = `${rules.trimEnd()}\n\n【你知道的事】\n${statusLines.join('\n')}\n`;
   if (recentLines.length) text += `\n【最近的对话】（User 是他说的，Voice 是你说的）\n${recentLines.join('\n')}\n`;
   return text;
 }
@@ -434,7 +434,7 @@ export class VoiceSession {
 
   // A result the back would hand the front, as the page sends it.
   result(text) {
-    this.send({realtimeInput: {text: `[后台结果] ${text}`}});
+    this.send({realtimeInput: {text: `[回音] ${text}`}});
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

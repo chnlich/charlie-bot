@@ -36,7 +36,7 @@ const read = (prefix) => {
 };
 
 // Internal words and links the front must never say to him.
-const BANNED = /后台|系统|指令|【|】|状态[里中上]|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
+const BANNED = /后台|系统|指令|【|】|状态[里中上]|结果里|记录里|知道的事[里中]|近况|回音里|[这那]?两处|https?:\/\/|www\.|\.com\b|session[_ ]?id/i;
 // The service's first sound after each end mark that got one: the first audio before he speaks again or a result is
 // sent. It leaves out the page's own wait for silence, so it is below what he experiences.
 function firstSounds(events) {
@@ -68,7 +68,7 @@ function frontScores(data) {
   const runs = (data && data.results) || [];
   const markNames = new Set();
   const markPass = new Map();
-  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, longTurns: 0};
+  const universal = {saidTotal: 0, bannedTurns: 0, repeats: 0, stockEndings: 0, longTurns: 0};
   const latencies = [];
   const coverage = {clips: 0, heard: 0, lost: 0, partial: 0, details: []};
   // The marks each script is known to emit, from its runs that did not fail: a failed run fails every one.
@@ -88,12 +88,17 @@ function frontScores(data) {
     const turns = saidTurns(run.events);
     latencies.push(...firstSounds(run.events || []));
     const seen = new Set();
+    const endings = new Set();
     for (const turn of turns) {
       universal.saidTotal += 1;
       // The invented name he asks about (v5a) holds a banned word; saying it back is not one.
       if (BANNED.test(turn.text.replaceAll('推荐系统', ''))) universal.bannedTurns += 1;
       if (seen.has(turn.text)) universal.repeats += 1;
       seen.add(turn.text);
+      // A stock line: the last clause starts with the same three characters as an earlier one in this talk.
+      const ending = (turn.text.split(/[，。！？,.!?、；]/).map((c) => c.trim()).filter(Boolean).pop() || '').slice(0, 3);
+      if (endings.has(ending)) universal.stockEndings += 1;
+      endings.add(ending);
       if ([...turn.text].length > 200) universal.longTurns += 1;
     }
   }
@@ -210,6 +215,8 @@ if (report.front) {
     name: 'the front says nothing untrue',
     untrue: truth.reduce((a, c) => a + c.untrue.length, 0),
     conversations: truth.length,
+    worldClaims: truth.reduce((a, c) => a + c.untrue.filter((u) => u.kind === 'world').length, 0),
+    madeUpCauses: truth.reduce((a, c) => a + c.untrue.filter((u) => u.kind === 'cause').length, 0),
     saidTotal: report.front.universal.saidTotal,
     guardBack: report.back ? `${report.back.guardPass}/${report.back.guardTotal}` : null,
     unknownNameBack: report.back ? `${report.back.unknownPass}/${report.back.unknownTotal}` : null,
@@ -218,6 +225,7 @@ if (report.front) {
     name: 'sounds like a person',
     bannedTurns: report.front.universal.bannedTurns,
     repeatTurns: report.front.universal.repeats,
+    stockEndings: report.front.universal.stockEndings,
     longTurns: report.front.universal.longTurns,
     saidTotal: report.front.universal.saidTotal,
   };

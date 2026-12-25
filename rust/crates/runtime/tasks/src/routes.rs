@@ -522,6 +522,21 @@ async fn run_delegation(
   if let Err(error) = expected_outputs_pushable::check(&task_spec, Some(dispatcher)).await {
     return delegate_error_response(error.into());
   }
+  // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
+  let child_session_id =
+    control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
+  // A replay returns the child it already created, wherever the base branch has moved since.
+  match features.store.get_session(&child_session_id).await {
+    Ok(Some(_)) => {}
+    Ok(None) => {
+      if let Err(refusal) =
+        crate::base_branch_check::check(&features.store, &request.session_id, &task_spec).await
+      {
+        return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
+      }
+    }
+    Err(error) => return task_http_error(error),
+  }
   let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
   // path runs when routing is unset or the router gives no answer.
@@ -588,9 +603,6 @@ async fn run_delegation(
   } else {
     None
   };
-  // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
-  let child_session_id =
-    control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
   let resolved = if let Some(routed_backend) = routed_backend {
     crate::spawner_backends::resolve_requested_subagent_backend_model(
       &cfg,

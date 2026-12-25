@@ -1154,7 +1154,7 @@ async fn worker_run_kinds_deliver_snapshot_bytes_and_task_context() -> anyhow::R
   Ok(())
 }
 
-/// A repository whose local base is ahead of origin fails worktree preparation after the Run was admitted. The Run
+/// A repository whose origin does not answer passes the dispatch and fails worktree preparation. The Run
 /// lands its durable failed fact with the actual error as evidence in its own events log, and the parent receives a
 /// failure report naming it. The report's delivery archives the worker.
 #[tokio::test]
@@ -1169,11 +1169,9 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
   let dir = tempfile::tempdir()?;
   let root = dir.path().join("prep-fail");
   std::fs::create_dir_all(&root)?;
-  let (repo, _origin) = init_repo_with_origin(&root)?;
-  // The failure's exact shape: the local base branch is ahead of origin.
-  std::fs::write(repo.join("local.txt"), "local work\n")?;
-  synthetic_git(&repo, &["add", "."])?;
-  synthetic_git(&repo, &["commit", "-q", "-m", "local-only"])?;
+  let (repo, origin) = init_repo_with_origin(&root)?;
+  // The dispatch cannot judge the base, so the launch decides.
+  std::fs::rename(&origin, root.join("gone.git"))?;
 
   let parent = stack.node("delegate-parent", None, TaskProfile::Manager, None).await?;
   // The user message authorizes takeoff without launching a manager turn: the turn waits for the delegation's report.
@@ -1213,16 +1211,13 @@ async fn worktree_preparation_failure_lands_failed_run_and_reports_to_parent() -
     "the evidence ref is set: {run:?}"
   );
   let error = error_text(&stack, &child_id, &run_id)?;
-  assert!(
-    error.contains("differs from origin/main"),
-    "the evidence names the actual error: {error}"
-  );
+  assert!(error.contains("cannot reach origin"), "the evidence names the actual error: {error}");
 
   settle_until(|| Ok(!stack.child_reports(&parent.id)?.is_empty())).await?;
   let report = stack.child_reports(&parent.id)?.pop().expect("checked above");
   assert_eq!(report["outcome"], "failed");
   assert!(
-    report["summary"].as_str().unwrap_or_default().contains("differs from origin/main"),
+    report["summary"].as_str().unwrap_or_default().contains("cannot reach origin"),
     "{report}"
   );
   settle_until(|| Ok(stack.store().task_state(&child_id)? == "archived")).await?;

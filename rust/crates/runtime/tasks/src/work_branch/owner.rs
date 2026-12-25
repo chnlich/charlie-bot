@@ -6,15 +6,29 @@
 //! spec names the base it lands on. When that base is a task branch, the owner is itself a continuation, and the chain
 //! continues under the owner's dispatcher.
 
+use std::fmt::{Display, Formatter};
 use std::path::Path;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use charliebot_core::git::{remote_ref, strip_remote_ref};
 use charliebot_store::Store;
 use charliebot_store::metadata::SessionMetadata;
 
 use super::TASK_BRANCH_PREFIX;
 use crate::git;
+
+/// A task branch whose landing base the records do not give. Any other error of [`landing_base`] says that a read
+/// failed.
+#[derive(Debug)]
+pub(crate) struct LandingBaseRefusal(String);
+
+impl Display for LandingBaseRefusal {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str(&self.0)
+  }
+}
+
+impl std::error::Error for LandingBaseRefusal {}
 
 /// The landing base of a work run that starts from `base` and was dispatched by the session `dispatcher`. A base that
 /// is not a task branch is its own landing base. A task branch lands on its owner's base, and when no owner record is
@@ -34,14 +48,16 @@ pub(crate) async fn landing_base(
       return Ok(start);
     }
     if chain.contains(&branch) {
-      bail!("task branch {branch} owns itself through {}", chain.join(" -> "));
+      let refusal = format!("task branch {branch} owns itself through {}", chain.join(" -> "));
+      return Err(LandingBaseRefusal(refusal).into());
     }
     let Some((owner_id, owner)) = find_owner(store, dispatcher.as_deref(), &branch).await? else {
-      bail!(
+      let refusal = format!(
         "the landing base of task branch {branch} is unknown: no work run under dispatcher {} carries it; dispatch \
          this continuation with --base-branch set to the base that {branch} lands on, such as origin/<base>",
         dispatcher.as_deref().unwrap_or("(none)")
       );
+      return Err(LandingBaseRefusal(refusal).into());
     };
     let task = owner
       .task

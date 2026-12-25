@@ -75,6 +75,7 @@ fn delegate_epilog() -> String {
   the review landing target, unless `## Delivery` `- branch` (see above) publishes the task branch.
   A base branch that `github.retired_branches` lists for the repository is refused, --bound-task rounds too; the
   refusal names the replacement.
+  A base branch that the work run could not start from or land on is refused, and no task is created.
   --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
   worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request

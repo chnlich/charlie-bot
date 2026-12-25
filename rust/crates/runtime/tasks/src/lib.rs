@@ -5,6 +5,7 @@ pub mod archive_scanner;
 pub mod auto_switch;
 pub mod autonamer;
 mod backend_retry;
+mod base_branch_check;
 mod boot_marker;
 pub mod branch_delivery;
 pub mod caller_identity;

@@ -40,6 +40,7 @@ mod taste_gate;
 #[cfg(test)]
 mod test_support;
 mod tracking_issue;
+mod user_view;
 mod view_policy;
 
 pub use entry::{close_renderer, register};

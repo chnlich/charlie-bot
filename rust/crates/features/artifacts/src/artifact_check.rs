@@ -207,6 +207,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       PAGE_HEIGHT,
       ORDINAL_NAMED,
       TRACKING_ISSUE,
+      crate::user_view::NAME,
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -467,6 +468,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
       PAGE_HEIGHT => check_page_height,
       ORDINAL_NAMED => check_ordinal_named,
       DRAFT_CARD => |context| Ok(draft_card_check::check(&context.nodes)),
+      crate::user_view::NAME => |context| Ok(crate::user_view::check(&context.nodes)),
       TRACKING_ISSUE => check_tracking_issue,
       other => unreachable!("{other} is an assertion the sets do not name"),
     };
@@ -3174,6 +3176,7 @@ mod tests {
   }
 
   mod chart_page_tests;
+  mod user_view_tests;
 
   /// A sitrep page that passes every sitrep assertion: four numbered sections, a body with a source link, and an
   /// inference item that names its deciding check.

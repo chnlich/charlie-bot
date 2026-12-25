@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-user-view>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -102,6 +102,16 @@
       `charliebot artifact wrap <fragment> --genre <genre> --output <path>`; wrap supplies this
       file's head and style. The genre is the page's genre and the file name's prefix: plan,
       understanding or waiting (Artifact Genres, prompts/manager_workflows.md).
+
+      Understanding pages only, outside folds:
+      <table class="user-view">
+        <thead><tr><th>Who</th><th>When</th><th>Difficulty</th><th>Design response</th></tr></thead>
+        <tbody><tr><td>Reporter</td><td>After filing a bug</td><td>Cannot tell who is investigating</td>
+          <td>Show the owner in the original thread</td></tr></tbody>
+      </table>
+      <p><span class="lb fact dl-local">Fact · support thread</span></p>
+      If nobody sees or uses the result, replace the table and source with:
+      <p class="no-user-view">Only an unused test fixture changes.<span class="lb fact dl-local">Fact · diff</span></p>
 
       BLOCK KIT — the canonical grammar of the plan surface and the only definition of its
       section semantics. A plan is a decision surface, not a step list: it shows the contract

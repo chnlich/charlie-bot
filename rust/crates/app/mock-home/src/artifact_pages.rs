@@ -59,7 +59,9 @@ pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -
       .map(|index| index + "<main>".len())
       .context("the plan template opens main")?;
     format!(
-      "{}{REQUESTER_OPENING_BLOCK}{TRACKING_ISSUE_PARAGRAPH}{}",
+      "{}{REQUESTER_OPENING_BLOCK}{TRACKING_ISSUE_PARAGRAPH}\
+       <p class=\"no-user-view\">Only synthetic fixtures change.\
+       <span class=\"lb fact dl-local\">Fact · fixtures</span></p>{}",
       &raw[..main_end],
       &raw[main_end..]
     )

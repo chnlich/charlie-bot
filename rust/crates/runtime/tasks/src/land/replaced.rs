@@ -288,7 +288,16 @@ mod tests {
     assert_eq!(commit, "c2");
   }
 
-  /// A push run that waits for its turn in a `queue: max` group has no conclusion: it is pending, not replaced.
+  /// A replaced push run is no red of its commit, and it leaves the commit unconcluded, so the walk for main's newest
+  /// concluded commit passes over it.
+  #[test]
+  fn a_replaced_push_run_is_not_red_and_leaves_its_commit_unconcluded() {
+    let replaced = [run(CHECK, "push", 1, Some("cancelled"), Some("cancelled"))];
+    assert!(expectation().red_on_main(&replaced).is_empty());
+    assert!(!expectation().pending_on_main(&replaced).is_empty());
+  }
+
+  /// A push run that waits for its turn in a concurrency group has no conclusion: it is pending, not replaced.
   #[test]
   fn a_queued_push_run_is_pending_and_not_replaced() {
     let waiting = [run(CHECK, "push", 1, None, None)];

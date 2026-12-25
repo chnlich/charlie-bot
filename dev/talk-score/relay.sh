@@ -42,7 +42,11 @@ YAML
 printf '%s\n' '{"option": {"id": "talk-relay-stub", "model": "talk/stub", "api_base": "http://127.0.0.1:9/v1"}}' \
   > "$SCRATCH/live-home/probe-answer.json"
 "$BIN/mock-home" generate "$SCRATCH/mock-home" --sessions 24 --seed 1 --shape view --language english
-CHARLIEBOT_HOME="$SCRATCH/live-home" CHARLIEBOT_TRIAL_PROBE_ANSWER="$SCRATCH/live-home/probe-answer.json" \
+# trial.sh requires a charlie-code on PATH. The trial runs no agent, so a stub that fails serves.
+mkdir -p "$SCRATCH/bin"
+printf '#!/bin/sh\nexit 1\n' > "$SCRATCH/bin/charlie-code"
+chmod +x "$SCRATCH/bin/charlie-code"
+PATH="$SCRATCH/bin:$PATH" CHARLIEBOT_HOME="$SCRATCH/live-home" CHARLIEBOT_TRIAL_PROBE_ANSWER="$SCRATCH/live-home/probe-answer.json" \
   systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --unit="talk-relay-$$" \
   "$ROOT/scripts/release/trial.sh" --serve --in-caller-scope --seed-home "$SCRATCH/mock-home" \
   "$(git -C "$ROOT" rev-parse HEAD)" "$BIN/charliebot-server" -- "$ROOT/dev/talk-score/relay.sh" --inner "$STAGE" "$@"

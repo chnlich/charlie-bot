@@ -14,12 +14,14 @@
 # connectivity check has passed, 255 included; a failed copy-back is printed and does not replace a non-zero code, but
 # a login link that stops the copy-back does (86).
 # The build host is chosen by remote_run_select_host (build-hosts.sh): the listed host where the run's tree was used
-# last, when that host answers, else the first listed host that answers. A command that needs the user service manager
-# (module-checks.sh) takes only a host that does not put it in a PID namespace. A command with cargo needs room: a host can
-# take the build when its free space reaches remote_run.min_free_gib GiB after its build directories are removed
-# (build-dirs.sh). A command with cargo also wants 25,000 MiB of MemAvailable: a host below it is passed over while
-# another has both (build-hosts.sh). A command without cargo needs none and gets no room check. The first listed host is the only one
-# that removes build directories. A host that shows a Tailscale login link is skipped at once.
+# last, when that host answers, else the first listed host that answers. A command that takes a build slot leaves a host
+# whose slots are all held for one with a free slot, except in a pinned or bench run. A command that needs the user
+# service manager (module-checks.sh) takes only a host that does not put it in a PID namespace. A command with cargo
+# needs room: a host can take the build when its free space reaches remote_run.min_free_gib GiB after its build
+# directories are removed (build-dirs.sh). A command with cargo also wants 25,000 MiB of MemAvailable: a host below it
+# is passed over while another has both (build-hosts.sh). A command without cargo needs none and gets no room check. The
+# first listed host is the only one that removes build directories. A host that shows a Tailscale login link is skipped
+# at once.
 # --pick-host prints the build host that a gate run pins (remote_run_pick_host): the first listed host, in order, that
 # answers, has the executable file PATH when one is given (a path the host's shell expands, such as ~/.local/bin/x),
 # and can take a build by the same rule, or REMOTE_RUN_BUILD_HOST when it is set. It runs no command, no sweep and no
@@ -54,6 +56,10 @@ both, the disk rule alone chooses, so memory never ends a run. A pinned or bench
 command without cargo needs no room: it goes to the host where
 its tree was used last, else to the first listed host that answers, with no room check, even when that host is below
 the floor.
+A command that takes a build slot (cargo other than cargo fmt, uv run, uv sync, or a --cargo-build word) goes to the
+host these rules pick when that host has a free slot, else to the next one that has room and a free slot; when none has
+a free slot, the rules above stand. A pinned run, a bench run, --pick-host and a command that needs the user service
+manager keep their host.
 A command that needs a scope from the user service manager (a module check reports it) takes, under these rules, only a
 host whose runs are not put in a PID namespace.
 Before each command the run sweeps every listed build host's trees unless ENABLE_HOURLY_TREE_SWEEP is 1, which
@@ -117,6 +123,7 @@ fi
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$SCRIPT_DIR/common.sh"
 source "$SCRIPT_DIR/browser.sh"
+source "$SCRIPT_DIR/build-slots.sh"
 source "$SCRIPT_DIR/build-hosts.sh"
 source "$SCRIPT_DIR/build-dirs.sh"
 source "$SCRIPT_DIR/closed-trees.sh"

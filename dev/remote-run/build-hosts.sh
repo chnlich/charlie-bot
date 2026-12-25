@@ -36,6 +36,8 @@ REMOTE_RUN_CANDIDATES=()
 REMOTE_RUN_PROBE_LAST_USE=''
 # The host's MemAvailable in MiB from the same probe, empty when the host's answer has no readable value.
 REMOTE_RUN_PROBE_AVAILABLE_MIB=''
+# The host's free build slots from the same probe, empty when the host's answer has no readable value.
+REMOTE_RUN_PROBE_FREE_SLOTS=''
 
 remote_run_read_failover() {
   local value=${ENABLE_BUILD_HOST_FAILOVER-1}
@@ -188,28 +190,31 @@ remote_run_candidate_hosts() {
   fi
 }
 
-# The probe's remote command: prints "remote-run-probe <last use> <available MiB>". The last use is the epoch that the
-# run's tree last recorded, 0 when it has none. The available MiB is MemAvailable of /proc/meminfo, "-" when it cannot be
-# read. The base and the tree name were checked before this call, and they are embedded as they are.
+# The probe's remote command: prints "remote-run-probe <last use> <available MiB> <free slots>". The last use is the epoch
+# that the run's tree last recorded, 0 when it has none. The available MiB is MemAvailable of /proc/meminfo, "-" when it
+# cannot be read. The free slots are remote_run_slot_probe_command's (build-slots.sh). The base and the tree name were
+# checked before this call, and they are embedded as they are.
 remote_run_probe_command() {
   local base=$REMOTE_RUN_REMOTE_BASE tree=$REMOTE_RUN_TREE_NAME
   cat <<EOF
 u=0; [ -f "\$HOME/$base/tree-last-use/$tree" ] && u=\$(cat "\$HOME/$base/tree-last-use/$tree"); \
 m=\$(awk '\$1 == "MemAvailable:" && \$2 ~ /^[0-9]+\$/ { printf "%d", \$2 / 1024 }' /proc/meminfo); \
-echo "remote-run-probe \$u \${m:--}"
+$(remote_run_slot_probe_command); \
+echo "remote-run-probe \$u \${m:--} \$s"
 EOF
 }
 
-# Reads the probe's answer from its output: the last line must be "remote-run-probe <epoch> <MiB or ->". Any other output
-# names a host that cannot be measured, and the run stops on it rather than choosing it blind.
+# Reads the probe's answer from its output: the last line must be "remote-run-probe <epoch> <MiB or -> <slots or ->".
+# Any other output names a host that cannot be measured, and the run stops on it rather than choosing it blind.
 remote_run_parse_probe() {
   local host=$1 output=$2 last
   last=$(printf '%s\n' "$output" | tail -n 1)
-  if [[ ! "$last" =~ ^remote-run-probe\ ([0-9]+)\ ([0-9]+|-)$ ]]; then
+  if [[ ! "$last" =~ ^remote-run-probe\ ([0-9]+)\ ([0-9]+|-)\ ([0-9]+|-)$ ]]; then
     remote_run_fail "cannot read the probe of build host $host: $output"
   fi
   REMOTE_RUN_PROBE_LAST_USE=${BASH_REMATCH[1]}
   REMOTE_RUN_PROBE_AVAILABLE_MIB=${BASH_REMATCH[2]#-}
+  REMOTE_RUN_PROBE_FREE_SLOTS=${BASH_REMATCH[3]#-}
 }
 
 # Whether $1 MiB available (empty for unknown) is below the memory floor.
@@ -263,6 +268,16 @@ remote_run_take_passed_over() {
     fi
   done
   return 1
+}
+
+# Prints the one line of a run that leaves hosts whose build slots are all held: $1 is the host it takes, and the other
+# arguments are those hosts. Prints nothing without them.
+remote_run_report_slot_move() {
+  local taken=$1
+  shift
+  (( $# )) || return 0
+  local IFS=,
+  printf 'remote-run: moved this run to build host %s: no free build slot on %s\n' "$taken" "$*" >&2
 }
 
 # Whether a command needs room on its build host: a cargo command does, because its build writes the target directories.
@@ -360,16 +375,24 @@ remote_run_user_manager_step() {
 # floor free takes the run. A host short of memory is tried only after every other (see the top of this file). When no
 # host answers, or none has the room, the run stops with 86 when a host asked for a login and 87 otherwise; a pinned
 # run's 87 names each other listed host that can take it, and a bench run's names none (remote_run_refuse).
+# A command that takes a build slot tries the hosts with a free slot, or an unknown count, before the hosts whose slots
+# are all held, each group in the order above; one line names the move. A pinned run, a bench run and a run that needs the
+# user service manager keep the order above.
 remote_run_select_host() {
   local host status output command index primary reason best=-1 best_use=0 floor=$REMOTE_RUN_MIN_FREE_GIB needs_room=0 reached=0
-  local -a answered=() last_uses=() available=() order=() passed_over=()
+  local may_move=0
+  local -a answered=() last_uses=() available=() free_slots=() order=() passed_over=() with_slot=() full=() left=()
   REMOTE_RUN_SKIPPED=()
   REMOTE_RUN_SKIP_STATUS=0
   if remote_run_command_needs_room "$@"; then
     needs_room=1
   fi
+  if (( REMOTE_RUN_FAILOVER && ! REMOTE_RUN_BENCH_LOCK && ! REMOTE_RUN_NEEDS_USER_MANAGER )) \
+    && remote_run_command_takes_slot "$@"; then
+    may_move=1
+  fi
   remote_run_candidate_hosts
-  if (( floor == 0 && needs_room == 0 )); then
+  if (( floor == 0 && needs_room == 0 && may_move == 0 )); then
     command=true
   else
     command=$(remote_run_probe_command)
@@ -382,14 +405,17 @@ remote_run_select_host() {
         continue
       fi
       answered+=("$host")
-      if (( floor == 0 && needs_room == 0 )); then
+      if (( floor == 0 && needs_room == 0 && may_move == 0 )); then
         break
       fi
       remote_run_parse_probe "$host" "$output"
       last_uses+=("$REMOTE_RUN_PROBE_LAST_USE")
       available+=("$REMOTE_RUN_PROBE_AVAILABLE_MIB")
-      # With no disk floor the listed order alone ranks the hosts, so the first one with the memory ends the checks.
-      if (( floor == 0 )) && ! remote_run_is_short_of_memory "$REMOTE_RUN_PROBE_AVAILABLE_MIB"; then
+      free_slots+=("$REMOTE_RUN_PROBE_FREE_SLOTS")
+      # With no disk floor the listed order alone ranks the hosts, so the first one with the memory ends the checks,
+      # unless the run would leave it for its held slots.
+      if (( floor == 0 )) && ! remote_run_is_short_of_memory "$REMOTE_RUN_PROBE_AVAILABLE_MIB" \
+        && ! { (( may_move )) && [[ "$REMOTE_RUN_PROBE_FREE_SLOTS" == 0 ]]; }; then
         break
       fi
     else
@@ -409,7 +435,7 @@ remote_run_select_host() {
     fi
     remote_run_refuse "$reason" "$needs_room" ''
   fi
-  if (( floor == 0 && needs_room == 0 )); then
+  if (( floor == 0 && needs_room == 0 && may_move == 0 )); then
     REMOTE_RUN_HOST=${answered[0]}
     printf 'remote-run: using build host %s\n' "$REMOTE_RUN_HOST" >&2
     return 0
@@ -420,18 +446,6 @@ remote_run_select_host() {
       best=$index
     fi
   done
-  if (( needs_room == 0 )); then
-    if (( best >= 0 )); then
-      REMOTE_RUN_HOST=${answered[best]}
-      reason='its tree was used last'
-    else
-      REMOTE_RUN_HOST=${answered[0]}
-      reason='no host has used its tree'
-    fi
-    printf 'remote-run: using build host %s (%s; no room check ran for this command)\n' \
-      "$REMOTE_RUN_HOST" "$reason" >&2
-    return 0
-  fi
   primary=$(( best < 0 ? 0 : best ))
   order=("$primary")
   for index in "${!answered[@]}"; do
@@ -439,11 +453,47 @@ remote_run_select_host() {
       order+=("$index")
     fi
   done
+  if (( may_move )); then
+    # left holds the full hosts ahead of the first host with a free slot: the ones a run that takes that host leaves.
+    for index in "${order[@]}"; do
+      if [[ "${free_slots[index]}" != 0 ]]; then
+        with_slot+=("$index")
+        continue
+      fi
+      full+=("$index")
+      if (( ${#with_slot[@]} == 0 )); then
+        left+=("${answered[index]}")
+      fi
+    done
+    if (( ${#with_slot[@]} )); then
+      order=("${with_slot[@]}" "${full[@]}")
+    else
+      left=()
+    fi
+  fi
+  if (( needs_room == 0 )); then
+    REMOTE_RUN_HOST=${answered[order[0]]}
+    if (( order[0] != primary )); then
+      reason='it has a free build slot'
+    elif (( best >= 0 )); then
+      reason='its tree was used last'
+    else
+      reason='no host has used its tree'
+    fi
+    remote_run_report_slot_move "$REMOTE_RUN_HOST" "${left[@]}"
+    printf 'remote-run: using build host %s (%s; no room check ran for this command)\n' \
+      "$REMOTE_RUN_HOST" "$reason" >&2
+    return 0
+  fi
   for index in "${order[@]}"; do
     host=${answered[index]}
     if remote_run_pass_over_for_memory "$host" "${available[index]}"; then
       passed_over+=("$host")
     elif remote_run_take_host "$host" "$floor"; then
+      # A full host taken after every host with a free slot failed is no move.
+      if [[ "${free_slots[index]}" != 0 ]]; then
+        remote_run_report_slot_move "$host" "${left[@]}"
+      fi
       return 0
     fi
   done

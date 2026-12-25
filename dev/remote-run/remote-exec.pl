@@ -11,9 +11,9 @@
 # - a rust-toolchain.toml's channel with its components and targets, and its targets otherwise;
 # - the environment: the runner's cargo, uv, and node, then ~/.local/go/bin and ~/.pixi/bin, marked
 #   REMOTE_RUN_EXEC=1 as this runner's execution endpoint;
-# - a build slot with sccache for cargo, cargo-capable uv commands, and commands that name --cargo-build (a node
-#   round that compiles, such as pre-land-legs.mjs). The run's sccache server listens on a socket in
-#   the run's TMPDIR and ends with the run; every run shares the one cache directory.
+# - a build slot with sccache for cargo other than cargo fmt (which builds nothing), cargo-capable uv commands, and
+#   commands that name --cargo-build (a node round that compiles, such as pre-land-legs.mjs). The run's sccache server
+#   listens on a socket in the run's TMPDIR and ends with the run; every run shares the one cache directory.
 #
 # A command run makes this process a child subreaper, so tmux servers and other daemons are adopted
 # instead of reparented away. It stops descendants when the command exits, receives a signal, or
@@ -1113,7 +1113,7 @@ sub install_toolchain {
 
 sub cargo_capable {
   my ($argv) = @_;
-  return 1 if $argv->[0] eq 'cargo';
+  return ($argv->[1] // '') ne 'fmt' if $argv->[0] eq 'cargo';
   # A command that names --cargo-build builds through cargo under its own interpreter (pre-land-legs.mjs): it takes a
   # slot and sccache like cargo itself, while the command's own word stays the interpreter's.
   return 1 if grep { $_ eq '--cargo-build' } @$argv;

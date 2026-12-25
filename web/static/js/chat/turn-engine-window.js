@@ -557,6 +557,15 @@
       if (typeof showScrollToBottom === 'function') showScrollToBottom();
       return true;
     },
+    // True while the open's divider scroll still holds and the divider sits where it put it: the reader has neither
+    // scrolled nor been moved elsewhere. A change above the list then re-places the divider (applyNewSinceScroll),
+    // whose write is an engine write, so it does not read as the reader's scroll.
+    holdsNewSinceScroll() {
+      const node = this.newSinceDivider;
+      if (!this.newSinceScrollArmed || !node || !node.parentNode || this.container.clientHeight === 0) return false;
+      const under = node.getBoundingClientRect().top - this.container.getBoundingClientRect().top;
+      return Math.abs(under - NEW_SINCE_TOP_MARGIN_PX) <= 1;
+    },
     // Projects the store into the container under the current view. Mount and
     // a view switch both land here: the store, the registry and the reader's
     // place carry over, and every projection node is built again.

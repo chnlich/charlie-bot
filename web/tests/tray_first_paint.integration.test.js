@@ -26,7 +26,8 @@
 // (globalThis.pollSessionStatus, the same call the page's timer makes).
 //
 // The last case covers the list's other block above the rows, the older-messages sentinel: an open with new replies
-// scrolls the "new since your last visit" divider to the list's top, and every painted frame must hold it there.
+// scrolls the "new since your last visit" divider to the list's top, and every painted frame must hold it there. The
+// divider also stays there when the status poll names a trigger after the first paint and the tray appears.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -36,7 +37,7 @@ const path = require('node:path');
 const {after, before, test} = require('node:test');
 
 const {acceptChatPost, answerChatRequest, createChatStore, STATIC_ASSET_VERSION} = require('./chat_page.fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 
 const SIZES = [
@@ -97,6 +98,12 @@ RETURNING.profile = 'manager';
 for (const message of RETURNING.messages) message.role = 'web_reply';
 RETURNING.returning = {lastSeenSeq: RETURNING_LAST_SEEN, newCount: ROW_COUNT - RETURNING_LAST_SEEN - 1};
 CASES.returning = RETURNING;
+// The same returning reader, whose trigger only the status poll names, so the tray appears after the divider scroll.
+const RETURNING_TRIGGER = storeFor('returning-trigger', [], [trigger('tray-first-paint-returning-trigger')]);
+RETURNING_TRIGGER.profile = 'manager';
+for (const message of RETURNING_TRIGGER.messages) message.role = 'web_reply';
+RETURNING_TRIGGER.returning = RETURNING.returning;
+CASES.returningTrigger = RETURNING_TRIGGER;
 const STORES = new Map(Object.values(CASES).map((store) => [store.sessionId, store]));
 const POLL_CASES = [['an empty bootstrap list', CASES.statusOnlyEmpty],
   ['no bootstrap key', CASES.statusOnlyAbsent]];
@@ -199,7 +206,7 @@ after(async () => {
 // Opens the store's chat page at one size, samples it until the stable screen, and returns the frames. With
 // `scrolledUp`, the reader scrolls the list away from its bottom before the status poll names the trigger; with
 // `atTop`, the reader scrolls the list to its top instead.
-async function openFirstPaint(store, size, {scrolledUp = false, atTop = false} = {}) {
+async function openFirstPaint(store, size, {scrolledUp = false, atTop = false, proof = false} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -233,6 +240,7 @@ async function openFirstPaint(store, size, {scrolledUp = false, atTop = false} =
       await page.evaluate(`new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}))`);
     }
     await page.evaluate('window.paintSamplingStopped = true');
+    if (proof) await saveProofScreenshot(page);
     return await page.evaluate('window.paintFrames');
   } finally {
     await chrome.cdp.send('Target.closeTarget', {targetId});
@@ -376,3 +384,14 @@ test(`an open with new replies paints its divider at the list's top from the fir
     }
     assert.equal(off.length, 0, `the divider is painted off ${DIVIDER_TOP_PX} px under the list's top: ${off.join('; ')}`);
   });
+
+for (const size of SIZES) {
+  test(`an open with new replies keeps its divider at the list's top when the tray appears (${size.name})`,
+    async () => {
+      const frames = await openFirstPaint(CASES.returningTrigger, size, {proof: true});
+      const after = frames[frames.length - 1];
+      assert.equal(after.trayShown, true, 'the tray showed');
+      assert.ok(after.dividerTop !== null && Math.abs(after.dividerTop - DIVIDER_TOP_PX) <= SLACK_PX,
+        `the divider lies ${after.dividerTop} px under the list's top, not ${DIVIDER_TOP_PX} px`);
+    });
+}

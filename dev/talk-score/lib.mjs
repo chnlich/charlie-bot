@@ -299,11 +299,12 @@ export class VoiceSession {
     this.events.push({t: this.now(), type, ...data});
   }
 
-  // Opens the socket and sends the setup frame; resolves on setupComplete.
+  // Opens the socket and sends the setup frame; resolves on setupComplete. The key goes in the x-goog-api-key
+  // header: the gateway refuses it in the URL's query at the handshake.
   connect() {
     return new Promise((resolve, reject) => {
       const {endpoint, credentialRef} = frontConfig();
-      const ws = new WebSocket(`${endpoint}?key=${credential(credentialRef)}`);
+      const ws = new WebSocket(endpoint, {headers: {'x-goog-api-key': credential(credentialRef)}});
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
       this.t0 = performance.now();

@@ -84,11 +84,27 @@ pub(crate) async fn github_job_log(
   repo: &str,
   run: &ObservedRun,
 ) -> anyhow::Result<String> {
+  let gh = |args: Vec<String>| async move { run_gh(workdir, &args).await };
+  github_job_log_with(&gh, repo, run).await
+}
+
+/// `github_job_log` over any `gh` runner.
+pub(crate) async fn github_job_log_with<Run, Fut>(
+  gh: &Run,
+  repo: &str,
+  run: &ObservedRun,
+) -> anyhow::Result<String>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
   let job_url = run.url.as_deref().with_context(|| format!("{} has no job page URL", run.name))?;
   let (_, job_id) =
     job_url.rsplit_once("/job/").with_context(|| format!("{job_url} is not a job page URL"))?;
   let endpoint = format!("repos/{repo}/actions/jobs/{job_id}/logs");
-  let output = run_gh(workdir, &["api".to_string(), endpoint.clone()]).await?;
+  // A job log holds color codes, and `gh` refuses to print them without the flag.
+  let output =
+    gh(vec!["api".to_string(), "--allow-escape-sequences".to_string(), endpoint.clone()]).await?;
   anyhow::ensure!(output.success, "gh api {endpoint} failed: {}", output.stderr.trim());
   Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

@@ -47,19 +47,42 @@ static NUMBER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?").expect("the number pattern compiles")
 });
 
-/// The color codes and the runner's timestamp that a job log line carries around its text.
-static LOG_DRESSING: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\x1b\[[0-9;]*m|^\x{feff}?\d{4}-\d\d-\d\dT[\d:.]+Z ")
-    .expect("the log pattern compiles")
+/// A terminal escape sequence, such as a color code.
+static ANSI: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").expect("the escape pattern compiles"));
+/// The runner's timestamp that starts a job log line.
+static LOG_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^\x{feff}?\d{4}-\d\d-\d\dT[\d:.]+Z ").expect("the timestamp pattern compiles")
 });
 
-/// The `error:` and `error[<code>]` lines of a job log, each as its code and the key of its message (`key_of`).
+/// The line the runner writes when a step's script exits with a failure. It is the same for every failure.
+const EXIT_LINE: &str = "##[error]Process completed with exit code";
+/// The first words of cargo's progress lines, which differ with the cache of each run.
+const CARGO_PROGRESS: [&str; 9] = [
+  "Adding",
+  "Blocking",
+  "Checking",
+  "Compiling",
+  "Downloaded",
+  "Downloading",
+  "Finished",
+  "Locking",
+  "Updating",
+];
+
+/// The failure keys of a job log: its `error:` and `error[<code>]` lines, each as its code and the key of its message
+/// (`key_of`). A log with no such line is keyed by what its failed step printed (`step_lines`).
 pub(crate) fn error_lines(log: &str) -> BTreeSet<String> {
-  log
+  let lines: Vec<String> = log
     .lines()
-    .filter_map(|line| {
-      let text = LOG_DRESSING.replace_all(line, "");
-      let text = words(&text);
+    .map(|line| {
+      let plain = ANSI.replace_all(line, "");
+      words(&LOG_TIMESTAMP.replace(&plain, ""))
+    })
+    .collect();
+  let named: BTreeSet<String> = lines
+    .iter()
+    .filter_map(|text| {
       if !(text.starts_with("error:") || text.starts_with("error[")) {
         return None;
       }
@@ -71,7 +94,33 @@ pub(crate) fn error_lines(log: &str) -> BTreeSet<String> {
       };
       Some(format!("{code}:{}", key_of(message)))
     })
-    .collect()
+    .collect();
+  if named.is_empty() { step_lines(&lines) } else { named }
+}
+
+/// The keys of a failed step that prints no `error:` line: the `##[error]` annotations, and the files that
+/// `cargo fmt --check` names in its `Diff in` lines. Without such a file, the lines that the failed script printed,
+/// which run from the end of its command group to the exit line.
+fn step_lines(lines: &[String]) -> BTreeSet<String> {
+  let annotations =
+    lines.iter().filter(|line| line.starts_with("##[error]") && !line.starts_with(EXIT_LINE));
+  let mut found: Vec<&String> = lines.iter().filter(|line| line.starts_with("Diff in ")).collect();
+  if found.is_empty()
+    && let Some(end) = lines.iter().position(|line| line.starts_with(EXIT_LINE))
+    && let Some(group) = lines[..end].iter().rposition(|line| line == "##[endgroup]")
+  {
+    found = lines[group + 1..end]
+      .iter()
+      .filter(|line| {
+        let first = line.split(' ').next().unwrap_or_default();
+        !line.is_empty()
+          && !line.starts_with("##[")
+          && !line.starts_with("Running `")
+          && !CARGO_PROGRESS.contains(&first)
+      })
+      .collect();
+  }
+  found.into_iter().chain(annotations).map(|line| key_of(line)).collect()
 }
 
 /// The details of one testcase's failure: one per cycle block, or the first message line. `text` is the body of the

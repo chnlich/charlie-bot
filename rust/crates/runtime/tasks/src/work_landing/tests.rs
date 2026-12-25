@@ -270,11 +270,24 @@ async fn a_landed_record_delivers_a_work_branch_that_a_landing_reset_onto_a_reba
   assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
 }
 
-/// The task landed one commit, and a later run committed on the branch without landing: the record's commit is on main,
-/// but the later commit is not, so the work is not delivered.
-#[ignore = "integration"]
-#[tokio::test]
-async fn a_commit_made_after_the_landing_refuses_the_landed_record() {
+/// Commits an empty commit dated after any write a test records: the reflog dates an entry by the committer date.
+fn commit_later(repo: &Path) {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(repo)
+    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
+    .args(["commit", "-q", "--allow-empty", "-m", "follow-up"])
+    .env("GIT_COMMITTER_DATE", "@4000000000 +0000")
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Lands one commit of a work branch, runs `after` in the repository, and returns the delivery check of the branch with
+/// the landed sha.
+async fn check_after_landing(after: impl FnOnce(&Path)) -> (super::WorkLanding, String) {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = github_repo(root.path());
   publish(&repo, &[]);
@@ -287,25 +300,47 @@ async fn a_commit_made_after_the_landing_refuses_the_landed_record() {
   fs::create_dir(&session_dir).expect("the session directory is created");
   let record = LandingRecord { pushed_at: Some(now_rfc3339()), ..landed_record(&landed) };
   write_landing_record(&session_dir, &record).expect("the landing record is written");
-  // The reflog dates an entry by the committer date, so this commit is later than the write whatever the clock reads.
-  let output = Command::new("git")
-    .arg("-C")
-    .arg(&repo)
-    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
-    .args(["commit", "-q", "--allow-empty", "-m", "follow-up"])
-    .env("GIT_COMMITTER_DATE", "@4000000000 +0000")
-    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-    .env("GIT_CONFIG_NOSYSTEM", "1")
-    .output()
-    .expect("git runs");
-  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  after(&repo);
   let work = work_run_on(&repo, "charliebot/task-followup");
 
   let landing =
     landing_for_work(&work, &session_dir, &test_config(root.path())).await.expect("the check runs");
+  (landing, landed)
+}
+
+/// The task landed one commit, and a later run committed on the branch without landing: the record's commit is on main,
+/// but the later commit is not, so the work is not delivered.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_commit_made_after_the_landing_refuses_the_landed_record() {
+  let (landing, landed) = check_after_landing(commit_later).await;
 
   assert_eq!(landing.delivered, None, "the later commit is not landed");
   assert_eq!(landing.on_main.as_deref(), Some(landed.as_str()));
+}
+
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_commit_made_after_the_landing_and_reset_away_does_not_refuse_it() {
+  let (landing, _) = check_after_landing(|repo| {
+    commit_later(repo);
+    git(repo, &["reset", "-q", "--hard", "HEAD~1"]);
+  })
+  .await;
+
+  assert!(landing.delivered.is_some(), "{}", landing.reason);
+}
+
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_commit_made_after_the_landing_on_a_second_branch_refuses_it() {
+  let (landing, _) = check_after_landing(|repo| {
+    git(repo, &["switch", "-q", "-c", "charliebot/task-second"]);
+    commit_later(repo);
+  })
+  .await;
+
+  assert_eq!(landing.delivered, None, "{}", landing.reason);
 }
 
 /// A continuation whose inherited commit the review never landed is refused: the work is not on main, so it is not

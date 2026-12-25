@@ -97,15 +97,44 @@ pub(crate) async fn own_commits(
   Ok(OwnCommits { count, reset: folded.reset })
 }
 
-/// The commit, cherry-pick and revert entries that `branch`'s reflog dates later than `time`, a Unix time in seconds.
-/// The reflog dates entries to the second, so an entry of the same second is not later.
-pub(crate) async fn run_commits_after(
-  repo: &Path,
-  branch: &str,
+/// The commits, cherry-picks and reverts that `reference`'s reflog dates later than `time`, a Unix time in seconds, and
+/// that `reference` still holds. The reflog dates entries to the second, so an entry of the same second is not later.
+///
+/// A commit that a reset took back is no longer held. A rebase replays a commit under a new sha, so the commit then
+/// stands for the tip the rebase left. `reference` is a full ref, or `HEAD` for the reflog of the worktree at `dir`.
+pub(crate) async fn held_commits_after(
+  dir: &Path,
+  reference: &str,
   time: i64,
-) -> anyhow::Result<usize> {
-  let entries = reflog_entries(repo, branch).await?;
-  Ok(entries.iter().filter(|entry| entry.time > time && is_run_commit(&entry.subject)).count())
+) -> anyhow::Result<Vec<String>> {
+  let entries = reflog_entries(dir, reference).await?;
+  let mut made: Vec<String> = Vec::new();
+  let mut before_rebase = None;
+  let mut previous: Option<&str> = None;
+  for entry in &entries {
+    if entry.time > time && is_run_commit(&entry.subject) {
+      made.push(entry.sha.clone());
+    } else if entry.subject.contains(" (start): ") {
+      // The reflog of HEAD records each step of a rebase; a branch's reflog records its end alone.
+      before_rebase = previous;
+    } else if is_rebase(&entry.subject)
+      && let Some(replaced) = before_rebase.take().or(previous)
+    {
+      for commit in &mut made {
+        if is_ancestor(dir, commit, replaced).await? {
+          commit.clone_from(&entry.sha);
+        }
+      }
+    }
+    previous = Some(&entry.sha);
+  }
+  let mut held = Vec::new();
+  for commit in made {
+    if is_ancestor(dir, &commit, reference).await? {
+      held.push(commit);
+    }
+  }
+  Ok(held)
 }
 
 /// The creation point and the moves that followed it, read from the branch's reflog. `target` decides whether a
@@ -115,7 +144,7 @@ async fn read_moves(
   branch: &str,
   target: &str,
 ) -> anyhow::Result<(String, Vec<Move>)> {
-  let entries = reflog_entries(repo, branch).await?;
+  let entries = reflog_entries(repo, &heads_ref(branch)).await?;
   let (creation, later) =
     entries.split_first().with_context(|| format!("branch {branch} has no reflog entry"))?;
   let mut moves = Vec::with_capacity(later.len());
@@ -165,13 +194,12 @@ struct ReflogEntry {
   subject: String,
 }
 
-/// The entries of the branch's reflog, oldest first.
-async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<ReflogEntry>> {
-  let reference = heads_ref(branch);
+/// The entries of the reflog of `reference`, oldest first.
+async fn reflog_entries(repo: &Path, reference: &str) -> anyhow::Result<Vec<ReflogEntry>> {
   let (ok, output, err) = git::git_stdout(
     repo,
     // With `--date=unix`, `%gd` reads `<ref>@{<time of the entry>}`.
-    &["reflog", "show", "--date=unix", "--format=%H %gd %gs", &reference],
+    &["reflog", "show", "--date=unix", "--format=%H %gd %gs", reference],
     git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
     "git reflog show",
   )
@@ -183,7 +211,7 @@ async fn reflog_entries(repo: &Path, branch: &str) -> anyhow::Result<Vec<ReflogE
     .rev()
     .map(|line| {
       parse_reflog_line(line)
-        .with_context(|| format!("the reflog line {line:?} of branch {branch} cannot be parsed"))
+        .with_context(|| format!("the reflog line {line:?} of {reference} cannot be parsed"))
     })
     .collect()
 }
@@ -396,6 +424,23 @@ mod tests {
     let own = own_commits(&repo, "work", &tip, "main").await.expect("the own commits are read");
     assert_eq!(own.count, 1, "the base's commit is not the run's own");
     assert!(!own.reset);
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_commit_rebased_after_the_given_time_is_still_held() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, _base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    commit(&repo, "run.txt");
+    git(&repo, &["rebase", "-q", "main"]);
+    let tip = git(&repo, &["rev-parse", "HEAD"]);
+
+    for reference in ["refs/heads/work", "HEAD"] {
+      let held = held_commits_after(&repo, reference, 0).await.expect("the commits are read");
+      // HEAD's reflog also holds main's two commits, one of which HEAD still holds besides the rebased one.
+      assert!(held.contains(&tip), "{reference}: {held:?}");
+    }
   }
 
   #[test]

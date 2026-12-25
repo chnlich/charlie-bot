@@ -539,3 +539,26 @@ pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Resu
   }
   Ok(())
 }
+
+/// The most paths the refusal of an uncommitted change names.
+const DIRTY_LINES: usize = 20;
+
+/// Refuses a worktree that holds uncommitted changes to tracked files, and names them.
+pub(crate) async fn refuse_uncommitted_changes(worktree: &Path) -> anyhow::Result<()> {
+  let (ok, dirty, err) = git::git_stdout(
+    worktree,
+    &["status", "--porcelain", "--untracked-files=no"],
+    GIT_READ_TIMEOUT,
+    "git status",
+  )
+  .await;
+  anyhow::ensure!(ok, "git status failed in {}: {err}", worktree.display());
+  let listed: Vec<&str> = dirty.lines().take(DIRTY_LINES).collect();
+  anyhow::ensure!(
+    listed.is_empty(),
+    "the worktree {} holds uncommitted changes to tracked files; commit or restore them before the delivery:\n{}",
+    worktree.display(),
+    listed.join("\n")
+  );
+  Ok(())
+}

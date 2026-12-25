@@ -23,7 +23,7 @@ use charliebot_core::git::{heads_ref, strip_remote_ref};
 use crate::git;
 
 pub(crate) use owner::landing_base;
-pub(crate) use provenance::{own_commits, run_commits_after};
+pub(crate) use provenance::{held_commits_after, own_commits};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 

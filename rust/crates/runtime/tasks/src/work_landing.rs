@@ -7,11 +7,14 @@
 //!
 //! The record is read before the branch. A landing rebases the work branch one or more times and leaves the branch in
 //! whatever shape its reflog gives, so a record that main holds decides the delivery whatever the branch tip is. One
-//! fact overrides it: a commit that the branch's reflog dates after the record's write, which that landing cannot hold.
+//! fact overrides it: a commit that a reflog of the branch or its worktree dates after the record's write, which that
+//! landing cannot hold.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_core::git::heads_ref;
 use charliebot_store::run_records::RunRecord;
 
 use crate::git;
@@ -40,8 +43,8 @@ impl WorkLanding {
 ///
 /// The session's landing record is settled against main first. When main holds the record's commit, that commit is the
 /// landed commit, whatever the branch tip is: a landing that rebased the branch one or more times leaves a tip the run
-/// did not make, and the record still decides. A commit made on the branch after the record's `pushed_at` refuses the
-/// delivery, since the record's commit does not hold it (see `commits_after_landing`). Only when main does not hold the record's commit, or the session has no
+/// did not make, and the record still decides. A commit made on the branch or in its worktree after the record's
+/// `pushed_at` refuses the delivery, since the record's commit does not hold it (see `commits_after_landing`). Only when main does not hold the record's commit, or the session has no
 /// record, is the branch judged (see `branch_commit`), and a refusal then names the fact that failed.
 pub(crate) async fn landing_for_work(
   work_run: &RunRecord,
@@ -71,12 +74,15 @@ pub(crate) async fn landing_for_work(
   let record = settled.as_ref().map(|standing| &standing.record);
   let commit = match settled.as_ref().filter(|standing| standing.on_main) {
     Some(standing) => {
-      let later = commits_after_landing(repo, branch_name, &standing.record).await?;
+      let worktree = Path::new(worktree_path);
+      let later = commits_after_landing(repo, branch_name, worktree, &standing.record).await?;
       if later > 0 {
         return Ok(WorkLanding {
           delivered: None,
           on_main: Some(standing.record.sha.clone()),
-          reason: format!("branch {branch_name} holds {later} commit(s) made after that landing"),
+          reason: format!(
+            "branch {branch_name} and its worktree's HEAD hold {later} commit(s) made after that landing"
+          ),
         });
       }
       standing.record.sha.clone()
@@ -103,22 +109,39 @@ pub(crate) async fn landing_for_work(
   }
 }
 
-/// The commits made on the work branch after the write that `record` names. The landing's own rebases and squash come
-/// before that write, so they do not count. Zero when the record names no write time, or when the branch no longer
-/// exists and so has no reflog to read.
+/// The commits made after the write that `record` names and still held by the work branch or by the HEAD of its
+/// worktree, which a run can move to a second branch. The landing's own rebases and squash come before that write, so
+/// they do not count. Zero when the record names no write time. A branch or worktree that no longer exists has no reflog
+/// to read.
 async fn commits_after_landing(
   repo: &Path,
   branch_name: &str,
+  worktree: &Path,
   record: &LandingRecord,
 ) -> anyhow::Result<usize> {
   let Some(pushed_at) = record.pushed_at.as_deref() else {
     return Ok(0);
   };
-  if git::git_rev_parse(repo, branch_name).await.is_none() {
-    return Ok(0);
-  }
   let pushed_at = land::watch_clock::parse_time(pushed_at)?.unix_timestamp();
-  work_branch::run_commits_after(repo, branch_name, pushed_at).await
+  let branch_ref = heads_ref(branch_name);
+  let mut later = BTreeSet::new();
+  if git::git_rev_parse(repo, branch_name).await.is_some() {
+    later.extend(work_branch::held_commits_after(repo, &branch_ref, pushed_at).await?);
+  }
+  if worktree.is_dir() {
+    // A detached HEAD names no ref, so it reads as another one than the work branch.
+    let (_, head_ref, _) = git::git_stdout(
+      worktree,
+      &["symbolic-ref", "-q", "HEAD"],
+      git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
+      "git symbolic-ref",
+    )
+    .await;
+    if head_ref.trim() != branch_ref {
+      later.extend(work_branch::held_commits_after(worktree, "HEAD", pushed_at).await?);
+    }
+  }
+  Ok(later.len())
 }
 
 /// The commit that the work branch delivers to `target`, or the refusal that names why it delivers none. Reached only

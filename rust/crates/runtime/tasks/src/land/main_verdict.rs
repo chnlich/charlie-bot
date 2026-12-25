@@ -22,7 +22,7 @@ use super::watch_clock::{self, Noted, WatchClock};
 use crate::land_queue::Cadence;
 
 /// One failure of a red run: a test that failed, or a step of its job that failed. A step of a job that names no test
-/// carries the error lines of the job's log (`failure_key::error_lines`), which are empty when the log gave none.
+/// carries the failure keys of the job's log (`failure_key::error_lines`), which are empty when the log gave none.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Failed {
   Test(TestId),

@@ -18,7 +18,6 @@
 //! read is of git and of the record, so a server restart that replays the review run's end reaches the same answer.
 
 use std::path::Path;
-use std::time::Duration;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::git::{remote_ref, strip_remote_ref};
@@ -39,8 +38,6 @@ use crate::work_branch;
 /// The prefix of the completion evidence ref that names an approved commit of a published task branch. The commit may
 /// sit on the base instead once the pull request deleted the branch.
 pub const APPROVED_REF_PREFIX: &str = "approved:";
-
-const STATUS_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Deliver the task of `task_session_id`: land it on its base, or, when its spec declares `branch`, publish its
 /// reviewed branch and record the approval. The base branch is never written on the second path.
@@ -78,19 +75,7 @@ pub(crate) async fn publish(
   if !ctx.worktree.is_dir() {
     anyhow::bail!("worktree {} of task {} does not exist", ctx.worktree.display(), ctx.session_id);
   }
-  let (ok, changed, err) = git::git_stdout(
-    &ctx.worktree,
-    &["status", "--porcelain", "--untracked-files=no"],
-    STATUS_TIMEOUT,
-    "git status",
-  )
-  .await;
-  anyhow::ensure!(ok, "git status failed in {}: {err}", ctx.worktree.display());
-  anyhow::ensure!(
-    changed.trim().is_empty(),
-    "the worktree {} holds uncommitted changes to tracked files; commit or restore them before the delivery:\n{changed}",
-    ctx.worktree.display()
-  );
+  land::refuse_uncommitted_changes(&ctx.worktree).await?;
   let published = review_text::review_published_branch(&ctx.base_branch);
   land::fetch_base(&ctx.worktree, published).await?;
   land::outbound_checks(

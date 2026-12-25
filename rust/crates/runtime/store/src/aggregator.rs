@@ -263,6 +263,10 @@ impl MessageAggregator {
     if !event.is_object() {
       return Err(StoreError::new("chat event must be a JSON object"));
     }
+    // The first copy of a returned input already drew its message.
+    if event.field(event_types::RETURNED_INPUT).is_some_and(is_truthy) {
+      return Ok(Vec::new());
+    }
     let event_type = ChatEventType::of(event.field("type").and_then(EventFields::as_str_field));
     let event_id = message_events::event_id_of(event, index);
     self.open_turn.open(event);

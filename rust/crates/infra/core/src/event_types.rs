@@ -288,6 +288,9 @@ pub const INPUT_IDS: &str = "input_ids";
 /// The event a session records when the listener of a place leaves it: the place moved to another session or was
 /// removed. Its [`INPUT_IDS`] are the waiting inputs that left with it, so they are no longer pending here.
 pub const LISTENER_MOVED: &str = "listener_moved";
+/// True on a session's second copy of an input that left it by a move and came back with its place. The input is
+/// pending there again, and the chat view draws only the first copy.
+pub const RETURNED_INPUT: &str = "returned_input";
 /// The platform of the place a `listener_moved` event names (`slack`, `discord`, `feishu`, `github`).
 pub const LISTENER_PLATFORM: &str = "platform";
 /// The place key a `listener_moved` event names, as the listener file is named.

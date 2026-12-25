@@ -3078,6 +3078,7 @@ fn fold_task_facts_from(
     let repeated_id = event.get("id").and_then(CompactValue::as_str).is_some()
       && !facts.events_by_id.insert(events[index].clone());
     if repeated_id && !replays_lifecycle_fact(&facts.events_by_id, event) {
+      take_back_returned_input(facts, &events[index]);
       continue;
     }
     match event_type {
@@ -3306,6 +3307,25 @@ fn fold_task_facts_from(
   }
   facts.covered = offset + events.len();
   Ok(!should_stop())
+}
+
+/// A `returned_input` copy makes the input it repeats pending again ([`crate::listener_moved`]). The candidate is
+/// still listed unless a task boundary cleared it since the input first arrived.
+fn take_back_returned_input(facts: &mut TaskFacts, event: &SharedChatEvent) {
+  if event.get(event_types::RETURNED_INPUT).and_then(CompactValue::as_bool) != Some(true) {
+    return;
+  }
+  let Some(id) = event.get("id").and_then(CompactValue::as_str) else { return };
+  facts.confirmed_input_ids.remove(id);
+  if admits_input(event)
+    && facts.boundary_open
+    && !facts
+      .input_candidates
+      .iter()
+      .any(|input| input.get("id").and_then(CompactValue::as_str) == Some(id))
+  {
+    facts.input_candidates.push(event.clone());
+  }
 }
 
 /// The stable input ids that a `task_imported` fact lists as pending. A list that is not an array, or an entry without

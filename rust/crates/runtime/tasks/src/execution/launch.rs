@@ -110,23 +110,21 @@ impl TaskExecutionAdapter {
     let repo_less_script;
     let mut decision;
     {
-      let guard = self.features.store.control_lock_after_tree_index()?.await?;
+      // The index warm runs before the lock so no holder builds or waits for it under
+      // `control_lock`. Its failure lands on the run as the launch failure, as a failed decision
+      // read does: the run never waits queued without a fact.
+      let guard = match self.features.store.control_lock_after_tree_index() {
+        Ok(lock) => match lock.await {
+          Ok(guard) => guard,
+          Err(error) => return self.land_launch_index_failure(session_id, run_id, error).await,
+        },
+        Err(error) => return self.land_launch_index_failure(session_id, run_id, error).await,
+      };
       meta = self.features.store.load_task_meta(session_id).await?;
       run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
         StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
       })?;
-      let manager_run = meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn;
-      let worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
-      if !manager_run && !worker_run {
-        return Err(
-          StoreError::invalid(format!(
-            "run {run_id} (profile={}, kind={}) has no executable adapter",
-            meta.profile.as_str(),
-            run.kind.as_str()
-          ))
-          .into(),
-        );
-      }
+      let worker_run = executable_run_kind(&meta, &run)?;
       repo_less_script = is_repo_less_script_run(&meta, &run);
       decision = super::launch_decision::decide_launch(
         &self.features.store,
@@ -663,6 +661,31 @@ impl TaskExecutionAdapter {
     Ok(())
   }
 
+  /// Land a failed task-tree index warm on the run as its launch failure. The launch decision's
+  /// reads take the warmed lock; when the warm itself fails, the run's meta and record still read
+  /// under the plain control lock, and the warm's error settles the run as a failed decision read
+  /// does.
+  async fn land_launch_index_failure(
+    &self,
+    session_id: &str,
+    run_id: &str,
+    error: StoreError,
+  ) -> anyhow::Result<LaunchSettlement> {
+    let (meta, run) = {
+      let guard = self.features.store.control_lock().await;
+      let meta = self.features.store.load_task_meta(session_id).await?;
+      let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
+        StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
+      })?;
+      guard.release().await?;
+      (meta, run)
+    };
+    executable_run_kind(&meta, &run)?;
+    let error = anyhow::Error::from(error);
+    self.land_launch_failure(&meta, &run, &error, "StoreError").await;
+    Err(error)
+  }
+
   /// Lands a launch the server refused, as a recovered end whether it refused before or after readiness: the refused
   /// run holds its failure report while a later run of its task waits, since that later run's end owns the report.
   pub(crate) async fn land_launch_failure(
@@ -845,6 +868,22 @@ impl TaskExecutionAdapter {
       }
     });
   }
+}
+
+/// The run pairings the launch adapter executes: a manager turn of a manager task, or a worker run of a
+/// worker task. Any other pairing has no executable adapter. Answers whether the run is a worker run.
+fn executable_run_kind(meta: &SessionMetadata, run: &RunRecord) -> StoreResult<bool> {
+  let manager_run = meta.profile == TaskProfile::Manager && run.kind == RunKind::ManagerTurn;
+  let worker_run = meta.profile == TaskProfile::Worker && is_worker_kind(run.kind);
+  if manager_run || worker_run {
+    return Ok(worker_run);
+  }
+  Err(StoreError::invalid(format!(
+    "run {} (profile={}, kind={}) has no executable adapter",
+    run.id,
+    meta.profile.as_str(),
+    run.kind.as_str()
+  )))
 }
 
 /// The backend id a run records. A run with no backend is refused rather than given one.

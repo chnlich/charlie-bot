@@ -45,6 +45,7 @@ mod session_scan;
 mod target_labels;
 mod wait;
 mod wait_limits;
+pub(crate) mod wake_retry;
 pub(crate) mod walk_retry;
 mod watch_renewal;
 mod watch_targets;
@@ -80,6 +81,46 @@ pub fn list_session_triggers_sync(
   session_id: &str,
 ) -> anyhow::Result<Vec<PendingTrigger>> {
   trigger_list::list(&layout::triggers_dir(&features.store.session_dir(session_id)))
+}
+
+/// The paragraph a successor's first prompt gains for the pending triggers of the session it
+/// replaces: each trigger's message, what it waited for, and its latest fire time. Empty when the
+/// session has no pending trigger. Internal idle checks stay out: they are the server's own
+/// housekeeping, not waits the successor could register again.
+pub async fn pending_waits_note(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<String> {
+  let triggers = list_session_triggers(features, session_id).await?;
+  let mut pending = triggers
+    .iter()
+    .filter(|trigger| {
+      trigger.status == TriggerStatus::Pending
+        && !trigger.id.starts_with(trigger_files::IDLE_CHECK_PREFIX)
+    })
+    .collect::<Vec<_>>();
+  // The soonest deadline first, with the file list's creation order among equal deadlines.
+  pending.sort_by_key(|trigger| trigger.fire_at);
+  if pending.is_empty() {
+    return Ok(String::new());
+  }
+  let mut note = String::from("The session it replaces had pending triggers, cancelled with it:");
+  for trigger in pending {
+    let waited_for = if trigger.watch_targets.is_empty() {
+      "a delay".to_string()
+    } else {
+      trigger.watch_targets.iter().map(target_labels::alive_label).collect::<Vec<_>>().join(", ")
+    };
+    note.push_str(&format!(
+      "\n- \"{}\" — {waited_for} — latest {}",
+      text_repr::one_line_text(&trigger.message),
+      trigger.fire_at.to_str()
+    ));
+  }
+  note.push_str(
+    "\nDecide which still matter and register them again with `charliebot session trigger`.",
+  );
+  Ok(note)
 }
 
 impl TriggerManager {
@@ -444,9 +485,7 @@ impl TriggerManager {
     let manager = Arc::clone(self);
     let task_id = id.clone();
     let handle = tokio::spawn(async move {
-      if let Err(error) = manager.wait_and_fire(trigger, recovered).await {
-        tracing::error!(target: TRIGGERS_LOG_TARGET, trigger_id = %id, error = %error, "trigger_wait_failed");
-      }
+      manager.wait_and_fire_with_retry(trigger, recovered).await;
       manager.tasks.lock().expect("trigger task map is not poisoned").remove(&id);
     });
     tasks.insert(task_id, handle);

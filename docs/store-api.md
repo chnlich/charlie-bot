@@ -211,6 +211,8 @@ archives the source, under the same lock. The history copy leaves out the source
 the places appends each one to the successor. A failed move leaves the source open: the places that moved belong to the
 successor, and the others stay with the source. The session-api route resolves the backend before either call, and it admits the bootstrap prompt and
 dispatches the successor's run after the call returns.
+The source's pending triggers do not move: they are cancelled with the source. The elone route reads them before the call,
+and the bootstrap prompt names each one (message, what it waited for, latest fire time) for the successor to register again.
 
 ## Task errors (S3)
 

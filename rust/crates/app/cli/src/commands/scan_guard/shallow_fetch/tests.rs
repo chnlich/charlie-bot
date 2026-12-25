@@ -99,3 +99,15 @@ fn a_script_on_disk_is_judged() {
     .unwrap();
   assert!(fixture.refused("bash ROOT/elsewhere/fetch.sh", "ROOT/ws/clone"));
 }
+
+#[test]
+fn a_script_takes_the_clone_from_its_argument() {
+  let fixture = Fixture::new();
+  fs::write(
+    Path::new(&fixture.root()).join("elsewhere/fetch.sh"),
+    "git -C \"$1\" fetch --depth 1\n",
+  )
+  .unwrap();
+  assert!(fixture.refused("bash ROOT/elsewhere/fetch.sh ROOT/ws/clone", "ROOT"));
+  assert!(!fixture.refused("bash ROOT/elsewhere/fetch.sh ROOT/elsewhere/clone", "ROOT"));
+}

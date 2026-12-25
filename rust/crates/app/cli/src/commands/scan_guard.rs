@@ -42,6 +42,7 @@ mod home_output;
 mod local_push;
 mod masked_write;
 mod metadata_write;
+mod params;
 mod plan_write;
 mod remote_credentials;
 mod review_write;

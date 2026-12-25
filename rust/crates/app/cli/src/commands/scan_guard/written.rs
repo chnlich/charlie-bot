@@ -104,11 +104,17 @@ impl Written {
   ) -> Option<Started> {
     let first = argv.first()?;
     let sourced = matches!(first.as_str(), "source" | ".");
+    // Where the script's arguments start in `argv`.
+    let mut args_from = argv.len();
     let (file, by_path) = if sourced {
+      args_from = argv.len().min(2);
       (path(argv.get(1)?), false)
     } else if words::SHELLS.contains(&base_name(first)) {
       let operand = match script_operand(&argv[1..]) {
-        Operand::Script(file) => file,
+        Operand::Script(at) => {
+          args_from = at + 2;
+          argv[at + 1].as_str()
+        }
         Operand::Text => return None,
         Operand::None => {
           command.redirects.iter().find(|redirect| redirect.operator == "<")?.target.as_str()
@@ -116,6 +122,7 @@ impl Written {
       };
       (path(operand), false)
     } else if first.contains('/') || first.starts_with('$') {
+      args_from = 1;
       (path(first), true)
     } else {
       return None;
@@ -129,7 +136,7 @@ impl Written {
       let body = self.disk.start(&file, by_path)?;
       (Text { body, vars: Vars::default() }, true)
     };
-    Some(Started { file, text, sourced, disk })
+    Some(Started { file, text, sourced, disk, args_from })
   }
 
   pub(super) fn give_back(&mut self, started: Started) {
@@ -164,23 +171,26 @@ pub(super) struct Started {
   text: Text,
   /// Whether it runs in the current shell, with its variables.
   pub sourced: bool,
+  /// Where its arguments start in the words of the call.
+  pub args_from: usize,
 }
 
-enum Operand<'a> {
-  Script(&'a str),
+enum Operand {
+  /// The position of the script's name in the shell's arguments.
+  Script(usize),
   /// The shell reads its command text from `-c`.
   Text,
   None,
 }
 
-fn script_operand(args: &[String]) -> Operand<'_> {
+fn script_operand(args: &[String]) -> Operand {
   let mut index = 0;
   while let Some(arg) = args.get(index) {
     if arg == "--" {
-      return args.get(index + 1).map_or(Operand::None, |file| Operand::Script(file));
+      return args.get(index + 1).map_or(Operand::None, |_| Operand::Script(index + 1));
     }
     if !arg.starts_with(['-', '+']) {
-      return Operand::Script(arg);
+      return Operand::Script(index);
     }
     if arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c') {
       return Operand::Text;

@@ -26,6 +26,7 @@ use charliebot_core::ssh::SSH_PROGRAM;
 
 use self::shared::{Host, TMP_ROOTS};
 use super::command::{self as words, base_name, ssh_call};
+use super::params::{Params, shell_text_args};
 use super::tmp_env::{cd_target, option_texts, resolve};
 use super::vars::Vars;
 use super::written::Written;
@@ -149,7 +150,9 @@ impl Guard<'_, '_> {
     } else {
       vec![false; argv.len()]
     };
-    let home = &self.host.home;
+    let host = self.host;
+    let home = &host.home;
+    shell.vars.params.at_line(command.line);
     let mut here = shell.clone();
     for target in &invocation.chdir {
       here.cd(Some(target), true, home);
@@ -171,8 +174,17 @@ impl Guard<'_, '_> {
       shell.cd(argv.get(1).map(String::as_str), quoted, home);
       return Ok(None);
     }
+    // The arguments that a script or shell text gets from the words of this command, from position `from` on.
+    let args = |from: usize| -> Vec<Vec<String>> {
+      let words = argv.iter().zip(&quoted).skip(from);
+      words.flat_map(|(word, quoted)| here.vars.fields(word, *quoted, home)).collect()
+    };
     if let Some(started) = started {
       let mut inner = if started.sourced { here.clone() } else { here.child() };
+      // A sourced script without arguments sees those of its caller.
+      if !started.sourced || started.args_from < argv.len() {
+        inner.vars.params = Params::new(args(started.args_from), started.body());
+      }
       inner.vars.merge(started.written_vars());
       inner.vars.set_env(&invocation.env, home);
       let mut found = self.check_text(started.body(), inner, true);
@@ -218,21 +230,34 @@ impl Guard<'_, '_> {
       }
     }
     // A text that the outer shell expands sees every variable; `eval` runs in the outer shell itself.
-    let inner = if name == "eval" || command.expansions.iter().any(|quoted| *quoted) {
-      here.clone()
-    } else {
-      here.child()
-    };
-    let mut texts: Vec<String> = option_texts(argv).into_iter().map(str::to_string).collect();
-    texts.extend(words::nested_text(argv));
-    for text in texts {
-      if let Some(path) = self.check_text(&text, inner.clone(), scripted)? {
+    let expanded = command.expansions.iter().any(|quoted| *quoted);
+    let inner = if name == "eval" || expanded { here.clone() } else { here.child() };
+    // The outer shell fills `$1` of a text that it expands, so its own arguments stay.
+    let outer_fills = |expands: bool| expands && here.vars.params.args().is_some();
+    let mut texts: Vec<(String, Shell)> =
+      option_texts(argv).into_iter().map(|text| (text.to_string(), inner.clone())).collect();
+    if let Some(text) = words::nested_text(argv) {
+      let mut shell = inner.clone();
+      if let Some(from) = shell_text_args(argv)
+        && !outer_fills(expanded)
+      {
+        shell.vars.params = Params::new(args(from), &text);
+      }
+      texts.push((text, shell));
+    }
+    for (text, inner) in texts {
+      if let Some(path) = self.check_text(&text, inner, scripted)? {
         return Ok(Some(path));
       }
     }
     match command.stdin.as_deref() {
       Some(script) if words::SHELLS.contains(&name) => {
-        let inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        let mut inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        if let Some(from) = shell_text_args(argv)
+          && !outer_fills(command.heredoc_expansions)
+        {
+          inner.vars.params = Params::new(args(from), script);
+        }
         self.check_text(script, inner, scripted)
       }
       _ => Ok(None),
@@ -479,5 +504,15 @@ mod tests {
     // A `$` or substitution names no known path, so the operand resolves nowhere the guard can refuse.
     assert!(!refused("rm -rf /tmp/$(echo *)"));
     assert!(!refused("rm -rf $SCRATCH/*"));
+  }
+
+  #[test]
+  fn a_script_deletes_in_the_folder_its_argument_names() {
+    let script = "cat > /tmp/w.sh <<'EOF'\nfind \"$1\" -mtime +3 -delete\nEOF\nbash /tmp/w.sh";
+    assert!(refused(&format!("{script} /tmp")));
+    assert!(refused("bash -c 'rm -rf \"${1:-/tmp}\"/*' x"));
+    assert!(!refused(&format!("{script} /tmp/own-folder")));
+    assert!(!refused(&format!("{script} \"$SCRATCH\"")));
+    assert!(!refused("bash -c 'rm -rf \"${1:-/tmp}\"/*' x /tmp/own-folder"));
   }
 }

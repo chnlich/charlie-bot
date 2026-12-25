@@ -3,8 +3,13 @@ use super::*;
 const ID: &str = "0f0f0f0f-1111-2222-3333-444444444444";
 
 fn refused(command: &str) -> bool {
+  judged(&command.replace("ID", ID))
+}
+
+/// Judges `command` as written, for one that holds a temporary file's path.
+fn judged(command: &str) -> bool {
   let homes = Homes { user: "/home/u".to_string(), profile: "/home/u/.charliebot".to_string() };
-  refusal_in(&command.replace("ID", ID), "/srv/work", &homes).is_some()
+  refusal_in(command, "/srv/work", &homes).is_some()
 }
 
 #[test]
@@ -74,4 +79,112 @@ fn a_script_on_disk_is_judged() {
   let script = dir.path().join("copy.sh");
   std::fs::write(&script, "cp -r ~/.charliebot/sessions/ID /tmp/s\n").unwrap();
   assert!(refused(&format!("bash {}", script.display())));
+}
+
+/// Writes `script` to a file and judges `call`, in which `S` names that file.
+fn refused_script(script: &str, call: &str) -> bool {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("copy.sh");
+  std::fs::write(&path, script).unwrap();
+  judged(&call.replace('S', path.to_str().unwrap()))
+}
+
+#[test]
+fn a_script_takes_the_arguments_of_its_call() {
+  let one = "cp -r \"$1\" /tmp/s\n";
+  let store = "~/.charliebot/sessions";
+  for (script, call) in [
+    (one, "bash S STORE"),
+    (one, "S STORE"),
+    (one, "source S STORE"),
+    (one, "D=STORE; bash S \"$D\""),
+    ("SRC=${1}\ncp -r \"$SRC/\" /tmp/s\n", "bash S STORE"),
+    ("cp -r \"${1:-STORE}\" /tmp/s\n", "bash S"),
+    ("cp -r \"${2-STORE}\" /tmp/s\n", "bash S x"),
+    ("cp -r \"$@\"\n", "bash S STORE /tmp/s"),
+    ("cp -r $* /tmp/s\n", "bash S /tmp/a STORE"),
+    ("\"$@\"\n", "bash S cp -r STORE /tmp/s"),
+    ("for s in \"$@\"; do cp -r \"$s\" /tmp/s; done\n", "bash S /tmp/a STORE"),
+    ("bash -c 'cp -r \"$2\" /tmp/s' name \"$@\"\n", "bash S /tmp/a STORE"),
+    ("bash -s \"$1\" <<'EOF'\ncp -r \"$1\" /tmp/s\nEOF\n", "bash S STORE"),
+    ("log() {\n  echo \"$1\"\n}\ncp -r \"$1\" /tmp/s\n", "bash S STORE"),
+  ] {
+    let script = script.replace("STORE", store);
+    assert!(refused_script(&script, &call.replace("STORE", store)), "{script}: {call}");
+    let harmless = call.replace("STORE", "/tmp/a");
+    if !script.contains("sessions") {
+      assert!(!refused_script(&script, &harmless), "{script}: {harmless}");
+    }
+  }
+  assert!(refused(
+    "cat > /tmp/c.sh <<'EOF'\ncp -r \"$1\" /tmp/s\nEOF\nbash /tmp/c.sh ~/.charliebot"
+  ));
+  assert!(!refused("cat > /tmp/c.sh <<'EOF'\ncp -r \"$1\" /tmp/s\nEOF\nbash /tmp/c.sh /tmp/a"));
+  assert!(refused("bash -c 'cp -r \"$1\" /tmp/s' name ~/.charliebot"));
+  assert!(!refused("bash -c 'cp -r \"$1\" /tmp/s' name /tmp/a"));
+  // A default stands in for no argument, not for one that is given.
+  let default = "cp -r \"${1:-~/.charliebot}\" /tmp/s\n";
+  assert!(!refused_script(default, "bash S /tmp/a"));
+}
+
+#[test]
+fn an_argument_the_guard_cannot_know_stays_unknown() {
+  for (script, call) in [
+    ("cp -r \"$1\" /tmp/s\n", "bash S \"$UNKNOWN\""),
+    ("cp -r \"${1:-~/.charliebot}\" /tmp/s\n", "bash S \"$(pwd)\""),
+    ("cp -r \"$@\" /tmp/s\n", "bash S \"$UNKNOWN\""),
+    ("shift\ncp -r \"$1\" /tmp/s\n", "bash S ~/.charliebot /tmp/a"),
+    ("set -- /tmp/a\ncp -r \"$1\" /tmp/s\n", "bash S ~/.charliebot"),
+    ("save() {\n  cp -r \"$1\" /tmp/s\n}\nsave /tmp/a\n", "bash S ~/.charliebot"),
+  ] {
+    assert!(!refused_script(script, call), "{script}: {call}");
+  }
+}
+
+#[test]
+fn a_glob_that_takes_every_session_is_the_store() {
+  for glob in ["*", "*-*", "[0-9a-f]*", "?*", "*/", "*-*/*"] {
+    let command = format!("rsync -a --max-size=4M ~/.charliebot/sessions/{glob} /tmp/s");
+    assert!(refused(&command), "{command}");
+  }
+  assert!(!refused("rsync -a --max-size=4M ~/.charliebot/sessions/7bcea3a5* /tmp/s"));
+}
+
+/// The script and the launch command of LR-18, with the home and scratch folders renamed.
+#[test]
+fn the_lr18_script_is_refused_as_its_run_started_it() {
+  let script = r#"#!/bin/sh
+# Builds the round-4 scratch home.
+#   make-home.sh <live home> <scratch home>
+set -u
+LIVE=$1
+HOME_S=$2
+echo "start $(date -u +%FT%TZ)"
+mkdir -p "$HOME_S"
+rsync -a \
+  --exclude=sessions --exclude=browser-profiles --exclude=probe-* --exclude='*key*' --exclude='*.env' \
+  "$LIVE/" "$HOME_S/"
+echo "non-session copy rc=$? $(date -u +%FT%TZ)"
+mkdir -p "$HOME_S/sessions"
+rsync -a --max-size=4M \
+  --exclude='*key*' --exclude='*token*' --exclude='*cred*' --exclude='*auth*.json' --exclude='*.env' \
+  "$LIVE/sessions/" "$HOME_S/sessions/"
+echo "session copy rc=$? $(date -u +%FT%TZ)"
+awk '
+  /^[a-zA-Z_]+:/ { skip = ($0 ~ /^(publish|slack):/) }
+  !skip { print }
+' "$LIVE/config.yaml" > "$HOME_S/config.yaml"
+echo "done $(date -u +%FT%TZ)"
+"#;
+  let dir = tempfile::tempdir().unwrap();
+  std::fs::write(dir.path().join("make-home.sh"), script).unwrap();
+  let launch = |live: &str| {
+    judged(&format!(
+      "S={}; LIVE={live}; mkdir -p $S/home && cd /srv/wt; cgroup=$CHARLIEBOT_SESSION_CGROUP; nohup sh -c \"echo \\$\\$ > \
+       $cgroup/cgroup.procs 2>/dev/null; exec sh $S/make-home.sh $LIVE $S/home\" > $S/make-home.log 2>&1 < /dev/null &",
+      dir.path().display()
+    ))
+  };
+  assert!(launch("/home/u/.charliebot"));
+  assert!(!launch("/tmp/synthetic-home"));
 }

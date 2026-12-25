@@ -6,17 +6,26 @@
 const TALK_TRIAL_SEND_QUIET_MS = 2000;
 const TALK_TRIAL_SEND_AGE_MS = 20000;
 const TALK_TRIAL_RETRY_MAX_MS = 10000;
+// Reopening a talk in this page transfers the session’s pending lines to the new outbox.
+const talkNewestOutbox = new WeakMap();
 
-// `deps`: storage (getItem/setItem), fetchFn, sleep(ms), now(), random(), onRefused(error).
+// `deps`: storage (getItem/setItem), fetchFn, sleep(ms), now(), random(), onRefused(error),
+// onSending(requestId), onSent(requestId).
 function createTalkOutbox(deps, sessionId) {
   const key = `charliebot-talk-trial-outbox-${sessionId}`;
   let state = JSON.parse(deps.storage.getItem(key) || 'null') || {lines: [], batch: null};
   let firstAt = state.lines.length ? deps.now() : null;
   let sending = null;
+  const owner = {};
+  const sessions = talkNewestOutbox.get(deps.storage) ?? new Map();
+  talkNewestOutbox.set(deps.storage, sessions);
+  sessions.set(key, owner);
+  const current = () => sessions.get(key) === owner;
 
   const persist = () => deps.storage.setItem(key, JSON.stringify(state));
 
   async function deliver() {
+    deps.onSending(state.batch.requestId);
     for (let attempt = 1; ; attempt++) {
       let response = null;
       try {
@@ -28,8 +37,10 @@ function createTalkOutbox(deps, sessionId) {
       } catch (error) {
         console.warn('talk: the lines could not be sent', error);
       }
+      if (!current()) return;
       if (response && response.status < 500) {
-        if (!response.ok) deps.onRefused(new Error(`HTTP ${response.status}`));
+        if (response.ok) deps.onSent(state.batch.requestId);
+        else deps.onRefused(new Error(`HTTP ${response.status}`));
         state.batch = null;
         persist();
         return;
@@ -67,6 +78,12 @@ function createTalkOutbox(deps, sessionId) {
       const quiet = lastWordsAt !== null && deps.now() - lastWordsAt >= TALK_TRIAL_SEND_QUIET_MS;
       if (quiet || deps.now() - firstAt >= TALK_TRIAL_SEND_AGE_MS) return flush();
       return Promise.resolve();
+    },
+    // Sends everything as the talk closes, the lines behind a send on its way included: another device reads them.
+    // Once a newer outbox holds those lines, they are its to send.
+    async close() {
+      await flush();
+      if (current()) await flush();
     },
     flush,
   };

@@ -1,5 +1,9 @@
 // The events view can place a talk line after its turn's separator. Read in event order so that a
 // finished answer can be spoken while the back works on the next line.
+//
+// The record of told answers is per browser. The browser also keeps the request id of the last talk line the server took
+// from it. When the newest talk line of the session is another one, another browser has talked since, and every answer
+// before that line counts as told.
 const TALK_REPLY_LIMIT = 60;
 
 function talkToldIds(storage, key) {
@@ -18,12 +22,40 @@ function createTalkReplies(deps, sessionId) {
   const known = new Set(told);
   const queue = [];
   let floor = null;
+  const lineKey = `charliebot-talk-trial-line-${sessionId}`;
+  // Read before this talk sends a line.
+  let ownLine = null;
+  try {
+    ownLine = deps.storage?.getItem(lineKey) ?? null;
+  } catch {
+    // A browser that cannot say what it sent last counts as not holding the newest talk.
+  }
+  // The lines this talk sends say nothing about who held the talk before it.
+  const sending = new Set();
+  // Marked answers up to this event index were told by an earlier talk in another browser.
+  let elsewhere = -1;
+
+  function save() {
+    try {
+      const recent = [...told].slice(-TALK_REPLY_LIMIT);
+      deps.storage?.setItem(key, JSON.stringify(recent));
+    } catch {
+      // Keep deduplicating in memory if the browser refuses the write.
+    }
+  }
 
   function enqueue(message, text) {
     // A running turn's message takes the index of each tool call or thought that joins it; its timestamp stays.
+    // A talk line ends that growth, so an answer finished before the line keeps an index below the line's.
     const index = message.timestamp || message.event_index;
     if (!text || text === '-' || known.has(index)) return;
     known.add(index);
+    // Recorded, so it stays told after this browser's own line becomes the newest.
+    if (message.event_index <= elsewhere) {
+      told.add(index);
+      save();
+      return;
+    }
     queue.push({index, text});
   }
 
@@ -31,9 +63,9 @@ function createTalkReplies(deps, sessionId) {
     async poll() {
       const page = await talkEvents(deps.fetchFn, sessionId, TALK_REPLY_LIMIT, TALK_NEWEST_BEFORE);
       const messages = page.messages.slice().sort((a, b) => a.event_index - b.event_index);
-      // Only the fallback for turns without a result uses the old talk boundary.
       if (floor === null) {
-        const talk = messages.findLast((m) => m.role === 'user' && m.input_mode === 'talk');
+        const talk = messages.findLast((m) => m.role === 'user' && m.input_mode === 'talk' && !sending.has(m.request_id));
+        if (talk && talk.request_id !== ownLine) elsewhere = talk.event_index;
         const closed = messages.findLast((m) => m.role === 'separator');
         floor = talk?.event_index ?? (page.has_more ? -1 : closed?.event_index ?? -1);
       }
@@ -60,11 +92,14 @@ function createTalkReplies(deps, sessionId) {
       const item = queue.shift();
       if (!item) return;
       told.add(item.index);
+      save();
+    },
+    sending: (requestId) => sending.add(requestId),
+    sent(requestId) {
       try {
-        const recent = [...told].slice(-TALK_REPLY_LIMIT);
-        deps.storage?.setItem(key, JSON.stringify(recent));
+        deps.storage?.setItem(lineKey, requestId);
       } catch {
-        // Keep deduplicating in memory if the browser refuses the write.
+        // The next talk then counts this browser as not holding the newest one.
       }
     },
   };

@@ -44,6 +44,8 @@ function outboxHarness() {
     now: () => h.clock.t,
     random: Math.random,
     onRefused: (error) => { throw error; },
+    onSending: () => {},
+    onSent: () => {},
   };
   return h;
 }
@@ -290,8 +292,11 @@ test('a closed turn with no mark still tells its last text', async () => {
 });
 
 test('a reload recovers only the unheard answer even when both answers have the same text', async () => {
-  const messages = [talk(19), talk(21), answered('yes', 24), answered('yes', 50), talk(40), talk(43)];
+  // This browser sent the newest talk line, after both answers.
+  const messages = [talk(19), talk(21), answered('yes', 24), answered('yes', 50), talk(40),
+    {...talk(43), request_id: 'own'}];
   const deps = {fetchFn: async () => json({messages, has_more: false}), storage: storage()};
+  deps.storage.setItem('charliebot-talk-trial-line-s', 'own');
   const first = load().createTalkReplies(deps, 's');
   await first.poll();
   assert.equal(first.next().index, 24);
@@ -978,4 +983,184 @@ test('speech held while the front is cut off waits for the new turn’s first me
   rig.clock.t = 6600;
   rig.deliver();
   assert.equal(voice.utterances, 3, 'every half answered once');
+});
+
+// One session that several browsers talk with, each browser being its storage. `answer` finishes an answer in the
+// session; `talk` opens a talk, lets the front say what the page hands it, closes, and returns what was said.
+function sharedSession() {
+  const context = load();
+  const messages = [];
+  const add = (message) => messages.push({...message, event_index: messages.length + 1});
+  const answer = (text) => add({role: 'assistant', content: text, answer: text, timestamp: `t${messages.length + 1}`});
+  async function talk(store, {hear = true} = {}) {
+    const clock = {t: 0};
+    const said = [];
+    const pending = [];
+    let socket = null;
+    const client = context.createTalkTrialClient({
+      storage: store,
+      fetchFn: async (path, init) => {
+        if (path.startsWith('/api/voice')) return json({url: '/ws', setup: {}});
+        if (!path.startsWith('/api/chat')) return json({messages: [...messages], has_more: false});
+        const body = JSON.parse(init.body);
+        add({role: 'user', input_mode: body.input_mode, content: body.content, request_id: body.request_id});
+        return json({});
+      },
+      openSocket: () => (socket = {close() {}, send: (frame) => {
+        const text = messages.find((m) => m.answer && frame.includes(m.answer))?.answer;
+        if (text) pending.push(text);
+      }}),
+      relayUrl: (path) => path,
+      mic: {start: async () => {}, stop: () => {}},
+      playback: {play: () => {}, stop: () => {}},
+      now: () => clock.t,
+      sleep: async () => {},
+      random: Math.random,
+      report: (error) => { throw error; },
+      ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
+      ended: () => {},
+    }, 's');
+    await client.start();
+    await settle();
+    socket.onmessage({data: JSON.stringify({setupComplete: {}})});
+    // A front that says nothing: close before its turn counts as over.
+    for (let i = 0; i < (hear ? 12 : 3); i++) {
+      clock.t += 1000;
+      await client.tick();
+      await settle();
+      while (hear && pending.length) {
+        const text = pending.shift();
+        said.push(text);
+        socket.onmessage({data: JSON.stringify(
+          {serverContent: {outputTranscription: {text: `heard ${said.length}`}, turnComplete: true}})});
+      }
+    }
+    client.stop();
+    await settle();
+    return said;
+  }
+  return {answer, talk, add};
+}
+
+test('another browser says only the answers that no talk has said yet', async () => {
+  const session = sharedSession();
+  const desk = storage();
+  const phone = storage();
+  for (const text of ['alpha', 'bravo', 'charlie']) session.answer(text);
+  assert.deepEqual(await session.talk(desk), ['alpha', 'bravo', 'charlie']);
+  session.answer('delta');
+  assert.deepEqual(await session.talk(phone), ['delta']);
+  // The phone's own line is now the newest: what it skipped as said elsewhere stays said.
+  assert.deepEqual(await session.talk(phone), []);
+  // Back at the desk, whose record is from before the phone's talk.
+  session.answer('echo');
+  assert.deepEqual(await session.talk(desk), ['echo']);
+  session.answer('foxtrot');
+  assert.deepEqual(await session.talk(phone), ['foxtrot']);
+});
+
+test('the browser that held the newest talk still says what it did not play', async () => {
+  const session = sharedSession();
+  const desk = storage();
+  session.answer('alpha');
+  assert.deepEqual(await session.talk(desk), ['alpha']);
+  session.answer('bravo');
+  assert.deepEqual(await session.talk(desk, {hear: false}), []);
+  // A line after the unplayed answer, sent by this browser.
+  const id = 'own-line';
+  session.add({role: 'user', input_mode: 'talk', request_id: id});
+  desk.setItem('charliebot-talk-trial-line-s', id);
+  assert.deepEqual(await session.talk(desk), ['bravo']);
+});
+
+test('a line that a browser could not send before does not make it hold the newest talk', async () => {
+  const session = sharedSession();
+  const desk = storage();
+  const phone = storage();
+  session.answer('alpha');
+  assert.deepEqual(await session.talk(phone), ['alpha']);
+  session.answer('bravo');
+  assert.deepEqual(await session.talk(desk), ['bravo']);
+  phone.setItem('charliebot-talk-trial-outbox-s', JSON.stringify({lines: ['User: stranded'], batch: null}));
+  assert.deepEqual(await session.talk(phone), []);
+});
+
+test('a browser that refuses its record says only what finished after the newest talk line, once', async () => {
+  const context = load();
+  const refuse = () => { throw new Error('denied'); };
+  const messages = [answered('old', 1), talk(2), answered('new', 3)];
+  const deps = {fetchFn: async () => json({messages, has_more: false}), storage: {getItem: refuse, setItem: refuse}};
+  const replies = context.createTalkReplies(deps, 's');
+  replies.sent('line');
+  await replies.poll();
+  assert.equal(replies.next().text, 'new');
+  replies.told();
+  await replies.poll();
+  assert.equal(replies.next(), null);
+});
+
+test('a talk reopened while a send is on its way sends each line once', async () => {
+  const context = load();
+  const store = storage();
+  const posts = new Map();
+  const releases = [];
+  const client = () => context.createTalkTrialClient({
+    storage: store,
+    fetchFn: (path, init) => {
+      if (!path.startsWith('/api/chat')) return Promise.resolve(json({url: '/ws', setup: {}}));
+      const body = JSON.parse(init.body);
+      posts.set(body.request_id, body.content);
+      return new Promise((resolve) => releases.push(() => resolve(json({}))));
+    },
+    openSocket: () => ({close() {}, send() {}}),
+    relayUrl: (path) => path,
+    mic: {start: async () => {}, stop: () => {}},
+    playback: {play: () => {}, stop: () => {}},
+    now: () => 0,
+    sleep: async () => {},
+    random: Math.random,
+    report: (error) => { throw error; },
+    ui: {showState: () => {}, line: () => {}, notice: () => {}, looked: () => {}},
+    ended: () => {},
+  }, 's');
+  const sendAll = async () => {
+    while (releases.length) {
+      releases.shift()();
+      await settle();
+    }
+  };
+  store.setItem('charliebot-talk-trial-outbox-s',
+    JSON.stringify({lines: ['User: queued'], batch: {requestId: 'first', content: 'User: in flight'}}));
+  const closed = client();
+  await closed.start();
+  closed.stop();
+  const reopened = client();
+  await reopened.start();
+  await sendAll();
+  reopened.stop();
+  await sendAll();
+  assert.deepEqual([...posts.values()], ['User: in flight', 'User: queued']);
+});
+
+test('a late response from a closed talk cannot restore its queue or replace the newest line', async () => {
+  const {context, deps} = outboxHarness();
+  const releases = [];
+  deps.fetchFn = () => new Promise((resolve) => releases.push(() => resolve(json({}))));
+  const sent = [];
+  deps.onSent = (id) => sent.push(id);
+  const first = context.createTalkOutbox(deps, 's');
+  first.add('User', 'first');
+  const pending = first.flush();
+  first.add('User', 'queued');
+  const closing = first.close();
+  const reopened = context.createTalkOutbox(deps, 's');
+  const draining = reopened.close();
+  releases[1]();
+  await settle();
+  releases[2]();
+  await draining;
+  releases[0]();
+  await Promise.all([pending, closing]);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(JSON.parse(deps.storage.getItem('charliebot-talk-trial-outbox-s')).lines, []);
 });

@@ -59,7 +59,7 @@ use crate::task_tree_state::{
   task_below_caller, within_caller_subtree,
 };
 use crate::trigger_files;
-use crate::waiting_clicks::fold_click_message;
+use crate::waiting_clicks::{answered_item_clicks, fold_click_message};
 use crate::waiting_item_id::web_status_item_ids;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
@@ -3109,6 +3109,7 @@ fn fold_task_facts_from(
         facts.user_spoke_after_page = false;
         facts.delivered_reports.clear();
         facts.clicked.clear();
+        facts.clicked.extend(answered_item_clicks(event)?);
         facts.model_switches.clear();
       }
       ChatEventType::ContextCompactFailed => {}

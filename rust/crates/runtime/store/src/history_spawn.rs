@@ -2,6 +2,10 @@
 //! `[0, end)` raw lines, the clone marker and the creation fact — written to a staging file beside the child's live
 //! log. `Store::commit_history_spawn` renames it into place; dropping an uncommitted value removes the staging file
 //! and the empty directories it made.
+//!
+//! A child that takes the source's place also gets the source's `web_status`, so an open question to the user stays in
+//! view. The click records that close its items stay in the source's facts: the `clone_start` marker resets the child's
+//! records and names the closed ids in `answered_items`.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -9,7 +13,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::{event_types, fsutil, timefmt};
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::control_events::{self, ACTOR_USER};
@@ -37,6 +41,8 @@ pub(crate) struct PreparedHistorySpawn {
   parent: SessionMetadata,
   /// The event ids the staged copy left out.
   left_out: HashSet<String>,
+  /// The closed status items the marker names; empty for a clone.
+  closed_items: Vec<String>,
   parent_session_dir: PathBuf,
   session_dir: PathBuf,
   staged_log: PathBuf,
@@ -123,12 +129,17 @@ impl Store {
     fs::create_dir_all(layout::data_dir(&session_dir))
       .map_err(|error| crate::path_error(&session_dir, error))?;
 
-    let clone_event = json!({
+    let closed_items =
+      if replaces_source { self.closed_status_items(&parent)? } else { Vec::new() };
+    let mut clone_event = json!({
       "type": event_types::CLONE_START,
       (PARENT_SESSION_ID): parent_id,
       "parent_session_name": parent.name,
       "timestamp": timefmt::utc_now_iso(),
     });
+    if !closed_items.is_empty() {
+      clone_event[event_types::ANSWERED_ITEMS] = json!(closed_items);
+    }
     // The child log is born whole: the prefix, the marker and the creation fact land through one atomic stream.
     let tail =
       format!("{}{}", ndjson::encode_line(&clone_event), ndjson::encode_line(&created_event));
@@ -138,27 +149,46 @@ impl Store {
       meta,
       parent,
       left_out: left_out.clone(),
+      closed_items,
       parent_session_dir: self.session_dir(parent_id),
       session_dir,
       staged_log,
     })
   }
 
-  /// Re-stage `prepared` under the held control lock when the parent's copied fields or the waiting place
-  /// inputs changed since staging; a matching stage stays valid because appends only extend the log. The
-  /// re-stage is the slow path: it runs the copy while the lock is held.
-  pub(crate) async fn restage_if_stale(
+  /// The ids of the status items of `session` that a done click, a reply click or a page answer closed.
+  fn closed_status_items(&self, session: &SessionMetadata) -> StoreResult<Vec<String>> {
+    if session.extra(event_types::WEB_STATUS).is_none_or(Value::is_null) {
+      return Ok(Vec::new());
+    }
+    let clicked = self.status_clicked(&session.id)?;
+    Ok(clicked.into_iter().filter(|c| c.closes_item()).map(|c| c.item_id).collect())
+  }
+
+  /// Bring a take-over's stage up to date under the held control lock. Re-stage it when the parent's copied fields,
+  /// the waiting place inputs or the closed status items changed since staging; a matching stage stays valid because
+  /// appends only extend the log. The re-stage is the slow path: it runs the copy while the lock is held. The child
+  /// then takes the `web_status` that `fresh` holds.
+  pub(crate) async fn settle_take_over(
     &self,
     prepared: PreparedHistorySpawn,
     spawn: &HistorySpawnSpec<'_>,
     fresh: &SessionMetadata,
     waiting: &HashSet<String>,
   ) -> StoreResult<PreparedHistorySpawn> {
-    if inherits_the_same(&prepared.parent, fresh) && prepared.left_out == *waiting {
-      return Ok(prepared);
+    let current = inherits_the_same(&prepared.parent, fresh)
+      && prepared.left_out == *waiting
+      && prepared.closed_items == self.closed_status_items(fresh)?;
+    let mut prepared = if current {
+      prepared
+    } else {
+      drop(prepared);
+      self.prepare_history_spawn(spawn, waiting).await?
+    };
+    if let Some(status) = fresh.extra(event_types::WEB_STATUS) {
+      prepared.meta.set_extra(event_types::WEB_STATUS, status.clone());
     }
-    drop(prepared);
-    self.prepare_history_spawn(spawn, waiting).await
+    Ok(prepared)
   }
 
   /// Publish a staged history spawn: rename its log into place, save the metadata, copy the runtime's fork files,

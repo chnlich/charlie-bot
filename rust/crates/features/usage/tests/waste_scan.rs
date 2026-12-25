@@ -106,6 +106,7 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   assert!(!markdown.contains("Calling-session cost:"));
 
   let mut baseline = snapshot.clone();
+  baseline.as_object_mut().unwrap().remove("scheduled");
   baseline["rates"]["F"]["value"] = json!(0.5);
   for day in baseline["rates"]["F"]["daily"].as_array_mut().context("F has no daily series")? {
     day["value"] = json!(0.5);
@@ -144,6 +145,77 @@ fn scan_reads_sqlite_and_plain_and_compressed_logs_and_writes_outputs() -> Resul
   };
   assert!(markdown.starts_with("# Usage scan:"));
   assert!(markdown.lines().count() <= 110);
+  Ok(())
+}
+
+#[test]
+fn scheduled_turns_charge_workers_at_creation_and_use_pattern_f_costs() -> Result<()> {
+  let _caller = CallerEnvGuard::clear();
+  let f = fixture()?;
+  let root = session_dir(&f.home, ROOT_SESSION);
+  let metadata = charliebot_core::metadata_slot::METADATA_FILE_NAME;
+  let update = |path: PathBuf, key: &str, value: Value| -> Result<()> {
+    let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    record[key] = value;
+    Ok(fs::write(path, serde_json::to_vec(&record)?)?)
+  };
+  update(root.join(metadata), "scheduled_task", json!("queue"))?;
+  let run: Value =
+    serde_json::from_slice(&fs::read(run_dir(&root, ROOT_RUN).join(RUN_METADATA_NAME))?)?;
+  let base: Timestamp = run["started_at"].as_str().unwrap().parse()?;
+  let watch = "[Scheduled trigger] [Scheduled trigger fired] check";
+  for (hours, id, prompt) in [
+    (3, "watch", watch.to_string()),
+    (2, "message", format!("{watch}\n[Agent message] work")),
+    (1, "both", format!("{watch}\n[Scheduled trigger] queue")),
+  ] {
+    let dir = run_dir(&root, id);
+    let start = base.checked_sub(Span::new().hours(hours))?;
+    write_run(
+      &dir,
+      id,
+      ROOT_SESSION,
+      RunKind::ManagerTurn,
+      start,
+      start.checked_add(Span::new().minutes(30))?,
+      None,
+      None,
+      id,
+      Some(0),
+    )?;
+    if hours != 3 {
+      update(dir.join(RUN_METADATA_NAME), "input_event_ids", json!(["a", "b"]))?;
+    }
+    fs::write(dir.join("launch_prompt.md"), prompt)?;
+  }
+  let child = session_dir(&f.home, CHILD_SESSION).join(metadata);
+  update(
+    child.clone(),
+    "created_at",
+    json!(base.checked_add(Span::new().minutes(10))?.to_string()),
+  )?;
+  let first = scan_snapshot(&f.home, "job")?;
+  let rows = first["scheduled"].as_array().unwrap();
+  assert_eq!(rows.len(), 2);
+  let job = &rows[0];
+  assert_eq!(job["kind"], "job");
+  assert_eq!(job["session"], ROOT_SESSION);
+  assert_eq!(job["job_name"], "queue");
+  assert_eq!(job["turns"], 2);
+  assert_eq!(job["quiet_turns"], 2);
+  assert!(approx(usd_field(&job["quiet_usd"]), f.no_action_usd));
+  assert!(approx(usd_field(&job["turn_usd"]), f.expected_total - f.small_call_usd));
+  assert!(approx(usd_field(&job["worker_usd"]), f.small_call_usd));
+  assert_eq!(rows[1]["kind"], "watch");
+  assert_eq!(rows[1]["turns"], 1);
+  assert!(rows[1].get("job_name").is_none());
+  assert_eq!(rows[1]["worker_usd"], 0.0);
+  update(child, "created_at", json!(base.checked_sub(Span::new().minutes(110))?.to_string()))?;
+  let second = scan_snapshot(&f.home, "message")?;
+  assert_eq!(second["scheduled"][0]["worker_usd"], 0.0);
+  assert_eq!(second["scheduled"][1]["worker_usd"], 0.0);
+  assert_eq!(first["patterns"]["F"], second["patterns"]["F"]);
+  assert_eq!(first["totals"], second["totals"]);
   Ok(())
 }
 

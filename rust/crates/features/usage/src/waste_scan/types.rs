@@ -76,6 +76,7 @@ impl Window {
 
 pub(crate) struct Analysis {
   pub totals: Value,
+  pub scheduled: Value,
   pub patterns: Value,
   pub rates: Value,
   pub guardrails: Value,
@@ -88,6 +89,8 @@ pub(crate) struct SessionMeta {
   pub profile: String,
   pub task_type: Option<String>,
   pub scheduled: bool,
+  pub job_name: Option<String>,
+  pub created_at: Option<Timestamp>,
 }
 
 #[derive(Clone)]

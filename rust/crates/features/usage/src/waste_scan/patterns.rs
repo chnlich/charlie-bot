@@ -257,6 +257,7 @@ pub(crate) fn analyze(
       grouped.entry(call.run_id.clone()).or_default().push(call);
       grouped
     });
+  let mut scheduled = super::scheduled::Table::default();
   for run in &window_runs {
     if run.kind != RunKind::ManagerTurn {
       continue;
@@ -293,11 +294,11 @@ pub(crate) fn analyze(
     }
     rates.get_mut("G").expect("G rate exists").add_ratio(&day, retries as f64, 1.0);
     let log = log_by_id.get(run.id.as_str());
-    let trigger_wake = log.is_some_and(|log| log.trigger_wake);
+    let schedule = log.and_then(|log| log.schedule);
     let outward_action = run_calls
       .iter()
       .flat_map(|call| &call.tools)
-      .any(|tool| tool.action.is_outward(trigger_wake));
+      .any(|tool| tool.action.is_outward(schedule.is_some()));
     let user_wake = log.is_some_and(|log| log.user_wake);
     let no_action = no_action_turn(user_wake, outward_action);
     rates.get_mut("F").expect("F rate exists").add_ratio(
@@ -305,9 +306,13 @@ pub(crate) fn analyze(
       if no_action { 1.0 } else { 0.0 },
       1.0,
     );
-    if no_action {
-      let run_usd = run_costs.get(&run.id).copied().unwrap_or(0.0);
-      let adjusted_usd = (run_usd - e_cost_by_run.get(&run.id).copied().unwrap_or(0.0)).max(0.0);
+    let run_usd = run_costs.get(&run.id).copied().unwrap_or(0.0);
+    let quiet_usd =
+      no_action.then(|| (run_usd - e_cost_by_run.get(&run.id).copied().unwrap_or(0.0)).max(0.0));
+    if let Some(kind) = schedule {
+      scheduled.add(run, kind, run_usd, quiet_usd);
+    }
+    if let Some(adjusted_usd) = quiet_usd {
       patterns.get_mut("F").expect("F pattern exists").push(
         &run.session_id,
         &run.id,
@@ -381,6 +386,7 @@ pub(crate) fn analyze(
     .map(|(id, events)| (id.clone(), events.to_json(&window.dates)))
     .collect::<Map<_, _>>();
   Ok(Analysis {
+    scheduled: serde_json::to_value(scheduled.rows(data, window))?,
     totals,
     patterns: Value::Object(pattern_json),
     rates: Value::Object(rate_json),

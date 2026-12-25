@@ -81,7 +81,8 @@
 #     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: missing times, or the interval from the switch log's `stopping the old server` to
 #     the new log's first `http_request` is over 30 s — over 15 s is printed and the program goes on. The first
-#     `GET /api/sessions/` failed or took over 20 s — over 10 s is printed and the program goes on — or the
+#     `GET /api/sessions/` failed, the longest session list the new log times (check_switch) took over 20 s — over
+#     10 s is printed and the program goes on — no list is timed, or the
 #     session list cannot supply a session to open. The browser check, scripts/live-shot.mjs, on the home page
 #     and one session page, fails to find the app or raises an uncaught script error; or the new log holds a
 #     `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5 minutes.
@@ -424,6 +425,19 @@ host_holds() {
   fi
 }
 
+# disk_hold: prints the hold reason and returns 0 while the releases directory's filesystem is under DISK_MIN_GIB
+# free.
+disk_hold() {
+  local avail
+  avail=$(df -kP "$RELEASES_DIR" 2> /dev/null | awk 'NR == 2 {print $4}')
+  if [[ ! $avail =~ ^[0-9]+$ ]]; then
+    echo "cannot read the free space of $RELEASES_DIR"
+    return 0
+  fi
+  (( avail < DISK_MIN_GIB * 1048576 )) || return 1
+  echo "free disk space under ${DISK_MIN_GIB} GiB on $RELEASES_DIR ($(awk -v k="$avail" 'BEGIN {printf "%.1f", k / 1048576}') GiB free)"
+}
+
 in_quiet_window() {
   local now
   now=$((10#$(date -u +%H%M)))
@@ -635,9 +649,18 @@ check_switch() {
     || finish 4 "after the switch to $POST_TARGET the server was away ${delta} ms, over 30 s"
   (( delta <= 15000 )) || say "after the switch to $POST_TARGET the server was away ${delta} ms, over 15 s"
   code=$(api /api/sessions/ "$WORK/sessions.json" 30)
+  # The session list's time is the longest that either of two server lines names for a list in the new log:
+  #   - `http_request` (server/src/request_log.rs), `duration_ms`: written when the response body has been sent or
+  #     dropped. Its event exists only once the handler returned, so a caller that hangs up before that leaves none.
+  #   - `slow_request` (session-api/src/slow_request.rs), `total_ms`: written by the blocking thread that did the
+  #     list's work, when the wait for that thread plus the work took over 1 s, whether or not the caller still waits.
+  # A hung-up list leaves neither line when that work took 1 s or less, had not started, panicked, or had not ended
+  # when this check read the log.
   line=$(grep -a -m 1 'method=GET path=/api/sessions/ status=' "$log")
-  took=$(sed -n 's/.* duration_ms=\([0-9]*\).*/\1/p' <<< "$line")
-  [ "$code" = 200 ] && [[ $line == *" status=200 "* ]] && [ -n "$took" ] \
+  took=$(LC_ALL=C sed -nE \
+    -e 's#.* http_request +method=GET path=/api/sessions/ status=[0-9]+ duration_ms=([0-9]+).*#\1#p' \
+    -e 's#.* slow_request +path=/api/sessions/ .*total_ms=([0-9]+).*#\1#p' "$log" | sort -n | tail -n 1)
+  [ "$code" = 200 ] && [[ -z $line || $line == *" status=200 "* ]] && [ -n "$took" ] \
     || finish 4 "after the switch to $POST_TARGET the session list failed or cannot be timed (HTTP $code, ${took:-?} ms)"
   (( took <= 20000 )) || finish 4 "after the switch to $POST_TARGET the session list took ${took} ms, over 20 s"
   (( took <= 10000 )) || say "after the switch to $POST_TARGET the session list took ${took} ms, over 10 s"
@@ -810,19 +833,6 @@ planned_wait() {
   charge
   note "waiting: $1"
   pause "$(awk -v p="${2:-$POLL_S}" -v poll="$POLL_S" 'BEGIN {print p < poll ? p : poll}')"
-}
-
-# disk_hold: prints the hold reason and returns 0 while the releases directory's filesystem is under DISK_MIN_GIB
-# free.
-disk_hold() {
-  local avail
-  avail=$(df -kP "$RELEASES_DIR" 2> /dev/null | awk 'NR == 2 {print $4}')
-  if [[ ! $avail =~ ^[0-9]+$ ]]; then
-    echo "cannot read the free space of $RELEASES_DIR"
-    return 0
-  fi
-  (( avail < DISK_MIN_GIB * 1048576 )) || return 1
-  echo "free disk space under ${DISK_MIN_GIB} GiB on $RELEASES_DIR ($(awk -v k="$avail" 'BEGIN {printf "%.1f", k / 1048576}') GiB free)"
 }
 
 while :; do

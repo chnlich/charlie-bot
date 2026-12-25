@@ -45,6 +45,54 @@ pub async fn git_attach_worktree(
   run_worktree_git(repo_path, &add, &format!("attaching {branch_name} at {wt_text}")).await
 }
 
+/// Create a throwaway worktree at `wt_path` with a detached HEAD on `rev`: what is committed there reaches no branch.
+/// A worktree that an earlier attempt left at the path is replaced.
+pub async fn git_add_detached_worktree(
+  repo_path: &Path,
+  rev: &str,
+  wt_path: &Path,
+) -> anyhow::Result<()> {
+  let wt_text = wt_path.display().to_string();
+  git_remove_detached_worktree(repo_path, wt_path).await?;
+  let add_lock = worktree_add_lock(repo_path);
+  let _permit = add_lock.lock().await;
+  run_worktree_git(
+    repo_path,
+    &["worktree", "add", "--detach", &wt_text, rev],
+    &format!("adding {wt_text}"),
+  )
+  .await
+}
+
+/// Remove a throwaway worktree with everything in it. An absent one is left as it is.
+pub async fn git_remove_detached_worktree(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
+  let wt_text = wt_path.display().to_string();
+  let add_lock = worktree_add_lock(repo_path);
+  let _permit = add_lock.lock().await;
+  if wt_path.exists() {
+    run_worktree_git(
+      repo_path,
+      &["worktree", "remove", "--force", &wt_text],
+      &format!("removing {wt_text}"),
+    )
+    .await?;
+  }
+  run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning after {wt_text}")).await
+}
+
+/// Whether the worktree still reads `tip` with no changed and no untracked file.
+pub async fn git_worktree_unchanged(wt_path: &Path, tip: &str) -> anyhow::Result<bool> {
+  let read = async |args: &[&str]| {
+    let (ok, out, error) =
+      super::git_stdout(wt_path, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, args[0]).await;
+    anyhow::ensure!(ok, "git {} failed in {}: {error}", args[0], wt_path.display());
+    Ok::<_, anyhow::Error>(out)
+  };
+  let head = read(&["rev-parse", "HEAD"]).await?;
+  let status = read(&["status", "--porcelain"]).await?;
+  Ok(head.trim() == tip && status.trim().is_empty())
+}
+
 /// Run one `git worktree` command, failing with `what` in the error when git refuses it.
 async fn run_worktree_git(repo_path: &Path, args: &[&str], what: &str) -> anyhow::Result<()> {
   let proc = match git_proc_bytes(repo_path, args, subprocess_git_write_timeout()).await {

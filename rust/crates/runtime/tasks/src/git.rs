@@ -30,7 +30,10 @@ pub(crate) use process::{
   GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env,
 };
 mod worktree_add;
-pub use worktree_add::{git_add_worktree, git_attach_worktree, git_create_worktree};
+pub use worktree_add::{
+  git_add_detached_worktree, git_add_worktree, git_attach_worktree, git_create_worktree,
+  git_remove_detached_worktree, git_worktree_unchanged,
+};
 mod worktree_archive;
 
 /// Timeout for worktree creation and other write-class git subprocesses.

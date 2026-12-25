@@ -36,6 +36,9 @@ see skill plan-approval for the full contract.
 Invalid iterations (a missing, malformed, or zero-commit-no-verdict
 report) are quarantined from loop context and still consume an
 iteration slot.
+
+The loop ends early once a check confirms the goal's measurable target. An
+iteration that waits for a job on a trigger uses no extra iteration.
 "#;
 
 #[derive(Parser)]

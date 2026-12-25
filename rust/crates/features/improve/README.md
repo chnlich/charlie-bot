@@ -8,6 +8,10 @@ place of the improve stub.
 The start route passes the improve role to backend resolution. Each pooled iteration cools its member after a quota
 failure and selects again on the next iteration.
 
+An iteration that waits for a job registers a trigger and ends its run; the loop continues it in the same conversation
+when the trigger fires (`round`). An iteration that reports its goal's target as met is checked by a second worker, and
+a confirmed target ends the loop (`target_check`).
+
 ## Public API
 
 - `register`

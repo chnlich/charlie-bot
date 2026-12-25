@@ -2577,3 +2577,281 @@ async fn a_restart_before_state_save_lands_only_on_the_plain_base() -> anyhow::R
   assert_eq!(harness.final_reports().len(), 1);
   Ok(())
 }
+
+/// The loop and child directories that a script of these tests reads, written once the harness exists.
+const PATHS: &str = "paths";
+
+fn write_paths(harness: &LoopHarness, dir: &std::path::Path) -> anyhow::Result<()> {
+  let loop_dir = command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
+  let child = harness.stack.cfg.sessions_dir().join(&harness.child.id);
+  std::fs::write(
+    dir.join(PATHS),
+    format!("L='{}'\nC='{}'\nID='{}'\n", loop_dir.display(), child.display(), harness.child.id),
+  )?;
+  Ok(())
+}
+
+fn scripted(dir: &std::path::Path, body: &str) -> String {
+  format!(". '{}'; {body}; {}", dir.join(PATHS).display(), recovery_support::result_script("done"))
+}
+
+/// A round that reports `target` under `### Target`, and no such section when `target` is empty.
+fn round_report(dir: &std::path::Path, iteration: i64, before: &str, target: &str) -> String {
+  let section =
+    if target.is_empty() { String::new() } else { format!("### Target\\n- {target}\\n") };
+  scripted(
+    dir,
+    &format!(
+      "{before} printf '## Iter {iteration}\\n### Commits\\n- none - measured\\n{section}' > \"$L/iter_{iteration:04}.md\""
+    ),
+  )
+}
+
+fn check_report(dir: &std::path::Path, verdict: &str, before: &str) -> String {
+  scripted(
+    dir,
+    &format!(
+      "{before} printf '## Iter 1 check\\n### Target\\n- {verdict}\\nmeasured-by-check\\n' > \"$L/iter_0001_check.md\""
+    ),
+  )
+}
+
+/// A run that names its conversation, registers the trigger `job` and ends its turn without a report.
+fn waiting_round(dir: &std::path::Path) -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-round"});
+  scripted(
+    dir,
+    &format!(
+      "printf '%s\\n' '{init}'; sleep 0.5; mkdir -p \"$C/triggers\"; now=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ); \
+       printf '{{\"id\":\"job\",\"session_id\":\"%s\",\"fire_at\":\"2999-01-01T00:00:00Z\",\"message\":\"job\",\"created_at\":\"%s\",\"status\":\"pending\"}}' \"$ID\" \"$now\" > \"$C/triggers/job.json\""
+    ),
+  )
+}
+
+fn job_path(harness: &LoopHarness) -> PathBuf {
+  harness.stack.cfg.sessions_dir().join(&harness.child.id).join("triggers/job.json")
+}
+
+fn job_trigger(harness: &LoopHarness) -> Option<Value> {
+  serde_json::from_slice(&std::fs::read(job_path(harness)).ok()?).ok()
+}
+
+/// Waits until the waiting round's run has ended and its trigger is pending.
+async fn round_is_waiting(harness: &LoopHarness) -> anyhow::Result<()> {
+  recovery_support::settle_until(|| {
+    harness.track_processes();
+    let events = harness.events(&harness.child.id);
+    Ok(
+      job_trigger(harness).is_some()
+        && events.iter().any(|event| event["type"].as_str() == Some(event_types::RUN_FINISHED)),
+    )
+  })
+  .await
+}
+
+/// Fires the trigger `job` as the trigger owner does: the input is admitted before the trigger reads as fired.
+async fn fire_job(harness: &LoopHarness) -> anyhow::Result<()> {
+  harness
+    .stack
+    .dispatch
+    .admit_input(
+      &harness.child.id,
+      event_types::SCHEDULED_TRIGGER,
+      "the job ended",
+      charliebot_store::control_events::ACTOR_SYSTEM,
+      json!({"input_id": "job"}),
+    )
+    .await?;
+  let pending = harness.stack.dispatch.pending_inputs(&harness.child.id)?;
+  let launched =
+    DispatchExecutor::launch(harness.stack.adapter.as_ref(), &harness.child.id, &pending, None)
+      .await?;
+  assert_eq!(launched, None, "the dispatch leaves the loop child's trigger to the loop");
+  let mut trigger = job_trigger(harness).expect("the trigger file");
+  trigger["status"] = json!("fired");
+  std::fs::write(job_path(harness), trigger.to_string())?;
+  Ok(())
+}
+
+async fn target_loop(dir: &std::path::Path, scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
+  let harness = LoopHarness::new(&[], &[], scripts).await?;
+  write_paths(&harness, dir)?;
+  Ok(harness)
+}
+
+async fn confirmed_in_round_one(merge_back: bool) -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let commit = "command -p git commit -q --allow-empty -m work;";
+  let scripts =
+    vec![round_report(dir.path(), 1, commit, "met"), check_report(dir.path(), "met", "")];
+  let harness = target_loop(dir.path(), scripts).await?;
+  let mut state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  state.merge_back = merge_back;
+  command::save_loop_state(&harness.stack.cfg, &harness.manager.id, &state)?;
+  harness.finish_loop(harness.start_loop(3)).await;
+  closed(&harness).await?;
+
+  assert_eq!(harness.scripts.builds().len(), 2, "one round and one check");
+  assert_eq!(harness.iteration_reports().len(), 1);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Completed);
+  let events = harness.events(&harness.manager.id);
+  let report = events
+    .iter()
+    .find(|event| event["type"].as_str() == Some(sequence::IMPROVE_COMPLETED))
+    .expect("the completed report")
+    .to_value();
+  assert!(report["target_check_report"].as_str().is_some_and(|path| path.ends_with("_check.md")));
+  assert_eq!(report["merge_result"]["merged"].as_bool(), merge_back.then_some(true));
+  let close = child_close_facts(&harness.events(&harness.child.id)).remove(0);
+  assert!(close.to_string().contains("iter_0001_check.md"), "{close}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_confirmed_target_ends_the_loop_after_its_round() -> anyhow::Result<()> {
+  confirmed_in_round_one(false).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_confirmed_target_ends_the_loop_with_its_merge_back() -> anyhow::Result<()> {
+  confirmed_in_round_one(true).await
+}
+
+/// A check that does not confirm: round 2 starts, and reads the check report when there is one.
+async fn unconfirmed(dir: &std::path::Path, check: String, holds: bool) -> anyhow::Result<()> {
+  let scripts = vec![round_report(dir, 1, "", "met"), check, round_report(dir, 2, "", "")];
+  let harness = target_loop(dir, scripts).await?;
+  harness.finish_loop(harness.start_loop(2)).await;
+  closed(&harness).await?;
+
+  let builds = harness.scripts.builds();
+  assert_eq!(builds.len(), 3, "round, check, round");
+  assert_eq!(builds[2].prompt_contains("measured-by-check"), holds);
+  assert_eq!(harness.iteration_reports().len(), 2);
+  assert_ne!(loop_status(&harness)?, LoopStatus::Completed);
+  let log = std::process::Command::new("git")
+    .args(["log", "--format=%s", &harness.state.work_branch])
+    .current_dir(&harness._repo.repo)
+    .output()?;
+  assert!(!String::from_utf8(log.stdout)?.contains("from-the-check"));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_target_the_check_refuses_runs_the_next_round() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  unconfirmed(dir.path(), check_report(dir.path(), "not met", ""), true).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_check_without_a_verdict_runs_the_next_round() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  unconfirmed(dir.path(), scripted(dir.path(), "true"), false).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unreadable_check_runs_the_next_round() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let check = check_report(dir.path(), "met", "").replace("measured-by-check", r"\377");
+  unconfirmed(dir.path(), check, false).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_check_that_commits_confirms_nothing_and_its_commit_stays_off_the_branch()
+-> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let commit = "command -p git commit -q --allow-empty -m from-the-check;";
+  unconfirmed(dir.path(), check_report(dir.path(), "met", commit), true).await
+}
+
+fn waiting_scripts(dir: &std::path::Path) -> Vec<String> {
+  vec![waiting_round(dir), round_report(dir, 1, "", "")]
+}
+
+/// The round has one report and two runs, and the second resumed the first one's conversation.
+async fn assert_round_resumed(harness: &LoopHarness) -> anyhow::Result<()> {
+  closed(harness).await?;
+  let builds = harness.scripts.builds();
+  assert_eq!(builds.len(), 2);
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-round"]);
+  assert!(builds[1].prompt_contains("the job ended"));
+  assert_eq!(harness.iteration_reports().len(), 1);
+  assert_eq!(final_report_events(harness), 1);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_round_waits_for_its_trigger_and_continues_in_its_conversation() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let harness = target_loop(dir.path(), waiting_scripts(dir.path())).await?;
+  let task = harness.start_loop(1);
+  round_is_waiting(&harness).await?;
+  tokio::time::sleep(Duration::from_millis(1500)).await;
+  assert!(harness.iteration_reports().is_empty(), "the round is open");
+  fire_job(&harness).await?;
+  harness.finish_loop(task).await;
+  assert_round_resumed(&harness).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_during_a_wait_resumes_the_wait_once() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let mut harness = target_loop(dir.path(), waiting_scripts(dir.path())).await?;
+  let task = harness.start_loop(1);
+  round_is_waiting(&harness).await?;
+  drop(task);
+  harness.restart(0).await?;
+  fire_job(&harness).await?;
+  assert_round_resumed(&harness).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_during_a_wait_ends_the_loop_and_cancels_the_trigger() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let harness = target_loop(dir.path(), vec![waiting_round(dir.path())]).await?;
+  let task = harness.start_loop(3);
+  round_is_waiting(&harness).await?;
+  assert!(
+    user_stop::stop_user_loop(harness.stack.store(), &harness.stack.cfg, &harness.manager.id)
+      .await?
+  );
+  harness.finish_loop(task).await;
+  closed(&harness).await?;
+  assert_eq!(loop_status(&harness)?, LoopStatus::Stopped);
+  assert_eq!(harness.scripts.builds().len(), 1);
+  recovery_support::settle_until(|| {
+    Ok(job_trigger(&harness).is_some_and(|trigger| trigger["status"] == "cancelled"))
+  })
+  .await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_restart_during_a_check_runs_the_check_once() -> anyhow::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let gate = dir.path().join("gate");
+  let hold = format!("until [ -e '{}' ]; do sleep 0.05; done;", gate.display());
+  let scripts =
+    vec![round_report(dir.path(), 1, "", "met"), check_report(dir.path(), "met", &hold)];
+  let mut harness = target_loop(dir.path(), scripts).await?;
+  let task = harness.start_loop(3);
+  running_run(&harness, 2).await?;
+  drop(task);
+  harness.restart(0).await?;
+  std::fs::write(gate, "")?;
+  closed(&harness).await?;
+  assert_eq!(harness.scripts.builds().len(), 2);
+  assert_eq!(harness.iteration_reports().len(), 1);
+  assert_eq!(loop_status(&harness)?, LoopStatus::Completed);
+  Ok(())
+}

@@ -29,3 +29,9 @@ version: 1.0.0
 ## Report
 
 State the wall-clock cost of each tested configuration separately, and cite the sources a new technique came from.
+When the goal states a measurable target, add the report's `### Target` section.
+
+## Waiting
+
+Wait for your job with `charliebot session trigger` and end the turn: the iteration continues when it fires. Leave no
+job for the next iteration to collect.

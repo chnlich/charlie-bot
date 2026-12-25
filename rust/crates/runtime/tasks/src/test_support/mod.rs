@@ -16,6 +16,7 @@ use crate::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use crate::task_runtime::TaskRuntime;
 
 pub mod empty_memory;
+mod file_triggers;
 mod passing_taste;
 pub mod plan_registry;
 pub mod process_guard;

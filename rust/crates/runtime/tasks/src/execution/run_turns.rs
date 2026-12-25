@@ -263,7 +263,11 @@ impl TaskExecutionAdapter {
     let continued =
       continuation.as_ref().is_some_and(|continuation| continuation.native_id.is_some());
     crate::force_push_grant::record_start_tip(&self.features.store, meta, run).await?;
-    let context = if run.kind == RunKind::Review {
+    let wake = is_round_wake(session_id, run);
+    let context = if wake && continued {
+      // The resumed conversation already holds the round's prompt, so its input is the trigger's message.
+      self.batch_only_context(meta, run).await?
+    } else if run.kind == RunKind::Review {
       let work_run = self
         .features
         .store
@@ -305,6 +309,9 @@ impl TaskExecutionAdapter {
       self.build_work_context(cfg, meta, run, task_type).await?
     };
     let mut prompt = context;
+    if wake && !continued {
+      prompt = format!("{prompt}\n\n{}", self.batch_only_context(meta, run).await?);
+    }
     if continuation.as_ref().is_some_and(|continuation| continuation.snapshot_missing) {
       self
         .features
@@ -629,7 +636,8 @@ impl TaskExecutionAdapter {
     // An outside stop's continuation resumes the conversation of the run it continues, which is
     // its previous record.
     let continuation = outside_stop::is_continuation(&meta.id, run);
-    if !continuation && (run.sequence_ref.is_some() || run.retry_of_run_id.is_some()) {
+    let wake = is_round_wake(&meta.id, run);
+    if !continuation && !wake && (run.sequence_ref.is_some() || run.retry_of_run_id.is_some()) {
       return Ok(None);
     }
     // A review that the server spawns starts fresh: an earlier review's conversation, handoff and landing record are
@@ -666,8 +674,8 @@ impl TaskExecutionAdapter {
       {
         return Ok(None);
       }
-    } else if !(run.kind == RunKind::Iteration && continuation) {
-      // An improve iteration's continuation resumes the conversation its stopped iteration left.
+    } else if !(run.kind == RunKind::Iteration && (continuation || wake)) {
+      // An improve iteration's continuation resumes the conversation its stopped or waiting run left.
       return Ok(None);
     }
     // A previous run whose prompt snapshot is gone cannot show that its prompt matches this run's, so this run starts
@@ -716,8 +724,8 @@ impl TaskExecutionAdapter {
         Some(session_anchors::PROMPT_SNAPSHOT_MISSING_RESET_REASON.to_string())
       }
       None => Some(unresumed_reason(&previous, option)),
-      // A reopened worker's conversation is a transcript that may have left this host, which the resume cannot read.
-      Some(id) if reopened && !self.native_conversation_held(option, id)? => {
+      // The transcript of a reopened or waiting worker may have left this host, which the resume cannot read.
+      Some(id) if (reopened || wake) && !self.native_conversation_held(option, id)? => {
         Some(session_anchors::CONVERSATION_MISSING_RESET_REASON.to_string())
       }
       Some(_) => None,
@@ -860,6 +868,14 @@ impl TaskExecutionAdapter {
     }
     Ok(false)
   }
+}
+
+/// Whether a run continues an iteration that waited for a trigger: an iteration run that claims inputs before it
+/// launches.
+fn is_round_wake(session_id: &str, run: &RunRecord) -> bool {
+  run.kind == RunKind::Iteration
+    && !run.input_event_ids.is_empty()
+    && !outside_stop::is_continuation(session_id, run)
 }
 
 /// Why a previous run's conversation does not resume, in the words the run's handoff states.

@@ -127,6 +127,16 @@ pub trait SequenceController: Send + Sync {
     false
   }
 
+  /// Whether a trigger's input to `meta` waits for this controller, which launches the run that takes it, so a
+  /// dispatch starts no run for it. The default is for a sequence whose sessions run their inputs as any other.
+  fn holds_trigger_inputs(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _meta: &SessionMetadata,
+  ) -> anyhow::Result<bool> {
+    Ok(false)
+  }
+
   /// The binding of `session_id`, if this controller binds it.
   ///
   /// A write path decides from the binding, so a controller whose binding read fingerprints mutable state reads it

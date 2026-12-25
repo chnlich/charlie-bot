@@ -17,6 +17,8 @@ becomes the live, per-iteration goal. Workers read `improve-worker` instead.
 4. Give the target and rough gap size, not a measured baseline, which goes stale.
 5. Point at existing working scripts to build on.
 6. Leave prior attempts out: the loop feeds each iteration's report back.
+7. For a measurable target, name the real data on which the loop's check measures it, beside the test number. A goal
+   that wants more than the target sets a harder target.
 
 ## Master Discipline During Loop Execution
 

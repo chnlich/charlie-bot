@@ -14,10 +14,13 @@ mod expected_outputs;
 mod foreign_runs;
 pub mod judgment;
 pub mod landing;
+mod launch;
 mod outside_stop;
 pub mod reentry;
 pub mod resume;
+mod round;
 pub mod sequence;
+mod target_check;
 pub mod user_stop;
 pub(crate) mod wire;
 

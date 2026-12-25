@@ -156,6 +156,9 @@ pub const WORKFLOW_NO_REVIEWER_SECTION: &str = "workflow_no_reviewer";
 /// The section that holds the iteration report contract the improve loop renders (`ITERATION_REPORTS_SECTION`).
 pub const ITERATION_REPORTS_SECTION: &str = "iteration_reports";
 
+/// The section that holds the improve loop's check of a reported target (`TARGET_CHECK_SECTION`).
+pub const TARGET_CHECK_SECTION: &str = "target_check";
+
 /// The section that requires a work run to push its task branch before a task-spec step reads it from origin
 /// (`WORKFLOW_ORIGIN_PUSH_SECTION`). The repo workflows of implement and quick-edit render it, and so does the
 /// type-less implement that no reviewer follows. A script-run task pushes nothing, and the repo-less workflows have no
@@ -321,6 +324,7 @@ fn required_worker_sections() -> Vec<&'static str> {
     WORKFLOW_NO_REVIEWER_SECTION,
     TASK_SECTION,
     ITERATION_REPORTS_SECTION,
+    TARGET_CHECK_SECTION,
     WORKTREE_PERSISTENCE_SECTION,
     USER_DECISIONS_SECTION,
     TEST_CONDITIONS_SECTION,

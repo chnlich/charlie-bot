@@ -60,7 +60,8 @@ function restoreBottomPin(container, wasAtBottom, forceScroll) {
 // keeps the rows they read. The exception is a reader at the top with the first row already whole in view: the rows
 // move down with the list, because a scrollTop moved back up would push the first row under the list's top edge. The
 // state is read before the change: a viewport that grows when the tray hides is clamped by the browser during the
-// change, and the clamp must not count as a move.
+// change, and the clamp must not count as a move. A list still held at the open's "new since" divider keeps the
+// divider at its place under the list's top instead.
 function keepRowsWhileTrayChanges(change) {
   const list = document.getElementById('messages');
   const tray = document.getElementById('pending-triggers-tray');
@@ -70,9 +71,13 @@ function keepRowsWhileTrayChanges(change) {
   const firstRowInView = firstRow !== null
     && firstRow.getBoundingClientRect().top >= list.getBoundingClientRect().top;
   const heightBefore = tray.getBoundingClientRect().height;
+  const engine = Chat.activeTurnEngineFor(list);
+  const atDivider = Boolean(engine) && engine.holdsNewSinceScroll();
   change();
   const heightAfter = tray.getBoundingClientRect().height;
-  if (heightAfter === heightBefore || (firstRowInView && !atBottom)) return;
+  if (heightAfter === heightBefore) return;
+  if (atDivider && engine.applyNewSinceScroll()) return;
+  if (firstRowInView && !atBottom) return;
   list.scrollTop = top + heightAfter - heightBefore;
 }
 

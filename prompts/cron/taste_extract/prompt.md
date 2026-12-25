@@ -80,6 +80,8 @@ Fill `supersedes` with an active row's id when all of these hold:
 - the row's situation matches the new situation;
 - the new choice is the opposite of the row's `chosen`.
 
+When a new choice retires a branch, tool or other name, search the active rows of every domain for that name and supersede each row that still relies on it.
+
 When the reversed row is covered by a memory entry, or a memory entry states the rule that the new choice reverses, stage a memory revision candidate with `charliebot memory add`, following the `llm-context-guideline` skill: its first line is `# <title>`, and its body names the target entry and the change.
 
 ## Repeated requirements

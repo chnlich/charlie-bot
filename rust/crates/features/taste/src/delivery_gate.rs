@@ -171,11 +171,13 @@ fn judge(
       {
         return Some(refusal(page, &format!("an omission names no precedent: {}", line.text)));
       }
-      // Only an active row can be cited, so an inactive, retired or unknown id never holds the page back.
+      // Only an active or covered row is a precedent to cite, so a replaced, retracted or unknown id never holds the page
+      // back.
       let uncited: Vec<String> = ids
         .iter()
         .filter(|id| {
-          matches!(taste.status(&format!("T{id}")), Some(RowStatus::Active)) && !cited.contains(*id)
+          matches!(taste.status(&format!("T{id}")), Some(RowStatus::Active | RowStatus::Covered(_)))
+            && !cited.contains(*id)
         })
         .map(|id| format!("T{id}"))
         .collect();

@@ -31,7 +31,7 @@ enum TasteCommand {
   Add(AddArgs),
   /// Cover a row with a memory entry or retract it.
   Mark(MarkArgs),
-  /// Print a domain's active rows, then one line per covered row.
+  /// Print a domain's covered rows, then its active rows.
   Query(QueryArgs),
   /// Print the segment that every manager and worker run receives.
   Index,
@@ -66,10 +66,11 @@ struct QueryArgs {
   /// The domain to print, such as work/code-review.
   #[arg(long)]
   domain: String,
-  /// Print the rows that were active at this RFC 3339 moment instead of today's active rows.
+  /// Print the rows that were active at this RFC 3339 moment instead of today's covered and active rows.
   #[arg(long)]
   as_of: Option<String>,
-  /// Print each row as one JSON object per line.
+  /// Print each row as one JSON object per line. Today's rows carry `status` (`active` or `covered`), and a covered
+  /// row carries `covered_by`.
   #[arg(long)]
   json: bool,
 }
@@ -147,36 +148,40 @@ fn query(args: &QueryArgs) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// The lines `taste query` prints. Only the plain text view of today's rows lists covered rows: `--json` and
-/// `--as-of` callers read whole rows.
+/// The lines `taste query` prints: covered rows first and active rows last, so a caller that keeps only the tail of the
+/// output keeps the active rows, and one that keeps only its head sees the covered ones. An `--as-of` view prints the
+/// rows of that moment, without a status.
 fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> {
-  let mut covered = Vec::new();
-  let rows = match &args.as_of {
-    Some(moment) => {
-      let moment = parse_moment(moment, "--as-of")?;
-      store.rows_as_of(&args.domain, moment)
-    }
-    None if args.json => store.query_domain(&args.domain).map_err(CliExit::error)?,
-    None => {
-      let (active, covered_rows) =
-        store.query_domain_with_covered(&args.domain).map_err(CliExit::error)?;
-      covered = covered_rows;
-      active
-    }
-  };
+  let json_line =
+    |value: &Value| serde_json::to_string(value).map_err(|error| CliExit::error(error.to_string()));
+  if let Some(moment) = &args.as_of {
+    let moment = parse_moment(moment, "--as-of")?;
+    let rows = store.rows_as_of(&args.domain, moment);
+    return rows
+      .into_iter()
+      .map(|row| if args.json { json_line(&store::row_value(row)) } else { Ok(compact_row(row)) })
+      .collect();
+  }
+  let (active, covered) = store.query_domain(&args.domain).map_err(CliExit::error)?;
   let mut lines = Vec::new();
-  for row in rows {
+  for (row, entry) in covered {
     if args.json {
-      lines.push(
-        serde_json::to_string(&store::row_value(row))
-          .map_err(|error| CliExit::error(error.to_string()))?,
-      );
+      let mut value = store::row_value(row);
+      value["status"] = "covered".into();
+      value["covered_by"] = entry.into();
+      lines.push(json_line(&value)?);
+    } else {
+      lines.push(covered_line(row, &entry)?);
+    }
+  }
+  for row in active {
+    if args.json {
+      let mut value = store::row_value(row);
+      value["status"] = "active".into();
+      lines.push(json_line(&value)?);
     } else {
       lines.push(compact_row(row));
     }
-  }
-  for (row, entry) in covered {
-    lines.push(covered_line(row, &entry)?);
   }
   Ok(lines)
 }
@@ -238,7 +243,7 @@ fn compact_row(row: &Row) -> String {
 /// A covered row's short line: id, UTC decision date, chosen and the covering entry.
 fn covered_line(row: &Row, entry: &str) -> Result<String, CliExit> {
   let decided = parse_moment(&row.decided_at, "decided_at")?.to_offset(UtcOffset::UTC).date();
-  Ok(format!("{} · {decided} · chosen: {} · covered_by: {entry}", row.id, row.chosen))
+  Ok(format!("{} · {decided} · [covered by {entry}] · chosen: {}", row.id, row.chosen))
 }
 
 #[cfg(test)]
@@ -248,7 +253,7 @@ mod tests {
   use super::*;
 
   #[test]
-  fn text_query_adds_covered_lines_without_retracted_or_superseded_rows() {
+  fn query_prints_covered_rows_first_without_retracted_or_superseded_rows() {
     let dir = tempfile::tempdir().expect("the test directory is created");
     let add = |number: u32, supersedes: Option<&str>| {
       let row = json!({
@@ -278,17 +283,33 @@ mod tests {
       let args = QueryArgs { domain: domain.to_string(), as_of: None, json };
       query_lines(&store::load_store(dir.path()).expect("the store loads"), &args)
     };
-    let covered = "T2 · 2026-12-10 · chosen: choice 2 · covered_by: memory:a/b";
+    let covered = "T2 · 2026-12-10 · [covered by memory:a/b] · chosen: choice 2";
     let text = lines(false, "work/code-review").expect("the domain is known");
     assert_eq!(text.len(), 3, "{text:?}");
-    assert!(text[0].starts_with("T1 · ") && text[1].starts_with("T5 · "), "{text:?}");
-    assert_eq!(text[2], covered);
-    assert_eq!(lines(true, "work/code-review").expect("the domain is known").len(), 2);
+    assert_eq!(text[0], covered);
+    assert!(text[1].starts_with("T1 · ") && text[2].starts_with("T5 · "), "{text:?}");
+    let values: Vec<Value> = lines(true, "work/code-review")
+      .expect("the domain is known")
+      .iter()
+      .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+      .collect();
+    let states: Vec<_> = values
+      .iter()
+      .map(|row| (row["id"].as_str(), row["status"].as_str(), row["covered_by"].as_str()))
+      .collect();
+    assert_eq!(
+      states,
+      vec![
+        (Some("T2"), Some("covered"), Some("memory:a/b")),
+        (Some("T1"), Some("active"), None),
+        (Some("T5"), Some("active"), None),
+      ]
+    );
     assert!(lines(false, "life/food").is_err());
 
     mark("T1", cover());
     mark("T5", cover());
     assert_eq!(lines(false, "work/code-review").expect("covered rows keep it known").len(), 3);
-    assert!(lines(true, "work/code-review").is_err());
+    assert_eq!(lines(true, "work/code-review").expect("covered rows keep it known").len(), 3);
   }
 }

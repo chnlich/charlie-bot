@@ -42,16 +42,32 @@ pub fn open_fork_numbers(page: &Path) -> anyhow::Result<Vec<Option<String>>> {
   let nodes = parse_page(page)?;
   let numbers = artifact_check::open_forks(&nodes)
     .into_iter()
-    .map(|(_, fork)| {
-      let number = find(&nodes, fork, "p", &["q"])
-        .first()
-        .copied()
-        .and_then(|question| find(&nodes, question, "span", &["fn"]).first().copied())
-        .map(|number| str_methods::collapse_whitespace(&element_text(&nodes, number)));
-      number.filter(|number| !number.is_empty())
-    })
+    .map(|(_, fork)| fork_number(&nodes, fork))
     .collect();
   Ok(numbers)
+}
+
+/// The normalized text of the first `span.fn` inside the fork's first `p.q`, or `None` when it has none.
+fn fork_number(nodes: &[Element], fork: usize) -> Option<String> {
+  find(nodes, fork, "p", &["q"])
+    .first()
+    .and_then(|&question| find(nodes, question, "span", &["fn"]).first().copied())
+    .map(|number| str_methods::collapse_whitespace(&element_text(nodes, number)))
+    .filter(|number| !number.is_empty())
+}
+
+/// The number and question of each numbered fork of the page at `page`, resolved or open, in page order.
+pub fn numbered_questions(page: &Path) -> anyhow::Result<Vec<(String, String)>> {
+  let nodes = parse_page(page)?;
+  let questions = find(&nodes, 0, "div", &["fork"])
+    .into_iter()
+    .filter_map(|fork| {
+      let number = fork_number(&nodes, fork)?;
+      let question = find(&nodes, fork, "p", &["q"]).first().map(|&q| question_text(&nodes, q))?;
+      Some((number, question))
+    })
+    .collect();
+  Ok(questions)
 }
 
 /// The text of each line of the page's settled block, in page order, whitespace collapsed.
@@ -184,6 +200,10 @@ impl PageForksReader for PageForks {
 
   fn settled_lines(&self, page: &Path) -> anyhow::Result<Vec<String>> {
     settled_lines(page)
+  }
+
+  fn numbered_questions(&self, page: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    numbered_questions(page)
   }
 
   fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {

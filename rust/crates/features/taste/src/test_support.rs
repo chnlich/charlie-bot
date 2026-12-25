@@ -158,7 +158,8 @@ pub fn report_at(child: &str, outcome: &str, summary: &str, at: OffsetDateTime) 
 }
 
 /// Reads each page's open decisions from the `.forks` sidecar beside it, its settled lines from the `.settled` sidecar
-/// and its answer marks from the `.answers` sidecar, one `question<TAB>answer` line per mark. A page with no sidecar of a
+/// its answer marks from the `.answers` sidecar (`question<TAB>answer` lines) and its numbered forks from the `.numbered`
+/// sidecar (`number<TAB>question` lines). A page with no sidecar of a
 /// kind has none of that kind.
 struct SidecarForks;
 
@@ -181,6 +182,21 @@ impl PageForksReader for SidecarForks {
     }
     let text = fs::read_to_string(path)?;
     Ok(text.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect())
+  }
+
+  fn numbered_questions(&self, page: &Path) -> anyhow::Result<Vec<(String, String)>> {
+    let path = page.with_extension("numbered");
+    if !path.exists() {
+      return Ok(Vec::new());
+    }
+    let text = fs::read_to_string(path)?;
+    Ok(
+      text
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(number, question)| (number.to_owned(), question.to_owned()))
+        .collect(),
+    )
   }
 
   fn approver_answers(&self, page: &Path) -> anyhow::Result<Vec<ApproverAnswer>> {

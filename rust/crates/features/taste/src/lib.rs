@@ -139,7 +139,7 @@ mod tests {
     assert_eq!(store::add_row(&taste_dir, &extracted_row).expect("add extracted row"), "T1");
 
     let loaded = store::load_store(&taste_dir).expect("load store");
-    let rows = loaded.query_domain("charliebot/approval-flow").expect("query domain");
+    let (rows, _) = loaded.query_domain("charliebot/approval-flow").expect("query domain");
     assert_eq!(rows.len(), 1, "take-off step yields no extra row");
     let row = rows[0];
     assert_eq!(row.kind, RowKind::Choice);

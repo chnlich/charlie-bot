@@ -109,7 +109,7 @@ fn a_row_round_trips_through_add_query_index_and_mark() {
   let lines: Vec<&str> = query.lines().collect();
   assert_eq!(lines.len(), 1, "the covered row prints once and no active row is left:\n{query}");
   assert!(lines[0].starts_with("T1 "), "{query}");
-  assert!(lines[0].ends_with("covered_by: memory:work/code-review/known-limits"), "{query}");
+  assert!(lines[0].contains("[covered by memory:work/code-review/known-limits]"), "{query}");
 
   let output = sandbox.run(&["taste", "add", "--file", path]);
   assert!(!output.status.success(), "a repeated source and chosen is refused");

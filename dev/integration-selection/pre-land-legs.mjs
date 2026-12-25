@@ -12,14 +12,22 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { availableParallelism } from 'node:os';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { runFilterset } from './run-filter.mjs';
 
 export const RESULT_MARKER = 'PRE_LAND_RESULT ';
-const MAX_BINARIES = 40;
-const MAX_TESTS = 600;
+// An rdeps() filter that reaches more packages than this runs the narrow filter instead.
+const MAX_PACKAGES = 4;
+// Their tests are slow enough to narrow an rdeps() filter that reaches them without naming them.
+const SLOW_PACKAGES = ['charliebot-script-tests', 'charliebot-server'];
+// The programs a package's tests look up beside their test binary that its Cargo dependencies do not include.
+const TEST_PROGRAM_PACKAGES = {
+  'charliebot-script-tests': ['charliebot-server', 'charliebot-mock-home', 'charliebot-improve-sandbox'],
+  'charliebot-server': ['charliebot-cli'],
+};
 
 export default async function* reporter(source) {
   const started = new Map(); // By file: the name of the latest started test at each nesting level.
@@ -58,28 +66,58 @@ export function parseNextestFailures(xml) {
   return failures;
 }
 
-// The counts of a `cargo nextest list --message-format json` document: what the filter matches.
-export function countMatches(list) {
-  let binaries = 0;
-  let tests = 0;
-  for (const suite of Object.values(list['rust-suites'])) {
-    const matched = Object.values(suite.testcases ?? {}).filter((test) => test['filter-match'].status === 'matches');
-    if (matched.length > 0) binaries += 1;
-    tests += matched.length;
+// The workspace packages a filter can match, from a `cargo metadata --no-deps` document, without compiling anything.
+// `named` holds the packages its terms name; `matched` adds, for each rdeps() term, every package that depends on the
+// named one. A test() restriction or a subtracted binary only removes tests, so neither is read. Returns null for a
+// filter with any other term.
+export function filterScope(filter, metadata) {
+  const test = String.raw`test\(\/[^/]*\/\)`;
+  const terms = filter.replace(new RegExp(String.raw`&\s*(?:${test}|\(\s*${test}(?:\s*\|\s*${test})*\s*\))`, 'g'), '')
+    .replace(/-\s*binary_id\([^)]*\)/g, '');
+  const term = /(rdeps|package|binary_id)\(=?([\w-]+)(?:::[\w/-]+)?\)/g;
+  if (!/^[\s+()]*$/.test(terms.replace(term, ''))) return null;
+  const named = new Set();
+  const matched = new Set();
+  for (const [, kind, name] of terms.matchAll(term)) {
+    named.add(name);
+    const found = new Set([name]);
+    // A Set's iteration visits the entries added during it, so this follows the dependents transitively.
+    for (const dependency of kind === 'rdeps' ? found : []) {
+      for (const entry of metadata.packages) {
+        if (entry.dependencies.some((candidate) => candidate.name === dependency)) found.add(entry.name);
+      }
+    }
+    for (const entry of found) matched.add(entry);
   }
-  return { binaries, tests };
+  return { named, matched };
 }
 
-// The packages that a filter of only package() and binary_id() terms names, so cargo builds no other test binary.
-// Returns null for any other filter.
-export function filterPackages(filter) {
-  const packages = new Set();
-  for (const term of filter.split('+')) {
-    const match = /^\s*(?:package\(=?([\w-]+)\)|binary_id\(=?([\w-]+)(?:::[\w/-]+)?\))\s*$/.exec(term);
-    if (match === null) return null;
-    packages.add(match[1] ?? match[2]);
+// The filter a round runs and the packages cargo compiles for it; null packages means the whole workspace.
+export function rustScope(filter, narrowFilter, metadata) {
+  let scope = filterScope(filter, metadata);
+  let narrowed = false;
+  if (narrowFilter && filter.includes('rdeps(') && scope !== null && (scope.matched.size > MAX_PACKAGES
+    || SLOW_PACKAGES.some((name) => scope.matched.has(name) && !scope.named.has(name)))) {
+    narrowed = `${filter} reaches ${scope.matched.size} packages`;
+    filter = narrowFilter;
+    scope = filterScope(filter, metadata);
   }
-  return [...packages].sort();
+  return { filter, narrowed, packages: scope && [...scope.matched].sort() };
+}
+
+// The `cargo build` package options for the programs a round runs: those of the selected packages, of everything they
+// depend on, and of TEST_PROGRAM_PACKAGES. The Node leg runs inline-js-table of charliebot-server.
+export function buildScope(packages, hasNodeFiles, metadata) {
+  if (packages === null) return ['--workspace'];
+  const byName = new Map(metadata.packages.map((entry) => [entry.name, entry]));
+  const reached = new Set(packages.flatMap((name) => [name, ...TEST_PROGRAM_PACKAGES[name] ?? []]));
+  for (const name of reached) {
+    for (const dependency of byName.get(name)?.dependencies ?? []) reached.add(dependency.name);
+  }
+  if (hasNodeFiles) reached.add('charliebot-server');
+  return [...reached].filter((name) => byName.get(name)?.targets
+    .some((target) => target.kind.includes('bin') || target.kind.includes('example')))
+    .sort().flatMap((name) => ['-p', name]);
 }
 
 async function main() {
@@ -110,45 +148,37 @@ async function main() {
     return done.stdout;
   };
 
-  const rustLeg = async () => {
-    let filter = request.rustFilter;
+  const common = ['--locked', '--profile', 'integration', '--run-ignored', 'ignored-only'];
+  const scopeOf = (packages) => (packages === null ? ['--workspace'] : packages.flatMap((name) => ['-p', name]));
+  const packagesOf = (tests) => [...new Set(tests.map((test) => test.binary.split('::')[0]))];
+
+  // What the Rust leg runs, or null. It compiles nothing.
+  const planRust = (metadata) => {
     let tests = request.rustTests ?? [];
-    if (!filter && tests.length === 0) return;
-    const common = ['--locked', '--profile', 'integration', '--run-ignored', 'ignored-only'];
-    const listed = async (scope, expression) => JSON.parse(await succeed('cargo',
-      ['nextest', 'list', ...common, ...scope, '--message-format', 'json', '-E', expression],
-      { cwd: 'rust', capture: true }));
-    const scopeOf = (packages) => (packages === null ? ['--workspace'] : packages.flatMap((name) => ['-p', name]));
-    await succeed('cargo', ['build', '--locked', '--workspace', '--bins', '--examples'], { cwd: 'rust' });
     if (request.onBase) {
       // A test whose package or binary the base lacks did not fail there; nextest refuses a filter that names it.
-      const metadata = JSON.parse(await succeed('cargo',
-        ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd: 'rust', capture: true }));
       const names = new Set(metadata.packages.map((entry) => entry.name));
       tests = tests.filter((test) => names.has(test.binary.split('::')[0]));
-      if (tests.length === 0) return;
-      const packages = [...new Set(tests.map((test) => test.binary.split('::')[0]))];
-      const suites = (await listed(scopeOf(packages), 'all()'))['rust-suites'];
+    }
+    if (tests.length > 0) return { tests, packages: packagesOf(tests) };
+    if (!request.rustFilter) return null;
+    const { filter, narrowed, packages } = rustScope(request.rustFilter, request.narrowFilter, metadata);
+    Object.assign(result, { narrowed, rustFilter: filter });
+    return { tests, filter, packages };
+  };
+
+  const rustLeg = async ({ tests, filter, packages }) => {
+    if (request.onBase) {
+      const suites = JSON.parse(await succeed('cargo',
+        ['nextest', 'list', ...common, ...scopeOf(packages), '--message-format', 'json', '-E', 'all()'],
+        { cwd: 'rust', capture: true }))['rust-suites'];
       tests = tests.filter((test) => Object.hasOwn(suites, test.binary));
       if (tests.length === 0) return;
+      packages = packagesOf(tests);
     }
-    let measured = false;
     if (tests.length > 0) {
       filter = tests.map((test) => `(binary_id(=${test.binary}) and test(=${test.name}))`).join(' + ');
-    } else if (request.narrowFilter) {
-      measured = true;
-      const { binaries, tests: count } = countMatches(await listed(['--workspace'], runFilterset(filter)));
-      if (binaries > MAX_BINARIES || count > MAX_TESTS) {
-        result.narrowed = `${filter} matches ${count} tests in ${binaries} binaries`;
-        filter = request.narrowFilter;
-        result.rustFilter = filter;
-      }
     }
-    // A measured filter was listed with --workspace, which built every test binary. A -p run after it changes the
-    // feature set and builds them again, so it keeps that scope.
-    let packages = null;
-    if (tests.length > 0) packages = [...new Set(tests.map((test) => test.binary.split('::')[0]))];
-    else if (!measured) packages = filterPackages(filter);
     const report = 'rust/target/nextest/integration/junit.xml';
     rmSync(report, { force: true });
     const { code } = await run('cargo', ['nextest', 'run', ...common, ...scopeOf(packages), '--no-fail-fast',
@@ -159,25 +189,18 @@ async function main() {
     }
   };
 
-  const nodeLeg = async () => {
-    const again = request.nodeTests ?? [];
-    let files = again.length > 0 ? [...new Set(again.map((test) => test.file))] : request.nodeFiles ?? [];
-    if (request.onBase) files = files.filter((file) => existsSync(file));
-    if (files.length === 0) return;
+  const again = request.nodeTests ?? [];
+  const nodeLeg = async (files) => {
     if (!existsSync('web/node_modules')) {
       await succeed('npm', ['install', '--no-audit', '--no-fund', '--no-package-lock'], { cwd: 'web' });
     }
-    mkdirSync('web/target', { recursive: true });
-    const table = path.resolve('web/target/inline-js-table.json');
-    await succeed('sh', ['-c',
-      `cargo run --locked --quiet -p charliebot-server --bin inline-js-table > '${table}'`], { cwd: 'rust' });
-    env.CHARLIEBOT_INLINE_JS_TABLE = table;
     // A file that fails to load reports its own path as the test name, which no name pattern selects.
     const wholeFiles = again.some((test) => path.resolve(test.name) === path.resolve(test.file));
     const patterns = wholeFiles ? [] : namePatterns(again);
     const report = path.resolve('web/target/pre-land-failures.jsonl');
     rmSync(report, { force: true });
-    const { code } = await run('node', ['--test', '--test-concurrency=6',
+    const concurrency = Math.min(12, Math.max(6, Math.floor(availableParallelism() * 0.6)));
+    const { code } = await run('node', ['--test', `--test-concurrency=${concurrency}`,
       `--test-reporter=${fileURLToPath(import.meta.url)}`, `--test-reporter-destination=${report}`,
       '--test-reporter=spec', '--test-reporter-destination=stderr', ...patterns, ...files]);
     if (existsSync(report)) {
@@ -188,7 +211,31 @@ async function main() {
     }
   };
 
-  const legs = await Promise.allSettled([rustLeg(), nodeLeg()]);
+  // One cargo build for both legs, ahead of them, so neither waits on the other's lock of the target directory.
+  const runLegs = async () => {
+    let files = again.length > 0 ? [...new Set(again.map((test) => test.file))] : request.nodeFiles ?? [];
+    if (request.onBase) files = files.filter((file) => existsSync(file));
+    if (!request.rustFilter && !request.rustTests?.length && files.length === 0) return [];
+    const metadata = JSON.parse(await succeed('cargo',
+      ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd: 'rust', capture: true }));
+    const rust = planRust(metadata);
+    if (rust === null && files.length === 0) return [];
+    const scope = buildScope(rust === null ? [] : rust.packages, files.length > 0, metadata);
+    // With no package option cargo builds the whole workspace.
+    if (scope.length > 0) {
+      await succeed('cargo', ['build', '--locked', ...scope, '--bins', '--examples'], { cwd: 'rust' });
+    }
+    if (files.length > 0) {
+      // Written before the Rust leg starts: its build replaces the program.
+      mkdirSync('web/target', { recursive: true });
+      const table = path.resolve('web/target/inline-js-table.json');
+      await succeed('sh', ['-c', `target/debug/inline-js-table > '${table}'`], { cwd: 'rust' });
+      env.CHARLIEBOT_INLINE_JS_TABLE = table;
+    }
+    return Promise.allSettled([rust === null ? null : rustLeg(rust), files.length === 0 ? null : nodeLeg(files)]);
+  };
+
+  const legs = await runLegs().catch((reason) => [{ status: 'rejected', reason }]);
   const failed = legs.filter((leg) => leg.status === 'rejected').map((leg) => leg.reason.message);
   if (failed.length > 0) result.error = failed.join('; ');
   process.stdout.write(`${RESULT_MARKER}${JSON.stringify(result)}\n`);

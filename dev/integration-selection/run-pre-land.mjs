@@ -14,6 +14,7 @@
 // path keeps the remote build tree warm between runs (makeBaseTree); without it, a temporary directory is made and
 // removed.
 // A round that has to wait for a build slot is stopped and the run ends not_ready, which leaves the slots to landings.
+// A not_ready run writes no result file, so a later run of the same head tries again.
 // Exit: 0 passed, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -74,7 +75,7 @@ export function planRounds(selection, changedFiles, mapping) {
   if (rustFilter.includes(`binary_id(${STRUCTURE_BINARY_ID})`)) {
     rustFilter = `(${rustFilter}) - binary_id(${STRUCTURE_BINARY_ID})`;
   }
-  // Only an rdeps() filter can grow past the budget, and the head round measures it.
+  // Only an rdeps() filter can grow past the budget, and the head round counts its packages.
   const measure = rustFilter.includes('rdeps(') && narrow !== '';
   return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles: selection.nodeFiles, narrowedReason: null };
 }
@@ -83,23 +84,24 @@ export function planRounds(selection, changedFiles, mapping) {
 // legs result; `tree` is 'head' or 'base'. Fills `record` as it goes, so a stopped run keeps what it learned.
 export async function classify(plan, record, runRound, remainingSecs) {
   if (plan.rustFilter === '' && plan.nodeFiles.length === 0) return 'empty';
-  const round = async (request, tree, cap = Infinity) => {
+  const round = async (request, tree, cap = Infinity, keep = () => {}) => {
     const timeoutSecs = Math.min(remainingSecs(), cap);
     if (timeoutSecs <= 0) throw new TimedOut();
     const result = await runRound({ ...request, timeoutSecs }, tree);
+    keep(result);
     if (result.timedOut) throw new TimedOut();
     if (result.yielded) throw new Yielded();
     if (result.error !== undefined) throw new Error(result.error);
     return result;
   };
 
-  const first = await round(
-    { rustFilter: plan.rustFilter, narrowFilter: plan.narrowFilter, nodeFiles: plan.nodeFiles }, 'head');
-  record.rust_filter = first.rustFilter;
-  if (first.narrowed) {
-    record.narrowed = true;
-    record.narrowed_reason = first.narrowed;
-  }
+  // A round that stops early still reports the filter it chose.
+  const keepFilter = ({ rustFilter, narrowed }) => {
+    if (rustFilter !== undefined) record.rust_filter = rustFilter;
+    if (narrowed) Object.assign(record, { narrowed: true, narrowed_reason: narrowed });
+  };
+  const first = await round({ rustFilter: plan.rustFilter, narrowFilter: plan.narrowFilter,
+    nodeFiles: plan.nodeFiles }, 'head', Infinity, keepFilter);
   const failed = { rust: first.rustFailures, node: first.nodeFailures };
   if (failed.rust.length + failed.node.length === 0) return 'passed';
 
@@ -243,15 +245,20 @@ export function spawnRound(command, args, cwd, timeoutSecs) {
     child.on('close', (code) => {
       clearTimeout(timer);
       const line = stdout.split('\n').find((candidate) => candidate.startsWith(RESULT_MARKER));
+      const result = line === undefined ? undefined : JSON.parse(line.slice(RESULT_MARKER.length));
       if (yielded) resolve({ yielded: true });
-      else if (expired) resolve({ timedOut: true });
-      else if (line === undefined) reject(new Error(`${command} exited ${code} with no result`));
-      else resolve(JSON.parse(line.slice(RESULT_MARKER.length)));
+      else if (expired) resolve({ ...result, timedOut: true });
+      else if (result === undefined) reject(new Error(`${command} exited ${code} with no result`));
+      else resolve(result);
     });
   });
 }
 
-function writeResult(file, record) {
+export function writeResult(file, record) {
+  if (record.outcome === 'not_ready') {
+    rmSync(file, { force: true });
+    return;
+  }
   writeFileSync(`${file}.tmp`, `${JSON.stringify(record, null, 2)}\n`);
   renameSync(`${file}.tmp`, file);
 }

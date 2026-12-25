@@ -9,6 +9,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 
 use crate::artifact_view::ArtifactView;
 use crate::headless_render::RendererLifecycle;
+use crate::page_answers::PageAnswers;
 use crate::page_search::{PageSearch, ReadAhead};
 use crate::sidebar::ArtifactsSidebar;
 use crate::taste_gate::PageForks;
@@ -20,7 +21,11 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.file_view("artifacts", Arc::new(ArtifactView))?;
   let search = Arc::<PageSearch>::default();
   let routed = Arc::clone(&search);
-  registry.router_patterns(move |features| api::routes(features, &routed), api::ROUTE_PATTERNS)?;
+  let answers = Arc::<PageAnswers>::default();
+  registry.router_patterns(
+    move |features| api::routes(features, &routed, &answers),
+    api::ROUTE_PATTERNS,
+  )?;
   registry.config_section(ConfigSection {
     key: "publish",
     legacy_keys: &[("publish_dir", "publish.dir"), ("public_base_url", "publish.public_base_url")],

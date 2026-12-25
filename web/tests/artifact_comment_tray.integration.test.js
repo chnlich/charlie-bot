@@ -136,6 +136,11 @@ function serve(sent, {pageCss, withLayer}) {
       res.end(pages.get(url.pathname));
       return;
     }
+    if (req.method === 'GET' && url.pathname === '/api/artifacts/page-answers') {
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+      res.end(JSON.stringify({answers: {}}));
+      return;
+    }
     if (req.method === 'GET' && url.pathname.startsWith('/api/sessions/')) {
       res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
       res.end(JSON.stringify({name: 'Owner session'}));

@@ -428,6 +428,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-pick{border:1px solid #d0d7de;border-radius:6px;padding:4px 9px;background:#f6f8fa;color:#1b2430;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-pick[aria-pressed="true"]{background:#1163c0;border-color:#1163c0;color:#fff}' +
         '.' + GLOBAL_PREFIX + '-pick:disabled{cursor:not-allowed;opacity:.64}' +
+        '.' + GLOBAL_PREFIX + '-picks-sent .' + GLOBAL_PREFIX + '-pick{opacity:.64}' +
+        '.' + GLOBAL_PREFIX + '-pick.' + GLOBAL_PREFIX + '-pick-was-sent{border:1px dashed #1163c0}' +
+        '.' + GLOBAL_PREFIX + '-pick-sent-note{margin-left:6px;color:#1163c0;font-weight:600}' +
         // The not-a-question button is an ordinary pick beside the option buttons. Its label and its recommendation
         // are flex items: when both do not fit one line, the recommendation starts the next line at the button's left
         // edge, and it breaks inside its words only when it is wider than the button.

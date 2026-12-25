@@ -166,7 +166,7 @@ fn resolve_target(
   Ok(Some((fs_path, session_id)))
 }
 
-fn artifact_session_id(sessions_dir: &Path, fs_path: &Path) -> Option<String> {
+pub(crate) fn artifact_session_id(sessions_dir: &Path, fs_path: &Path) -> Option<String> {
   let root = paths::realpath(sessions_dir);
   let relative = fs_path.strip_prefix(root).ok()?;
   if fs_path.parent()?.file_name()?.to_str()? != "artifacts" {

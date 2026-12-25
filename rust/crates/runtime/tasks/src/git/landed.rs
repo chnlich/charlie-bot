@@ -99,6 +99,31 @@ pub async fn git_verify_branch_landed(
   ))
 }
 
+/// The stable patch-id of the change that `head` makes since its merge base with `base`, so a rebased or re-messaged
+/// head keeps it. `None` when the change has no patch. `--full-index` puts a binary file's blob ids into the id, and
+/// `--no-renames` a renamed file's paths, so two different changes of those kinds do not share one.
+pub(crate) async fn change_patch_id(
+  repo_path: &Path,
+  base: &str,
+  head: &str,
+) -> Result<Option<String>, String> {
+  let range = format!("{base}...{head}");
+  let args = ["diff", "--no-color", "--no-ext-diff", "--no-renames", "--full-index", &range];
+  let diff = match git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+    Ok(proc) if proc.returncode == 0 => proc.stdout,
+    Ok(proc) => {
+      return Err(format!(
+        "git diff {range} failed in {}: {}",
+        repo_path.display(),
+        trimmed(&proc.stderr)
+      ));
+    }
+    Err(error) => return Err(format!("git diff {range} failed: {}", error.text())),
+  };
+  let id = patch_id_output(repo_path, diff, &range).await?;
+  Ok(id.split_whitespace().next().map(str::to_string))
+}
+
 /// The `(patch-id, commit)` pairs of the non-merge commits in the log of *revs*, computed with zero
 /// context so changes to neighboring lines do not change the patch identity.
 async fn patch_ids_of_log(

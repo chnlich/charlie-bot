@@ -613,6 +613,83 @@ async fn the_first_failed_check_ends_the_landing_without_the_other() {
   }
 }
 
+const SESSION_SELECTED: &str = "00000000-0000-4000-8000-000000000033";
+
+/// The entry checks never wait for the selected integration tests: a run still going when they pass is stopped and
+/// recorded `not_ready`, and a confirmed regression ends the landing while the pre-land check still runs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_selected_tests_add_no_wait_and_only_a_confirmed_regression_stops_the_landing() {
+  for regresses in [false, true] {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = synthetic_queue_repo(root.path(), "main");
+    let origin_url = format!("file://{}", root.path().join("origin.git").display());
+    git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
+    let pid_file = root.path().join("pid");
+    let script = repo.join("dev/integration-selection/run-pre-land.mjs");
+    fs::create_dir_all(script.parent().expect("the script has a directory"))
+      .expect("the script directory is created");
+    let body = if regresses {
+      "const at = process.argv.indexOf('--result-file');\n\
+       const result = { outcome: 'failed_real', real_failures: ['crate t::one'] };\n\
+       fs.writeFileSync(process.argv[at + 1], JSON.stringify(result));\n"
+        .to_string()
+    } else {
+      format!(
+        "fs.writeFileSync('{0}.new', String(process.pid));\nfs.renameSync('{0}.new', '{0}');\n\
+         setTimeout(() => {{}}, 600000);\n",
+        pid_file.display()
+      )
+    };
+    fs::write(&script, format!("import fs from 'node:fs';\n{body}"))
+      .expect("the script is written");
+    // The pre-land check outlasts the test when the tests regress, and else ends once their run has started.
+    let check = if regresses {
+      "sleep 600".to_string()
+    } else {
+      format!("until [ -e {} ]; do read -r -t 0.05 <> <(:) || true; done", pid_file.display())
+    };
+    pre_land_script(&repo, &check);
+    git_ok(&repo, &["push", "-q", "origin", "main"]);
+    let (home, _work, sha) = queued_task_in(repo, root.path(), SESSION_SELECTED, |_| {}).await;
+    let ctx = TaskLanding::load(&home, SESSION_SELECTED, &test_config(&home))
+      .await
+      .expect("the task session loads");
+    let outside = task_clone(root.path(), "outside");
+    let remote = QueueRemote::new(&outside);
+    let landing = land_scripted(&home, &ctx, &sha, &remote);
+    let record = tokio::time::timeout(Duration::from_secs(60), landing)
+      .await
+      .expect("the landing does not wait");
+
+    let history = fs::read_to_string(ctx.session_dir.join("selected-integration-history.jsonl"))
+      .expect("the landing records the selected tests");
+    let lines: Vec<serde_json::Value> =
+      history.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+    assert_eq!(lines.len(), 1, "{history}");
+    let recorded = (lines[0]["outcome"].as_str(), lines[0]["refused"].as_bool());
+    if regresses {
+      assert_eq!(record.state, STATE_CI_FAILED, "{record:?}");
+      let tests: Vec<Option<String>> =
+        record.new_failures.iter().flatten().map(|failure| failure.test.clone()).collect();
+      assert_eq!(tests, [Some("crate t::one".to_string())]);
+      assert_eq!(recorded, (Some("failed_real"), Some(true)));
+    } else {
+      assert_eq!(record.state, STATE_LANDED_NO_CI, "{record:?}");
+      assert_eq!(recorded, (Some("not_ready"), Some(false)));
+      let pid = fs::read_to_string(&pid_file).expect("the run recorded itself");
+      let gone = async {
+        while fs::read_to_string(format!("/proc/{pid}/stat"))
+          .is_ok_and(|stat| !stat.contains(") Z "))
+        {
+          tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+      };
+      tokio::time::timeout(Duration::from_secs(10), gone).await.expect("the run is stopped");
+    }
+  }
+}
+
 /// With `github.direct_land_repos` present and the repository unlisted, a stored spec without `## Delivery` is refused
 /// and origin's refs do not move; a `- branch` spec publishes its task branch and leaves main where it was.
 #[tokio::test]

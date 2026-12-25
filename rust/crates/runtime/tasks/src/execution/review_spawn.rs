@@ -18,6 +18,7 @@ use charliebot_store::ControlGuard;
 use charliebot_store::control_events;
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 /// What `prepare_review_attempt` learns before the lock: the reviewer choice and the record fields that do not
 /// depend on the attempt number. The run id and attempt are assigned under the lock from the fresh review list.
@@ -274,9 +275,12 @@ impl TaskExecutionAdapter {
     else {
       return Ok(());
     };
+    let repo = PathBuf::from(repo);
+    let home = self.features.config.get()?.charliebot_home.clone();
     selected_integration::start(selected_integration::Target {
       session_dir: store.session_dir(session_id),
-      repo: repo.into(),
+      pool_dir: selected_integration::pool_dir(&home, &repo),
+      repo,
       base_ref: remote_ref(review_text::review_published_branch(&base)),
       sha,
     });

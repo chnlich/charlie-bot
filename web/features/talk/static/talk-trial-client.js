@@ -24,9 +24,9 @@ const TALK_TRIAL_FIRST_MSG_MS = 1000;
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
 function createTalkTrialClient(deps, sessionId) {
-  const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`)},
-    sessionId);
   const replies = createTalkReplies(deps, sessionId);
+  const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`),
+    onSending: replies.sending, onSent: replies.sent}, sessionId);
   // The front's audio as {from, to, rms} spans of 100 ms, for the echo gate and for "the front is speaking".
   let spans = [];
   let playEnd = 0;
@@ -433,7 +433,7 @@ function createTalkTrialClient(deps, sessionId) {
     stopPlayback();
     finishHeard();
     finishSaid();
-    outbox.flush();
+    outbox.close();
     if (socket) {
       const ws = socket;
       socket = null;

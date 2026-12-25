@@ -4,7 +4,8 @@
 //! applies it to a session. A session whose backend is a pool id runs each turn on the member the selection picks, and
 //! records that member in its `pool_member` slot. The member keeps its place while its slot stays selectable, except
 //! when a subscription becomes selectable for a pay-as-you-go member, or when the member runs near or past its quota
-//! and a healthy subscription is selectable. A member that cannot run now is replaced, and the replacement is
+//! and a healthy subscription is selectable. The stay is judged on the login's own use: quota that other running
+//! jobs only reserve never moves the session. A member that cannot run now is replaced, and the replacement is
 //! recorded as a [`MemberChange`].
 
 use charliebot_core::config::{CharlieBotConfig, PoolBilling, PoolRule};
@@ -194,6 +195,12 @@ enum TurnDecision {
   Exhausted(String),
 }
 
+/// The context the look at a session's own member reads: the reservations other runs hold on the member's login do
+/// not count, since they are not the login's own use.
+fn own_member_ctx(ctx: &SelectionContext) -> SelectionContext {
+  SelectionContext { ignore_reservations: true, ..ctx.clone() }
+}
+
 /// The turn start's decision for `meta` at `now`, computed without recording it. [`start_turn`] applies it with
 /// `advance` set, and [`turn_member`] reads it with `advance` unset, so both answer from the one selection path.
 fn decide_turn(
@@ -219,8 +226,11 @@ fn decide_turn(
     .map(|option_id| slot_for_session_member(selector, cfg, meta, option_id))
     .transpose()?;
 
+  // The look at the session's own member ignores the reservations other runs hold on its login: reserved quota is
+  // not the login's own use, so it never moves the session. The pool's pick and every move keep them.
+  let own_ctx = own_member_ctx(&ctx);
   if let Some(current) = &current
-    && let Some(own) = selector.peek(current, &ctx)?.choice
+    && let Some(own) = selector.peek(current, &own_ctx)?.choice
   {
     if pool.rule == PoolRule::Rotate {
       return Ok(TurnDecision::Keep(current.clone()));
@@ -283,7 +293,7 @@ fn decide_fresh(
     None => None,
     Some(from) => {
       let skip = selector
-        .peek(from, ctx)?
+        .peek(from, &own_member_ctx(ctx))?
         .skipped
         .into_iter()
         .filter(|skip| skip.slot.option_id == from)

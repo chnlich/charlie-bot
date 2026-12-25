@@ -1,8 +1,10 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
 use charliebot_core::event_types::{
-  self, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET,
+  self, QUOTA_REASON_NEAR_EXHAUSTION, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET,
 };
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
@@ -17,7 +19,7 @@ use serde_json::json;
 
 use super::*;
 use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
-use crate::slot_reservation::ReservationTable;
+use crate::slot_reservation::{ReservationHandle, ReservationTable};
 use crate::slot_selector::{REASON_NO_MEMBER_KIND, RotationPositions};
 
 const NOW: &str = "2026-12-04T03:00:00Z";
@@ -126,6 +128,101 @@ fn register_token_life(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.account_provider(LIFE_TYPE, Arc::new(TokenLife))
 }
 
+/// The option type whose one login per option reports the five-hour utilization `set_usage` names and reserves
+/// five-hour headroom, so a test's holds on a login's bucket count toward its headroom.
+const USAGE_TYPE: &str = "fake-usage";
+
+/// Two subscription options on `USAGE_TYPE` logins in a priority pool.
+const USAGE_CONFIG: &str = "\
+backends:
+  options:
+    - {id: crowded, label: Crowded, type: fake-usage, model: m-crowded, billing: subscription}
+    - {id: spare, label: Spare, type: fake-usage, model: m-spare, billing: subscription}
+  pools:
+    - {id: stay, label: Stay, rule: priority, members: [crowded, spare]}
+";
+
+thread_local! {
+  /// The five-hour utilization each usage option's login reports, by option id.
+  static USAGE: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
+}
+
+/// The five-hour utilization `option`'s login reports from now on.
+fn set_usage(option: &str, utilization: f64) {
+  USAGE.with(|usage| {
+    usage.borrow_mut().insert(option.to_string(), utilization);
+  });
+}
+
+/// A provider whose every option runs under one login, `{option}-login`, that reports the utilization `set_usage`
+/// names on a five-hour window resetting two hours after the read, and reserves five-hour headroom.
+struct UsageLogins;
+
+impl AccountProvider for UsageLogins {
+  fn provider_id(&self) -> &'static str {
+    USAGE_TYPE
+  }
+
+  fn accounts_for_option(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    Ok(vec![ProviderAccount { label: format!("{}-login", option.id), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    label: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(match label {
+      Some(label) => vec![QuotaBucketKey::Account {
+        provider: USAGE_TYPE.to_string(),
+        account: label.to_string(),
+        scope: "*".to_string(),
+      }],
+      None => option_bucket(option),
+    })
+  }
+
+  fn read_usage(
+    &self,
+    _cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    _label: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    Ok(USAGE.with(|usage| {
+      usage.borrow().get(&option.id).map(|utilization| AccountUsageReading {
+        sampled_at: Some(now),
+        windows: vec![QuotaWindowReading {
+          utilization: *utilization,
+          resets_at: Some(UtcDateTime::from(now.into_inner() + time::Duration::hours(2))),
+          window_minutes: Some(300),
+          scope: "*".to_string(),
+        }],
+        last_event_at: None,
+        credentials_present: true,
+        token_ttl_seconds: None,
+      })
+    }))
+  }
+
+  fn reserves_five_hour_headroom(&self) -> bool {
+    true
+  }
+
+  fn account_env(&self, _cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {
+    Ok(Env::from([("USAGE_ACCOUNT".to_string(), label.to_string())]))
+  }
+}
+
+fn register_usage(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.account_provider(USAGE_TYPE, Arc::new(UsageLogins))
+}
+
 struct Fixture {
   _home: tempfile::TempDir,
   cfg: CharlieBotConfig,
@@ -147,13 +244,20 @@ impl Fixture {
     Self::build(LIFE_CONFIG, registry)
   }
 
+  /// The fixture whose `stay` pool options hold logins that report the utilization `set_usage` names.
+  fn with_usage() -> Self {
+    let mut registry = RuntimeHooks::new();
+    registry.install_package("test.model_pool_usage", register_usage).unwrap();
+    Self::build(USAGE_CONFIG, registry)
+  }
+
   fn build(config: &str, registry: RuntimeHooks) -> Self {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     let schema = ConfigSchema {
       sections: Vec::new(),
       legacy_keys: Vec::new(),
-      backend_types: vec!["synthetic", LIFE_TYPE],
+      backend_types: vec!["synthetic", LIFE_TYPE, USAGE_TYPE],
     };
     let cfg = load_config(home.path(), &schema).unwrap();
     Self {
@@ -201,6 +305,21 @@ impl Fixture {
         at(NOW),
       )
       .unwrap();
+  }
+
+  /// Hold `runs` live runs on `option`'s login, each reserving its share of the five-hour window. The returned
+  /// handles keep the holds alive until they drop.
+  fn reserve_logins(&self, option: &str, runs: usize) -> Vec<Arc<ReservationHandle>> {
+    let bucket = QuotaBucketKey::Account {
+      provider: USAGE_TYPE.to_string(),
+      account: format!("{option}-login"),
+      scope: "*".to_string(),
+    };
+    (0..runs)
+      .map(|index| {
+        self.reservations.reserve_promoting(&bucket, &format!("run-{index}"), false, None, at(NOW))
+      })
+      .collect()
   }
 }
 
@@ -512,4 +631,48 @@ fn a_round_on_a_pool_with_no_member_kind_is_refused_at_selection() {
   };
   assert!(message.contains("kindless"), "{message}");
   assert!(message.contains("no member kind"), "{message}");
+}
+
+#[test]
+fn a_member_keeps_its_login_while_only_other_runs_reserve_its_quota() {
+  let fixture = Fixture::with_usage();
+  set_usage("crowded", 0.65);
+  set_usage("spare", 0.75);
+  let _holds = fixture.reserve_logins("crowded", 6);
+  let selector = fixture.selector();
+  let decision = turn(&selector, &fixture.cfg, &session("stay", Some("crowded")), true).unwrap();
+  assert!(
+    matches!(decision, TurnDecision::Keep(ref member) if member == "crowded"),
+    "six runs' reservations are not the login's own use: {decision:?}"
+  );
+}
+
+#[test]
+fn a_member_at_the_warning_line_moves_to_the_healthy_subscription() {
+  let fixture = Fixture::with_usage();
+  set_usage("crowded", 0.92);
+  set_usage("spare", 0.75);
+  let selector = fixture.selector();
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("stay", Some("crowded")), true).unwrap());
+  assert_eq!(member, "spare");
+  let change = change.expect("a member at the warning line is a change");
+  assert_eq!(change.reason, QUOTA_REASON_NEAR_EXHAUSTION);
+  assert_eq!(change.recovers_at.as_deref(), Some("2026-12-04T05:00+00:00"));
+}
+
+#[test]
+fn a_new_session_avoids_the_login_other_runs_reserved() {
+  let fixture = Fixture::with_usage();
+  set_usage("crowded", 0.65);
+  set_usage("spare", 0.75);
+  let selector = fixture.selector();
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("stay", None), true).unwrap());
+  assert_eq!(member, "crowded", "the less-used login wins while nothing is reserved");
+
+  let _holds = fixture.reserve_logins("crowded", 6);
+  let mut fresh = session("stay", None);
+  fresh.id = "session-2".to_string();
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &fresh, true).unwrap());
+  assert_eq!(member, "spare", "the holds other runs placed count against the login");
 }

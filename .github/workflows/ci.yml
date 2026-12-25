@@ -2,11 +2,10 @@ name: CI
 
 # Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
 # `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: each
-# job's `if` skips it, and a skipped job is green. The pushes to main share one group per workflow and are never
-# cancelled: the group keeps one run going and one pending, and a newer pending run replaces an older pending run
-# that has not started. A manual run and a scheduled run get a group of their own and are never cancelled.
+# job's `if` skips it, and a skipped job is green. A push to main, a manual run and a scheduled run get a group of
+# their own, so none waits for or replaces another and each commit gets its own verdict.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && format('{0}-main', github.workflow) || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 
 on:

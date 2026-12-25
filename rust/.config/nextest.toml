@@ -44,6 +44,24 @@ inherits = "ci"
 [profile.integration.junit]
 path = "junit.xml"
 
+# The tests that run for a minute or more start first, so none of them starts late and runs on alone at the end of a
+# shard.
+[[profile.integration.overrides]]
+filter = '''
+package(=charliebot-web-reply) or
+test(=a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left) or
+test(=delegation::test_delegation_listing_that_never_answers_reports_the_wait_end) or
+test(=sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound)
+'''
+priority = 90
+
+# This test gives its round 10 seconds to start, and a long test beside it takes most of them: it runs first and alone,
+# for about a second.
+[[profile.integration.overrides]]
+filter = 'test(=a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_launch)'
+priority = 100
+threads-required = "num-test-threads"
+
 [[profile.integration.overrides]]
 platform = { host = 'aarch64-unknown-linux-gnu' }
 filter = 'binary_id(=charliebot-script-tests::improve_remote)'

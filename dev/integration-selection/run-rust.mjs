@@ -1,5 +1,5 @@
-import { appendFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
@@ -12,6 +12,10 @@ if (selection === undefined || selection === '') throw new Error('RUST_INTEGRATI
 // The shard of the selection this run takes, as nextest's `--partition` names it (for example `count:2/3`).
 const partition = process.env.RUST_INTEGRATION_PARTITION;
 if (partition === undefined || partition === '') throw new Error('RUST_INTEGRATION_PARTITION is required');
+
+// The directory build-rust.sh wrote in the build job.
+const buildDirectory = process.env.RUST_INTEGRATION_BUILD_DIR;
+if (buildDirectory === undefined || buildDirectory === '') throw new Error('RUST_INTEGRATION_BUILD_DIR is required');
 
 // The foreground-call suite runs a guard unit under the user systemd manager; the workflow starts that manager first.
 const filter = runFilterset(selection);
@@ -37,14 +41,25 @@ function exitOnFailure(command, result) {
   process.exit(status);
 }
 
-// The filterset builds only the targets that can produce a selected test. The workspace binaries a test looks
-// up beside its test binary through the shell harness's `built_binary` come from a plain `cargo build` first.
-exitOnFailure('build', await runCargo(['build', '--locked', '--workspace', '--bins']));
+// The archive unpacks beside these, at the paths of this same checkout, so the compile-time paths the tests hold
+// (CARGO_BIN_EXE_*, CARGO_TARGET_TMPDIR) stay right.
+mkdirSync(path.join(workspaceRoot, 'target/tmp'), { recursive: true });
+const unpack = spawnSync('tar', ['-C', 'target', '--zstd', '-xf', path.join(buildDirectory, 'extra.tar.zst')], {
+  cwd: workspaceRoot,
+  stdio: 'inherit',
+});
+if (unpack.status !== 0) throw new Error(`tar of extra.tar.zst exited ${unpack.status}`);
 
 const args = [
   'nextest',
   'run',
-  '--locked',
+  '--archive-file',
+  path.join(buildDirectory, 'tests.tar.zst'),
+  '--extract-to',
+  workspaceRoot,
+  '--extract-overwrite',
+  '--workspace-remap',
+  workspaceRoot,
   '--profile',
   'integration',
   '--run-ignored',

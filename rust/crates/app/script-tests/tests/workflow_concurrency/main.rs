@@ -1,8 +1,7 @@
 //! The concurrency groups and job conditions of the workflows that run on pull requests, evaluated as GitHub evaluates
 //! their expressions. The runs of one pull request share a group, so a newer head cancels the runs of the older head,
-//! and the closed event of the pull request cancels the runs of its head. The pushes to main of one workflow share its
-//! group and are never cancelled, so a newer push replaces a pending run instead of cancelling a running one. A manual
-//! run and a scheduled run each get a group of their own and are never cancelled, and the closed event starts no job.
+//! and the closed event of the pull request cancels the runs of its head. A push of CI to main, a manual run and a scheduled run get groups of their own, a push of the other pull request
+//! workflows shares one group per workflow, and none of these is cancelled, and the closed event starts no job.
 //! The Integration workflow has no pull_request trigger; its aggregate jobs are checked on push and manual runs.
 
 use std::collections::BTreeMap;
@@ -195,12 +194,20 @@ impl Eval<'_> {
               .cloned()
               .unwrap_or_else(|| panic!("the cancelled state is not modelled"));
           }
-          assert_eq!(name, "format", "only always(), cancelled() and format() are evaluated");
+          assert!(
+            name == "format" || name == "endsWith",
+            "only always(), cancelled(), endsWith() and format() are evaluated"
+          );
           let mut args = vec![self.or()];
           while self.eat(&Token::Comma) {
             args.push(self.or());
           }
-          assert!(self.eat(&Token::Close), "format( is not closed");
+          assert!(self.eat(&Token::Close), "{name}( is not closed");
+          if name == "endsWith" {
+            return Val::Bool(
+              args[0].text().to_lowercase().ends_with(&args[1].text().to_lowercase()),
+            );
+          }
           Val::Text(format_text(&args))
         } else {
           self
@@ -247,6 +254,7 @@ struct Event {
   action: Option<&'static str>,
   pull_request: Option<i64>,
   run_id: i64,
+  run_number: i64,
   cancelled: bool,
 }
 
@@ -259,6 +267,7 @@ impl Event {
       ("github.event.action", action),
       ("github.event.pull_request.number", number),
       ("github.run_id", Val::Text(self.run_id.to_string())),
+      ("github.run_number", Val::Text(self.run_number.to_string())),
       ("github.workflow", Val::Text(workflow.to_string())),
       ("cancelled", Val::Bool(self.cancelled)),
     ])
@@ -270,12 +279,13 @@ impl Event {
       action: Some(action),
       pull_request: Some(number),
       run_id,
+      run_number: run_id,
       cancelled: false,
     }
   }
 
   fn plain(name: &'static str, run_id: i64) -> Self {
-    Event { name, action: None, pull_request: None, run_id, cancelled: false }
+    Event { name, action: None, pull_request: None, run_id, run_number: run_id, cancelled: false }
   }
 
   /// The same run while GitHub cancels it.
@@ -319,11 +329,11 @@ fn name_of(path: &str, doc: &Value) -> String {
   doc["name"].as_str().unwrap_or_else(|| panic!("{path} has no workflow name")).to_string()
 }
 
-/// The runs of one pull request share a group, and the closed event joins it. The pushes to main share one group per
-/// workflow, named `<workflow>-main`, and no push cancels. A manual run, a scheduled run and an `edited` run each get a
-/// group of their own, and only the pull request's own events cancel.
+/// The runs of one pull request share a group, and the closed event joins it. A manual run, a scheduled run and an
+/// `edited` run each get a group of their own, a push of CI to main does too, and only the pull request's own events
+/// cancel.
 #[test]
-fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_to_main_share_one_per_workflow() {
+fn the_runs_of_a_pull_request_share_a_group_and_each_ci_push_to_main_runs_apart() {
   for (path, doc) in pull_request_workflows() {
     let workflow = name_of(&path, &doc);
     let group = doc["concurrency"]["group"]
@@ -356,16 +366,17 @@ fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_to_main_share_one_per
       "{path}: an edit of the body joins no head's group"
     );
     assert_ne!(group_of(head), group_of(push), "{path}: a push never joins a pull request's group");
-    assert_eq!(
-      group_of(push),
-      format!("{workflow}-main"),
-      "{path}: the pushes to main share the workflow's group"
-    );
-    assert_eq!(
-      group_of(next_push),
-      group_of(push),
-      "{path}: a later push joins the group of an earlier one"
-    );
+    // Each push of CI gets its own verdict; the other workflows keep one run going and one pending on main.
+    if workflow == "CI" {
+      assert_ne!(
+        group_of(next_push),
+        group_of(push),
+        "{path}: a later push joins no earlier group"
+      );
+    } else {
+      assert_eq!(group_of(push), format!("{workflow}-main"), "{path}: the pushes to main share");
+      assert_eq!(group_of(next_push), group_of(push), "{path}: a later push joins the group");
+    }
     assert_ne!(group_of(manual), group_of(push), "{path}: a manual run has its own group");
     assert_ne!(group_of(scheduled), group_of(push), "{path}: a scheduled run has its own group");
 
@@ -377,6 +388,26 @@ fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_to_main_share_one_per
     assert!(!cancels(manual), "{path}: a manual run is never cancelled");
     assert!(!cancels(scheduled), "{path}: a scheduled run is never cancelled");
   }
+}
+
+/// The pushes to main of the Integration workflow take three groups in turn, so three runs go side by side, and a group
+/// keeps every pending run (`queue: max`), so no push replaces an older one. A manual run gets a group of its own.
+#[test]
+fn the_integration_pushes_to_main_take_three_groups_that_keep_every_pending_run() {
+  let path = harness::repo_root().join(".github/workflows/integration.yml");
+  let text =
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+  let doc: Value = serde_yaml::from_str(&text)
+    .unwrap_or_else(|error| panic!("{} parses: {error}", path.display()));
+  let group = doc["concurrency"]["group"].as_str().expect("a concurrency group");
+  let group_of = |event: Event| evaluate(group, &event.context("Integration")).text();
+
+  let pushes: Vec<String> = (100..106).map(|id| group_of(Event::plain("push", id))).collect();
+  assert_eq!(pushes[..3], pushes[3..]);
+  assert_eq!(pushes[..3].iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
+  assert!(!pushes.contains(&group_of(Event::plain("workflow_dispatch", 106))));
+  assert_eq!(doc["concurrency"]["queue"].as_str(), Some("max"));
+  assert_eq!(doc["concurrency"]["cancel-in-progress"].as_bool(), Some(false));
 }
 
 /// The closed event starts no job of a pull request workflow: each job's `if` skips it, and a skipped job is green. Every

@@ -363,7 +363,7 @@ async fn assert_gated_child_killed(child: &ProcessIdentity, marker: &Path) {
   let pid_start = child.pid_start.as_deref().expect("the gated child has a stat line");
   let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
   while let Some(stat) = identity::read_pid_stat(child.pid)
-    .filter(|stat| stat.pid_start == pid_start && stat.state != "Z")
+    .filter(|stat| stat.pid_start == pid_start && !stat.has_ended())
   {
     assert!(
       tokio::time::Instant::now() < deadline,

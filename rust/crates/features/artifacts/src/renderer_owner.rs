@@ -50,14 +50,14 @@ pub(crate) fn is_gone(owner: &RendererOwner) -> anyhow::Result<bool> {
 }
 
 /// Whether the owner has ended, given the read of its stat file. It has ended when the file is missing, when the pid
-/// holds another start tick (a reused pid), or when the process is a zombie. A refused read leaves the owner unproven,
+/// holds another start tick (a reused pid), or when the process has ended. A refused read leaves the owner unproven,
 /// so the owner is not gone and its renderer stays.
 fn owner_is_gone_per_read(
   owner: &RendererOwner,
   read: Result<ProcessStat, PidStatError>,
 ) -> anyhow::Result<bool> {
   match read {
-    Ok(stat) => Ok(stat.pid_start != owner.pid_start || matches!(stat.state.as_str(), "Z" | "X")),
+    Ok(stat) => Ok(stat.pid_start != owner.pid_start || stat.has_ended()),
     Err(PidStatError::Unreadable(error)) if is_process_gone(&error) => Ok(true),
     Err(PidStatError::Unreadable(error)) if error.kind() == ErrorKind::PermissionDenied => {
       tracing::info!(pid = owner.pid, "headless_renderer_owner_unreadable_left_alone");

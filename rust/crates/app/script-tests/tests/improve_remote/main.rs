@@ -27,6 +27,7 @@ use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_backends::drivers::claude_code::test_support::default_backend;
+use charliebot_core::proc_identity::parse_stat_fields;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{BackendLifecycle, LaunchArgs, RemoteLaunch};
 use charliebot_services::child_env::AgentBaseEnvironment;
@@ -2314,10 +2315,10 @@ fn a_round_that_ends_mid_trial_leaves_no_trial_tree_and_no_serve_unit() {
   );
 }
 
-/// Whether process `pid` has ended: its entry is gone, or it is a zombie that its parent has not reaped.
+/// Whether process `pid` has ended: its entry is gone, or its state is ended.
 fn process_ended(pid: u32) -> bool {
   match fs::read_to_string(format!("/proc/{pid}/stat")) {
-    Ok(stat) => stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')),
+    Ok(stat) => parse_stat_fields(&stat).is_ok_and(|fields| fields.has_ended()),
     Err(error) if error.kind() == ErrorKind::NotFound => true,
     Err(error) => panic!("cannot read the stat of process {pid}: {error}"),
   }

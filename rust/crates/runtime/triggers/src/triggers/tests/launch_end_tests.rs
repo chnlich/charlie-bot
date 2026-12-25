@@ -131,7 +131,7 @@ fn kill_group(pgid: u32) {
 
 /// Whether the process has ended: no stat, or a zombie that its parent has not reaped.
 fn has_ended(pid: u32) -> bool {
-  read_pid_stat(pid).is_none_or(|stat| stat.state == "Z")
+  read_pid_stat(pid).is_none_or(|stat| stat.has_ended())
 }
 
 /// Saves a pending `--cmd` trigger whose wrapper is `pid`, with the start tick the CLI records at launch.
@@ -222,7 +222,7 @@ async fn cancel_keeps_a_watched_process_the_trigger_did_not_start() {
   );
 
   assert!(
-    read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(sleeper.id()).is_some_and(|stat| !stat.has_ended()),
     "the watched process is still alive"
   );
   sleeper.kill().expect("kill the sleeper");
@@ -258,7 +258,7 @@ async fn cancel_after_a_restart_ends_the_cmd_group_and_keeps_the_watch() {
   );
   wait_until(|| has_ended(group.child_pid), "the background child ends after the restart").await;
   assert!(
-    read_pid_stat(sleeper.id()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(sleeper.id()).is_some_and(|stat| !stat.has_ended()),
     "the watched process is still alive"
   );
   sleeper.kill().expect("kill the sleeper");
@@ -291,7 +291,7 @@ async fn restart_recovers_a_pending_cmd_watch_and_fires_when_the_command_exits()
   sleep(Duration::from_millis(30)).await;
   drop(before_restart);
   assert!(
-    read_pid_stat(command.pid()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(command.pid()).is_some_and(|stat| !stat.has_ended()),
     "the detached wrapper outlives the server's waiter"
   );
   assert!(scheduled_inputs(&features).is_empty(), "the shutdown itself fires nothing");
@@ -392,11 +392,11 @@ async fn cancel_leaves_a_pid_whose_start_tick_is_not_the_recorded_one() {
   );
 
   assert!(
-    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.pid()).is_some_and(|stat| !stat.has_ended()),
     "the reused pid was not signalled"
   );
   assert!(
-    read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.child_pid).is_some_and(|stat| !stat.has_ended()),
     "its group was not signalled"
   );
 }
@@ -454,11 +454,11 @@ async fn cancel_route_refuses_a_cmd_trigger_without_a_start_tick_while_its_wrapp
     TriggerStatus::Pending
   );
   assert!(
-    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.pid()).is_some_and(|stat| !stat.has_ended()),
     "the unverified wrapper was not signalled"
   );
   assert!(
-    read_pid_stat(group.child_pid).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.child_pid).is_some_and(|stat| !stat.has_ended()),
     "its group was not signalled"
   );
 }
@@ -608,7 +608,7 @@ async fn repeat_cancel_ends_a_remote_cmd_command_whose_first_end_failed() {
   let path = format!("/api/internal/triggers/{SESSION_ID}/{}/cancel", trigger.id);
   assert_eq!(post_cancel(&routes(&manager), &path, None).await.status(), StatusCode::CONFLICT);
   assert!(
-    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.pid()).is_some_and(|stat| !stat.has_ended()),
     "the failed end left the command running"
   );
 
@@ -739,7 +739,7 @@ async fn closing_a_worker_reports_an_untimed_cmd_wrapper_that_stays_pending() {
     TriggerStatus::Pending
   );
   assert!(
-    read_pid_stat(group.pid()).is_some_and(|stat| stat.state != "Z"),
+    read_pid_stat(group.pid()).is_some_and(|stat| !stat.has_ended()),
     "the unverified wrapper was not signalled"
   );
 }

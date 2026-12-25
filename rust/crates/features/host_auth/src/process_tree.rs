@@ -78,7 +78,7 @@ fn children_of(parent: u32) -> io::Result<Vec<(u32, bool)>> {
     let fields = parse_stat_fields(&stat)
       .map_err(|error| io::Error::other(format!("the stat of process {pid} {error}")))?;
     if fields.parent_pid == parent {
-      children.push((pid, fields.state == 'Z'));
+      children.push((pid, fields.has_ended()));
     }
   }
   Ok(children)
@@ -139,11 +139,11 @@ fn parent_of(pid: u32) -> io::Result<Option<u32>> {
   Ok(Some(fields.parent_pid))
 }
 
-/// Whether `pid` still runs. A zombie has ended, so it does not count.
+/// Whether `pid` still runs. An ended process, a zombie included, does not count.
 #[cfg(test)]
 pub(crate) fn is_running(pid: u32) -> bool {
   match read_stat_text(pid) {
-    Ok(stat) => parse_stat_fields(&stat).is_ok_and(|fields| fields.state != 'Z'),
+    Ok(stat) => parse_stat_fields(&stat).is_ok_and(|fields| !fields.has_ended()),
     Err(error) if is_process_gone(&error) => false,
     Err(error) => panic!("reading the stat of process {pid} failed: {error}"),
   }

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::{CHROME_EXE, CRASHPAD_HANDLER_EXE};
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, charliebot_home_dir};
+use charliebot_core::proc_identity::is_ended_state;
 use charliebot_core::process_home;
 use charliebot_core::process_signal;
 use charliebot_core::str_methods;
@@ -584,7 +585,7 @@ fn renderer_browser_profile(process: &ProcessRecord) -> Option<&str> {
     .and_then(|name| name.to_str());
   let is_chrome = process.exe_name.as_deref() == Some(CHROME_EXE) || argv0_name == Some(CHROME_EXE);
   let is_child_role = process.argv.iter().any(|argument| argument.starts_with("--type="));
-  if is_chrome && process.state != 'Z' && process.state != 'X' && !is_child_role {
+  if is_chrome && !is_ended_state(process.state) && !is_child_role {
     renderer_user_data_dir(&process.argv)
   } else {
     None
@@ -731,9 +732,10 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
     let crashpad_targets: Vec<&ProcessRecord> = crashpad_pids
       .iter()
       .filter_map(|(&pid, &start_time)| {
-        by_pid.get(&pid).copied().filter(|process| {
-          process.start_time == start_time && process.state != 'Z' && process.state != 'X'
-        })
+        by_pid
+          .get(&pid)
+          .copied()
+          .filter(|process| process.start_time == start_time && !is_ended_state(process.state))
       })
       .collect();
     if matching.is_empty() && crashpad_targets.is_empty() {
@@ -1071,8 +1073,7 @@ mod tests {
     let Some(stat) = u32::try_from(pid).ok().and_then(|pid| read_stat_text(pid).ok()) else {
       return false;
     };
-    let state = parse_stat_fields(&stat).map(|fields| fields.state).ok();
-    !matches!(state, Some('Z' | 'X'))
+    !parse_stat_fields(&stat).is_ok_and(|fields| fields.has_ended())
   }
 
   /// The record of a process that the test expects to read: `None` once it has exited, and a refused field fails.

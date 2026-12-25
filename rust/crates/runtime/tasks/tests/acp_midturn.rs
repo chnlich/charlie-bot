@@ -787,7 +787,7 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   drop(stack);
   let stat = identity::read_pid_stat(pid).context("agy survived shutdown")?;
   assert_eq!(stat.pid_start, pid_start);
-  assert_ne!(stat.state, "Z");
+  assert!(!stat.has_ended());
 
   // Boot server 2 on the same home and reattach.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
@@ -828,7 +828,7 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   })
   .await?;
   wait_until("agy process exited within grace period", || {
-    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
+    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.has_ended()))
   })
   .await?;
 
@@ -951,7 +951,7 @@ async fn acp_worker_message_during_run_reaches_the_work_before_the_run_ends() ->
   })
   .await?;
   wait_until("worker agy exited", || {
-    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
+    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.has_ended()))
   })
   .await?;
   let runs = stack.features.store.list_run_records_sync(session_id)?;
@@ -1018,7 +1018,7 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   drop(stack);
   let stat = identity::read_pid_stat(pid).context("agy survived shutdown")?;
   assert_eq!(stat.pid_start, pid_start);
-  assert_ne!(stat.state, "Z");
+  assert!(!stat.has_ended());
 
   // Boot server 2 on the same home and reattach the worker's live work.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
@@ -1056,7 +1056,7 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   })
   .await?;
   wait_until("resumed worker agy exited", || {
-    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
+    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.has_ended()))
   })
   .await?;
 
@@ -1278,7 +1278,7 @@ async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnos
   })
   .await?;
   wait_until("resumed worker agy exited", || {
-    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.state == "Z"))
+    Ok(identity::read_pid_stat(pid).is_none_or(|s| s.pid_start != pid_start || s.has_ended()))
   })
   .await?;
 

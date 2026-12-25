@@ -102,7 +102,7 @@ fn a_live_run_goes_on_through_a_sigterm_stop_and_settles_its_result() -> anyhow:
     let pid_start = run.pid_start.clone().context("the live run records its start tick")?;
     let stat = identity::read_pid_stat(pid).filter(|stat| stat.pid_start == pid_start);
     assert!(
-      stat.is_some_and(|stat| stat.state != "Z"),
+      stat.is_some_and(|stat| !stat.has_ended()),
       "the agent keeps running after the SIGTERM stop"
     );
     assert_cut_launch_facts(&cut)?;

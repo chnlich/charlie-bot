@@ -6,10 +6,10 @@ use anyhow::{Context as _, Result};
 use charliebot_core::proc_identity::{read_host_boot_time, read_pid_stat};
 use chrono::DateTime;
 
-/// Whether a pid still names a live process, for a recorded pid that carries no start time. A zombie has ended: its
-/// argv is gone and nothing can follow it, so it never counts.
+/// Whether a pid still names a live process, for a recorded pid that carries no start time. An ended process, a zombie
+/// included, has no argv and nothing can follow it, so it never counts.
 pub fn alive(pid: u32) -> bool {
-  matches!(read_pid_stat(pid), Some(stat) if stat.state != "Z")
+  matches!(read_pid_stat(pid), Some(stat) if !stat.has_ended())
 }
 
 /// The kernel's boot time in seconds since the epoch.
@@ -36,7 +36,7 @@ mod tests {
     let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("spawn sleep");
     let pid = child.id();
     let stat = read_pid_stat(pid).expect("the child's stat");
-    assert_ne!(stat.state, "Z");
+    assert!(!stat.has_ended());
     assert!(is_same_process(pid, &stat.pid_start));
     assert!(!is_same_process(pid, &format!("{}0", stat.pid_start)));
     child.kill().expect("kill sleep");

@@ -42,7 +42,7 @@ fn check_local_pid(pid: i64) -> Result<(), String> {
     }
     Err(error) => return Err(error.to_string()),
   };
-  if stat.state == "Z" {
+  if stat.has_ended() {
     return Err("zombie: the process has exited and waits to be reaped".to_string());
   }
   let command = match proc_identity::read_command_name(pid) {

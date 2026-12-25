@@ -101,7 +101,7 @@ fn home_owner_reading(
     };
     let fields = proc_identity::parse_stat_fields(&stat)
       .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
-    if fields.state == 'Z' {
+    if fields.has_ended() {
       return Ok(HomeOwner::Zombie);
     }
     let environ = match read_environ(pid) {

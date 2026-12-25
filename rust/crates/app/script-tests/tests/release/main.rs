@@ -29,6 +29,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_core::proc_identity::parse_stat_fields;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, TempRoot};
 use release_lock::LockHolder;
 use serde_json::{Deserializer, Map, Value, json};
@@ -6057,14 +6058,12 @@ fn answer_probes(listener: TcpListener) {
   }
 }
 
-/// Whether process `pid` runs, as /proc reports it: a zombie has ended.
+/// Whether process `pid` runs, as /proc reports it: an ended process, a zombie included, does not.
 fn process_is_running(pid: i32) -> bool {
   let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
     return false;
   };
-  let state =
-    stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).unwrap_or("");
-  state != "Z"
+  !parse_stat_fields(&stat).is_ok_and(|fields| fields.has_ended())
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //!
 //! A `--cmd` trigger watches its wrapper, which leads a process group that holds the command. A cancel ends that group,
 //! so the command stops with its wake and does not outlive it. The group is signalled only after the PID is checked to
-//! still name the wrapper that the trigger recorded: its start tick matches the one taken at launch, it is not a zombie,
+//! still name the wrapper that the trigger recorded: its start tick matches the one taken at launch, its process has not ended,
 //! and its command line still carries the launch's exit file. A watch target without an exit file names a process or
 //! job that the trigger did not start, so no cancel touches it.
 //!
@@ -14,10 +14,12 @@
 
 use std::fmt::{Display, Formatter};
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
+use charliebot_core::proc_identity::ENDED_STATE_LETTERS;
 use charliebot_core::shell_word;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 
@@ -25,26 +27,39 @@ use super::model::{ProbeOutput, SSH_OVERALL_TIMEOUT_SECONDS, SshPurpose, Trigger
 use super::probe::run_probe_command;
 
 /// The end check. Its arguments are the wrapper PID, the start tick recorded at launch, and the launch marker. It prints
-/// FINISHED when the wrapper has ended or is a zombie, REUSED when the PID now names another process, and KILLED after it
+/// FINISHED when the wrapper has ended, REUSED when the PID now names another process, and KILLED after it
 /// signals the wrapper's process group. A failed signal exits non-zero.
-const END_COMMAND_SCRIPT: &str = r#"pid=$1
+static END_COMMAND_SCRIPT: LazyLock<String> = LazyLock::new(|| {
+  with_ended_states(
+    r#"pid=$1
 start=$2
 marker=$3
 stat=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null) || { echo FINISHED; exit 0; }
 state=$(echo "$stat" | cut -d' ' -f1)
 tick=$(echo "$stat" | cut -d' ' -f20)
-if [ "$state" = Z ]; then echo FINISHED; exit 0; fi
+case $state in [@ENDED@]) echo FINISHED; exit 0;; esac
 if [ "$tick" != "$start" ]; then echo REUSED; exit 0; fi
 if ! tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q -F -- "$marker"; then echo REUSED; exit 0; fi
 kill -s KILL -- "-$pid" && echo KILLED
-"#;
+"#,
+  )
+});
 
 /// The check of a wrapper that has no recorded start tick. It sends no signal. It prints GONE when the PID has no
-/// process or only a zombie, and ALIVE otherwise: a live PID cannot be confirmed as the wrapper without its start tick.
-const UNTIMED_WRAPPER_SCRIPT: &str = r#"pid=$1
+/// process or only an ended one, and ALIVE otherwise: a live PID cannot be confirmed as the wrapper without its start tick.
+static UNTIMED_WRAPPER_SCRIPT: LazyLock<String> = LazyLock::new(|| {
+  with_ended_states(
+    r#"pid=$1
 stat=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null) || { echo GONE; exit 0; }
-if [ "$(echo "$stat" | cut -d' ' -f1)" = Z ]; then echo GONE; else echo ALIVE; fi
-"#;
+case $(echo "$stat" | cut -d' ' -f1) in [@ENDED@]) echo GONE ;; *) echo ALIVE ;; esac
+"#,
+  )
+});
+
+/// `script` with each `@ENDED@` replaced by [`ENDED_STATE_LETTERS`].
+fn with_ended_states(script: &str) -> String {
+  script.replace("@ENDED@", ENDED_STATE_LETTERS)
+}
 
 /// One `--cmd` wrapper that a cancel ends: its host (None = this host), its PID, the start tick taken at launch, and the
 /// launch marker that its command line carries.
@@ -281,7 +296,7 @@ async fn run_local_end(end: &CommandEnd) -> anyhow::Result<&'static str> {
   let argv = vec![
     "sh".to_string(),
     "-c".to_string(),
-    END_COMMAND_SCRIPT.to_string(),
+    END_COMMAND_SCRIPT.clone(),
     "sh".to_string(),
     end.pid.to_string(),
     end.pid_start.clone(),
@@ -299,7 +314,7 @@ async fn run_local_untimed_check(pid: i64) -> Result<ProbeOutput, String> {
   let argv = vec![
     "sh".to_string(),
     "-c".to_string(),
-    UNTIMED_WRAPPER_SCRIPT.to_string(),
+    UNTIMED_WRAPPER_SCRIPT.clone(),
     "sh".to_string(),
     pid.to_string(),
   ];
@@ -310,7 +325,7 @@ async fn run_local_untimed_check(pid: i64) -> Result<ProbeOutput, String> {
 fn untimed_check_line(pid: i64) -> String {
   format!(
     "sh -c {} sh {}",
-    shell_word::quoted(UNTIMED_WRAPPER_SCRIPT),
+    shell_word::quoted(&UNTIMED_WRAPPER_SCRIPT),
     shell_word::quoted(&pid.to_string())
   )
 }
@@ -319,7 +334,7 @@ fn untimed_check_line(pid: i64) -> String {
 pub(super) fn end_command_line(end: &CommandEnd) -> String {
   format!(
     "sh -c {} sh {} {} {}",
-    shell_word::quoted(END_COMMAND_SCRIPT),
+    shell_word::quoted(&END_COMMAND_SCRIPT),
     shell_word::quoted(&end.pid.to_string()),
     shell_word::quoted(&end.pid_start),
     shell_word::quoted(&end.marker)

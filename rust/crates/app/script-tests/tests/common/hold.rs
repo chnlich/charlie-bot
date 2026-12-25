@@ -12,6 +12,7 @@ use std::process::{Child, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::proc_identity::parse_stat_fields;
 use charliebot_shell_harness::{self as harness, Sandbox};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
@@ -148,7 +149,7 @@ pub fn group_members(group_id: u32) -> Vec<u32> {
 /// Whether `pid` has ended: gone, or exited and not yet reaped.
 pub fn has_ended(pid: u32) -> bool {
   match fs::read_to_string(format!("/proc/{pid}/stat")) {
-    Ok(stat) => stat.rsplit_once(") ").is_none_or(|(_, rest)| rest.starts_with('Z')),
+    Ok(stat) => parse_stat_fields(&stat).ok().is_none_or(|fields| fields.has_ended()),
     Err(_) => true,
   }
 }

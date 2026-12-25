@@ -1,5 +1,6 @@
-//! The lines `charliebot land` shows the review run and the manager beside its record: on stdout, and, for a head
-//! that lands without a review, as a comment on the landing's pull request. Nothing here is stored.
+//! The lines `charliebot land` shows the review run and the manager beside its record: on stderr, since stdout carries
+//! only the JSON landing record, and, for a head that lands without a review, as a comment on the landing's pull
+//! request. Nothing here is stored.
 
 use std::path::Path;
 
@@ -12,7 +13,7 @@ thread_local! {
 }
 
 pub(super) fn say(line: &str) {
-  println!("{line}");
+  eprintln!("{line}");
   #[cfg(test)]
   SHOWN.with(|shown| shown.borrow_mut().push(line.to_string()));
 }

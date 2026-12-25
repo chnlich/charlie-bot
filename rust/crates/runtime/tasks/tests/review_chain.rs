@@ -2887,7 +2887,7 @@ async fn a_work_commit_on_main_whose_observation_timed_out_is_reported_as_landed
     pr_url: None,
     checks: Vec::new(),
     head_pushed_at: None,
-    pushed_at: Some("2026-12-11T00:00:00Z".to_string()),
+    pushed_at: Some(UtcDateTime::now().to_str()),
     rebase_retries: 0,
     queue_ref: None,
     base_before: Some(git(&repo.repo, &["rev-parse", "main^"])?),

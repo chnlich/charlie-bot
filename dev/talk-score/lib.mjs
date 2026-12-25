@@ -52,6 +52,23 @@ export function frontConfig() {
   return {model, endpoint, credentialRef};
 }
 
+// The `voice.vocabulary` list of config.yaml, written as a block or inline.
+export function vocabulary() {
+  const block = configText().match(/^voice:\n(?:(?:[ \t].*)?\n)*?  vocabulary:(.*)\n((?:  +- .*\n)*)/m);
+  if (!block) return [];
+  const items = block[1].trim() ? block[1].trim().replace(/^\[|\]$/g, '').split(',') : block[2].split('\n').map((l) => l.replace(/^\s*- /, ''));
+  return items.map((word) => word.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+}
+
+// One transcription backend of `voice.backends`: its model, endpoint and credential reference.
+export function backendConfig(id) {
+  const text = configText();
+  const [model, endpoint, credentialRef] =
+    ['model', 'endpoint', 'credential'].map((key) => yamlGet(text, `voice.backends.${id}.${key}`));
+  if (!model || !endpoint || !credentialRef) throw new Error(`config.yaml voice.backends.${id} lacks model, endpoint or credential`);
+  return {model, endpoint, credentialRef};
+}
+
 // The speech model the server uses for its own voice, from `voice.talk`: its model, the endpoint it is synthesized
 // at and the credential reference its key sits under.
 export function speechConfig() {

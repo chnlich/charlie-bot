@@ -1,7 +1,7 @@
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {
-      normalizeKind, cleanText, rowsHolding, beforeOf, draftKey, QUESTION_HEAD_CHARS, previousHeading,
+      serverSessionId, normalizeKind, cleanText, rowsHolding, beforeOf, draftKey, QUESTION_HEAD_CHARS, previousHeading,
       commentState, GLOBAL_PREFIX, artifactPath, isLayerNode, isCommentableBlock, ENTRY_KIND, rowForDraft,
       resolveTargetSessionId, NO_SESSION_MESSAGE, sessionLabelOf, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH,
       TRIGGER_STRIP, RAIL_PADDING, GUTTER_GAP, stackCards, isShortcutKind, clearDraft, QUOTE_CLOSERS,
@@ -168,7 +168,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var entry = entries[i];
         clickEntries.push(resolveEntryDraft(entry, occurrenceSuffix(entry)));
       }
-      return buildClickMessage('[Artifact comments \u00B7 ' + artifactPath + '] (' + entries.length + ')', clickEntries);
+      var header = '[Artifact comments \u00B7 ' + artifactPath + '] (' + entries.length + ')';
+      if (serverSessionId && serverSessionId !== resolveTargetSessionId()) {
+        header += '\nSession ' + serverSessionId + ' made this page and did not receive this answer. ' +
+          'Forward the answer to that session if it is waiting for it.';
+      }
+      return buildClickMessage(header, clickEntries);
     }
     // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, or what the
     // last send did. Null when Send is ready and no send has reported.

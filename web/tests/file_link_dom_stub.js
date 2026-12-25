@@ -296,7 +296,7 @@ function loadArtifactsScript(opts) {
   context.Chat = {registerMessagePostProcessor: () => {}, activeTurnEngineFor: () => null};
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
+  loadScripts(context, ['utils.js', 'highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(ARTIFACT_CARDS_JS, context, {filename: 'artifact-cards.js'});
   return {context, requests};
 }

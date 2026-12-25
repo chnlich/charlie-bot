@@ -53,7 +53,7 @@ function loadPlanPanelScript(opts = {}) {
   vm.createContext(context);
   // The connection layer's request-abort registry: the page runs it before every chat and
   // sidebar module, and the panel's fetches take their signal from it.
-  loadScripts(context, ['view-requests.js']);
+  loadScripts(context, ['utils.js', 'view-requests.js']);
   vm.runInContext(PLAN_PANEL_JS, context, {filename: 'plan-panel.js'});
   const planPanel = vm.runInContext('planPanel', context);
   return {context, planPanel};

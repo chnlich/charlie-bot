@@ -13,7 +13,7 @@ function loadPane() {
     window: {location: new URL('http://pane.test/?session=open')},
     document: {addEventListener() {}, getElementById: () => ({addEventListener() {}})},
   });
-  for (const name of ['side-pane-open.js', 'side-pane.js']) vm.runInContext(readStatic(name), context);
+  for (const name of ['utils.js', 'side-pane-open.js', 'side-pane.js']) vm.runInContext(readStatic(name), context);
   return context.SidePane;
 }
 
@@ -22,6 +22,9 @@ test('a framed or tabbed page takes the open session, whatever session its link 
   const artifact = pane.sidePaneTarget('/absolute_filepath/s/other/artifacts/a.html#cbsession=other&cbpanel=1');
   assert.equal(new URL(pane.pageAddress(artifact, 'open', true)).hash, '#cbsession=open&cbpanel=1');
   assert.equal(new URL(pane.pageAddress(artifact, 'open', false)).hash, '#cbsession=open');
+  artifact.itemSession = 'child';
+  assert.equal(new URL(pane.pageAddress(artifact, 'open', true)).hash, '#cbsession=child&cbpanel=1');
+  assert.equal(new URL(pane.pageAddress(artifact, 'open', false)).hash, '#cbsession=child');
   const diff = pane.sidePaneTarget('/diff?repo=%2Fr&base=main&head=x&session=other');
   assert.equal(new URL(pane.pageAddress(diff, 'open', true)).searchParams.get('session'), 'open');
 });

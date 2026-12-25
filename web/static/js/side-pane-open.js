@@ -8,8 +8,6 @@
   const MIN_CHAT = 560;
   const MIN_PAGE = 740;
   const EDGE = 7;
-  const ARTIFACT_PATH = /^\/absolute_filepath\/.*\/artifacts\/[^/]+\.html$/;
-
   // The room for a window `width` px wide with a sidebar `sidebar` px wide: `free` is what chat and page share, and
   // `coversSidebar` says the sidebar gives its room up. Null when the pane does not fit.
   function sidePaneRoom(width, sidebar) {
@@ -31,7 +29,7 @@
     const url = new URL(href, window.location.href);
     // The isolated view of a page has no origin of its own, so it opens in a tab.
     if (url.origin !== window.location.origin || url.searchParams.get('scripts') === 'isolated') return null;
-    if (ARTIFACT_PATH.test(url.pathname)) return {kind: 'artifact', url};
+    if (isArtifactPage(url)) return {kind: 'artifact', url};
     if (url.pathname === '/diff' && url.searchParams.get('repo')) return {kind: 'diff', url};
     return null;
   }
@@ -71,6 +69,9 @@
     const href = clickedHref(event.target);
     const target = href ? sidePaneTarget(href) : null;
     if (!target || !currentRoom()) return;
+    if (target.kind === 'artifact' && event.target.closest('#status-panel')) {
+      target.itemSession = new URLSearchParams(target.url.hash.slice(1)).get('cbsession');
+    }
     event.preventDefault();
     event.stopPropagation();
     openInSidePane(target);

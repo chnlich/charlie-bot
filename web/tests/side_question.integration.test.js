@@ -35,8 +35,8 @@ function pageHtml() {
     const postProcessRenderedMessages = () => {};
     const autoResize = () => {};
     const saveDraft = () => {};
-    const loadPageStyles = () => Promise.resolve();
-    const loadPageScripts = () => Promise.resolve();`;
+    loadPageStyles = () => Promise.resolve();
+    loadPageScripts = () => Promise.resolve();`;
   return '<!doctype html><meta charset="utf-8"><style>body{margin:0;display:flex;height:100vh}'
     + 'main{flex:1;min-width:0}.hidden{display:none}#resize-handle,#sidebar{width:0}</style>'
     + '<style>' + readPackageStatic('features', 'side_question', 'side-question.css') + '</style>'
@@ -44,6 +44,7 @@ function pageHtml() {
     + '<main><div id="chat-view-toggle"><button data-chat-view-option="status">Status</button></div>'
     + '<div id="messages"><div class="prose-msg"><p>The cache expires after one hour.</p></div></div>'
     + '<textarea id="msg-input"></textarea></main>'
+    + script('utils', readStatic('utils.js'))
     + script('stubs', stubs)
     + script('open', readPackageStatic('features', 'side_question', 'side-question-open.js'))
     + script('pane', readPackageStatic('features', 'side_question', 'side-question.js'))

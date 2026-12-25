@@ -469,6 +469,27 @@ test('a link inside an item context becomes an anchor through safeLink', async (
   assert.deepEqual(anchors.map((el) => el.href), ['https://example.com/plan', '/absolute_filepath/tmp/page.html']);
 });
 
+test('waiting links and context answer to the holder without changing the stored link', async () => {
+  const rig = panelRig();
+  rig.context.URL = URL;
+  rig.context.window.location = new URL('https://site.test/');
+  const link = '/absolute_filepath/s/owner/artifacts/a.html?diff=1';
+  const item = {text: 'Choose', link: link + '#old', context: link};
+  rig.page.descendants = [{session_id: CHILD_ID, name: 'Child', waiting: [item]}];
+  const auth = '/host-auth#sudo:123';
+  await openSession(rig, {web_status: {...STATUS, waiting: [item, {text: 'Authorize', link: auth}]}});
+  selectStatus(rig);
+  const [own, login] = viewWaitingItems(rig.panel);
+  for (const [row, id] of [[own, 'session-a'], [viewChildItems(rig.panel)[0], CHILD_ID]]) {
+    const expected = link + '#cbsession=' + id;
+    assert.equal(row.querySelector('[data-open-link]').href, expected);
+    const body = row.querySelector('[data-context-body]');
+    assert.equal(allElements(body).find((el) => el.tagName === 'A').href, expected);
+  }
+  assert.equal(login.querySelector('[data-open-link]').href, auth);
+  assert.equal(rig.page.web_status.waiting[0].link, link + '#old');
+});
+
 test('an item without context renders no fold', async () => {
   const rig = panelRig();
   await openSession(rig, {web_status: {...STATUS, waiting: [{text: 'Approve the deploy', link: null}]}});

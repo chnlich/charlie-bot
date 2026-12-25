@@ -40,7 +40,7 @@ function loadArtifactsScript(opts) {
   vm.createContext(context);
   // namespace.js runs inside the vm so expose() assigns onto the vm's own
   // globalThis, not the outer Node global.
-  loadScripts(context, ['highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
+  loadScripts(context, ['utils.js', 'highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
   vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-cards.js'), context, { filename: 'artifact-cards.js' });
   if (o.withScroll) vm.runInContext(readStatic('chat/scroll.js'), context, { filename: 'chat/scroll.js' });
   return context;

@@ -99,7 +99,7 @@
       url.searchParams.set('session', sessionId);
       url.hash = '';
     } else {
-      url.hash = 'cbsession=' + encodeURIComponent(sessionId) + (framed ? '&cbpanel=1' : '');
+      return stampViewingSessionFragment(url.href, target.itemSession || sessionId) + (framed ? '&cbpanel=1' : '');
     }
     return url.href;
   }
@@ -155,6 +155,7 @@
         return;
       }
       const shown = sidePaneTarget(win.location.href) || target;
+      shown.itemSession = target.itemSession;
       paintBar(shown, win.document);
       win.document.addEventListener('click', followLink);
       // The diff page's Compare rewrites its address in place, which fires no load.

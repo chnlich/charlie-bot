@@ -249,6 +249,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function resolveTargetSessionId() {
       if (framed) {
         try {
+          if (window.frameElement?.id === 'side-pane-frame') return commentState.sessionId;
           var live = window.parent && window.parent.planPanel &&
             window.parent.planPanel.currentSessionId();
           if (live) return live;

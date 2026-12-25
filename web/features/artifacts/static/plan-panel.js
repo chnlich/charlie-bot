@@ -149,7 +149,7 @@ const planPanel = (() => {
   function _planPageUrl(file, sessionId, sessionsRoot, diffFile, urlKind, withPanelMarker) {
     var url = _filesUrl(file, sessionId, sessionsRoot, urlKind);
     if (diffFile) url += '?diff=' + encodeDiffFile(diffFile);
-    url += '#cbsession=' + encodeURIComponent(sessionId);
+    url = stampViewingSessionFragment(url, sessionId);
     if (withPanelMarker) url += '&' + PLAN_PANEL_MARKER + '=1';
     return url;
   }

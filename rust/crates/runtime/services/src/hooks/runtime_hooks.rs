@@ -7,8 +7,8 @@ use super::contracts::{
   HookTable, HostLogin, IdleStartGate, Launch, LaunchContext, LaunchRefused, LaunchWatch,
   ListenerPlatform, OpenWaitingRow, OptionModel, PageGenreFn, PathClaim, Phase, PlanAnswer,
   PlanRegistryFn, ReadingLimitsFn, RuleSegment, ScheduledBinding, ScheduledRoundStart,
-  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork, SudoIsPendingFn,
-  TemplateGlobalScope, UsageResolverConstructor, WaitingListFn, WebSocketRequest,
+  ServeTransport, SessionContextStateFn, SessionPathRemovalFn, SideFork, StatusHoldsFn,
+  SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest,
   WorktreeRemovalFn,
 };
 use crate::account_usage::AccountProvider;
@@ -179,7 +179,7 @@ pub struct RuntimeHooks {
   /// The one reader of a session's plan registry, which `features/artifacts` registers.
   pub(crate) plan_registry: HookTable<PlanRegistryFn>,
   /// The one reader of a session's stored Waiting on you list, which `features/web_reply` registers.
-  pub(crate) waiting_list: HookTable<WaitingListFn>,
+  pub(crate) status_holds: HookTable<StatusHoldsFn>,
   /// The one reader of a session's `/plans` answer, which the bootstrap answer carries.
   /// `features/artifacts` registers it.
   pub(crate) plan_answer: HookTable<PlanAnswer>,

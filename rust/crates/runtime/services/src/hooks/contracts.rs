@@ -159,9 +159,16 @@ pub const PLAN_REGISTRY_FILE: &str = "plans.json";
 /// has none.
 pub type PlanRegistryFn = fn(&Path) -> anyhow::Result<Option<Vec<Value>>>;
 
-/// Whether the session's stored Waiting on you list holds an item, whatever its kind. An unreadable stored status is
-/// an error that names the session.
-pub type WaitingListFn = fn(&SessionMetadata) -> anyhow::Result<bool>;
+/// The open work a session's stored web status lists. A session with no stored status lists none.
+pub struct StatusHolds {
+  /// Whether the Waiting on you list holds an item, whatever its kind.
+  pub waiting: bool,
+  /// The texts of the Remaining items.
+  pub remaining: Vec<String>,
+}
+
+/// The open work of the session's stored web status. An unreadable stored status is an error that names the session.
+pub type StatusHoldsFn = fn(&SessionMetadata) -> anyhow::Result<StatusHolds>;
 
 /// The reader of one session's `/plans` answer: a `{"plans": [...], "errors": [...]}` body.
 /// `read` takes the session directory and the session id. `files` names the session-directory

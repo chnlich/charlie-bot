@@ -94,7 +94,7 @@ impl RuntimeHooks {
       sequence_controllers: HookTable::new("sequence controller"),
       draft_platforms: HookTable::new("draft platform"),
       plan_registry: HookTable::new("plan registry"),
-      waiting_list: HookTable::new("waiting list reader"),
+      status_holds: HookTable::new("status holds reader"),
       plan_answer: HookTable::new("plan answer"),
       derived_waiting_items: HookTable::new("derived waiting items reader"),
       host_logins: HookTable::new("host login reader"),

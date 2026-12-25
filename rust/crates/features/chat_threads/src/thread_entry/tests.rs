@@ -588,7 +588,7 @@ impl Home {
       .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
       .expect("the thread archive config registers");
     registry.plan_registry(no_plans).expect("the plan registry reader registers");
-    charliebot_tasks::test_support::waiting_list::register(&mut registry)
+    charliebot_tasks::test_support::status_holds::register(&mut registry)
       .expect("the waiting list reader registers");
     let registry = Arc::new(registry);
     let mut loaded =

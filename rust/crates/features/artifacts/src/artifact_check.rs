@@ -13,7 +13,7 @@ use charliebot_core::text_repr;
 use charliebot_html::dom::{
   Child, Element, descendants, element_text, find, folded_ancestor, parse_dom,
 };
-use charliebot_html::fork_options::{option_name, visible_option_lines};
+use charliebot_html::fork_options::{DEMO_CLASS, NO_DEMO_CLASS, option_name, visible_option_lines};
 use charliebot_html::{EscapeContext, unescape};
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
@@ -1172,10 +1172,10 @@ fn option_markers(nodes: &[Element], line: usize) -> (Vec<usize>, Vec<usize>) {
   let mut demos = Vec::new();
   let mut reasons = Vec::new();
   for element in descendants(nodes, line) {
-    if nodes[element].classes.contains("demo") {
+    if nodes[element].classes.contains(DEMO_CLASS) {
       demos.push(element);
     }
-    if nodes[element].classes.contains("no-demo") {
+    if nodes[element].classes.contains(NO_DEMO_CLASS) {
       reasons.push(element);
     }
   }

@@ -11,6 +11,7 @@ use charliebot_core::{str_methods, text_repr};
 
 use crate::fork_resolved::is_resolved;
 use charliebot_html::dom::{Element, element_text, find};
+use charliebot_html::fork_options::{DEMO_CLASS, NO_DEMO_CLASS};
 
 /// The attribute that marks a resolved fork's `p.resolved` as the approver's own answer.
 pub(crate) const APPROVER_ANSWER: &str = "data-approver-answer";
@@ -24,10 +25,10 @@ const UNRESOLVED_PARTS: [(&str, &[&str]); 8] = [
   ("ul", &[]),
   ("ol", &[]),
   ("li", &[]),
-  ("div", &["demo"]),
+  ("div", &[DEMO_CLASS]),
   ("p", &["rec"]),
   ("p", &["trade"]),
-  ("p", &["no-demo"]),
+  ("p", &[NO_DEMO_CLASS]),
   ("details", &[]),
 ];
 

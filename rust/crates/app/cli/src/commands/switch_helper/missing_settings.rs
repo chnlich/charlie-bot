@@ -213,7 +213,7 @@ fn under_listed(path: &str, listed: &BTreeSet<&str>) -> bool {
 
 fn short(text: &str) -> String {
   match text.char_indices().nth(SHORT) {
-    Some((end, _)) => format!("{}…", &text[..end]),
+    Some((end, _)) => format!("{}...", &text[..end]),
     None => text.to_string(),
   }
 }

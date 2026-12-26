@@ -6,6 +6,7 @@ use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::trigger_files::WatchTarget;
 use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
+use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -624,8 +625,7 @@ async fn fire_project_wake(home: &Home, hours: i64) {
   home.features.store.invalidate_tree_index();
   let dispatch = &home.handles.tasks.dispatch;
   dispatch.set_executor(None);
-  let triggers =
-    charliebot_triggers::triggers::TriggerManager::new(home.features.clone(), dispatch.clone());
+  let triggers = TriggerManager::new(home.features.clone(), dispatch.clone());
   let at =
     OffsetDateTime::parse("2026-11-10T12:00:00Z", &Rfc3339).unwrap() + time::Duration::hours(hours);
   crate::project_wake::run(

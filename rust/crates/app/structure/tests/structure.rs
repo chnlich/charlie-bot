@@ -894,6 +894,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_compat::feishu_hosts::FEISHU_DOMAINS` or `is_feishu_host`.",
   },
   OwnerRow {
+    name: "GIT_CEILING_DIRECTORIES",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::agent_environment::confine_git_to_home`.",
+  },
+  OwnerRow {
     name: "last_seen_seq",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::LAST_SEEN_SEQ`.",

@@ -43,6 +43,8 @@ const LIMIT_SLOTS: [&str; 2] = ["primary", "secondary"];
 const USAGE_TAIL_BYTES: u64 = 1 << 20;
 /// Hours a rollout's mtime may be old and still count for the plan-pool reading.
 const SCAN_WINDOW_HOURS: i64 = 6;
+/// The most by which an event's stamp may pass its file's modification time: the file clock is coarser than the stamp's.
+const STAMP_AFTER_WRITE_SECONDS: f64 = 5.0;
 /// Cap for the per-account spend memo. It must stay above the 7-day window's file count, or each round re-parses the
 /// corpus.
 const SPEND_CACHE_LIMIT: usize = 8192;
@@ -285,24 +287,31 @@ fn newest_plan_event(paths: &[PathBuf], now: OffsetDateTime) -> anyhow::Result<N
     scan = newest.into_iter().collect();
   }
 
-  let mut events = Vec::new();
-  for (path, metadata) in scan {
-    if let Some(event) = read_latest_token_count(path, metadata.len(), is_plan_pool_event)? {
-      events.push(event);
-    }
-  }
-  if events.is_empty() {
-    return Ok(NewestPlanEvent::NoReading);
-  }
+  // Newest write first: an event is stamped before its line is written, so a file last written before the chosen
+  // event's instant holds none newer, and neither does any file after it. Every pool selection reads this, and the
+  // files of a busy window hold hundreds of megabytes.
+  scan.sort_by_key(|(_, metadata)| std::cmp::Reverse((metadata.mtime(), metadata.mtime_nsec())));
   let mut chosen: Option<(OffsetDateTime, Map<String, Value>)> = None;
-  for event in events {
+  for (path, metadata) in scan {
+    let written = timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec());
+    if chosen
+      .as_ref()
+      .is_some_and(|(best, _)| written + STAMP_AFTER_WRITE_SECONDS < unix_seconds(*best))
+    {
+      break;
+    }
+    let Some(event) = read_latest_token_count(path, metadata.len(), is_plan_pool_event)? else {
+      continue;
+    };
     let observed = parse_codex_timestamp(event.get("timestamp"))?;
     if chosen.as_ref().is_none_or(|(best, _)| observed > *best) {
       chosen = Some((observed, event));
     }
   }
-  let (_, event) = chosen.expect("the event list is not empty");
-  Ok(NewestPlanEvent::Event(event))
+  Ok(match chosen {
+    Some((_, event)) => NewestPlanEvent::Event(event),
+    None => NewestPlanEvent::NoReading,
+  })
 }
 
 /// The newest plan-pool windows under `sessions_dir`, with the instant their event was sampled. `None` when no plan

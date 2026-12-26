@@ -643,7 +643,7 @@ impl Store {
     session_id: &str,
     skip: &HashSet<String>,
   ) -> StoreResult<Vec<RunRecord>> {
-    let mut records = Vec::new();
+    let mut run_ids = Vec::new();
     for entry in read_directory(&self.runs_root(session_id), true)? {
       let name = entry.file_name().to_string_lossy().into_owned();
       if skip.contains(&name)
@@ -651,10 +651,9 @@ impl Store {
       {
         continue;
       }
-      if let Some(record) = self.read_run_sync(session_id, &name)? {
-        records.push(record);
-      }
+      run_ids.push(name);
     }
+    let mut records = self.read_run_records(session_id, &run_ids)?;
     records.sort_by_key(run_sort_key);
     Ok(records)
   }

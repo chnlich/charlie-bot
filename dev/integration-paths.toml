@@ -327,6 +327,7 @@ paths = [
   "scripts/switch/finish.sh",
   "scripts/switch/holder.sh",
   "scripts/switch/talk-open.sh",
+  "scripts/switch/missing-settings.sh",
   "rust/crates/app/script-tests/tests/release_executor/**",
 ]
 rust = "binary_id(charliebot-script-tests::release_executor)"

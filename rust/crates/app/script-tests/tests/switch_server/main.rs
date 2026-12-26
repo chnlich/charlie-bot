@@ -1509,6 +1509,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/finish.sh",
     "switch/holder.sh",
     "switch/talk-open.sh",
+    "switch/missing-settings.sh",
     "switch/skill-sync.sh",
     "switch/target-tree.sh",
   ] {
@@ -2751,6 +2752,15 @@ fn test_a_switch_to_a_release_whose_checkout_predates_the_slice_install_owner_in
   let target_text = fs::read_to_string(world.clone.join("scripts/systemd/charliebot-agents.slice"))
     .expect("the target's unit file");
   assert_eq!(installed, target_text, "{}", world.report(&run));
+  // The clone has no example config, so the settings report's read fails: the switch goes on, and the log says so in
+  // the preflight and again beside the verdict.
+  let log = world.report(&run);
+  // The report repeats the log's lines, so the stamped lines count once each.
+  let lines: std::collections::BTreeSet<&str> = log
+    .lines()
+    .filter(|line| line.contains("missing settings: the read failed (exit 1)"))
+    .collect();
+  assert_eq!(lines.len(), 2, "{log}");
 }
 
 /// The agents slice the user manager runs: the installed copy that the switch's unit install writes.

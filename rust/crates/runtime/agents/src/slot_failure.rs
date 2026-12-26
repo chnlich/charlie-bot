@@ -6,12 +6,13 @@
 
 use anyhow::anyhow;
 use charliebot_core::config::PoolBilling;
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::slot::Slot;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 
 use crate::model_pool;
 use crate::quota_ledger::{CooldownReason, LedgerEntry};
-use crate::slot_selector::SlotSelector;
+use crate::slot_selector::{SlotSelector, UNREADABLE_EVENT, cause_class};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 
 /// Record `reason` against one already selected slot.
@@ -44,10 +45,24 @@ pub fn record_session_failure(
     .config()
     .get_backend_option(backend_id)
     .ok_or_else(|| anyhow!("backend '{backend_id}' names no backends.options entry"))?;
-  let accounts = selector
-    .provider_of(option)
-    .map(|provider| provider.accounts_for_option(selector.config(), option))
-    .transpose()?;
+  // A login list that cannot be read leaves the failure nothing to hold: the member is not selectable while its
+  // account state is unreadable, and the read is logged where it failed.
+  let accounts = match selector.provider_of(option) {
+    Some(provider) => match provider.accounts_for_option(selector.config(), option) {
+      Ok(accounts) => Some(accounts),
+      Err(error) => {
+        tracing::error!(
+          target: AGENTS_LOG_TARGET,
+          option = %backend_id,
+          error = "login list unreadable",
+          cause = %cause_class(&error),
+          "{UNREADABLE_EVENT}"
+        );
+        None
+      }
+    },
+    None => None,
+  };
   let account_backed = accounts.as_ref().is_some_and(|accounts| {
     !accounts.is_empty() || option.billing == Some(PoolBilling::Subscription)
   });

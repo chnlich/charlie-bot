@@ -21,7 +21,7 @@ use super::*;
 use crate::backend_pool::BackendPool;
 use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::{ReservationHandle, ReservationTable};
-use crate::slot_selector::{REASON_NO_MEMBER_KIND, RotationPositions};
+use crate::slot_selector::{REASON_NO_MEMBER_KIND, REASON_UNREADABLE, RotationPositions};
 
 const NOW: &str = "2026-12-04T03:00:00Z";
 
@@ -150,6 +150,9 @@ thread_local! {
   static AGE: RefCell<HashMap<String, i64>> = RefCell::new(HashMap::new());
   /// What an on-demand read of a usage option's login finds, and the reads made so far.
   static ON_DEMAND: RefCell<HashMap<String, OnDemand>> = RefCell::new(HashMap::new());
+  /// The usage options whose login list cannot be read, by option id.
+  static UNREADABLE: RefCell<std::collections::HashSet<String>> =
+    RefCell::new(std::collections::HashSet::new());
   static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
@@ -181,6 +184,9 @@ impl AccountProvider for UsageLogins {
     _cfg: &CharlieBotConfig,
     option: &BackendOption,
   ) -> anyhow::Result<Vec<ProviderAccount>> {
+    if UNREADABLE.with(|unreadable| unreadable.borrow().contains(&option.id)) {
+      anyhow::bail!("the login list of {} cannot be read", option.id);
+    }
     Ok(vec![ProviderAccount { label: format!("{}-login", option.id), config_dir: None }])
   }
 
@@ -699,6 +705,21 @@ fn a_member_at_the_warning_line_moves_to_the_healthy_subscription() {
   let change = change.expect("a member at the warning line is a change");
   assert_eq!(change.reason, QUOTA_REASON_NEAR_EXHAUSTION);
   assert_eq!(change.recovers_at.as_deref(), Some("2026-12-04T05:00+00:00"));
+}
+
+#[test]
+fn a_member_whose_login_list_cannot_be_read_moves_the_turn_to_the_next_member() {
+  let fixture = Fixture::with_usage();
+  UNREADABLE.with(|unreadable| {
+    unreadable.borrow_mut().insert("crowded".to_string());
+  });
+  let selector = fixture.selector();
+  let (member, change) =
+    moved(turn(&selector, &fixture.cfg, &session("stay", Some("crowded")), true).unwrap());
+  assert_eq!(member, "spare");
+  let change = change.expect("the unreadable member is a change");
+  assert_eq!(change.from, "crowded");
+  assert_eq!(change.reason, REASON_UNREADABLE);
 }
 
 #[test]

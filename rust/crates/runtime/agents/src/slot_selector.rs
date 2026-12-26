@@ -40,6 +40,12 @@ use crate::hold_release;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weight};
+use crate::slot_skip::left_out;
+
+mod unreadable;
+
+pub use crate::slot_skip::{Skip, slot_text};
+pub use unreadable::{REASON_UNREADABLE, UNREADABLE_EVENT, cause_class};
 
 /// The shortest OAuth token life, in seconds, that a login must have to take a keyed improve round's run. The registry
 /// owns the value; the launcher checks the same floor.
@@ -130,19 +136,6 @@ impl SelectionContext {
     self.excluded_options.extend(excluded.iter().cloned());
     self
   }
-}
-
-/// A slot the selection did not take, with the reason and the moment it recovers, when it states one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skip {
-  /// The slot the selection left out.
-  pub slot: Slot,
-  /// Why it was left out, in the words the pool error carries.
-  pub reason: String,
-  /// The same reason as a switch event names it: `quota_error`, `access_refused`, `token_short`, and so on.
-  pub code: &'static str,
-  /// The moment the slot is expected to be usable again, when the reason states one.
-  pub recovers_at: Option<UtcDateTime>,
 }
 
 /// The slot a selection took, its option, its tier and the reset of the window that sets its headroom.
@@ -380,7 +373,10 @@ impl<'a> SlotSelector<'a> {
     if !reserves {
       return Ok(());
     }
-    if let Some(bucket) = self.buckets(slot)?.first() {
+    // The slot's reads succeeded at the screen; a failure now only loses the pending hold, so the launch goes on.
+    if let Some(bucket) =
+      unreadable::logged(slot, self.buckets(slot)).as_ref().and_then(|buckets| buckets.first())
+    {
       self.reservations.upsert_pending(bucket, key.to_string(), now);
     }
     Ok(())
@@ -514,7 +510,10 @@ impl<'a> SlotSelector<'a> {
     if detail.contains("has no selectable member") || detail.contains("excluded by caller") {
       return Ok(Vec::new());
     }
-    let accounts = self.accounts_for_option(option)?;
+    // A member whose account state cannot be read is never selectable, so its failure holds nothing out.
+    let Some(accounts) = unreadable::logged(slot, self.accounts_for_option(option)) else {
+      return Ok(Vec::new());
+    };
     let account_backed = self.account_backed(option, &accounts);
     if let Some(label) = slot.account_label.as_deref()
       && account_backed
@@ -534,7 +533,9 @@ impl<'a> SlotSelector<'a> {
       return Ok(Vec::new());
     }
 
-    let buckets = self.buckets(slot)?;
+    let Some(buckets) = unreadable::logged(slot, self.buckets(slot)) else {
+      return Ok(Vec::new());
+    };
     let chosen = match scope {
       None if matches!(reason, CooldownReason::AccessRefused | CooldownReason::AuthRefused) => {
         buckets.iter().find(|bucket| matches!(bucket, QuotaBucketKey::Account { .. })).or_else(|| buckets.last())
@@ -665,7 +666,14 @@ impl<'a> SlotSelector<'a> {
         ));
         continue;
       }
-      for slot in self.expand(option)? {
+      let slots = match self.expand(option) {
+        Ok(slots) => slots,
+        Err(error) => {
+          skipped.push(unreadable::unlisted(option, &error));
+          continue;
+        }
+      };
+      for slot in slots {
         match self.screen(member, option, slot, ctx)? {
           Ok(candidate) => candidates.push(candidate),
           Err(skip) => skipped.push(skip),
@@ -696,6 +704,25 @@ impl<'a> SlotSelector<'a> {
     )
   }
 
+  /// The quota buckets and the stored usage reading that the screen of `slot` reads.
+  fn account_reads(
+    &self,
+    option: &BackendOption,
+    slot: &Slot,
+    now: UtcDateTime,
+  ) -> Result<(Vec<QuotaBucketKey>, Option<AccountUsageReading>), unreadable::Unreadable> {
+    let buckets = self
+      .buckets(slot)
+      .map_err(|error| unreadable::Unreadable::new("quota buckets unreadable", &error))?;
+    let reading = match (self.provider_of(option), slot.account_label.as_deref()) {
+      (Some(provider), Some(label)) => provider
+        .read_usage(self.cfg, option, label, now)
+        .map_err(|error| unreadable::Unreadable::new("usage unreadable", &error))?,
+      _ => None,
+    };
+    Ok((buckets, reading))
+  }
+
   /// Keep the slot when every filter passes, or name the reason it is left out.
   fn screen(
     &self,
@@ -712,10 +739,9 @@ impl<'a> SlotSelector<'a> {
       return Ok(Err(left_out(&slot, NEEDS_IMAGE_READS, REASON_NO_IMAGE_READS, None)));
     }
     let provider = self.provider_of(option);
-    let buckets = self.buckets(&slot)?;
-    let reading = match (&provider, slot.account_label.as_deref()) {
-      (Some(provider), Some(label)) => provider.read_usage(self.cfg, option, label, now)?,
-      _ => None,
+    let (buckets, reading) = match self.account_reads(option, &slot, now) {
+      Ok(reads) => reads,
+      Err(failed) => return Ok(Err(unreadable::skip(&slot, failed))),
     };
     if reading.as_ref().is_some_and(|reading| !reading.credentials_present) {
       return Ok(Err(left_out(&slot, "credentials absent", REASON_CREDENTIALS_ABSENT, None)));
@@ -899,15 +925,6 @@ fn pick_login(candidates: &[Candidate], logins: &[usize], ctx: &SelectionContext
   rank(&contenders).map(|index| logins[index])
 }
 
-fn left_out(
-  slot: &Slot,
-  reason: &str,
-  code: &'static str,
-  recovers_at: Option<UtcDateTime>,
-) -> Skip {
-  Skip { slot: slot.clone(), reason: reason.to_string(), code, recovers_at }
-}
-
 /// The text of a ledger entry that holds a bucket out: its reason, its recovery and its first detail line.
 fn cooldown_text(entry: &LedgerEntry) -> String {
   let recovery =
@@ -955,11 +972,6 @@ impl SwitchMode {
       Self::Handoff => "handoff",
     }
   }
-}
-
-/// The text of a slot in logs: its option, then its login or `-`.
-pub fn slot_text(slot: &Slot) -> String {
-  format!("{}/{}", slot.option_id, slot.account_label.as_deref().unwrap_or("-"))
 }
 
 /// Log one slot switch: the slot it left and the slot it took, how it moved, why, and every slot the selection left out.

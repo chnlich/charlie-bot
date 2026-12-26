@@ -20,8 +20,9 @@ use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 /// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator.
 ///
-/// A session without a live aggregator takes the append alone and starts a background build. The build's catch-up
-/// feeds the event, so the caller does not wait for a cold build.
+/// Without a live aggregator, the event's own frames go to the session's subscribers and a build starts in the
+/// background, so the caller does not wait for a cold build. A subscriber can then receive the message twice, and the
+/// page keeps the first one of each message id.
 pub async fn append_and_announce_if_history_unchanged<F>(
   store: &Arc<Store>,
   session_id: &str,
@@ -41,7 +42,11 @@ where
   store.stamp_event_index(session_id, &mut event)?;
   match store.live_aggregator(session_id) {
     Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => start_aggregator_build(store, session_id),
+    None => {
+      // The build may read the event from the log as history, which it publishes to no one.
+      store.broadcast_alone(session_id, &event).await?;
+      start_aggregator_build(store, session_id);
+    }
   }
   Ok(Some(event))
 }
@@ -73,7 +78,11 @@ where
   store.stamp_event_index(session_id, &mut event)?;
   match store.live_aggregator(session_id) {
     Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => start_aggregator_build(store, session_id),
+    None => {
+      // The build may read the event from the log as history, which it publishes to no one.
+      store.broadcast_alone(session_id, &event).await?;
+      start_aggregator_build(store, session_id);
+    }
   }
   Ok(Some(event))
 }
@@ -104,10 +113,7 @@ pub async fn announce_without_cold_build(
   {
     return store.feed_and_broadcast(session_id, &event, &aggregator).await;
   }
-  let index =
-    event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
-  let deltas = store.new_message_aggregator(0, true).feed_at_absolute(&event, index)?;
-  store.broadcast_deltas(session_id, &event.to_value(), index, deltas).await?;
+  store.broadcast_alone(session_id, &event).await?;
   if store.live_aggregator(session_id).is_none() && store.holds_cached_history(session_id) {
     start_aggregator_build(store, session_id);
   }
@@ -134,6 +140,15 @@ impl Store {
   pub fn live_aggregator_epoch(&self, session_id: &str) -> Option<u64> {
     let epoch = self.epoch(session_id);
     self.live_aggregator(session_id).map(|_| epoch)
+  }
+
+  /// Send the frames of one stamped event to the session's subscribers, without the session's live aggregator.
+  async fn broadcast_alone(&self, session_id: &str, event: &ChatEvent) -> StoreResult<()> {
+    let index = event[event_types::EVENT_INDEX]
+      .as_u64()
+      .expect("the event is stamped with its index") as usize;
+    let deltas = self.new_message_aggregator(0, true).feed_at_absolute(event, index)?;
+    self.broadcast_deltas(session_id, &event.to_value(), index, deltas).await
   }
 
   /// Whether the build that published the session's live aggregator fed `event`: the event's place in the live log is
@@ -306,8 +321,32 @@ mod tests {
     appended.expect("the append returns while the cold build is held").unwrap();
   }
 
-  /// An append that lands while a cold build is held is fed once, by the build's catch-up, and an append after the
-  /// publish is fed once, by its own live feed.
+  /// An append on the reply path to a session with no cached events and no aggregator reaches an open page. The event is
+  /// a user message, which the store renders without the web reply feature's hooks.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_reply_over_a_cold_cache_reaches_the_subscriber() {
+    let gated = gated_store().await;
+    let store = &gated.store;
+    // The build stays held at the gate event, so only the append itself can send the frame.
+    let mut subscriber = store.subscribe(&session_channel("cold"));
+    assert!(!store.holds_cached_history("cold"));
+    let version = store.chat_history_version_sync("cold").unwrap();
+    let reply = json!({"type": "user", "content": "reply words"});
+    append_and_announce_if_history_unchanged(store, "cold", reply, &version, |_| true)
+      .await
+      .unwrap()
+      .expect("the append lands while nothing else changed the history");
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), subscriber.recv())
+      .await
+      .expect("the append sends the reply's frame")
+      .unwrap();
+    assert!(frame.contains("reply words"), "{frame}");
+    gated.release.send(()).unwrap();
+  }
+
+  /// An append that lands while a cold build is held renders its own frames at once and reaches the aggregator once,
+  /// by the build's catch-up. An append after the publish is fed once, by its own live feed.
   #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
   async fn each_append_is_fed_once_whether_it_lands_during_the_build_or_after_it() {
     let gated = gated_store().await;
@@ -318,15 +357,15 @@ mod tests {
     build.await.unwrap().unwrap();
     assert_eq!(
       gated.counted.load(Ordering::SeqCst),
-      1,
-      "the catch-up feeds the append that landed in the build"
+      2,
+      "the append's own frames, then the catch-up that feeds the append that landed in the build"
     );
     assert!(gated.store.live_aggregator("cold").is_some(), "the build publishes its aggregator");
 
     append_counted(&gated.store).await;
     assert_eq!(
       gated.counted.load(Ordering::SeqCst),
-      2,
+      3,
       "the live feed takes the append after the publish once"
     );
   }

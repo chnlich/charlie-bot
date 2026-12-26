@@ -15,8 +15,9 @@
 # Target, each pass: the newest commit on origin/main, newer than the live release and not excluded, whose check
 # runs pass the rule scripts/release.sh applies, read without its waits (release_checks below). A commit with red
 # or unfinished checks is passed over, never a stop. Some commit between the live release and the target must change a
-# shipped file; its title does not count. A release ships rust/ (the CI build), scripts/systemd/ (the units
-# scripts/release.sh installs), the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
+# shipped file; its title does not count. A release ships rust/ (the CI build; not tests/ directories, tests.rs or the
+# script-tests crate, which leave the program the same), scripts/systemd/ (the units scripts/release.sh installs),
+# the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
 # and the EMBEDDED files below that no served tree covers — every file the release build embeds from outside
 # rust/, which the release_follow script test keeps this list complete against.
 #
@@ -212,6 +213,8 @@ EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_
 PROMPT_MD=("${PROMPT_DIRS[@]/#/:(glob)}")
 PROMPT_MD=("${PROMPT_MD[@]/%//**/*.md}")
 SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_MD[@]}" "${EMBEDDED[@]}")
+# Test-only paths under rust/. *_tests.rs is not one: tasks/src/commit_tests.rs is production code.
+SHIPPED+=(':(exclude,glob)rust/**/tests/**' ':(exclude,glob)rust/**/tests.rs' ':(exclude)rust/crates/app/script-tests/')
 
 FOLLOW_LOG=""
 if [ "$DRY_RUN" = 0 ]; then

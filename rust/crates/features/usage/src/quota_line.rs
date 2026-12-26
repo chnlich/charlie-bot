@@ -6,8 +6,8 @@
 
 use anyhow::{Context, anyhow};
 use charliebot_services::usage::{
-  CLAUDE_PROVIDER_ID, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_SCOPE_LABEL,
-  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT,
+  PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -16,9 +16,6 @@ use time::OffsetDateTime;
 /// 1% of a login's 7-day limit is worth about this many percent of its 5-hour limit. A login's quota left is the smaller
 /// of its 5-hour remainder and this many times its 7-day remainder.
 pub(crate) const FIVE_HOUR_PER_SEVEN_DAY: f64 = 9.0;
-
-const FIVE_HOUR_MINUTES: i64 = 300;
-const SEVEN_DAY_MINUTES: i64 = 10_080;
 
 /// The quota line: the overall percent left (`None` when no Claude login has a reading), the earliest reset that adds
 /// quota, and the logins without a reading, which stay out of the mean.
@@ -144,9 +141,10 @@ pub(crate) fn read(
 /// One login's readings, or `None` when its account-wide 5-hour or 7-day window has no number (the login is unread).
 fn login<'a>(name: &'a str, data: &Map<String, Value>) -> anyhow::Result<Option<Login<'a>>> {
   let windows = data.get(PANEL_WINDOWS).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-  let (Some(five), Some(seven)) =
-    (account_window(windows, FIVE_HOUR_MINUTES), account_window(windows, SEVEN_DAY_MINUTES))
-  else {
+  let (Some(five), Some(seven)) = (
+    account_window(windows, FIVE_HOUR_WINDOW_MINUTES as i64),
+    account_window(windows, WEEKLY_WINDOW_MINUTES),
+  ) else {
     return Ok(None);
   };
   let (Some(five_used), Some(seven_used)) = (used(five), used(seven)) else {

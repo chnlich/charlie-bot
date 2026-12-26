@@ -12,9 +12,9 @@ use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
 use charliebot_services::usage::{
-  BarTone, CLAUDE_PROVIDER_ID, PANEL_BAR_TONE, PANEL_COOLDOWNS, PANEL_EXPIRED,
-  PANEL_LOGIN_REQUIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL, PANEL_RESERVED_PCT,
-  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
+  BarTone, CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, PANEL_BAR_TONE, PANEL_COOLDOWNS,
+  PANEL_EXPIRED, PANEL_LOGIN_REQUIRED, PANEL_PLAN_TYPE, PANEL_PROVIDER, PANEL_PROVIDER_LABEL,
+  PANEL_RESERVED_PCT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
 };
 use charliebot_store::metadata::UtcDateTime;
 use jiff::Timestamp;
@@ -23,9 +23,6 @@ use serde_json::{Map, Value, json};
 use crate::ext_usage::{Panel, panel};
 use crate::quota_line;
 use crate::quota_line::Quota;
-
-/// The window length the folded pool reading takes its 5-hour use from.
-const FIVE_HOUR_WINDOW_MINUTES: f64 = 300.0;
 
 /// The strip's first paint: the summary row's markup, and the `{"providers": ...}` payload as JSON for
 /// `#ext-usage-initial`.
@@ -427,7 +424,8 @@ fn is_healthy_login(data: &Map<String, Value>) -> bool {
 /// `_fiveHourWindow`: a 300-minute window with a number that has not expired.
 fn five_hour_window(data: &Map<String, Value>) -> Option<&Value> {
   array_field(data, PANEL_WINDOWS).iter().find(|window| {
-    window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_f64) == Some(FIVE_HOUR_WINDOW_MINUTES)
+    window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_f64)
+      == Some(FIVE_HOUR_WINDOW_MINUTES as f64)
       && !is_expired(window)
       && utilization(window).is_some()
   })

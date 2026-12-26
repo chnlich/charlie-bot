@@ -9,9 +9,9 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::usage::{
-  PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount, UsageOps, UsageSourceImpl,
-  WEEKLY_WINDOW_MINUTES, mark_expired_windows,
+  FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS,
+  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, QuotaAccount,
+  UsageOps, UsageSourceImpl, WEEKLY_WINDOW_MINUTES, mark_expired_windows,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -276,7 +276,7 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
     .and_then(Value::as_str)
     .ok_or_else(|| anyhow!("Antigravity quota bucket has no window name"))?;
   let (duration_label, minutes) = match window_name {
-    "5h" => ("5h", 300),
+    "5h" => ("5h", FIVE_HOUR_WINDOW_MINUTES as i64),
     "weekly" => ("7d", WEEKLY_WINDOW_MINUTES),
     other => bail!("Antigravity quota window {other:?} is not a supported model-group window"),
   };

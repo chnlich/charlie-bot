@@ -23,7 +23,7 @@ use charliebot_services::session_path_removal::{SessionPathRemoval, SessionPathR
 
 use super::age::TreeScan;
 use super::deadline::Deadline;
-use super::devin;
+use super::devin::{self, Owners};
 use super::priority::{self, Planned};
 use super::process_snapshot::ProcessSnapshot;
 use super::records::{PathOutcome, PathResult};
@@ -81,7 +81,7 @@ pub(crate) fn apply_with_ledger(
   // The stage's realpaths: every process-table read resolves the same raw paths, so the memo lasts the stage.
   let memo = RealpathMemo::default();
   let mut processes = ProcessSnapshot::new(ctx.proc_root, &memo);
-  let mut owners = devin::Owners::default();
+  let mut owners = Owners::default();
   let planned_by_position = planned.iter().enumerate();
   for (position, item) in planned_by_position {
     if ctx.deadline.expired() {
@@ -190,7 +190,7 @@ fn remove_devin(
   item: &Planned<'_>,
   id: &str,
   ctx: &ApplyContext<'_>,
-  owners: &mut devin::Owners,
+  owners: &mut Owners,
 ) -> Result<PathResult> {
   check_candidate(item, ctx, None)?;
   let AgeLine::Unchanged { hours } = item.age else {

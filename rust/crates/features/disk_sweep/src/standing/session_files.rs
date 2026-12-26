@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -227,7 +228,7 @@ fn named_files(session: &Path, report: &mut SessionFilesReport) -> Vec<PathBuf> 
 fn read_bounded(path: &Path, remaining: u64) -> io::Result<Vec<u8>> {
   let limit = FILE_BYTE_LIMIT.min(remaining);
   let mut bytes = Vec::new();
-  fs::File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+  File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
   if bytes.len() as u64 > limit {
     let bound = if limit == FILE_BYTE_LIMIT { "file" } else { "total" };
     return Err(io::Error::other(format!("over the {bound} byte bound")));

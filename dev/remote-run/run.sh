@@ -280,7 +280,6 @@ exclude_args=(
   --exclude=/.venv/
   --exclude=__pycache__/
   --exclude=/rust/target/
-  --filter=:-\ .gitignore
 )
 # rsync expands a leading ~ on the remote path itself; a $HOME would reach it unexpanded.
 remote_tree="$REMOTE_RUN_HOST:~/$REMOTE_RUN_REMOTE_BASE/trees/$tree_name/"
@@ -362,7 +361,7 @@ ignored_filter_args=(--filter=". $ignored_rules" "${REMOTE_RUN_IGNORED_FILTERS[@
 # Do not queue an upload behind a sweep lock: it could otherwise recreate the tree after that sweep removes it.
 remote_rsync_path=$(printf 'flock -n -x -- "$HOME/%s/tree-locks/%s.lock" rsync' \
   "$REMOTE_RUN_REMOTE_BASE" "$tree_name")
-if remote_run_rsync_capture --archive --delete "${exclude_args[@]}" "${ignored_filter_args[@]}" \
+if remote_run_rsync_capture --archive --delete "${ignored_filter_args[@]}" "${exclude_args[@]}" \
   --rsync-path="$remote_rsync_path" \
   --rsh "$REMOTE_RUN_RSYNC_RSH" "$sync_root/" "$remote_tree"; then
   :
@@ -451,7 +450,7 @@ copy_back_status=0
 remote_run_collect_ignored_filters "$sync_root" "$tree_name" "$ignored_rules" || copy_back_status=$?
 if (( copy_back_status == 0 )); then
   ignored_filter_args=(--filter=". $ignored_rules" "${REMOTE_RUN_IGNORED_FILTERS[@]}")
-  remote_run_rsync_capture --archive --update "${exclude_args[@]}" "${ignored_filter_args[@]}" \
+  remote_run_rsync_capture --archive --update "${ignored_filter_args[@]}" "${exclude_args[@]}" \
     --rsync-path="$remote_rsync_path" \
     --rsh "$REMOTE_RUN_RSYNC_RSH" "$remote_tree" "$sync_root/" || copy_back_status=$?
 fi

@@ -7,7 +7,7 @@
 #   usage   opens /token-usage in headless Chrome through scripts/live-shot.mjs with LIVE_SHOT_FAIL_ON_PAGE_ERROR=1.
 #   chat    types a message in the composer of a check session's page in headless Chrome, sends it, and reads the
 #           assistant's answer from the page (scripts/switch/chat-check.mjs).
-#   cron    creates a temporary prompt task whose cron names the next minute, lets the scheduler fire it, and
+#   cron    creates a temporary prompt task for the first UTC minute at least 15 seconds away, lets it fire, and
 #           requires its run to end success with an assistant message. The task, its prompt file and its session are
 #           removed afterwards. A refused fire answers without a run, so the check judges the run, not the HTTP status.
 #   wake    registers a trigger of a few seconds on an idle check session through POST /api/internal/schedule-trigger,
@@ -359,30 +359,6 @@ voice_offer() {
   printf '%s\n' "$first"
 }
 
-# instance_zone: the IANA name of the zone the home's config.yaml `timezone:` names, which a task without a timezone
-# of its own takes. An absent key or `local` names the host's /etc/localtime zone, as the server's config load resolves
-# it. The scheduled-task check computes its cron in this zone and names it in the create request, so the two cannot
-# disagree.
-instance_zone() {
-  local configured target
-  configured=$(sed -n 's/^timezone[[:space:]]*:[[:space:]]*//p' "$HOME_DIR/config.yaml" 2> /dev/null | head -n 1)
-  configured=${configured%%[[:space:]]*}
-  configured=${configured%\"}
-  configured=${configured#\"}
-  configured=${configured%\'}
-  configured=${configured#\'}
-  configured=${configured:-local}
-  if [ "$configured" != local ]; then
-    printf '%s\n' "$configured"
-    return 0
-  fi
-  target=$(readlink -f /etc/localtime 2> /dev/null) || return 1
-  case "$target" in
-    */zoneinfo/*) printf '%s\n' "${target#*/zoneinfo/}" ;;
-    *) return 1 ;;
-  esac
-}
-
 if [ "$VOICE_OFFER" = 1 ]; then
   voice_offer
   exit $?
@@ -531,35 +507,26 @@ action_chat() {
   return 0
 }
 
-# action_cron: create a prompt task for the next minute, wait for its run to end success, and remove the task, its
-# prompt file and its session. The cron names the instance's time zone and is computed in it, so a host zone that
-# differs cannot fire the task at the wrong time. A task created in the last seconds of a minute can miss the next
-# minute and then wait a year for its date to come round, so under 15 s left the cron names the minute after the
-# next.
+# action_cron: compute the schedule in UTC and request UTC so neither the host nor the instance sets the clock.
+# Allow at least 15 seconds for creation because missing the scheduled minute would delay the task by a year.
 action_cron() {
-  local name prompt session cron body rc zone now_s left delta cron_at
+  local name prompt session cron body rc now_s left delta cron_at
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
   name="switch-check-$(random_hex)"
   prompt="$ACT_WORK/$name.md"
   printf '%s\n' "This is the switch's scheduled-task check $name. Reply with the single word HELLO." > "$prompt"
   create_session "switch cron" || return 1
   session=$SESSION
-  zone=$(instance_zone) || {
-    log "session=$session the instance's time zone does not resolve"
-    rm -f -- "$prompt"
-    cleanup_session "$session"
-    return 1
-  }
   now_s=$(date +%s)
   left=$(( 60 - now_s % 60 ))
   delta=60
   [ "$left" -lt 15 ] && delta=120
   cron_at=$(( now_s + delta ))
-  cron=$(TZ="$zone" date -d "@$cron_at" '+%M %H %d %m')
+  cron=$(TZ=UTC date -d "@$cron_at" '+%M %H %d %m')
   read -r minute hour day month <<<"$cron"
   cron="$((10#$minute)) $((10#$hour)) $((10#$day)) $((10#$month)) *"
   body="{\"name\":$(json_quote "$name"),\"cron\":$(json_quote "$cron"),\"prompt_file\":$(json_quote "$prompt")"\
-",\"session_id\":$(json_quote "$session"),\"mode\":\"master\",\"timezone\":$(json_quote "$zone")}"
+",\"session_id\":$(json_quote "$session"),\"mode\":\"master\",\"timezone\":\"UTC\"}"
   api_until "$END" POST /api/cron/tasks "$body"
   if [ "$API_STATUS" != 200 ]; then
     log "session=$session creating the scheduled task answered $(answer_words)"
@@ -567,7 +534,7 @@ action_cron() {
     cleanup_session "$session"
     return 1
   fi
-  log "session=$session created task $name for cron '$cron' in $zone"
+  log "session=$session created task $name for cron '$cron' in UTC"
   wait_run_success cron
   rc=$?
   if [ "$rc" != 0 ]; then

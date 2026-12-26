@@ -89,6 +89,7 @@ fn cron_only(world: &World, timezone: &str, epoch: &str) -> Run {
   let work = world.root().join("cron-work");
   fs::create_dir_all(&work).expect("the work directory");
   let mut env = world.env.clone();
+  env.insert("TZ".to_string(), "America/Los_Angeles".to_string());
   env.insert("FAKE_EPOCH".to_string(), epoch.to_string());
   env.insert("CHARLIEBOT_SWITCH_CRON_WAIT_S".to_string(), "10".to_string());
   let actions = real_actions();
@@ -446,18 +447,16 @@ fn test_an_unanswered_voice_offer_skips_voice_when_the_new_server_offers_none() 
 
 #[test]
 #[ignore = "integration"]
-fn test_the_cron_task_names_the_instance_zone_and_computes_in_it() {
-  // The home's timezone is America/New_York while the host zone and the process TZ are not: the create request must
-  // name the instance's zone and the cron must be computed in it. 2026-06-15 19:30:30 UTC is 15:30:30 in New York,
-  // so the next minute's cron is "31 15 15 6 *" there — "31 19 15 6 *" in UTC, "31 12 15 6 *" in Los Angeles.
+fn test_the_cron_task_uses_utc_for_both_the_schedule_and_the_request() {
+  // At 19:30:30 UTC the instance reads 15:30 and the process reads 12:30.
   let world = World::new();
   let run = cron_only(&world, "America/New_York", "1781551830");
 
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stdout.contains("action=cron verdict=pass"), "{}", run.describe());
   let task = created_cron_task(&world);
-  assert_eq!(task["timezone"], json!("America/New_York"), "{task}");
-  assert_eq!(task["cron"], json!("31 15 15 6 *"), "{task}");
+  assert_eq!(task["timezone"], json!("UTC"), "{task}");
+  assert_eq!(task["cron"], json!("31 19 15 6 *"), "{task}");
 }
 
 #[test]

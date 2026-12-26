@@ -1,32 +1,31 @@
 use std::sync::Arc;
-use std::time::Duration;
 
-use base64::Engine;
 use charliebot_compat::ws_client::{
   self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS,
 };
 use charliebot_core::headers::X_GOOG_API_KEY;
-use charliebot_core::text_repr::{self, DEFAULT_JSON};
+use charliebot_core::text_repr;
 use charliebot_services::service_task::cancel_and_wait;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 
-use crate::audio::{AudioQueue, SAMPLE_RATE};
+use crate::audio::AudioQueue;
 use crate::openai_realtime;
 #[cfg(test)]
 use crate::transcription_session::EventLoopClock;
 pub(crate) use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry,
   BackendKind, Clock, CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError,
-  WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_error, close_sender, emit, known_ids,
-  language_spec, message_text, missing_credential, normalize_transcript, parse_json, protocol_spec,
-  receive_result, unavailable_reason, wait_cancelled,
+  VoiceSocket, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_error, close_sender,
+  dumps_default, emit, known_ids, language_spec, message_text, missing_credential, parse_json,
+  protocol_spec, receive_result, send_json, unavailable_reason, wait_cancelled,
 };
 
-const GEMINI_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-
+mod gemini_session;
+pub(crate) use gemini_session::gemini_transcription_hints;
+use gemini_session::{GEMINI_OPEN_TIMEOUT, GeminiSessionConfig, run_gemini_session};
 impl Backend {
   pub(crate) async fn transcribe(
     &self,
@@ -119,13 +118,6 @@ impl Backend {
   }
 }
 
-struct GeminiSessionConfig {
-  model: String,
-  vocabulary: Vec<String>,
-  languages: Vec<String>,
-  pacing: AudioPacerConfig,
-}
-
 async fn run_gemini(
   sender: Sender,
   receiver: ws_client::Receiver,
@@ -141,158 +133,6 @@ async fn run_gemini(
   });
   let result = run_gemini_session(socket, audio, cancelled, events, config).await;
   close_sender(&sender, result).await
-}
-
-async fn run_gemini_session<S: VoiceSocket + 'static>(
-  socket: Arc<S>,
-  audio: Arc<AudioQueue>,
-  cancelled: &mut watch::Receiver<bool>,
-  events: UnboundedSender<TranscriptEvent>,
-  config: GeminiSessionConfig,
-) -> Result<(), TranscriptionError> {
-  let setup_send = tokio::select! {
-    result = socket.send(Message::Text(dumps_default(&gemini_setup(&config.model, &config.vocabulary, &config.languages)))) => result,
-    _ = wait_cancelled(cancelled) => return Ok(()),
-  };
-  setup_send.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
-  let setup_reply = tokio::select! {
-    result = tokio::time::timeout(GEMINI_OPEN_TIMEOUT, socket.recv()) => result
-      .map_err(|_| TranscriptionError::Failure("timed out waiting for setup reply".to_string()))?,
-    _ = wait_cancelled(cancelled) => return Ok(()),
-  };
-  let setup_reply = receive_result(setup_reply)?;
-  let Some(raw) = setup_reply else {
-    return Err(TranscriptionError::Failure("connection closed during setup".to_string()));
-  };
-  let reply_text = message_text(raw)?;
-  let reply: Value = parse_json(&reply_text).map_err(TranscriptionError::Rejected)?;
-  if reply.get("setupComplete").is_none() {
-    return Err(TranscriptionError::Rejected(format!(
-      "setup reply was not setupComplete: {}",
-      sorted_object_keys(&reply)
-    )));
-  }
-
-  let sender_task = tokio::spawn(gemini_send_audio(
-    Arc::clone(&socket),
-    Arc::clone(&audio),
-    cancelled.clone(),
-    config.pacing,
-  ));
-  let mut sender_task = Some(sender_task);
-  let result = loop {
-    tokio::select! {
-      incoming = socket.recv() => {
-        let incoming = match receive_result(incoming) {
-          Ok(incoming) => incoming,
-          Err(error) => break Err(error),
-        };
-        let Some(raw) = incoming else {
-          break Err(TranscriptionError::Failure("connection closed before a final transcription".to_string()));
-        };
-        let raw = match message_text(raw) {
-          Ok(raw) => raw,
-          Err(error) => break Err(error),
-        };
-        let message = match parse_json(&raw) {
-          Ok(message) => message,
-          Err(error) => break Err(TranscriptionError::Failure(error)),
-        };
-        let content = message.get("serverContent").unwrap_or(&Value::Null);
-        if let Some(text) = content.get("interimInputTranscription").and_then(|value| value.get("text")).and_then(Value::as_str) {
-          if !emit(&events, TranscriptKind::Partial, normalize_transcript(text.to_string()), Some(audio.sent_samples())).await {
-            break Ok(());
-          }
-          continue;
-        }
-        if let Some(text) = content.get("inputTranscription").and_then(|value| value.get("text")).and_then(Value::as_str) {
-          if !emit(&events, TranscriptKind::Final, normalize_transcript(text.to_string()), None).await {
-            break Ok(());
-          }
-          if let Some(task) = sender_task.take() {
-            abort_sender_task(task).await?;
-          }
-          break Ok(());
-        }
-      }
-      result = async { sender_task.as_mut().expect("sender task is present").await }, if sender_task.is_some() => {
-        sender_task = None;
-        match result {
-          Ok(Ok(())) => {}
-          Ok(Err(error)) => break Err(TranscriptionError::Failure(error)),
-          Err(error) if error.is_cancelled() => {}
-          Err(error) => break Err(TranscriptionError::Failure(error.to_string())),
-        }
-      }
-      _ = wait_cancelled(cancelled) => {
-        if let Some(task) = sender_task.take() {
-          abort_sender_task(task).await?;
-        }
-        break Ok(());
-      }
-    }
-  };
-  if let Some(task) = sender_task {
-    abort_sender_task(task).await?;
-  }
-  result
-}
-
-async fn gemini_send_audio<S: VoiceSocket + 'static>(
-  socket: Arc<S>,
-  audio: Arc<AudioQueue>,
-  mut cancelled: watch::Receiver<bool>,
-  pacing: AudioPacerConfig,
-) -> Result<(), String> {
-  send_json(socket.as_ref(), json!({ "realtimeInput": { "activityStart": {} } })).await?;
-  let mut pacer = AudioPacer::new(audio, pacing);
-  while let Some(chunk) = pacer.next_audio(&mut cancelled).await {
-    let chunk_bytes = chunk.len();
-    let frame = json!({
-      "realtimeInput": {
-        "audio": {
-          "data": base64::engine::general_purpose::STANDARD.encode(chunk),
-          "mimeType": format!("audio/pcm;rate={SAMPLE_RATE}")
-        }
-      }
-    });
-    send_json(socket.as_ref(), frame).await?;
-    pacer.mark_sent(chunk_bytes);
-  }
-  if !*cancelled.borrow() {
-    send_json(socket.as_ref(), json!({ "realtimeInput": { "activityEnd": {} } })).await?;
-  }
-  Ok(())
-}
-
-/// The `inputAudioTranscription` hints a Gemini live setup takes from `voice.vocabulary` and `voice.languages`.
-/// An empty list adds no key.
-pub(crate) fn gemini_transcription_hints(vocabulary: &[String], languages: &[String]) -> Value {
-  let language_codes: Vec<&str> =
-    languages.iter().filter_map(|code| language_spec(code).map(|spec| spec.gemini_code)).collect();
-  let mut hints = json!({});
-  if !language_codes.is_empty() {
-    hints["languageCodes"] = json!(language_codes);
-  }
-  if !vocabulary.is_empty() {
-    hints["customVocabulary"] = json!(vocabulary);
-  }
-  hints
-}
-
-fn gemini_setup(model: &str, vocabulary: &[String], languages: &[String]) -> Value {
-  let mut transcription = gemini_transcription_hints(vocabulary, languages);
-  transcription["mode"] = json!("VERBATIM");
-  json!({
-    "setup": {
-      "model": model,
-      "generationConfig": { "responseModalities": ["TEXT"] },
-      "inputAudioTranscription": transcription,
-      "realtimeInputConfig": {
-        "automaticActivityDetection": { "disabled": true }
-      }
-    }
-  })
 }
 
 struct MuseSession {
@@ -319,11 +159,6 @@ async fn run_muse(
   });
   let result = run_muse_session(socket, cancelled, session).await;
   close_sender(&sender, result).await
-}
-
-trait VoiceSocket: Send + Sync {
-  fn send(&self, message: Message) -> BoxFuture<'_, Result<(), String>>;
-  fn recv(&self) -> BoxFuture<'_, Option<Result<Message, ws_client::Error>>>;
 }
 
 struct WebSocketVoiceSocket {
@@ -539,28 +374,15 @@ fn muse_handshake(token: &str, model: &str, vocabulary: &[String], languages: &[
   handshake
 }
 
-async fn send_json<S: VoiceSocket>(socket: &S, value: Value) -> Result<(), String> {
-  socket.send(Message::Text(dumps_default(&value))).await
-}
-
-fn dumps_default(value: &Value) -> String {
-  text_repr::json_dumps(value, &DEFAULT_JSON)
-}
-
-fn sorted_object_keys(value: &Value) -> String {
-  let mut keys: Vec<&str> =
-    value.as_object().map(|object| object.keys().map(String::as_str).collect()).unwrap_or_default();
-  keys.sort_unstable();
-  format!("[{}]", keys.iter().map(|key| text_repr::str_repr(key)).collect::<Vec<_>>().join(", "))
-}
-
 #[cfg(test)]
 mod tests {
   mod gemini_handshake;
 
   use super::*;
+  use crate::transcription_session::normalize_transcript;
   use futures_util::{SinkExt, StreamExt};
   use std::sync::Mutex as StdMutex;
+  use std::time::Duration;
   use tokio::net::{TcpListener, TcpStream};
   use tokio::sync::mpsc::UnboundedReceiver;
   use tokio::task::JoinHandle;
@@ -572,13 +394,13 @@ mod tests {
 
   type FakeSocket = WebSocketStream<TcpStream>;
 
-  struct VirtualClock {
+  pub(super) struct VirtualClock {
     state: StdMutex<(f64, Vec<f64>)>,
   }
 
-  struct FakeVoiceSocket {
-    outgoing: UnboundedSender<Message>,
-    incoming: AsyncMutex<UnboundedReceiver<Result<Message, ws_client::Error>>>,
+  pub(super) struct FakeVoiceSocket {
+    pub(super) outgoing: UnboundedSender<Message>,
+    pub(super) incoming: AsyncMutex<UnboundedReceiver<Result<Message, ws_client::Error>>>,
   }
 
   impl VoiceSocket for FakeVoiceSocket {
@@ -594,7 +416,7 @@ mod tests {
   }
 
   impl VirtualClock {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
       Self { state: StdMutex::new((0.0, Vec::new())) }
     }
 

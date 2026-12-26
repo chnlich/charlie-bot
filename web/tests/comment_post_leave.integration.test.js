@@ -15,7 +15,7 @@ const {after, before, test} = require('node:test');
 const {until} = require('./session_page_fixture');
 const {chatPageState, openChatPage, waitForComposer, waitForHistory} = require('./chat_page.fixture');
 const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
-const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
+const {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord} = require('./lib/comment_post_probe');
 const {
   SESSION_ID,
   startFixture,
@@ -61,7 +61,7 @@ async function openAndSend(base, text) {
   return {page, targetId};
 }
 
-// The diff page's pending-send record, read from a same-origin page so it sees what the closed diff tab wrote.
+// The session's pending-send record while the diff page is open, read from a page of its own on the same origin.
 const storedSends = (base) => readPendingSendRecord(chrome.cdp, base, SESSION_ID);
 
 // One fixture per test, so each test's server answers in its own mode.
@@ -100,7 +100,7 @@ test('a Send the server does not take is kept under the session when its tab clo
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     await chrome.cdp.send('Target.closeTarget', {targetId});
 
-    const sends = await storedSends(base);
+    const sends = await waitForPendingSendRecord(chrome.cdp, base, SESSION_ID);
     assert.equal(sends.length, 1, 'the unanswered message is in the store');
     assert.ok(sends[0].content.includes('down note'), 'the record carries the comment');
     assert.equal(typeof sends[0].request_id, 'string');
@@ -142,6 +142,8 @@ test('a Send the server does not take is in the chat composer once the tab close
     const {targetId} = await openAndSend(base, 'down note');
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     await chrome.cdp.send('Target.closeTarget', {targetId});
+    // The chat page reads the store when it renders, so it opens once the record is there.
+    await waitForPendingSendRecord(chrome.cdp, base, SESSION_ID);
 
     const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
     try {

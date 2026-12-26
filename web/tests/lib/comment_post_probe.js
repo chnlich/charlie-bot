@@ -27,4 +27,15 @@ async function readPendingSendRecord(cdp, origin, sessionId) {
   }
 }
 
-module.exports = {RECORD_POST_KEEPALIVE, readPendingSendRecord};
+// Waits for the record that a closed page leaves, and returns the list. Target.closeTarget answers before the page's
+// pagehide listener has run, so a single read right after the close can find an empty store.
+async function waitForPendingSendRecord(cdp, origin, sessionId) {
+  let sends = null;
+  await until(async () => {
+    sends = await readPendingSendRecord(cdp, origin, sessionId);
+    return sends !== null;
+  }, 'the closed page to leave its pending-send record');
+  return sends;
+}
+
+module.exports = {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord};

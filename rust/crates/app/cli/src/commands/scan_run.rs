@@ -9,7 +9,7 @@
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -71,7 +71,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let error = command.exec();
   let mut failure =
     CliExit::error(format!("cannot run {}: {error}", cli.command[0].to_string_lossy()));
-  failure.code = if error.kind() == io::ErrorKind::NotFound { 127 } else { 126 };
+  failure.code = if error.kind() == ErrorKind::NotFound { 127 } else { 126 };
   Err(failure)
 }
 

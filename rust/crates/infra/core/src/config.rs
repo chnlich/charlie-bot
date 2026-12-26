@@ -11,7 +11,6 @@
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Debug, Formatter};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,7 +29,12 @@ pub use retired_branches::RetiredBranches;
 pub use section_error::{SectionError, parse_section_value};
 use server_port::SERVER_PORT_KEY;
 pub use server_port::update_server_port;
+pub mod source;
+pub use source::{CONFIG_FILENAME, read_yaml_document};
 
+use self::source::{
+  config_file_name, config_path, is_star, name_config_file, read_config_document,
+};
 use crate::accounts::{
   ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, CodexAccount, check_accounts, parse_accounts,
 };
@@ -43,7 +47,6 @@ use crate::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use crate::ui_config::check_ui;
 use crate::{paths, text_repr};
 
-pub const CONFIG_FILENAME: &str = "config.yaml";
 pub const CREDENTIALS_FILENAME: &str = "credentials.yaml";
 /// The profile home's directory of per-service secret files.
 pub const CREDENTIALS_DIR_NAME: &str = "credentials";
@@ -1108,8 +1111,14 @@ impl CharlieBotConfig {
     sessions_dir_in(&self.charliebot_home)
   }
 
+  /// The configuration file in use: `config.star` when the home has one, else `config.yaml`.
   pub fn config_file(&self) -> PathBuf {
-    self.charliebot_home.join(CONFIG_FILENAME)
+    config_path(&self.charliebot_home)
+  }
+
+  /// The name of [`Self::config_file`], for a message that tells a person which file to edit.
+  pub fn config_file_name(&self) -> &'static str {
+    config_file_name(&self.charliebot_home)
   }
 
   pub fn credentials_file(&self) -> PathBuf {
@@ -1162,20 +1171,29 @@ fn legacy_destination(key: &str, schema: &ConfigSchema) -> Option<String> {
   lookup(&format!("{CREDENTIALS_PREFIX}{key}")).map(|new| format!("credentials.yaml {new}"))
 }
 
-/// Load `<home>/config.yaml` against the registered packages' `schema`.
+/// Load the home's configuration file against the registered packages' `schema`.
 ///
 /// Before validation: any `*.yaml` file directly under `config.d/`, any retired top-level key (core or
 /// package-registered), a retired `backends:` key, and a `charliebot_home` key each refuse the file. A
 /// missing or empty file loads as the schema defaults. Each registered section is parsed; a parse error
 /// fails the load.
 pub fn load_config(home: &Path, schema: &ConfigSchema) -> Result<CharlieBotConfig, ConfigError> {
-  load_config_file(home, &home.join(CONFIG_FILENAME), schema)
+  load_config_file(home, &config_path(home), schema)
 }
 
 /// Load the config file at `config_path` as the config of the profile home `home`, against the registered packages'
-/// `schema`. [`load_config`] reads `<home>/config.yaml`; a tool that reads a config file outside a profile home, such
+/// `schema`. [`load_config`] reads the home's own file; a tool that reads a config file outside a profile home, such
 /// as the repository's configuration example, loads it through this entry with the same checks.
 pub fn load_config_file(
+  home: &Path,
+  config_path: &Path,
+  schema: &ConfigSchema,
+) -> Result<CharlieBotConfig, ConfigError> {
+  load_document(home, config_path, schema)
+    .map_err(|error| ConfigError(name_config_file(error.0, config_path)))
+}
+
+fn load_document(
   home: &Path,
   config_path: &Path,
   schema: &ConfigSchema,
@@ -1203,7 +1221,7 @@ pub fn load_config_file(
     }
   }
 
-  let data = read_yaml_mapping(config_path)?;
+  let data = read_config_mapping(config_path)?;
 
   let legacy_hits: Vec<(String, String)> = data
     .keys()
@@ -1357,31 +1375,22 @@ pub fn load_config_file(
 pub fn require_backends(cfg: &CharlieBotConfig) -> Result<(), ConfigError> {
   if cfg.backends.options.is_empty() {
     return Err(ConfigError(format!(
-      "config.yaml: backends.options lists no backend; copy the starter entries from \
-       {CONFIGS_DIR_NAME}/{CONFIG_EXAMPLE_FILE_NAME}"
+      "{}: backends.options lists no backend; copy the starter entries from \
+       {CONFIGS_DIR_NAME}/{CONFIG_EXAMPLE_FILE_NAME}",
+      cfg.config_file_name()
     )));
   }
   if cfg.backends.new_session_backend().is_none() {
-    return Err(ConfigError(
-      "config.yaml: backends.calls.new_session is unset; name a backends.options id there for new sessions".to_string(),
-    ));
+    return Err(ConfigError(format!(
+      "{}: backends.calls.new_session is unset; name a backends.options id there for new sessions",
+      cfg.config_file_name()
+    )));
   }
   Ok(())
 }
 
-/// The YAML document at `path`; a missing or empty file reads as `Null`.
-pub fn read_yaml_document(path: &Path) -> Result<Value, ConfigError> {
-  let path_text = paths::display(path);
-  let text = match std::fs::read_to_string(path) {
-    Ok(text) => text,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Value::Null),
-    Err(error) => return Err(ConfigError(format!("{path_text}: {error}"))),
-  };
-  serde_yaml::from_str(&text).map_err(|error| ConfigError(format!("{path_text}: {error}")))
-}
-
-pub(crate) fn read_yaml_mapping(path: &Path) -> Result<Mapping, ConfigError> {
-  match read_yaml_document(path)? {
+pub(crate) fn read_config_mapping(path: &Path) -> Result<Mapping, ConfigError> {
+  match read_config_document(path)? {
     Value::Null => Ok(Mapping::new()),
     Value::Mapping(mapping) => Ok(mapping),
     other => Err(ConfigError(format!(
@@ -1683,7 +1692,14 @@ fn parse_calls(
       }
       CallTarget::Session
     } else {
-      backends.check_backend_id(text).map_err(ConfigError)?;
+      backends.check_backend_id(text).map_err(|message| {
+        // A config.star error states its field; the YAML text stays as it is.
+        if is_star(Path::new(config_path)) {
+          ConfigError(format!("{config_path}: invalid config key backends.calls.{name}: {message}"))
+        } else {
+          ConfigError(message)
+        }
+      })?;
       check_call_shape(config_path, class, text, backends)?;
       CallTarget::Backend(text.to_string())
     };

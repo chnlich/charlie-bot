@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::config::{CONFIG_D_DIR_NAME, CONFIG_FILENAME, CRON_D_DIR_NAME};
+use charliebot_core::config::source::{config_path, evaluate_config_text, is_star};
+use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::paths;
 use charliebot_triggers::pending_scan::pending_in_sessions;
 use serde_json::Value;
@@ -72,8 +73,8 @@ pub(super) fn load(inputs: &Inputs, sessions: &Path) -> Result<ReferenceIndex> {
     let value = serde_json::to_value(&trigger).context("encoding a pending trigger")?;
     records.push(NamingRecord { source, value });
   }
-  let host_config = home.join(CONFIG_FILENAME);
-  if let Some(value) = read_optional_yaml(&host_config)? {
+  let host_config = config_path(home);
+  if let Some(value) = read_host_config(&host_config)? {
     records.push(NamingRecord { source: host_config, value });
   }
   for file in cron_files(&home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME))? {
@@ -182,11 +183,16 @@ fn read_yaml(path: &Path) -> Result<Value> {
   yaml_value(path, &text)
 }
 
-/// The host config as a JSON value, or `None` when the config file is absent.
-fn read_optional_yaml(path: &Path) -> Result<Option<Value>> {
-  match read_optional_text(path)? {
-    Some(text) => yaml_value(path, &text).map(Some),
-    None => Ok(None),
+/// The host config's evaluated value, or `None` when the config file is absent: a path that `config.star` builds from
+/// parts is named as it evaluates. A config that cannot be read or evaluated is an error.
+fn read_host_config(path: &Path) -> Result<Option<Value>> {
+  let Some(text) = read_optional_text(path)? else {
+    return Ok(None);
+  };
+  if is_star(path) {
+    Ok(Some(serde_json::to_value(evaluate_config_text(path, text)?)?))
+  } else {
+    yaml_value(path, &text).map(Some)
   }
 }
 

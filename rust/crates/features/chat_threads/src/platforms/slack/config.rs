@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use charliebot_core::config::{self, CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
+use charliebot_core::config::source::{config_path, read_config_document};
+use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
 use charliebot_core::credentials::{CredentialValue, Credentials};
 use charliebot_core::reply_to::Place;
 use serde::{Deserialize, Serialize};
@@ -58,7 +59,7 @@ fn default_auto_send_places() -> Vec<Place> {
 /// The profile's `slack:` section read from `<home>`, for a CLI process that loads no server config. An absent or
 /// empty section is the default.
 pub(crate) fn read_section(home: &Path) -> anyhow::Result<SlackConfig> {
-  let raw = config::read_yaml_document(&home.join(config::CONFIG_FILENAME))?;
+  let raw = read_config_document(&config_path(home))?;
   Ok(match raw.get(NAME).filter(|section| !section.is_null()) {
     Some(section) => serde_json::from_value(serde_json::to_value(section)?)?,
     None => SlackConfig::default(),

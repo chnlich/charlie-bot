@@ -69,7 +69,7 @@ fn provision_home(cfg: &CharlieBotConfig, repo: &Path, dry_run: bool) -> Result<
     ("dir", home::display_dir(""), cfg.charliebot_home.clone()),
     ("dir", home::display_dir(charliebot_core::config::SESSIONS_DIR_NAME), cfg.sessions_dir()),
     ("dir", home::display_dir(charliebot_core::config::CONFIG_D_DIR_NAME), cfg.config_d_dir()),
-    ("file", home::display_path(charliebot_core::config::CONFIG_FILENAME), cfg.config_file()),
+    ("file", home::display_path(cfg.config_file_name()), cfg.config_file()),
     (
       "file",
       home::display_path(charliebot_core::config::CREDENTIALS_FILENAME),

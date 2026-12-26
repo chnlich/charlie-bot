@@ -30,6 +30,7 @@ use axum::Router;
 use axum::http::request::Parts;
 use axum::response::Response;
 use charliebot_core::RepoRoot;
+use charliebot_core::config::source::name_config_file;
 use charliebot_core::config::{
   BackendOption, CharlieBotConfig, ConfigError, ConfigSchema, ConfigSection, OptionField,
 };
@@ -325,7 +326,7 @@ impl RuntimeHooks {
       })?;
     }
     for (_, check) in self.config_checks.pairs() {
-      check(&cfg).map_err(ConfigError)?;
+      check(&cfg).map_err(|message| ConfigError(name_config_file(message, &cfg.config_file())))?;
     }
     Ok(cfg)
   }

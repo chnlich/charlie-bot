@@ -11,7 +11,7 @@ use std::sync::Arc;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::{CONFIG_FILENAME, SectionError, SectionValue, parse_section_value};
+use charliebot_core::config::{SectionError, SectionValue, parse_section_value};
 use charliebot_core::paths;
 use charliebot_core::proc_status;
 use charliebot_core::run_token::SESSION_ID_ENV;
@@ -94,7 +94,7 @@ fn publish_parsed_for_session(
     )));
   }
   check_artifact(host, &args.artifact, session_id)?;
-  let config_path = host.cfg.charliebot_home.join(CONFIG_FILENAME);
+  let config_path = host.cfg.config_file();
   let config = parse_config(&config_path, host.cfg.section::<Value>("publish"))?;
   publish_artifact(&args.artifact, &config, &args.lane_options)
 }
@@ -156,6 +156,11 @@ pub(crate) fn dump_section(value: &SectionValue) -> Result<serde_json::Value, St
     object.insert("dir".to_string(), serde_json::Value::String(paths::expanduser(&dir)));
   }
   Ok(serde_json::Value::Object(object))
+}
+
+/// Whether `charliebot publish` accepts `raw` as the `publish` section, which stays raw at config load.
+pub fn check_publish_config(config_path: &Path, raw: &Value) -> Result<(), CliExit> {
+  parse_config(config_path, raw).map(drop)
 }
 
 fn parse_config(config_path: &Path, raw: &Value) -> Result<PublishConfig, CliExit> {
@@ -314,6 +319,7 @@ mod tests {
   use std::sync::{Arc, Mutex};
 
   use charliebot_agents::backend_pool::BackendPool;
+  use charliebot_core::config::CONFIG_FILENAME;
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::child_env::AgentBaseEnvironment;

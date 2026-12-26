@@ -67,12 +67,12 @@ pub struct AppState {
   pub lazy_highlight: bool,
 }
 
-/// The hot-reloaded `config.yaml` of `home`, loaded with the registry's config schema and checks. Each load installs
+/// The hot-reloaded configuration file of `home`, loaded with the registry's config schema and checks. Each load installs
 /// its `timezone:` as the instance zone that the calendar reads.
 pub fn config_cache(home: &Path, registry: Arc<RuntimeHooks>) -> Arc<HotReload<CharlieBotConfig>> {
   let home = home.to_path_buf();
-  Arc::new(HotReload::new(
-    home.join(config::CONFIG_FILENAME),
+  Arc::new(HotReload::for_config(
+    home.clone(),
     CONFIG_RELOAD_FAILED_EVENT,
     Box::new(move || {
       let cfg = registry.load_config(&home)?;

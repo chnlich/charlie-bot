@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use charliebot_core::config::source::{config_path, read_config_document};
 use charliebot_core::config::{self, ServerConfig};
 use charliebot_core::home;
 use charliebot_core::paths;
@@ -61,7 +62,7 @@ pub fn internal_base_url() -> Result<String, CliExit> {
 /// A missing file is an error naming the file and the profile home, so no request goes to a guessed port. A config
 /// that does not parse is an error naming the file.
 pub fn server_port(home: &Path) -> Result<u16, CliExit> {
-  let path = home.join(config::CONFIG_FILENAME);
+  let path = config_path(home);
   let path_text = paths::display(&path);
   let present =
     path.try_exists().map_err(|error| CliExit::error(format!("{path_text}: {error}")))?;
@@ -72,7 +73,7 @@ pub fn server_port(home: &Path) -> Result<u16, CliExit> {
       paths::display(home)
     )));
   }
-  let document = config::read_yaml_document(&path).map_err(|error| CliExit::error(error.0))?;
+  let document = read_config_document(&path).map_err(|error| CliExit::error(error.0))?;
   let section = match &document {
     Value::Mapping(mapping) => mapping.get(Value::String(config::SERVER_KEY.to_string())).cloned(),
     Value::Null => None,

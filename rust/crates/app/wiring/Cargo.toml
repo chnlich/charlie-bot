@@ -45,6 +45,7 @@ charliebot-web-search.workspace = true
 # temporary home.
 axum.workspace = true
 chrono.workspace = true
+charliebot-config-star.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-store.workspace = true
 charliebot-tasks = { workspace = true, features = ["test-fixtures"] }

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::config::ConfigError;
+use crate::config::source::config_path;
 
 /// The `(mtime, size)` reload key; a file that fails to stat keys as zeros.
 ///
@@ -36,10 +37,13 @@ impl Fingerprint {
   }
 }
 
+/// The watched file and its fingerprint: a move of either one reloads.
+type FileKey = (PathBuf, Fingerprint);
+
 struct ReloadState<T> {
   value: Option<Arc<T>>,
-  loaded: Option<Fingerprint>,
-  failed: Option<Fingerprint>,
+  loaded: Option<FileKey>,
+  failed: Option<FileKey>,
   warned: HashSet<String>,
 }
 
@@ -47,7 +51,7 @@ type Loader<T> = Box<dyn Fn() -> Result<T, ConfigError> + Send + Sync>;
 
 /// One hot-reloaded file and the value its loader builds from it.
 pub struct HotReload<T> {
-  file: PathBuf,
+  file: Box<dyn Fn() -> PathBuf + Send + Sync>,
   event: &'static str,
   loader: Loader<T>,
   state: Mutex<ReloadState<T>>,
@@ -56,6 +60,19 @@ pub struct HotReload<T> {
 impl<T> HotReload<T> {
   /// A cache over `file`; `event` names the warning a failed reload logs.
   pub fn new(file: PathBuf, event: &'static str, loader: Loader<T>) -> HotReload<T> {
+    HotReload::watching(Box::new(move || file.clone()), event, loader)
+  }
+
+  /// A cache over the configuration file in use by `home`, so `config.star` appearing or disappearing reloads too.
+  pub fn for_config(home: PathBuf, event: &'static str, loader: Loader<T>) -> HotReload<T> {
+    HotReload::watching(Box::new(move || config_path(&home)), event, loader)
+  }
+
+  fn watching(
+    file: Box<dyn Fn() -> PathBuf + Send + Sync>,
+    event: &'static str,
+    loader: Loader<T>,
+  ) -> HotReload<T> {
     HotReload {
       file,
       event,
@@ -71,15 +88,17 @@ impl<T> HotReload<T> {
 
   /// The current value, reloaded first when the file moved since the last load or failure.
   pub fn get(&self) -> Result<Arc<T>, ConfigError> {
-    let fingerprint = Fingerprint::of(&self.file);
+    let file = (self.file)();
+    let fingerprint = Fingerprint::of(&file);
+    let key = (file, fingerprint);
     let mut state = self.state.lock().expect("the reload state lock is never poisoned");
     let fresh_needed = state.value.is_none()
-      || (Some(fingerprint) != state.loaded && Some(fingerprint) != state.failed);
+      || (Some(&key) != state.loaded.as_ref() && Some(&key) != state.failed.as_ref());
     if fresh_needed {
       match (self.loader)() {
         Ok(fresh) => {
           state.value = Some(Arc::new(fresh));
-          state.loaded = Some(fingerprint);
+          state.loaded = Some(key);
           state.failed = None;
           state.warned.clear();
         }
@@ -90,7 +109,7 @@ impl<T> HotReload<T> {
           if state.value.is_none() {
             return Err(error);
           }
-          state.failed = Some(fingerprint);
+          state.failed = Some(key);
         }
       }
     }

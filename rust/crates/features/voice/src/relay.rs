@@ -7,6 +7,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::source::name_config_file;
 use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
@@ -50,7 +51,8 @@ pub(crate) fn handler(
       (Ok(config), Ok(credentials)) => config
         .section::<VoiceSettings>(VOICE_SECTION_KEY)
         .backend(&backend_id)
-        .map(|entry| Backend::build(entry, &credentials)),
+        .map(|entry| Backend::build(entry, &credentials))
+        .map_err(|message| name_config_file(message, &config.config_file())),
       (Err(error), _) => Err(error.to_string()),
       (_, Err(error)) => Err(error.to_string()),
     };

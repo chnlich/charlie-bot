@@ -17,6 +17,7 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use serde_json::{Map, Value, json};
+use time::Duration;
 
 use crate::backend_pool::BackendPool;
 use crate::slot_reservation::session_hold_key;
@@ -181,7 +182,7 @@ pub async fn start_turn(
 }
 
 /// The age past which a stored reading is read again before a session leaves its login on it.
-const STALE_READING: time::Duration = time::Duration::minutes(1);
+const STALE_READING: Duration = Duration::minutes(1);
 
 /// Read the use of the session's own login again when the turn start would leave it on a stored reading older than a
 /// minute: a near-exhaustion move, or a login that only its reading shows as spent. The caller runs this before it takes

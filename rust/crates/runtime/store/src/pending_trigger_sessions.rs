@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use crate::lock::lock;
 
@@ -18,7 +18,7 @@ struct Listed {
 
 static LISTED: LazyLock<Mutex<HashMap<PathBuf, Listed>>> = LazyLock::new(Mutex::default);
 
-fn listed() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Listed>> {
+fn listed() -> MutexGuard<'static, HashMap<PathBuf, Listed>> {
   lock(&LISTED, "pending trigger sessions mutex")
 }
 

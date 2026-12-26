@@ -9,12 +9,14 @@
 //!
 //! The server sends one `conversation.item.input_audio_transcription.completed` per segment it cuts. Each segment
 //! updates the preview with the text so far. A completed event before the commit contributes to that preview but does
-//! not end the turn. The first completed event after the commit ends the turn and sends the joined transcript. When
-//! none follows within `END_TIMEOUT`, the session fails with the observed event names: it does not stop waiting on a
-//! silence window.
+//! not end the turn. The first completed event after the commit ends the turn and sends the joined transcript.
+//!
+//! The server cuts segments by its own voice activity detection, so after a pause at the end of a recording it has
+//! completed the last segment before the commit and sends nothing after it. A session that holds a segment therefore
+//! ends with the joined transcript when none follows within `TRAILING_SEGMENT_TIMEOUT` of the commit. A session with no
+//! segment waits `END_TIMEOUT` and then fails with the observed event names.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine;
@@ -37,8 +39,12 @@ use crate::transcription_session::{
 
 /// The open timeout. It bounds the connection and the wait for `session.created`.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the session waits after the commit for a completed transcription before it fails.
+/// How long a session with no segment waits after the commit for a completed transcription before it fails.
 const END_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a session that holds a segment waits after the commit for another one before it ends with those it has. The
+/// longest delay of a completed event after the commit was 0.91 s in 115 measured runs. The browser waits at least 2 s
+/// for the final, so this stays below that.
+const TRAILING_SEGMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// The sample rate of the `pcm16` audio the format carries.
 const WIRE_RATE: u32 = 24_000;
 
@@ -170,7 +176,7 @@ async fn run_session(
     .await
     .map_err(TranscriptionError::Failure)?;
 
-  let committed = Arc::new(AtomicBool::new(false));
+  let committed = Arc::new(OnceLock::new());
   let mut sender_task = Some(tokio::spawn(send_audio(
     Arc::clone(sender),
     Arc::clone(&audio),
@@ -190,8 +196,11 @@ async fn run_session(
         sender_task = None;
         match result {
           Ok(Ok(())) => {
+            // The sender can commit while the relay is acknowledging a preview.
+            let Some(&sent_at) = committed.get() else { break Ok(()) };
             awaiting_end = true;
-            end_timer.as_mut().reset(Instant::now() + config.end_timeout);
+            let timeout = if segments.is_empty() { config.end_timeout } else { TRAILING_SEGMENT_TIMEOUT };
+            end_timer.as_mut().reset(sent_at + timeout);
           }
           Ok(Err(error)) => break Err(TranscriptionError::Failure(error)),
           Err(error) if error.is_cancelled() => {}
@@ -217,7 +226,7 @@ async fn run_session(
             };
             segments.push(text.to_string());
             let transcript = join_segments(&segments);
-            if committed.load(Ordering::SeqCst) {
+            if committed.get().is_some() {
               emit(&events, TranscriptKind::Final, transcript, None).await;
               break Ok(());
             }
@@ -230,6 +239,11 @@ async fn run_session(
         }
       }
       _ = &mut end_timer, if awaiting_end => {
+        // A completed event after the commit ends the loop, so any segment held here arrived before it.
+        if !segments.is_empty() {
+          emit(&events, TranscriptKind::Final, join_segments(&segments), None).await;
+          break Ok(());
+        }
         break Err(TranscriptionError::Failure(format!(
           "no conversation.item.input_audio_transcription.completed within {:?} after the commit; last observed events: {:?}",
           config.end_timeout, observed_event_types
@@ -251,7 +265,7 @@ async fn send_audio(
   audio: Arc<AudioQueue>,
   mut cancelled: watch::Receiver<bool>,
   pacing: AudioPacerConfig,
-  committed: Arc<AtomicBool>,
+  committed: Arc<OnceLock<Instant>>,
 ) -> Result<(), String> {
   let mut pacer = AudioPacer::new(Arc::clone(&audio), pacing);
   let mut resampler = StreamResampler::new(SAMPLE_RATE as u32, WIRE_RATE)?;
@@ -263,7 +277,7 @@ async fn send_audio(
   if !*cancelled.borrow() {
     append_audio(&sender, &resampler.finish()?).await?;
     send_json(&sender, json!({ "type": "input_audio_buffer.commit" })).await?;
-    committed.store(true, Ordering::SeqCst);
+    committed.set(Instant::now()).expect("the sender commits once");
   }
   Ok(())
 }
@@ -565,6 +579,92 @@ mod tests {
       })
       .sum();
     assert_eq!(appended, 24_000, "16000 input samples leave as 24000 samples at 24 kHz");
+  }
+
+  /// Run a session whose server completes one segment before the commit and, when `late_segment` is set, one more 1 s
+  /// after it. Returns the events after the preview and the time from the end of the recording to its last event.
+  /// The wait after the commit runs on paused time.
+  async fn finish_after_one_segment(
+    late_segment: Option<&'static str>,
+  ) -> (Vec<(TranscriptKind, String)>, Duration) {
+    let (commit_seen, wait_for_commit) = tokio::sync::oneshot::channel();
+    let (send_late, wait_to_send_late) = tokio::sync::oneshot::channel();
+    let server = loopback_server(move |mut socket| async move {
+      send_event(&mut socket, json!({ "type": "session.created" })).await;
+      let _update = next_event(&mut socket).await;
+      let _append = next_event(&mut socket).await;
+      send_event(
+        &mut socket,
+        json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": "先看一下网关" }),
+      )
+      .await;
+      while next_event(&mut socket).await["type"] != "input_audio_buffer.commit" {}
+      commit_seen.send(()).expect("tell the test the commit arrived");
+      if let Some(text) = late_segment {
+        wait_to_send_late.await.expect("the test releases the late segment");
+        send_event(
+          &mut socket,
+          json!({ "type": "conversation.item.input_audio_transcription.completed", "transcript": text }),
+        )
+        .await;
+      }
+      while socket.next().await.is_some() {}
+      Vec::new()
+    })
+    .await;
+    let audio = AudioQueue::new();
+    assert!(audio.put(pcm_samples(6_000)).await);
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (_cancel, mut cancelled) = watch::channel(false);
+    let backend = openai_backend(&server.endpoint);
+    let session_audio = Arc::clone(&audio);
+    let session = tokio::spawn(async move {
+      transcribe(&backend, session_audio, &mut cancelled, events, &[], &[]).await
+    });
+    let preview = received.recv().await.expect("the segment reaches the preview");
+    // A speaker who pauses before stopping: the wait must count from the commit, not from the segment.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    tokio::time::resume();
+
+    let started = Instant::now();
+    audio.end(None).await;
+    wait_for_commit.await.expect("the server receives the commit");
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::time::pause();
+    // The relay may still be writing the preview when the audio sender commits.
+    if late_segment.is_none() {
+      tokio::time::advance(Duration::from_millis(700)).await;
+    }
+    preview.acknowledged.send(()).expect("the session waits for each event");
+    if late_segment.is_some() {
+      tokio::time::advance(Duration::from_secs(1)).await;
+      send_late.send(()).expect("the server waits to send the late segment");
+    }
+    let mut finals = Vec::new();
+    let mut elapsed = Duration::ZERO;
+    while let Some(event) = received.recv().await {
+      elapsed = started.elapsed();
+      finals.push((event.kind, event.text.clone()));
+      event.acknowledged.send(()).expect("the session waits for each event");
+    }
+    session.await.expect("the session task completes").expect("the session succeeds");
+    server.task.abort();
+    (finals, elapsed)
+  }
+
+  #[tokio::test]
+  async fn silence_after_the_commit_ends_the_turn_with_the_segments_it_has() {
+    let (finals, elapsed) = finish_after_one_segment(None).await;
+    assert_eq!(finals, [(TranscriptKind::Final, "先看一下网关".to_string())]);
+    assert!(elapsed >= TRAILING_SEGMENT_TIMEOUT, "ended after only {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "ended only after {elapsed:?}");
+  }
+
+  #[tokio::test]
+  async fn a_segment_one_second_after_the_commit_joins_the_final() {
+    let (finals, _elapsed) = finish_after_one_segment(Some("再改配置")).await;
+    assert_eq!(finals, [(TranscriptKind::Final, "先看一下网关再改配置".to_string())]);
   }
 
   #[tokio::test]

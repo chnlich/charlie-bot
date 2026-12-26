@@ -22,7 +22,7 @@ const COVERED_SESSION: &str = "sess-deadline-covered";
 /// A date every run finds in the future, so the hint names a scheduled task.
 const FAR_DATE: &str = "2099-01-09";
 /// The backends of the server and of the CLI's checks. The pool holds one codex option, which answers every probe
-/// with numbered none readings; the Claude options are the ones the default cron seeds name.
+/// with clean readings; the Claude options are the ones the default cron seeds name.
 const BACKENDS: &str = "backends:\n  pools:\n    - {id: pool, label: Pool, rule: rotate, members: [codex-synthetic]}\n  calls:\n    new_session: claude-synthetic\n    cold_read: pool\n    probe: pool\n  options:\n    - id: codex-synthetic\n      label: Synthetic Codex\n      type: codex\n      model: synthetic-model\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n";
 
 #[test]
@@ -122,13 +122,15 @@ fn write_reply(home: &Path, session_id: &str, text: &str) -> PathBuf {
   path
 }
 
-/// A `codex` that answers every probe with numbered none readings for the eleven questions a reply probe asks a
-/// session with no user message and no Goal — (1) to (10) and the undo question (12); (11) and (13) are not asked —
-/// so each read comes back clean and the reply posts.
+/// A `codex` that answers every probe with clean readings for the eleven questions a reply probe asks a session with no
+/// user message and no Goal — (1) to (10) and the undo question (12); (11) and (13) are not asked — so the reply posts.
+/// Question (1) is read from its `CODES:` line, so its none stands there; an answer without that line is unreadable.
 fn write_fake_codex(bin: &Path) {
   fs::create_dir_all(bin).expect("the fake binary directory is created");
-  let answer =
-    (1..=10).chain([12]).map(|number| format!("({number}) none")).collect::<Vec<_>>().join("\n");
+  let answer = std::iter::once("(1) CODES: none".to_string())
+    .chain((2..=10).chain([12]).map(|number| format!("({number}) none")))
+    .collect::<Vec<_>>()
+    .join("\n");
   let event = json!({"type": "item.completed", "item": {"type": "agent_message", "text": answer}})
     .to_string();
   let codex = bin.join("codex");

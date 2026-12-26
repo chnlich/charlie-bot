@@ -5,18 +5,22 @@
 use std::fs::{self, File};
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_services::test_home::config_with_workspace;
 
 pub mod chrome;
 pub mod dom;
 
 /// How long a server has to log `server_ready` after it starts.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How many lines of the server's log a failing check prints.
+const LOG_TAIL_LINES: usize = 60;
 
 /// The `backends` section of a check that names no backend of its own: one Claude option, which opens new sessions.
 pub const DEFAULT_BACKENDS: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
@@ -27,10 +31,12 @@ fn config_text(port: u16, backends: &str) -> String {
   )
 }
 
-/// A server process on its own home. It is killed when the test ends.
+/// A server process on its own home. It is killed when the test ends. When the test fails, the end of the server's log
+/// goes to stderr first: the log lies in the test's directory, which is removed with the test.
 pub struct Server {
   child: Child,
   port: u16,
+  log: PathBuf,
 }
 
 impl Server {
@@ -60,7 +66,7 @@ impl Server {
     backends: &str,
   ) -> Self {
     Self::start_with_config(root, home, log, server_bin, repo_root, env, |port| {
-      config_text(port, backends)
+      config_with_workspace(home, &config_text(port, backends))
     })
   }
 
@@ -94,7 +100,7 @@ impl Server {
       .stdout(Stdio::from(log_file.try_clone().expect("the server log handle")))
       .stderr(Stdio::from(log_file));
     let child = command.spawn().expect("the server process starts");
-    let mut server = Self { child, port };
+    let mut server = Self { child, port, log: log.to_path_buf() };
     server.wait_until_ready(log);
     server
   }
@@ -133,6 +139,12 @@ impl Drop for Server {
     if self.child.try_wait().expect("the server status can be read").is_none() {
       let _ = self.child.kill();
       let _ = self.child.wait();
+    }
+    if thread::panicking() {
+      let text = fs::read_to_string(&self.log).unwrap_or_else(|error| error.to_string());
+      let lines = text.lines().collect::<Vec<_>>();
+      let tail = &lines[lines.len().saturating_sub(LOG_TAIL_LINES)..];
+      eprintln!("the end of the server's log:\n{}", tail.join("\n"));
     }
   }
 }

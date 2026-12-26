@@ -41,17 +41,16 @@ fn a_reply_naming_a_future_date_prints_the_deadline_hint_once() {
     write_reply(&home, COVERED_SESSION, &format!("I will check back on {FAR_DATE}."));
   fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
     .expect("the credentials are written");
-  let server_log = root.path().join("server.log");
-  let _server = Server::start(root.path(), &home, &server_log, &server_bin, &repo_root, &[]);
+  let log = root.path().join("server.log");
+  let _server = Server::start(root.path(), &home, &log, &server_bin, &repo_root, &[]);
 
   let posted = web_reply(&cli, root.path(), &home, &repo_root, &reply, HINT_SESSION);
   assert!(
     posted.status.success(),
-    "the reply failed: {}\nstdout: {}\nstderr: {}\nserver log:\n{}",
+    "the reply failed: {}\nstdout: {}\nstderr: {}",
     posted.status,
     String::from_utf8_lossy(&posted.stdout),
     String::from_utf8_lossy(&posted.stderr),
-    fs::read_to_string(&server_log).unwrap_or_default(),
   );
   // The hint goes to stderr, so stdout stays the readback's JSON.
   serde_json::from_slice::<serde_json::Value>(&posted.stdout).expect("stdout is JSON");
@@ -63,11 +62,10 @@ fn a_reply_naming_a_future_date_prints_the_deadline_hint_once() {
   let covered = web_reply(&cli, root.path(), &home, &repo_root, &covered_reply, COVERED_SESSION);
   assert!(
     covered.status.success(),
-    "the covered reply failed: {}\nstdout: {}\nstderr: {}\nserver log:\n{}",
+    "the covered reply failed: {}\nstdout: {}\nstderr: {}",
     covered.status,
     String::from_utf8_lossy(&covered.stdout),
     String::from_utf8_lossy(&covered.stderr),
-    fs::read_to_string(&server_log).unwrap_or_default(),
   );
   let stderr = String::from_utf8_lossy(&covered.stderr);
   assert!(!stderr.contains("note:"), "{stderr}");

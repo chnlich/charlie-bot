@@ -15,12 +15,16 @@ use std::sync::OnceLock;
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use regex::Regex;
 use serde_json::Value;
 
 use super::common::{exact, failed, read_config};
 
-const EXAMPLE: &str = "configs/config.example.yaml";
+/// The example config's path in a commit.
+fn example_path() -> String {
+  format!("{CONFIGS_DIR_NAME}/{CONFIG_EXAMPLE_FILE_NAME}")
+}
 /// The longest example value, comment or commit subject a line shows, in characters.
 const SHORT: usize = 80;
 
@@ -248,9 +252,9 @@ fn git(clone: &Path, args: &[&str]) -> Result<String> {
 
 /// The example at `commit`. An example that cannot be read or is not YAML fails.
 fn example_at(clone: &Path, commit: &str) -> Result<Example> {
-  let text = git(clone, &["show", &format!("{commit}:{EXAMPLE}")])?;
+  let text = git(clone, &["show", &format!("{commit}:{}", example_path())])?;
   serde_yaml::from_str::<serde_yaml::Value>(&text)
-    .with_context(|| format!("{EXAMPLE} at {commit} is not YAML"))?;
+    .with_context(|| format!("{} at {commit} is not YAML", example_path()))?;
   Ok(parse(&text))
 }
 
@@ -259,7 +263,7 @@ fn example_at(clone: &Path, commit: &str) -> Result<Example> {
 fn commits_by_key(clone: &Path, old: &str, target: &str) -> Result<HashMap<String, String>> {
   let log = git(
     clone,
-    &["log", "--reverse", "--format=%h %s", &format!("{old}...{target}"), "--", EXAMPLE],
+    &["log", "--reverse", "--format=%h %s", &format!("{old}...{target}"), "--", &example_path()],
   )?;
   let mut commits = HashMap::new();
   for line in log.lines() {
@@ -300,7 +304,8 @@ fn report(home: &Path, clone: &Path, old: &str, target: &str) -> Result<Vec<Stri
     .collect();
   if found.is_empty() {
     return Ok(vec![format!(
-      "none: config.yaml lacks nothing that {EXAMPLE} added or changed from {old:.12} to {target:.12}"
+      "none: config.yaml lacks nothing that {} added or changed from {old:.12} to {target:.12}",
+      example_path()
     )]);
   }
   let listed: BTreeSet<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
@@ -338,7 +343,7 @@ mod tests {
     }
 
     fn commit(&self, example: Option<&str>, subject: &str) -> String {
-      let path = self.dir.path().join(EXAMPLE);
+      let path = self.dir.path().join(example_path());
       std::fs::create_dir_all(path.parent().unwrap()).unwrap();
       match example {
         Some(text) => std::fs::write(&path, text).unwrap(),

@@ -92,6 +92,7 @@
 # first). 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable
 # work/log path; 5 a missing or off-main live release, persistent read failures, a busy host or voice hold of
 # 6 h, or an everything-else wait of 30 min.
+# It prints the switch's list of settings this host lacks (scripts/switch/missing-settings.sh).
 # The follower pauses no scheduled task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock.
 # The last output line says what happened, with the commit and the log path.
 #

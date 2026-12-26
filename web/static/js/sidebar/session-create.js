@@ -54,7 +54,8 @@ async function createSessionInGroup(group) {
 // request shape is stated once here. Returns the created session's payload.
 async function createSessionNode(taskParentId, group) {
   const backendSel = document.getElementById('new-session-backend');
-  const backend = backendSel ? backendSel.value : undefined;
+  // An empty picker (no visible entry) names no backend, and the server takes its default.
+  const backend = backendSel?.value || undefined;
   const res = await fetch('/api/sessions/', {
     method: 'POST',
     headers: JSON_HEADERS,

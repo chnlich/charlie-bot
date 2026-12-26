@@ -385,6 +385,7 @@ const API = {
   archivedStarToggled,
   archivedForgetSession,
   applyArchivedGroupChange,
+  repaintArchivedTree,
 };
 Sidebar.wire(API);
 

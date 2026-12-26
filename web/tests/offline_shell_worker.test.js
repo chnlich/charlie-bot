@@ -1582,3 +1582,49 @@ test('a release warm leaves the next online open on the new shell, with no click
   const nextOpen = await answer(newWorker, request(SHELL_URL, {mode: 'navigate'}));
   assert.equal(await nextOpen.response.text(), 'shell v2');
 });
+
+// A stored shell carries the config fingerprint of the page it holds; the preload answer names the server's.
+async function storedShellWithConfig(h, config) {
+  const {shells} = await openStores(h);
+  await shells.put(SHELL_KEY, new Response('<html>stored ' + config + '</html>',
+      {headers: {'X-Shell-Config': config}}));
+  return shells;
+}
+
+const preloadNaming = (config) => Promise.resolve(new Response(null,
+    {status: 204, headers: {'X-Asset-Version': 'v1', 'X-Shell-Config': config}}));
+
+test('a navigation after a config change takes the network page, and an unchanged config the stored shell',
+    async () => {
+      const h = harness();
+      await storedShellWithConfig(h, 'old');
+      h.state.network = async () => new Response('<html>network</html>');
+      const nav = request(SHELL_URL, {mode: 'navigate'});
+      const changed = await answer(h, nav, preloadNaming('new'));
+      assert.equal(await changed.response.text(), '<html>network</html>');
+      const unchanged = await answer(h, nav, preloadNaming('old'));
+      assert.equal(await unchanged.response.text(), '<html>stored old</html>');
+      assert.equal(h.state.calls.length, 1, 'an unchanged config fetches nothing');
+      const offline = await answer(h, nav, Promise.reject(new TypeError('offline')));
+      assert.equal(await offline.response.text(), '<html>stored old</html>');
+    });
+
+test('a warm naming another config replaces the stored shell, and a failed refetch keeps the old one', async () => {
+  const h = harness();
+  const shells = await storedShellWithConfig(h, 'old');
+  const warm = async (config) => {
+    const channel = messageChannel();
+    await Promise.all(h.fire('message', {data: {type: 'warm', copies: [], config}, ports: [channel.port2]}).waits);
+    return channel.replies[0];
+  };
+  await warm('old');
+  assert.equal(h.state.calls.length, 0, 'the stored shell already carries the page\'s config');
+  h.state.network = async () => new Response('down', {status: 503});
+  assert.match((await warm('new')).error, /503/);
+  assert.equal(await (await shells.match(SHELL_KEY)).text(), '<html>stored old</html>');
+  h.state.network = async () => new Response('<html>stored new</html>', {headers: {'X-Shell-Config': 'new'}});
+  assert.equal((await warm('new')).stored, true);
+  const replaced = await shells.match(SHELL_KEY);
+  assert.equal(await replaced.text(), '<html>stored new</html>');
+  assert.equal(replaced.headers.get('X-Shell-Config'), 'new');
+});

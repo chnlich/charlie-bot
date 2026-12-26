@@ -168,6 +168,17 @@ test('the warm waits for the page-current event, then asks the active worker and
   assert.equal(page.events[0].detail.stored, true);
 });
 
+test('a warm after a config change names the new fingerprint and seeds no copy from the page\'s load', async () => {
+  const page = buildPage({sessionId: 'session-a', sessionBootstrap: {event_count: 4, session: {id: 'session-a'}}});
+  page.context.SHELL_CONFIG = 'new';
+  page.context.rewarmOfflineShell();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const warm = page.context.workerMessages.find((message) => message.type === 'warm');
+  assert.equal(warm.config, 'new');
+  assert.equal(warm.copies.length, 0);
+});
+
 test('the warm seeds the server-rendered first screen and sidebar rows', async () => {
   const bootstrap = {event_count: 4, session: {id: 'session-a'}};
   const initialSessions = {$encoded: {ids: []}, $screen: {partial: false}};

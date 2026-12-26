@@ -55,8 +55,23 @@ function warmOfflineShell() {
 // cache is named for its release), so a reply from another release means the update has not taken over yet: the page
 // checks for the update, waits for the worker that takes over, and warms that one.
 function postWarm(registration, mayCheckUpdate) {
-  postToReleaseWorker(registration, {type: 'warm', copies: offlineShellSeedCopies(), files: onDemandFileUrls()},
+  postToReleaseWorker(registration,
+      {type: 'warm', copies: offlineShellSeedCopies(), files: onDemandFileUrls(), config: globalThis.SHELL_CONFIG},
       mayCheckUpdate, reportWarm);
+}
+
+// Warms the shell again after the page took newer config tables, so the next open carries them. The warm seeds no
+// copies: the page's embedded data is from its load, and the stored copies may be newer. A page whose worker is not
+// registered yet warms with the new fingerprint when it becomes current.
+function rewarmOfflineShell() {
+  if (!offlineShellSupported()) return;
+  navigator.serviceWorker.getRegistration(location.href).then((registration) => {
+    if (registration === undefined || !registration.active) return;
+    postToReleaseWorker(registration,
+        {type: 'warm', copies: [], files: onDemandFileUrls(), config: globalThis.SHELL_CONFIG}, false, (reply) => {
+          if (reply.error) console.error('offline shell config warm failed:', reply.error);
+        });
+  }).catch((error) => console.error('offline shell config warm failed:', error));
 }
 
 // Posts `message` to the registration's active worker and hands its reply to `onReply`, once the reply comes from this

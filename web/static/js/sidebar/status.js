@@ -753,10 +753,14 @@ function pollSessionStatus() {
   // the whole set once. The views that name their rows by id answer them in full anyway.
   const scoped = sidebarRowsRefreshable();
   const since = scoped && ids.every(sid => sid in appliedSessionStatus) ? statusPollToken : '';
-  statusPollPromise = fetchStatusUrls(sidebarStatusUrls('/api/sessions/status', ids, since))
+  // Each URL names the config the page holds, so an answer carries the newer tables when the server's moved.
+  const urls = sidebarStatusUrls('/api/sessions/status', ids, since)
+    .map(url => globalThis.SHELL_CONFIG ? url + '&config=' + encodeURIComponent(globalThis.SHELL_CONFIG) : url);
+  statusPollPromise = fetchStatusUrls(urls)
     .then(answers => {
       let refused = false;
       for (const answer of answers) {
+        if (answer.config) document.dispatchEvent(new CustomEvent('charliebot:shell-config', {detail: answer.config}));
         for (const [sid, st] of Object.entries(answer.rows || {})) {
           appliedSessionStatus[sid] = st;
           if (!applySessionStatus(sid, st, requestSeq)) refused = true;

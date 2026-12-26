@@ -25,6 +25,7 @@ mod route_support;
 mod routes;
 mod running_rows;
 mod search;
+pub mod shell_config;
 mod sidebar;
 mod sidebar_probe;
 mod slow_request;

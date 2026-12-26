@@ -54,7 +54,7 @@ const BACKEND_LABELS = {
 
 // The globals match the page's server render: the session's own backend, the backend the header reads, and the
 // member and model its records carry.
-function loadSessionContext({elements, BACKEND_OPTIONS, BACKEND_POOLS, ACTIVE_POOL_MEMBER, ACTIVE_NATIVE_MODEL, SESSION_ID, SESSION_BACKEND, ACTIVE_BACKEND_ID, fetchImpl}) {
+function loadSessionContext({elements, BACKEND_OPTIONS, BACKEND_POOLS, ACTIVE_POOL_MEMBER, ACTIVE_NATIVE_MODEL, SESSION_ID, SESSION_BACKEND, ACTIVE_BACKEND_ID, fetchImpl, VISIBLE}) {
   const context = {
     document: makeDocument(elements),
     console: { error: () => {}, log: () => {} },
@@ -62,6 +62,9 @@ function loadSessionContext({elements, BACKEND_OPTIONS, BACKEND_POOLS, ACTIVE_PO
     BACKEND_OPTIONS: BACKEND_OPTIONS || {},
     BACKEND_POOLS,
     BACKEND_LABELS,
+    // The config's visible entries: every option and pool unless the test names them.
+    BACKEND_PICKER_ENTRIES: (VISIBLE
+      || [...Object.keys(BACKEND_OPTIONS || {}), ...(BACKEND_POOLS || []).map((pool) => pool.id)]).map((id) => ({id})),
     ACTIVE_SESSION_BACKEND: SESSION_BACKEND,
     ACTIVE_BACKEND_ID,
     ACTIVE_POOL_MEMBER,
@@ -105,6 +108,7 @@ test('a session on a backend the config does not hold shows its id marked as not
   const elements = headerFixtures();
   const context = loadSessionContext({
     elements,
+    VISIBLE: [],
     SESSION_ID: 'session-a',
     BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5' },
   });
@@ -122,6 +126,7 @@ test('updateActiveBackendBadges keeps a read-only badge for a single-backend dom
   const elements = headerFixtures();
   const context = loadSessionContext({
     elements,
+    VISIBLE: ['claude-opus-5'],
     SESSION_ID: 'session-a',
     BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5', 'claude-fable-5': 'Fable 5' },
   });
@@ -213,6 +218,7 @@ test('an Auto session badge shows the label and the current member', () => {
   const elements = headerFixtures();
   const context = loadSessionContext({
     elements,
+    VISIBLE: ['auto'],
     SESSION_ID: 'session-a',
     BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5', 'claude-fable-5': 'Fable 5' },
     BACKEND_POOLS: [{ id: 'auto', label: 'Auto' }],
@@ -230,6 +236,7 @@ test('an Auto session badge names the recorded model after its member', () => {
   const elements = headerFixtures();
   const context = loadSessionContext({
     elements,
+    VISIBLE: ['auto'],
     SESSION_ID: 'session-a',
     BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5', 'claude-fable-5': 'Fable 5' },
     BACKEND_POOLS: [{ id: 'auto', label: 'Auto' }],
@@ -248,6 +255,7 @@ test('an Auto session without a recorded member shows the Auto label alone', () 
   const elements = headerFixtures();
   const context = loadSessionContext({
     elements,
+    VISIBLE: ['auto'],
     SESSION_ID: 'session-a',
     BACKEND_OPTIONS: { 'claude-opus-5': 'Opus 5', 'claude-fable-5': 'Fable 5' },
     BACKEND_POOLS: [{ id: 'auto', label: 'Auto' }],

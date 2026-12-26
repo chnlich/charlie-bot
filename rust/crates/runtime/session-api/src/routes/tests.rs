@@ -1155,3 +1155,31 @@ async fn a_full_answer_refuses_a_title_state_token_without_this_boot() {
     "a counter without this process's boot id names no title state"
   );
 }
+
+/// A status poll naming a config the server has moved past gets the current fingerprint and tables. A poll naming the
+/// current one, or none, gets neither, and a body memoized for it does not answer the stale page.
+#[tokio::test]
+async fn a_status_poll_behind_the_config_gets_the_current_model_tables() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let node =
+    crate::test_support::create_node(&features.store, "status-config", None, TaskProfile::Manager)
+      .await;
+  let status = |query: String| {
+    let features = Arc::clone(&features);
+    let uri = format!("/api/sessions/status?ids={}{query}", node.id);
+    async move {
+      let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+      crate::test_support::answer(session_status(State(features), request).await).await.1
+    }
+  };
+  let current = crate::shell_config::shell_config(&features).expect("the shell config builds");
+
+  let unnamed = status(String::new()).await;
+  let level = status(format!("&config={}", current.fingerprint)).await;
+  let behind = status("&config=behind".to_string()).await;
+
+  assert!(unnamed.get("config").is_none() && level.get("config").is_none());
+  assert_eq!(behind["config"]["fingerprint"], current.fingerprint.as_str());
+  assert_eq!(behind["config"]["tables"], current.tables);
+}

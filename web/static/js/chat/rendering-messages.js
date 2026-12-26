@@ -230,10 +230,10 @@ function displayMetadataValue(value, emptyText) {
   return String(value);
 }
 
-function renderMetadataRow(label, value) {
+function renderMetadataRow(label, value, attrs = '') {
   return '<div class="grid grid-cols-[9rem_minmax(0,1fr)] gap-3">'
     + '<span class="text-slate-500">' + escapeHtml(label) + '</span>'
-    + '<span class="min-w-0 break-words">' + escapeHtml(value) + '</span>'
+    + '<span class="min-w-0 break-words"' + attrs + '>' + escapeHtml(value) + '</span>'
     + '</div>';
 }
 
@@ -249,6 +249,30 @@ function delegateBackendModel(invocation, msg) {
     ? sessionModelLabel(msg.pool, member || null, null, 'full')
     : displayMetadataValue(member, '(none)');
   return model ? backend + ' / ' + model : backend;
+}
+
+// What relabelDelegateCards rebuilds a pool delegation's backend/model cell from.
+function delegateModelAttrs(msg) {
+  if (!msg.pool) return '';
+  return ' data-model-pool="' + escapeHtmlAttr(msg.pool) + '" data-model-member="' + escapeHtmlAttr(msg.backend || '')
+    + '" data-model-name="' + escapeHtmlAttr(displayMetadataValue(msg.model || msg.resolved_model, '')) + '"';
+}
+
+// Rewrites the model labels of the painted delegation cards from the current config tables.
+function relabelDelegateCards() {
+  document.querySelectorAll('[data-model-pool]').forEach((el) => {
+    const {modelPool, modelMember, modelName} = el.dataset;
+    const label = sessionModelLabel(modelPool, modelMember || null, null, 'full');
+    el.textContent = modelName ? label + ' / ' + modelName : label;
+  });
+  document.querySelectorAll('.delegate-live-state').forEach((el) => {
+    const {delegatePool, delegateMember} = el.dataset;
+    const backend = sessionModelLabel(
+      delegatePool || delegateMember, delegatePool ? delegateMember : null, null, 'compact');
+    el.dataset.delegateBackend = backend;
+    // The status poll owns the verdict ahead of the label; a card it has not painted yet stays empty.
+    if (el.textContent) el.textContent = el.textContent.split(' · ')[0] + (backend ? ' · ' + backend : '');
+  });
 }
 
 // Where the delegated child lives: new-style delegations name the child
@@ -278,6 +302,8 @@ function delegateLiveStateHtml(msg, sessionId) {
     : (msg.backend || (msg.delegate_invocation && msg.delegate_invocation.backend) || '');
   const backend = sessionModelLabel(msg.pool || member, msg.pool ? member : null, null, 'compact');
   return '<span class="delegate-live-state" ' + attr + '="' + escapeHtmlAttr(tracked) + '"'
+    + ' data-delegate-pool="' + escapeHtmlAttr(msg.pool || '') + '"'
+    + ' data-delegate-member="' + escapeHtmlAttr(member) + '"'
     + ' data-delegate-backend="' + escapeHtmlAttr(backend) + '"></span>';
 }
 
@@ -301,7 +327,7 @@ function renderDelegateMetadata(msg, sessionId) {
       ['base', displayMetadataValue(invocation.base_branch, baseEmpty)],
       ['task spec file', displayMetadataValue(invocation.task_spec_file, '(unknown)')],
       ...(invocation.reviewer_context_file ? [['reviewer context file', invocation.reviewer_context_file]] : []),
-      ['backend/model', delegateBackendModel(invocation, msg)],
+      ['backend/model', delegateBackendModel(invocation, msg), delegateModelAttrs(msg)],
       ['keep worktree', invocation.keep_worktree ? 'true' : 'false'],
     ];
   } else {
@@ -309,10 +335,10 @@ function renderDelegateMetadata(msg, sessionId) {
       ['thread id', displayMetadataValue(msg.thread_id, '(unknown)')],
     ];
     const backendModel = delegateBackendModel(null, msg);
-    if (backendModel !== '(none)') rows.push(['backend/model', backendModel]);
+    if (backendModel !== '(none)') rows.push(['backend/model', backendModel, delegateModelAttrs(msg)]);
   }
   let html = '<div class="font-mono text-xs leading-5 bg-slate-950/35 border border-amber-700/20 rounded-lg px-3 py-2 space-y-1">'
-    + rows.map(row => renderMetadataRow(row[0], row[1])).join('');
+    + rows.map(row => renderMetadataRow(...row)).join('');
   if (msg.route && typeof msg.route === 'object') {
     const routeBackends = msg.route.backends.length ? msg.route.backends.join(', ') : 'pool';
     html += '<div class="grid grid-cols-[9rem_minmax(0,1fr)] gap-3"><span class="text-slate-500 not-italic font-sans">route</span>'
@@ -745,6 +771,7 @@ const CHAT_ONLY = {
   buildRoundButtonGroup,
   repaintRoundButtons,
   registerDeliveryLink,
+  relabelDelegateCards,
   CLONE_SVG,
   buildTurnRowFromSpec,
   installTurnFold,

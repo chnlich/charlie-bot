@@ -35,7 +35,7 @@ use support::{Sandbox, run};
 
 #[test]
 #[ignore = "integration"]
-fn delegate_refuses_repository_sources_before_posting() {
+fn delegate_relativizes_repository_sources_before_posting() {
   use std::fs;
   use std::os::unix::fs::symlink;
 
@@ -73,15 +73,13 @@ fn delegate_refuses_repository_sources_before_posting() {
   symlink(&clone, &link).unwrap();
   let before_trees = git(&repo, &["worktree", "list", "--porcelain"]);
   let before_branches = git(&repo, &["branch", "--list"]);
-  let responses: [Value; 3] = std::array::from_fn(
+  let responses: [Value; 6] = std::array::from_fn(
     |_| json!({"status": 200, "body": {"session_id": "child", "run_id": "run"}}),
   );
   let stub = start_stub(&responses);
   fs::write(home.join("config.yaml"), format!("server:\n  port: {}\n", stub.port)).unwrap();
   let spec = home.join("task.md");
-  for (source, copy) in
-    [(tree.join("code.rs"), &tree), (clone.join("code.rs"), &clone), (link.join("code.rs"), &clone)]
-  {
+  for source in [tree.join("code.rs"), clone.join("code.rs"), link.join("code.rs")] {
     fs::write(&spec, format!("## Goal\nTest\n## Source Files\n- {}\n## Required Behavior\nTest\n## Expected Outputs\n- (none)\n## Acceptance Tests\nTest\n## Reviewer Checklist\nTest\n## Out of Scope\nNone\n", source.display())).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .args([
@@ -94,20 +92,17 @@ fn delegate_refuses_repository_sources_before_posting() {
         "main",
         "--task-spec-file",
         spec.to_str().unwrap(),
-        "--keep-worktree",
-        "0",
       ])
       .env("CHARLIEBOT_HOME", &home)
       .env_remove("CHARLIEBOT_SESSION_ID")
       .output()
       .unwrap();
-    assert!(!output.status.success());
-    let error = String::from_utf8(output.stderr).unwrap();
-    assert!(error.contains(copy.to_str().unwrap()), "{error}");
-    assert!(error.contains("code.rs"), "{error}");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let sent = stub.sent();
+    let request = &sent.last().unwrap().body;
+    assert_eq!(request["keep_worktree"], false);
+    assert!(request["description"].as_str().unwrap().contains("## Source Files\n- code.rs\n"));
   }
-  assert!(stub.requests.lock().unwrap().is_empty());
-  assert!(!home.join("sessions").exists());
   assert_eq!(git(&repo, &["worktree", "list", "--porcelain"]), before_trees);
   assert_eq!(git(&repo, &["branch", "--list"]), before_branches);
 
@@ -136,7 +131,7 @@ fn delegate_refuses_repository_sources_before_posting() {
       command.env("CHARLIEBOT_HOME", &home).env_remove("CHARLIEBOT_SESSION_ID").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
-  assert_eq!(stub.requests.lock().unwrap().len(), 3);
+  assert_eq!(stub.requests.lock().unwrap().len(), 6);
   stub.stop();
 }
 
@@ -326,16 +321,17 @@ fn delegate_refuses_remote_and_repository_expected_outputs_before_posting() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   }
   assert_eq!(stub.requests.lock().unwrap().len(), 2);
-  // A note after the path is refused before the request is posted, and the refusal names the line.
+  // A note after the path is accepted: the request declares the plain path and keeps the note in the spec text.
   let annotated = format!("{} (first line: X). Extra sentence.", report.display());
   let output = run_delegate(&annotated, false);
-  assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
-  let stderr = String::from_utf8(output.stderr).unwrap();
-  assert!(
-    stderr.contains(&format!("expected output '{annotated}' is not an accepted form")),
-    "{stderr}"
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  let sent = stub.sent();
+  let description = sent.last().unwrap().body["description"].as_str().unwrap();
+  assert_eq!(
+    charliebot_tasks::expected_outputs::parse(description).unwrap().unwrap(),
+    [report.to_str().unwrap()]
   );
-  assert_eq!(stub.requests.lock().unwrap().len(), 2);
+  assert!(description.contains("(first line: X). Extra sentence."), "{description}");
   stub.stop();
 }
 

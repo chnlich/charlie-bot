@@ -1,9 +1,9 @@
-//! The `backup:` config section: the restic repository a snapshot goes to and the file holding its password.
+//! The `backup:` config section: the restic repository a snapshot goes to and how restic authenticates to it.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::{ConfigSection, SectionModel};
 use charliebot_core::home::DISPLAY_HOME;
 use charliebot_core::paths;
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// The name of the registered `backup:` config section.
 pub const NAME: &str = "backup";
 
-/// The `backup:` section. The server loads it and starts without either key set.
+/// The `backup:` section. The server loads it and starts without any key set.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupConfig {
@@ -31,29 +31,46 @@ pub struct BackupConfig {
   /// names the path.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub password_file: Option<String>,
+  /// Set this to `true` for a repository with an empty password: restic gets `--insecure-no-password` and no password
+  /// file. It defaults to `false`, and an omitted key keeps the password-file mode.
+  /// Set together with `backup.password_file`, a run stops before restic starts with an error that names both keys.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub insecure_no_password: bool,
 }
 
-/// The restic settings one run uses: the repository string (any restic transport) and the file holding its password.
+/// How restic authenticates to the repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResticAuth {
+  /// The file holding the repository password.
+  PasswordFile(PathBuf),
+  /// The repository's password is empty.
+  InsecureNoPassword,
+}
+
+/// The restic settings one run uses: the repository string (any restic transport) and its authentication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResticSettings {
   pub repository: String,
-  pub password_file: PathBuf,
+  pub auth: ResticAuth,
 }
 
 impl ResticSettings {
-  /// A check that the password file is readable: the file is opened and closed, and the error names its path when the
-  /// open fails.
+  /// A check that the password file, where one is used, is readable: the file is opened and closed, and the error
+  /// names its path when the open fails.
   pub fn check_password_file(&self) -> anyhow::Result<()> {
-    let file = File::open(&self.password_file).with_context(|| {
-      format!("backup.password_file {} is not readable", self.password_file.display())
-    })?;
-    drop(file);
-    Ok(())
+    match &self.auth {
+      ResticAuth::PasswordFile(path) => {
+        File::open(path)
+          .with_context(|| format!("backup.password_file {} is not readable", path.display()))?;
+        Ok(())
+      }
+      ResticAuth::InsecureNoPassword => Ok(()),
+    }
   }
 }
 
 impl BackupConfig {
-  /// The settings a run needs, failing with the config key that is missing. `home` expands `$CHARLIEBOT_HOME` and `~`.
+  /// The settings a run needs, failing with the config key that is missing or conflicting. `home` expands `$CHARLIEBOT_HOME` and `~`.
   pub fn settings(&self, home: &Path) -> anyhow::Result<ResticSettings> {
     let repository = self
       .repository
@@ -61,16 +78,17 @@ impl BackupConfig {
       .map(str::trim)
       .filter(|value| !value.is_empty())
       .ok_or_else(|| anyhow!("backup.repository is not set"))?;
-    let password_file = self
-      .password_file
-      .as_deref()
-      .map(str::trim)
-      .filter(|value| !value.is_empty())
-      .ok_or_else(|| anyhow!("backup.password_file is not set"))?;
-    Ok(ResticSettings {
-      repository: expand(repository, home),
-      password_file: PathBuf::from(expand(password_file, home)),
-    })
+    let password_file =
+      self.password_file.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let auth = match (password_file, self.insecure_no_password) {
+      (Some(path), false) => ResticAuth::PasswordFile(PathBuf::from(expand(path, home))),
+      (None, true) => ResticAuth::InsecureNoPassword,
+      (None, false) => bail!("backup.password_file is not set"),
+      (Some(_), true) => {
+        bail!("backup.password_file and backup.insecure_no_password cannot both be set")
+      }
+    };
+    Ok(ResticSettings { repository: expand(repository, home), auth })
   }
 }
 

@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_cron::backup::RETENTION_ARGS;
-use charliebot_cron::backup::config::ResticSettings;
+use charliebot_cron::backup::config::{ResticAuth, ResticSettings};
 use charliebot_cron::backup::restic_program;
 use charliebot_services::usage::{RecordKind, UsageRecord};
 use charliebot_usage_page::ledger::UsageLedger;
@@ -32,10 +32,17 @@ impl Fixture {
     let root = tempfile::tempdir().unwrap();
     let key = root.path().join("key");
     fs::write(&key, "synthetic-backup-password\n").unwrap();
-    let settings = ResticSettings {
-      repository: root.path().join("repo").display().to_string(),
-      password_file: key,
-    };
+    Fixture::init(root, ResticAuth::PasswordFile(key))
+  }
+
+  /// A repository whose password is empty.
+  fn without_password() -> Fixture {
+    Fixture::init(tempfile::tempdir().unwrap(), ResticAuth::InsecureNoPassword)
+  }
+
+  fn init(root: TempDir, auth: ResticAuth) -> Fixture {
+    let settings =
+      ResticSettings { repository: root.path().join("repo").display().to_string(), auth };
     let status = restic_command(&settings).arg("init").status().unwrap();
     assert!(status.success(), "the local repository initializes");
     Fixture { root, settings }
@@ -107,11 +114,11 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
 /// A restic command against the fixture's repository.
 fn restic_command(settings: &ResticSettings) -> Command {
   let mut command = Command::new(restic_program().expect("restic is on PATH"));
-  command
-    .arg("--repo")
-    .arg(&settings.repository)
-    .arg("--password-file")
-    .arg(&settings.password_file);
+  command.arg("--repo").arg(&settings.repository);
+  match &settings.auth {
+    ResticAuth::PasswordFile(path) => command.arg("--password-file").arg(path),
+    ResticAuth::InsecureNoPassword => command.arg("--insecure-no-password"),
+  };
   command
 }
 
@@ -237,6 +244,7 @@ fn backup_and_restore_round_trip() {
   fs::write(home.join("sessions/s1/metadata.json"), "{}\n").unwrap();
   fs::write(home.join("credentials.yaml"), "credentials:\n  access_key: secret\n").unwrap();
   fs::write(home.join("sessions/s1/threads/t1/meta.json"), "{}\n").unwrap();
+  write_secret_copies(&home);
 
   fixture.settings.backup(&home).expect("the snapshot is created");
 
@@ -251,10 +259,65 @@ fn backup_and_restore_round_trip() {
   assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
   assert_eq!(fs::read_to_string(target.join("sessions/s1/metadata.json")).unwrap(), "{}\n");
   assert!(!target.join("credentials.yaml").exists(), "the secrets file must not be in a snapshot");
+  assert_secret_copies_left_out(&target);
   assert!(
     !target.join("sessions/s1/threads").exists(),
     "a session's threads must not be in a snapshot"
   );
+}
+
+/// A rotated copy of the secrets file and a per-service secret file, beside a regular file that must be kept.
+fn write_secret_copies(home: &Path) {
+  fs::create_dir_all(home.join("credentials")).unwrap();
+  fs::write(home.join("credentials/service.key"), "secret\n").unwrap();
+  fs::write(home.join("credentials.yaml.bak"), "secret\n").unwrap();
+  fs::write(home.join("sessions/s1/notes.txt"), "kept\n").unwrap();
+}
+
+fn assert_secret_copies_left_out(target: &Path) {
+  assert!(!target.join("credentials").exists(), "secret files must not be in a snapshot");
+  assert!(!target.join("credentials.yaml.bak").exists(), "secret copies must not be in a snapshot");
+  assert_eq!(fs::read_to_string(target.join("sessions/s1/notes.txt")).unwrap(), "kept\n");
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_empty_password_repository_backs_up_prunes_and_restores() {
+  let fixture = Fixture::without_password();
+  let home = fixture.home();
+  fs::create_dir_all(home.join("sessions/s1")).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  fs::write(home.join("credentials.yaml"), "secret\n").unwrap();
+  write_secret_copies(&home);
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+  fixture.settings.forget().expect("the retention pass runs");
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("credentials.yaml").exists(), "the secrets file must not be in a snapshot");
+  assert_secret_copies_left_out(&target);
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_empty_password_against_a_protected_repository_writes_nothing() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  let settings = ResticSettings {
+    repository: fixture.settings.repository.clone(),
+    auth: ResticAuth::InsecureNoPassword,
+  };
+
+  let before = tree(fixture.root.path());
+  let error = settings.backup(&home).expect_err("the repository has a password");
+
+  assert!(error.to_string().contains("restic exit"), "{error:#}");
+  assert_eq!(tree(fixture.root.path()), before, "a failed preflight must write nothing");
 }
 
 #[test]
@@ -401,7 +464,7 @@ fn restore_paths_refuses_bad_paths_before_opening_the_repository() {
   // The repository and password file do not exist: a refusal that names `--path` proves the check ran first.
   let settings = ResticSettings {
     repository: "/nonexistent/repo".to_string(),
-    password_file: PathBuf::from("/nonexistent/key"),
+    auth: ResticAuth::PasswordFile(PathBuf::from("/nonexistent/key")),
   };
   let home = Path::new("/synthetic/home");
   let target = Path::new("/synthetic/target");
@@ -434,7 +497,7 @@ fn an_unreachable_repository_fails_with_the_reason_and_writes_nothing() {
   fs::write(&key, "synthetic-backup-password\n").unwrap();
   let settings = ResticSettings {
     repository: root.path().join("absent/repo").display().to_string(),
-    password_file: key,
+    auth: ResticAuth::PasswordFile(key),
   };
 
   let before = tree(root.path());
@@ -458,7 +521,7 @@ fn a_missing_password_file_fails_with_the_reason_and_writes_nothing() {
   fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
   let settings = ResticSettings {
     repository: fixture.settings.repository.clone(),
-    password_file: fixture.root.path().join("absent.key"),
+    auth: ResticAuth::PasswordFile(fixture.root.path().join("absent.key")),
   };
 
   let before = tree(fixture.root.path());

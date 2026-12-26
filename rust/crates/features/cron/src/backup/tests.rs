@@ -6,7 +6,7 @@ use std::sync::Arc;
 use charliebot_core::config::SectionValue;
 use serde_yaml::Value;
 
-use crate::backup::config::{BackupConfig, NAME, ResticSettings, section};
+use crate::backup::config::{BackupConfig, NAME, ResticAuth, ResticSettings, section};
 use crate::backup::{SelectedPath, exclude_patterns};
 
 fn parse(yaml: &str) -> BackupConfig {
@@ -23,13 +23,20 @@ fn a_missing_repository_or_password_file_fails_with_its_key() {
     "backup.repository is not set"
   );
 
-  let no_password = BackupConfig { repository: Some("dir:/repo".to_string()), password_file: None };
-  assert_eq!(
-    no_password.settings(home).unwrap_err().to_string(),
-    "backup.password_file is not set"
-  );
+  for yaml in [
+    "repository: dir:/repo\n",
+    "repository: dir:/repo\ninsecure_no_password: false\n",
+    "repository: dir:/repo\npassword_file: ' '\n",
+  ] {
+    assert_eq!(
+      parse(yaml).settings(home).unwrap_err().to_string(),
+      "backup.password_file is not set",
+      "{yaml}"
+    );
+  }
 
-  let no_repository = BackupConfig { repository: None, password_file: Some("/key".to_string()) };
+  let no_repository =
+    BackupConfig { password_file: Some("/key".to_string()), ..BackupConfig::default() };
   assert_eq!(no_repository.settings(home).unwrap_err().to_string(), "backup.repository is not set");
 }
 
@@ -46,14 +53,30 @@ password_file: $CHARLIEBOT_HOME/secrets/backup-restic.key
     configured.settings(home).unwrap(),
     ResticSettings {
       repository: "sftp:backup-host:/synthetic/repository".to_string(),
-      password_file: PathBuf::from("/synthetic/home/secrets/backup-restic.key"),
+      auth: ResticAuth::PasswordFile(PathBuf::from("/synthetic/home/secrets/backup-restic.key")),
     }
   );
 
   let tilde = parse("repository: dir:/repo\npassword_file: ~/keys/restic\n");
-  let password_file = tilde.settings(home).unwrap().password_file;
+  let ResticAuth::PasswordFile(password_file) = tilde.settings(home).unwrap().auth else {
+    panic!("a password file is configured");
+  };
   assert!(password_file.is_absolute(), "{} is not absolute", password_file.display());
   assert!(password_file.ends_with("keys/restic"), "{} did not expand ~", password_file.display());
+}
+
+#[test]
+fn an_empty_password_is_an_explicit_choice_that_excludes_a_password_file() {
+  let home = Path::new("/synthetic/home");
+  let empty = parse("repository: dir:/repo\ninsecure_no_password: true\n");
+  assert_eq!(empty.settings(home).unwrap().auth, ResticAuth::InsecureNoPassword);
+
+  let both = parse("repository: dir:/repo\npassword_file: /key\ninsecure_no_password: true\n");
+  let error = both.settings(home).unwrap_err().to_string();
+  assert!(
+    error.contains("backup.password_file") && error.contains("backup.insecure_no_password"),
+    "{error}"
+  );
 }
 
 #[test]
@@ -62,6 +85,10 @@ fn the_section_dumps_its_configured_values() {
   let dumped = (section().dump)(&value).expect("the section dumps");
   assert_eq!(dumped["repository"], serde_json::json!("dir:/repo"));
   assert_eq!(dumped["password_file"], serde_json::json!("/key"));
+  assert!(dumped.get("insecure_no_password").is_none());
+  let value: SectionValue = Arc::new(parse("repository: dir:/repo\ninsecure_no_password: true\n"));
+  let dumped = (section().dump)(&value).expect("the section dumps");
+  assert_eq!(dumped["insecure_no_password"], serde_json::json!(true));
   assert_eq!(NAME, "backup");
 }
 
@@ -98,6 +125,8 @@ fn exclusions_name_every_path_the_snapshot_leaves_out() {
       "/synthetic/home/state/**/.git".to_string(),
       ".claude".to_string(),
       "credentials.yaml".to_string(),
+      "credentials.yaml.*".to_string(),
+      "/synthetic/home/credentials".to_string(),
       "__pycache__".to_string(),
       "*.pyc".to_string(),
       "/synthetic/home/sessions/*/threads".to_string(),

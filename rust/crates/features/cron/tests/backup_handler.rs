@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::CONFIG_FILENAME;
-use charliebot_cron::backup::config::ResticSettings;
+use charliebot_cron::backup::config::{ResticAuth, ResticSettings};
 use charliebot_services::test_home;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use futures_util::future::BoxFuture;
@@ -71,27 +71,37 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
   fs::write(&key, "synthetic-backup-password\n").unwrap();
   let settings = ResticSettings {
     repository: root.path().join("repo").display().to_string(),
-    password_file: key,
+    auth: ResticAuth::PasswordFile(key.clone()),
   };
   let mut init = Command::new(charliebot_cron::backup::restic_program().unwrap());
-  init
-    .arg("--repo")
-    .arg(&settings.repository)
-    .arg("--password-file")
-    .arg(&settings.password_file)
-    .arg("init");
+  init.arg("--repo").arg(&settings.repository).arg("--password-file").arg(&key).arg("init");
   assert!(init.status().unwrap().success(), "the local repository initializes");
   write_backup_config(
     &home,
-    &format!(
-      "  repository: {}\n  password_file: {}",
-      settings.repository,
-      settings.password_file.display()
-    ),
+    &format!("  repository: {}\n  password_file: {}", settings.repository, key.display()),
   );
   let features = features_over(&home);
   let result = Runtime::new().unwrap().block_on(handler(Arc::clone(&features), Map::new()));
   assert!(!result.unwrap().contains(&settings.repository));
+  assert!(
+    DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),
+    "a successful run sends no DM"
+  );
+
+  // So does a run against an empty-password repository.
+  let open_repository = root.path().join("open-repo").display().to_string();
+  let mut init = Command::new(charliebot_cron::backup::restic_program().unwrap());
+  init.arg("--repo").arg(&open_repository).args(["--insecure-no-password", "init"]);
+  assert!(init.status().unwrap().success(), "the empty-password repository initializes");
+  write_backup_config(
+    &home,
+    &format!("  repository: {open_repository}\n  insecure_no_password: true"),
+  );
+  let open_features = features_over(&home);
+  Runtime::new()
+    .unwrap()
+    .block_on(handler(Arc::clone(&open_features), Map::new()))
+    .expect("the empty-password run succeeds");
   assert!(
     DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),
     "a successful run sends no DM"

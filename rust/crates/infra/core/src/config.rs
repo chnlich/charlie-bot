@@ -45,6 +45,8 @@ use crate::{paths, text_repr};
 
 pub const CONFIG_FILENAME: &str = "config.yaml";
 pub const CREDENTIALS_FILENAME: &str = "credentials.yaml";
+/// The profile home's directory of per-service secret files.
+pub const CREDENTIALS_DIR_NAME: &str = "credentials";
 /// The profile home's directory of session directories, one per session.
 pub const SESSIONS_DIR_NAME: &str = "sessions";
 /// The profile home's directory of configuration fragments, one YAML file per job or section.

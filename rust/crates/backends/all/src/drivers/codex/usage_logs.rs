@@ -18,7 +18,7 @@ use charliebot_services::usage::{
 use memchr::{memmem, memrchr};
 use serde_json::{Map, Value};
 
-use super::logins;
+use super::logins::{self, Login};
 use super::rollout::{self, SESSION_META, TURN_CONTEXT, token_count_payload, walk_files};
 use super::text::{count_or_zero, is_truthy, object_or_empty, text_of};
 use super::usage_fields;
@@ -39,7 +39,7 @@ const MARKERS: [&[u8]; 3] = [b"\"session_meta\"", b"\"turn_context\"", b"\"token
 pub struct CodexLogs {
   codex_home: PathBuf,
   /// The quota account of each login seen so far, so an account keeps its state while it stays in the config.
-  quota: Mutex<HashMap<logins::Login, Arc<dyn QuotaAccount>>>,
+  quota: Mutex<HashMap<Login, Arc<dyn QuotaAccount>>>,
 }
 
 impl CodexLogs {

@@ -151,9 +151,9 @@ pub(crate) struct BackendEntry {
   /// The model id the session asks the service for: `setup.model` for Gemini, `model` in the handshake for Muse, and
   /// the `?model=` query for openai_realtime.
   pub(crate) model: String,
-  /// The websocket URL the session connects to. Gemini gets `?key=<token>` appended to it. Muse gets the URL as
-  /// written and receives the token in its handshake. openai_realtime gets `?model=<model>` appended and the token
-  /// in its `Authorization` header.
+  /// The websocket URL the session connects to. Gemini gets the URL as written and the token in its
+  /// `x-goog-api-key` header. Muse gets the URL as written and receives the token in its handshake. openai_realtime
+  /// gets `?model=<model>` appended and the token in its `Authorization` header.
   pub(crate) endpoint: String,
   /// The `section.field` in `credentials.yaml` that holds the token the session sends. While that value is unset, the
   /// voice menu lists the backend as unavailable with the reason `needs section.field`.

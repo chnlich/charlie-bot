@@ -5,7 +5,7 @@ use base64::Engine;
 use charliebot_compat::ws_client::{
   self, Message, Options, Sender, Settings, WEBSOCKETS_16_DEFAULTS,
 };
-use charliebot_core::credentials::REDACTED;
+use charliebot_core::headers::X_GOOG_API_KEY;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_services::service_task::cancel_and_wait;
 use futures_util::future::BoxFuture;
@@ -42,7 +42,7 @@ impl Backend {
           .token
           .as_deref()
           .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
-        let url = format!("{}?key={token}", self.endpoint);
+        let headers = [(X_GOOG_API_KEY, token)];
         let options = Options {
           open_timeout: Some(GEMINI_OPEN_TIMEOUT),
           close_timeout: Some(WS_CLIENT_CLOSE_TIMEOUT),
@@ -52,12 +52,11 @@ impl Backend {
         };
         let settings = Settings::from_env();
         let connected = tokio::select! {
-          result = ws_client::connect(&url, &options, &settings) => result,
+          result = ws_client::connect_with_headers(&self.endpoint, &headers, &options, &settings) => result,
           _ = wait_cancelled(&mut cancelled) => return Ok(()),
         };
-        let (sender, receiver) = connected.map_err(|error| {
-          TranscriptionError::Failure(error.to_string().replace(token, REDACTED))
-        })?;
+        let (sender, receiver) =
+          connected.map_err(|error| TranscriptionError::Failure(error.to_string()))?;
         run_gemini(
           sender,
           receiver,
@@ -557,6 +556,8 @@ fn sorted_object_keys(value: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+  mod gemini_handshake;
+
   use super::*;
   use futures_util::{SinkExt, StreamExt};
   use std::sync::Mutex as StdMutex;

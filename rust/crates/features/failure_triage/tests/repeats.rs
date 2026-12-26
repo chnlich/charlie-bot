@@ -11,9 +11,10 @@ use charliebot_failure_triage::{
   Source, Verdict, collect, scan,
 };
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 struct Home {
-  root: tempfile::TempDir,
+  root: TempDir,
 }
 
 impl Home {

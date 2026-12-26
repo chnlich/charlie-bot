@@ -6,7 +6,7 @@ use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
-use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 use serde_json::Map;
 
@@ -135,8 +135,7 @@ async fn a_step_that_declares_a_stop_ends_the_chain_blocked() {
     .unwrap()
     .into_iter()
     .filter(|event| {
-      event.get("type").and_then(charliebot_store::CompactValue::as_str)
-        == Some(event_types::CHILD_REPORT)
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::CHILD_REPORT)
     })
     .map(|event| event.to_value())
     .collect::<Vec<_>>();

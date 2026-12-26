@@ -22,7 +22,9 @@ blocks of the plan template; each other genre has its template in `prompts/`.
 
 - Start stateless: an external store with concurrency control holds the state, and every copy reads it fresh. Any other state
   needs the user's approval and a stated reason; the plan names each piece.
-- Describe the end state first, then the way there. Look at industry and open-source solutions first.
+- Before a proposal, work out from first principles what the user needs and whether the thing is needed at all; building
+  nothing and removing what exists are candidates. When the user has named a method, ask the user about a doubt on the need.
+  Describe the end state first, then the way there. Look at industry and open-source solutions first.
 - Build the user's stated method in its simplest form, core first, on names, settings and interfaces that already exist. Each
   addition names the requirement it serves. A leaked credential that an outside party can reach is rotated at once.
 - The user's words, a matching taste row and an earlier answer each state the method. Only the user approves a departure from

@@ -26,6 +26,7 @@ On an understanding page, walk through the result from start to finish as each n
 every difficulty the table misses, including anyone who would see or use a result described as having no users.
 
 Check each premise of every proposed option and acceptance criterion:
+- the need itself holds: when nothing is built, the user loses something that can be named;
 - no existing path, or a lighter one, already serves its need;
 - the case it handles occurs in the current system;
 - no earlier user decision rejects it: the decisions of the line and the taste rows the page cites;

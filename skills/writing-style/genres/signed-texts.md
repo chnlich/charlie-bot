@@ -8,10 +8,15 @@ recommendation.
   question with the sentence that answers it, or `left out on purpose`.
 - Name in the drafting brief every place where the user meets the people concerned: chat, meeting notes, shared
   projects, pull requests. Draft only from events in which the user took part.
-- The user's impression of a person, or of their own work, is a fact that only the user has. On the first page, show
-  the events and, in the same message, ask for the user's main impression of each person or section. Beside each
-  proposed point, put what the user has already said about it.
-- Keep improvement feedback brief and constructive: state concrete ways to make future work and collaboration better.
+- The user's impression of a person, or of their own work, is a fact that only the user has. On the first page and beside
+  each draft, outside the text to submit, list each event that the text mentions or rests on, with its date and what the
+  user did in it. With the first page, in the same message, ask for the user's main impression of each person or section.
+  Beside each proposed point, put what the user has already said about it.
+- In a review of a person, a self-review included, each point states a general pattern in how the person works across
+  the period, and an event appears, as an example under its point, only where the form asks for one. Write the person's
+  name in place of "he", "she", "his" or "her".
+- Keep improvement feedback brief and constructive: state general ways to make future work and collaboration better,
+  without statistics.
 - When several numbers state the same result, write only the larger equivalent one: "512 GPUs", without the node count.
 - Write a form that is presented as anonymous as an anonymous text, also when the reader could guess the author. Leave
   out what only the user could have written, such as the user's own actions, two-person calls, and "our" before the

@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use axum::http::Uri;
+use charliebot_core::host_pressure::{Resource, recent_averages};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_store::request_probe::{self, RequestProbe};
 use charliebot_store::{StoreError, StoreResult};
@@ -118,29 +119,11 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     rows_memo_hit = probe.rows_memo_hit,
     listing_body_memo_hit = probe.listing_body_memo_hit,
     major_faults,
-    io_pressure = pressure("/proc/pressure/io"),
-    cpu_pressure = pressure("/proc/pressure/cpu"),
+    io_pressure = recent_averages(Resource::Io),
+    cpu_pressure = recent_averages(Resource::Cpu),
     "slow_request"
     }
   );
-}
-
-/// The 10-second averages of one pressure file, as `some=1.23 full=0.45`, or `unavailable` on a kernel without
-/// pressure accounting.
-fn pressure(path: &str) -> String {
-  let Ok(text) = std::fs::read_to_string(path) else {
-    return "unavailable".to_string();
-  };
-  text
-    .lines()
-    .filter_map(|line| {
-      let mut words = line.split_whitespace();
-      let kind = words.next()?;
-      let average = words.find_map(|word| word.strip_prefix("avg10="))?;
-      Some(format!("{kind}={average}"))
-    })
-    .collect::<Vec<_>>()
-    .join(" ")
 }
 
 #[cfg(test)]

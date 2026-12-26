@@ -1,6 +1,25 @@
-//! The host's accumulated pressure stalls, to tell how long a section ran on a contended host.
+//! The host's pressure stalls, to tell how contended the host was. This module is the one reader of the kernel's
+//! pressure files.
 
 use std::time::Duration;
+
+/// A resource whose stalls the kernel accounts.
+#[derive(Clone, Copy, Debug)]
+pub enum Resource {
+  Cpu,
+  Io,
+  Memory,
+}
+
+impl Resource {
+  fn pressure_file(self) -> &'static str {
+    match self {
+      Resource::Cpu => "/proc/pressure/cpu",
+      Resource::Io => "/proc/pressure/io",
+      Resource::Memory => "/proc/pressure/memory",
+    }
+  }
+}
 
 /// The time in which at least one task was stalled on each resource, since boot. None where the kernel has no
 /// pressure accounting.
@@ -14,9 +33,9 @@ pub struct HostStall {
 impl HostStall {
   pub fn now() -> Self {
     Self {
-      cpu: some_total("/proc/pressure/cpu"),
-      io: some_total("/proc/pressure/io"),
-      memory: some_total("/proc/pressure/memory"),
+      cpu: some_total(Resource::Cpu),
+      io: some_total(Resource::Io),
+      memory: some_total(Resource::Memory),
     }
   }
 
@@ -32,9 +51,27 @@ impl HostStall {
 }
 
 /// The `total=` microseconds of a pressure file's `some` line.
-fn some_total(path: &str) -> Option<Duration> {
-  let text = std::fs::read_to_string(path).ok()?;
+fn some_total(resource: Resource) -> Option<Duration> {
+  let text = std::fs::read_to_string(resource.pressure_file()).ok()?;
   let some = text.lines().find(|line| line.starts_with("some "))?;
   let total = some.split_whitespace().find_map(|word| word.strip_prefix("total="))?;
   total.parse().ok().map(Duration::from_micros)
+}
+
+/// The 10-second averages of one resource's pressure, as `some=1.23 full=0.45`, or `unavailable` on a kernel without
+/// pressure accounting.
+pub fn recent_averages(resource: Resource) -> String {
+  let Ok(text) = std::fs::read_to_string(resource.pressure_file()) else {
+    return "unavailable".to_string();
+  };
+  text
+    .lines()
+    .filter_map(|line| {
+      let mut words = line.split_whitespace();
+      let kind = words.next()?;
+      let average = words.find_map(|word| word.strip_prefix("avg10="))?;
+      Some(format!("{kind}={average}"))
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
 }

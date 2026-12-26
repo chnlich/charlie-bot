@@ -894,6 +894,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_compat::feishu_hosts::FEISHU_DOMAINS` or `is_feishu_host`.",
   },
   OwnerRow {
+    name: "session/update",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::acp::session_update`.",
+  },
+  OwnerRow {
+    name: "params/update",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::acp::session_update`.",
+  },
+  OwnerRow {
     name: "GIT_CEILING_DIRECTORIES",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::agent_environment::confine_git_to_home`.",

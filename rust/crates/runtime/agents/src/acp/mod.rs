@@ -11,6 +11,15 @@ mod sentence;
 
 use serde_json::Value;
 
+/// The `update` object of a `session/update` notification. None for any other message, and for a notification that
+/// carries no update.
+pub fn session_update(raw: &Value) -> Option<&Value> {
+  if raw.get("method").and_then(Value::as_str) != Some("session/update") {
+    return None;
+  }
+  raw.pointer("/params/update")
+}
+
 /// Whether an ACP session response contains a usable advertised model catalog.
 pub fn session_loaded_models(result: &Value) -> bool {
   result

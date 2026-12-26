@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Context;
+use charliebot_agents::acp::session_update;
 use charliebot_services::acp_usage::{InferenceUpdates, Usage, response_id};
 use charliebot_store::run_logs::{self as run_log_files, RunLogKind};
 use serde_json::Value;
@@ -24,8 +25,7 @@ fn counts(objects: &[Value], per_inference: bool) -> Option<Counts> {
     }
     if per_inference {
       // The prompt response repeats the last inference and may be missing on interruption.
-      if raw.get("method").and_then(Value::as_str) == Some("session/update")
-        && let Some(update) = raw.pointer("/params/update")
+      if let Some(update) = session_update(raw)
         && let Some(mut delta) = updates.observe(update)
       {
         delta.input -= delta.cache_read;

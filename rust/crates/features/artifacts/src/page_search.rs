@@ -30,7 +30,7 @@ use charliebot_html::heading_text;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_store::Store;
-use charliebot_store::layout::metadata_path;
+use charliebot_store::layout::{artifacts_dir, metadata_path};
 use charliebot_store::metadata::read_metadata;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
@@ -44,7 +44,6 @@ const ROW_LIMIT: usize = 30;
 const SCAN_THREADS: usize = 16;
 /// Few readers: the read-ahead runs while the server serves.
 const READ_AHEAD_THREADS: usize = 4;
-const ARTIFACTS_DIR: &str = "artifacts";
 const HEAD_BLOCK: u64 = 16 * 1024;
 
 /// One row of the answer.
@@ -189,7 +188,7 @@ impl PageSearch {
     let sessions = store.artifact_page_sessions().map_err(io::Error::other)?;
     in_parallel(&sessions, threads, |session| {
       let mut pages = Vec::new();
-      let root = sessions_dir.join(&**session).join(ARTIFACTS_DIR);
+      let root = artifacts_dir(&sessions_dir.join(&**session));
       collect(session, &root, &root, &mut pages)?;
       Ok(pages)
     })

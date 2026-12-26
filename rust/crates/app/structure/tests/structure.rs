@@ -7,8 +7,8 @@
 //!
 //! The rules live beside the data each check reads. `group_of_dir` and `allowed_groups` hold the group mapping and
 //! the directions. `RUNTIME_LAYERS` holds the layer order. `module_outgoing` holds the module-graph edges.
-//! `OWNER_TABLE` and `SPELLING_CLASSES` hold the owned names and name classes. `FORMAT_TABLE` holds the file-kind
-//! writers. `POOL_MEMBER_RAW_RECORDS` and `POOL_MEMBER_FILTERS` hold the unfiltered session-record calls and the
+//! `OWNER_TABLE`, `PATH_ARGUMENT_OWNER_TABLE` and `SPELLING_CLASSES` hold the owned names and name classes.
+//! `FORMAT_TABLE` holds the file-kind writers. `POOL_MEMBER_RAW_RECORDS` and `POOL_MEMBER_FILTERS` hold the unfiltered session-record calls and the
 //! display filters. `UI_TEXT_EXEMPTIONS` lists the files whose Han, kana or Hangul letters a model or a user reads.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -2140,6 +2140,14 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
 ];
 
+/// Plain path part names that other literals also spell, as a feature id or an asset path segment. Only the whole
+/// argument of a path call (`join`, `Path::new`, `PathBuf::from`) names the directory, so only that fails.
+const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
+  name: "artifacts",
+  owner: "runtime/store",
+  hint: "Use `charliebot_store::layout::artifacts_dir` or `ARTIFACTS_DIR_NAME`.",
+}];
+
 /// Plain names that only an exact literal match catches. The path matcher reads a plain word as a path segment, so a
 /// config key or a reply field with no separator would slip past it. These must match an exact string literal outside
 /// their owner, so a raw field name cannot return unnoticed.
@@ -3084,6 +3092,7 @@ fn owner_failures(
   let phrases = production_sites(workspace, |value| value.contains(char::is_whitespace));
   let mut failures = owner_row_failures(&sites, rows, spells);
   failures.extend(owner_row_failures(&sites, EXACT_LITERAL_OWNER_TABLE, matches_exact_literal));
+  failures.extend(owner_row_failures(&sites, PATH_ARGUMENT_OWNER_TABLE, matches_path_argument));
   failures.extend(owner_row_failures(&phrases, PHRASE_OWNER_TABLE, matches_exact_literal));
   for class in classes {
     let mut by_name: BTreeMap<String, Vec<&Site>> = BTreeMap::new();
@@ -3129,6 +3138,10 @@ fn owner_row_failures(
     }
   }
   failures
+}
+
+fn matches_path_argument(site: &Site, name: &str) -> bool {
+  site.path_arg && site.value == name
 }
 
 fn matches_exact_literal(site: &Site, name: &str) -> bool {

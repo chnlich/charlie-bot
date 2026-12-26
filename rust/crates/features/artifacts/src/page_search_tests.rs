@@ -271,7 +271,7 @@ fn list_every_page(sessions_dir: &Path) -> Vec<Vec<Page>> {
   }
   in_parallel(&sessions, SCAN_THREADS, |session| {
     let mut pages = Vec::new();
-    let root = sessions_dir.join(&**session).join(ARTIFACTS_DIR);
+    let root = artifacts_dir(&sessions_dir.join(&**session));
     collect(session, &root, &root, &mut pages)?;
     Ok(pages)
   })

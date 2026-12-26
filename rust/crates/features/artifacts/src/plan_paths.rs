@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use charliebot_core::paths;
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 
 /// Whether a path exists. A missing path, or one whose parent is not a directory, is absent. Any other failure to
 /// stat the path is an error.
@@ -39,7 +40,7 @@ pub fn fallback_relative_path(session_dir: &Path, candidate: &Path) -> PathBuf {
       return parts[1..].iter().collect();
     }
   }
-  Path::new("artifacts").join(candidate.file_name().unwrap_or_default())
+  Path::new(ARTIFACTS_DIR_NAME).join(candidate.file_name().unwrap_or_default())
 }
 
 #[cfg(test)]

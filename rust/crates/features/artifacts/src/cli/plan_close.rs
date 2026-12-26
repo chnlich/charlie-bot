@@ -16,6 +16,7 @@ use charliebot_core::paths;
 use charliebot_core::posix_path;
 use charliebot_core::text_repr;
 use charliebot_html::dom::{descendants, element_text, find, parse_dom};
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 use charliebot_tasks::cold_read;
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
 use charliebot_tasks::plan_close_check;
@@ -208,7 +209,7 @@ fn artifact_bytes(sessions_dir: &Path, path: &Path) -> Option<Vec<u8>> {
   let file = fs::canonicalize(path).ok()?;
   let below_sessions = file.strip_prefix(paths::realpath(sessions_dir)).ok()?;
   let mut parts = below_sessions.components().skip(1);
-  if parts.next()?.as_os_str() != "artifacts" || !file.is_file() {
+  if parts.next()?.as_os_str() != ARTIFACTS_DIR_NAME || !file.is_file() {
     return None;
   }
   fs::read(&file).ok().filter(|bytes| !bytes.is_empty())

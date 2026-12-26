@@ -26,6 +26,7 @@ use charliebot_compat::file_urls::mount_url;
 use charliebot_core::event_types::MASTER_DONE;
 use charliebot_core::fsutil;
 use charliebot_store::encode_line;
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records;
 use serde_json::Value;
@@ -42,8 +43,6 @@ pub(crate) const CARD_SESSION_EVERY: usize = 200;
 /// The length in characters of the longest artifact file name in use: the live store's 5,860 `artifacts/*.html` names,
 /// measured on 2026-11-28, reach 63 characters. A card's title is its file name, so this is the longest title in use.
 pub(crate) const LONGEST_TITLE_CHARS: usize = 63;
-/// The directory of a session's artifact pages, beside its `data/` directory.
-pub(crate) const ARTIFACTS_DIR: &str = "artifacts";
 /// The words that the synthetic topic slugs repeat.
 pub(crate) const SLUG_WORDS: [&str; 10] = [
   "queue", "render", "timing", "review", "rollout", "batch", "sidebar", "retry", "digest", "replay",
@@ -90,7 +89,7 @@ pub(crate) fn add_to_node(node: &CardNode) -> Result<u64> {
   };
   let names = write_pages(node, cards, &mut rng)?;
   let links: Vec<String> =
-    names.iter().map(|name| mount_url(&node.linked.join(ARTIFACTS_DIR).join(name))).collect();
+    names.iter().map(|name| mount_url(&node.linked.join(ARTIFACTS_DIR_NAME).join(name))).collect();
   let rows = match node.profile {
     TaskProfile::Manager => manager_rows(&links, &stamp, &mut rng, node.language)?,
     TaskProfile::Worker => worker_rows(&links, &stamp, &mut rng, node.language),
@@ -132,7 +131,7 @@ fn insertion_point(text: &[u8], log: &Path) -> Result<Option<(usize, String)>> {
 /// Writes `cards` artifact pages into the node's artifact directory, and returns their file names. The first name holds
 /// `LONGEST_TITLE_CHARS` characters.
 fn write_pages(node: &CardNode, cards: usize, rng: &mut Rng) -> Result<Vec<String>> {
-  let dir = node.staged.join(ARTIFACTS_DIR);
+  let dir = node.staged.join(ARTIFACTS_DIR_NAME);
   fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
   let mut names = Vec::with_capacity(cards);
   for ordinal in 0..cards {
@@ -335,7 +334,7 @@ mod tests {
         "{profile:?}: a message takes its separator's stamp"
       );
 
-      let pages: Vec<String> = fs::read_dir(session_dir.join(ARTIFACTS_DIR))
+      let pages: Vec<String> = fs::read_dir(session_dir.join(ARTIFACTS_DIR_NAME))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();

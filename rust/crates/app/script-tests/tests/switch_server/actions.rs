@@ -20,12 +20,18 @@ esac
 exit 0
 "#;
 
-/// The node stub that fails the usage capture.
+/// The node stub that fails the usage capture. The common-page check opens /token-usage too, so only the call whose
+/// output is the action's own `token-usage.png` fails; the page check's `token-usage-<size>.png` captures pass.
 const NODE_FAILS_USAGE: &str = r#"#!/usr/bin/env bash
 case "$*" in
   *live-shot.mjs*)
-    echo "live-shot: /token-usage at 1920x955: the page raised an uncaught script error: boom" >&2
-    exit 1
+    case "${6:-}" in
+      */token-usage.png)
+        echo "live-shot: /token-usage at 1920x955: the page raised an uncaught script error: boom" >&2
+        exit 1
+        ;;
+      *) echo "live-shot: capture passed" ;;
+    esac
     ;;
   *chat-check.mjs*) echo "chat-check: the page shows the assistant answer: HELLO" ;;
 esac
@@ -57,6 +63,108 @@ const BOUNDS: [(&str, &str); 6] = [
 /// The real actions file, which the switch runs instead of the world's stand-in.
 fn real_actions() -> String {
   harness::repo_root().join("scripts/switch/ready-actions.sh").display().to_string()
+}
+
+/// A `date` stub that answers `date +%s` with the fixed epoch FAKE_EPOCH names and runs the real date for every
+/// other call, so the cron check's wall time is deterministic.
+const DATE_STUB: &str = r#"#!/usr/bin/env bash
+if [ "${1:-}" = "+%s" ]; then
+  printf '%s\n' "${FAKE_EPOCH:?FAKE_EPOCH is unset}"
+else
+  exec /usr/bin/date "$@"
+fi
+"#;
+
+/// `ready-actions.sh --only cron` against the stand-in server, with `date +%s` answered by `epoch` and `timezone`
+/// written into the home's config.yaml. The created task's fields are in the server directory's cron_tasks.log.
+fn cron_only(world: &World, timezone: &str, epoch: &str) -> Run {
+  world.sandbox.stub("date", DATE_STUB);
+  let config = fs::read_to_string(world.home.join("config.yaml")).expect("the config");
+  fs::write(world.home.join("config.yaml"), format!("{config}timezone: {timezone}\n"))
+    .expect("the config with a timezone");
+  let _server = world.start_fake_server(&[]);
+  let key_dir = world.root().join("cron-key");
+  fs::create_dir_all(&key_dir).expect("the key directory");
+  fs::write(key_dir.join("access-key"), format!("{ACCESS_KEY}\n")).expect("the key file");
+  let work = world.root().join("cron-work");
+  fs::create_dir_all(&work).expect("the work directory");
+  let mut env = world.env.clone();
+  env.insert("FAKE_EPOCH".to_string(), epoch.to_string());
+  env.insert("CHARLIEBOT_SWITCH_CRON_WAIT_S".to_string(), "10".to_string());
+  let actions = real_actions();
+  let mut command = harness::command("bash", &env);
+  command.arg(&actions).args([
+    "--base",
+    &format!("http://127.0.0.1:{}", world.port),
+    "--home",
+    &world.home.display().to_string(),
+    "--key-file",
+    &key_dir.join("access-key").display().to_string(),
+    "--backend",
+    "claude-opus",
+    "--only",
+    "cron",
+    "--work",
+    &work.display().to_string(),
+  ]);
+  harness::run(&mut command)
+}
+
+/// The one scheduled task the stand-in's cron route recorded, as its JSON object.
+fn created_cron_task(world: &World) -> Value {
+  let log = world.root().join("server").join("cron_tasks.log");
+  let text = fs::read_to_string(&log).expect("the cron tasks log");
+  let lines: Vec<&str> = text.lines().collect();
+  assert_eq!(lines.len(), 1, "one scheduled task: {text}");
+  serde_json::from_str(lines[0]).expect("the task JSON")
+}
+
+/// `record_voice_offer` against a port nothing listens on — the old server whose page does not answer — then
+/// `ready_actions --only voice` against the live stand-in. The offer goes unrecorded and the voice action uses
+/// whatever backend the new server offers. `voice_backend` is the stand-in's menu offer.
+fn voice_unrecorded(world: &World, voice_backend: &str) -> Run {
+  let server = world.start_fake_server(&[("voice_backend", json!(voice_backend))]);
+  let dead = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a dead port");
+  let dead_port = dead.local_addr().expect("the dead port").port();
+  drop(dead);
+  let key_dir = world.root().join("voice-key");
+  fs::create_dir_all(&key_dir).expect("the key directory");
+  fs::write(key_dir.join("access-key"), format!("{ACCESS_KEY}\n")).expect("the key file");
+  let work = world.root().join("voice-work");
+  fs::create_dir_all(&work).expect("the work directory");
+  let mut env = world.env.clone();
+  env.insert("CHARLIEBOT_SWITCH_VOICE_WAIT_S".to_string(), "10".to_string());
+  let script = r#"
+source "$1" rust "$2"
+REPO_ROOT="$3"
+HOME_DIR="$4"
+WORK="$5"
+ACTIONS_KEY_DIR="$6"
+CHECK_BACKEND="$7"
+READY_ACTIONS="$8"
+DEAD_PORT="${9}"
+LIVE_PORT="${10}"
+PORT=$DEAD_PORT
+record_voice_offer || exit 9
+PORT=$LIVE_PORT
+ready_actions --only voice
+"#;
+  let mut command = harness::command("bash", &env);
+  command
+    .args(["-c", script, "bash"])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(&world.clone)
+    .arg(&world.home)
+    .arg(&work)
+    .arg(&key_dir)
+    .arg("claude-opus")
+    .arg(real_actions())
+    .arg(dead_port.to_string())
+    .arg(world.port.to_string());
+  let run = harness::run(&mut command);
+  drop(server);
+  run
 }
 
 /// `post_ready_checks` with the real ready actions against a stand-in server that answers with `behavior`. The probe
@@ -281,4 +389,88 @@ fn test_the_switch_reports_switch_complete_when_all_five_actions_pass() {
     );
   }
   assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_back_run_runs_none_of_the_ready_actions() {
+  // A back run restores a release that already serves, so no action runs — the usage page included — and a failing
+  // action cannot end the run as a switch back that succeeded. The actions file records every call it gets.
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
+  let stub = world.root().join("actions-stub.sh");
+  let marker = world.root().join("actions-called");
+  harness::write_executable(&stub, "#!/usr/bin/env bash\necho \"$@\" >> \"$MARKER\"\nexit 0\n");
+  world.env.insert("CHARLIEBOT_SWITCH_READY_ACTIONS".to_string(), stub.display().to_string());
+  world.env.insert("MARKER".to_string(), marker.display().to_string());
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_sha = world.new_sha.clone();
+
+  let run = world.switch(&["rust", &new_sha]);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(!marker.exists(), "a back run ran the ready actions: {}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_unanswered_voice_offer_still_runs_the_voice_action() {
+  // The old server's page does not answer, so its offer goes unrecorded: the switch goes on, and the voice action
+  // uses whatever backend the new server offers.
+  let world = World::new();
+  let run = voice_unrecorded(&world, "gemini");
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("the old server's page did not answer"), "{}", run.describe());
+  assert!(run.stdout.contains("using the new server's voice backend gemini"), "{}", run.describe());
+  assert!(run.stdout.contains("action=voice verdict=pass"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_an_unanswered_voice_offer_skips_voice_when_the_new_server_offers_none() {
+  // The old server's offer went unrecorded and the new server offers no voice backend: the voice action is skipped
+  // with the reason, and the other actions are unaffected.
+  let world = World::new();
+  let run = voice_unrecorded(&world, "");
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains("skipped: the old server's offer went unrecorded"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("action=voice verdict=pass"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cron_task_names_the_instance_zone_and_computes_in_it() {
+  // The home's timezone is America/New_York while the host zone and the process TZ are not: the create request must
+  // name the instance's zone and the cron must be computed in it. 2026-06-15 19:30:30 UTC is 15:30:30 in New York,
+  // so the next minute's cron is "31 15 15 6 *" there — "31 19 15 6 *" in UTC, "31 12 15 6 *" in Los Angeles.
+  let world = World::new();
+  let run = cron_only(&world, "America/New_York", "1781551830");
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("action=cron verdict=pass"), "{}", run.describe());
+  let task = created_cron_task(&world);
+  assert_eq!(task["timezone"], json!("America/New_York"), "{task}");
+  assert_eq!(task["cron"], json!("31 15 15 6 *"), "{task}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cron_task_in_the_last_seconds_of_a_minute_names_the_minute_after_next() {
+  // 2026-06-15 19:30:50 UTC leaves 10 s in the minute: a task for the next minute could miss it and wait a year, so
+  // the cron names the minute after the next — "32 19 15 6 *" in UTC, where "+1 minute" alone would give "31 19".
+  let world = World::new();
+  let run = cron_only(&world, "UTC", "1781551850");
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("action=cron verdict=pass"), "{}", run.describe());
+  let task = created_cron_task(&world);
+  assert_eq!(task["timezone"], json!("UTC"), "{task}");
+  assert_eq!(task["cron"], json!("32 19 15 6 *"), "{task}");
 }

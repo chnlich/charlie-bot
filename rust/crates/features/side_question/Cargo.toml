@@ -22,6 +22,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+charliebot-backends.workspace = true
 charliebot-tasks = { workspace = true, features = ["test-fixtures"] }
 tempfile.workspace = true
+time.workspace = true
 tower.workspace = true

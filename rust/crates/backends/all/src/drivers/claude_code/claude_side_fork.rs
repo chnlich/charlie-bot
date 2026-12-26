@@ -6,21 +6,22 @@ use std::collections::HashMap;
 use anyhow::{Context, bail};
 use charliebot_agents::agent_environment;
 use charliebot_core::accounts::ClaudeAccount;
-use charliebot_core::config::BackendOption;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::IS_ERROR;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use charliebot_core::list_price::{self, TokenCounts};
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_services::backend::{
-  SideAnswer, SideCommand, SideFork, SideForkRequest, SideRefusal, SideUsage,
+  RecordedRequest, SideAnswer, SideCommand, SideFork, SideForkRequest, SideRefusal, SideUsage,
 };
 use charliebot_services::usage::cache_write_1h_split;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunKind;
 use serde_json::{Map, Value, json};
 
 use super::claude_idle_run::{self, IdleProcessIdentity};
-use super::{claude_accounts, claude_compaction, login_dirs, options};
+use super::{claude_accounts, claude_compaction, claude_recorded_request, login_dirs, options};
 
 /// The flags that make the resumed conversation a side fork: a new conversation id, and no transcript of its own.
 const FORK_FLAGS: [&str; 2] = ["--fork-session", "--no-session-persistence"];
@@ -36,7 +37,7 @@ impl SideFork for ClaudeSideFork {
     &self,
     request: SideForkRequest<'_>,
   ) -> anyhow::Result<Result<SideCommand, SideRefusal>> {
-    if claude_compaction::cache_expired(request.last_request_at, None) {
+    if self.cache_expired(request.last_request_at) {
       return Ok(Err(SideRefusal::CacheExpired));
     }
     // A login pool holds each conversation in one login's directory. A home without a pool uses the CLI's own.
@@ -80,6 +81,23 @@ impl SideFork for ClaudeSideFork {
 
   fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>> {
     options::account(&option.type_fields).map_err(anyhow::Error::msg)
+  }
+
+  fn recorded_request(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    native_id: &str,
+  ) -> anyhow::Result<Option<RecordedRequest>> {
+    // An option pins no login only in a home without a login list: it runs on the CLI's current one, which no file names.
+    match self.pinned_login(option)? {
+      Some(_) => claude_recorded_request::read(cfg, native_id),
+      None => Ok(None),
+    }
+  }
+
+  fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool {
+    claude_compaction::cache_expired(last_request_at, None)
   }
 
   fn answer(&self, stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {

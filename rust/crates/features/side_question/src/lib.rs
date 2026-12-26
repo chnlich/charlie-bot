@@ -5,6 +5,8 @@
 mod ask;
 mod entry;
 mod process;
+#[cfg(test)]
+mod restart_tests;
 
 #[cfg(test)]
 mod tests;

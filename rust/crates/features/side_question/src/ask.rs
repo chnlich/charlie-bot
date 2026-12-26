@@ -14,6 +14,7 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_services::backend::{SideAnswer, SideForkRequest, SideRefusal};
 use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_tasks::master_state::RequestIdentity;
 use charliebot_tasks::spawner_backends;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use http::StatusCode;
@@ -190,8 +191,22 @@ async fn ask(
   {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
   }
-  let Some(last) = tasks.queue.conversations.last_request(&meta.id) else {
-    return Ok(Outcome::Refused(Refusal::Unverified));
+  let mut last_request_at = tasks.queue.last_request_at(&meta.id, meta)?;
+  let last = match tasks.queue.conversations.last_request(&meta.id) {
+    Some(last) => last,
+    // A restart empties the queue's record, so the backend's files answer for it.
+    None => {
+      // The session log's time is never older than the last request, so an expiry it shows holds for any login.
+      if !conversation.running && fork.cache_expired(last_request_at) {
+        return Ok(Outcome::Refused(Refusal::CacheExpired));
+      }
+      let Some(recorded) = fork.recorded_request(&cfg, &option, &native_id)? else {
+        return Ok(Outcome::Refused(Refusal::Unverified));
+      };
+      // The log also times a run that made no request; the recorded time is the request's own.
+      last_request_at = Some(recorded.at);
+      RequestIdentity { account_label: Some(recorded.account_label), model: recorded.model }
+    }
   };
   if last.model != option.model || last.account_label != conversation.account_label {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
@@ -205,7 +220,7 @@ async fn ask(
     session_id: &meta.id,
     native_id: &native_id,
     base_env: &base_env,
-    last_request_at: tasks.queue.last_request_at(&meta.id, meta)?,
+    last_request_at,
   })? {
     Ok(command) => command,
     Err(refusal) => return Ok(Outcome::Refused(refusal.into())),

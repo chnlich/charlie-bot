@@ -1,4 +1,5 @@
-//! The route over a temporary home, with a backend whose side fork is a shell script.
+//! The route over a temporary home, with a backend whose side fork is a shell script. `restart_tests` covers what the
+//! route reads from disk after a restart, over the Claude backend.
 
 use std::cell::RefCell;
 use std::fs;
@@ -11,11 +12,11 @@ use axum::body::{Body, to_bytes};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
-  LaunchArgs, ResumeStyle, ReviewImageReads, SideAnswer, SideCommand, SideFork, SideForkRequest,
-  SideRefusal, SideUsage,
+  LaunchArgs, RecordedRequest, ResumeStyle, ReviewImageReads, SideAnswer, SideCommand, SideFork,
+  SideForkRequest, SideRefusal, SideUsage,
 };
 use charliebot_services::{HookError, RuntimeHooks, test_home};
-use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_tasks::master_state::{LiveConversation, RequestIdentity, RunTracking};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
@@ -48,6 +49,19 @@ impl SideFork for Fake {
 
   fn pinned_login(&self, _option: &BackendOption) -> anyhow::Result<Option<String>> {
     Ok(None)
+  }
+
+  fn recorded_request(
+    &self,
+    _cfg: &CharlieBotConfig,
+    _option: &BackendOption,
+    _native_id: &str,
+  ) -> anyhow::Result<Option<RecordedRequest>> {
+    Ok(None)
+  }
+
+  fn cache_expired(&self, _last_request_at: Option<UtcDateTime>) -> bool {
+    false
   }
 
   fn answer(&self, stdout: &str, _model: &str) -> anyhow::Result<SideAnswer> {
@@ -199,19 +213,6 @@ async fn each_refusal_names_its_reason_and_starts_no_process() {
     assert_eq!((status, body["reason"].as_str()), (StatusCode::CONFLICT, Some(reason)), "{body}");
     assert!(!home.marker().exists(), "{reason} started a process");
   }
-}
-
-#[tokio::test]
-async fn a_restart_cannot_prove_which_login_made_the_last_request() {
-  let mut home = Home::new();
-  home.session(TaskProfile::Manager, "forkable", Some("native"));
-  home.run_script("echo answer");
-  home.tasks = task_runtime_over(Arc::clone(&home.tasks.features));
-
-  let (status, body) = home.ask().await;
-  assert_eq!(status, StatusCode::CONFLICT);
-  assert_eq!(body["reason"], "request_unverified");
-  assert!(!home.marker().exists());
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ use charliebot_store::{Store, StoreResult};
 use nix::time::{ClockId, clock_gettime};
 use serde_json::{Map, Value, json};
 
-use crate::probe_flight;
+use crate::probe_flight::{self, FlightTiming};
 
 /// One `tracing` event carrying the slowest-row probe fields of a `RequestProbe`, between the `head`
 /// arguments (target and level) and the `tail` fields and message.
@@ -65,7 +65,7 @@ pub(crate) struct RowProbe {
   /// CPU time the calling thread used over the same window.
   pub(crate) cpu: Duration,
   /// How the call ended in the probe flight.
-  pub(crate) flight: probe_flight::FlightTiming,
+  pub(crate) flight: FlightTiming,
   /// The history bytes the probing thread read over the same window.
   pub(crate) history_bytes: u64,
   /// Each probe step's wall time; `None` when this thread ran no probe.

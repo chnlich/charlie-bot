@@ -8,6 +8,7 @@ use charliebot_core::timefmt::duration_millis;
 use charliebot_store::request_probe::{self, RequestProbe};
 use charliebot_store::{StoreError, StoreResult};
 use nix::sys::resource::{UsageWho, getrusage};
+use tracing::Level;
 
 use crate::route_support::query_pairs;
 
@@ -69,7 +70,7 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
     part(Some(verdict.saturating_sub(records.unwrap_or_default() + history.unwrap_or_default())));
   let page_rest = probe.page_compute.map(|compute| compute.saturating_sub(verdict));
   crate::event_with_sidebar_probe!(
-    {target: "charliebot_session_api", tracing::Level::WARN,
+    {target: "charliebot_session_api", Level::WARN,
     path = uri.path(),
     query,
     total_ms = duration_millis(total),

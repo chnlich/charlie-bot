@@ -1,60 +1,176 @@
-use super::local_copy::{SourceCheckError, git, local_source};
+use super::local_copy::{SourceCheckError, git, local_source, output_text};
 use crate::task_spec_headings::is_heading;
+use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
 use charliebot_core::paths;
+use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 fn refused(entry: &str) -> SourceCheckError {
   SourceCheckError::Refused(format!("missing or unclear task spec path: {entry}"))
 }
 
-fn exists(entry: &str, repo: Option<&Path>) -> Result<bool, SourceCheckError> {
-  if entry.starts_with('/') {
-    return Ok(Path::new(entry).exists());
+fn mismatch(entry: &str, base: &str) -> SourceCheckError {
+  SourceCheckError::Refused(format!(
+    "task spec source {entry} differs from or is missing on {base}. Push it and use \
+    <branch>:<path>, or copy it outside the repository and name that copy."
+  ))
+}
+
+/// The remote reads one source list makes, each branch once: the task base's reference and the
+/// tracking ref of every `<branch>:<path>` entry. The worker refreshes its tracking ref before
+/// checkout, so the cached tracking ref can already be stale when the author delegates; the
+/// fetch brings `refs/remotes/origin/<branch>` to origin's tip before the check reads it.
+#[derive(Default)]
+pub(super) struct Refs {
+  base: Option<String>,
+  held: HashMap<String, bool>,
+}
+
+impl Refs {
+  /// The reference a repo-relative entry reads: the task base's, resolved once per source list.
+  fn base(&mut self, repo: &Path, base: &str) -> Result<String, SourceCheckError> {
+    if let Some(reference) = &self.base {
+      return Ok(reference.clone());
+    }
+    let base = base.trim();
+    let reference = if crate::git::is_full_sha(base) {
+      base.to_owned()
+    } else {
+      let explicit = strip_remote_ref(base);
+      let branch = explicit.unwrap_or(base);
+      if self.origin_holds(repo, branch)? {
+        crate::git::origin_tracking_ref(branch)
+      } else if explicit.is_some() {
+        return Err(SourceCheckError::Refused(format!("missing base branch {base}")));
+      } else {
+        heads_ref(branch)
+      }
+    };
+    self.base = Some(reference.clone());
+    Ok(reference)
   }
-  let Some(repo) = repo else { return Ok(false) };
-  let (branch, path) = match entry.split_once(':') {
-    Some((branch, path)) => (Some(branch), path),
-    None => (None, entry),
-  };
-  if path.is_empty()
-    || Path::new(path).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-  {
+
+  /// The tracking ref a `<branch>:<path>` entry reads, its branch fetched first so a branch
+  /// pushed a moment ago passes.
+  fn branch(&mut self, repo: &Path, branch: &str) -> Result<String, SourceCheckError> {
+    let branch = strip_remote_ref(branch).unwrap_or(branch);
+    if !self.origin_holds(repo, branch)?
+      && git(repo, &["config", "--get", &remote_url_key()])?.status.success()
+    {
+      return Err(SourceCheckError::Refused(format!("missing source branch origin/{branch}")));
+    }
+    Ok(crate::git::origin_tracking_ref(branch))
+  }
+
+  /// Whether origin holds `refs/heads/<branch>`, fetching its tracking ref to origin's tip
+  /// first. Probed once per branch per source list.
+  fn origin_holds(&mut self, repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
+    if let Some(&held) = self.held.get(branch) {
+      return Ok(held);
+    }
+    let held = fetch_branch(repo, branch)?;
+    self.held.insert(branch.to_owned(), held);
+    Ok(held)
+  }
+}
+
+/// `git ls-remote origin refs/heads/<branch>` then, when origin lists it,
+/// `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`: the tracking ref reads
+/// origin's tip, not a possibly stale cache. `Ok(true)` says origin holds the branch;
+/// `Ok(false)` says no origin is configured or origin lists no such branch, and the tracking
+/// ref keeps what the repository already had. A git failure is the command's error, never a
+/// refusal of the entry.
+fn fetch_branch(repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
+  let configured = git(repo, &["config", "--get", &remote_url_key()])?;
+  match configured.status.code() {
+    Some(0) => {}
+    Some(1) => return Ok(false),
+    _ => {
+      return Err(SourceCheckError::Failed(format!(
+        "read git origin: {}",
+        output_text(&configured.stderr)?
+      )));
+    }
+  }
+  let head = heads_ref(branch);
+  let listed = git(repo, &["ls-remote", REMOTE_NAME, &head])?;
+  if !listed.status.success() {
+    return Err(SourceCheckError::Failed(output_text(&listed.stderr)?.to_owned()));
+  }
+  if crate::git::ls_remote_ref_sha(output_text(&listed.stdout)?, &head).is_none() {
     return Ok(false);
   }
-  if let Some(branch) = branch {
-    let reference = format!("refs/remotes/origin/{branch}");
-    return Ok(
-      git(repo, &["check-ref-format", &reference])?.status.success()
-        && git(repo, &["cat-file", "-e", &format!("{reference}:{path}")])?.status.success(),
-    );
+  let refspec = format!("+{head}:{}", crate::git::origin_tracking_ref(branch));
+  let fetched = git(repo, &["fetch", REMOTE_NAME, &refspec])?;
+  if !fetched.status.success() {
+    return Err(SourceCheckError::Failed(output_text(&fetched.stderr)?.to_owned()));
   }
-  Ok(
-    repo
-      .join(path)
-      .canonicalize()
-      .is_ok_and(|p| repo.canonicalize().is_ok_and(|root| p.starts_with(root))),
-  )
+  Ok(true)
+}
+
+fn base_label(base: &str, reference: &str) -> String {
+  if reference == heads_ref(base)
+    || crate::git::is_full_sha(base)
+    || strip_remote_ref(base).is_some()
+  {
+    base.to_owned()
+  } else {
+    charliebot_core::git::remote_ref(base)
+  }
 }
 
 pub(super) fn check_relative(
+  cache: &mut Refs,
   entry: &str,
-  repo: Option<&Path>,
+  repo: Option<(&Path, &str)>,
   allowed: &[&Path],
 ) -> Result<(), SourceCheckError> {
-  if entry.contains('$') || !exists(entry, repo)? {
+  let (repo, base) = repo.ok_or_else(|| refused(entry))?;
+  let (reference, path) = match entry.split_once(':') {
+    Some((branch, path)) => (cache.branch(repo, branch)?, path),
+    None => (cache.base(repo, base)?, entry),
+  };
+  if entry.contains('$')
+    || path.is_empty()
+    || Path::new(path).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    || (entry.contains(':') || reference.starts_with(charliebot_core::git::HEADS_REF_PREFIX))
+      && !git(repo, &["check-ref-format", &reference])?.status.success()
+  {
     return Err(refused(entry));
   }
-  let repo = repo.expect("relative sources require a repository");
-  let path = if entry.contains(':') { repo.to_owned() } else { repo.join(entry) };
-  if paths::tmpfs_outside(&path, allowed) {
+  let name = Path::new(path)
+    .components()
+    .filter_map(|c| match c {
+      Component::Normal(name) => name.to_str(),
+      _ => None,
+    })
+    .collect::<Vec<_>>()
+    .join("/");
+  if !git(repo, &["cat-file", "-e", &format!("{reference}:{name}")])?.status.success() {
+    return Err(if entry.contains(':') {
+      refused(entry)
+    } else {
+      mismatch(entry, &base_label(base, &reference))
+    });
+  }
+  if paths::tmpfs_outside(repo, allowed) {
     return Err(SourceCheckError::Refused(format!("task spec source {entry} is on tmpfs")));
   }
   Ok(())
 }
 
+fn strip_current_dir(mut path: &str) -> &str {
+  while let Some(rest) = path.strip_prefix("./") {
+    path = rest.trim_start_matches('/');
+  }
+  path
+}
+
 fn split_entry<'a>(
+  cache: &mut Refs,
   entry: &'a str,
-  repo: Option<&Path>,
+  repo: Option<(&Path, &str)>,
   output: bool,
 ) -> Result<(&'a str, &'a str), SourceCheckError> {
   if let Some(quoted) = entry.strip_prefix('`') {
@@ -67,13 +183,38 @@ fn split_entry<'a>(
     }
     return Ok((path, tail));
   }
-  if !entry.contains([' ', '(', '（']) || exists(entry, repo)? {
+  if !entry.contains([' ', '(', '（']) {
+    return Ok((entry, ""));
+  }
+  // Try every note boundary against one listing, even when a note has many words.
+  let listing = if let Some((repo, base)) = repo.filter(|_| !entry.starts_with('/')) {
+    let reference = match entry.split_once(':') {
+      Some((branch, _)) if !branch.contains([' ', '(', '（']) => cache.branch(repo, branch)?,
+      _ => cache.base(repo, base)?,
+    };
+    git(repo, &["ls-tree", "-rtz", "--name-only", &reference])?.stdout
+  } else {
+    Vec::new()
+  };
+  let exists = |candidate: &str| {
+    if candidate.starts_with('/') {
+      return Path::new(candidate).exists();
+    }
+    let path = candidate.split_once(':').map_or(candidate, |(_, path)| path);
+    // A tracked path never holds a `.` component, so a leading `./` of the entry is dropped
+    // before the listing compare.
+    let path = Path::new(strip_current_dir(path));
+    listing
+      .split(|&b| b == 0)
+      .any(|name| !name.is_empty() && Path::new(std::ffi::OsStr::from_bytes(name)) == path)
+  };
+  if exists(entry) {
     return Ok((entry, ""));
   }
   for (i, ch) in entry.char_indices().rev() {
     if ch == ' ' || ch == '(' && entry.ends_with(')') || ch == '（' && entry.ends_with('）') {
       let path = entry[..i].trim_end();
-      if !path.is_empty() && (exists(path, repo)? || output && !path.contains([' ', '(', '（'])) {
+      if !path.is_empty() && (exists(path) || output && !path.contains([' ', '(', '（'])) {
         return Ok((path, &entry[path.len()..]));
       }
     }
@@ -125,10 +266,11 @@ fn clear_note(path: &str, tail: &str, delimited: bool) -> bool {
 }
 
 /// Notes live outside both lists so the close reads only paths.
-pub fn normalize(
+pub(super) fn rewrite(
   spec: &str,
-  repo: Option<&Path>,
+  repo: Option<(&Path, &str)>,
   allowed: &[&Path],
+  cache: &mut Refs,
 ) -> Result<String, SourceCheckError> {
   let mut text = String::new();
   let mut notes = String::new();
@@ -167,7 +309,7 @@ pub fn normalize(
     } else {
       entry.to_owned()
     };
-    let (path, tail) = split_entry(&expanded, repo.filter(|_| sources), outputs)?;
+    let (path, tail) = split_entry(cache, &expanded, repo.filter(|_| sources), outputs)?;
     if path.contains(['$', '`'])
       || path == "(none)"
       || outputs && path != entry && !path.starts_with('/')
@@ -181,23 +323,34 @@ pub fn normalize(
     {
       return Err(refused(entry));
     }
-    let mut plain = path.to_owned();
+    let mut plain = if sources && path.contains(':') {
+      strip_remote_ref(path).unwrap_or(path).to_owned()
+    } else if sources {
+      // A leading `./` names the same tracked path; the spec keeps the plain form.
+      strip_current_dir(path).to_owned()
+    } else {
+      path.to_owned()
+    };
     if sources && path.starts_with('/') {
       let resolved = Path::new(path).canonicalize().map_err(|_| refused(entry))?;
       if paths::tmpfs_outside(Path::new(path), allowed) {
         return Err(SourceCheckError::Refused(format!("task spec source {entry} is on tmpfs")));
       }
-      if let Some(repo) = repo
-        && let Some((relative, _)) = local_source(&resolved, repo, &mut target)?
+      if let Some((repo, base)) = repo
+        && let Some((relative, root)) = local_source(&resolved, repo, &mut target)?
       {
         plain = relative.to_str().ok_or_else(|| refused(entry))?.to_owned();
         if plain.contains([':', '\n', '\r']) || plain.trim() != plain || plain == "(none)" {
           return Err(refused(entry));
         }
+        let reference = cache.base(repo, base)?;
+        if !super::content::matches_base(repo, &reference, &root, &plain)? {
+          return Err(mismatch(path, &base_label(base, &reference)));
+        }
       }
     }
     if sources && !plain.starts_with('/') {
-      check_relative(&plain, repo, allowed)?;
+      check_relative(cache, &plain, repo, allowed)?;
     }
     if plain == entry {
       text.push_str(raw);

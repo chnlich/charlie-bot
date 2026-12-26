@@ -5,11 +5,11 @@
 //! repository, and its review run has none to land on. Each check reads the spec's `## Source Files` section or its
 //! whole text, and each refusal names the form the spec should take.
 
+mod content;
 mod local_copy;
 mod normalize;
 pub use local_copy::SourceCheckError;
 use local_copy::{git, local_source, output_text};
-pub use normalize::normalize;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,18 @@ use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 
 use crate::task_spec_headings::{is_heading, is_next_heading};
+
+/// Normalize and check the resulting source list with one fetch per branch.
+pub fn normalize(
+  spec: &str,
+  repo: Option<(&Path, &str)>,
+  allowed: &[&Path],
+) -> Result<String, SourceCheckError> {
+  let mut cache = normalize::Refs::default();
+  let text = normalize::rewrite(spec, repo, allowed, &mut cache)?;
+  check_with_refs(&text, repo, allowed, &mut cache)?;
+  Ok(text)
+}
 
 /// The directory that locates a path: the path itself when it is a directory, else its nearest existing ancestor. An
 /// output the worker creates lies where its nearest existing directory lies.
@@ -32,8 +44,17 @@ fn location_dir(path: &Path) -> &Path {
 /// repository. A spec without that section names no source.
 pub fn check_source_files(
   spec: &str,
-  repo: Option<&Path>,
+  repo: Option<(&Path, &str)>,
   allowed: &[&Path],
+) -> Result<(), SourceCheckError> {
+  check_with_refs(spec, repo, allowed, &mut normalize::Refs::default())
+}
+
+fn check_with_refs(
+  spec: &str,
+  repo: Option<(&Path, &str)>,
+  allowed: &[&Path],
+  cache: &mut normalize::Refs,
 ) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
   let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {
@@ -47,14 +68,14 @@ pub fn check_source_files(
       continue;
     }
     if !Path::new(entry).is_absolute() {
-      normalize::check_relative(entry, repo, allowed)?;
+      normalize::check_relative(cache, entry, repo, allowed)?;
       continue;
     }
     let path = PathBuf::from(entry);
     let resolved = path
       .canonicalize()
       .map_err(|error| SourceCheckError::Failed(format!("resolve {}: {error}", path.display())))?;
-    if let Some(repo) = repo
+    if let Some((repo, _)) = repo
       && let Some((relative, root)) = local_source(&resolved, repo, &mut target)?
     {
       return Err(SourceCheckError::Refused(format!(

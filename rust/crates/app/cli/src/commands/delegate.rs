@@ -50,7 +50,7 @@ fn delegate_epilog() -> String {
 
   ## Goal - the aligned goal verbatim (`Intent First`); optional understanding-page path outside `## Source Files`.
   ## Source Files - optional (defaults to `- (none)`), verify requires files.
-  Use absolute paths, repo-relative paths (local copies become relative), or <branch>:<path> on origin.
+  Absolute, relative to origin/<base>, or <branch>:<path>. Local copies must match origin/<base>.
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   An implement with --repo whose path sections (Source Files, Required Behavior, Acceptance Tests, Reviewer
   Checklist) name a web change path names its demo: {demo_forms}. A web change path is a `web/` path outside
@@ -309,9 +309,9 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   check_task_spec_file_path(Path::new(task_spec_file), &home)?;
   let mut task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
-  task_spec =
-    delegate_sources::normalize(&task_spec, cli.repo.as_deref().map(Path::new), &[home.as_path()])
-      .map_err(source_check_exit)?;
+  let source_repo = cli.repo.as_deref().map(Path::new).zip(cli.base_branch.as_deref());
+  task_spec = delegate_sources::normalize(&task_spec, source_repo, &[home.as_path()])
+    .map_err(source_check_exit)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
   let profile = profile_config(&home)?;
   retired_branches::check_blocking(
@@ -357,12 +357,6 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     force_push_branch: cli.force_push_branch.clone(),
     ..TaskSpec::default()
   })?;
-  delegate_sources::check_source_files(
-    &task_spec,
-    cli.repo.as_deref().map(Path::new),
-    &[home.as_path()],
-  )
-  .map_err(source_check_exit)?;
   if cli.repo.is_none() && task_type_kind == StoreTaskType::Implement {
     delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
       .map_err(source_check_exit)?;

@@ -230,7 +230,7 @@ async fn git_remote(repo_path: &Path, args: &[&str], label: &str) -> (bool, Stri
 }
 
 /// The remote-tracking ref origin holds for a published branch.
-fn origin_tracking_ref(branch: &str) -> String {
+pub(crate) fn origin_tracking_ref(branch: &str) -> String {
   format!("refs/remotes/{}", remote_ref(branch))
 }
 
@@ -256,7 +256,7 @@ fn default_branch_from_ls_remote(
 }
 
 /// The SHA ls-remote reported for exactly *reference*, or `None` when it listed no such line.
-fn ls_remote_ref_sha(out: &str, reference: &str) -> Option<String> {
+pub(crate) fn ls_remote_ref_sha(out: &str, reference: &str) -> Option<String> {
   for line in out.lines() {
     let (sha, listed) = line.split_once('\t').unwrap_or((line, ""));
     if listed.trim() == reference && !sha.is_empty() {

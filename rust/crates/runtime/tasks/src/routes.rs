@@ -504,7 +504,7 @@ async fn run_delegation(
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
   let source_check = delegate_sources::check_source_files(
     &task_spec.goal,
-    request.repo_path.as_deref().map(std::path::Path::new),
+    request.repo_path.as_deref().map(std::path::Path::new).zip(request.base_branch.as_deref()),
     &[cfg.charliebot_home.as_path()],
   )
   .and_then(|()| {

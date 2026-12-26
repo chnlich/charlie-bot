@@ -230,6 +230,7 @@ mod tests {
   use std::fs;
 
   use charliebot_core::config::{CONFIG_FILENAME, ConfigSchema, load_config};
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
 
@@ -385,7 +386,7 @@ browser_logins:
 
   #[test]
   fn a_wrong_value_in_a_row_is_refused_with_its_full_key_path() {
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry.config_section(section()).expect("the section registers");
     let home = tempfile::tempdir().unwrap();
     let row = |name: &str, readback: &str| {

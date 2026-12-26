@@ -99,6 +99,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::HashSet;
   use std::sync::Mutex;
 
   use charliebot_services::usage::PANEL_EXPIRED;
@@ -149,7 +150,7 @@ mod tests {
     }
 
     let fetches = fetches.lock().unwrap();
-    let reached: std::collections::HashSet<_> = fetches.iter().map(|(label, _)| *label).collect();
+    let reached: HashSet<_> = fetches.iter().map(|(label, _)| *label).collect();
     assert_eq!(reached.len(), LABELS.len());
     for pair in fetches.windows(2) {
       assert!(pair[1].1 - pair[0].1 >= EXT_USAGE_ROUND_GAP, "{pair:?}");

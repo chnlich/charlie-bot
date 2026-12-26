@@ -17,6 +17,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_services::{Late, test_home};
 use charliebot_session_api::build_handles;
 use tempfile::TempDir;
+use time::OffsetDateTime;
 use tokio::time::Instant;
 use tower::ServiceExt;
 
@@ -1157,7 +1158,7 @@ async fn the_page_and_the_row_routes_claim_their_slashed_forms_for_the_redirect(
 async fn the_routes_state_each_claude_login_from_its_credentials_and_write_nothing() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let dir = tempfile::tempdir().expect("temporary directory exists");
-  let now = time::OffsetDateTime::now_utc().unix_timestamp();
+  let now = OffsetDateTime::now_utc().unix_timestamp();
   let token = |expires: i64| {
     format!(r#"{{"claudeAiOauth":{{"accessToken":"synthetic","expiresAt":{}}}}}"#, expires * 1000)
   };

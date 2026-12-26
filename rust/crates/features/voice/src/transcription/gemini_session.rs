@@ -9,7 +9,7 @@ use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::text_repr;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::watch;
+use tokio::sync::watch::Receiver;
 use tokio::time::Instant;
 
 use crate::audio::{AudioQueue, SAMPLE_RATE};
@@ -48,7 +48,7 @@ pub(super) struct GeminiSessionConfig {
 pub(super) async fn run_gemini_session<S: VoiceSocket + 'static>(
   socket: Arc<S>,
   audio: Arc<AudioQueue>,
-  cancelled: &mut watch::Receiver<bool>,
+  cancelled: &mut Receiver<bool>,
   events: UnboundedSender<TranscriptEvent>,
   config: GeminiSessionConfig,
 ) -> Result<(), TranscriptionError> {
@@ -195,7 +195,7 @@ pub(super) async fn run_gemini_session<S: VoiceSocket + 'static>(
 async fn gemini_send_audio<S: VoiceSocket + 'static>(
   socket: Arc<S>,
   audio: Arc<AudioQueue>,
-  mut cancelled: watch::Receiver<bool>,
+  mut cancelled: Receiver<bool>,
   pacing: AudioPacerConfig,
 ) -> Result<(), String> {
   send_json(socket.as_ref(), gemini_activity("activityStart")).await?;
@@ -277,6 +277,7 @@ mod tests {
   use tokio::sync::Mutex as AsyncMutex;
   use tokio::sync::mpsc;
   use tokio::sync::mpsc::UnboundedReceiver;
+  use tokio::sync::watch::{self, Sender};
   use tokio::task::JoinHandle;
 
   struct FakeGemini {
@@ -284,7 +285,7 @@ mod tests {
     replies: UnboundedSender<Result<Message, ws_client::Error>>,
     events: UnboundedReceiver<TranscriptEvent>,
     session: JoinHandle<Result<(), TranscriptionError>>,
-    _cancel: watch::Sender<bool>,
+    _cancel: Sender<bool>,
   }
 
   impl FakeGemini {

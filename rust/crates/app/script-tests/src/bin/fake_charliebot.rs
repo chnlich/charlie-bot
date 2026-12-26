@@ -19,6 +19,13 @@ fn main() {
     }
     Some("config") => config(&args[1..]),
     Some("slack") => slack(&args[1..]),
+    // The pinned release e2fe661ea (tests/switch_server/cross_version.rs) needs this: its `scripts/live-capture.sh`
+    // reads the window sizes from the release's own binary, and stops there when no commit it moved across has a View
+    // line.
+    Some("screenshots") if args.len() == 2 && args[1] == "sizes" => {
+      println!("1920x955");
+      exit(0);
+    }
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {
       eprintln!("charliebot: unknown subcommand");

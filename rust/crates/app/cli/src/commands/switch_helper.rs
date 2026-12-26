@@ -19,6 +19,7 @@ mod ended_runs;
 mod home;
 mod listener_holder;
 mod live_runs;
+mod missing_settings;
 mod prewarm;
 mod prior_record;
 mod probe_backend;
@@ -61,6 +62,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "new-server-logs" => prior_record::new_server_logs(rest),
     "runs-missing" => live_runs::missing(rest),
     "cron-prompts" => cron_prompts::main(rest),
+    "missing-settings" => missing_settings::main(rest),
     "config-check" => switch_config::check(rest),
     "config-backup" => switch_config::backup(rest),
     "config-replace" => switch_config::replace(rest),

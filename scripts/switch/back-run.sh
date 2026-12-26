@@ -35,12 +35,14 @@ switch_back_run() {
     if [ "$rc" -ne 0 ]; then
       log "the previous release's switch exited $rc; see its check results above"
     fi
+    log_missing_settings
     log "switched back: rust $prev_sha serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
     exit 2
   fi
   if new_serving; then
     config_restore_new || back_failed "could not restore the new release's config after the back run refused"
     sync_skills
+    log_missing_settings
     log "SWITCH CHECK FAILED, NEW RELEASE KEEPS SERVING: $FAILURE; $WANT serves port $PORT$(skill_sync_summary)"
     exit 5
   fi

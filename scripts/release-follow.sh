@@ -92,6 +92,7 @@
 # first). 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable
 # work/log path; 5 a missing or off-main live release, persistent read failures, a busy host or voice hold of
 # 6 h, or an everything-else wait of 30 min.
+# It prints the switch's list of settings this host lacks (scripts/switch/missing-settings.sh).
 # The follower pauses no scheduled task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock.
 # The last output line says what happened, with the commit and the log path.
 #
@@ -518,6 +519,16 @@ host_refusal() {
   fi
 }
 
+# say_missing_settings: the settings this host lacks, as the switch logged them (scripts/switch/missing-settings.sh),
+# each line once.
+say_missing_settings() {
+  local line
+  [ -f "$SWITCH_LOG" ] || return 0
+  while IFS= read -r line; do
+    say "$line"
+  done < <(sed -n 's/^.* switch: \(missing settings: \)/\1/p' "$SWITCH_LOG" | awk '!seen[$0]++')
+}
+
 # switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held, 2 refused for a busy host, named in REFUSAL.
 switch_to() {
   local dir out="$WORK/switch.out" rc=0 before
@@ -528,6 +539,7 @@ switch_to() {
   in_checkout "$dir" "$SWITCH_TIMEOUT_S" scripts/switch-server.sh rust "$1" > "$out" 2>&1 || rc=$?
   cat "$out" >> "$FOLLOW_LOG"
   SWITCH_LOG=$(sed -n 's/^switch log: //p' "$out" | head -n 1)
+  say_missing_settings
   case "$rc" in
     0) ;;
     4 | 5 | 6)

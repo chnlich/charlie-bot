@@ -443,12 +443,18 @@ fn the_run_token_reaches_every_release_and_switch_for_the_programs_life() {
   assert!(world.switches().is_empty());
 
   world.set("run_kind", "manager_turn");
+  // The switch logs the settings the host lacks twice; the follower repeats each line once.
+  let listed = "2026-01-01 00:00:00.000 switch: missing settings: a.b: new\n";
+  world.set("settings_lines", &listed.repeat(2));
   let follower = world.start("manager", &[]);
   until("the first switch", || world.switches().len() == 1);
+  follower.says("release-follow: missing settings: a.b: new");
   world.land_green("fix(x): two", "rust/b.rs");
   until("the second switch", || world.switches().len() == 2);
   follower.terminate();
-  assert_eq!(follower.end().0, 0);
+  let said = follower.output_at_end();
+  // One line for each of the two switches.
+  assert_eq!(said.matches("missing settings: a.b: new").count(), 2, "{said}");
   // First and later passes alike: every release.sh and switch-server.sh the follower started saw the token it was
   // started with, and no switch followed the refusal.
   let tokens = world.calls("token");

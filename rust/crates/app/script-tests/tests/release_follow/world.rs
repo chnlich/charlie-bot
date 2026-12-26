@@ -61,6 +61,7 @@ if [ -e "$STATE/refusal_log" ] && cp "$STATE/refusal_log" "$log"; then
   exit 1
 fi
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
+[ ! -e "$STATE/settings_lines" ] || cat "$STATE/settings_lines" >> "$log"
 echo "SWITCH COMPLETE" >> "$log"
 rc=$(cat "$STATE/switch_rc" 2> /dev/null || echo 0)
 if [ "$rc" = 2 ]; then

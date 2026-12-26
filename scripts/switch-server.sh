@@ -53,6 +53,8 @@
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
+# The preflight also logs the settings the host lacks for the target (scripts/switch/missing-settings.sh), and each
+# final verdict logs the same list again. The list refuses nothing.
 # The cron prompt check (`switch-helper cron-prompts`) runs in the preflight after the target fetch: each prompt_file
 # that a cron task file in the home names inside the runtime clone must be a file of the target commit. A missing one
 # refuses the switch before anything stops, and the refusal names each missing file.
@@ -222,6 +224,8 @@ fi
 . "$SCRIPT_DIR/switch/finish.sh" || exit 1
 # The holder that keeps the port open between the two servers.
 . "$SCRIPT_DIR/switch/holder.sh" || exit 1
+# The settings the target's example config names and this host's config.yaml lacks, for the release report.
+. "$SCRIPT_DIR/switch/missing-settings.sh" || exit 1
 # The open-voice-call read that refuses a stop.
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
 # The skill sync a switch that leaves a release serving runs once the new server answers.
@@ -1302,6 +1306,7 @@ preflight() {
   git -C "$REPO_ROOT" fetch --quiet origin || fail "cannot fetch origin in $REPO_ROOT"
   git -C "$REPO_ROOT" cat-file -e "$TARGET_SHA^{commit}" 2> /dev/null \
     || fail "target commit $TARGET_SHA is not in the runtime clone after fetching origin"
+  read_missing_settings
   local cron_missing
   cron_missing="$(helper cron-prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
     || fail "cron task files name prompt files that $TARGET_SHA lacks: ${cron_missing//$'\n'/; }"
@@ -1354,6 +1359,7 @@ back_failed() {
   local head
   head="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2> /dev/null)"
   holder_end
+  log_missing_settings
   log "SWITCH BACK FAILED: $*"
   log "state: listener on port $PORT is $(listener_impl); pane $PANE busy: $(pane_busy && echo yes || echo no)"
   log "state: current -> $(readlink "$CURRENT" 2> /dev/null || echo none); clone HEAD $head"
@@ -1373,6 +1379,7 @@ new_serving() {
 # second restart of every live session.
 keep_new() {
   sync_skills
+  log_missing_settings
   log "SWITCH KEPT, MODEL CHECK FAILED: $1 failed on both attempts (${CHECK_ERROR:-no error text});" \
     "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)$(skill_sync_summary)"
   exit 6
@@ -1460,6 +1467,7 @@ switch_back() {
   fi
   if [ "$OLD_STOPPED" = 0 ]; then
     # The new release never took the port, so the previous one still serves and nothing is switched.
+    log_missing_settings
     log "switch back: nothing changed; $OLD_IMPL still serves port $PORT"
     exit 2
   fi

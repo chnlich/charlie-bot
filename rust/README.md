@@ -146,7 +146,8 @@ A removal that a still-running process races with retries for up to 10 seconds b
   `inherited_listener.rs`, `paths.rs`, `git.rs`). The structure test `no_name_is_spelled_outside_its_owner` in
   `crates/app/structure/tests/structure.rs` protects each kind of name.
   A session layout name has one row each in `OWNER_TABLE`, and the crate that owns a new shared file or directory name
-  adds its row in the same commit. An event name needs no table edit: the rule reads `infra/core/src/event_types.rs`
+  adds its row in the same commit. A name that is also a feature id or an asset path segment (`artifacts`) has its row
+  in `PATH_ARGUMENT_OWNER_TABLE`, which fails only a path call's argument. An event name needs no table edit: the rule reads `infra/core/src/event_types.rs`
   and takes one row for each whitespace-free value that holds `_`, except the names in `EXTERNAL_EVENT_NAMES`, whose
   spellings also appear in backend output the rule cannot tell apart. A `CHARLIEBOT_` environment variable name or an
   `/api/` route path has no table; the rule fails the name when two crates spell the same one. A route path lives where

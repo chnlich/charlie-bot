@@ -53,7 +53,7 @@ pub fn earlier_answers(
       .with_context(|| format!("could not read the metadata of session {id}"))?
       .ok_or_else(|| anyhow!("session {id} has no metadata"))?;
     if !metadata.parent_approved() {
-      for page in html_pages(&session_dir.join("artifacts"))? {
+      for page in html_pages(&layout::artifacts_dir(&session_dir))? {
         let page_marks = reader
           .approver_answers(&page)
           .with_context(|| format!("could not read the answer marks of {}", page.display()))?;

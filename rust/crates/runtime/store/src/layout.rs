@@ -15,6 +15,8 @@ pub const THREADS_DIR_NAME: &str = "threads";
 pub const RUNS_DIR_NAME: &str = "runs";
 pub const TRIGGERS_DIR_NAME: &str = "triggers";
 pub const ARCHIVES_DIR_NAME: &str = "archives";
+/// The directory of the session's artifact pages, beside its `data` directory.
+pub const ARTIFACTS_DIR_NAME: &str = "artifacts";
 pub const CHAT_EVENTS_FILE_NAME: &str = "chat_events.jsonl";
 /// The format version of the fact checkpoint ([`crate::fact_checkpoint`]). Its file name carries the version, so a
 /// release reads only the checkpoints its own version wrote.
@@ -88,6 +90,11 @@ pub fn fact_checkpoint_version_of(file_name: &str) -> Option<u64> {
 /// Whether `file_name` is a fact checkpoint file name, legacy or versioned.
 pub fn is_fact_checkpoint_file_name(file_name: &str) -> bool {
   file_name == LEGACY_FACT_CHECKPOINT_FILE_NAME || fact_checkpoint_version_of(file_name).is_some()
+}
+
+/// The directory of the session's artifact pages.
+pub fn artifacts_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(ARTIFACTS_DIR_NAME)
 }
 
 /// The session's memo file: the agent-owned record of the agreements and facts this session holds. A manager session

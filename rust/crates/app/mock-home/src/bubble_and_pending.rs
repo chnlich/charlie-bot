@@ -37,10 +37,10 @@ use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::artifact_cards::ARTIFACTS_DIR;
 use crate::artifact_pages;
 use crate::session::{self, SESSION_START_SPREAD_SECONDS, first_session_time};
 use crate::{DataVersion, Language, Shape};
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 
 /// The namespace of the fixture session's id: a fixed UUID, the same in every build.
 const FIXTURE_NAMESPACE: Uuid = Uuid::from_u128(0x14fac4e3_c31f_441e_beb6_76b81d573d99);
@@ -87,14 +87,14 @@ fn fixture_session_id() -> Uuid {
 /// The path of the artifact page that the fixture session `session_id` holds, relative to the home root. The bubble
 /// names the same file, so its link opens the page.
 pub(crate) fn artifact_path(session_id: &str) -> String {
-  format!("{session_id}/{ARTIFACTS_DIR}/{BUBBLE_ARTIFACT}")
+  format!("{session_id}/{ARTIFACTS_DIR_NAME}/{BUBBLE_ARTIFACT}")
 }
 
 /// Writes the artifact page that the bubble names into the fixture session's `artifacts/` directory: a debug page of
 /// the artifact-page template under the bubble's file name. The page's prose is seeded by the session id and the file
 /// name, so two builds write the same bytes.
 fn write_artifact_page(session_dir: &Path, session_id: &str) -> Result<()> {
-  let dir = session_dir.join(ARTIFACTS_DIR);
+  let dir = session_dir.join(ARTIFACTS_DIR_NAME);
   fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
   let path = dir.join(BUBBLE_ARTIFACT);
   let html = artifact_pages::page("debug", BUBBLE_ARTIFACT, session_id, Language::Mixed)?;
@@ -322,7 +322,7 @@ mod tests {
 
     assert_eq!(after.id, before.id, "version 19 keeps the version 18 session id");
     assert!(
-      !v18.join(&before.id).join(ARTIFACTS_DIR).exists(),
+      !v18.join(&before.id).join(ARTIFACTS_DIR_NAME).exists(),
       "version 18 writes no artifact page"
     );
     assert!(

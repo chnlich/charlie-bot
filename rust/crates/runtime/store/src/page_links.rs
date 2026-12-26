@@ -15,6 +15,7 @@ use charliebot_core::parallel_walk;
 use crate::chat_event_type::ChatEventType;
 use crate::compact::CompactValue;
 use crate::event_types::{ChatEvent, FileIdentity};
+use crate::layout;
 use crate::lock::lock;
 use crate::log_prefix::LogPrefix;
 use crate::task_tree_state::{LinkedPagesMemo, NodeFacts, NodeFactsKey};
@@ -31,7 +32,7 @@ impl Store {
   /// The page root is absolute also for a store opened on a relative home: links name absolute paths, and the
   /// checkpoint keeps what this root matched.
   pub(crate) fn fold_session<'a>(&self, session_id: &'a str) -> FoldSession<'a> {
-    let artifacts = self.session_dir(session_id).join("artifacts");
+    let artifacts = layout::artifacts_dir(&self.session_dir(session_id));
     let artifacts = std::path::absolute(&artifacts).expect("a session directory path is not empty");
     let page_root = format!("{FILE_SERVER_MOUNT}{}/", artifacts.to_string_lossy());
     FoldSession { id: session_id, page_root }
@@ -226,7 +227,7 @@ impl Store {
       }
     }
     let found = parallel_walk::map(&names, |name| {
-      let root = sessions_dir.join(&**name).join("artifacts");
+      let root = layout::artifacts_dir(&sessions_dir.join(&**name));
       match fs::read_dir(&root) {
         Ok(_) => Ok(Some(Arc::clone(name))),
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {

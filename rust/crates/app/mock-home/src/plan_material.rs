@@ -28,11 +28,12 @@ use chrono::{NaiveDateTime, TimeDelta};
 use serde_json::{Value, json};
 
 use crate::Language;
-use crate::artifact_cards::{ARTIFACTS_DIR, SLUG_WORDS};
+use crate::artifact_cards::SLUG_WORDS;
 use crate::page_fill::fill_body;
 use crate::replies::fnv1a;
 use crate::rng::Rng;
 use crate::text;
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 
 /// The prose scales of a lineage's pages, as (scale, cumulative share out of 100) rungs. A page's sentence prose is the
 /// scale times the template's prose length, so scale 1 gives the shortest pages. The rungs follow the live store's
@@ -138,7 +139,7 @@ impl PlanPass {
       return Ok(());
     }
     let lineages = lineages(node.id, node.started_at, self.language)?;
-    let dir = node.staged.join(ARTIFACTS_DIR);
+    let dir = node.staged.join(ARTIFACTS_DIR_NAME);
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let mut entries = Vec::with_capacity(lineages.len());
     for lineage in lineages {
@@ -272,7 +273,7 @@ fn lineage(
       let trigger = if rng.below(100) < FEEDBACK_PERCENT { "feedback" } else { "auto_amend" };
       (trigger, Value::String(text::phrase(&mut rng, language).to_string()))
     };
-    let file = format!("{ARTIFACTS_DIR}/{name}");
+    let file = format!("{ARTIFACTS_DIR_NAME}/{name}");
     versions.push(plans::version_entry(
       json!(version),
       &file,

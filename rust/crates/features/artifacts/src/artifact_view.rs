@@ -17,6 +17,7 @@ use charliebot_html::script_policy::{self, ISOLATED_POLICY};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::FileView;
 use charliebot_services::pages::STATIC_URL_PREFIX;
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use futures_util::future::BoxFuture;
 use http::{HeaderValue, StatusCode, header};
@@ -169,7 +170,7 @@ fn resolve_target(
 pub(crate) fn artifact_session_id(sessions_dir: &Path, fs_path: &Path) -> Option<String> {
   let root = paths::realpath(sessions_dir);
   let relative = fs_path.strip_prefix(root).ok()?;
-  if fs_path.parent()?.file_name()?.to_str()? != "artifacts" {
+  if fs_path.parent()?.file_name()?.to_str()? != ARTIFACTS_DIR_NAME {
     return None;
   }
   let mut parts = relative.components();

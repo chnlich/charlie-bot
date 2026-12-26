@@ -20,10 +20,10 @@ use charliebot_store::{encode_line, layout};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::artifact_cards::ARTIFACTS_DIR;
 use crate::rng::Rng;
 use crate::{DataVersion, Language};
 use crate::{artifact_pages, bubble_and_pending, replies, session, text};
+use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 
 /// The namespace of the target session's id: a fixed UUID, the same in every build.
 const TARGET_NAMESPACE: Uuid = Uuid::from_u128(0x7c0b2f5e_9a41_4d8a_b3c6_2e51a0d4f917);
@@ -44,7 +44,7 @@ fn target_id() -> String {
 /// The paths of the target session's linked pages, relative to the home root.
 pub(crate) fn artifact_paths() -> [String; 2] {
   let id = target_id();
-  PAGES.map(|(_, name, _)| format!("{id}/{ARTIFACTS_DIR}/{name}"))
+  PAGES.map(|(_, name, _)| format!("{id}/{ARTIFACTS_DIR_NAME}/{name}"))
 }
 
 /// The card target that `write_session` wrote: its id and the bytes of its chat log.
@@ -71,7 +71,7 @@ pub(crate) fn write_session(
   let stamp = session::stamp(moment);
   let timestamp = session::event_stamp(moment, 0);
   let session_dir = staging.join(&id);
-  for dir in [layout::data_dir(&session_dir), session_dir.join(ARTIFACTS_DIR)] {
+  for dir in [layout::data_dir(&session_dir), session_dir.join(ARTIFACTS_DIR_NAME)] {
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
   }
 
@@ -80,10 +80,10 @@ pub(crate) fn write_session(
     json!({"type": USER, "content": text::phrase(&mut rng, language), "timestamp": timestamp});
   let mut log = encode_line(&question);
   for (genre, name, label) in PAGES {
-    let path = session_dir.join(ARTIFACTS_DIR).join(name);
+    let path = session_dir.join(ARTIFACTS_DIR_NAME).join(name);
     let html = artifact_pages::page(genre, name, &id, language)?;
     fs::write(&path, html).with_context(|| format!("cannot write {}", path.display()))?;
-    let url = mount_url(&output_home.join(&id).join(ARTIFACTS_DIR).join(name));
+    let url = mount_url(&output_home.join(&id).join(ARTIFACTS_DIR_NAME).join(name));
     let content = format!("{} [{label}]({url})", text::phrase(&mut rng, language));
     let row_id = session::session_id(&mut rng);
     log.push_str(&encode_line(&replies::web_reply_row(content, &timestamp, row_id)?));

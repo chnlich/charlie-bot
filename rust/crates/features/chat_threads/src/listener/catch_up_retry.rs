@@ -10,7 +10,7 @@ use std::time::Duration;
 use charliebot_services::FeatureContext;
 use charliebot_store::listener_files::{self, ListenerFile};
 use futures_util::future::BoxFuture;
-use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::sync::oneshot::{self, Receiver, Sender, error::TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::listener::arrival;
@@ -75,7 +75,7 @@ pub fn channel_places(
 /// one before, and dropping it stops the retries at their next wait or place.
 pub struct CatchUpRetry {
   waits: [Duration; 3],
-  running: Option<(oneshot::Sender<()>, JoinHandle<()>)>,
+  running: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
 impl Default for CatchUpRetry {
@@ -159,12 +159,7 @@ impl Walk {
     result
   }
 
-  async fn retry(
-    self,
-    mut failed: Vec<Place>,
-    waits: [Duration; 3],
-    mut stopped: oneshot::Receiver<()>,
-  ) {
+  async fn retry(self, mut failed: Vec<Place>, waits: [Duration; 3], mut stopped: Receiver<()>) {
     for (attempt, wait) in waits.iter().enumerate() {
       tokio::select! {
         () = tokio::time::sleep(*wait) => {}

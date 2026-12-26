@@ -138,6 +138,18 @@ fn config_text(port: u16, voice_port: u16) -> String {
 /// `ready-actions.sh` with `extra` arguments against a real server on a synthetic home. Returns the home's directory,
 /// which holds the server's log, and the actions' output.
 fn run_actions(model: Model, voice_fails: bool, extra: &[&str]) -> (tempfile::TempDir, Output) {
+  let (root, mut runs) = run_switches(1, model, voice_fails, extra);
+  (root, runs.remove(0).0)
+}
+
+/// The actions run `switches` times, one after another, against one server and home, as release switches do. Returns
+/// each run's output with the number of sessions the home held after it.
+fn run_switches(
+  switches: usize,
+  model: Model,
+  voice_fails: bool,
+  extra: &[&str],
+) -> (tempfile::TempDir, Vec<(Output, usize)>) {
   // The cron fire refuses a prompt file inside a checkout that is not at its origin tip, so the whole world sits in
   // the system temp dir, outside every checkout, not in the target dir inside this worktree.
   let root =
@@ -187,35 +199,41 @@ fn run_actions(model: Model, voice_fails: bool, extra: &[&str]) -> (tempfile::Te
   let chrome = chrome_binary();
   let actions = repo_root.join("scripts/switch/ready-actions.sh");
   let base = format!("http://127.0.0.1:{}", server.port());
-  let output = Command::new("bash")
-    .arg(&actions)
-    .args([
-      "--base",
-      base.as_str(),
-      "--home",
-      home.to_str().expect("the home path is UTF-8"),
-      "--key-file",
-      key_file.to_str().expect("the key path is UTF-8"),
-      "--backend",
-      backend,
-      "--voice-backend",
-      VOICE_BACKEND,
-      "--work",
-      work.to_str().expect("the work path is UTF-8"),
-    ])
-    .args(extra)
-    .env("LIVE_SHOT_CHROME", &chrome)
-    // A check that cannot pass waits out its bound twice, so the bound is short where no reply is due.
-    .env(
-      "CHARLIEBOT_SWITCH_CHAT_WAIT_S",
-      if matches!(model, Model::Replies) { "150" } else { "30" },
-    )
-    .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()))
-    .output()
-    .expect("the ready actions run");
+  let runs = (0..switches)
+    .map(|_| {
+      let output = Command::new("bash")
+        .arg(&actions)
+        .args([
+          "--base",
+          base.as_str(),
+          "--home",
+          home.to_str().expect("the home path is UTF-8"),
+          "--key-file",
+          key_file.to_str().expect("the key path is UTF-8"),
+          "--backend",
+          backend,
+          "--voice-backend",
+          VOICE_BACKEND,
+          "--work",
+          work.to_str().expect("the work path is UTF-8"),
+        ])
+        .args(extra)
+        .env("LIVE_SHOT_CHROME", &chrome)
+        // A check that cannot pass waits out its bound twice, so the bound is short where no reply is due.
+        .env(
+          "CHARLIEBOT_SWITCH_CHAT_WAIT_S",
+          if matches!(model, Model::Replies) { "150" } else { "30" },
+        )
+        .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()))
+        .output()
+        .expect("the ready actions run");
+      let sessions = fs::read_dir(home.join("sessions")).expect("the sessions list").count();
+      (output, sessions)
+    })
+    .collect();
 
   drop(server);
-  (root, output)
+  (root, runs)
 }
 
 /// The `voice/` directories the home's sessions keep: each one is an entry in the recordings list.
@@ -235,7 +253,15 @@ fn voice_dirs(home: &Path) -> Vec<String> {
 #[test]
 #[ignore = "integration"]
 fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
-  let (root, output) = run_actions(Model::Replies, false, &[]);
+  let (root, mut runs) = run_switches(2, Model::Replies, false, &[]);
+  let (second, second_sessions) = runs.remove(1);
+  let (output, first_sessions) = runs.remove(0);
+  // The second switch reopens each action's session: it passes, its chat check reads its own reply beside the first
+  // one, and it adds no session.
+  let second_stdout = String::from_utf8_lossy(&second.stdout);
+  assert!(second.status.success(), "the second switch failed:\n{second_stdout}");
+  assert!(!second_stdout.contains("failed on attempt"), "{second_stdout}");
+  assert_eq!(second_sessions, first_sessions, "{second_stdout}");
   let home = root.path().join("home");
   let log = root.path().join("server.log");
   let stdout = String::from_utf8_lossy(&output.stdout);

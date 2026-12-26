@@ -182,7 +182,7 @@ async fn post_phases(
 }
 
 /// Whether the reply answers the switch's chat check: the session has its status checks off and holds a message whose
-/// `request_id` is the check's prefix and this session's own id. Nobody is to read that reply.
+/// `request_id` is the check's for this session. Nobody is to read that reply.
 async fn answers_switch_chat_check(
   features: &FeatureContext,
   meta: &SessionMetadata,
@@ -190,9 +190,13 @@ async fn answers_switch_chat_check(
   if meta.extra.get(event_types::STATUS_CHECKS) != Some(&json!(false)) {
     return Ok(false);
   }
-  let marker = format!("{}{}", event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX, meta.id);
   let events = load_events(features, &meta.id).await?;
-  Ok(events.iter().any(|event| event.to_value()[event_types::REQUEST_ID] == marker.as_str()))
+  Ok(events.iter().any(|event| {
+    event.to_value()[event_types::REQUEST_ID].as_str().is_some_and(|id| {
+      let prefix = event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX;
+      event_types::is_switch_check_request(id, prefix, &meta.id)
+    })
+  }))
 }
 
 /// The receipt of a reply that the locked check appended: the session is marked unread unless the

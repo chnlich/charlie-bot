@@ -5,7 +5,7 @@
 #   voice   uploads a short spoken WAV to POST /api/voice/{session_id} with the host's default voice backend, and
 #           requires a 200 with a non-empty transcript. It leaves no entry in the user's recordings list.
 #   usage   opens /token-usage in headless Chrome through scripts/live-shot.mjs with LIVE_SHOT_FAIL_ON_PAGE_ERROR=1.
-#   chat    types a message in the composer of a check session's page in headless Chrome, sends it, and reads the
+#   chat    types a message in the composer of its check session's page in headless Chrome, sends it, and reads the
 #           session's web reply from the page's default view (scripts/switch/chat-check.mjs).
 #   cron    creates a temporary prompt task for the first UTC minute at least 15 seconds away, lets it fire, and
 #           requires its run to end success with an assistant message. The task, its prompt file and its session are
@@ -16,6 +16,11 @@
 #   scripts/switch/ready-actions.sh --base URL --home DIR --key-file FILE --backend ID
 #     [--voice-backend ID] [--voice-unrecorded] [--only ACTION] [--work DIR]
 #   scripts/switch/ready-actions.sh --voice-offer --base URL --key-file FILE
+#
+# Each action but usage has one lasting session on the host, which later switches reopen (check-session.sh). A reopened
+# session holds earlier switches' runs and replies, so an action counts only a run newer than those it found, and only
+# what follows its own input: the chat message, the task's prompt name and the trigger's message each carry a mark of
+# this use. The voice action reads the answer to its own upload.
 #
 # The five actions run side by side, each with its own bound and retried once. --only ACTION runs one of them, so an
 # action can be tried alone. A bound leaves a busy host several times the action's quiet-host time,
@@ -48,6 +53,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The lasting sessions the actions reopen.
+. "$SCRIPT_DIR/check-session.sh"
 TREE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 VOICE_FIXTURE="$SCRIPT_DIR/fixtures/voice-check.wav"
 VOICE_WAIT_S="${CHARLIEBOT_SWITCH_VOICE_WAIT_S:-90}"
@@ -179,8 +186,31 @@ json_quote() {
   printf '"%s"' "${text//\"/\\\"}"
 }
 
-# create_session NAME: a check session of its own, on the probe backend and with its status checks off, so its turn
-# ends after its reply. Sets SESSION.
+# open_session KIND: the action's lasting session into SESSION, reopened or created, with its count of earlier uses in
+# SESSION_USES, this use's mark in MARK and its newest earlier run in PRIOR_RUN. A kept session that the server does
+# not reopen (it is missing, refused, or already open) or that does not list its runs is left, and a new one is made.
+open_session() {
+  MARK="$(check_mark)"
+  PRIOR_RUN=""
+  SESSION_USES=0
+  check_session_take "$HOME_DIR" "$1" "$BACKEND"
+  if [ -n "$TAKEN_SESSION" ]; then
+    api_until "$END" POST "/api/sessions/$TAKEN_SESSION/unarchive"
+    if [ "$API_STATUS" = 200 ] && grep -Fq "\"$TAKEN_SESSION\"" "$ACT_WORK/body"; then
+      SESSION=$TAKEN_SESSION
+      if read_newest_run; then
+        PRIOR_RUN=$RUN_ID
+        SESSION_USES=$TAKEN_USES
+        return 0
+      fi
+    fi
+    log "the kept session $TAKEN_SESSION did not reopen ($(answer_words)); creating a new one"
+  fi
+  create_session "switch $1"
+}
+
+# create_session NAME: a check session, on the probe backend and with its status checks off, so its turn ends after
+# its reply. Sets SESSION.
 create_session() {
   local body
   body="{\"name\":$(json_quote "$1"),\"backend\":$(json_quote "$BACKEND"),\"status_checks\":false}"
@@ -196,7 +226,7 @@ create_session() {
   }
 }
 
-# read_newest_run: the session's newest run into RUN_ID and RUN_STATE; both empty while it has none.
+# read_newest_run: the session's newest run into RUN_ID and RUN_STATE; both empty while it has none but PRIOR_RUN.
 read_newest_run() {
   api_until "$END" GET "/api/sessions/$SESSION/runs?order=desc&limit=1"
   [ "$API_STATUS" = 200 ] || {
@@ -205,17 +235,24 @@ read_newest_run() {
   }
   IFS=$'\t' read -r RUN_ID RUN_STATE < <(jq -r '.items[0] // {} | "\(.id // "")\t\(.state // "")"' "$ACT_WORK/body") \
     || { RUN_ID=""; RUN_STATE=""; return 1; }
+  if [ -n "$PRIOR_RUN" ] && [ "$RUN_ID" = "$PRIOR_RUN" ]; then
+    RUN_ID=""
+    RUN_STATE=""
+  fi
 }
 
-# read_outputs: the assistant messages in the session's bootstrap, into OUTPUTS.
+# read_outputs TEXT: the assistant messages in the session's bootstrap that follow the input holding TEXT, into
+# OUTPUTS. Older inputs' answers do not count.
 read_outputs() {
   api_until "$END" GET "/api/sessions/$SESSION/bootstrap"
   [ "$API_STATUS" = 200 ] || {
     log "the bootstrap answered $(answer_words)"
     return 1
   }
-  OUTPUTS=$(jq -r '([.messages[]? | select(.role == "assistant")] | length)'\
-' + (if (.pending_draft.role // "") == "assistant" then 1 else 0 end)' "$ACT_WORK/body") || return 1
+  OUTPUTS=$(jq -r --arg text "$1" '[.messages[]?] as $all'\
+' | ([$all | to_entries[] | select(.value.content // "" | tostring | contains($text)) | .key] | first) as $at'\
+' | if $at == null then 0 else ([$all[$at + 1:][] | select(.role == "assistant")] | length)'\
+' + (if (.pending_draft.role // "") == "assistant" then 1 else 0 end) end' "$ACT_WORK/body") || return 1
 }
 
 # run_terminal STATE: the run has ended.
@@ -241,10 +278,11 @@ session_words() {
   done < <(tac "$events")
 }
 
-# wait_run_success NAME: waits until the session's newest run ends success with an assistant message. A run that ends
-# otherwise fails with the session's own error words; a wait that runs out fails with the bound.
+# wait_run_success TEXT: waits until the session's newest run ends success with an assistant message after the input
+# holding TEXT. A run that ends otherwise fails with the session's own error words; a wait that runs out fails with the
+# bound.
 wait_run_success() {
-  local name=$1
+  local text=$1
   while :; do
     [ "$(now_us)" -lt "$END" ] || {
       log "no run ended success within ${ACTION_BOUND_S}s ($(timeout_words))"
@@ -253,7 +291,7 @@ wait_run_success() {
     read_newest_run || return 1
     if [ -n "$RUN_ID" ]; then
       if [ "$RUN_STATE" = success ]; then
-        read_outputs || return 1
+        read_outputs "$text" || return 1
         [ "$OUTPUTS" -gt 0 ] || {
           log "run $RUN_ID ended success with no assistant message"
           return 1
@@ -270,15 +308,17 @@ wait_run_success() {
   done
 }
 
-# wait_turn_end: waits, until END at the latest, for the session's newest run to end. It judges nothing: cleanup stops
-# a run that is still open, and a stopped turn marks its session unread.
+# wait_turn_end: waits, until END at the latest, for the session's newest run to end. It fails no action: cleanup stops
+# a run that is still open, and a stopped turn marks its session unread. It returns 1 when the run did not end, so that
+# session is not kept.
 wait_turn_end() {
   while [ "$(now_us)" -lt "$END" ]; do
-    read_newest_run || return 0
+    read_newest_run || return 1
     [ -n "$RUN_ID" ] || return 0
     ! run_terminal "$RUN_STATE" || return 0
     sleep 0.5
   done
+  return 1
 }
 
 # cancel_runs END: stops each run of SESSION that has not ended, and returns once none is left or END passes.
@@ -311,7 +351,7 @@ cleanup_session() {
   while :; do
     cancel_runs "$end" || true
     api_until "$end" POST "/api/sessions/$session/archive" \
-      "{\"request_id\":\"switch-actions-archive:$session\"}"
+      "{\"request_id\":\"switch-actions-archive:$session:$MARK\"}"
     case "$API_STATUS" in
       200 | 404) return 0 ;;
       409 | 000) ;;
@@ -322,6 +362,13 @@ cleanup_session() {
   done
   cleanup_left archive "$session"
   return 1
+}
+
+# close_session KIND SESSION PASSED: archives the session. A passed action's archived session is kept for the next
+# switch.
+close_session() {
+  cleanup_session "$2" || return 0
+  [ "$3" != 1 ] || check_session_keep "$HOME_DIR" "$1" "$BACKEND" "$2" "$SESSION_USES"
 }
 
 # cleanup_cron_task NAME PROMPT: removes the task file through the API and the prompt file from the work directory.
@@ -417,13 +464,13 @@ action_voice() {
     log "the new server does not offer voice backend $VOICE_BACKEND (it offers: ${ids:-none})"
     return 1
   fi
-  create_session "switch voice" || return 1
+  open_session voice || return 1
   session=$SESSION
   run_id=$(random_hex)
   timeout_s=$(remaining_s "$END")
   [ "$timeout_s" -gt 0 ] || {
     log "session=$session the action's time ran out before the upload ($(timeout_words))"
-    cleanup_session "$session"
+    close_session voice "$session" 0
     return 1
   }
   API_STATUS=$(curl -sS -m "$timeout_s" -H @"$AUTH_HEADER" \
@@ -442,28 +489,28 @@ action_voice() {
     timed=
     [ "$CURL_RC" = 28 ] && timed="; the bound passed, $(timeout_words)"
     log "session=$session the upload answered $(answer_words)$timed"
-    cleanup_session "$session"
+    close_session voice "$session" 0
     return 1
   }
-  text=$(json_field text) || { cleanup_session "$session"; return 1; }
+  text=$(json_field text) || { close_session voice "$session" 0; return 1; }
   [ -n "$text" ] || {
     log "session=$session the upload answered 200 with an empty transcript"
-    cleanup_session "$session"
+    close_session voice "$session" 0
     return 1
   }
   log "session=$session transcribed: ${text:0:120}"
   api_until "$END" GET "/api/voice/recordings?limit=200"
   [ "$API_STATUS" = 200 ] || {
     log "session=$session listing the recordings answered $(answer_words)"
-    cleanup_session "$session"
+    close_session voice "$session" 0
     return 1
   }
   if jq -r '.recordings[]?.stem // empty' "$ACT_WORK/body" | grep -Fq "_$run_id"; then
     log "session=$session the run $run_id still appears in the recordings list"
-    cleanup_session "$session"
+    close_session voice "$session" 0
     return 1
   fi
-  cleanup_session "$session"
+  close_session voice "$session" 1
   return 0
 }
 
@@ -498,20 +545,21 @@ action_usage() {
 
 # action_chat: type in the composer of a check session's page and read the session's web reply from the page.
 action_chat() {
-  local session rc timeout_s timed message="Post the single word HELLO as your web reply (charliebot web reply), then end your turn."\
+  local session rc timeout_s timed keep=1 message="Post the single word HELLO as your web reply (charliebot web reply), then end your turn."\
 " This checks the chat page."
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
-  create_session "switch chat" || return 1
+  open_session chat || return 1
   session=$SESSION
+  message+=" (switch check $MARK)"
   timeout_s=$(remaining_s "$END")
   [ "$timeout_s" -gt 0 ] || {
     log "session=$session the action's time ran out before the page opened ($(timeout_words))"
-    cleanup_session "$session"
+    close_session chat "$session" 0
     return 1
   }
   # The check's own deadline ends a few seconds before the outer timeout, so its reason reaches the log.
   CHARLIEBOT_ACCESS_KEY="$KEY" CHAT_CHECK_TIMEOUT_MS=$(( (timeout_s - 3) * 1000 )) \
-    timeout "$timeout_s" node "$SCRIPT_DIR/chat-check.mjs" "$BASE" "$session" "$message" \
+    timeout "$timeout_s" node "$SCRIPT_DIR/chat-check.mjs" "$BASE" "$session" "$message" "$MARK" \
     "$ACT_WORK/chat.json" > "$ACT_WORK/out" 2>&1
   rc=$?
   if [ "$rc" != 0 ]; then
@@ -519,13 +567,13 @@ action_chat() {
     [ "$rc" = 124 ] && timed="; the bound passed, $(timeout_words)"
     log "session=$session the chat page did not show the web reply (exit $rc)$timed:" \
       "$(tail -n 3 "$ACT_WORK/out" | tr '\n' ' ')"
-    cleanup_session "$session"
+    close_session chat "$session" 0
     return 1
   fi
   log "session=$session $(tail -n 1 "$ACT_WORK/out")"
   # The reply shows while the turn still runs.
-  wait_turn_end
-  cleanup_session "$session"
+  wait_turn_end || keep=0
+  close_session chat "$session" "$keep"
   return 0
 }
 
@@ -537,7 +585,7 @@ action_cron() {
   name="switch-check-$(random_hex)"
   prompt="$ACT_WORK/$name.md"
   printf '%s\n' "This is the switch's scheduled-task check $name. Reply with the single word HELLO." > "$prompt"
-  create_session "switch cron" || return 1
+  open_session cron || return 1
   session=$SESSION
   now_s=$(date +%s)
   left=$(( 60 - now_s % 60 ))
@@ -553,11 +601,11 @@ action_cron() {
   if [ "$API_STATUS" != 200 ]; then
     log "session=$session creating the scheduled task answered $(answer_words)"
     rm -f -- "$prompt"
-    cleanup_session "$session"
+    close_session cron "$session" 0
     return 1
   fi
   log "session=$session created task $name for cron '$cron' in UTC"
-  wait_run_success cron
+  wait_run_success "$name"
   rc=$?
   if [ "$rc" != 0 ]; then
     log "session=$session the scheduled task did not run: $(session_words "$session")"
@@ -569,7 +617,7 @@ action_cron() {
     fi
   fi
   cleanup_cron_task "$name" "$prompt"
-  cleanup_session "$session"
+  close_session cron "$session" $(( rc == 0 ))
   return "$rc"
 }
 
@@ -577,7 +625,7 @@ action_cron() {
 action_wake() {
   local session trigger_id rc marker message end
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
-  create_session "switch wake" || return 1
+  open_session wake || return 1
   session=$SESSION
   marker="switch-wake-check-$(random_hex)"
   # The woken model reads only this message: without a stated end it looks for work and outlives the bound.
@@ -587,14 +635,14 @@ action_wake() {
     "{\"session_id\":$(json_quote "$session"),\"delay_seconds\":3,\"message\":$(json_quote "$message")}"
   [ "$API_STATUS" = 200 ] || {
     log "session=$session registering the trigger answered $(answer_words)"
-    cleanup_session "$session"
+    close_session wake "$session" 0
     return 1
   }
-  trigger_id=$(json_field trigger_id) || { cleanup_session "$session"; return 1; }
+  trigger_id=$(json_field trigger_id) || { close_session wake "$session" 0; return 1; }
   log "session=$session registered trigger $trigger_id"
   RUN_ID=""
   RUN_STATE=""
-  wait_run_success wake
+  wait_run_success "$marker"
   rc=$?
   if [ "$rc" = 0 ] && ! grep -Fq "$marker" "$ACT_WORK/body"; then
     log "session=$session the run's session does not hold the trigger's message"
@@ -613,7 +661,7 @@ action_wake() {
     200 | 409) ;;
     *) log "session=$session cancelling the trigger answered $(answer_words)" ;;
   esac
-  cleanup_session "$session"
+  close_session wake "$session" $(( rc == 0 ))
   return "$rc"
 }
 

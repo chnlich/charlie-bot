@@ -2,6 +2,7 @@
 //! crate root keeps the request handling and `ready_actions` the five ready actions' routes; both use these types,
 //! so they live in this leaf module.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -32,9 +33,17 @@ pub(crate) struct ActionsBehavior {
 #[derive(Default)]
 pub(crate) struct ActionState {
   pub(crate) cron_name: String,
-  pub(crate) cron_created: bool,
+  /// How many scheduled tasks have fired: each fire is a new run.
+  pub(crate) cron_fires: u64,
   pub(crate) wake_message: String,
-  pub(crate) wake_created: bool,
+  /// How many triggers have fired: each fire is a new run.
+  pub(crate) wake_fires: u64,
+}
+
+/// One message the probe session took.
+pub(crate) struct ProbeMessage {
+  pub(crate) content: String,
+  pub(crate) answered: bool,
 }
 
 /// What one test sets for this server. Every field is required: the test writes the full set.
@@ -91,6 +100,13 @@ pub(crate) struct Behavior {
   /// Whether the probe run ends success once its answer is out, as a chat turn ends after its reply. `false` leaves
   /// the run open until the probe's wait or a stop ends it.
   pub(crate) probe_run_settles: bool,
+  /// What a session does with an input after its first: `answers` as the first did, or `starts_no_run`. The probe
+  /// session also takes `ends_without_answer`, a run that ends success and says nothing.
+  pub(crate) later_input: String,
+  /// What a reopen of an archived session answers: `accepts`, or `refused`.
+  pub(crate) reopen: String,
+  /// Which probe messages and which delegate requests are refused, each kind counted from 1 over the server's life.
+  pub(crate) refused_uses: Vec<u64>,
   /// Seconds from the probe's message until the probe run ends success, as a turn ends once its reply and its follow-up
   /// work are done. Zero ends the run as `probe_run_settles` says.
   pub(crate) probe_run_ends_after_s: f64,
@@ -147,6 +163,13 @@ pub(crate) struct State {
   /// The requests to the unanswered route that this server has left unanswered so far.
   pub(crate) unanswered: u64,
   pub(crate) action_state: ActionState,
+  /// The sessions this server created, which it reopens.
+  pub(crate) created: HashSet<String>,
+  /// The messages the probe session took, oldest first.
+  pub(crate) probe_messages: Vec<ProbeMessage>,
+  /// The probe messages and the delegate requests so far; a created session does not reset them.
+  pub(crate) probe_uses: u64,
+  pub(crate) delegate_uses: u64,
 }
 
 pub(crate) struct Server {

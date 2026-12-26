@@ -107,6 +107,7 @@ function buildLockHarness() {
   context.accessTokenAuthorization = () => null;
   context.VOICE_BACKENDS = [{id: 'batch', label: 'Batch backend', livePartials: false, unavailableReason: null}];
   context.VOICE_DEFAULT_BACKEND = 'batch';
+  context.VOICE_CONFIG_FILE = 'config.yaml';
 
   const toasts = [];
   context.showToast = (message, isError) => toasts.push({message, isError: !!isError});

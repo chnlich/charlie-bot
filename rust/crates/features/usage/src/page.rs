@@ -268,6 +268,7 @@ pub(crate) fn token_usage_context(
     "to_date": to_date_context(read, to_date_merged.len())?,
     "first": first_screen_context(read, &week_tot, &previous, &to_date_merged)?,
     "elapsed_s": read.elapsed.as_secs_f64(),
+    "config_file": read.config.config_file_name(),
   });
   Ok(json!({
     "ctx": ctx,

@@ -100,6 +100,7 @@ function buildHarness({stored = null, defaultBackend = 'batch', backends = BACKE
     Chat: {registerInputMode() {}, setInputMode() {}},
     VOICE_BACKENDS: backends,
     VOICE_DEFAULT_BACKEND: defaultBackend,
+    VOICE_CONFIG_FILE: 'config.yaml',
     // The page's loaders: the harness has already run the recording module, so
     // a lazy click resolves without fetching.
     loadPageStyles: () => Promise.resolve(),

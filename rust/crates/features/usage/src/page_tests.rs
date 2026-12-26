@@ -563,6 +563,18 @@ fn in_unsplit_carries_into_the_payload_row() {
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn the_footnote_names_the_configuration_file_in_use() {
+  for (file, text) in [("config.yaml", ""), ("config.star", "{}\n")] {
+    let home = tempfile::tempdir().expect("a temporary home");
+    std::fs::write(home.path().join(file), text).expect("write the config");
+    let features = page_features(home.path(), registry());
+    let body = page_body(&features, &read_of(&features, Vec::new(), &[], None)).await;
+    assert!(body.contains(&format!("<code>{file}</code>")), "the footnote names {file}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn rendered_page_has_one_row_per_canonical_model() {
   let home = tempfile::tempdir().expect("a temporary home");
   let features = page_features(home.path(), registry());

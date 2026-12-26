@@ -38,8 +38,9 @@ mod delegate_origin_check;
 use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
 
+use crate::commands::delegate_dispatch_read::{self, Dispatch};
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
-use crate::commands::{delegate_dispatch_read, delegate_page_pictures, delegate_test_conditions};
+use crate::commands::{delegate_page_pictures, delegate_test_conditions};
 
 /// The `--help` epilog. Its Expected Outputs line takes the accepted forms from the validator's constant, so the help
 /// and the refusal name the same forms.
@@ -392,7 +393,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let needs_images = cli.needs_images || pictured_page.is_some();
   delegate_dispatch_read::check(
     lazy_host,
-    &delegate_dispatch_read::Dispatch {
+    &Dispatch {
       home: &home,
       session_id: &session_id,
       task_type: task_type_kind,

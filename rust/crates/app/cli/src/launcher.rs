@@ -9,8 +9,8 @@
 //! the session cgroup before exec (see `session_cgroup`); a remote one runs on its own host. Only this CLI starts
 //! detached commands.
 
-use std::fs::OpenOptions;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
@@ -325,11 +325,11 @@ fn await_local_end(launch: &Launch, limit: Duration) -> io::Result<Option<Ended>
   }
   let code = match std::fs::read_to_string(&launch.exit_file) {
     Ok(code) => code,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error),
   };
   let exit_code = code.trim().parse().map_err(io::Error::other)?;
-  let mut log = std::fs::File::open(&launch.log)?;
+  let mut log = File::open(&launch.log)?;
   let length = log.metadata()?.len();
   log.seek(SeekFrom::Start(length.saturating_sub(LOG_END_BYTES)))?;
   let mut bytes = Vec::new();

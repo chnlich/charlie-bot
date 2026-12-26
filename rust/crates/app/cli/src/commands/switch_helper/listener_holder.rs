@@ -9,9 +9,9 @@
 //! stdin. When it gets none, PROGRAM starts as it would without a holder.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -26,7 +26,8 @@ use charliebot_core::inherited_listener::{
   USE_INHERITED_LISTENER_ENV, configured_address, listen_shared, receive_descriptor,
   send_descriptor,
 };
-use nix::sys::socket::{getsockopt, sockopt};
+use nix::sys::socket::getsockopt;
+use nix::sys::socket::sockopt::PeerCredentials;
 use nix::unistd::{Uid, dup2_stdin};
 use serde_json::{Map, Value};
 
@@ -72,10 +73,10 @@ pub(super) fn hold(args: &[OsString]) -> Result<(), CliExit> {
 fn serve(
   handoff: &UnixListener,
   socket: &Path,
-  listener: std::os::fd::BorrowedFd<'_>,
+  listener: BorrowedFd<'_>,
   bound: Duration,
 ) -> io::Result<()> {
-  fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+  fs::set_permissions(socket, Permissions::from_mode(0o600))?;
   handoff.set_nonblocking(true)?;
   println!("holding {}", socket.display());
   io::stdout().flush()?;
@@ -83,7 +84,7 @@ fn serve(
   while Instant::now() < deadline {
     match handoff.accept() {
       Ok((stream, _)) => {
-        let peer = getsockopt(&stream, sockopt::PeerCredentials)?;
+        let peer = getsockopt(&stream, PeerCredentials)?;
         if peer.uid() == Uid::effective().as_raw() {
           stream.set_nonblocking(false)?;
           send_descriptor(&stream, listener)?;

@@ -11,6 +11,7 @@ mod script;
 mod tests;
 
 use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
@@ -403,7 +404,7 @@ fn expand(word: &str, vars: &HashMap<String, String>) -> String {
   }
   // The longest name goes first, so `$S` does not cut `$SESSIONS`.
   let mut names: Vec<&String> = vars.keys().collect();
-  names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+  names.sort_by_key(|name| Reverse(name.len()));
   names.iter().fold(word.to_string(), |word, name| {
     word.replace(&format!("${{{name}}}"), &vars[*name]).replace(&format!("${name}"), &vars[*name])
   })

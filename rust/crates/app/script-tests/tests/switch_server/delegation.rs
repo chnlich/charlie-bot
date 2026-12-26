@@ -1311,11 +1311,13 @@ fn test_switch_completes_and_names_the_archives_left_over_when_they_never_answer
     "{}",
     world.report(&run)
   );
-  // The caller sees only the log's tail, which the page check's lines push the earlier warning out of.
-  let log = world.switch_logs_text();
-  assert!(log.contains(&leftover_warning("archive", "probe-session")), "{}", world.report(&run));
   assert!(
-    log.contains(&leftover_warning("archive", "delegation-session")),
+    run.stdout.contains(&leftover_warning("archive", "probe-session")),
+    "{}",
+    world.report(&run)
+  );
+  assert!(
+    run.stdout.contains(&leftover_warning("archive", "delegation-session")),
     "{}",
     world.report(&run)
   );

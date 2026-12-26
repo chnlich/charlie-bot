@@ -1,5 +1,4 @@
-//! Release CLI commands used by the switch and server alert tests, including `screenshots sizes`, which the capture
-//! stage of an older release's switch scripts reads when a test switches back to that release.
+//! Release CLI commands used by the switch and server alert tests.
 use std::ffi::OsString;
 use std::process::exit;
 
@@ -11,6 +10,9 @@ use serde::Serialize;
 fn main() {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
   match args.first().and_then(|argument| argument.to_str()) {
+    // The pinned release e2fe661ea (tests/switch_server/cross_version.rs) needs this: its `scripts/live-capture.sh`
+    // reads the window sizes from the release's own binary, and stops there when no commit it moved across has a View
+    // line.
     Some("screenshots") if args[1..] == ["sizes"] => {
       let desktop =
         window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
@@ -19,13 +21,6 @@ fn main() {
     }
     Some("config") => config(&args[1..]),
     Some("slack") => slack(&args[1..]),
-    // The pinned release e2fe661ea (tests/switch_server/cross_version.rs) needs this: its `scripts/live-capture.sh`
-    // reads the window sizes from the release's own binary, and stops there when no commit it moved across has a View
-    // line.
-    Some("screenshots") if args.len() == 2 && args[1] == "sizes" => {
-      println!("1920x955");
-      exit(0);
-    }
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {
       eprintln!("charliebot: unknown subcommand");

@@ -1,9 +1,8 @@
 //! The concurrency groups and job conditions of the workflows that run on pull requests, evaluated as GitHub evaluates
 //! their expressions. The runs of one pull request share a group, so a newer head cancels the runs of the older head,
-//! and the closed event of the pull request cancels the runs of its head. The pushes of ci.yml to main take two
-//! groups by the parity of the run number, so a newer push replaces the waiting run of its group and no run under
-//! way is cancelled; a push of the other pull request workflows shares one group per workflow, and none of these is
-//! cancelled. A manual run, a scheduled run and an edited pull request each get a group of their own, and the closed
+//! and the closed event of the pull request cancels the runs of its head. Each push of ci.yml to main has a group of
+//! its own, and its `place` job bounds the runs under way (dev/ci-main-place.sh, run here against a stub `gh`); a push
+//! of the other pull request workflows shares one group per workflow, and none of these is cancelled. A manual run, a scheduled run and an edited pull request each get a group of their own, and the closed
 //! event starts no job. The integration jobs of ci.yml start on no pull request event and on a manual run only when
 //! its `integration` input asks; their aggregate jobs are checked on push and on those manual runs.
 
@@ -197,20 +196,12 @@ impl Eval<'_> {
               .cloned()
               .unwrap_or_else(|| panic!("the cancelled state is not modelled"));
           }
-          assert!(
-            name == "format" || name == "endsWith",
-            "only always(), cancelled(), endsWith() and format() are evaluated"
-          );
+          assert!(name == "format", "only always(), cancelled() and format() are evaluated");
           let mut args = vec![self.or()];
           while self.eat(&Token::Comma) {
             args.push(self.or());
           }
           assert!(self.eat(&Token::Close), "{name}( is not closed");
-          if name == "endsWith" {
-            return Val::Bool(
-              args[0].text().to_lowercase().ends_with(&args[1].text().to_lowercase()),
-            );
-          }
           Val::Text(format_text(&args))
         } else {
           self
@@ -257,7 +248,6 @@ struct Event {
   action: Option<&'static str>,
   pull_request: Option<i64>,
   run_id: i64,
-  run_number: i64,
   cancelled: bool,
   integration: bool,
 }
@@ -271,10 +261,10 @@ impl Event {
       ("github.event.action", action),
       ("github.event.pull_request.number", number),
       ("github.run_id", Val::Text(self.run_id.to_string())),
-      ("github.run_number", Val::Text(self.run_number.to_string())),
       ("github.workflow", Val::Text(workflow.to_string())),
       ("cancelled", Val::Bool(self.cancelled)),
       ("inputs.integration", Val::Bool(self.integration)),
+      ("needs.rust-integration-build.result", Val::Text("success".to_string())),
       // The first unit-test time checks handed a test on, so the jobs that measure it again have work.
       ("needs.frontend-test.outputs.handoff", Val::Text("[]".to_string())),
       ("needs.rust-test.outputs.handoff", Val::Text("[]".to_string())),
@@ -287,22 +277,13 @@ impl Event {
       action: Some(action),
       pull_request: Some(number),
       run_id,
-      run_number: run_id,
       cancelled: false,
       integration: false,
     }
   }
 
   fn plain(name: &'static str, run_id: i64) -> Self {
-    Event {
-      name,
-      action: None,
-      pull_request: None,
-      run_id,
-      run_number: run_id,
-      cancelled: false,
-      integration: false,
-    }
+    Event { name, action: None, pull_request: None, run_id, cancelled: false, integration: false }
   }
 
   /// A manual run whose `integration` input asks for the integration jobs.
@@ -352,10 +333,10 @@ fn name_of(path: &str, doc: &Value) -> String {
 }
 
 /// The runs of one pull request share a group, and the closed event joins it. A manual run, a scheduled run and an
-/// `edited` run each get a group of their own, the pushes of ci.yml to main take two groups by run-number parity,
+/// `edited` run each get a group of their own, as does each push of ci.yml to main,
 /// a push of the other workflows shares one group per workflow, and only the pull request's own events cancel.
 #[test]
-fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_take_their_lanes() {
+fn the_runs_of_a_pull_request_share_a_group_and_only_they_cancel() {
   for (path, doc) in pull_request_workflows() {
     let workflow = name_of(&path, &doc);
     let group = doc["concurrency"]["group"]
@@ -373,7 +354,6 @@ fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_take_their_lanes() {
     let other_pull_request = Event::pull_request("synchronize", 43, 4);
     let push = Event::plain("push", 100);
     let next_push = Event::plain("push", 101);
-    let same_parity_push = Event::plain("push", 102);
     let manual = Event::plain("workflow_dispatch", 102);
     let scheduled = Event::plain("schedule", 103);
 
@@ -389,24 +369,9 @@ fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_take_their_lanes() {
       "{path}: an edit of the body joins no head's group"
     );
     assert_ne!(group_of(head), group_of(push), "{path}: a push never joins a pull request's group");
-    // The pushes of ci.yml take one of two groups by the parity of the run number; the other workflows keep one
-    // run going and one pending on main.
+    // ci.yml bounds its pushes by its `place` job; the other workflows keep one run going and one pending on main.
     if workflow == "CI" {
-      assert_eq!(
-        group_of(push),
-        format!("{workflow}-main-a"),
-        "{path}: an even run number takes lane a"
-      );
-      assert_eq!(
-        group_of(next_push),
-        format!("{workflow}-main-b"),
-        "{path}: an odd run number takes lane b"
-      );
-      assert_eq!(
-        group_of(same_parity_push),
-        group_of(push),
-        "{path}: pushes of one parity share a group"
-      );
+      assert_ne!(group_of(push), group_of(next_push), "{path}: GitHub holds no push back");
     } else {
       assert_eq!(group_of(push), format!("{workflow}-main"), "{path}: the pushes to main share");
       assert_eq!(group_of(next_push), group_of(push), "{path}: a later push joins the group");
@@ -424,36 +389,6 @@ fn the_runs_of_a_pull_request_share_a_group_and_the_pushes_take_their_lanes() {
   }
 }
 
-/// The pushes of ci.yml to main take two groups by the parity of the run number, the rule the Integration workflow
-/// had. A group keeps one run under way and one waiting, so a newer push replaces the waiting one, and no run under
-/// way is cancelled. A manual run gets a group of its own.
-#[test]
-fn the_ci_pushes_to_main_take_two_groups_that_keep_one_pending_run() {
-  let path = harness::repo_root().join(".github/workflows/ci.yml");
-  let text =
-    fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-  let doc: Value = serde_yaml::from_str(&text)
-    .unwrap_or_else(|error| panic!("{} parses: {error}", path.display()));
-  let group = doc["concurrency"]["group"].as_str().expect("a concurrency group");
-  let group_of = |event: Event| evaluate(group, &event.context("CI")).text();
-
-  let pushes: Vec<String> = (100..120).map(|id| group_of(Event::plain("push", id))).collect();
-  assert_eq!(pushes[0], "CI-main-a");
-  assert_eq!(pushes[1], "CI-main-b");
-  assert!(pushes.chunks(2).all(|pair| pair == &pushes[..2]), "{pushes:?}");
-  let manual = group_of(Event::plain("workflow_dispatch", 120));
-  assert!(!pushes.contains(&manual));
-  assert_ne!(manual, group_of(Event::plain("workflow_dispatch", 122)));
-  assert!(doc["concurrency"]["queue"].is_null());
-  // The cancel rule is the pull request's: a push, a manual run and a scheduled run are never cancelled.
-  let cancel = doc["concurrency"]["cancel-in-progress"].as_str().expect("a cancel rule");
-  let cancels = |event: Event| evaluate(cancel, &event.context("CI")).truthy();
-  for event in [Event::plain("push", 100), Event::plain("workflow_dispatch", 120)] {
-    assert!(!cancels(event), "{event:?} is cancelled");
-  }
-  assert!(cancels(Event::pull_request("synchronize", 42, 1)));
-}
-
 /// The closed event starts no job of a pull request workflow: each job's `if` skips it, and a skipped job is green. A
 /// job that a pull request starts runs on every other event too. The integration jobs of ci.yml are the exception:
 /// no pull request event starts them, a push starts them, and a manual run starts them only when its `integration`
@@ -465,6 +400,10 @@ fn a_closed_pull_request_starts_no_job_and_the_other_events_start_each_job_they_
     let jobs = doc["jobs"].as_mapping().unwrap_or_else(|| panic!("{path} declares no jobs"));
     for (key, job) in jobs {
       let key = key.as_str().expect("a job key is text");
+      // `place` calls main-place.yml, whose one job holds the condition.
+      if key == "place" {
+        continue;
+      }
       let condition =
         job["if"].as_str().unwrap_or_else(|| panic!("{path} job {key} has no if condition"));
       let runs = |event: Event| evaluate(condition, &event.context(&workflow)).truthy();
@@ -556,4 +495,73 @@ fn every_pull_request_workflow_declares_the_closed_event() {
       "{path} lacks the closed type"
     );
   }
+}
+
+/// `gh`: the n-th list read answers with `runs.n` (one run number per line, each unfinished, beside a finished run of
+/// every number), and fails when the case wrote no such file. A cancel is recorded.
+const GH_STUB: &str = r#"case "$*" in
+  "api --method POST repos/owner/repo/actions/runs/7/cancel") touch "$STUB_STATE/cancelled" ;;
+  "api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100 --jq "*)
+    echo >> "$STUB_STATE/reads"
+    file="$STUB_STATE/runs.$(wc -l < "$STUB_STATE/reads")"
+    [ -f "$file" ] || exit 1
+    jq -Rn '{workflow_runs: [inputs | tonumber | {run_number: ., status: "queued"},
+      {run_number: ., status: "completed"}]}' "$file" | jq -r "$4" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+esac
+"#;
+
+/// Runs the choice of run 10 over the successive lists `reads`: how many lists it read, and whether it cancelled its
+/// run. A `None` list is a read that fails.
+fn choose_place(reads: &[Option<&[u32]>]) -> (usize, bool) {
+  let sandbox = harness::Sandbox::new();
+  let state = sandbox.dir("state");
+  for (index, runs) in reads.iter().enumerate() {
+    if let Some(runs) = runs {
+      let lines: String = runs.iter().map(|number| format!("{number}\n")).collect();
+      fs::write(state.join(format!("runs.{}", index + 1)), lines).expect("a run list writes");
+    }
+  }
+  sandbox.stub("gh", GH_STUB);
+  // GitHub kills a cancelled run's job while the script sleeps; the stub lets every sleep end at once.
+  sandbox.stub("sleep", "exit 0\n");
+  let mut env = sandbox.env();
+  env.insert("STUB_STATE".to_string(), state.display().to_string());
+  env.insert("GITHUB_REPOSITORY".to_string(), "owner/repo".to_string());
+  env.insert("GITHUB_RUN_ID".to_string(), "7".to_string());
+  env.insert("GITHUB_RUN_NUMBER".to_string(), "10".to_string());
+  let script = harness::repo_root().join("dev/ci-main-place.sh");
+  let run = harness::run(&mut harness::command(script, &env));
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let count = fs::read_to_string(state.join("reads")).expect("the script reads").lines().count();
+  (count, state.join("cancelled").exists())
+}
+
+#[test]
+fn a_push_starts_at_once_while_a_place_is_free() {
+  // None and one older run under way.
+  assert_eq!(choose_place(&[Some(&[10])]), (1, false));
+  assert_eq!(choose_place(&[Some(&[10, 9])]), (1, false));
+  // Two pushes in the same seconds: the older one takes the free place.
+  assert_eq!(choose_place(&[Some(&[11, 10, 9])]), (1, false));
+}
+
+#[test]
+fn a_push_with_no_free_place_waits_and_starts_when_a_run_ends() {
+  assert_eq!(choose_place(&[Some(&[10, 9, 8]), Some(&[10, 9, 8]), Some(&[10, 9])]), (3, false));
+}
+
+#[test]
+fn a_newer_push_replaces_a_waiting_push() {
+  // Two waiting: the older one (this run) is replaced, even on the read that shows a free place.
+  assert_eq!(choose_place(&[Some(&[10, 9, 8]), Some(&[11, 10, 9])]), (2, true));
+  // Two pushes in the same seconds with no place free: the older one is replaced at its first read.
+  assert_eq!(choose_place(&[Some(&[11, 10, 9, 8])]), (1, true));
+}
+
+#[test]
+fn a_read_that_fails_lets_the_push_start() {
+  // At its first read, or while it waits.
+  assert_eq!(choose_place(&[None]), (1, false));
+  assert_eq!(choose_place(&[Some(&[10, 9, 8]), None]), (2, false));
 }

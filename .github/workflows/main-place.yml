@@ -1,0 +1,29 @@
+name: Main place
+
+# The `place` job of ci.yml, whose header states the rule. It is a workflow of its own for the check names: on every
+# event but a push its job is skipped, taking no runner, and its check is named `place / wait`. A skipped job in ci.yml
+# itself would be named `place`, which `charliebot land` reads as a needed job of each required check that ended with no
+# verdict, so no pull request could land.
+on:
+  workflow_call:
+
+jobs:
+  wait:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # Past the script's own bound of one hour of waiting.
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: dev
+          persist-credentials: false
+
+      - name: Wait for one of main's places
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/ci-main-place.sh

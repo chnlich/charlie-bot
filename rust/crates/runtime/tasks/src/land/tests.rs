@@ -791,8 +791,9 @@ const DEPENDENCY_JOBS: [&str; 4] = [
 const AGGREGATE_JOBS: [&str; 2] = ["rust-integration", "node-integration"];
 
 /// The jobs that neither gate reads: `contract-check` holds `improve/*` pull request bodies to their `## Evidence`
-/// section, and `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes.
-const NON_GATED_JOBS: [&str; 2] = ["contract-check", "key-file-growth"];
+/// section, `key-file-growth` also runs in dev/check-pre-land.sh before the landing writes, and `place` checks nothing:
+/// it holds a push to main until a place is free.
+const NON_GATED_JOBS: [&str; 3] = ["contract-check", "key-file-growth", "place"];
 
 /// The jobs that `needs` only required checks and that a condition of their own may skip. The required list marks them
 /// `release-only`, and the landing takes them as followers (`Expectation::with_followers`).

@@ -2,15 +2,17 @@ name: CI
 
 # Concurrency: the runs of one pull request share a group, so a newer head cancels the runs of the older head, and the
 # `closed` event of a merged or closed pull request cancels the runs of its head. The closed run starts no job: each
-# job's `if` skips it, and a skipped job is green. A manual run and a scheduled run get a group of their own. The
-# pushes to main take one of two groups, by the parity of the run number: a group holds one run under way and one
-# waiting, and a newer push replaces the waiting one, so the newest commit is tested first. A replaced commit is
-# tested as part of the newer commit that holds it. A run under way is never cancelled. Two groups bound main's
-# pushes to two runs side by side, because GitHub runs only about 20 jobs of the account at once and one run takes up
-# to nineteen of them. The run numbers are shared with the pull request runs, so the two groups fill unevenly; the
-# parity still alternates the pushes often enough that a newer push replaces the waiting run of its group.
+# job's `if` skips it, and a skipped job is green. A push to main, a manual run and a scheduled run get a group of
+# their own.
+# Pushes to main have two places, which the `place` job hands out (main-place.yml): a push starts its checks at once
+# while fewer than two older push runs are unfinished, and waits otherwise. A newer push replaces a waiting run, which
+# then ends cancelled, so the newest commit is tested first and a replaced commit is tested as part of the newer commit
+# that holds it. A run under way is never cancelled. Two places, because GitHub runs only about 20 jobs of the account
+# at once and one run takes up to nineteen of them.
+# Every other job needs `place`, directly or through its needs. Its `if` holds `!cancelled()` or `always()`, so it runs
+# when `place` is skipped (every event but a push) or fails, and does not start in a replaced run.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || github.event_name == 'push' && format('{0}-main-{1}', github.workflow, (endsWith(github.run_number, '0') || endsWith(github.run_number, '2') || endsWith(github.run_number, '4') || endsWith(github.run_number, '6') || endsWith(github.run_number, '8')) && 'a' || 'b') || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('{0}-run-{1}', github.workflow, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'edited' }}
 
 on:
@@ -33,8 +35,15 @@ on:
 # The repository's build caches share GitHub's 10 GB limit, and GitHub drops the oldest entries past it. Only a run on
 # main stores a cargo cache (`save-if`); pull requests and runs on other branches restore main's.
 jobs:
+  place:
+    uses: ./.github/workflows/main-place.yml
+    permissions:
+      actions: write
+      contents: read
+
   frontend-test:
-    if: github.event.action != 'closed'
+    needs: place
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -261,7 +270,8 @@ jobs:
   # job. The diff needs the base commit, so this job checks out the full history. The guard formats each changed Rust
   # key file with the pinned toolchain's rustfmt, so the job installs that rustfmt and nothing else.
   key-file-growth:
-    if: github.event.action != 'closed'
+    needs: place
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -287,7 +297,8 @@ jobs:
   # The image is pinned by name. The live host runs Ubuntu 24.04 with glibc 2.39, and a binary built against a
   # newer glibc does not start there.
   release-build:
-    if: github.event.action != 'closed'
+    needs: place
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -340,7 +351,8 @@ jobs:
           if-no-files-found: error
 
   rust-test:
-    if: github.event.action != 'closed'
+    needs: place
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     # The unit-test time check runs each test over 0.1 s in the parallel run alone, and gives a first alone run over
     # 0.15 s two retries.
@@ -517,7 +529,8 @@ jobs:
           if-no-files-found: error
 
   rust-lint:
-    if: github.event.action != 'closed'
+    needs: place
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -580,7 +593,8 @@ jobs:
   # the same ones. Without debug info the build links faster and the archive is smaller; a panic still names its
   # file and line, and stripped symbols shrink it further.
   rust-integration-build:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    needs: place
+    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -644,7 +658,7 @@ jobs:
   # `slice` deals the whole selection's tests across the shards in turn. `count` started each test binary at the first
   # shard, so the first shards took more tests and ran longest. The rust-integration job below is the one required check.
   rust-integration-shard:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    if: ${{ !cancelled() && needs.rust-integration-build.result == 'success' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)) }}
     needs: rust-integration-build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -830,7 +844,8 @@ jobs:
   # parallel. Each half selects the tests itself and uploads its JUnit reports under its own artifact name; the
   # node-integration job below is the one required check and merges them into the artifact the land path reads.
   node-integration-selected:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    needs: place
+    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -905,7 +920,8 @@ jobs:
           if-no-files-found: error
 
   node-integration-support:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)
+    needs: place
+    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.integration)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

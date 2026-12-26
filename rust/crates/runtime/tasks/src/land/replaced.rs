@@ -1,7 +1,8 @@
 //! The verdict of a commit's check that GitHub replaced before the check started.
 //!
-//! GitHub cancels a push run before any job starts when a concurrency group that keeps one pending run takes a newer
-//! push, or when a `queue: max` group already holds 100 pending runs. A person may cancel a run as well. Such a run holds no verdict of its commit, so
+//! A push run is cancelled before any check starts when a newer push replaces it while it waits: by the run's own `place`
+//! job in ci.yml, or by GitHub where a concurrency group that keeps one pending run takes a newer push, or a `queue: max`
+//! group already holds 100 pending runs. A person may cancel a run as well. Such a run holds no verdict of its commit, so
 //! the verdict of its check comes from the later commits of main (`settle`). The walk reads them oldest first and stops
 //! at the first one that holds a push run of the check which no replacement cancelled: that run is the verdict, and the
 //! walk waits on it while it has not concluded. A later commit with no push run of the check, such as one whose
@@ -299,6 +300,15 @@ mod tests {
     let replaced = [run(CHECK, "push", 1, Some("cancelled"), Some("cancelled"))];
     assert!(expectation().red_on_main(&replaced).is_empty());
     assert!(!expectation().pending_on_main(&replaced).is_empty());
+  }
+
+  /// GitHub may end a job that still waited for its `needs` as `skipped` when its run is cancelled. That skip is no
+  /// pass of the commit: the check reads as replaced.
+  #[test]
+  fn a_skipped_job_of_a_cancelled_push_run_is_replaced_and_not_green() {
+    let skipped = [run(CHECK, "push", 1, Some("skipped"), Some("cancelled"))];
+    assert_eq!(expectation().replaced_on_main(&skipped), [CHECK]);
+    assert!(!expectation().pending_on_main(&skipped).is_empty());
   }
 
   /// A push run that waits for its turn in a concurrency group has no conclusion: it is pending, not replaced.

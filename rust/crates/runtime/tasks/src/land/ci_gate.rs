@@ -116,9 +116,9 @@ pub(crate) fn superseded(run: &ObservedRun) -> bool {
       || run.run_conclusion.as_deref() == Some("cancelled"))
 }
 
-/// Whether a push run holds no verdict of its commit because GitHub replaced it before it started,
+/// Whether a push run holds no verdict of its commit because a newer push replaced it before it started,
 /// or a person cancelled it: its workflow run concluded `cancelled` and its check never concluded
-/// or concluded `cancelled`. A job of such a run that never started has no check run;
+/// or concluded `cancelled` or `skipped` (a job that still waited for its `needs`). A job of such a run that never started has no check run;
 /// `unstarted_push_jobs` adds its row. Such a commit has no verdict on the check; the verdict comes
 /// from the first later commit of main whose run of the check was not replaced, once that run concludes
 /// (`replaced::verdict_run`).
@@ -126,7 +126,7 @@ pub(crate) fn superseded(run: &ObservedRun) -> bool {
 pub(crate) fn replaced(run: &ObservedRun) -> bool {
   run.event.as_deref() == Some("push")
     && run.run_conclusion.as_deref() == Some("cancelled")
-    && matches!(run.conclusion.as_deref(), None | Some("cancelled"))
+    && matches!(run.conclusion.as_deref(), None | Some("cancelled" | "skipped"))
 }
 
 /// The newest push run of `name` in `runs`, which holds the highest check run id.

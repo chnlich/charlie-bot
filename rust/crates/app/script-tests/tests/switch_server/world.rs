@@ -765,6 +765,8 @@ exit 0
     env.insert("WANT".to_string(), format!("rust {}", self.rust_sha));
     env.insert("OLD_SHA".to_string(), self.old_sha.clone());
     env.insert("PORT".to_string(), self.port.to_string());
+    // The preflight reads the access key from the home's credentials; this path starts below it, as forward_to does.
+    env.insert("KEY".to_string(), ACCESS_KEY.to_string());
     env.insert("LOG".to_string(), self.logs.join("switch_test.log").display().to_string());
     env.insert("RUNS_FILE".to_string(), self.logs.join("switch_test.runs").display().to_string());
     env.insert("GAP_DIR".to_string(), gap_dir.display().to_string());

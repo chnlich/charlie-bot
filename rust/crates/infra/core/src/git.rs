@@ -1,6 +1,6 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
 //! streams a caller reads, the bounded run whose timeout kills the command's process group, the command for a run
-//! that no inherited environment redirects, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
+//! that no inherited environment redirects, the timed runs that an async caller awaits, the ref-name check, the arguments
 //! of the object-existence probe, of the merge-base queries, of the tracked-change diff an archive keeps and of the
 //! worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use nix::sys::signal::Signal;
 use nix::unistd::Pid;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wait_timeout::ChildExt;
 
 use crate::process_signal;
@@ -266,6 +266,14 @@ fn joined(reader: JoinHandle<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u
   reader.join().expect("a git output reader does not panic")
 }
 
+/// Kills the process group that a git spawned with `process_group(0)` leads: git and the helpers it started, such as
+/// `ssh` and `git-remote-https`. A failed send leaves the caller's timeout as the thing to report.
+fn kill_group(leader: u32) {
+  if let Ok(pid) = i32::try_from(leader) {
+    let _ = process_signal::signal_group(Pid::from_raw(pid), Signal::SIGKILL);
+  }
+}
+
 /// Ends the process group `child` leads and the child itself, then collects the readers: the group
 /// kill reaches the helpers git started, and the direct kill covers a child that has not made its
 /// group yet.
@@ -274,9 +282,7 @@ fn end_group(
   stdout_reader: JoinHandle<std::io::Result<Vec<u8>>>,
   stderr_reader: JoinHandle<std::io::Result<Vec<u8>>>,
 ) {
-  if let Ok(pid) = i32::try_from(child.id()) {
-    let _ = process_signal::signal_group(Pid::from_raw(pid), Signal::SIGKILL);
-  }
+  kill_group(child.id());
   let _ = child.kill();
   let _ = child.wait();
   let _ = stdout_reader.join();
@@ -284,8 +290,9 @@ fn end_group(
 }
 
 /// The output of `git <args>` run in `repo_root`, with `stdin` piped in when it is `Some` and `env` set on the child.
-/// `None` means `timeout` passed first. The timeout drops the child, and `kill_on_drop` kills it then. A spawn failure
-/// is the error, and a nonzero exit is not: the caller reads the status.
+/// `None` means `timeout` passed first. git stays in the caller's process group, so a stop sent to that group ends a
+/// push with its caller; the timeout kills git's process tree, which holds `ssh` or `git-remote-https`. A spawn
+/// failure is the error, and a nonzero exit is not: the caller reads the status.
 ///
 /// The input is written while the output is drained, so a git that fills its stdout before it reads all its input
 /// cannot block both pipes. A git that exits before it reads its input fails the write with a broken pipe; the exit
@@ -297,20 +304,27 @@ pub async fn output_within(
   env: &[(&str, &str)],
   timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
-  output_of(within_command(repo_root, args, env), stdin, timeout).await
+  output_of(within_command(repo_root, args, env), stdin, timeout, false).await
 }
 
 /// `output_within` with no input, for a git that runs in a process group of its own: a signal sent to the caller's
-/// group does not reach it.
+/// group does not reach it. At the timeout the whole group is killed, so the helpers git started end with it.
 pub async fn output_in_own_group_within(
   repo_root: &Path,
   args: &[&str],
   env: &[(&str, &str)],
   timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
-  let mut command = within_command(repo_root, args, env);
-  command.process_group(0);
-  output_of(command, None, timeout).await
+  output_of(within_command(repo_root, args, env), None, timeout, true).await
+}
+
+/// Runs a Git command prepared with `command_in` in its own group under the same deadline as
+/// `output_in_own_group_within`. The command keeps its environment removals.
+pub async fn command_output_in_own_group_within(
+  command: Command,
+  timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+  output_of(command.into(), None, timeout, true).await
 }
 
 fn within_command(
@@ -320,14 +334,7 @@ fn within_command(
 ) -> tokio::process::Command {
   let (program, prefix_args) = git_program();
   let mut command = tokio::process::Command::new(program);
-  command
-    .args(prefix_args)
-    .args(args)
-    .current_dir(repo_root)
-    .envs(env.iter().copied())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+  command.args(prefix_args).args(args).current_dir(repo_root).envs(env.iter().copied());
   command
 }
 
@@ -335,9 +342,19 @@ async fn output_of(
   mut command: tokio::process::Command,
   stdin: Option<Vec<u8>>,
   timeout: Duration,
+  leads_group: bool,
 ) -> std::io::Result<Option<Output>> {
-  command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+  if leads_group {
+    command.process_group(0);
+  }
+  command
+    .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
   let mut child = command.spawn()?;
+  let mut stdout = child.stdout.take().expect("git stdout is piped");
+  let mut stderr = child.stderr.take().expect("git stderr is piped");
   let child_stdin = child.stdin.take();
   let write = async move {
     let Some(bytes) = stdin else {
@@ -350,33 +367,38 @@ async fn output_of(
       Err(error) => Err(error),
     }
   };
-  let finished = async { tokio::join!(write, child.wait_with_output()) };
+  // A helper can hold a pipe open after git exits. Drain both pipes before reaping git so
+  // its pid cannot be reused while the timeout is still armed.
+  let finished = async {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let (written, read_out, read_err) =
+      tokio::join!(write, stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+    let status = child.wait().await?;
+    written?;
+    read_out?;
+    read_err?;
+    Ok(Some(Output { status, stdout: out, stderr: err }))
+  };
   match tokio::time::timeout(timeout, finished).await {
-    Ok((written, output)) => {
-      written?;
-      output.map(Some)
+    Ok(result) => result,
+    Err(_) => {
+      // git is not reaped yet, so the pid still names it.
+      if let Some(pid) = child.id() {
+        if leads_group {
+          kill_group(pid);
+        } else {
+          process_signal::kill_tree(pid);
+        }
+      }
+      Ok(None)
     }
-    Err(_) => Ok(None),
   }
 }
 
 /// The short HEAD sha.
 pub fn head_sha(repo_root: &Path, timeout: Duration) -> Option<String> {
   run(repo_root, &["rev-parse", "--short", "HEAD"], timeout)
-}
-
-/// The output of `git -C <repo_root> <args>` run to its end with stdin null, for an async caller that sets no timeout.
-/// A spawn failure is the error, and a nonzero exit is not: the caller reads the status.
-pub async fn output_async(repo_root: &Path, args: &[&str]) -> std::io::Result<Output> {
-  let (program, prefix_args) = git_program();
-  tokio::process::Command::new(program)
-    .args(prefix_args)
-    .arg("-C")
-    .arg(repo_root)
-    .args(args)
-    .stdin(Stdio::null())
-    .output()
-    .await
 }
 
 /// Whether git accepts `reference` as a ref name, by `git check-ref-format <reference>`. The name is checked without a
@@ -459,6 +481,8 @@ pub const TRACKED_PATCH_NAME: &str = "tracked.patch";
 
 #[cfg(test)]
 mod tests {
+  use std::net::TcpListener;
+  use std::os::unix::fs::PermissionsExt as _;
   use std::process::Command;
 
   use super::*;
@@ -552,5 +576,71 @@ mod tests {
       Duration::from_millis(200),
     ));
     assert!(outcome.unwrap().is_none());
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn a_timed_out_push_leaves_no_process_of_its_group_alive() {
+    assert_a_timed_out_push_leaves_no_helper(true);
+  }
+
+  /// The landing's push to main must end with a stopped caller, so `output_within` leaves git in the caller's group.
+  /// The push hook reports the group it runs in.
+  #[ignore = "integration"]
+  #[test]
+  fn an_output_within_push_stays_in_the_callers_process_group() {
+    let repo = repo_with_one_commit();
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin.git");
+    assert!(
+      Command::new("git").args(["init", "-q", "--bare"]).arg(&origin).status().unwrap().success()
+    );
+    let hook = dir.path().join("pre-push");
+    std::fs::write(&hook, "#!/bin/sh\ncut -d' ' -f5 /proc/$$/stat >\"$GROUP_FILE\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let group_file = dir.path().join("group");
+    let hooks = format!("core.hooksPath={}", dir.path().display());
+    let args = ["-c", hooks.as_str(), "push", origin.to_str().unwrap(), "HEAD:refs/heads/main"];
+    let env = [("GROUP_FILE", group_file.to_str().unwrap())];
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let output = runtime
+      .block_on(output_within(repo.path(), &args, None, &env, Duration::from_secs(30)))
+      .unwrap()
+      .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let pushed_in = std::fs::read_to_string(group_file).unwrap();
+    assert_eq!(pushed_in.trim(), nix::unistd::getpgrp().to_string());
+  }
+
+  #[ignore = "integration"]
+  #[test]
+  fn output_within_ends_the_transport_of_a_timed_out_push() {
+    assert_a_timed_out_push_leaves_no_helper(false);
+  }
+
+  /// A push to an origin that accepts and never answers leaves `git-remote-http` waiting on the connection. The read
+  /// ends only when every process that holds the connection has ended.
+  fn assert_a_timed_out_push_leaves_no_helper(own_group: bool) {
+    let repo = repo_with_one_commit();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/stalled.git", listener.local_addr().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let args = ["push", url.as_str(), "HEAD:refs/heads/main"];
+    let env = [("no_proxy", "127.0.0.1")];
+    let limit = Duration::from_secs(2);
+    let outcome = runtime.block_on(async {
+      if own_group {
+        output_in_own_group_within(repo.path(), &args, &env, limit).await
+      } else {
+        output_within(repo.path(), &args, None, &env, limit).await
+      }
+    });
+    assert!(outcome.unwrap().is_none());
+    listener.set_nonblocking(true).unwrap();
+    let mut connection = listener.accept().unwrap().0;
+    connection.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    connection
+      .read_to_end(&mut Vec::new())
+      .expect("a helper of the push still holds the connection");
   }
 }

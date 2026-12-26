@@ -12,7 +12,8 @@
 //! every test holds [`GIT_TEST_LOCK`] for its whole body.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -737,6 +738,40 @@ async fn baseless_launch_starts_at_remote_default_tip() {
     Err(error) => assert!(error.downcast_ref::<BaseBranchResolutionError>().is_some(), "{error}"),
     Ok(_) => assert_ne!(worktree_head(&old_wt), origin_tip),
   }
+}
+
+// --- expected outputs: a stalled origin --------------------------------------------------------
+
+/// An origin that accepts and never answers ends the check at the remote limit, and leaves no helper holding the
+/// connection.
+#[tokio::test]
+#[ignore = "integration"]
+async fn expected_refs_on_a_stalled_origin_fail_at_the_remote_limit() -> anyhow::Result<()> {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let _remote_timeouts =
+    charliebot_tasks::git::override_git_remote_attempt_timeouts(&[Duration::from_secs(2)]);
+  let dir = tempfile::tempdir()?;
+  git(dir.path(), &["init", "-q"]);
+  let listener = TcpListener::bind("127.0.0.1:0")?;
+  let url = format!("http://{}/stalled.git", listener.local_addr()?);
+  git(dir.path(), &["remote", "add", "origin", &url]);
+  git(dir.path(), &["config", "http.proxy", ""]);
+
+  let entries = ["ref:refs/heads/main".to_string()];
+  let checked = tokio::time::timeout(
+    Duration::from_secs(30),
+    charliebot_tasks::expected_outputs::missing(&entries, Some(dir.path())),
+  )
+  .await
+  .expect("the check returns at the remote limit");
+
+  assert_eq!(checked.unwrap_err().to_string(), "git fetch origin timed out after 2.0s");
+  // The read ends only when every process that holds the connection has ended.
+  listener.set_nonblocking(true)?;
+  let mut connection = listener.accept()?.0;
+  connection.set_read_timeout(Some(Duration::from_secs(10)))?;
+  connection.read_to_end(&mut Vec::new())?;
+  Ok(())
 }
 
 // --- remote operations: a per-attempt limit, retried at once on failure ----------------------

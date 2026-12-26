@@ -112,11 +112,7 @@
 # (TARGET_TREE_FILES in scripts/switch/target-tree.sh), and runs its switch script with the runtime clone as its root.
 # The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
 #
-# Each check that needs a session has one lasting session on the host, which a switch reopens and archives again
-# (scripts/switch/check-session.sh), so a switch adds no check session to the store. The delegated task's own session
-# is new each time, because a new delegation is what that check proves.
-#
-# The probe turn runs after the readback, in its session. That session and every session the delegation check
+# The probe turn runs after the readback, in its lasting session (scripts/switch/check-session.sh). That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
 # anything. The probe session is created with `status_checks` false, so its turn owes no status command. Its message
@@ -307,9 +303,6 @@ CONFIG_INSTALLED=0
 CONFIG_BACKUP=""
 DETACHED_LOG=""
 CHECK_BACKEND="" # the backend every check session the switch creates names, read by the preflight and the checks
-CHECK_MARK=""    # the mark of this use of a check's session, when an answer in it can be an earlier switch's
-CHECK_PRIOR_RUN="" # the newest run a reopened check session already held
-CHECK_USE=""     # names this use of a check's session in its archive request
 APPROVE_UNACCOUNTED_RUNS=0 # 1 when the user approved a restart over runs that check A cannot account for
 DIED_RUNS=0   # no switch back can recover an ended run, so keep count until the switch exits 4
 OLD_STOPPED=0 # the server that served the port before the switch has stopped
@@ -674,11 +667,7 @@ check_read_run() {
   local fields
   fields="$(newest_run_fields id state)" || return 1
   IFS=$'\x1f' read -r CHECK_RUN CHECK_STATE <<<"$fields"
-  # A reopened session's newest run can be an earlier switch's: until this use's run exists, there is none.
-  if [ -n "$CHECK_PRIOR_RUN" ] && [ "$CHECK_RUN" = "$CHECK_PRIOR_RUN" ]; then
-    CHECK_RUN=""
-    CHECK_STATE=""
-  fi
+  check_drop_prior_run
 }
 
 # run_ended STATE: the run has ended. A stopped run never launched, so it never will.
@@ -896,31 +885,6 @@ require_probe_backend() {
   CHECK_BACKEND="$backend"
 }
 
-# check_reopen KIND: reopens the kept session of KIND into CHECK_SESSION, with its newest run in CHECK_PRIOR_RUN.
-# It returns 1 when none is kept, or when the server does not reopen it (it is missing, refused, or already open) or
-# does not list its runs: the caller then creates a session.
-check_reopen() {
-  CHECK_USE="$(check_mark)"
-  CHECK_PRIOR_RUN=""
-  check_session_take "$HOME_DIR" "$1" "$CHECK_BACKEND"
-  [ -n "$TAKEN_SESSION" ] || return 1
-  check_api "$CHECK_END" POST "/api/sessions/$TAKEN_SESSION/unarchive" ""
-  if [ "$API_STATUS" != 200 ] || ! grep -Fq "\"$TAKEN_SESSION\"" "$WORK/body"; then
-    log "$CHECK_LABEL: the kept session $TAKEN_SESSION did not reopen (answer $API_STATUS); creating a new one"
-    return 1
-  fi
-  CHECK_SESSION=$TAKEN_SESSION
-  check_read_run || {
-    log "$CHECK_LABEL: the kept session $TAKEN_SESSION did not list its runs; creating a new one"
-    CHECK_SESSION=""
-    return 1
-  }
-  CHECK_PRIOR_RUN=$CHECK_RUN
-  CHECK_RUN=""
-  CHECK_STATE=""
-  check_log "reopened"
-}
-
 # probe_turn: runs the stages in the probe's lasting session and archives it whatever the stages found, so the live
 # home keeps no open probe session.
 probe_turn() {
@@ -934,29 +898,12 @@ probe_turn() {
   CHECK_OUTPUTS=0 # assistant messages at the last answered bootstrap read; a wait can end before any read
   CHECK_MARK="$(check_mark)"
   require_probe_backend || return 1
-  if ! check_reopen probe; then
-    TAKEN_USES=0
-    probe_create || return 1
-  fi
+  probe_open || return 1
   probe_run_stages || verdict=1
   if cleanup_step archive "$CHECK_SESSION" check_archive && [ "$verdict" = 0 ]; then
     check_session_keep "$HOME_DIR" probe "$CHECK_BACKEND" "$CHECK_SESSION" "$TAKEN_USES"
   fi
   return "$verdict"
-}
-
-# probe_create: creates the probe's session into CHECK_SESSION.
-probe_create() {
-  # The probe session turns its status checks off: the switch archives it after its one reply. The server's web
-  # follow-ups stand down for it on that setting and the message's request id (probe_run_stages).
-  check_api "$CHECK_END" POST /api/sessions/ \
-    "{\"name\":\"switch probe\",\"backend\":$(json_quote "$CHECK_BACKEND"),\"status_checks\":false}"
-  [ "$API_STATUS" = 200 ] || {
-    log "probe: creating a session answered $API_STATUS"
-    return 1
-  }
-  CHECK_SESSION="$(json_field id)" || return 1
-  check_log "created"
 }
 
 # The goal of the check's task. The worker reads it, so each sentence states one instruction or the purpose of one.

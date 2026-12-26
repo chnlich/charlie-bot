@@ -5,6 +5,7 @@
 //! A loop that cannot be taken over is marked `interrupted` and its owner is told why. A loop that cannot be read, or
 //! whose takeover fails, keeps its state and its lock, its owner is told, and the walk goes on.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -78,7 +79,7 @@ pub async fn reconcile_interrupted_sequences(
       session_dir.is_dir()
         && !matches!(
           command::loops_dir_of(session_dir).metadata(),
-          Err(error) if error.kind() == std::io::ErrorKind::NotFound
+          Err(error) if error.kind() == ErrorKind::NotFound
         )
     })
   else {

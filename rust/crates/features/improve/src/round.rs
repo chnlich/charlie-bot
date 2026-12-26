@@ -12,6 +12,7 @@ use anyhow::Context;
 use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::event_types;
+use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunOutcomeKind, RunRecord};
@@ -191,7 +192,7 @@ pub(crate) async fn follow(
 pub(crate) async fn record_failure(
   launcher: &Launcher<'_>,
   backend: &str,
-  failure: &charliebot_services::sequence::QuotaFailure,
+  failure: &QuotaFailure,
 ) -> anyhow::Result<()> {
   let Some(reason) = failure.reason.as_deref() else { return Ok(()) };
   let meta = launcher

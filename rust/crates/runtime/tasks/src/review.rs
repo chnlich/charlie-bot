@@ -105,7 +105,8 @@ pub struct ReviewScope<'a> {
 /// Select a reviewer using `backends.calls.review`, or the worker session's route when that call target is unset or
 /// names `session`.
 ///
-/// A first review prefers a pool member from another model family.
+/// A first review prefers a pool member from another model family that the worker session has not used; without one, the
+/// usual selection below decides.
 /// A second review takes another model first: a member of the review target on a model that neither the author nor a
 /// review of an earlier round used (logins and effort levels of a model are one model), which is paid by subscription,
 /// reads images and is in the healthy tier with the reservations counted.
@@ -118,14 +119,8 @@ pub fn select_reviewer_backend(
   selector: &SlotSelector<'_>,
   scope: ReviewScope<'_>,
 ) -> anyhow::Result<ReviewerBackendDecision> {
-  let ReviewScope {
-    route,
-    worker_backend,
-    worker_model,
-    tried_backends,
-    used_backends,
-    earlier_review_models,
-  } = scope;
+  let ReviewScope { route, worker_backend, worker_model, tried_backends, used_backends, .. } =
+    scope;
 
   let target = match cfg.backends.calls.get(CallClass::Review) {
     Some(CallTarget::Backend(backend)) => Some(ReviewTarget::Backend(backend)),
@@ -138,15 +133,7 @@ pub fn select_reviewer_backend(
   excluded.extend(tried_backends.iter().cloned());
 
   if let Some(target) = target
-    && let Some(option) = other_model_reviewer(
-      cfg,
-      selector,
-      target,
-      worker_backend,
-      worker_model,
-      earlier_review_models,
-      tried_backends,
-    )?
+    && let Some(option) = other_model_reviewer(cfg, selector, target, &scope)?
   {
     return Ok(ReviewerBackendDecision::Selected(reviewer_selection(
       option,
@@ -198,11 +185,16 @@ fn other_model_reviewer(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
   target: ReviewTarget<'_>,
-  worker_backend: &str,
-  worker_model: Option<&str>,
-  earlier_review_models: &[String],
-  tried_backends: &[String],
+  scope: &ReviewScope<'_>,
 ) -> anyhow::Result<Option<BackendOption>> {
+  let &ReviewScope {
+    worker_backend,
+    worker_model,
+    tried_backends,
+    used_backends,
+    earlier_review_models,
+    ..
+  } = scope;
   let author_model = worker_model
     .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
     .and_then(model_key);
@@ -219,6 +211,7 @@ fn other_model_reviewer(
       return Ok(None);
     }
     let family = review_family(author_model);
+    excluded.extend(used_backends.iter().cloned());
     excluded.extend(target.members(cfg).into_iter().filter(|member| {
       member == worker_backend
         || cfg
@@ -573,6 +566,17 @@ mod tests {
     tried: &[&str],
     earlier: &[&str],
   ) -> anyhow::Result<ReviewerBackendDecision> {
+    review_decision_after_use::<FILL>(config, writer, &[], tried, earlier)
+  }
+
+  /// `review_decision` for a writer session that also used the backends `session_used`.
+  fn review_decision_after_use<const FILL: u8>(
+    config: String,
+    writer: &str,
+    session_used: &[&str],
+    tried: &[&str],
+    earlier: &[&str],
+  ) -> anyhow::Result<ReviewerBackendDecision> {
     let home = tempfile::tempdir()?;
     std::fs::write(home.path().join("config.yaml"), config)?;
     std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n")?;
@@ -590,6 +594,7 @@ mod tests {
     let earlier = earlier.iter().map(ToString::to_string).collect::<Vec<_>>();
     let mut used = tried.iter().cloned().collect::<HashSet<_>>();
     used.insert(writer.to_string());
+    used.extend(session_used.iter().map(ToString::to_string));
     select_reviewer_backend(
       &cfg,
       &pool.selector(&cfg),
@@ -620,6 +625,9 @@ mod tests {
     assert!(matches!(first, ReviewerBackendDecision::Selected((id, _, _)) if id == "b"));
     let fallback = review_decision::<100>(config.into(), "a", &[], &[])?;
     assert!(matches!(fallback, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
+    // With the only other-family member already used by the writer session, the usual selection decides.
+    let after_use = review_decision_after_use::<0>(config.into(), "a", &["b"], &[], &[])?;
+    assert!(matches!(after_use, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
     // A cross-family pool fallback member waits until the primary members are exhausted.
     let primary_first = config.replace("[a, c, b]}", "[a, c], fallback: [b]}");
     let kept = review_decision::<0>(primary_first, "a", &[], &[])?;

@@ -211,7 +211,8 @@ impl Store {
   /// Visit the session's events whose type is in `types`, newest first, and stop at the first value `visit` returns.
   ///
   /// The live log is read backward from byte `live_end`, the size an identity stat reported, so the walk sees the
-  /// history that identity names. Each archive segment follows whole, newest first. Nothing is cached: the walk holds
+  /// history that identity names. The archived events follow, newest first: from the fact checkpoint when it can give
+  /// them ([`crate::checkpoint_typed`]), else from each archive segment whole. Nothing is cached: the walk holds
   /// one line at a time and parses only the lines whose type it keeps. A fact read from a long history therefore costs
   /// the bytes back to that fact, not the history. The result carries the bytes the walk examined.
   pub(crate) fn visit_chat_facts_from_end<T>(
@@ -231,6 +232,9 @@ impl Store {
       self.history_fact_walk_live_bytes.fetch_add(examined, Ordering::Relaxed);
       if value.is_some() {
         return Ok((value, examined));
+      }
+      if let Some(archived) = self.facts_from_checkpoint(session_id, types, &[], |_| true, false)? {
+        return Ok((archived.into_iter().rev().find_map(&mut visit), examined));
       }
       let archives = self.archive_paths(session_id)?;
       let newest_first = archives.iter().rev();

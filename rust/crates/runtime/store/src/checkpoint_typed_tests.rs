@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 use super::*;
 use crate::ChatEvent;
 use crate::metadata::{TaskProfile, UtcDateTime};
+use crate::scan_memo::FactFilter;
 use crate::task_tree::tests::{create_node, make_store};
+use charliebot_core::event_types::{USER, is_real_user_message};
 
 const TYPES: [&str; 2] = ["draft_registered", "clone_start"];
 
@@ -60,4 +62,48 @@ async fn a_checkpoint_answers_a_typed_read_as_the_logs_do_and_not_after_the_hist
   store.clear_chat_events_cache(id);
   let archived = store.read_archive_offset(id).unwrap();
   assert!(store.typed_history_from_checkpoint(id, None, archived, &TYPES).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn facts_from_the_checkpoint_equal_a_scan_of_the_files_or_are_refused() {
+  let home = tempfile::tempdir().unwrap();
+  let mut store = make_store(home.path());
+  let id = &create_node(&store, "facts", None, TaskProfile::Manager).await.id;
+  let events = [
+    json!({"type": "draft_registered", "id": "a"}),
+    json!({"type": "user", "id": "text", "content": "hello"}),
+    json!({"type": "user", "id": "tool", "content": [1]}),
+    json!({"type": "user", "content": [2]}),
+    json!({"type": "master_done", "id": "done", "run_id": "r"}),
+    json!({"type": "draft_registered", "id": "b"}),
+  ];
+  for event in events {
+    store.append_chat_event(id, event).await.unwrap();
+  }
+  store
+    .archive_events_before(id, UtcDateTime::parse("2999-01-01T00:00:00Z").unwrap())
+    .await
+    .unwrap()
+    .unwrap();
+  store.clear_chat_events_cache(id);
+  store.scan_live_facts(id).unwrap().unwrap();
+  store.append_chat_event(id, json!({"type": "draft_registered", "id": "c"})).await.unwrap();
+
+  let real_users: FactFilter = |event| {
+    event.get("type").and_then(CompactValue::as_str) != Some(USER) || is_real_user_message(event)
+  };
+  let types = ["draft_registered", USER];
+  let fast = |store: &Store, filter| {
+    store.facts_from_checkpoint(id, &types, &[], filter, true).unwrap().map(|e| values(e.iter()))
+  };
+  let answer = fast(&store, real_users).expect("the checkpoint answers");
+  // A `user` line with no text is in the files alone, and a chat-content type only comes short.
+  assert_eq!(fast(&store, |_| true), None);
+  assert_eq!(store.facts_from_checkpoint(id, &["master_done"], &[], |_| true, true).unwrap(), None);
+  let turn_ends = store.chat_facts_with_bare_sync(id, &["master_done"], &["master_done"]).unwrap();
+  assert_eq!(values(turn_ends.iter()), [json!({"id": "done", "type": "master_done"})]);
+
+  store.use_checkpoint_typed_reads = false;
+  let scanned = store.chat_facts_matching_sync(id, &types, real_users).unwrap();
+  assert_eq!(answer, values(scanned.iter()));
 }

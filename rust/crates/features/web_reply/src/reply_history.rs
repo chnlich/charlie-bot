@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use charliebot_core::event_types::{RUN_ID, WEB_REPLY};
+use charliebot_core::event_types::{MASTER_DONE, RUN_ID, WEB_REPLY};
 use charliebot_services::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck, SuffixEvent};
@@ -107,7 +107,8 @@ pub(super) fn unchanged_since(
 }
 
 /// Whether this request already has an event, with the same conflict and receipt rules as the locked check. Its event
-/// may be archived, so absence requires searching the full archive prefix; this read runs outside the control lock.
+/// may be archived, so this asks the event-id index, which covers the full archive prefix; this read runs outside the
+/// control lock.
 pub(super) async fn replay(
   features: &FeatureContext,
   session_id: &str,
@@ -133,7 +134,7 @@ fn replay_sync(
 ) -> Result<Option<Value>, WebReplyError> {
   let Some(request_id) = request_id else { return Ok(None) };
   let event_id = control_events::stable_request_event_id(session_id, request_id);
-  let Some(existing) = store.find_event_by_id(session_id, &event_id)? else { return Ok(None) };
+  let Some(existing) = store.stored_event_sync(session_id, &event_id)? else { return Ok(None) };
   Ok(control_events::replay_request_event(
     std::iter::once(&existing),
     &event_id,
@@ -180,6 +181,23 @@ pub(super) async fn facts_of_types(
   facts_matching(features, session_id, types, |_| true).await
 }
 
+/// [`facts_of_types`] for a reader that uses only the place of each turn end: a `master_done` may hold nothing but its
+/// `id` and `type`.
+pub(super) async fn turn_facts(
+  features: &FeatureContext,
+  session_id: &str,
+  types: &'static [&'static str],
+) -> anyhow::Result<Vec<ChatEvent>> {
+  let store = Arc::clone(&features.store);
+  let session_id = session_id.to_string();
+  tokio::task::spawn_blocking(move || {
+    store.chat_facts_with_bare_sync(&session_id, types, &[MASTER_DONE])
+  })
+  .await
+  .map_err(|error| anyhow::anyhow!("the turn history read stopped: {error}"))?
+  .map_err(anyhow::Error::from)
+}
+
 /// [`facts_of_types`], less the events that `filter` rejects.
 pub(super) async fn facts_matching(
   features: &FeatureContext,
@@ -223,7 +241,7 @@ fn received_user_texts(
   if user_ids.is_empty() {
     return Ok(None);
   }
-  let user_events = store.chat_events_by_ids_sync(session_id, &user_ids)?;
+  let user_events = store.stored_events_sync(session_id, &user_ids)?;
   let mut texts = Vec::new();
   let mut seen = HashSet::new();
   for receipt in &receipts.receipts {

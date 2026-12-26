@@ -44,12 +44,9 @@ pub async fn reminder(
   if !env_switch::on_unless_off(ENABLE_REMAINING_REMINDER) {
     return Ok(None);
   }
-  let loaded = reply_history::facts_of_types(
-    features,
-    session_id,
-    &[MASTER_DONE, COLD_READ_CHECK, WEB_STATUS],
-  )
-  .await?;
+  let loaded =
+    reply_history::turn_facts(features, session_id, &[MASTER_DONE, COLD_READ_CHECK, WEB_STATUS])
+      .await?;
   let turn_start = loaded
     .iter()
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))

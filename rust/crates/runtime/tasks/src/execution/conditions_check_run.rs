@@ -13,7 +13,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, Ru
 
 use super::model::*;
 use super::support::*;
-use crate::completion_evidence::{REVIEW_REF_PREFIX, RUN_REF_PREFIX};
+use crate::completion_evidence::{review_ref, run_ref};
 use crate::conditions_check;
 use crate::later_run::{EndSource, later_run_follows_in_store, run_reported_in_store};
 use crate::prompts;
@@ -191,8 +191,8 @@ impl TaskExecutionAdapter {
       self.completion.archive_unsuccessful_worker(session_id, &archive_run.id, "blocked").await?;
       return Ok(());
     }
-    let mut refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
-    refs.extend(check_run.map(|run| format!("{REVIEW_REF_PREFIX}{}", run.id)));
+    let mut refs = vec![run_ref(&work_run.id)];
+    refs.extend(check_run.map(|run| review_ref(&run.id)));
     match self
       .completion
       .evaluate_automatic_completion(

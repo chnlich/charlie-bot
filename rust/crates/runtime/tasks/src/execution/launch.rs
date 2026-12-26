@@ -10,7 +10,7 @@ use super::model::*;
 use super::prompt_retry::is_unreadable_prompt_launch;
 use super::start_refusal::is_stop_return;
 use super::support::*;
-use crate::completion_evidence::RUN_REF_PREFIX;
+use crate::completion_evidence::run_ref;
 use crate::handoff::{self, HandoffNote};
 use crate::later_run::EndSource;
 use crate::prompts::{self, OverlayError, PromptSnapshot, TaskPromptError};
@@ -646,7 +646,7 @@ impl TaskExecutionAdapter {
             event.clone(),
             "blocked",
             &format!("{LAUNCH_WITHHELD_PREFIX}{reason}"),
-            Some(&[format!("{RUN_REF_PREFIX}{run_id}")]),
+            Some(&[run_ref(run_id)]),
             Some(parent),
           )
           .await?

@@ -6,7 +6,7 @@ use super::model::*;
 use super::quota_fallback::Route;
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
-use crate::completion_evidence::RUN_REF_PREFIX;
+use crate::completion_evidence::run_ref;
 use crate::handoff::HandoffSource;
 use crate::later_run::{EndSource, later_run_claims_report_in_store, success_report_held};
 use crate::master_run;
@@ -195,7 +195,7 @@ impl TaskExecutionAdapter {
     summary: Option<&str>,
     deciding_run: Option<&RunRecord>,
   ) -> anyhow::Result<()> {
-    let result_refs = [format!("{RUN_REF_PREFIX}{}", run.id)];
+    let result_refs = [run_ref(&run.id)];
     self
       .report_failure_to_parent_with_refs_and_decider(
         session_id,

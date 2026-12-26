@@ -42,7 +42,7 @@ use crate::{
 
 pub use crate::completion_evidence::{
   CompletionEvidence, LANDING_REF_PREFIX, LandingEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX,
-  SPEC_REF_PREFIX, SequenceCloseOutcome,
+  SPEC_REF_PREFIX, SequenceCloseOutcome, review_ref, run_ref,
 };
 
 enum LandingProof {
@@ -2363,9 +2363,7 @@ impl TaskCompletion {
     let mut effective_evidence = if let Some(evidence) = evidence {
       evidence.clone()
     } else {
-      let mut refs = result_refs
-        .map(<[String]>::to_vec)
-        .unwrap_or_else(|| vec![format!("{RUN_REF_PREFIX}{run_id}")]);
+      let mut refs = result_refs.map(<[String]>::to_vec).unwrap_or_else(|| vec![run_ref(run_id)]);
       if let Some(spec_hash) = &run.task_spec_hash {
         refs.push(format!("{SPEC_REF_PREFIX}{spec_hash}"));
       }

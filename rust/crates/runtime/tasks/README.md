@@ -66,7 +66,7 @@ shutdown and re-attachment into server lifespan.
 - `completion::CompletionEvidence` and its fields
 - `completion::SequenceCloseOutcome`
 - `completion::TaskCompletion` and `TaskCompletion::new`
-- `completion::RUN_REF_PREFIX`
+- `completion::RUN_REF_PREFIX`, `completion::run_ref`
 - `TaskCompletion::complete_task`
 - `TaskCompletion::cancel_task`
 - `TaskCompletion::restore_task`, `restore_chain`, and `restore_chain_locked`

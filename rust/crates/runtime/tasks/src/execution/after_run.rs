@@ -7,8 +7,7 @@ use super::support::*;
 use crate::cold_read::{self, ColdReadOutcome};
 use crate::cold_read_reread::{self, Judgment};
 use crate::completion::{
-  CompletionEvidence, LANDING_REF_PREFIX, LandingEvidence, REVIEW_REF_PREFIX, RUN_REF_PREFIX,
-  SPEC_REF_PREFIX,
+  CompletionEvidence, LANDING_REF_PREFIX, LandingEvidence, SPEC_REF_PREFIX, review_ref, run_ref,
 };
 use crate::conditions_check;
 use crate::delivery_mode::Delivery;
@@ -871,11 +870,11 @@ impl TaskExecutionAdapter {
     if self.spawn_moved_head_review(session_id, &work_run, run, source).await? {
       return Ok(());
     }
-    let mut result_refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
+    let mut result_refs = vec![run_ref(&work_run.id)];
     if let Some(spec_hash) = &work_run.task_spec_hash {
       result_refs.push(format!("{SPEC_REF_PREFIX}{spec_hash}"));
     }
-    result_refs.push(format!("{REVIEW_REF_PREFIX}{}", run.id));
+    result_refs.push(review_ref(&run.id));
     let evidence = if work_run.repo_path.as_deref().is_some_and(|repo_path| !repo_path.is_empty()) {
       let branch_only = crate::delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch;
       let WorkLanding { delivered, on_main, reason } = if branch_only {

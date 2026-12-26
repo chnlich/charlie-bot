@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use crate::channel_harness::ChannelHome;
@@ -349,7 +349,7 @@ fn lined(name: &str, body: &str) -> String {
 #[tokio::test]
 async fn a_session_name_cannot_break_the_slack_link() {
   let dm = SlackDm::start().await;
-  dm.home.create_session("s-dm", "a & <b> | c", serde_json::Map::new()).await;
+  dm.home.create_session("s-dm", "a & <b> | c", Map::new()).await;
 
   reply(&dm, "hi", "first", &[]).await.expect("the DM opens");
 

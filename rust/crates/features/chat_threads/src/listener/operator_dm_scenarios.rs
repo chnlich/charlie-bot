@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::session_archive::{self, ArchiveMode};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::channel_harness::ChannelHome;
 use crate::config::configured_mode;
@@ -146,7 +146,7 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
 pub(crate) async fn a_name_too_long_for_a_post_still_opens_the_dm<F: DmFixture>() {
   let fixture = F::start().await;
   let name = "n".repeat(fixture.platform().max_post_chars);
-  fixture.home().create_session("s-dm", &name, serde_json::Map::new()).await;
+  fixture.home().create_session("s-dm", &name, Map::new()).await;
 
   send(&fixture, "s-dm", "hi", "start", None).await.expect("the DM opens");
 

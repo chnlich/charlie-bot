@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use charliebot_core::test_support::HeldPort;
 use charliebot_services::draft::AnswerVerdict;
 use serde_json::Value;
 
@@ -325,7 +326,7 @@ async fn an_answered_message_that_is_not_in_the_conversation_is_held_with_no_pos
 #[tokio::test]
 async fn an_unreadable_slack_is_an_error_for_the_caller_to_hold() {
   // A port nothing listens on, held so a parallel test cannot take it.
-  let held = charliebot_core::test_support::HeldPort::bind();
+  let held = HeldPort::bind();
   let reader =
     SlackReader::new(format!("http://127.0.0.1:{}/api/", held.port()), TOKEN.to_string())
       .expect("the reader builds");

@@ -274,6 +274,9 @@
     // -------------------------------------------------------------------------
     let allEvents = [];
     let expandAll = false;
+    // Keys of the rows the reader set opposite to "Expand all". A render rebuilds every row, so an open
+    // row's state lives here.
+    const toggledKeys = new Set();
     // The byte offset where the loaded window starts; 0 means the whole log is loaded.
     let windowStart = 0;
     let loadingEarlier = false;
@@ -421,15 +424,17 @@
         const time = eventTime(ev);
         const summary = previewText(ev);
 
+        const open = expandAll !== toggledKeys.has(row.dataset.key);
+
         row.innerHTML = `
-          <button type="button" class="event-row-head" aria-expanded="${expandAll}">
+          <button type="button" class="event-row-head" aria-expanded="${open}">
             <span class="text-xs font-mono text-slate-400 w-8 flex-shrink-0 text-right">${idx + 1}</span>
             <span class="event-type text-xs px-1.5 py-0.5 rounded font-mono flex-shrink-0 ${badgeCls}">${escapeHtml(type)}</span>
             ${time ? `<span class="text-xs text-slate-400 flex-shrink-0 font-mono">${timeText(time)}</span>` : ''}
             <span class="event-preview flex-1 min-w-0 text-xs text-slate-400 truncate"></span>
             <span class="event-caret flex-shrink-0" aria-hidden="true">${cbIcon('disclosure', 10)}</span>
           </button>
-          <div class="json-body ${expandAll ? '' : 'hidden'}">
+          <div class="json-body ${open ? '' : 'hidden'}">
             <pre class="text-xs bg-slate-800 rounded p-3 overflow-x-auto leading-5">${payloadHtml(ev)}</pre>
           </div>`;
         // A preview is a tool's input or output, so it enters the row as text and never as markup.
@@ -441,6 +446,8 @@
           const open = head.getAttribute('aria-expanded') !== 'true';
           head.setAttribute('aria-expanded', String(open));
           body.classList.toggle('hidden', !open);
+          if (open === expandAll) toggledKeys.delete(row.dataset.key);
+          else toggledKeys.add(row.dataset.key);
         });
 
         list.appendChild(row);
@@ -478,7 +485,6 @@
         : allEvents;
       renderEvents(filtered, query);
       updateEventCount(filtered.length, allEvents.length, query);
-      applyExpandAll();
     }
 
     function applyExpandAll() {
@@ -570,9 +576,8 @@
     // Prepend the events before the loaded window. The control rides the sticky filter row, so a
     // press can come at any scroll position. The re-render rebuilds every row and the loaded ones
     // push the rest down. The anchor row is found again by its key, and the page follows its move.
-    // The reader keeps the rows they were reading. A row that folds its payload on the way takes
-    // its own height with it. At the page's top the move is not followed, because the loaded rows
-    // open the list under the control there. They arrive earliest first, in the order the list
+    // The reader keeps the rows they were reading. At the page's top the move is not followed, because the
+    // loaded rows open the list under the control there. They arrive earliest first, in the order the list
     // reads. Following the move would leave them above the viewport, where the press would read as
     // nothing.
     async function loadEarlier() {
@@ -628,6 +633,7 @@
 
     document.getElementById('expand-all').addEventListener('change', (e) => {
       expandAll = e.target.checked;
+      toggledKeys.clear();
       applyExpandAll();
     });
 

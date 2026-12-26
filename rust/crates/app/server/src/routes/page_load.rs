@@ -6,6 +6,7 @@
 //! names no session text, row name, key, cookie, query string, credential or page content.
 
 use charliebot_session_api::page_phases::PagePhases;
+use tracing::Level;
 
 /// Emits the one `page_load_phases` event of a finished chat-page build, success or failure.
 ///
@@ -13,7 +14,7 @@ use charliebot_session_api::page_phases::PagePhases;
 /// test that drives the app captures it.
 pub fn emit(phases: &PagePhases) {
   charliebot_session_api::event_with_sidebar_probe!(
-    {tracing::Level::INFO,
+    {Level::INFO,
     spawn_queue_ms = ?phases.spawn_queue_ms,
     blocking_return_ms = ?phases.blocking_return_ms,
     total_blocking_ms = ?phases.total_blocking_ms,

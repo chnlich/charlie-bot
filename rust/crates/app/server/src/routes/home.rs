@@ -3,7 +3,9 @@
 //! The page reads what the server already holds and stores nothing. A source that cannot be read shows its error in its
 //! block, so an empty block always means that there is nothing to show.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
@@ -160,7 +162,7 @@ fn source_value(what: &str, rows: Result<Vec<Value>, String>) -> Value {
 }
 
 /// An error with its causes, as the page shows it.
-fn detail(error: impl std::fmt::Display) -> String {
+fn detail(error: impl Display) -> String {
   format!("{error:#}")
 }
 
@@ -208,7 +210,7 @@ fn waiting_value(
     }
     !failed
   });
-  open.items.sort_by_key(|item| std::cmp::Reverse(item.since));
+  open.items.sort_by_key(|item| Reverse(item.since));
   let linked: HashSet<&str> = open.items.iter().filter_map(|item| item.link.as_deref()).collect();
   let mut actions = Vec::new();
   match sudo {

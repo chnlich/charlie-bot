@@ -6,8 +6,9 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
-  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
+  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER,
+  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS,
+  POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -158,8 +159,11 @@ fn parse_usage(data: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<Stri
     .and_then(Value::as_object)
     .ok_or_else(|| anyhow!("OpenCode Go response has no usage object"))?;
   // The calendar month has no fixed length, so it alone carries a name. The fixed windows are named from their minutes.
-  let windows =
-    [("rolling", Some(300)), ("weekly", Some(WEEKLY_WINDOW_MINUTES)), ("monthly", None)];
+  let windows = [
+    ("rolling", Some(FIVE_HOUR_WINDOW_MINUTES as i64)),
+    ("weekly", Some(WEEKLY_WINDOW_MINUTES)),
+    ("monthly", None),
+  ];
   let windows = windows
     .into_iter()
     .map(|(key, minutes)| {

@@ -180,9 +180,12 @@ the report names. Your conclusion begins with one line that is exactly one of `C
 `## Test Conditions` section, stating: its source kind; whether the source supports the condition (the quote says it, \
 or the cited file does it); what the script does, with its file and line; and whether the script matches the \
 condition. A line whose source is `own` has no source to check: it counts as supported, so judge only whether the \
-script matches it. Use `mismatch` when a script differs from a listed condition or a source does not support its \
-condition. Use `unlisted only` when every listed condition matches and the scripts fix or vary a condition that the \
-section does not list; then list each such condition after the table. Change no file, commit nothing, rerun no script \
+script matches it. Use `mismatch` only when a script did something other than what a listed condition says, and \
+name each such row under the first line. A source that does not state its condition, or states it in part, is \
+noted in its row and leaves the verdict as it is. A condition whose step has not run or has no result yet is noted \
+in its row as not run and leaves the verdict as it is. Use `unlisted only` when no script differs from a listed \
+condition and the scripts fix or vary a condition that the section does not list; then list each such condition \
+after the table. Use `all match` in every other case. Change no file, commit nothing, rerun no script \
 and start no other run."
     .to_string()
 }

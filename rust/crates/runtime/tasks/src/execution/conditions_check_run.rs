@@ -1,7 +1,7 @@
 //! The conditions check that a finished script-run task's work run starts: a run of the work run's sandbox that
 //! compares the spec's listed test conditions with the scripts. Its rules say that it changes no file, commits nothing,
 //! reruns no script and starts no other run. In code it has no landing path and no fix round, and its end gives the
-//! work run's completion summary (`conditions_check`).
+//! work run's blocked reason or completion summary (`conditions_check`).
 
 use std::collections::HashSet;
 
@@ -14,7 +14,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunOutcomeKind, Ru
 use super::model::*;
 use super::support::*;
 use crate::completion_evidence::{REVIEW_REF_PREFIX, RUN_REF_PREFIX};
-use crate::conditions_check;
+use crate::conditions_check::{self, Delivery};
 use crate::later_run::{EndSource, later_run_follows_in_store, run_reported_in_store};
 use crate::prompts;
 use crate::review::{self, ReviewerBackendDecision};
@@ -59,8 +59,8 @@ impl TaskExecutionAdapter {
         ReviewerBackendDecision::Selected(selection) => selection,
         ReviewerBackendDecision::Unavailable { reason } => {
           let reason = format!("no reviewer backend could run the check: {reason}");
-          let summary = conditions_check::delivery(Err(reason), None);
-          return self.complete_work(meta, work_run, None, &summary, source).await;
+          let delivery = conditions_check::delivery(Err(reason), None);
+          return self.deliver_work(meta, work_run, None, delivery, source).await;
         }
       };
     let run_id =
@@ -117,10 +117,8 @@ impl TaskExecutionAdapter {
     Ok(prompts::conditions_check_task_context(&worker_log_path, &spec, report.as_deref()))
   }
 
-  /// The end of a conditions check: its conclusion's first line leads the summary the work run completes with,
-  /// whatever the verdict — a mismatch completes the task with `CONDITIONS: mismatch` and its table. A check that ends
-  /// without a verdict completes the work run as not checked, with the reason in its summary. A check of a work run
-  /// that another work run follows decides nothing.
+  /// A script that differs from a listed condition blocks the work run with the check's conclusion.
+  /// Other verdicts and checks without a verdict go through completion. A later work run supersedes this check.
   pub(super) async fn after_conditions_check_run(
     &self,
     meta: &SessionMetadata,
@@ -163,21 +161,18 @@ impl TaskExecutionAdapter {
     });
     let judgment =
       judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
-    let summary = conditions_check::delivery(judgment, fallback.as_deref());
-    self.complete_work(meta, &work_run, Some(check_run), &summary, source).await
+    let delivery = conditions_check::delivery(judgment, fallback.as_deref());
+    self.deliver_work(meta, &work_run, Some(check_run), delivery, source).await
   }
 
-  /// Delivers the work run's result through the completion path: the check's summary leads the report, and the
-  /// completion's own gates still apply — a missing expected output reports the task blocked, and a trigger or an
-  /// input that is pending by now pauses the delivery. The delivery names the work run and, when a check ran, the
-  /// check run among its result refs. A recovered end whose work run the parent already heard about sends nothing
-  /// more: an older server's blocked report stands, and the task is archived as that report left it.
-  async fn complete_work(
+  /// Both outcomes honor pending triggers and input, preserve the run refs and skip reports the parent
+  /// already received. Completion still checks expected outputs.
+  async fn deliver_work(
     &self,
     meta: &SessionMetadata,
     work_run: &RunRecord,
     check_run: Option<&RunRecord>,
-    summary: &str,
+    delivery: Delivery,
     source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
@@ -193,12 +188,27 @@ impl TaskExecutionAdapter {
     }
     let mut refs = vec![format!("{RUN_REF_PREFIX}{}", work_run.id)];
     refs.extend(check_run.map(|run| format!("{REVIEW_REF_PREFIX}{}", run.id)));
+    let summary = match delivery {
+      Delivery::Blocked(reason) => {
+        return self
+          .report_failure_to_parent_with_refs_and_decider(
+            session_id,
+            work_run,
+            "blocked",
+            Some(&reason),
+            check_run,
+            &refs,
+          )
+          .await;
+      }
+      Delivery::Complete(summary) => summary,
+    };
     match self
       .completion
       .evaluate_automatic_completion(
         session_id,
         &work_run.id,
-        Some(summary),
+        Some(&summary),
         Some(&refs),
         None,
         None,

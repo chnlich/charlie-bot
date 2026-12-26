@@ -102,7 +102,7 @@ executable contract and acceptance assertions.
 A task that gathers or interprets a request carries a `## Requester Words` section quoting the user before alignment,
 and the aligned goal in `## Goal` once aligned (`prompts/master.md`).
 
-A script-run spec carries `## Test Conditions`: one line per result condition with its source, or the single line `- (none)`. A cold read that finds a condition outside the section holds dispatch (exit 3). After a successful script-run with listed conditions, a check compares them with the scripts; the task completes, and a report that begins with `CONDITIONS: mismatch` names the rows that differ — read those rows before you use the results.
+A script-run spec carries `## Test Conditions`: one line per result condition with its source, or the single line `- (none)`. A cold read that finds a condition outside the section holds dispatch (exit 3). After a successful script-run with listed conditions, the check reports the work run blocked with `CONDITIONS: mismatch` only when a script differs from a listed condition. Read the named rows before using the results. Incomplete source support and steps without results are row notes. Every other verdict and a check without a verdict go through normal completion.
 
 ### Task-spec amendments
 

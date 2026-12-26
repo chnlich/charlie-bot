@@ -21,7 +21,9 @@ pub const HELP_TEXT: &str = r#"Test Conditions:
   - (none)
   charliebot delegate checks each requester quote against its session's events, each current path against this host
   (a <branch>:<path> against origin, which a task without a repo cannot use), and refuses a script-run spec without the
-  section (exit 2). The dispatch read (below) names the test conditions that the section misses."#;
+  section (exit 2). The dispatch read (below) names the test conditions that the section misses.
+  After a successful script-run with listed conditions, the check reports the work run blocked only when a script
+  differs from a listed condition. The report begins with CONDITIONS: mismatch and names the differing rows."#;
 
 /// Checks the section of a spec: its form, and each source it names. A script-run spec without the section is refused.
 /// One refusal lists every source that fails, each with the line it sits on.

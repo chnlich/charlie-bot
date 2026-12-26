@@ -4580,24 +4580,13 @@ async fn wait_for_conditions_check(
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_listed_condition_that_mismatches_completes_the_script_run_with_the_check_ref()
+async fn a_listed_condition_that_mismatches_blocks_the_script_run_with_the_check_ref()
 -> anyhow::Result<()> {
-  let stack = Stack::start_with(
-    vec![
-      script_option("fake", &substituted_script("fake-model", "scripts ran")),
-      script_option(
-        "fake2",
-        &result_script(
-          "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
-        ),
-      ),
-    ],
-    vec!["fake2".to_string()],
-  )
-  .await?;
-  let (reports, check_id) = script_run_checked_on(&stack, LISTED_SPEC).await?;
+  let conclusion =
+    "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |";
+  let (reports, check_id, stack) = script_run_checked_against(LISTED_SPEC, conclusion).await?;
   let worker_id = reports[0]["child_session_id"].as_str().context("the report names its child")?;
-  wait_for_task_state(&stack, worker_id, "completed").await?;
+  wait_for_task_state(&stack, worker_id, "archived").await?;
   let closes = stack
     .run_events(worker_id)?
     .into_iter()
@@ -4605,29 +4594,24 @@ async fn a_listed_condition_that_mismatches_completes_the_script_run_with_the_ch
     .count();
   assert_eq!(closes, 1);
   assert_eq!(reports.len(), 1);
-  assert_eq!(reports[0]["outcome"], "completed");
-  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
-  let lead = format!("CONDITIONS: mismatch\n{}\n", substituted_line("fake-model"));
-  assert!(summary.starts_with(&lead), "{summary}");
+  assert_eq!(reports[0]["outcome"], "blocked");
+  let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
+  assert!(summary.starts_with(conclusion), "{summary}");
   assert!(summary.contains("scripts ran"), "the work run's report stays in the summary: {summary}");
-  let refs = reports[0]["result_refs"].as_array().context("the report has refs")?;
-  assert!(refs.contains(&json!("run:run-work")), "{refs:?}");
-  assert!(refs.contains(&json!(format!("review:{check_id}"))), "{refs:?}");
+  assert_eq!(reports[0]["result_refs"], json!(["run:run-work", format!("review:{check_id}")]));
   Ok(())
 }
 
-/// A mismatch still reports blocked when the completion's own gate finds a missing expected output: the report
-/// leads with the check's verdict and names the output the run did not write.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_mismatch_with_a_missing_expected_output_reports_blocked() -> anyhow::Result<()> {
+async fn a_match_with_a_missing_expected_output_reports_blocked() -> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("scripts ran")),
       script_option(
         "fake2",
         &result_script(
-          "CONDITIONS: mismatch\n| timeout | own | page timeout is 60 seconds (page_load.py:12) | no |",
+          "CONDITIONS: all match\n| timeout | own | page timeout is 30 seconds (page_load.py:12) | yes |",
         ),
       ),
     ],
@@ -4640,7 +4624,7 @@ async fn a_mismatch_with_a_missing_expected_output_reports_blocked() -> anyhow::
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("the blocked report has a summary")?;
-  assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
+  assert!(summary.starts_with("CONDITIONS: all match"), "{summary}");
   assert!(
     summary.contains(&format!("missing expected output: {}", missing.display())),
     "{summary}"
@@ -4928,11 +4912,11 @@ async fn a_trigger_that_is_pending_when_the_check_ends_keeps_the_script_run_open
   fs::write(control.path().join("release-2"), "release")?;
   wait_for_conditions_check(&stack, &guard, &worker, &next.id).await?;
   let reports = wait_for_child_reports(&stack, &manager, 1).await?;
-  assert_eq!(reports[0]["outcome"], "completed");
+  assert_eq!(reports[0]["outcome"], "blocked");
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with("CONDITIONS: mismatch"), "{summary}");
   assert_eq!(check_runs(&stack, &worker)?.len(), 2);
-  wait_for_task_state(&stack, &worker, "completed").await?;
+  wait_for_task_state(&stack, &worker, "archived").await?;
   Ok(())
 }
 

@@ -28,7 +28,7 @@ use serde_json::json;
 
 use super::backend_text::{is_own, label, time_text};
 use super::model::TaskExecutionAdapter;
-use super::model_alert;
+use super::model_alert::{self, Ask, BackendAsk, TurnState};
 use super::support::previous_launched_manager_run;
 use crate::{master_run, spawner_backends};
 
@@ -179,9 +179,9 @@ impl TaskExecutionAdapter {
     cfg: &CharlieBotConfig,
     backend_id: &str,
     ctx: &SelectionContext,
-  ) -> anyhow::Result<model_alert::BackendAsk> {
+  ) -> anyhow::Result<BackendAsk> {
     let selection = self.pool.selector(cfg).peek(backend_id, ctx)?;
-    Ok(model_alert::BackendAsk {
+    Ok(BackendAsk {
       backend: backend_id.to_string(),
       selected: selection.choice.map(|choice| choice.slot),
       skipped: selection.skipped,
@@ -276,18 +276,18 @@ impl TaskExecutionAdapter {
       if let Some(choice) = selection.choice {
         let model =
           choice.option.required_model("manager retry").map_err(|error| anyhow!(error))?;
-        let own_ask = model_alert::BackendAsk {
+        let own_ask = BackendAsk {
           backend: own.clone(),
           selected: Some(choice.slot),
           skipped: selection.skipped,
         };
-        self.note(now, own_ask, None, model_alert::TurnState::Runs).await;
+        self.note(now, own_ask, None, TurnState::Runs).await;
         return Ok(Route::Own(Some(OwnMember { member: choice.option.id, model })));
       }
-      model_alert::BackendAsk { backend: own.clone(), selected: None, skipped: selection.skipped }
+      BackendAsk { backend: own.clone(), selected: None, skipped: selection.skipped }
     };
     if own_ask.selected.is_some() {
-      self.note(now, own_ask, None, model_alert::TurnState::Runs).await;
+      self.note(now, own_ask, None, TurnState::Runs).await;
       return Ok(Route::Own(None));
     }
     let own_outage = if refused.is_empty() || !all_refused(cfg, &own, refused, &[]) {
@@ -315,12 +315,12 @@ impl TaskExecutionAdapter {
     if let Some(choice) = selection.choice {
       let model =
         choice.option.required_model("manager fallback").map_err(|error| anyhow!(error))?;
-      let default_ask = model_alert::BackendAsk {
+      let default_ask = BackendAsk {
         backend: default.clone(),
         selected: Some(choice.slot),
         skipped: selection.skipped,
       };
-      self.note(now, own_ask, Some(default_ask), model_alert::TurnState::Runs).await;
+      self.note(now, own_ask, Some(default_ask), TurnState::Runs).await;
       return Ok(Route::Fallback(Fallback {
         answering: label(cfg, &choice.option.id),
         member: choice.option.id,
@@ -345,8 +345,8 @@ impl TaskExecutionAdapter {
   }
 
   /// What a session that waits at `at` does, with the sessions that wait now.
-  fn wait_state(&self, meta: &SessionMetadata, at: UtcDateTime) -> model_alert::TurnState {
-    model_alert::TurnState::Waits { resume_at: at, waiting: self.waiting_sessions(&meta.id) }
+  fn wait_state(&self, meta: &SessionMetadata, at: UtcDateTime) -> TurnState {
+    TurnState::Waits { resume_at: at, waiting: self.waiting_sessions(&meta.id) }
   }
 
   /// Note the start of a worker's turn, which takes no manager route: a recorded cause of its backend that recovered
@@ -363,7 +363,7 @@ impl TaskExecutionAdapter {
       Ok(Some((now, self.backend_ask(&cfg, &meta.backend, &ctx).await?)))
     };
     match ask.await {
-      Ok(Some((now, own))) => self.note(now, own, None, model_alert::TurnState::Runs).await,
+      Ok(Some((now, own))) => self.note(now, own, None, TurnState::Runs).await,
       Ok(None) => {}
       Err(error) => {
         tracing::warn!(target: "charliebot_tasks", session_id, error = %format!("{error:#}"), "model_alert_failed");
@@ -375,11 +375,11 @@ impl TaskExecutionAdapter {
   async fn note(
     &self,
     now: UtcDateTime,
-    own: model_alert::BackendAsk,
-    default: Option<model_alert::BackendAsk>,
-    state: model_alert::TurnState,
+    own: BackendAsk,
+    default: Option<BackendAsk>,
+    state: TurnState,
   ) {
-    model_alert::note(&self.features, now, model_alert::Ask { own, default, state }).await;
+    model_alert::note(&self.features, now, Ask { own, default, state }).await;
   }
 
   /// The route of the turn a dispatch is about to start, or `None` when the call starts no manager turn.

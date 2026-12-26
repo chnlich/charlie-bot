@@ -11,6 +11,7 @@ mod local_copy;
 mod normalize;
 pub use local_copy::SourceCheckError;
 use local_copy::{git_objects, local_source, output_text};
+use normalize::Refs;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ pub fn normalize(
   repo: Option<(&Path, &str)>,
   allowed: &[&Path],
 ) -> Result<String, SourceCheckError> {
-  let mut cache = normalize::Refs::default();
+  let mut cache = Refs::default();
   let text = normalize::rewrite(spec, repo, allowed, &mut cache)?;
   check_with_refs(&text, repo, allowed, &mut cache)?;
   Ok(text)
@@ -48,14 +49,14 @@ pub fn check_source_files(
   repo: Option<(&Path, &str)>,
   allowed: &[&Path],
 ) -> Result<(), SourceCheckError> {
-  check_with_refs(spec, repo, allowed, &mut normalize::Refs::default())
+  check_with_refs(spec, repo, allowed, &mut Refs::default())
 }
 
 fn check_with_refs(
   spec: &str,
   repo: Option<(&Path, &str)>,
   allowed: &[&Path],
-  cache: &mut normalize::Refs,
+  cache: &mut Refs,
 ) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
   let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {

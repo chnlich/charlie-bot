@@ -1,12 +1,16 @@
 use super::local_copy::{SourceCheckError, git_objects, output_text};
+use sha1::digest::Output;
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fmt::LowerHex;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-fn blob_id<D: sha1::Digest>(bytes: &[u8]) -> String
+fn blob_id<D: Digest>(bytes: &[u8]) -> String
 where
-  sha1::digest::Output<D>: std::fmt::LowerHex,
+  Output<D>: LowerHex,
 {
   let mut hash = D::new();
   hash.update(format!("blob {}\0", bytes.len()));
@@ -57,8 +61,7 @@ pub(super) fn matches_base(
       .map_err(|e| SourceCheckError::Failed(format!("read {}: {e}", file.display())))?;
     let id =
       output_text(&row[..tab])?.split_ascii_whitespace().next_back().expect("ls-tree object id");
-    let actual =
-      if id.len() == 64 { blob_id::<sha2::Sha256>(&bytes) } else { blob_id::<sha1::Sha1>(&bytes) };
+    let actual = if id.len() == 64 { blob_id::<Sha256>(&bytes) } else { blob_id::<Sha1>(&bytes) };
     if actual != id {
       return Ok(false);
     }

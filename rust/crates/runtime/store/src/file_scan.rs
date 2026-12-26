@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::fsutil::{self, FileBytes};
-use memchr::memmem;
+use memchr::memmem::{self, Finder};
 
 use crate::StoreResult;
 use crate::compact::ParseKeys;
@@ -120,12 +120,12 @@ fn scan_range(
 /// megabytes, so the usual answer comes from one substring search per id. Only a line with an escape that can spell an
 /// id byte pays for the byte-by-byte decode.
 struct IdHints<'a> {
-  ids: Vec<(&'a str, memmem::Finder<'a>)>,
+  ids: Vec<(&'a str, Finder<'a>)>,
 }
 
 impl<'a> IdHints<'a> {
   fn new(ids: &[&'a str]) -> Self {
-    Self { ids: ids.iter().map(|id| (*id, memmem::Finder::new(id.as_bytes()))).collect() }
+    Self { ids: ids.iter().map(|id| (*id, Finder::new(id.as_bytes()))).collect() }
   }
 
   fn may_be_in(&self, line: &[u8]) -> bool {

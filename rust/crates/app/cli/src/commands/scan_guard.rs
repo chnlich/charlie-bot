@@ -13,7 +13,8 @@
 //! resolves against the hook's cwd and the latest `cd`. Two bounded lookups stay allowed. One
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
-//! The per-session-process rule also reads each store path that names one session as a path outside the store.
+//! The per-session-process rule reads a command whose every store path names one session as one that stays outside the
+//! store.
 //!
 //! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
 //! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes

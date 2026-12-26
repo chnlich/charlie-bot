@@ -5,6 +5,8 @@
 //! with an [`Anchor`] and reads on from there, whether or not the parsed events are still cached.
 
 use std::fs::{self, File, Metadata};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use crate::event_types::ChatEvent;
 use crate::log_anchor::{Anchor, read_up_to};
@@ -22,7 +24,7 @@ pub struct LiveLogRead {
   /// Whether the read continues the mark. Otherwise it starts at the log's head, and the reader starts over.
   pub resumed: bool,
   file: Option<(File, Metadata)>,
-  path: std::path::PathBuf,
+  path: PathBuf,
   position: u64,
   partial: Vec<u8>,
   /// The mark of a log with nothing to read, which stays unopened.
@@ -96,7 +98,7 @@ impl Store {
     }
     let file = match File::open(&path) {
       Ok(file) => file,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         return Ok(unopened(path, None));
       }
       Err(error) => return Err(path_error(&path, error)),

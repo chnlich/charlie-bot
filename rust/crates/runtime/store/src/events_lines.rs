@@ -4,7 +4,7 @@
 //! Every reader here splits the log on `\n` only and numbers lines by their place in the file, so a line's index
 //! is the same whichever window read it. Blank and malformed lines keep their index and parse to nothing.
 
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -397,7 +397,7 @@ impl Store {
     path: &Path,
     stamp: StampedSignature,
     file: &File,
-    metadata: &std::fs::Metadata,
+    metadata: &Metadata,
     index: &LineIndex,
     bytes_read: usize,
   ) -> StoreResult<()> {

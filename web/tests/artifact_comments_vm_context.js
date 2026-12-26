@@ -104,6 +104,8 @@ function loadArtifactCommentsContext(opts = {}) {
     },
     crypto: {randomUUID: () => `artifact-comment-request-${++requestSequence}`},
     TextEncoder,
+    // The pending-send store a Send writes; no suite reads it here.
+    localStorage: {getItem: () => null, setItem: () => {}, removeItem: () => {}},
     // The rail's stack is observed in a browser. The stub never reports a size change: a test drives each reflow.
     ResizeObserver: NoopObserver,
     // Timers run at once unless a suite supplies its own clock, as the pick undo tests do.
@@ -115,7 +117,7 @@ function loadArtifactCommentsContext(opts = {}) {
   }
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['comment_post.js', 'reply_shortcuts.js']);
+  loadScripts(context, ['chat/pending-send.js', 'comment_post.js', 'reply_shortcuts.js']);
   vm.runInContext(FORK_COUNTS_JS, context, {filename: 'fork-counts.js'});
   for (const part of ARTIFACT_COMMENTS_PARTS) vm.runInContext(part.source, context, {filename: part.name});
   return {context, window, head, body, documentElement, listeners};

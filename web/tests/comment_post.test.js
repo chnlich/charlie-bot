@@ -4,17 +4,17 @@ const test = require('node:test');
 const { createVmContext } = require('./lib/static_sources');
 const {jsonResponse} = require('./lib/fetch_mock');
 
-// The page's window listeners and localStorage are doubles: dispatchWindowEvent fires a listener the
-// script registered at load, and the store reads and writes the Map behind localStorage.
-function loadCommentPost(fetchImpl) {
+// The page's localStorage is a double: the store reads and writes the Map behind it. `locks` is the page's
+// navigator.locks double; without it the page has none.
+function loadCommentPost(fetchImpl, locks) {
   let requestSequence = 0;
-  const listeners = {};
   const storage = new Map();
   const context = {
     fetch: fetchImpl,
     crypto: {randomUUID: () => `comment-request-${++requestSequence}`},
     setTimeout: (callback) => { callback(); return 1; },
-    window: {addEventListener: (name, listener) => { listeners[name] = listener; }},
+    window: {},
+    navigator: locks ? {locks} : {},
     localStorage: {
       getItem: (key) => (storage.has(key) ? storage.get(key) : null),
       setItem: (key, value) => { storage.set(key, String(value)); },
@@ -23,7 +23,6 @@ function loadCommentPost(fetchImpl) {
     TextEncoder,
   };
   createVmContext(context, ['chat/pending-send.js', 'comment_post.js']);
-  context.dispatchWindowEvent = (name, event) => listeners[name](event);
   return context;
 }
 
@@ -259,71 +258,80 @@ test('a keepalive request the browser refuses posts again without keepalive unde
   assert.deepEqual(delays, [], 'the plain resend is immediate, not a backoff wait');
 });
 
-test('pagehide writes an unanswered post to the pending-send store under its session', () => {
-  const context = loadCommentPost(() => new Promise(() => {}));
-  context.postCommentMessage('session 7', 'c');
+// A navigator.locks double that logs each send lock's request and release; the sender tab's lock is left out.
+function loggingLocks(log) {
+  return {
+    request: (name, callback) => {
+      if (!name.startsWith('charliebot-send-')) return callback();
+      log.push('lock ' + name);
+      return callback().then(() => log.push('release ' + name));
+    },
+  };
+}
 
-  context.dispatchWindowEvent('pagehide', {persisted: false});
+test('the lock is taken, then the text is recorded, then the post goes out, and the answer undoes both', async () => {
+  const log = [];
+  let answer = null;
+  const context = loadCommentPost(() => new Promise((resolve) => {
+    log.push('post with ' + JSON.stringify(storedSends(context, 'session 7')));
+    answer = resolve;
+  }), loggingLocks(log));
+  const setItem = context.localStorage.setItem;
+  context.localStorage.setItem = (key, value) => { log.push('record'); setItem(key, value); };
 
-  assert.deepEqual(storedSends(context, 'session 7'), [{request_id: 'comment-request-1', content: 'c'}]);
+  const posted = context.postCommentMessage('session 7', 'c');
+  await settle();
+
+  assert.deepEqual(log, ['lock charliebot-send-comment-request-1', 'record',
+    'post with [{"request_id":"comment-request-1","content":"c"}]']);
+  answer(jsonResponse({}, 202));
+  await posted;
+  await settle();
+  assert.equal(storedSends(context, 'session 7'), null);
+  assert.equal(log.at(-1), 'release charliebot-send-comment-request-1');
 });
 
-test('pagehide over a malformed store keeps its raw value under the unreadable key', () => {
-  const context = loadCommentPost(() => new Promise(() => {}));
-  context.localStorage.setItem('charliebot-pending-send-s', '[[[not a list');
+test('a post the server has not answered keeps its record and its lock', async () => {
+  const log = [];
+  const context = loadCommentPost(async () => ({ok: false, status: 502}), loggingLocks(log));
+  context.setTimeout = () => 1;
   context.postCommentMessage('s', 'c');
+  await settle();
 
-  context.dispatchWindowEvent('pagehide', {persisted: false});
-
-  assert.equal(context.localStorage.getItem('charliebot-pending-send-unreadable-s'), '[[[not a list',
-      'the raw value is set aside before the pagehide record overwrites the store');
   assert.deepEqual(storedSends(context, 's'), [{request_id: 'comment-request-1', content: 'c'}]);
+  assert.deepEqual(log, ['lock charliebot-send-comment-request-1']);
 });
 
-test('pagehide between two retries writes the post the server has not answered', async () => {
+test('a refused post leaves no record and releases its lock', async () => {
+  for (const status of [401, 409, 500]) {
+    const log = [];
+    const context = loadCommentPost(async () => ({ok: false, status}), loggingLocks(log));
+    await assert.rejects(context.postCommentMessage('s', 'c'));
+    await settle();
+    assert.equal(storedSends(context, 's'), null, `HTTP ${status}`);
+    assert.equal(log.at(-1), 'release charliebot-send-comment-request-1', `HTTP ${status}`);
+  }
+});
+
+test('a page without navigator.locks records its post, and no page takes the text back', async () => {
   const context = loadCommentPost(async () => ({ok: false, status: 503}));
   context.setTimeout = () => 1;
   context.postCommentMessage('s', 'c');
   await settle();
 
-  context.dispatchWindowEvent('pagehide', {persisted: false});
-
-  assert.deepEqual(storedSends(context, 's'), [{request_id: 'comment-request-1', content: 'c'}]);
+  const entries = storedSends(context, 's');
+  assert.deepEqual(entries, [{request_id: 'comment-request-1', content: 'c'}]);
+  assert.equal((await context.recoverableSendIds('s', entries, () => {})).size, 0);
 });
 
-test('a page that stays open and retries writes no record', async () => {
-  const context = loadCommentPost(async () => ({ok: false, status: 502}));
-  context.setTimeout = () => 1;
+test('a post over a malformed store keeps its raw value under the unreadable key', async () => {
+  const context = loadCommentPost(() => new Promise(() => {}));
+  context.localStorage.setItem('charliebot-pending-send-s', '[[[not a list');
   context.postCommentMessage('s', 'c');
-  await settle();
 
-  assert.equal(storedSends(context, 's'), null);
-});
-
-test('pagehide after the post settled writes nothing, for an answer or a refusal', async () => {
-  const answered = loadCommentPost(async () => jsonResponse({}, 202));
-  await answered.postCommentMessage('s', 'c');
-  answered.dispatchWindowEvent('pagehide', {persisted: false});
-  assert.equal(storedSends(answered, 's'), null);
-
-  const refused = loadCommentPost(async () => ({ok: false, status: 409}));
-  await assert.rejects(refused.postCommentMessage('s', 'c'), {message: 'Comment post failed: HTTP 409'});
-  refused.dispatchWindowEvent('pagehide', {persisted: false});
-  assert.equal(storedSends(refused, 's'), null);
-});
-
-test('a page restored from the back/forward cache removes its record and the post still resolves', async () => {
-  let answer = null;
-  const context = loadCommentPost(() => new Promise((resolve) => { answer = resolve; }));
-  const posted = context.postCommentMessage('s', 'c');
-  context.dispatchWindowEvent('pagehide', {persisted: true});
+  assert.equal(context.localStorage.getItem('charliebot-pending-send-unreadable-s'), '[[[not a list',
+      'the raw value is set aside before the record overwrites the store');
   assert.deepEqual(storedSends(context, 's'), [{request_id: 'comment-request-1', content: 'c'}]);
-
-  context.dispatchWindowEvent('pageshow', {persisted: true});
-  assert.equal(storedSends(context, 's'), null);
-
-  answer(jsonResponse({}, 202));
-  assert.deepEqual(await posted, {});
 });
 
 test('postCommentMessage fails a 500 at once, with one POST and the HTTP message', async () => {

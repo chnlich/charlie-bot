@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // The /diff page's Send when its tab closes right after it (comment_post.js), in a headless Chrome through
 // diff_tray_bar.fixture.js. A Send the server holds reaches it once though the tab closes first. A Send the server
-// does not take, closed while it retries, stays in the pending-send store under its session. A page that stays open
-// and retries writes nothing. A body over 64 KiB still posts while the page is open.
+// does not take, closed while it retries, stays in the pending-send store under its session, also when the page is too
+// busy to run anything as it closes, and an open chat page of the session takes the text without a reload. While the
+// sending page stays open, no chat page takes it. A body over 64 KiB still posts while the page is open.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -15,7 +16,7 @@ const {after, before, test} = require('node:test');
 const {until} = require('./session_page_fixture');
 const {chatPageState, openChatPage, waitForComposer, waitForHistory} = require('./chat_page.fixture');
 const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
-const {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord} = require('./lib/comment_post_probe');
+const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
 const {
   SESSION_ID,
   startFixture,
@@ -61,7 +62,7 @@ async function openAndSend(base, text) {
   return {page, targetId};
 }
 
-// The session's pending-send record while the diff page is open, read from a page of its own on the same origin.
+// The session's pending-send record, read from a page of its own on the same origin.
 const storedSends = (base) => readPendingSendRecord(chrome.cdp, base, SESSION_ID);
 
 // One fixture per test, so each test's server answers in its own mode.
@@ -100,7 +101,7 @@ test('a Send the server does not take is kept under the session when its tab clo
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     await chrome.cdp.send('Target.closeTarget', {targetId});
 
-    const sends = await waitForPendingSendRecord(chrome.cdp, base, SESSION_ID);
+    const sends = await storedSends(base);
     assert.equal(sends.length, 1, 'the unanswered message is in the store');
     assert.ok(sends[0].content.includes('down note'), 'the record carries the comment');
     assert.equal(typeof sends[0].request_id, 'string');
@@ -108,15 +109,97 @@ test('a Send the server does not take is kept under the session when its tab clo
   })
 );
 
-test('a page that stays open and retries writes no record', () => withDiffServer('down',
-  async (base, postControl) => {
+test('a chat page leaves the text to a sending page that stays open, and the answer leaves no record', () =>
+  withDiffServer('down', async (base, postControl) => {
     const {targetId} = await openAndSend(base, 'retrying note');
+    let chat = null;
     try {
-      // The first retry waits one second after the two tries above.
-      await until(() => postControl.attempts >= 3, 'the post to retry after its wait');
-      assert.equal(await storedSends(base), null, 'an open page keeps its post out of the store');
+      await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+      chat = await openChatPage(chrome.cdp, base, SESSION_ID);
+      const before = postControl.attempts;
+      await until(() => postControl.attempts > before, 'the post to retry while the chat page is open');
+      assert.equal((await chatPageState(chat.page, 'retrying note')).composer, '', 'the composer stays empty');
+      postControl.mode = 'answer';
+      await until(() => posted.length === 1, 'a retry to reach the server');
+      await until(async () => await storedSends(base) === null, 'the answered post to leave the store');
+      assert.equal((await chatPageState(chat.page, 'retrying note')).composer, '', 'the composer stays empty');
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId});
+      if (chat) await chrome.cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  })
+);
+
+// Keeps the page's main thread busy for `ms` from now on. The short wait lets the busy task start.
+async function keepBusy(page, ms) {
+  await page.evaluate(`setTimeout(() => { const end = Date.now() + ${ms}; while (Date.now() < end); }, 0); true`);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+}
+
+// Chrome ends a page that is still busy a few seconds into its close, before the page's pagehide runs.
+const BUSY_CLOSE_MS = 4000;
+
+test('a Send from a page that is busy as its tab closes is in the chat composer', () => withDiffServer('down',
+  async (base, postControl) => {
+    const {page, targetId} = await openAndSend(base, 'busy note');
+    await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+    await keepBusy(page, BUSY_CLOSE_MS);
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+
+    const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
+    try {
+      await waitForComposer(chat.page, 'busy note');
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  })
+);
+
+test('a chat page recovers a sender closed before its storage check', () => withDiffServer('down',
+  async (base, postControl) => {
+    const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
+    try {
+      const {targetId} = await openAndSend(base, 'quick close');
+      await until(() => postControl.attempts >= 1, 'the first POST');
+      await chrome.cdp.send('Target.closeTarget', {targetId});
+      await waitForComposer(chat.page, 'quick close');
+      assert.equal(await chat.page.evaluate('window.sessionRendered'), 1);
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  })
+);
+
+test('a chat page open since before the Send shows the text once the sending page is gone', () => withDiffServer('down',
+  async (base, postControl) => {
+    const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
+    try {
+      const {targetId} = await openAndSend(base, 'earlier note');
+      // A hidden tab's timers run late, so the close waits until the chat page has found the sender still open.
+      await until(() => chat.page.evaluate('waitingForSender.size === 1'), 'the chat page to wait for the sender');
+      assert.equal((await chatPageState(chat.page, 'earlier note')).composer, '', 'the composer stays empty');
+      await chrome.cdp.send('Target.closeTarget', {targetId});
+      await waitForComposer(chat.page, 'earlier note');
+      assert.equal(await chat.page.evaluate('window.sessionRendered'), 1, 'the page did not render again');
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: chat.targetId});
+    }
+  })
+);
+
+test('a chat page opened before the sending page is gone shows its text without a reload', () => withDiffServer('down',
+  async (base, postControl) => {
+    const {page, targetId} = await openAndSend(base, 'waiting note');
+    await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
+    const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
+    try {
+      await keepBusy(page, BUSY_CLOSE_MS);
+      await chrome.cdp.send('Target.closeTarget', {targetId});
+      await waitForComposer(chat.page, 'waiting note');
+      await saveProofScreenshot(chat.page);
+      assert.equal(await chat.page.evaluate('window.sessionRendered'), 1, 'the page did not render again');
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: chat.targetId});
     }
   })
 );
@@ -142,8 +225,6 @@ test('a Send the server does not take is in the chat composer once the tab close
     const {targetId} = await openAndSend(base, 'down note');
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     await chrome.cdp.send('Target.closeTarget', {targetId});
-    // The chat page reads the store when it renders, so it opens once the record is there.
-    await waitForPendingSendRecord(chrome.cdp, base, SESSION_ID);
 
     const chat = await openChatPage(chrome.cdp, base, SESSION_ID);
     try {

@@ -81,6 +81,7 @@ function pageHtml(mobile) {
 </div>
 <script>${iconTableScript()}</script>
 <script src="/static/js/icons.js"></script>
+<script src="/static/js/chat/pending-send.js"></script>
 <script src="/static/js/comment_post.js"></script>
 <script src="/static/js/view-requests.js"></script>
 <script src="/static/js/artifact-link.js"></script>
@@ -120,6 +121,7 @@ function serve(mobile) {
   const page = pageHtml(mobile);
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
+    '/static/js/chat/pending-send.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'pending-send.js'),
     '/static/js/comment_post.js': path.join(WEB_DIR, 'static', 'js', 'comment_post.js'),
     '/static/js/view-requests.js': path.join(WEB_DIR, 'static', 'js', 'view-requests.js'),
     '/static/js/artifact-link.js': path.join(WEB_DIR, 'static', 'js', 'artifact-link.js'),

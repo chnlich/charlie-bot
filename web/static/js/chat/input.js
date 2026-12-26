@@ -119,9 +119,23 @@ async function reconcilePendingSends(sessionId, messages, stored) {
   if (!stored) await recoverPendingSends(sessionId);
 }
 
+// A storage event can arrive before the sender's lock is visible. Check again after storage and lock
+// updates have had time to arrive. A sender that closed before either check leaves an unlocked record.
+const SENDER_LOCK_VISIBLE_MS = 500;
+
+window.addEventListener('storage', async (event) => {
+  if (!SESSION_ID || event.key !== pendingSendKey(SESSION_ID) || !event.newValue) return;
+  const sessionId = SESSION_ID;
+  const available = await recoverableSendIds(
+      sessionId, readPendingSends(sessionId), (ids) => returnPendingSends(sessionId, ids));
+  if (!available.size) return;
+  setTimeout(() => recoverPendingSends(sessionId, available), SENDER_LOCK_VISIBLE_MS);
+});
+
 // Returns to the composer, in click order, the records that neither this page nor another open tab is delivering.
-async function recoverPendingSends(sessionId) {
-  const candidates = readPendingSends(sessionId).filter((entry) => !inFlightSendBubbles.has(entry.request_id));
+async function recoverPendingSends(sessionId, ids) {
+  const candidates = readPendingSends(sessionId).filter(({request_id}) =>
+    (!ids || ids.has(request_id)) && !inFlightSendBubbles.has(request_id));
   if (!candidates.length) return;
 
   const recover = await recoverableSendIds(sessionId, candidates, (ids) => returnPendingSends(sessionId, ids));

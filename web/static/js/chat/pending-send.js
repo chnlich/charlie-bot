@@ -2,14 +2,14 @@
 // The pending-send store: the texts this browser has not proved the server holds
 // ---------------------------------------------------------------------------
 // This file owns the store's key and entry format. Its readers and writers are the chat page's composer
-// (chat/input.js) and each comment post that is still unanswered when its page closes (comment_post.js).
-// A send records its text and request id under charliebot-pending-send-<session> before the composer
-// clears, and its entry leaves the list on the first proof the server holds the message. That proof is
-// the POST response, the socket echo of its request id, or a loaded history that carries the id. Until
-// then the record is the only copy the browser keeps. The composer and the bubble live in the tab, so a
-// reload, a closed tab or a crash in between loses the text. A plan or diff page whose post is still
-// unanswered writes its record at pagehide, and its POST is not reconciled by this page; the chat page
-// returns the record to its composer when it renders the session.
+// (chat/input.js), Talk (talk-send.js) and the comment posts of diff pages, artifact pages and the Status panel
+// (comment_post.js). A sender takes the send lock of its request id, records the text and the id under
+// charliebot-pending-send-<session>, and only then posts. The entry leaves the list on the first proof the
+// server holds the message: the POST response, the socket echo of its request id, or a loaded history that
+// carries the id. A comment post or a Talk send also removes it when the server refuses the message, since its
+// page shows the refusal. Until then the record is the only copy the browser keeps: the composer, the bubble
+// and the comment tray live in the page, so a reload, a closed tab or a crash loses the text they hold. The
+// chat page returns the record to its composer once the sending page is gone.
 //
 // A stored value that cannot be read (not a JSON list, or an item that is not {request_id, content}) is
 // never overwritten. Reads leave it in place. A write first appends its unreadable text to the session's

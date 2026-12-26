@@ -99,7 +99,7 @@ function loadDiffCommentsScript(fetched = [], search = '', respond = sessionResp
   };
   vm.createContext(context);
   runIconModule(context);
-  loadScripts(context, ['comment_post.js', 'utils.js']);
+  loadScripts(context, ['chat/pending-send.js', 'comment_post.js', 'utils.js']);
   vm.runInContext(DIFF_TRAY_BAR_JS, context, {filename: 'diff_tray_bar.js'});
   vm.runInContext(DIFF_COMMENTS_JS, context, {filename: 'diff_comments.js'});
   return window;

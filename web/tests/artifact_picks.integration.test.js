@@ -45,7 +45,7 @@ const {until} = require('./session_page_fixture');
 const {
   acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForComposer, waitForHistory,
 } = require('./chat_page.fixture');
-const {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord} = require('./lib/comment_post_probe');
+const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
 const {
   EXPANDED_SHEET,
   assertControlsReceivePointer,
@@ -1315,7 +1315,7 @@ for (const size of HIT_TEST_SIZES) {
 // ---------------------------------------------------------------------------
 // The plan page's Send when its tab closes right after it (comment_post.js). A Send the server holds reaches it once
 // though the tab closes first. A Send the server does not take, closed while it retries, stays in the pending-send
-// store under the comment target session. A plan page that stays open and retries writes no record.
+// store under the comment target session. While the plan page stays open, no chat tab takes the text.
 // ---------------------------------------------------------------------------
 const PLAN_COMMENT = 'Check the tray against the page text.';
 
@@ -1349,7 +1349,7 @@ test('a Send the server does not take is kept under the viewer session when the 
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     const origin = await page.evaluate('location.origin');
     await cdp.send('Target.closeTarget', {targetId: page.targetId});
-    const sends = await waitForPendingSendRecord(cdp, origin, VIEWER);
+    const sends = await readPendingSendRecord(cdp, origin, VIEWER);
     assert.ok(sends, 'the unanswered message is in the store');
     assert.equal(sends.length, 1, 'one record for the one message');
     assert.ok(sends[0].content.includes(PLAN_COMMENT), 'the record carries the comment');
@@ -1358,15 +1358,17 @@ test('a Send the server does not take is kept under the viewer session when the 
   }, {postControl});
 });
 
-test('a plan page that stays open and retries writes no record', async () => {
+test('an answered post of a plan page that stayed open leaves no record', async () => {
   const postControl = {mode: 'down', attempts: 0, held: []};
   await withTwoQuestionPage(async (page, sent, cdp) => {
     await pickCommentAndSend(page);
     // The first retry waits one second after the two tries above.
     await until(() => postControl.attempts >= 3, 'the post to retry after its wait');
     const origin = await page.evaluate('location.origin');
-    assert.equal(await readPendingSendRecord(cdp, origin, VIEWER), null,
-      'an open page keeps its post out of the store');
+    postControl.mode = 'answer';
+    await until(() => sent.length === 1, 'a retry to reach the server');
+    await until(async () => await readPendingSendRecord(cdp, origin, VIEWER) === null,
+      'the answered post to leave the store');
   }, {postControl});
 });
 
@@ -1377,8 +1379,6 @@ test('a Send the server does not take is in the viewer session\'s chat composer 
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     const origin = await page.evaluate('location.origin');
     await cdp.send('Target.closeTarget', {targetId: page.targetId});
-    // The chat page reads the store when it renders, so it opens once the record is there.
-    await waitForPendingSendRecord(cdp, origin, VIEWER);
 
     const chat = await openChatPage(cdp, origin, VIEWER);
     try {

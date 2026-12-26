@@ -157,10 +157,11 @@ function buildContext({
   // archive path touches one helper: Sidebar.removeSessionFromRenderedList.
   context.Sidebar.removeSessionFromRenderedList = () => true;
   loadScripts(context, ['sidebar/session-actions.js']);
-  // The chat page loads chat/input.js after the sidebar modules (chat_scripts.html). Its only load-time need is the
-  // Chat namespace's wire.
+  // The chat page loads chat/input.js after the sidebar modules (chat_scripts.html). Its load-time needs are the
+  // Chat namespace's wire and the window listener for the store writes of other pages.
   if (loadChatInput) {
     context.Chat = {wire() {}};
+    context.window = {addEventListener() {}};
     loadScripts(context, ['chat/pending-send.js', 'chat/input.js']);
   }
   return context;

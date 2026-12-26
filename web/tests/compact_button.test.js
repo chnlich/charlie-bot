@@ -61,6 +61,8 @@ function loadChatContext(elements) {
   const context = {
     CustomEvent,
     document: makeDocument(elements),
+    // chat/input.js listens for the store writes of other pages at load.
+    window: {addEventListener() {}},
     localStorage: createStorage(),
     console: { error: () => {}, log: () => {} },
     marked: { parse: (v) => String(v || '') },

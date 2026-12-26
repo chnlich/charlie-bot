@@ -1,6 +1,6 @@
 // Browser-test helpers for comment_post.js: the keepalive flag of each POST a page makes, and the pending-send record
-// that a closed page leaves in the store. The store is read from a page of the probe's own on the page's origin, so
-// the read sees what the closed tab wrote.
+// that a page's post keeps in the store. The store is read from a page of the probe's own on the page's origin, so
+// the read also works after the sending tab closed.
 const {until} = require('../session_page_fixture');
 
 // Runs in the page: records the keepalive flag of each POST the page makes, in window.postKeepalive.
@@ -27,15 +27,4 @@ async function readPendingSendRecord(cdp, origin, sessionId) {
   }
 }
 
-// Waits for the record that a closed page leaves, and returns the list. Target.closeTarget answers before the page's
-// pagehide listener has run, so a single read right after the close can find an empty store.
-async function waitForPendingSendRecord(cdp, origin, sessionId) {
-  let sends = null;
-  await until(async () => {
-    sends = await readPendingSendRecord(cdp, origin, sessionId);
-    return sends !== null;
-  }, 'the closed page to leave its pending-send record');
-  return sends;
-}
-
-module.exports = {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord};
+module.exports = {RECORD_POST_KEEPALIVE, readPendingSendRecord};

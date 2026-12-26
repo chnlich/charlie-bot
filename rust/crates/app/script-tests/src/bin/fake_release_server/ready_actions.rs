@@ -80,6 +80,15 @@ impl Server {
     }
     if method == "POST" && path == CRON_TASKS_PATH {
       let name = request["name"].as_str().unwrap_or_default().to_string();
+      // The create's cron and timezone fields, one JSON object per line beside calls.log, so a test can hold them to
+      // the instance's zone and the check's wall time.
+      let mut tasks =
+        fs::OpenOptions::new().create(true).append(true).open(self.dir.join("cron_tasks.log"))?;
+      writeln!(
+        tasks,
+        "{}",
+        json!({"name": name, "cron": request["cron"], "timezone": request["timezone"]})
+      )?;
       let fires = self.behavior.actions.cron_fire != "refused";
       {
         let mut state = self.lock();

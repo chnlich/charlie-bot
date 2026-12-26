@@ -1484,7 +1484,7 @@ switch_forward() {
   [ -z "$BLOCKERS" ] || die "live work appeared after the preflight: ${BLOCKERS//$'\n'/; }"
   log "recorded $(wc -l < "$RUNS_FILE") live run(s) in $RUNS_FILE"
   if ! record_voice_offer; then
-    log "refusing the switch: cannot read the old server's voice menu; nothing stopped"
+    log "refusing the switch: cannot prepare the ready actions' key; nothing stopped"
     exit 1
   fi
   prewarm_checkpoints

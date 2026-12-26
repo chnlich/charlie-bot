@@ -14,11 +14,11 @@
 #           and requires a new run of that session, started from the trigger, to end success with an assistant message.
 #
 #   scripts/switch/ready-actions.sh --base URL --home DIR --key-file FILE --backend ID
-#     [--voice-backend ID] [--only ACTION] [--work DIR]
+#     [--voice-backend ID] [--voice-unrecorded] [--only ACTION] [--work DIR]
 #   scripts/switch/ready-actions.sh --voice-offer --base URL --key-file FILE
 #
-# The five actions run side by side, each with its own bound and retried once. --only ACTION runs one of them, for a
-# back run whose old release already serves. A bound leaves a busy host several times the action's quiet-host time,
+# The five actions run side by side, each with its own bound and retried once. --only ACTION runs one of them, so an
+# action can be tried alone. A bound leaves a busy host several times the action's quiet-host time,
 # so a loaded machine does not fail a good release; the scheduled task's bound also covers the wait for the next
 # minute. A failed action is named with the server's own words. Exit 0 when all actions pass (a skipped voice action
 # passes), 1 when an action failed after its retry, 2 on a usage error. The switch calls this file after the probe
@@ -27,6 +27,8 @@
 # The voice action is skipped when --voice-backend is empty, and the reason is logged: a host that never set voice up
 # must still pass the other four. When the switch recorded that the old server offered a backend, the new server must
 # offer that same backend and transcribe with it, so a release that drops the host's voice backend fails.
+# --voice-unrecorded says the old server's offer went unrecorded because its page did not answer: the action then
+# uses whatever backend the new server offers, and is skipped with the reason only when that is none.
 #
 # --voice-offer reads the serving server's page and prints the voice backend id its menu offers, the configured default
 # first. Nothing on the page means the server offers no voice backend; the switch records that before the old server
@@ -56,8 +58,8 @@ WAKE_WAIT_S="${CHARLIEBOT_SWITCH_WAKE_WAIT_S:-150}"
 CLEANUP_WAIT_S="${CHARLIEBOT_SWITCH_ACTIONS_CLEANUP_WAIT_S:-30}"
 
 usage() {
-  echo "usage: ready-actions.sh --base URL --home DIR --key-file FILE --backend ID [--voice-backend ID]" \
-    "[--only ACTION] [--work DIR]" >&2
+  echo "usage: ready-actions.sh --base URL --home DIR --key-file FILE --backend ID" \
+    "[--voice-backend ID] [--voice-unrecorded] [--only ACTION] [--work DIR]" >&2
   echo "       ready-actions.sh --voice-offer --base URL --key-file FILE" >&2
   exit 2
 }
@@ -83,6 +85,7 @@ HOME_DIR=""
 KEY_FILE=""
 BACKEND=""
 VOICE_BACKEND=""
+VOICE_UNRECORDED=0
 WORK=""
 WORK_OWNED=0
 VOICE_OFFER=0
@@ -94,6 +97,7 @@ while [ $# -gt 0 ]; do
     --key-file) [ $# -ge 2 ] || usage; KEY_FILE=$2; shift 2 ;;
     --backend) [ $# -ge 2 ] || usage; BACKEND=$2; shift 2 ;;
     --voice-backend) [ $# -ge 2 ] || usage; VOICE_BACKEND=$2; shift 2 ;;
+    --voice-unrecorded) VOICE_UNRECORDED=1; shift ;;
     --only) [ $# -ge 2 ] || usage; ONLY=$2; shift 2 ;;
     --work) [ $# -ge 2 ] || usage; WORK=$2; shift 2 ;;
     --voice-offer) VOICE_OFFER=1; shift ;;
@@ -355,6 +359,30 @@ voice_offer() {
   printf '%s\n' "$first"
 }
 
+# instance_zone: the IANA name of the zone the home's config.yaml `timezone:` names, which a task without a timezone
+# of its own takes. An absent key or `local` names the host's /etc/localtime zone, as the server's config load resolves
+# it. The scheduled-task check computes its cron in this zone and names it in the create request, so the two cannot
+# disagree.
+instance_zone() {
+  local configured target
+  configured=$(sed -n 's/^timezone[[:space:]]*:[[:space:]]*//p' "$HOME_DIR/config.yaml" 2> /dev/null | head -n 1)
+  configured=${configured%%[[:space:]]*}
+  configured=${configured%\"}
+  configured=${configured#\"}
+  configured=${configured%\'}
+  configured=${configured#\'}
+  configured=${configured:-local}
+  if [ "$configured" != local ]; then
+    printf '%s\n' "$configured"
+    return 0
+  fi
+  target=$(readlink -f /etc/localtime 2> /dev/null) || return 1
+  case "$target" in
+    */zoneinfo/*) printf '%s\n' "${target#*/zoneinfo/}" ;;
+    *) return 1 ;;
+  esac
+}
+
 if [ "$VOICE_OFFER" = 1 ]; then
   voice_offer
   exit $?
@@ -371,13 +399,23 @@ esac
 random_hex() { od -An -N4 -tx1 /dev/urandom | tr -d '[:space:]'; }
 
 # action_voice: upload the spoken sample with the backend the old server offered, require a transcript, and leave no
-# entry in the recordings list.
+# entry in the recordings list. With --voice-unrecorded the old server's offer was never read, so the action uses
+# whatever backend the new server offers and skips only when that is none.
 action_voice() {
-  local session run_id ids text dir file timeout_s timed CURL_RC
+  local session run_id ids text dir file timeout_s timed CURL_RC offered
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
   if [ -z "$VOICE_BACKEND" ]; then
-    log "skipped: the old server offered no voice backend, so this host never set voice up"
-    return 0
+    if [ "$VOICE_UNRECORDED" != 1 ]; then
+      log "skipped: the old server offered no voice backend, so this host never set voice up"
+      return 0
+    fi
+    offered=$(voice_offer) || return 1
+    if [ -z "$offered" ]; then
+      log "skipped: the old server's offer went unrecorded and the new server offers no voice backend"
+      return 0
+    fi
+    VOICE_BACKEND=$offered
+    log "the old server's offer went unrecorded; using the new server's voice backend $VOICE_BACKEND"
   fi
   fetch_page || return 1
   ids=$(voice_ids)
@@ -494,20 +532,34 @@ action_chat() {
 }
 
 # action_cron: create a prompt task for the next minute, wait for its run to end success, and remove the task, its
-# prompt file and its session.
+# prompt file and its session. The cron names the instance's time zone and is computed in it, so a host zone that
+# differs cannot fire the task at the wrong time. A task created in the last seconds of a minute can miss the next
+# minute and then wait a year for its date to come round, so under 15 s left the cron names the minute after the
+# next.
 action_cron() {
-  local name prompt session cron body rc
+  local name prompt session cron body rc zone now_s left delta cron_at
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
   name="switch-check-$(random_hex)"
   prompt="$ACT_WORK/$name.md"
   printf '%s\n' "This is the switch's scheduled-task check $name. Reply with the single word HELLO." > "$prompt"
   create_session "switch cron" || return 1
   session=$SESSION
-  cron=$(date -d '+1 minute' '+%M %H %d %m')
+  zone=$(instance_zone) || {
+    log "session=$session the instance's time zone does not resolve"
+    rm -f -- "$prompt"
+    cleanup_session "$session"
+    return 1
+  }
+  now_s=$(date +%s)
+  left=$(( 60 - now_s % 60 ))
+  delta=60
+  [ "$left" -lt 15 ] && delta=120
+  cron_at=$(( now_s + delta ))
+  cron=$(TZ="$zone" date -d "@$cron_at" '+%M %H %d %m')
   read -r minute hour day month <<<"$cron"
   cron="$((10#$minute)) $((10#$hour)) $((10#$day)) $((10#$month)) *"
   body="{\"name\":$(json_quote "$name"),\"cron\":$(json_quote "$cron"),\"prompt_file\":$(json_quote "$prompt")"\
-",\"session_id\":$(json_quote "$session"),\"mode\":\"master\"}"
+",\"session_id\":$(json_quote "$session"),\"mode\":\"master\",\"timezone\":$(json_quote "$zone")}"
   api_until "$END" POST /api/cron/tasks "$body"
   if [ "$API_STATUS" != 200 ]; then
     log "session=$session creating the scheduled task answered $(answer_words)"
@@ -515,7 +567,7 @@ action_cron() {
     cleanup_session "$session"
     return 1
   fi
-  log "session=$session created task $name for cron '$cron'"
+  log "session=$session created task $name for cron '$cron' in $zone"
   wait_run_success cron
   rc=$?
   if [ "$rc" != 0 ]; then

@@ -11,6 +11,7 @@
 //! read, the status is not stored: the verb exits 3 so the caller revises and runs it again.
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::PathBuf;
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
@@ -195,7 +196,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       if let Ok(home) = charliebot_home_or_exit()
         && let Some(hint) = reply_deadline::hint(&home, &session_id, &text)
       {
-        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
+        let _ = Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
       }
       Ok(())
     }

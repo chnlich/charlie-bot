@@ -19,4 +19,4 @@ pub use api::{
 pub use config::UserTextChecksConfig;
 pub use entry::{CONFIG_SECTION, config_section, register};
 pub use links::{PageLinkTarget, check_page_link};
-pub use markup::markdown_link_targets;
+pub use markup::{code_and_link_ranges, markdown_link_targets};

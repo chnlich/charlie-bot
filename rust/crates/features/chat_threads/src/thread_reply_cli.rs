@@ -2,13 +2,14 @@
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::{SESSION_ID, TEXT};
 use charliebot_cli_common::{files, json_out, resolve};
 use charliebot_core::config::CallClass;
 use charliebot_tasks::cold_read_answer::parse_questions;
 use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
+use charliebot_tasks::reply_deadline;
 use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
 use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use serde_json::{Map, Value, json};
@@ -56,6 +57,11 @@ pub(crate) fn post_reply(
     |reply, turn| read_reply(host, reply, turn),
   )?;
   print!("{}", json_out::render(&readback, None));
+  if let Ok(home) = charliebot_home_or_exit()
+    && let Some(hint) = reply_deadline::hint(&home, &session_id, &text)
+  {
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
+  }
   Ok(())
 }
 

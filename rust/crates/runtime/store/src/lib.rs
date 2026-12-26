@@ -177,6 +177,7 @@ pub use archive_cursor::ArchiveCursor;
 pub use chat_event_type::{NAMED_CHAT_EVENT_TYPES, UnnamedPass, is_untyped_session_marker};
 pub use compact::CompactValue;
 pub use control::ControlGuard;
+pub use cron_binding::enabled_bound_sessions;
 pub use error::{StoreError, StoreResult, path_error};
 pub use events::{
   ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange,

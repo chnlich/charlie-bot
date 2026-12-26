@@ -6,6 +6,9 @@
 //! `session_id`. The configuration is the binding's single source: no session metadata carries a marker, and a
 //! disabled task keeps its `session_id`, so its binding counts. A file the read or decode rejects binds nothing.
 //! The loader rejects the same file and raises its own broken-file alert for it.
+//!
+//! [`enabled_bound_sessions`] reads the same files for a caller that asks whether a task can fire: only a file whose
+//! `enabled` is absent or `true` binds there, the way the loader's `enabled` default reads it.
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -18,30 +21,50 @@ use crate::StoreResult;
 
 /// The sessions the cron task files under `home` bind: the `session_id` of each file that names one.
 pub(crate) fn bound_sessions(home: &Path) -> StoreResult<HashSet<String>> {
+  Ok(session_bindings(home)?.into_iter().map(|(session_id, _)| session_id).collect())
+}
+
+/// The sessions an enabled cron task file under `home` binds: the `session_id` of each file whose `enabled` is
+/// absent or `true`, the loader's default. `enabled` reads `false` or a non-boolean as not enabled, since the
+/// loader runs only an enabled task. The decode stops at the fields the loader's defaults read, so a file the
+/// loader refuses for its schema still names its session here; the loader's broken-file alert covers that file.
+pub fn enabled_bound_sessions(home: &Path) -> StoreResult<HashSet<String>> {
+  Ok(
+    session_bindings(home)?
+      .into_iter()
+      .filter(|(_, enabled)| *enabled)
+      .map(|(session_id, _)| session_id)
+      .collect(),
+  )
+}
+
+/// The `(session_id, enabled)` pairs the cron task files under `home` name, one per file that names a session.
+fn session_bindings(home: &Path) -> StoreResult<Vec<(String, bool)>> {
   let directory = home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME);
   let entries = match std::fs::read_dir(&directory) {
     Ok(entries) => entries,
     // A home with no cron directory binds no session.
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashSet::new()),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(crate::path_error(&directory, error)),
   };
-  let mut bound = HashSet::new();
+  let mut bound = Vec::new();
   for entry in entries {
     let path = entry.map_err(|error| crate::path_error(&directory, error))?.path();
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
     if !name.ends_with(".yaml") || name.starts_with('.') {
       continue;
     }
-    if let Some(session_id) = named_session(&path) {
-      bound.insert(session_id);
+    if let Some(binding) = named_binding(&path) {
+      bound.push(binding);
     }
   }
   Ok(bound)
 }
 
-/// The `session_id` of one task file, or `None` when the file names no session. A read or decode failure logs and
-/// binds nothing: the file is no task's configuration, and the loader's broken-file alert already names it.
-fn named_session(path: &Path) -> Option<String> {
+/// The `(session_id, enabled)` of one task file, or `None` when the file names no session. A read or decode failure
+/// logs and binds nothing: the file is no task's configuration, and the loader's broken-file alert already names it.
+/// `enabled` is absent-or-`true`, the loader's default; any other value reads as not enabled.
+fn named_binding(path: &Path) -> Option<(String, bool)> {
   let raw = match std::fs::read_to_string(path) {
     Ok(raw) => raw,
     Err(error) => {
@@ -64,11 +87,10 @@ fn named_session(path: &Path) -> Option<String> {
       return None;
     }
   };
-  value
-    .get("session_id")
-    .and_then(Value::as_str)
-    .filter(|session_id| !session_id.is_empty())
-    .map(str::to_string)
+  let session_id =
+    value.get("session_id").and_then(Value::as_str).filter(|session_id| !session_id.is_empty())?;
+  let enabled = value.get("enabled").is_none_or(|enabled| enabled.as_bool() == Some(true));
+  Some((session_id.to_string(), enabled))
 }
 
 #[cfg(test)]
@@ -107,6 +129,24 @@ mod tests {
         "11111111-1111-4111-8111-111111111111".to_string(),
         "22222222-2222-4222-8222-222222222222".to_string(),
       ])
+    );
+    assert_eq!(
+      enabled_bound_sessions(home.path()).unwrap(),
+      HashSet::from(["11111111-1111-4111-8111-111111111111".to_string()])
+    );
+  }
+
+  #[test]
+  fn enabled_bound_sessions_counts_an_absent_enabled_and_skips_other_values() {
+    let home = tempfile::tempdir().unwrap();
+    task_file(home.path(), "absent.yaml", "session_id: s-absent\n");
+    task_file(home.path(), "yes.yaml", "session_id: s-yes\nenabled: true\n");
+    task_file(home.path(), "no.yaml", "session_id: s-no\nenabled: false\n");
+    task_file(home.path(), "odd.yaml", "session_id: s-odd\nenabled: \"yes\"\n");
+
+    assert_eq!(
+      enabled_bound_sessions(home.path()).unwrap(),
+      HashSet::from(["s-absent".to_string(), "s-yes".to_string()])
     );
   }
 }

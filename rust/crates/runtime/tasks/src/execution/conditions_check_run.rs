@@ -190,12 +190,15 @@ impl TaskExecutionAdapter {
     refs.extend(check_run.map(|run| format!("{REVIEW_REF_PREFIX}{}", run.id)));
     let summary = match delivery {
       Delivery::Blocked(reason) => {
+        let report =
+          crate::expected_outputs::assess_delivery(&self.features.store, meta, work_run).await;
+        let summary = format!("{reason}\n\n{}", report.summary);
         return self
           .report_failure_to_parent_with_refs_and_decider(
             session_id,
             work_run,
             "blocked",
-            Some(&reason),
+            Some(&summary),
             check_run,
             &refs,
           )

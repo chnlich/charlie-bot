@@ -20,6 +20,8 @@ use anyhow::{Context, anyhow};
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::backend_types;
+use charliebot_core::claude_credentials;
+pub(crate) use charliebot_core::claude_credentials::token_expiry;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
   RATE_LIMIT_IS_USING_OVERAGE, RATE_LIMIT_RESETS_AT, RATE_LIMIT_STATUS, RATE_LIMIT_STATUS_REJECTED,
@@ -177,11 +179,7 @@ pub fn credentials_present(account: &ClaudeAccount) -> bool {
 /// The `claudeAiOauth` object of a login's credentials, when the file is readable JSON that holds an access token.
 /// `None` covers each case that `credentials_present` reports as absent.
 pub(crate) fn oauth_with_access_token(account: &ClaudeAccount) -> Option<Value> {
-  let path = Path::new(&account.config_dir).join(login_dirs::CREDENTIALS_FILE);
-  let contents = fs::read_to_string(path).ok()?;
-  let data = serde_json::from_str::<Value>(&contents).ok()?;
-  let oauth = data.get("claudeAiOauth")?;
-  oauth.get("accessToken").is_some_and(is_truthy).then(|| oauth.clone())
+  claude_credentials::read_oauth(Path::new(&account.config_dir)).ok().flatten()
 }
 
 /// The reason of a login that a keyed round cannot start on: its access token lives less than
@@ -195,16 +193,6 @@ pub struct ShortTokenLogin {
   pub label: String,
   pub reason: &'static str,
   pub expires_at: Option<UtcDateTime>,
-}
-
-/// The access token's expiry in a login's `claudeAiOauth`. The stamp is in milliseconds, as the Claude CLI writes it.
-/// An error names the field whose value cannot be used. It never carries credential contents.
-pub(crate) fn token_expiry(oauth: &Value) -> Result<UtcDateTime, &'static str> {
-  let expires_at = oauth.get("expiresAt").ok_or("expiresAt_missing")?;
-  let expires_at_ms = expires_at.as_i64().ok_or("expiresAt_not_numeric")?;
-  let seconds = OffsetDateTime::from_unix_timestamp(expires_at_ms / 1000)
-    .map_err(|_| "expiresAt_out_of_range")?;
-  Ok(to_utc_datetime(seconds))
 }
 
 /// The logins that a keyed round cannot start on. Each login's credentials are read once: a login whose

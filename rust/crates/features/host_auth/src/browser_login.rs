@@ -1152,6 +1152,7 @@ mod tests {
         user_code_pattern: None,
         input_prompt: None,
         lifetime_sec: None,
+        claude_config_dir: None,
       };
       LoginStub { dir, login }
     }

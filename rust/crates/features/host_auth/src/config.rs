@@ -1,25 +1,97 @@
 //! The `host_auth:` config section: the browser logins the login page offers.
 //!
 //! A login is a command that prints a device-approval link, plus a readback command that exits 0 while the login is
-//! valid. The operator's host config names them. The repo ships none.
+//! valid. The operator's host config names custom logins; `accounts.claude` supplies Claude logins.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::anyhow;
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
 use charliebot_core::config::{
   CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionError, SectionValue,
   parse_section_value,
 };
+use charliebot_core::home::CREDENTIALS_FILE;
+use charliebot_core::paths;
 use charliebot_core::ui_text::check_label;
+use charliebot_services::backend::CLAUDE_CONFIG_DIR_ENV;
 use regex::Regex;
 
 /// The names a start route accepts, one URL segment without separators.
 const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
+const CLAUDE_APPROVAL_URL_PATTERN: &str = r"https://claude\.ai/\S+";
+/// `claude auth login` asks for the code that its approval page shows.
+const CLAUDE_INPUT_PROMPT: &str = "Code from the approval page";
+/// The check that follows an approval: the credentials file holds an access token. `claude auth status` is not that
+/// check, because it can rewrite the file.
+const CLAUDE_TOKEN_PATTERN: &str = r#""accessToken"[[:space:]]*:[[:space:]]*"[^"]"#;
 
-/// The browser logins of the config, in config order.
-pub fn browser_logins(cfg: &CharlieBotConfig) -> Vec<BrowserLoginConfig> {
-  cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins.clone()
+/// The configured browser logins followed by each Claude account, in config order.
+pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLoginConfig>> {
+  let mut logins = cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins.clone();
+  let home = paths::process_home_text().ok().map(PathBuf::from);
+  for account in &cfg.accounts.claude {
+    let config_dir =
+      paths::expanduser_under(&account.config_dir, home.as_deref()).ok_or_else(|| {
+        anyhow!("HOME is required to expand Claude login {:?} config_dir", account.label)
+      })?;
+    let mut name = claude_login_name(&account.label);
+    while logins.iter().any(|login| login.name == name) {
+      name.insert_str(0, "account-");
+    }
+    logins.push(BrowserLoginConfig {
+      name,
+      label: format!("Claude {}", account.label),
+      host: None,
+      login_command: vec![
+        "env".to_string(),
+        format!("{CLAUDE_CONFIG_DIR_ENV}={}", config_dir.display()),
+        "claude".to_string(),
+        "auth".to_string(),
+        "login".to_string(),
+      ],
+      approval_url_pattern: CLAUDE_APPROVAL_URL_PATTERN.to_string(),
+      readback_command: vec![
+        "grep".to_string(),
+        "-q".to_string(),
+        CLAUDE_TOKEN_PATTERN.to_string(),
+        config_dir.join(CREDENTIALS_FILE).display().to_string(),
+      ],
+      use_pty: true,
+      enter_after_pattern: None,
+      user_code_pattern: None,
+      input_prompt: Some(CLAUDE_INPUT_PROMPT.to_string()),
+      lifetime_sec: None,
+      claude_config_dir: Some(config_dir),
+    });
+  }
+
+  let name_pattern = Regex::new(NAME_PATTERN).expect("the built-in name pattern compiles");
+  let mut seen = HashSet::new();
+  for (index, login) in logins.iter().enumerate() {
+    if !name_pattern.is_match(&login.name) {
+      return Err(anyhow!("browser login {index} name must match {NAME_PATTERN}"));
+    }
+    if !seen.insert(login.name.as_str()) {
+      return Err(anyhow!("browser login name '{}' is used by more than one login", login.name));
+    }
+  }
+  Ok(logins)
+}
+
+/// The host-auth row name of one Claude account label. A label outside the name pattern is hex-encoded.
+fn claude_login_name(label: &str) -> String {
+  let plain = !label.is_empty()
+    && !label.starts_with("encoded-")
+    && label.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+  if plain {
+    format!("claude-{label}")
+  } else {
+    let encoded = label.bytes().map(|byte| format!("{byte:02x}")).collect::<String>();
+    format!("claude-encoded-{encoded}")
+  }
 }
 
 /// The ssh aliases of the hosts in Tailscale's check mode, in config order.
@@ -28,9 +100,10 @@ pub fn tailscale_check_hosts(cfg: &CharlieBotConfig) -> Vec<String> {
 }
 
 /// Refuse a browser login whose label or input prompt holds a character that product UI text rejects. The config
-/// load runs this check, so a rejected label keeps the previous config.
+/// load runs this check, so a rejected label keeps the previous config. It reads the configured entries only: a Claude
+/// row's label comes from its account label, which the `accounts.claude` check names by the key the operator wrote.
 pub fn check_labels(cfg: &CharlieBotConfig) -> Result<(), String> {
-  for login in browser_logins(cfg) {
+  for login in &cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins {
     check_label(&format!("host_auth.browser_logins[{}].label", login.name), &login.label)?;
     if let Some(input_prompt) = &login.input_prompt {
       check_label(&format!("host_auth.browser_logins[{}].input_prompt", login.name), input_prompt)?;
@@ -154,6 +227,10 @@ fn validate(settings: &HostAuthConfig) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+
+  use charliebot_core::config::{CONFIG_FILENAME, ConfigSchema, load_config};
+
   use super::*;
 
   fn login(name: &str, pattern: &str) -> BrowserLoginConfig {
@@ -169,7 +246,84 @@ mod tests {
       user_code_pattern: None,
       input_prompt: None,
       lifetime_sec: None,
+      claude_config_dir: None,
     }
+  }
+
+  #[test]
+  fn claude_accounts_generate_host_auth_logins_scoped_to_their_config_directory() {
+    let home = tempfile::tempdir().expect("the profile home is created");
+    let config_dir = tempfile::tempdir().expect("the Claude config directory is created");
+    let config_yaml = format!(
+      "accounts:\n  claude:\n    - label: main\n      config_dir: {:?}\n",
+      config_dir.path().display().to_string()
+    );
+    fs::write(home.path().join(CONFIG_FILENAME), config_yaml).expect("the config writes");
+    let schema = ConfigSchema { sections: vec![section()], ..ConfigSchema::default() };
+    let cfg = load_config(home.path(), &schema).expect("the config loads");
+    crate::readback_rule::check_config(&cfg)
+      .expect("the generated readback passes the readback rules");
+
+    let logins = browser_logins(&cfg).expect("Claude accounts produce host-auth logins");
+    assert_eq!(logins.len(), 1);
+    let login = &logins[0];
+    assert_eq!(login.name, "claude-main");
+    assert_eq!(login.label, "Claude main");
+    assert_eq!(login.claude_config_dir.as_deref(), Some(config_dir.path()));
+    assert_eq!(
+      login.login_command,
+      [
+        "env",
+        &format!("CLAUDE_CONFIG_DIR={}", config_dir.path().display()),
+        "claude",
+        "auth",
+        "login"
+      ]
+    );
+  }
+
+  #[test]
+  fn a_custom_login_keeps_its_name_when_a_claude_account_would_use_it() {
+    let home = tempfile::tempdir().expect("the profile home is created");
+    let yaml = r"
+host_auth:
+  browser_logins:
+    - name: claude-main
+      label: Custom
+      login_command: [/bin/true]
+      approval_url_pattern: https://example.org
+      readback_command: [/bin/true]
+accounts:
+  claude:
+    - {label: main, config_dir: /example}
+";
+    fs::write(home.path().join(CONFIG_FILENAME), yaml).expect("the config writes");
+    let schema = ConfigSchema { sections: vec![section()], ..ConfigSchema::default() };
+    let cfg = load_config(home.path(), &schema).expect("the config loads");
+    check_labels(&cfg).expect("the custom login and Claude account can coexist");
+    let logins = browser_logins(&cfg).expect("both logins load");
+    assert_eq!(logins[0].name, "claude-main");
+    assert_eq!(logins[1].name, "account-claude-main");
+  }
+
+  #[test]
+  fn claude_account_names_do_not_collide_after_encoding() {
+    let home = tempfile::tempdir().expect("the profile home is created");
+    let first_dir = tempfile::tempdir().expect("the first Claude config directory is created");
+    let second_dir = tempfile::tempdir().expect("the second Claude config directory is created");
+    let config_yaml = format!(
+      "accounts:\n  claude:\n    - label: A\n      config_dir: {:?}\n    - label: encoded-41\n      config_dir: {:?}\n",
+      first_dir.path().display().to_string(),
+      second_dir.path().display().to_string()
+    );
+    fs::write(home.path().join(CONFIG_FILENAME), config_yaml).expect("the config writes");
+    let schema = ConfigSchema { sections: vec![section()], ..ConfigSchema::default() };
+    let cfg = load_config(home.path(), &schema).expect("the config loads");
+
+    let logins = browser_logins(&cfg).expect("both Claude accounts produce host-auth logins");
+    assert_eq!(logins.len(), 2);
+    assert_eq!(logins[0].name, "claude-encoded-41");
+    assert_eq!(logins[1].name, "claude-encoded-656e636f6465642d3431");
   }
 
   #[test]

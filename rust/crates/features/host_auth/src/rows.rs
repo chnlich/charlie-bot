@@ -19,6 +19,7 @@ use time::{Duration, OffsetDateTime};
 use crate::attention::{Finding, RowState, classify_row_attention};
 use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
+use crate::claude_row;
 use crate::config::{BrowserLoginConfig, login_bound_to};
 use crate::debug_message;
 use crate::host_auth::{self, ProbeAnswer, State};
@@ -135,7 +136,11 @@ fn login_row<'a>(
       }
     }
   }
-  if row.state == RowState::NeedsUser && record.link_match == Some(LinkMatch::Fail) {
+  if let Some(config_dir) = &login.claude_config_dir {
+    // The credentials file alone states a Claude row, so what a Start or check stored does not count.
+    (row.state, row.detail) = claude_row::state(config_dir, now);
+    row.checked_at = None;
+  } else if row.state == RowState::NeedsUser && record.link_match == Some(LinkMatch::Fail) {
     row.state = classify_row_attention(Finding::LinkNotFound);
     row.detail = LINK_NOT_FOUND_DETAIL.to_string();
   }
@@ -294,6 +299,11 @@ where
       let Some(login) = logins.iter().find(|login| login.name == name) else {
         return Ok(None);
       };
+      // A Claude row's check reads its file and runs no process: no readback and no link probe.
+      if let Some(config_dir) = &login.claude_config_dir {
+        let finding = claude_row::check(config_dir, timestamps::utc_now());
+        return Ok(Some((classify_row_attention(finding), finding)));
+      }
       if let Some(alias) = &login.host {
         host_auth::config_host_position(state_path, config_path, alias)
           .with_context(|| format!("browser login {name:?}"))?;

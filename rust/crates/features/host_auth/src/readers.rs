@@ -40,7 +40,7 @@ pub fn probe_alias_now<'a>(
   Box::pin(async move {
     let state_path = state_path(features)?;
     let cfg = features.config.get()?;
-    let logins = config::browser_logins(&cfg);
+    let logins = config::browser_logins(&cfg)?;
     let config_path = host_auth::ssh_config_path();
     if config::tailscale_check_hosts(&cfg).iter().any(|host| host == alias) {
       return registration::fresh_probe(
@@ -64,14 +64,14 @@ pub fn probe_alias_now<'a>(
 pub fn host_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
-  rows::catalog(&state, &config::browser_logins(&cfg), timestamps::utc_now())
+  rows::catalog(&state, &config::browser_logins(&cfg)?, timestamps::utc_now())
 }
 
 /// The `/host-auth` rows that need the user or are broken, from the cached state. A read probes nothing.
 pub fn host_attention_rows(features: &FeatureContext) -> anyhow::Result<Vec<AttentionRow>> {
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
-  attention_rows::attention(&state, &config::browser_logins(&cfg), timestamps::utc_now())
+  attention_rows::attention(&state, &config::browser_logins(&cfg)?, timestamps::utc_now())
 }
 
 /// The row check that the registry serves: `check_with` on this profile's state and the live single-host probe.
@@ -81,7 +81,7 @@ pub fn host_row_check<'a>(
 ) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    let logins = config::browser_logins(&cfg);
+    let logins = config::browser_logins(&cfg)?;
     let tailscale = config::tailscale_check_hosts(&cfg);
     check_with(
       &state_path(features)?,
@@ -123,7 +123,7 @@ pub fn host_watch_check<'a>(
     registration::watch_check(
       &state_path(features)?,
       &host_auth::ssh_config_path(),
-      &config::browser_logins(&cfg),
+      &config::browser_logins(&cfg)?,
       &tailscale,
       &Borrow::new(&tailscale),
       id,

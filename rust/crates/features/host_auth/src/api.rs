@@ -80,7 +80,7 @@ fn row_id_of(path: &str) -> Option<&str> {
 /// The browser logins of the config, in config order.
 fn load_logins(features: &FeatureContext) -> anyhow::Result<Vec<BrowserLoginConfig>> {
   let cfg = features.config.get()?;
-  Ok(config::browser_logins(&cfg))
+  config::browser_logins(&cfg)
 }
 
 /// The ssh aliases of the hosts in Tailscale's check mode, from the same config read as the logins.

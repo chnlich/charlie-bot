@@ -25,7 +25,8 @@ pub fn render(
 ) -> Result<Response, Failure> {
   let cfg =
     features.config.get().map_err(|error| Failure::new("RuntimeError", error.to_string()))?;
-  let logins: Vec<BrowserLoginConfig> = crate::config::browser_logins(&cfg);
+  let logins: Vec<BrowserLoginConfig> = crate::config::browser_logins(&cfg)
+    .map_err(|error| Failure::new("Exception", error.to_string()))?;
   let debug =
     debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
   let mut context = context(state, now, &logins, &debug)
@@ -89,6 +90,7 @@ mod tests {
       user_code_pattern: None,
       input_prompt: None,
       lifetime_sec: None,
+      claude_config_dir: None,
     }
   }
 

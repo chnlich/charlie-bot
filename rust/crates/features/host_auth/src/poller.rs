@@ -182,7 +182,7 @@ where
     return Ok(());
   };
   let cfg = features.config.get()?;
-  let logins = browser_logins(&cfg);
+  let logins = browser_logins(&cfg)?;
   let borrow = Borrow::new(&tailscale_check_hosts(&cfg));
   let state =
     host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe)

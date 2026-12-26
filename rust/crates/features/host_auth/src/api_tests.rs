@@ -224,22 +224,7 @@ host_auth:
       readback_command: [{failing_readback}]
 "
   );
-  fs::write(dir.path().join(CONFIG_FILENAME), config).expect("the config writes");
-  let tasks = Late::default();
-  let mut registry = RuntimeHooks::new();
-  registry
-    .install_package("features.host_auth", |hooks| crate::register(hooks, &tasks))
-    .expect("the package registers");
-  registry
-    .install_package("host_auth_page_test", register_page_backend_type)
-    .expect("the page test backend type registers");
-  let features = test_home::features_at(dir.path(), repo_root(), Env::new(), Arc::new(registry));
-  let handles = build_handles(
-    Arc::clone(&features),
-    build_pool(dir.path(), Arc::clone(&features.hooks), false),
-  );
-  tasks.set(Arc::clone(&handles.tasks));
-  let router = routes(&features, &handles.tasks.dispatch);
+  let router = router_at(dir.path(), &config);
   Home {
     dir,
     prefix: prefix.to_string(),
@@ -256,6 +241,24 @@ host_auth:
     live_name,
     signed_in_name,
   }
+}
+
+/// The host-auth routes over a home at `dir` whose `config.yaml` is `config`, with the page test backend type.
+fn router_at(dir: &Path, config: &str) -> Router {
+  fs::write(dir.join(CONFIG_FILENAME), config).expect("the config writes");
+  let tasks = Late::default();
+  let mut registry = RuntimeHooks::new();
+  registry
+    .install_package("features.host_auth", |hooks| crate::register(hooks, &tasks))
+    .expect("the package registers");
+  registry
+    .install_package("host_auth_page_test", register_page_backend_type)
+    .expect("the page test backend type registers");
+  let features = test_home::features_at(dir, repo_root(), Env::new(), Arc::new(registry));
+  let handles =
+    build_handles(Arc::clone(&features), build_pool(dir, Arc::clone(&features.hooks), false));
+  tasks.set(Arc::clone(&handles.tasks));
+  routes(&features, &handles.tasks.dispatch)
 }
 
 /// The two variables a test points at its home, as they were before the test. Dropping the guard puts them back, so no
@@ -1146,5 +1149,60 @@ async fn the_page_and_the_row_routes_claim_their_slashed_forms_for_the_redirect(
     "/api/host-auth/rows/a/b/check",
   ] {
     assert!(!matches(path), "{path} should not be claimed");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn the_routes_state_each_claude_login_from_its_credentials_and_write_nothing() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let dir = tempfile::tempdir().expect("temporary directory exists");
+  let now = time::OffsetDateTime::now_utc().unix_timestamp();
+  let token = |expires: i64| {
+    format!(r#"{{"claudeAiOauth":{{"accessToken":"synthetic","expiresAt":{}}}}}"#, expires * 1000)
+  };
+  let logins = [
+    ("main", token(now + 3600), "ok"),
+    ("second", token(now - 3600), "needs_user"),
+    ("third", "{\"claudeAiOauth\":".to_string(), "broken"),
+  ];
+  let mut config = "backends:
+  options:
+    - {id: page-test, label: Page test, type: page-test, model: m}
+  calls:
+    new_session: page-test
+accounts:
+  claude:
+"
+  .to_string();
+  for (label, credentials, _) in &logins {
+    let login_dir = dir.path().join(label);
+    fs::create_dir(&login_dir).expect("the login directory creates");
+    fs::write(login_dir.join(".credentials.json"), credentials).expect("the file writes");
+    config.push_str(&format!("    - {{label: {label}, config_dir: '{}'}}\n", login_dir.display()));
+  }
+  let router = router_at(dir.path(), &config);
+  let _home_env = HomeEnv {
+    charliebot_home: std::env::var_os(charliebot_core::home::CHARLIEBOT_HOME_ENV),
+    home: std::env::var_os("HOME"),
+  };
+  // SAFETY: the test holds the round-slot lock, so no other test writes these variables.
+  unsafe {
+    std::env::set_var(charliebot_core::home::CHARLIEBOT_HOME_ENV, dir.path());
+    std::env::set_var("HOME", dir.path());
+  }
+
+  let (status, _, page) = call(router.clone(), Method::GET, "/host-auth", "").await;
+  assert_eq!(status, StatusCode::OK);
+  for (label, credentials, state) in &logins {
+    let id = format!("login:claude-{label}");
+    assert!(page.contains(&format!("id=\"{id}\"")), "the page lists {id}");
+    let (status, _, body) =
+      call(router.clone(), Method::POST, &format!("/api/host-auth/rows/{id}/check"), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let row: Value = serde_json::from_str(&body).expect("the row is JSON");
+    assert_eq!(row["state"], json!(state), "{id}");
+    let file = dir.path().join(label).join(".credentials.json");
+    assert_eq!(&fs::read_to_string(file).expect("the file reads"), credentials);
   }
 }

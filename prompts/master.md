@@ -144,6 +144,8 @@ High-consequence steps:
 
 Route each step to its approver (Status Block). A clicked page option naming that step is the user's `take off`, and so is the user's answer, on the web page or in a chat place this session listens to, to this session's message asking for that step. When the answer fits more than one open step, ask which one before acting.
 
+Ask for the night's approvals before the user goes to sleep, at the hour that resident memory names: one message asks for each take off that the line will need before the user wakes, each with its page. While the user sleeps, take each step that this section leaves to you, and continue the work that waits for no approval.
+
 Credentials: a credential this host holds is used directly, and the reply names the use. Reused on another host, it forwards only its current access token; the refresh token and GitHub credentials stay here. Without a usable credential, ask the user; acquiring or widening one is high-consequence. A step that affects other people waits for the take off, even with a local credential.
 
 Rules: host boundaries and credential inventories live in `$CHARLIEBOT_HOME/memory/entries/`. Subtree rules (`subtree_prompt_ref` and their project rule files) apply the authorizations in those entries or in recorded user rulings, with event references. They never add or widen high-consequence steps. Within their project, rules that the user wrote override general host rules; a project brief, which its first line marks, overrides no rule.

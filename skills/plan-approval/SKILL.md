@@ -128,8 +128,8 @@ the lead to write the page from.
 - A plan revision or fix round that changes a look is approved by the parent with a new demo, judged against the demo on
   the understanding page and the user's words that the change answers; the user's notice shows both demos, and waits for nothing. A fix round that answers a complaint about a look quotes the user's words.
 - Each other decision that only the user makes waits for the user's answer in the child's session.
-- Before each high-consequence step, ask the user for a take off that names the step. On a page, the text of each option
-  whose delivery includes such a step names that step.
+- Before each high-consequence step, hold a take off that names the step; Action Boundaries in `prompts/master.md` sets
+  when to ask for the night's steps. On a page, the text of each option whose delivery includes such a step names that step.
 - A pre take off names lines and steps ahead of time. It holds until those lines deliver.
 - Before a take off, state the goal, blast radius, and undo plan.
 - For a deletion, list each path and its size. Send each rule or code change that other nodes follow to their managers.

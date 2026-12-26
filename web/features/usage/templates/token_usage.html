@@ -227,7 +227,8 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
   <div class="headline" id="first-headline">
     <p class="lab">Output tokens &middot; this week to date</p>
     <p class="big">{{ ctx.first.output }}</p>
-    <p class="delta">{% if ctx.first.change is none %}Nothing to compare: the same span of last week had no output.
+    <p class="delta">{% if not ctx.first.captured %}Nothing to compare yet: no capture this week.
+      {%- elif ctx.first.change is none %}Nothing to compare: the same span of last week had no output.
       {%- else %}<b>{{ "&#9650;"|safe if ctx.first.change >= 0 else "&#9660;"|safe }} {{ "%.1f"|format(ctx.first.change|abs) }}%</b> against the same span of last week{% endif %}</p>
     {% if ctx.to_date.models %}<p class="quiet">{{ ctx.first.total }} total tokens &middot; {{ ctx.first.usd }} list-price equivalent</p>{% endif %}
   </div>
@@ -237,7 +238,7 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       <ol class="trend">
         {% for w in ctx.first.trend %}
         <li{% if w.partial %} class="partial"{% endif %} title="week of {{ w.week }}: {{ w.output }} output{{ ', so far' if w.partial }}">
-          <div class="plotCol"><span class="val">{{ w.output }}</span><div class="col" style="height:calc((100% - 18px) * {{ w.height }} / 100)"></div></div>
+          <div class="plotCol"><span class="val">{{ w.output }}</span>{% if w.height %}<div class="col" style="height:calc((100% - 18px) * {{ w.height }} / 100)"></div>{% endif %}</div>
           <span class="wk">{{ w.week }}</span><span class="wk">{{ "so far" if w.partial else "&nbsp;"|safe }}</span>
         </li>
         {% endfor %}

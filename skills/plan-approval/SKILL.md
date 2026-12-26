@@ -91,7 +91,7 @@ the lead to write the page from.
   `prompts/master.md` asks the user about, and each other reversible design choice as an Other Details entry with its
   reason.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task specs) is in the
-  standing-reality form before presentation and passes the three prompt-admission checks in
+  standing-reality form before presentation and passes the four prompt-admission criteria in
   skill writing-style, genre model-text. A plan whose task specs guide worker implementation checks its design
   against the Coding Principles in `prompts/task_base.md`.
 - Render it per the USAGE note atop the BLOCK KIT comment in `prompts/plan_template.html`, register it with
@@ -174,7 +174,7 @@ The master prompt (E2E Handover) holds the approval boundary. This section holds
   the originating request and each session whose later user replies extend the yardstick, by session id and user-event
   kind; the manager chooses these sessions, and the worker reads every user reply in them, and only there.
 - The verify spec also checks each wait, test and user question against the requirement it protects
-  (`prompts/manager_workflows.md`, Design section), each rule change against the three prompt-admission checks in
+  (`prompts/manager_workflows.md`, Design section), each rule change against the four prompt-admission criteria in
   skill writing-style, genre model-text, and each requirement the user stated for this work against a check in the
   plan that fails when the requirement is not met, placed before any tuning toward a number. A step that names no
   requirement, a user-stated requirement without such a check, or a rule change that fails a check, is a finding; the

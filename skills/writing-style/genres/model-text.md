@@ -49,8 +49,8 @@ landing, and its Reviewer Checklist carries all four:
    outcome, safety boundary, or external contract as what to do (leaving execution steps, command pipelines,
    slot layouts, and phrasing templates to the agent), and keep deterministic checks in code or CLI
    assertions.
-4. Cross-family trimming review: have a reviewer from a different model family confirm that a capable model
-   would miss the requirement if the new lines were removed.
+4. Cross-family trimming review: when another model family is configured, have a reviewer from a different
+   model family confirm that a capable model would miss the requirement if the new lines were removed.
 
 Host rule files under `$CHARLIEBOT_HOME` follow Direct Work in `prompts/master.md`: a small edit goes in directly, and
 a larger one goes to a repo-less worker.

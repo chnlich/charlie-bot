@@ -577,6 +577,7 @@ impl Home {
         visible: true,
       });
       loaded.backends.pools.push(PoolConfig {
+        fallback: Vec::new(),
         id: pool_id.to_string(),
         label: pool_label.to_string(),
         rule: PoolRule::Rotate,

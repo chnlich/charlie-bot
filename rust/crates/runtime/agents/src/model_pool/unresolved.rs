@@ -19,7 +19,7 @@ pub fn turn_message(
   let selector = backend_pool.selector(cfg);
   let now = UtcDateTime::now();
   let mut members = Vec::new();
-  for member in &pool.members {
+  for member in pool.all_members() {
     let state = if selector.peek(&member.backend, &SelectionContext::new(now))?.choice.is_some() {
       "selectable; the resolver reads only the recorded member".to_string()
     } else {

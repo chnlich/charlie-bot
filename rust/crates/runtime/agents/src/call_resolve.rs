@@ -88,7 +88,7 @@ pub fn call_target_members(
   };
   cfg.backends.check_backend_id(&id).map_err(ResolveError::Refused)?;
   let members = match cfg.backends.pool(&id) {
-    Some(pool) => pool.members.iter().map(|member| member.backend.clone()).collect(),
+    Some(pool) => pool.all_members().map(|member| member.backend.clone()).collect(),
     None => vec![id.clone()],
   };
   Ok((id, members))

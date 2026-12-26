@@ -55,6 +55,7 @@ fn subscription(id: &str, script: &str) -> BackendOption {
 
 fn auto_set() -> PoolConfig {
   PoolConfig {
+    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,

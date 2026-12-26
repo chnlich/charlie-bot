@@ -65,6 +65,7 @@ pub const PROXY_BACKEND_ID: &str = "proxy";
 /// The priority pool `auto` over `members`, each billed as a subscription, in config order.
 fn auto_pool(members: &[&str]) -> PoolConfig {
   PoolConfig {
+    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,

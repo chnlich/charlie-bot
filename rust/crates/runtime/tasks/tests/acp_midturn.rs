@@ -668,6 +668,7 @@ async fn assert_pool_manager_reruns_a_trigger_wake(
   let state_dir = home.path().join("catalog-retry-state");
   fs::create_dir_all(&state_dir)?;
   let pool = PoolConfig {
+    fallback: Vec::new(),
     id: "pool-a".to_string(),
     label: "Pool A".to_string(),
     rule: PoolRule::Priority,
@@ -794,6 +795,7 @@ async fn an_agy_worker_fails_over_after_catalog_startup_failure() -> anyhow::Res
   let second = "agy-test-next";
   let pool_id = "agy-test-pool";
   let pool = PoolConfig {
+    fallback: Vec::new(),
     id: pool_id.to_string(),
     label: "Antigravity test pool".to_string(),
     rule: PoolRule::Rotate,

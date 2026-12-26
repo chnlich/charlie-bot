@@ -16,6 +16,17 @@ pub(crate) fn record_mismatch(
   commit: &str,
 ) -> Option<String> {
   let Some(record) = record else {
+    if delivery_mode::of_task(meta.task.as_ref()) == Delivery::Branch
+      && runs.iter().any(|run| {
+        run.kind == RunKind::Work
+          && run
+            .base_branch
+            .as_deref()
+            .is_some_and(|base| review_text::review_landing_target(base) == branch)
+      })
+    {
+      return None;
+    }
     return Some("the task has no landing record".to_string());
   };
   match delivery_mode::of_task(meta.task.as_ref()) {

@@ -704,6 +704,7 @@ mod tests {
       routing: None,
       options: vec![option("member-a", "CC · Member A"), option("single-a", "CC · Single A")],
       pools: vec![PoolConfig {
+        fallback: Vec::new(),
         id: "pool-a".to_string(),
         label: "Pool A".to_string(),
         rule: PoolRule::Rotate,

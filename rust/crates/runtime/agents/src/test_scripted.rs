@@ -103,6 +103,7 @@ pub fn scripted_config(
     pools: pools
       .iter()
       .map(|(id, members)| PoolConfig {
+        fallback: Vec::new(),
         id: (*id).to_string(),
         label: (*id).to_string(),
         rule: PoolRule::Rotate,

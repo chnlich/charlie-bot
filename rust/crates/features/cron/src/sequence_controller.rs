@@ -1313,6 +1313,7 @@ mod tests {
     assert!(refusal.contains("'proxy' (type 'cc-openai-compatible')"), "{refusal}");
     assert!(refusal.contains("proxy route"), "{refusal}");
     cfg.backends.pools.push(PoolConfig {
+      fallback: Vec::new(),
       id: "keyed-and-proxy".to_string(),
       label: "Keyed and proxy".to_string(),
       rule: PoolRule::Rotate,
@@ -1323,6 +1324,7 @@ mod tests {
       visible: true,
     });
     cfg.backends.pools.push(PoolConfig {
+      fallback: Vec::new(),
       id: "proxy-and-gem".to_string(),
       label: "Proxy and gemini".to_string(),
       rule: PoolRule::Rotate,

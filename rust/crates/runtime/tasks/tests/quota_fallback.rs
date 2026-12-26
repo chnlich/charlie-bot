@@ -59,6 +59,7 @@ fn options(own_script: &str) -> Vec<charliebot_core::config::BackendOption> {
 
 fn own_pool() -> PoolConfig {
   PoolConfig {
+    fallback: Vec::new(),
     id: OWN_POOL.to_string(),
     label: "Own pool".to_string(),
     rule: PoolRule::Priority,

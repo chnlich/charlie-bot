@@ -4427,6 +4427,7 @@ async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_witho
   let members =
     ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
   let auto = PoolConfig {
+    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,
@@ -5067,6 +5068,7 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
   let members =
     ["fake", "fake2", "fake3"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
   let auto = PoolConfig {
+    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,
@@ -5420,6 +5422,7 @@ async fn launch_scripted_worker(
       let members =
         ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
       let auto = PoolConfig {
+        fallback: Vec::new(),
         id: AUTO_POOL_ID.to_string(),
         label: "Auto".to_string(),
         rule: PoolRule::Priority,

@@ -478,21 +478,15 @@ impl TaskCompletion {
           crate::git::git_verify_commit_landed(Path::new(&repo), &target, &commit).await
         }
         LandingProof::TaskRecord => {
-          let record = landing_record.as_ref();
-          if let Some(reason) =
-            crate::completion_landing::record_mismatch(meta, &records, record, &branch, &commit)
-          {
-            (false, reason)
-          } else {
-            crate::branch_delivery::claim_published(
-              meta,
-              record,
-              Path::new(&repo),
-              &branch,
-              &commit,
-            )
-            .await
-          }
+          crate::branch_delivery::claim_published(
+            meta,
+            &records,
+            landing_record.as_ref(),
+            Path::new(&repo),
+            &branch,
+            &commit,
+          )
+          .await
         }
       };
       if !landed {

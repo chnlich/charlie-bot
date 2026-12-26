@@ -396,3 +396,65 @@ async fn a_head_that_moved_after_the_review_started_is_recorded_for_review_befor
     Some(record)
   );
 }
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn approved_inherited_tip_still_counts_after_merge() -> anyhow::Result<()> {
+  let venue = Venue::new("synthetic-inherited-secret");
+  let parent = "charliebot/task-parent";
+  git(&venue.repo, &["branch", "-m", parent]);
+  git(&venue.repo, &["switch", "-c", BRANCH, parent]);
+  let record = publish(&venue.ctx(), &venue.home, None).await?;
+  git(&venue.repo, &["push", "origin", "HEAD:main"]);
+  git(&venue.repo, &["push", "origin", "--delete", BRANCH]);
+  let (approval, reason) = approved_branch(&venue.work_run(), &venue.session_dir).await?;
+  assert_eq!(approval.map(|(_, sha, _)| sha), Some(record.sha), "{reason}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn merged_work_without_a_record_replays_on_the_published_base() -> anyhow::Result<()> {
+  use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
+  let venue = Venue::new("synthetic-merged-secret");
+  let work = venue.work_run();
+  let mut meta = SessionMetadata::new("task", "Task", TaskProfile::Worker);
+  meta.task = Some(TaskSpec {
+    task_type: Some(TaskType::Implement),
+    goal: "## Delivery\n- branch\n".into(),
+    repo_path: work.repo_path.clone(),
+    ..TaskSpec::default()
+  });
+  git(&venue.repo, &["push", "origin", "HEAD:main"]);
+  let (approval, reason) = approved_branch(&work, &venue.session_dir).await?;
+  let (branch, sha, repo) = approval.unwrap_or_else(|| panic!("{reason}"));
+  assert_eq!(branch, "origin/main");
+  assert_eq!(Some(sha.clone()), venue.origin_ref("main"));
+  let runs = [work];
+  assert!(!claim_published(&meta, &runs, None, &venue.repo, "origin/other", &sha).await.0);
+  assert!(claim_published(&meta, &runs, None, Path::new(&repo), &branch, &sha).await.0);
+  let extra = commit(&venue.repo, "extra", "unpublished");
+  assert!(!claim_published(&meta, &runs, None, &venue.repo, &branch, &extra).await.0);
+  assert!(venue.refusal().await.contains("holds no approval record"));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_fast_forward_onto_a_newer_base_without_a_record_makes_no_commit() {
+  let venue = Venue::new("synthetic-forwarded-secret");
+  git(&venue.repo, &["switch", "-q", "-c", "empty", "main"]);
+  git(&venue.repo, &["switch", "-q", "main"]);
+  commit(&venue.repo, "moved.txt", "moved\n");
+  git(&venue.repo, &["push", "-q", "origin", "main"]);
+  git(&venue.repo, &["switch", "-q", "empty"]);
+  git(&venue.repo, &["merge", "-q", "--ff-only", "main"]);
+  let mut work = venue.work_run();
+  work.branch_name = Some("empty".to_string());
+
+  let (approved, reason) =
+    approved_branch(&work, &venue.session_dir).await.expect("the check runs");
+
+  assert_eq!(approved, None, "{reason}");
+  assert!(reason.contains("made no commit on empty"), "{reason}");
+}

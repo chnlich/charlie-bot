@@ -597,6 +597,7 @@ mod tests {
       })
       .collect();
     let pools = vec![PoolConfig {
+      fallback: Vec::new(),
       id: POOL.to_string(),
       label: "Light".to_string(),
       rule: PoolRule::Rotate,

@@ -2266,6 +2266,7 @@ async fn ending_worker(
   let route = vec!["fake".to_string(), "fake2".to_string()];
   let stack = if pool_chosen {
     let auto = PoolConfig {
+      fallback: Vec::new(),
       id: AUTO_POOL_ID.to_string(),
       label: "Auto".to_string(),
       rule: PoolRule::Priority,
@@ -3926,6 +3927,7 @@ async fn a_review_rerun_after_restart_keeps_the_calls_review_pool() -> anyhow::R
 /// `calls.review` naming the review pool.
 fn split_pool_config(mut cfg: CharlieBotConfig) -> CharlieBotConfig {
   let pool = |id: &str, members: &[&str]| PoolConfig {
+    fallback: Vec::new(),
     id: id.to_string(),
     label: id.to_string(),
     rule: PoolRule::Rotate,

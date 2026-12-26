@@ -1664,6 +1664,7 @@ fn checks_checkout(temp: &Path, names: &[&str]) -> anyhow::Result<PathBuf> {
 fn priority_pool_config(home: &Path, member: BackendOption) -> CharlieBotConfig {
   let mut cfg = config(home, Some(member));
   cfg.backends.pools = vec![PoolConfig {
+    fallback: Vec::new(),
     id: PRIORITY_POOL_ID.to_string(),
     label: "Human communication".to_string(),
     rule: PoolRule::Priority,

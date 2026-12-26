@@ -3853,6 +3853,7 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools.extend([
     PoolConfig {
+      fallback: Vec::new(),
       id: "writerpool".to_string(),
       label: "Writer".to_string(),
       rule: PoolRule::Rotate,
@@ -3860,6 +3861,7 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
       visible: true,
     },
     PoolConfig {
+      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
       rule: PoolRule::Rotate,
@@ -4009,6 +4011,7 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools = vec![
     PoolConfig {
+      fallback: Vec::new(),
       id: "workpool".to_string(),
       label: "Work".to_string(),
       rule: PoolRule::Rotate,
@@ -4016,6 +4019,7 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
       visible: true,
     },
     PoolConfig {
+      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
       rule: PoolRule::Rotate,
@@ -4381,6 +4385,7 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools = vec![
     PoolConfig {
+      fallback: Vec::new(),
       id: "workpool".to_string(),
       label: "Work".to_string(),
       rule: PoolRule::Rotate,
@@ -4388,6 +4393,7 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
       visible: true,
     },
     PoolConfig {
+      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
       rule: PoolRule::Rotate,

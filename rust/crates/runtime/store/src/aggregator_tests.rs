@@ -793,6 +793,7 @@ fn task_delegated_message_exposes_metadata_without_full_description_body() {
   // The event route rides the delegation card. The pool lists the delegated member, so the card names it.
   let backends = BackendsConfig {
     pools: vec![charliebot_core::config::PoolConfig {
+      fallback: Vec::new(),
       id: "human-communication".to_string(),
       label: "Human communication".to_string(),
       rule: charliebot_core::config::PoolRule::Priority,
@@ -935,6 +936,7 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
     routing: None,
     options: vec![option("member-a", "CC · Member A"), option("member-b", "CC · Member B")],
     pools: vec![PoolConfig {
+      fallback: Vec::new(),
       id: "pool-a".to_string(),
       label: "Pool A".to_string(),
       rule: PoolRule::Rotate,

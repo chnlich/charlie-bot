@@ -469,7 +469,7 @@ pub fn current_member_id(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyh
       backend_id
     )
   })?;
-  if pool.members.iter().all(|pool_member| pool_member.backend != member) {
+  if pool.all_members().all(|pool_member| pool_member.backend != member) {
     return Err(anyhow::anyhow!(
       "session backend '{}' records {POOL_MEMBER_FIELD} '{member}', which config.yaml backends.pools no longer lists",
       backend_id

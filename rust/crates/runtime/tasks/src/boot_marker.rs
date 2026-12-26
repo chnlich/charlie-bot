@@ -78,8 +78,33 @@ fn session_id_set(
   }
 }
 
-/// Writes the marker. Each session set is written only when non-empty, so a pass that leaves no failed or refused node
-/// writes the marker it always has.
+/// The marker's keys and values. Each session set is present only when non-empty, so a pass that leaves no failed or
+/// refused node writes the marker it always has.
+pub fn boot_marker_payload(
+  pass_started_at: UtcDateTime,
+  failed_sessions: &BTreeSet<String>,
+  refused_sessions: &BTreeSet<String>,
+) -> Map<String, Value> {
+  let mut payload = Map::new();
+  payload.insert("pass_started_at".to_string(), Value::String(pass_started_at.to_isoformat_text()));
+  if !failed_sessions.is_empty() {
+    payload.insert("failed_sessions".to_string(), serde_json::json!(failed_sessions));
+  }
+  if !refused_sessions.is_empty() {
+    payload.insert("refused_sessions".to_string(), serde_json::json!(refused_sessions));
+  }
+  payload
+}
+
+/// The text of the marker file that holds `payload`.
+pub fn boot_marker_text(payload: Map<String, Value>) -> String {
+  charliebot_core::text_repr::json_dumps(
+    &Value::Object(payload),
+    &charliebot_core::text_repr::DEFAULT_JSON,
+  )
+}
+
+/// Writes the marker.
 pub(crate) fn write_boot_recovery_marker(
   home: &Path,
   pass_started_at: UtcDateTime,
@@ -89,18 +114,8 @@ pub(crate) fn write_boot_recovery_marker(
   let path = boot_recovery_marker_path(home);
   let parent = path.parent().context("boot-recovery marker has no parent directory")?;
   std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-  let mut payload = Map::new();
-  payload.insert("pass_started_at".to_string(), Value::String(pass_started_at.to_isoformat_text()));
-  if !failed_sessions.is_empty() {
-    payload.insert("failed_sessions".to_string(), serde_json::json!(failed_sessions));
-  }
-  if !refused_sessions.is_empty() {
-    payload.insert("refused_sessions".to_string(), serde_json::json!(refused_sessions));
-  }
-  let text = charliebot_core::text_repr::json_dumps(
-    &Value::Object(payload),
-    &charliebot_core::text_repr::DEFAULT_JSON,
-  );
+  let text =
+    boot_marker_text(boot_marker_payload(pass_started_at, failed_sessions, refused_sessions));
   charliebot_core::fsutil::atomic_write_text_synced(&path, &text)
     .with_context(|| format!("writing {}", path.display()))?;
   Ok(())

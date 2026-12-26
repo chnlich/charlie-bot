@@ -6,7 +6,7 @@ pub mod auto_switch;
 pub mod autonamer;
 mod backend_retry;
 mod base_branch_check;
-mod boot_marker;
+pub mod boot_marker;
 pub mod branch_delivery;
 pub mod caller_identity;
 pub mod chat_cancel;

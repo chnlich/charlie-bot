@@ -41,7 +41,7 @@ where
   store.stamp_event_index(session_id, &mut event)?;
   match store.live_aggregator(session_id) {
     Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => spawn_build(Arc::clone(store), session_id),
+    None => start_aggregator_build(store, session_id),
   }
   Ok(Some(event))
 }
@@ -73,7 +73,7 @@ where
   store.stamp_event_index(session_id, &mut event)?;
   match store.live_aggregator(session_id) {
     Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => spawn_build(Arc::clone(store), session_id),
+    None => start_aggregator_build(store, session_id),
   }
   Ok(Some(event))
 }
@@ -106,14 +106,34 @@ pub async fn announce_without_cold_build(
     event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
   let deltas = store.new_message_aggregator(0, true).feed_at_absolute(&event, index)?;
   store.broadcast_deltas(session_id, &event.to_value(), index, deltas).await?;
-  if store.live_aggregator(session_id).is_none() && !aggregator_hold::builds_held() {
-    spawn_build(Arc::clone(store), session_id);
+  if store.live_aggregator(session_id).is_none() {
+    start_aggregator_build(store, session_id);
   }
   Ok(())
 }
 
-/// Build the session's aggregator in the background. The build is not awaited: the caller's event is already appended.
-fn spawn_build(store: Arc<Store>, session_id: &str) {
+/// [`Store::prime_aggregator`] for a caller that does not wait for a cold build. It loads the session's live events
+/// into the event cache, which the caller's reads under the control lock need, and starts the build of a missing
+/// aggregator in the background; the build publishes every event appended while it runs. Returns
+/// [`Store::live_aggregator_epoch`] for [`announce_without_cold_build`]. A task that holds builds loads nothing.
+pub async fn prime_without_cold_build(
+  store: &Arc<Store>,
+  session_id: &str,
+) -> StoreResult<Option<u64>> {
+  let live_epoch = store.live_aggregator_epoch(session_id);
+  if live_epoch.is_none() && !aggregator_hold::builds_held() {
+    store.prime_event_cache(session_id).await?;
+    start_aggregator_build(store, session_id);
+  }
+  Ok(live_epoch)
+}
+
+/// Build the session's aggregator in the background, unless the running task holds builds. The build is not awaited.
+fn start_aggregator_build(store: &Arc<Store>, session_id: &str) {
+  if aggregator_hold::builds_held() {
+    return;
+  }
+  let store = Arc::clone(store);
   let session_id = session_id.to_string();
   tokio::spawn(async move {
     if let Err(error) = store.prime_aggregator(&session_id).await {

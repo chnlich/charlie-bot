@@ -5,7 +5,9 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 use memchr::memchr_iter;
 
@@ -14,6 +16,9 @@ use crate::lock::lock;
 use crate::ndjson;
 use crate::store::CachedChatEvents;
 use crate::{ChatEvent, CompactValue, SharedChatEvent, Store, StoreResult};
+
+/// The wall time from which a by-type history read is logged.
+const SLOW_TYPED_READ: Duration = Duration::from_millis(500);
 
 /// The bytes of a line's head that [`type_head_verdict`] reads.
 const HEAD_BYTES: usize = 256;
@@ -37,6 +42,7 @@ impl Store {
     session_id: &str,
     types: &[&str],
   ) -> StoreResult<ChatEventHistory> {
+    let started = Instant::now();
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
     let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
@@ -66,7 +72,35 @@ impl Store {
         Ok(())
       })?;
     }
+    self.log_slow_typed_read(session_id, types, started)?;
     Ok(ChatEventHistory { archived, live })
+  }
+
+  /// Logs a by-type read of a session's archived and live logs that took [`SLOW_TYPED_READ`] or more, with the bytes of
+  /// both, so a slow request that reads by type names the session and the history it read.
+  pub(crate) fn log_slow_typed_read(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    started: Instant,
+  ) -> StoreResult<()> {
+    let elapsed = started.elapsed();
+    if elapsed < SLOW_TYPED_READ {
+      return Ok(());
+    }
+    let bytes = |path: &Path| std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+    let archives = self.archive_paths(session_id)?;
+    tracing::info!(
+      target: STORE_LOG_TARGET,
+      session = %session_id,
+      types = ?types,
+      live_bytes = bytes(&self.chat_events_path(session_id)),
+      archives = archives.len(),
+      archive_bytes = archives.iter().map(|path| bytes(path)).sum::<u64>(),
+      elapsed_ms = elapsed.as_millis() as u64,
+      "typed_history_read_slow"
+    );
+    Ok(())
   }
 
   fn typed_live_events(

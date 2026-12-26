@@ -101,7 +101,7 @@ enum StatusCommand {
 
 #[derive(Args)]
 struct ReplyArgs {
-  /// File holding the reply text; - reads stdin
+  /// File holding the reply text, inside this session's own directory; - reads stdin
   #[arg(long)]
   file: String,
   /// Post the reply as written and record REASON; skips the language check
@@ -128,7 +128,8 @@ struct StatusSetArgs {
   /// characters with no Markdown heading. kind is one of takeoff, user_action,
   /// review (the review of a product that affects other people or cannot be undone) or read (a page or document the
   /// session handed the user to read; its link names that page). waiting and remaining replace the
-  /// whole list: run `web status show` first and write every item that stays. - reads stdin
+  /// whole list: run `web status show` first and write every item that stays. The file lies inside this session's own
+  /// directory; - reads stdin
   #[arg(long)]
   file: String,
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)

@@ -49,7 +49,8 @@ pub fn check(file: &str, session_id: &str, home: &Path) -> Result<PathBuf, Strin
   let dir = paths::realpath(&session_dir);
   if !resolved.starts_with(&dir) {
     return Err(format!(
-      "{file} is outside the session directory {}: --file takes a file inside the session's own directory",
+      "{file} is outside the session directory {}: --file takes a file inside the session's own directory. Write the \
+       file in that directory, or pass `--file -` with the text on standard input",
       dir.display()
     ));
   }
@@ -189,6 +190,7 @@ mod tests {
     std::fs::write(&inside, "text").unwrap();
     let error = check(outside.to_str().unwrap(), SESSION, home.path()).unwrap_err();
     assert!(error.contains("outside the session directory"), "{error}");
+    assert!(error.contains("`--file -`"), "the refusal names standard input: {error}");
     assert!(check(inside.to_str().unwrap(), SESSION, home.path()).is_ok());
   }
 

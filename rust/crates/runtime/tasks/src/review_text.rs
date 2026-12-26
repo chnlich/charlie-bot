@@ -52,6 +52,11 @@ A blocking defect fails the task's `## Goal` or an acceptance test, or makes beh
 Every other finding goes into your report and the pull request body, and the reviewed head lands as it is. \
 Each commit moves the head, and each moved head costs another independent review.";
 
+/// Where a review run may write and in which form, as the scan guard holds it (`scan_guard/review_write.rs`).
+pub const REVIEW_WRITE_RULE: &str = "A review run with an assigned worktree may write only inside that worktree, its \
+own run directory, `/tmp`, `/dev/null` and the paths the task spec declares in `## Expected Outputs`. Each write names \
+its path literally, with no variable, loop value or `$(...)` in it.";
+
 const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the task spec's `## Goal` or requested behavior — extra flags, altered defaults,\n   \
 new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, a diff that hardcodes \
 as default behavior for every CharlieBot a natural-language restriction or preference on user replies, reports, or \
@@ -162,12 +167,19 @@ pub struct ReviewCommits {
 pub fn review_rules_text(commits_genre: &str) -> String {
   let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
   let commit_rule = format!("**Commit rule**: {COMMIT_RULE}");
-  let stable_rules =
-    [commit_rule.as_str(), SCOPE_CHECK, DIVERGENT_CHECK, CORRECTNESS_CHECK, STYLE_CHECK]
-      .iter()
-      .map(|body| format!("- {body}"))
-      .collect::<Vec<_>>()
-      .join("\n");
+  let write_rule = format!("**Write rule**: {REVIEW_WRITE_RULE}");
+  let stable_rules = [
+    commit_rule.as_str(),
+    write_rule.as_str(),
+    SCOPE_CHECK,
+    DIVERGENT_CHECK,
+    CORRECTNESS_CHECK,
+    STYLE_CHECK,
+  ]
+  .iter()
+  .map(|body| format!("- {body}"))
+  .collect::<Vec<_>>()
+  .join("\n");
   format!("{ROLE_TEXT}\n\n{checklist}{stable_rules}\n\n{}", commits_genre.trim_end())
 }
 

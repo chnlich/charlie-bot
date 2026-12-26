@@ -1,4 +1,4 @@
-//! The web reply's cold-read findings and read history.
+//! The web reply's read history.
 
 use std::sync::Arc;
 
@@ -6,16 +6,13 @@ use charliebot_core::event_types::{
   COLD_READ_CHECK, RUN_ID, WEB_ASK_CHECK, WEB_REPLY, WEB_REPLY_CHECK,
 };
 use charliebot_services::FeatureContext;
-use charliebot_services::hooks::PageGenreFn;
 use charliebot_store::{CompactValue, StoreError};
+use charliebot_tasks::cold_read;
 pub(crate) use charliebot_tasks::reply_rounds::{
   CheckRecord, Round, UNANSWERED_READ_BACKEND, recorded_findings, round_of, unanswered_finding,
 };
-use charliebot_tasks::{cold_read, cold_read_advice, cold_read_answer, cold_read_shorthand};
 
 use crate::cold_read_record;
-use crate::reply_decisions;
-use crate::reply_ownwork;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
 /// The model read that a cold-read event records: its findings. A round count reads each record through this.
@@ -27,64 +24,6 @@ pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
       .map(|values| values.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
       .unwrap_or_default(),
   }
-}
-
-/// The index of question (2), which lists the words the reader does not know; its findings carry the plain-words advice.
-const WORDS_INDEX: usize = 1;
-
-/// The advice that a finding of a question carries after it: question (2) names the plain words to use, and question (12)
-/// names the choice to state with no undo. Other questions print their findings as they are.
-fn advice_of(index: usize, undo_index: Option<usize>) -> Option<&'static str> {
-  if index == WORDS_INDEX {
-    Some(cold_read_advice::PLAIN_WORDS_ADVICE)
-  } else if Some(index) == undo_index {
-    Some(cold_read_advice::UNDO_ADVICE)
-  } else {
-    None
-  }
-}
-
-/// The findings of a model read of a reply that answers the questions `numbers` names: the codes its CODES line lists,
-/// other than the reader's known terms, the findings of its other questions, then each decision sentence that is judged
-/// `other` or whose link is not a decision page. Each read holds the reply on any of them, and the read records them.
-pub(crate) fn read_findings(
-  answer: &str,
-  numbers: &[usize],
-  page_genre: PageGenreFn,
-  known: &[String],
-) -> anyhow::Result<Vec<String>> {
-  let readings = cold_read_answer::parse_numbered_readings(answer, numbers)?;
-  let mut findings: Vec<String> =
-    cold_read_shorthand::unknown_codes_of(&readings[0].join("\n"), known)?
-      .iter()
-      .map(|code| cold_read_advice::finding_of(code))
-      .collect();
-  // The decision question is judged by its links and the own-work question by its quoted sentence, so both are
-  // cleared here rather than read as findings of their own.
-  let mut other_questions = readings.clone();
-  other_questions[reply_decisions::DECISION_INDEX].clear();
-  let undo_index =
-    numbers.iter().position(|&number| number == cold_read::REPLY_UNDO_QUESTION_NUMBER);
-  let ownwork_index =
-    numbers.iter().position(|&number| number == cold_read::REPLY_OWNWORK_QUESTION_NUMBER);
-  if let Some(index) = ownwork_index {
-    other_questions[index].clear();
-  }
-  for (index, question) in
-    cold_read_answer::findings_of(&other_questions, answer)?.iter().enumerate().skip(1)
-  {
-    let advice = advice_of(index, undo_index);
-    findings.extend(question.iter().map(|finding| match advice {
-      Some(advice) => cold_read_advice::with_advice(finding, advice),
-      None => finding.clone(),
-    }));
-  }
-  findings
-    .extend(reply_decisions::findings(&readings[reply_decisions::DECISION_INDEX], page_genre)?);
-  if let Some(index) = ownwork_index {
-    findings.extend(reply_ownwork::findings(&readings[index])?);
-  }
-  Ok(findings)
 }
 
 /// The submissions recorded for this reply, oldest first: the cold-read records of this run's next reply, or of this
@@ -141,7 +80,7 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::*;
-  use crate::test_support::{Home, read_page_genre_fixture};
+  use crate::test_support::Home;
 
   /// Records the round of a submission that the unread answer held on its code findings: the verb records that round
   /// before it prints the findings.
@@ -164,40 +103,6 @@ mod tests {
 
   fn model(findings: &[&str]) -> CheckRecord {
     CheckRecord { findings: findings.iter().map(|f| f.to_string()).collect() }
-  }
-
-  /// The numbers of a reply probe that asks question (11) for a session with no Goal, as a turn with a user message
-  /// does.
-  fn all_numbers() -> Vec<usize> {
-    cold_read::reply_probe_numbers(true, false)
-  }
-
-  fn read(answer: &str) -> anyhow::Result<Vec<String>> {
-    read_findings(answer, &all_numbers(), read_page_genre_fixture, &[])
-  }
-
-  /// The numbers of a reply probe for a session with a Goal: the own-work question (13) rides with them.
-  fn goal_numbers() -> Vec<usize> {
-    cold_read::reply_probe_numbers(true, true)
-  }
-
-  fn read_with_goal(answer: &str) -> anyhow::Result<Vec<String>> {
-    read_findings(answer, &goal_numbers(), read_page_genre_fixture, &[])
-  }
-
-  const SENTENCE_ANSWER: &str = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n\
-    (6) 「要收回，回复“不是 e2e”」是指令菜单句。\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
-
-  /// The sentence answer with its twelfth reading, the undo question, appended to the eleven that the constant holds.
-  fn sentence_answer() -> String {
-    format!("{SENTENCE_ANSWER}\n(12) none")
-  }
-
-  /// A full answer to the reply prompt's twelve questions, with question (9) listing `decision`.
-  fn decision_answer(decision: &str) -> String {
-    format!(
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) {decision}\n(10) none\n(11) none\n(12) none"
-    )
   }
 
   #[test]
@@ -243,61 +148,6 @@ mod tests {
   }
 
   #[test]
-  fn a_first_read_whose_codes_open_with_none_posts_at_once() {
-    // The live answer of 12-11 00:15Z: its CODES line opens with `none。`, and its comma split held the reply twice.
-    let answer = "(1) CODES: none。T1474 列在 CHECKED 行中，\
-      且原文已附说明（11-13：落地状态经现有路由发送）；4e7c15b1 前有「统计脚本」这个可读名称。\n\
-      (2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
-
-    assert_eq!(read(answer).expect("the first read"), Vec::<String>::new());
-    assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
-  }
-
-  /// A full answer to the reply prompt's questions for a session with a Goal, with question (13) answering
-  /// `ownwork`.
-  fn goal_answer(ownwork: &str) -> String {
-    format!(
-      "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none\n(13) {ownwork}"
-    )
-  }
-
-  #[test]
-  fn a_quoted_own_work_sentence_is_a_finding_that_holds_the_reply() {
-    let answer = goal_answer("COORDINATES: yes\nOWNWORK: \"I will edit the host config myself\"");
-    let found = read_with_goal(&answer).expect("the answer reads");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].contains("own-work sentence"), "{found:?}");
-    assert!(found[0].contains("manager child"), "{found:?}");
-    let found_refs: Vec<&str> = found.iter().map(String::as_str).collect();
-    assert_eq!(round_of(&[model(&found_refs)]), Round::Read { round: 2 });
-  }
-
-  #[test]
-  fn ownwork_none_or_coordinates_no_gives_no_finding() {
-    for ownwork in [
-      "COORDINATES: yes\nOWNWORK: none",
-      "COORDINATES: no\nOWNWORK: \"I will edit the host config myself\"",
-    ] {
-      let answer = goal_answer(ownwork);
-      assert_eq!(
-        read_with_goal(&answer).expect("the answer reads"),
-        Vec::<String>::new(),
-        "{ownwork}"
-      );
-    }
-  }
-
-  #[test]
-  fn a_first_read_that_quotes_a_rule_wording_sentence_holds_the_reply_with_it() {
-    // The sixth question judges sentences. Its finding holds the first read,
-    // as the five earlier questions' findings do.
-    assert_eq!(
-      read(&sentence_answer()).expect("the first read"),
-      vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
-    );
-  }
-
-  #[test]
   fn two_reads_post_with_the_union_of_their_findings() {
     let records = [
       model(&["F12 stands without a gloss or a readable name"]),
@@ -312,15 +162,6 @@ mod tests {
           "D4 stands without a gloss".to_string()
         ]
       }
-    );
-  }
-
-  #[test]
-  fn a_second_read_that_still_quotes_the_sentence_finds_it_again() {
-    // The CLI holds the reply on every finding of a read, so the repeated sentence holds it again.
-    assert_eq!(
-      read(&sentence_answer()).expect("the second read"),
-      vec!["「要收回，回复“不是 e2e”」是指令菜单句。".to_string()],
     );
   }
 
@@ -641,7 +482,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn a_sentence_finding_is_read_again_and_the_third_submission_posts_with_it_recorded() {
+  async fn a_read_finding_is_read_again_and_the_third_submission_posts_with_it_recorded() {
     use crate::reply::{record_reply_check, unread_reply};
     use crate::reply_post::post_web_reply_with_identity;
 
@@ -649,39 +490,24 @@ mod tests {
     let sid = home.manager("session", None).await;
     let run_id = "sentence-round-run";
     let text = "基线已经派出去跑了。如果还想要对比，说一声「还是要做对比」我就加回来。";
-    let findings = read(&sentence_answer()).expect("the sentence answer parses");
+    let answer = "(1) 「基线已经派出去跑了」 — the record shows no dispatch.";
+    let findings = cold_read::reply_findings(answer).expect("the answer parses");
 
     let unread =
       unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(
-      &home.features,
-      &sid,
-      text,
-      "probe",
-      &findings,
-      Some(sentence_answer().as_str()),
-      Some(run_id),
-    )
-    .await
-    .expect("the first read is recorded");
+    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(answer), Some(run_id))
+      .await
+      .expect("the first read is recorded");
 
     let unread =
       unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
     assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(
-      &home.features,
-      &sid,
-      text,
-      "probe",
-      &findings,
-      Some(sentence_answer().as_str()),
-      Some(run_id),
-    )
-    .await
-    .expect("the second read is recorded");
+    record_reply_check(&home.features, &sid, text, "probe", &findings, Some(answer), Some(run_id))
+      .await
+      .expect("the second read is recorded");
 
     let unread = unread_reply(&home.features, &sid, text, Some(run_id), None)
       .await
@@ -700,121 +526,5 @@ mod tests {
       .find(|event| event["type"] == "web_reply")
       .expect("the posted reply");
     assert_eq!(posted["web_reply"]["findings"], json!(findings));
-  }
-
-  #[tokio::test]
-  async fn a_decision_sentence_with_no_link_holds_the_reply_until_it_is_read_again() {
-    use crate::reply::{record_reply_check, unread_reply};
-
-    let home = Home::new();
-    let sid = home.manager("session", None).await;
-    let run_id = "decision-held-run";
-    let text = "要不要把 X 改成 Y？我这边不急，你定。";
-    let answer = decision_answer("要不要把 X 改成 Y？ | KIND: review | LINK: none");
-    let findings = read(&answer).expect("the answer parses");
-    assert_eq!(findings, ["decision sentence \"要不要把 X 改成 Y？\" has no link".to_string()]);
-
-    let unread =
-      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round one reads");
-    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(1)));
-    record_reply_check(
-      &home.features,
-      &sid,
-      text,
-      "probe",
-      &findings,
-      Some(answer.as_str()),
-      Some(run_id),
-    )
-    .await
-    .expect("the first read is recorded");
-
-    let unread =
-      unread_reply(&home.features, &sid, text, Some(run_id), None).await.expect("round two reads");
-    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
-    assert!(
-      home.events(&sid).iter().all(|event| event["type"] != "web_reply"),
-      "the held reply posts nothing"
-    );
-  }
-
-  #[tokio::test]
-  async fn a_decision_sentence_with_a_plan_page_link_is_not_held_for_its_link() {
-    use crate::reply_post::post_web_reply_with_identity;
-
-    let home = Home::new();
-    let sid = home.manager("session", None).await;
-    let run_id = "decision-linked-run";
-    let text = "要不要把 X 改成 Y？计划在这里：计划页。";
-    let plan = "/absolute_filepath/srv/charliebot/sessions/s1/artifacts/plan_topic_v1.html";
-    let answer = decision_answer(&format!("要不要把 X 改成 Y？ | KIND: review | LINK: {plan}"));
-
-    let findings = read(&answer).expect("the answer parses");
-    assert!(findings.is_empty(), "{findings:?}");
-    post_web_reply_with_identity(&home.features, &sid, text, None, None, Some(run_id))
-      .await
-      .expect("the reply with a decision-page link posts without a held read");
-    assert!(home.events(&sid).iter().any(|event| event["type"] == "web_reply"));
-  }
-
-  #[test]
-  fn a_turn_with_no_message_or_goal_is_read_as_ten_questions_and_the_undo_question() {
-    let ten = "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(12) none";
-
-    let numbers = cold_read::reply_probe_numbers(false, false);
-    assert!(
-      read_findings(ten, &numbers, read_page_genre_fixture, &[])
-        .expect("the ten questions parse")
-        .is_empty()
-    );
-    assert!(
-      read_findings(ten, &all_numbers(), read_page_genre_fixture, &[]).is_err(),
-      "the eleventh reading is missing"
-    );
-  }
-
-  #[test]
-  fn a_result_that_does_not_answer_the_user_message_is_a_finding() {
-    let answer = decision_answer("none").replace(
-      "(11) none",
-      "(11) The B fix is merged; A is still slow, so the question is not answered.",
-    );
-
-    assert_eq!(
-      read(&answer).expect("the answer parses"),
-      ["The B fix is merged; A is still slow, so the question is not answered"]
-    );
-  }
-
-  #[test]
-  fn an_undo_offer_on_a_step_the_user_directed_is_a_finding_with_the_stop_advice() {
-    let answer = decision_answer("none").replace(
-      "(12) none",
-      "(12) 「如果不对，告诉我改回去」 invites an objection to the field rename the user directed.",
-    );
-
-    let findings = read(&answer).expect("the answer parses");
-    assert_eq!(findings.len(), 1, "{findings:?}");
-    assert!(findings[0].ends_with(&format!("; {}", cold_read_advice::UNDO_ADVICE)), "{findings:?}");
-  }
-
-  #[test]
-  fn an_undo_offer_is_held_by_its_first_read() {
-    let answer =
-      decision_answer("none").replace("(12) none", "(12) 想撤销就回复“撤销”，我会还原该选择.");
-    let findings = read(&answer).expect("the answer parses");
-
-    assert_eq!(
-      round_of(&[model(&findings.iter().map(String::as_str).collect::<Vec<_>>())]),
-      Round::Read { round: 2 }
-    );
-  }
-
-  #[test]
-  fn a_reply_with_no_undo_sentence_posts_at_once() {
-    let findings = read(&decision_answer("none")).expect("the answer parses");
-
-    assert!(findings.is_empty());
-    assert_eq!(round_of(&[model(&[])]), Round::Post { findings: Vec::new() });
   }
 }

@@ -864,13 +864,11 @@ mod tests {
     assert!(!received_texts(&recorded)[1].contains("Record each entry"));
     assert_eq!(std::fs::read_to_string(&launch_path).unwrap(), launch);
 
-    // The next turn start neither delivers the skill nor lists it as unread.
+    // The next turn start does not deliver the skill again.
     let next =
       crate::on_demand_context::select_for_turn(&features, &parent, "Next turn text.", false)
         .unwrap();
     assert!(!next.text.contains("skill:lantern-ledger"), "{}", next.text);
-    let unread = crate::on_demand_context::unread_matched_sources(&features, &parent, &[]).unwrap();
-    assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
   }
 
   /// A run that ended before the session's Claude session started keeps its markers out of the session's window, even when
@@ -998,9 +996,6 @@ mod tests {
     )
     .unwrap();
     assert!(!during.text.contains("Record each entry the day it lands."), "{}", during.text);
-    let unread =
-      crate::on_demand_context::unread_matched_sources(&features, &session, &[]).unwrap();
-    assert!(unread.iter().all(|line| !line.starts_with("skill:lantern-ledger")), "{unread:?}");
 
     write_turn_run(&features, &session.id, run_id, Some("2000-01-01T00:00:25Z"), launch, None);
     let next = crate::on_demand_context::select_for_turn(
@@ -1129,10 +1124,6 @@ mod tests {
     assert!(!received_texts(&recorded)[0].contains("Record each entry."));
     let launch = std::fs::read_to_string(&launch_path).unwrap();
     assert!(launch.ends_with("<!-- on-demand-context: skill:big-ledger=pointer -->\n"), "{launch}");
-    let turn = [json!({"id": "first", "type": event_types::USER, "content": follow_up})];
-    let unread =
-      crate::on_demand_context::unread_matched_sources(&features, &parent, &turn).unwrap();
-    assert!(unread.iter().any(|line| line.starts_with("skill:big-ledger (")), "{unread:?}");
 
     // After the result the run refuses input: the late follow-up's block is not delivered, so no marker records it.
     state.observe(&json!({"type": "result"})).unwrap();

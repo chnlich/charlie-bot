@@ -1,6 +1,6 @@
 //! Registering a draft card after its cold read: the one path that `slack draft` and `github draft` share.
 //!
-//! The body is read by the probe a web reply uses, with the reply questions that `cold_read_draft` names. The server
+//! The body is read by the reply probe's backend path, with the draft questions that `cold_read_draft` builds. The server
 //! answers whether a submission still reads (the web reply's `draft_rounds`). A held body prints its findings and
 //! registers nothing: the command exits 3, the code a held reply exits with. The third submission registers the body
 //! without a read; an `[AI auto reply]` body then waits for the operator's click, because nothing read the text that

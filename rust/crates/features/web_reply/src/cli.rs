@@ -70,6 +70,7 @@ enum WebCommand {
   /// Record a web reply for this session
   ///
   /// A code finding can hold a reply before its first cold read.
+  /// A cold read finds each factual sentence that differs from this turn's record.
   /// The first cold read holds on any finding. A finding on that read leads to a second cold read.
   /// That read also holds on any finding. A held reply posts nothing and exits 3.
   /// A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the third.

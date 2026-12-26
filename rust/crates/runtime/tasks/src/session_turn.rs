@@ -7,7 +7,7 @@
 
 use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types::{
-  MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, USER, WEB_REPLY, WEB_STATUS,
+  MASTER_DONE, TASK_CLOSE_REQUESTED, TOOL_RESULT, TOOL_USE, WEB_REPLY, WEB_STATUS,
   WEB_STATUS_CHANGED, WEB_STATUS_CONFIRMED,
 };
 use charliebot_core::text_repr::{self, JsonStyle};
@@ -101,13 +101,6 @@ pub fn last_input_at(turn: &[Value]) -> Option<UtcDateTime> {
 /// The index of the turn's last event that the running run stamped `received_at` on: its last input.
 pub fn last_received_index(turn: &[Value]) -> Option<usize> {
   turn.iter().rposition(|event| event[RECEIVED_AT_FIELD].is_string())
-}
-
-/// The user message that woke the turn: the content of the turn's first input when that input is a user message. `None`
-/// when another kind of input woke the turn, or the turn has no input.
-pub fn waking_user_message(turn: &[Value]) -> Option<String> {
-  let first = turn.iter().find(|event| event[RECEIVED_AT_FIELD].is_string())?;
-  (first["type"].as_str() == Some(USER)).then(|| input_body(first))
 }
 
 /// The kind of one rendered entry. A tool entry is droppable when the text exceeds the bound.

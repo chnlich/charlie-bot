@@ -16,7 +16,7 @@ use charliebot_store::ChatEvent;
 use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
-use charliebot_tasks::{cold_read, cold_read_shorthand};
+use charliebot_tasks::{cold_read, session_turn};
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
@@ -24,7 +24,6 @@ use crate::cold_read_record::{self, CheckRecord};
 use crate::reach;
 use crate::reply_history;
 use crate::reply_holds;
-use crate::reply_probe_inputs;
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::REPLY_SHA256;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
@@ -238,9 +237,13 @@ pub async fn unread_reply(
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let wording = reply_holds::wording_of(features, text)?;
-  reply_probe_inputs::unread_answer(features, &meta, wording, round)
-    .map(with_reach)
-    .map_err(WebReplyError::Failed)
+  let turn = session_turn::current_turn(features, &meta.id).map_err(WebReplyError::Failed)?;
+  Ok(with_reach(json!({
+    "unread": true,
+    "code_findings": wording,
+    "round": round,
+    (session_turn::TURN_TEXT_FIELD): session_turn::turn_text(&turn),
+  })))
 }
 
 /// Record one cold read of `text` with its findings.
@@ -254,9 +257,6 @@ pub async fn record_reply_check(
   run_id: Option<&str>,
 ) -> Result<Value, WebReplyError> {
   require_manager_session(features, session_id).await?;
-  if let Some(answer) = answer {
-    cold_read_shorthand::codes_of(answer).map_err(WebReplyError::Failed)?;
-  }
   let digest = reply_sha256(text);
   let run = if let Some(run_id) = run_id {
     Some((run_id, reply_history::run_reply_index(features, session_id, run_id).await?))

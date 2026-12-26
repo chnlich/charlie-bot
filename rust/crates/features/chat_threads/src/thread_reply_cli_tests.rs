@@ -45,12 +45,9 @@ fn read_required() -> Value {
 
 fn reading(findings: &[&str]) -> Reading {
   let answer = if findings.is_empty() {
-    "(1) none\n(2) none".to_string()
+    "(1) none".to_string()
   } else {
-    format!(
-      "{}\n(2) none",
-      findings.iter().map(|finding| format!("(1) {finding}")).collect::<Vec<_>>().join("\n")
-    )
+    findings.iter().map(|finding| format!("(1) {finding}")).collect::<Vec<_>>().join("\n")
   };
   Reading::Verdict {
     backend: "reader-stub".to_string(),

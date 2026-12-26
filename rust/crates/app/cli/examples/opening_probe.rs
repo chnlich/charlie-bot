@@ -8,9 +8,9 @@
 //! hits <page>                          every whole-word hit of a listed agent-work term outside quotes, no model call
 //! logread <session_dir> <segments>     times the log read over the quoted segments (one per line of the file)
 //! raw <prompt_file>                    one light probe of a prompt file, through the probe backend
-//! reply <text_file> <turn_file> <message_file|-> <goal_file|->
-//!                                      the reply check's production input (reply_probe_input, READER VOCABULARY, TURN
-//!                                      RECORD, and the USER MESSAGE and SESSION GOAL blocks when their files are given)
+//! reply <text_file> <turn_file>        the production read of a web reply and a thread reply (reply_probe_input and the
+//!                                      reply row's question) through read_probe on the cold-read call class; prints the
+//!                                      answer, the backend, the failed attempts, the findings, or the error
 //! now <text_file>                      the Now check's production input (text_probe_input)
 //! ask <item_json> <linked_page|->      the ask check's production input (ask_probe_input, ACTION BOUNDARIES)
 //! settle <items_json> <turn_file>      the settle check's production input (settle_probe_input)
@@ -18,9 +18,6 @@
 //!                                      as turn_text writes it (received_at is not read from the store)
 //! threadturn <events_file>              the turn record the thread reply's read receives: the events of the file, the
 //!                                      ones after its last master_done, as thread_reply_turn_text writes them
-//! threadreply <text_file> <turn_file>   the thread reply check's production read (thread_reply_probe_input and the
-//!                                      row's questions) through read_probe on the cold-read call class; prints the
-//!                                      answer, the backend, the failed attempts, the parsed findings, or the error
 //! spec <spec_file>                     the dispatch read of a script-run spec: the section's form and sources, then the
 //!                                      read for uncovered conditions and pictures the worker must inspect
 //!                                      without --needs-images. Creates no task and records no round
@@ -43,7 +40,7 @@ use std::time::Instant;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_core::config::CallClass;
 use charliebot_store::metadata::TaskType;
-use charliebot_tasks::cold_read::{self, ReplyTurn, VisibleText};
+use charliebot_tasks::cold_read::{self, VisibleText};
 use charliebot_tasks::task_conditions_check::Questions;
 use charliebot_tasks::{
   cold_read_answer, cold_read_boundaries, cold_read_coined, cold_read_opening,
@@ -61,13 +58,12 @@ fn main() -> anyhow::Result<()> {
     Some("hits") if args.len() == 3 => hits(&args[2]),
     Some("logread") if args.len() == 4 => logread(&args[2], &args[3]),
     Some("raw") if args.len() == 3 => raw(&args[2]),
-    Some("reply") if args.len() == 6 => reply(&args[2], &args[3], &args[4], &args[5]),
+    Some("reply") if args.len() == 4 => reply(&args[2], &args[3]),
     Some("now") if args.len() == 3 => now(&args[2]),
     Some("ask") if args.len() == 4 => ask(&args[2], &args[3]),
     Some("settle") if args.len() == 4 => settle(&args[2], &args[3]),
     Some("turn") if args.len() == 3 => turn(&args[2]),
     Some("threadturn") if args.len() == 3 => thread_turn(&args[2]),
-    Some("threadreply") if args.len() == 4 => thread_reply(&args[2], &args[3]),
     Some("spec") if args.len() == 3 => spec(&args[2]),
     Some("pictures") if args.len() == 3 => {
       read(&charliebot_cli::host::compose()?, &args[2], Questions::Pictures)
@@ -78,10 +74,9 @@ fn main() -> anyhow::Result<()> {
     Some("judge") if args.len() == 4 => judge(&args[2], &args[3]),
     _ => anyhow::bail!(
       "usage: opening_probe check <page> <session_dir> <label> | code <page> <session_dir> | hits <page> | \
-       logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> <message_file|-> \
-       <goal_file|-> | now <text_file> | \
+       logread <session_dir> <segments> | raw <prompt_file> | reply <text_file> <turn_file> | now <text_file> | \
        ask <item_json> <linked_page|-> | settle <items_json> <turn_file> | turn <session_dir> | \
-       threadturn <events_file> | threadreply <text_file> <turn_file> | spec <spec_file> | pictures <spec_file> | remaining <list_json> \
+       threadturn <events_file> | spec <spec_file> | pictures <spec_file> | remaining <list_json> \
        <waiting_json> <turn_file> | segments <page> | segment <text>... | judge <page> <candidates_file>"
     ),
   }
@@ -276,62 +271,37 @@ fn row_probe(
   Ok(())
 }
 
-/// The reply check's input and verdict: its READER VOCABULARY, TURN RECORD, USER MESSAGE and SESSION GOAL blocks, and the
-/// findings of its questions. A `-` for the message or the Goal file leaves that block out, as a turn without one does.
-fn reply(
-  text_file: &str,
-  turn_file: &str,
-  message_file: &str,
-  goal_file: &str,
-) -> anyhow::Result<()> {
+/// The read of a web reply or a thread reply: the reply text and a turn record, through `read_probe` on the cold-read
+/// call class with the production parse. Prints the answer, the backend, the failed attempts and the findings, or the
+/// error that ended the read.
+fn reply(text_file: &str, turn_file: &str) -> anyhow::Result<()> {
   let host = charliebot_cli::host::compose()?;
   let row = cold_read::row(cold_read::REPLY).expect("the reply row is registered");
   let (system, questions) = row.prompt_pair(&host.repo_root)?;
   let text = std::fs::read_to_string(text_file)?;
   let turn_text = std::fs::read_to_string(turn_file)?;
-  let user_message = optional_file(message_file)?;
-  let goal = optional_file(goal_file)?;
-  let asks_answer = user_message.is_some() || goal.is_some();
-  let has_goal = goal.is_some();
-  let (answer_question, undo_question, ownwork_question) =
-    cold_read::load_reply_tail_questions(&host.repo_root)?;
-  let questions = cold_read::reply_probe_questions(
-    &questions,
-    &answer_question,
-    &undo_question,
-    &ownwork_question,
-    asks_answer,
-    has_goal,
+  let prompt = cold_read::reply_probe_input(&text, &turn_text, &questions);
+  let started = Instant::now();
+  let read = cold_read_probe::read_probe(
+    &host,
+    CallClass::ColdRead,
+    &prompt,
+    &system,
+    cold_read::reply_findings,
   );
-  let numbers = cold_read::reply_probe_numbers(asks_answer, has_goal);
-  let vocabulary = reader_vocabulary::load(
-    &host.repo_root,
-    host.cfg.ui.user_name.as_deref(),
-    &host.cfg.ui.known_terms,
-  )?;
-  let rule = cold_read_shorthand::text_rule(&host, &text)?;
-  let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)?;
-  let turn = ReplyTurn {
-    turn_text: &turn_text,
-    recent_replies: &[],
-    current_now: None,
-    user_message: user_message.as_deref(),
-    goal: goal.as_deref(),
-    unread_sources: &[],
+  let secs = started.elapsed().as_secs_f64();
+  let line = match read {
+    Ok(probe) => json!({
+      "secs": secs,
+      "answer": probe.answer,
+      "backend": probe.backend_id,
+      "attempts": probe.attempts,
+      "findings": probe.answer.as_deref().map(cold_read::reply_findings).transpose()?,
+    }),
+    Err(error) => json!({"secs": secs, "error": format!("{error:#}")}),
   };
-  let prompt =
-    cold_read::reply_probe_input(&text, &vocabulary.block, &rule, &boundaries, turn, &questions)?;
-  row_probe(&host, CallClass::ColdRead, cold_read::REPLY, &prompt, &system, |answer| {
-    parse_verdict(
-      cold_read_answer::parse_numbered_readings(answer, &numbers)
-        .and_then(|readings| cold_read_answer::findings_of(&readings, answer)),
-    )
-  })
-}
-
-/// The text of the file that `path` names, or `None` for `-`.
-fn optional_file(path: &str) -> anyhow::Result<Option<String>> {
-  if path == "-" { Ok(None) } else { Ok(Some(std::fs::read_to_string(path)?)) }
+  println!("{line}");
+  Ok(())
 }
 
 /// The Now check's input and verdict: the Now text alone, and the readings of its questions.
@@ -432,38 +402,6 @@ fn thread_turn(events_file: &str) -> anyhow::Result<()> {
     .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
     .map_or(0, |index| index + 1);
   print!("{}", charliebot_tasks::session_turn::thread_reply_turn_text(&events[start..]));
-  Ok(())
-}
-
-/// The thread reply check's read: the reply text and the turn record the check rendered, through `read_probe` on the
-/// cold-read call class with the row's questions as its parse. Prints the answer, the backend, the failed attempts and
-/// the parsed findings, or the error that ended the read.
-fn thread_reply(text_file: &str, turn_file: &str) -> anyhow::Result<()> {
-  let host = charliebot_cli::host::compose()?;
-  let row = cold_read::row(cold_read::THREAD_REPLY).expect("the thread reply row is registered");
-  let (system, questions) = row.prompt_pair(&host.repo_root)?;
-  let text = std::fs::read_to_string(text_file)?;
-  let turn_text = std::fs::read_to_string(turn_file)?;
-  let prompt = cold_read::thread_reply_probe_input(&text, &turn_text, &questions);
-  let started = Instant::now();
-  let read = cold_read_probe::read_probe(&host, CallClass::ColdRead, &prompt, &system, |answer| {
-    cold_read_answer::parse_questions(answer, 2).map(|_| ())
-  });
-  let secs = started.elapsed().as_secs_f64();
-  let line = match read {
-    Ok(probe) => json!({
-      "secs": secs,
-      "answer": probe.answer,
-      "backend": probe.backend_id,
-      "attempts": probe.attempts,
-      "verdict": probe
-        .answer
-        .as_deref()
-        .map(|answer| parse_verdict(cold_read_answer::parse_questions(answer, 2))),
-    }),
-    Err(error) => json!({"secs": secs, "error": format!("{error:#}")}),
-  };
-  println!("{line}");
   Ok(())
 }
 

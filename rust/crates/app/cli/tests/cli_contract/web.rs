@@ -202,40 +202,64 @@ fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item(
   assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread"]);
 }
 
+/// The reader's one question is which sentences differ from the turn record. A reply that states no source and asks for
+/// a decision with no link passes a read that finds no difference, and the reader receives only the reply, the record
+/// and that question.
 #[test]
 #[ignore = "integration"]
-fn test_the_cli_web_reply_missing_a_decision_fact_is_sent_back() {
+fn test_the_cli_web_reply_is_read_against_the_turn_record_alone() {
   let sandbox = Sandbox::new();
+  let turn_text = "[2026-01-01T00:00:00] tool result: 3 tests failed";
+  let unread = json!({"status": 200, "body": {"unread": true, "code_findings": [], "round": 1, "turn_text": turn_text}});
   let stub = start_stub(&[
-    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
+    unread.clone(),
+    json!({"status": 200, "body": {"posted": true, "chars": 17, "over_budget": false}}),
+    unread,
     json!({"status": 200, "body": {"reply_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}),
   ]);
   sandbox.configure(stub.port, "");
   configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
-  sandbox.write_executable(
-    "bin/claude",
-    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none' '(6) none' '(7) none' '(8) none' '(9) none' '(10) none' '(12) none'\n",
-  );
-  let reply = write_session_file(&sandbox, "reply.md", "建议部署方案 A。回复「B」则改为等待。");
+  let seen = sandbox.root().join("reader-input");
+  let reader = |answer: &str| {
+    sandbox.write_executable(
+      "bin/claude",
+      &format!("#!/bin/sh\n/bin/cat > '{}'\nprintf '%s\\n' '{answer}'\n", seen.display()),
+    );
+  };
+  let text = "队列现在是空的，应该没问题。要不要上线？";
+  let reply = write_session_file(&sandbox, "reply.md", text);
+  let submit = || {
+    run(&mut web(
+      &sandbox,
+      &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"],
+    ))
+  };
 
-  let finished = run(&mut web(
-    &sandbox,
-    &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"],
-  ));
+  reader("(1) none");
+  let passed = submit();
 
-  assert_eq!(finished.code, 3, "{}", finished.stderr);
+  assert_eq!(passed.code, 0, "{}{}", passed.stdout, passed.stderr);
+  let input = std::fs::read_to_string(&seen).expect("the reader ran");
   assert!(
-    finished.stdout.contains("The cost of waiting under option B is not stated"),
-    "{}",
-    finished.stdout
+    input.contains(&format!("{text}\n\nTURN RECORD\n{turn_text}\n\nThe piped input is")),
+    "{input}"
   );
+
+  reader("(1) 测试全部通过。 record: 3 tests failed");
+  let held = submit();
+
+  assert_eq!(held.code, 3, "{}", held.stderr);
+  assert!(held.stdout.contains("record: 3 tests failed"), "{}", held.stdout);
   assert_eq!(
     stub.routes(),
-    ["POST /api/internal/web/reply/unread", "POST /api/internal/web/cold-read-check"]
+    [
+      "POST /api/internal/web/reply/unread",
+      "POST /api/internal/web/reply",
+      "POST /api/internal/web/reply/unread",
+      "POST /api/internal/web/cold-read-check"
+    ]
   );
-  let sent = stub.sent();
-  assert_eq!(sent[0].body["text"], "建议部署方案 A。回复「B」则改为等待。");
-  assert_eq!(sent[1].body["findings"], json!(["The cost of waiting under option B is not stated"]));
+  assert_eq!(stub.sent()[3].body["findings"], json!(["测试全部通过。 record: 3 tests failed"]));
 }
 
 #[test]
@@ -325,7 +349,7 @@ fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
     json!({"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}),
     json!({"status": 200, "body": {"unread": [], "remaining": ["Milestone"], "turn_text": ""}}),
     json!({"status": 200, "body": {"web_status": {"waiting": []}, "descendants": [], "children": [], "derived_waiting": []}}),
-    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
+    json!({"status": 200, "body": {"unread": true, "code_findings": [], "round": 1, "turn_text": ""}}),
   ]);
   sandbox.configure(
     stub.port,

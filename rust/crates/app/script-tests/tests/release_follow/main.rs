@@ -79,15 +79,35 @@ fn loop_state(world: &World, sid: &str, lid: &str, status: &str, pid: i64) {
 
 #[ignore = "integration"]
 #[test]
-fn a_range_without_a_shipped_fix_starts_nothing() {
-  let mut world = World::new();
-  world.land_green("refactor(x): tidy", "rust/a.rs");
-  world.land_green("fix(x): test only", "docs/a.md");
-  let follower = world.start("f", &[]);
-  follower.says("brings no fix, feat or perf");
-  follower.terminate();
-  assert_eq!(follower.end().0, 0);
-  assert!(world.calls("release").is_empty());
+fn only_a_change_somebody_can_notice_starts_a_switch() {
+  let cases = [
+    ("revert(x): back", "rust/a.rs", true),
+    ("Revert \"fix(x): one\"", "rust/a.rs", true),
+    ("docs(prompts): rule", "prompts/a.md", true),
+    ("refactor(skills): split", "skills/a/SKILL.md", true),
+    ("store: untyped", "rust/a.rs", true),
+    ("refactor(x)!: breaking", "rust/a.rs", true),
+    ("style(x): tidy", "rust/a.rs", false),
+    ("refactor(x): tidy", "rust/a.rs", false),
+    ("docs(x): notes", "docs/a.md", false),
+    ("fix(x): not shipped", "docs/a.md", false),
+  ];
+  let mut wrong = Vec::new();
+  for (subject, path, starts) in cases {
+    let mut world = World::new();
+    let commit = world.land_green(subject, path);
+    let follower = world.start("f", &["--dry-run"]);
+    let said = if starts {
+      format!("target: {commit}")
+    } else {
+      "brings no change somebody can notice".to_string()
+    };
+    let output = follower.output_at_end();
+    if !output.contains(&said) {
+      wrong.push(format!("{subject} ({path}):\n{output}"));
+    }
+  }
+  assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[ignore = "integration"]

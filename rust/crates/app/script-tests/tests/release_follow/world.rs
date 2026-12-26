@@ -452,6 +452,14 @@ impl Follower {
     self.child.wait().expect("reap the child");
   }
 
+  /// Waits for a zero exit and returns the whole output.
+  pub fn output_at_end(self) -> String {
+    let out = self.out.clone();
+    let (code, last) = self.end();
+    assert_eq!(code, 0, "{last}");
+    fs::read_to_string(out).unwrap_or_default()
+  }
+
   /// Waits for the exit and returns its code and last output line.
   pub fn end(mut self) -> (i32, String) {
     let end = Instant::now() + WAIT;

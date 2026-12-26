@@ -325,6 +325,11 @@ fn feature_context_at(
   let registry = Arc::new(registry);
   let mut cfg = registry.load_config(home.path()).expect("default config loads");
   cfg.paths.worktree_dir = home.path().join("worktrees").display().to_string();
+  // A manager turn scans each workspace directory and is refused when one is missing. The default is the `~/workspace` of
+  // the host that runs the test, so the fixture names an empty directory of its own.
+  let workspace = home.path().join("workspace");
+  std::fs::create_dir_all(&workspace).expect("workspace directory provisions");
+  cfg.paths.workspace_dirs = vec![workspace.display().to_string()];
   // The synthetic sessions have no metadata; a zero cap starts no session cgroup, so no spawn walks the task-parent
   // chain.
   cfg.server.session_memory_max_mb = 0;

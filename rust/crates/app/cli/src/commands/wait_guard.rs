@@ -5,10 +5,13 @@
 //! round. Inside a round the guard refuses it: the round's host has no server to register a wake, so the round's
 //! waits stay inside its run.
 //!
-//! A GitHub watch (`gh run watch`, or `gh pr checks --watch`) polls the REST API once per interval, so the guard
-//! refuses a watch whose interval is below the minimum. A watch runs until its run ends, so it declares a wait of
-//! unbounded length. The guard reads each command through the shared shell reader, and it reads a session trigger's
-//! `--cmd` text as a command too.
+//! A GitHub watch (`gh run watch`, or `gh pr checks --watch`) runs until its run ends, so the guard refuses one that
+//! the command runs itself, whatever its interval. A watch polls the REST API once per interval, so the guard also
+//! refuses a session trigger's `--cmd` watch whose interval is below the minimum. The guard reads each command through
+//! the shared shell reader, and it reads a session trigger's `--cmd` text as a command too.
+//!
+//! The text of a file that the command only writes is no wait: `written_bodies` removes it before the wait and round
+//! rules read the command.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -22,6 +25,7 @@ use fancy_regex::{Captures, Regex};
 use super::hook_io::run_bash_guard;
 use super::shell_commands::{Invocation, invocations};
 use super::shell_lexer::{Bodies, base_name};
+use super::written_bodies::without_written_bodies;
 
 const WAIT_LIMIT_SECONDS: f64 = 60.0;
 /// The shortest poll interval, in seconds, that a GitHub watch may set.
@@ -30,6 +34,8 @@ const DENY_REASON: &str = "This command waits: it sleeps or repeats a check for 
 /// The refusal inside an improve round, which has no CharlieBot server and no wake: a trigger cannot register, and a
 /// wait stays inside the round's run.
 const ROUND_DENY_REASON: &str = "An improve round has no CharlieBot server and no wake, so a session trigger cannot register, and a wait stays inside this run: re-check in calls of 60 seconds or less until the check passes.";
+/// The refusal of a watch that the command runs itself, outside an improve round.
+const FOREGROUND_WATCH_DENY_REASON: &str = "A GitHub watch waits longer than a foreground call may. Run it as `charliebot session trigger --cmd \"<the watch> --interval 120\" --max-wait 3600 --message \"GitHub watch ended\"`, then end your turn. Keep the interval at 60 seconds or more: every agent on this account shares one quota of 5,000 REST calls an hour.";
 const WATCH_INTERVAL_DENY_REASON: &str = "Give the watch `--interval 120`, or another interval of 60 seconds or more. Every agent on this account shares one quota of 5,000 REST calls an hour, and a watch's default poll (3 seconds for `gh run watch`, 10 seconds for `gh pr checks --watch`) drains it.";
 /// The refusal of a command that names `gh` and that the reader cannot parse. The guard cannot check its watches, so
 /// it refuses the command, as the kill guard does for a command it cannot read.
@@ -52,34 +58,48 @@ fn run<R: Read, W: Write>(input: R, output: &mut W, env: &impl Environment) -> R
 /// The reason the guard refuses `command`, or `None` when the command runs. `in_round` is whether the process runs in
 /// an improve round, where the guard also refuses a session trigger.
 fn refusal_reason(command: &str, in_round: bool) -> Result<Option<&'static str>, String> {
-  if let Some(reason) = watch_refusal(command) {
+  if let Some(reason) = watch_refusal(command, in_round) {
     return Ok(Some(reason));
   }
-  if in_round && is_trigger_command(command)? {
+  let command = without_written_bodies(command);
+  if in_round && is_trigger_command(&command)? {
     return Ok(Some(ROUND_DENY_REASON));
   }
-  if declared_wait_seconds(command)? <= WAIT_LIMIT_SECONDS {
+  if declared_wait_seconds(&command)? <= WAIT_LIMIT_SECONDS {
     return Ok(None);
   }
   Ok(Some(if in_round { ROUND_DENY_REASON } else { DENY_REASON }))
 }
 
-/// The refusal for a GitHub watch in `command` whose poll interval is below the minimum. A command that names `gh` and
-/// that the reader cannot parse is refused too, since the guard cannot check its watches.
-fn watch_refusal(command: &str) -> Option<&'static str> {
+/// The refusal for a GitHub watch in `command`: one that the command runs itself, or a session trigger's whose poll
+/// interval is below the minimum. A command that names `gh` and that the reader cannot parse is refused too, since the
+/// guard cannot check its watches.
+fn watch_refusal(command: &str, in_round: bool) -> Option<&'static str> {
   if !command.contains(GH_PROGRAM) {
     return None;
   }
-  match watch_calls(command) {
-    Ok(calls) if calls.iter().all(|words| interval_accepted(&words[3..])) => None,
-    Ok(_) => Some(WATCH_INTERVAL_DENY_REASON),
-    Err(_) => Some(WATCH_UNREADABLE_DENY_REASON),
-  }
+  let Ok(watches) = watch_calls(command) else {
+    return Some(WATCH_UNREADABLE_DENY_REASON);
+  };
+  let reason = if watches.iter().any(|watch| !watch.in_trigger) {
+    FOREGROUND_WATCH_DENY_REASON
+  } else if watches.iter().any(|watch| !interval_accepted(&watch.words[3..])) {
+    WATCH_INTERVAL_DENY_REASON
+  } else {
+    return None;
+  };
+  Some(if in_round { ROUND_DENY_REASON } else { reason })
 }
 
-/// The GitHub watch commands that `command` runs, each as its words. Each session trigger's `--cmd` text is a command
-/// that the trigger runs, so its watches count too.
-fn watch_calls(command: &str) -> Result<Vec<Vec<String>>, String> {
+/// One GitHub watch command: its words, and whether a session trigger's `--cmd` runs it.
+struct Watch {
+  words: Vec<String>,
+  in_trigger: bool,
+}
+
+/// The GitHub watch commands that `command` runs. Each session trigger's `--cmd` text is a command that the trigger
+/// runs, so its watches count too.
+fn watch_calls(command: &str) -> Result<Vec<Watch>, String> {
   if !command.contains(GH_PROGRAM) {
     return Ok(Vec::new());
   }
@@ -89,9 +109,11 @@ fn watch_calls(command: &str) -> Result<Vec<Vec<String>>, String> {
       continue;
     };
     if let Some(trigger_text) = trigger_cmd(&words) {
-      watches.extend(watch_calls(trigger_text)?);
+      watches.extend(
+        watch_calls(trigger_text)?.into_iter().map(|watch| Watch { in_trigger: true, ..watch }),
+      );
     } else if is_watch(&words) {
-      watches.push(words);
+      watches.push(Watch { words, in_trigger: false });
     }
   }
   Ok(watches)
@@ -268,9 +290,6 @@ fn declared_wait_seconds(command: &str) -> Result<f64, String> {
         wait = wait.max(wrapper_timeout.unwrap_or(f64::INFINITY));
       }
     }
-  }
-  if !watch_calls(command)?.is_empty() {
-    wait = f64::INFINITY;
   }
   Ok(wait)
 }
@@ -529,22 +548,20 @@ mod tests {
     );
   }
 
-  /// The interval rule refuses each GitHub watch that polls below the minimum. The command may run the watch plainly, in
-  /// a compound command, behind a wrapper or a shell, in a substitution, or in a session trigger's `--cmd`.
+  /// A watch that the command runs itself gets one refusal, whatever its interval. The command may run it plainly, in a
+  /// compound command, behind a wrapper or a shell, or in a substitution.
   #[test]
-  fn github_watch_below_the_minimum_interval_is_refused() {
+  fn foreground_github_watch_is_refused_whatever_its_interval() {
     for command in [
       "gh run watch 123",
-      "gh run watch 123 --interval 5",
-      "gh run watch 123 -i 5",
-      "gh run watch 123 --interval 120 --interval 5",
-      "gh run watch 123 --interval",
+      "gh run watch 123 --interval 30",
+      "gh run watch 123 --interval 120",
+      "gh run watch 123 -i120",
       "gh --repo owner/repo run watch 123",
-      "gh -R owner/repo run watch 123 --interval 5",
       "gh run --repo owner/repo watch 123",
       "gh pr checks 55 --watch",
       "gh pr checks 55 --watch --interval 30",
-      "gh --repo owner/repo pr checks 55 --watch",
+      "gh pr checks 55 --watch=true --interval 120",
       "gh pr -Rowner/repo checks 55 --watch --interval 30",
       "cd repo && gh run watch 123",
       "echo start; gh pr checks 55 --watch",
@@ -552,16 +569,34 @@ mod tests {
       "timeout 900 gh run watch 123",
       "bash -c 'gh run watch 123'",
       "x=$(gh run watch 123)",
-      "charliebot session trigger --cmd 'gh run watch 1' --max-wait 900 --message m",
+      "charliebot session trigger --max-wait 900 --message m; gh run watch 123 --interval 120",
     ] {
-      assert_eq!(watch_refusal(command), Some(WATCH_INTERVAL_DENY_REASON), "{command}");
+      assert_eq!(watch_refusal(command, false), Some(FOREGROUND_WATCH_DENY_REASON), "{command}");
+      assert_eq!(refusal_reason(command, true).unwrap(), Some(ROUND_DENY_REASON), "{command}");
     }
   }
 
-  /// A watch whose interval is the minimum or more passes the interval rule, in each form of its interval option.
+  fn triggered(watch: &str) -> String {
+    format!("charliebot session trigger --cmd '{watch}' --max-wait 900 --message m")
+  }
+
+  /// A session trigger carries a watch whose interval is the minimum or more, in each form of its interval option, and
+  /// no other. A round has no trigger.
   #[test]
-  fn github_watch_at_the_minimum_interval_passes_the_interval_rule() {
-    for command in [
+  fn session_trigger_carries_only_a_watch_at_the_minimum_interval() {
+    for watch in [
+      "gh run watch 123",
+      "gh run watch 123 --interval 5",
+      "gh run watch 123 -i 5",
+      "gh run watch 123 --interval 120 --interval 5",
+      "gh run watch 123 --interval",
+      "gh -R owner/repo run watch 123 --interval 5",
+      "gh pr checks 55 --watch --interval 30",
+    ] {
+      let command = triggered(watch);
+      assert_eq!(watch_refusal(&command, false), Some(WATCH_INTERVAL_DENY_REASON), "{command}");
+    }
+    for watch in [
       "gh run watch 123 --interval 120",
       "gh run watch 123 --interval=60",
       "gh run watch 123 -i120",
@@ -569,28 +604,85 @@ mod tests {
       "gh run watch 123 --interval 5 --interval 120",
       "gh -R owner/repo run watch 123 --interval 120",
       "gh pr checks 55 --watch --interval 90",
-      "gh pr checks 55 --watch=true --interval 90",
       "gh --repo owner/repo pr checks 55 --watch --interval 90",
     ] {
-      assert_eq!(watch_refusal(command), None, "{command}");
+      let command = triggered(watch);
+      assert_eq!(refusal_reason(&command, false).unwrap(), None, "{command}");
+      assert_eq!(refusal_reason(&command, true).unwrap(), Some(ROUND_DENY_REASON), "{command}");
     }
   }
 
-  /// A watch with an accepted interval is still a wait: it runs until its run ends, so the wait rule refuses it outside
-  /// a session trigger, and the round rule refuses it inside a round.
+  /// The text of a file that `cat` or `tee` writes is no wait, when nothing in the command can run the file.
   #[test]
-  fn github_watch_with_an_accepted_interval_is_an_unbounded_wait() {
-    let command = "gh run watch 123 --interval 120";
-    assert_eq!(refusal_reason(command, false).unwrap(), Some(DENY_REASON));
-    assert_eq!(refusal_reason(command, true).unwrap(), Some(ROUND_DENY_REASON));
+  fn text_written_to_a_file_is_not_a_wait() {
+    for command in [
+      "cat > t.rs <<'EOF'\nrun(\"sleep 600\");\nEOF",
+      "cat <<EOF >> note.md\nwhile x; do sleep 30; done\nEOF",
+      "mkdir -p d && tee d/n.md <<\"EOF\" >/dev/null\nsleep 600\nEOF\nwc -l d/n.md",
+      "D=/tmp/d\ncat <<'EOF' | tee \"$D/n.md\"\ntail --pid=1 -f /dev/null\nEOF",
+      "x=$(cat > f <<'EOF'\nsleep 600\nEOF\n)",
+      "cat > poll.sh <<'EOF'\nsleep 600\nEOF\nchmod +x poll.sh",
+    ] {
+      assert_eq!(refusal_reason(command, false).unwrap(), None, "{command}");
+    }
   }
 
-  /// A session trigger declares no wait, so outside a round it carries a watch whose interval is accepted.
+  /// A body counts when the command runs it or may run it, and so does a wait beside a written file.
   #[test]
-  fn session_trigger_carries_a_watch_with_an_accepted_interval_outside_a_round() {
-    let command =
-      "charliebot session trigger --cmd 'gh run watch 1 --interval 120' --max-wait 900 --message m";
-    assert_eq!(refusal_reason(command, false).unwrap(), None);
+  fn a_heredoc_body_that_may_run_still_counts() {
+    let write = "cat > f.sh <<'EOF'\nsleep 600\nEOF\n";
+    let after_write = [
+      "bash f.sh",
+      "bash f.sh &",
+      "chmod +x f.sh && ./f.sh",
+      "source f.sh",
+      ". ./f.sh",
+      "nohup ./f.sh > log &",
+      "python3 f.sh",
+      "cargo test",
+      "git commit -am x",
+      "cat f.sh | bash",
+      "$RUNNER f.sh",
+      "./cat",
+      "PATH=. ls",
+      "chmod +x f.sh && ln -s f.sh ls && printf -v PATH .:/usr/bin:/bin && ls",
+      "printf -v 'a[$(bash f.sh)]' 1",
+      "for f in *.sh; do bash $f; done",
+      "sleep 600",
+      "((echo<<E))\nbash f.sh\nE",
+      "echo `cat <<E`\nbash f.sh\nE",
+      "echo $[echo<<E ]\nbash f.sh\nE",
+      "echo $(\\\n(echo<<E ))\nbash f.sh\nE",
+    ]
+    .map(|rest| format!("{write}{rest}"));
+    let others = [
+      "bash <<'EOF'\nsleep 600\nEOF",
+      "ssh host bash -s <<'EOF'\nsleep 600\nEOF",
+      "cat <<'EOF' | bash\nsleep 600\nEOF",
+      "cat <<'EOF'\nsleep 600\nEOF",
+      "cat > >(bash) <<'EOF'\nsleep 600\nEOF",
+      "tee >(bash) <<'EOF'\nsleep 600\nEOF",
+      "python3 > out <<'EOF'\ntime.sleep(600)\nEOF",
+      "eval \"$(cat <<'EOF'\nsleep 600\nEOF\n)\"",
+      "cat > f <<EOF\n$(sleep 600)\nEOF",
+      // The reader's end of the body may differ from bash's, so the text after it may run.
+      "cat > f <<$'EOF'\nx\nEOF\nsleep 600",
+      "cat > f <<EOF\nEO\\\nF\nsleep 600\nEOF",
+      "x=$(cat > f <<'EOF'\nEOF)\nsleep 600\nEOF\n",
+      "echo $'\\'; cat > f <<\"E\"'\nsleep 600\nE",
+      "x=`cat <<'EOF' >f `\nsleep 600\nEOF",
+      "((cat<<cat)) | cat > f\nsleep 600\ncat",
+      "(\\\n(cat<<cat)) | cat > f\nsleep 600\ncat",
+      "cat $[cat<<cat ] >f\nsleep 600\ncat",
+      "cat >$[cat<<cat ]\nsleep 600\ncat",
+      "cat <<<$[cat<<cat ] >f\nsleep 600\ncat",
+      "cat >f $\\\n{x:cat<<cat }\nsleep 600\ncat",
+      "cat >$\\\n[cat<<cat ]\nsleep 600\ncat",
+    ]
+    .map(str::to_string);
+    for command in after_write.iter().chain(&others) {
+      assert_eq!(refusal_reason(command, false).unwrap(), Some(DENY_REASON), "{command}");
+    }
   }
 
   /// Text that only mentions a watch, and a gh call that is not a watch, pass the guard.
@@ -610,18 +702,18 @@ mod tests {
 
   #[test]
   fn command_naming_gh_that_the_reader_cannot_read_is_refused() {
-    assert_eq!(watch_refusal("echo \"gh run watch 1"), Some(WATCH_UNREADABLE_DENY_REASON));
+    assert_eq!(watch_refusal("echo \"gh run watch 1", false), Some(WATCH_UNREADABLE_DENY_REASON));
   }
 
   #[test]
-  fn hook_refuses_a_watch_below_the_minimum_interval_with_the_interval_reason() {
+  fn hook_refuses_a_foreground_watch_with_the_trigger_advice() {
     let (result, output) =
       run_input(r#"{"tool_name":"Bash","tool_input":{"command":"gh run watch 123"}}"#);
     result.unwrap();
     let actual: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(
       actual["hookSpecificOutput"]["permissionDecisionReason"],
-      WATCH_INTERVAL_DENY_REASON
+      FOREGROUND_WATCH_DENY_REASON
     );
   }
 }

@@ -10,11 +10,15 @@
 //! An unclosed quote, a `)` that opens nothing, and a `case` without its `esac` are errors.
 
 pub mod backtick;
+mod body_span;
+mod expansion;
 mod pipe;
 
 use std::mem;
+use std::ops::Range;
 
 use charliebot_core::ssh::SSH_PROGRAM;
+use expansion::{expansion_starts, has_unescaped_expansion};
 
 /// Stands in for a command substitution inside a word. The shell fills in the word's value only when it runs the text.
 pub const SUBSTITUTION: char = '\u{2}';
@@ -68,6 +72,8 @@ pub struct Command {
   pub stdin: Option<String>,
   /// Whether any attached unquoted heredoc body has an unescaped `$` or backtick expansion.
   pub heredoc_expansions: bool,
+  /// The character range of the heredoc body in the text, when `body_span` is sure of where it ends.
+  pub heredoc_body: Option<Range<usize>>,
   /// The subshells the command runs in. A fresh id marks each parenthesized or substituted command list.
   pub scope: Vec<usize>,
   /// Whether a `|` joins this command to the one before it, so its stdin is that command's stdout. `||` and the
@@ -87,7 +93,10 @@ pub struct Lexed {
 pub fn lex(text: &str, first_line: usize, bodies: Bodies) -> Result<Lexed, String> {
   let mut reader = Reader::new(text, first_line, bodies);
   reader.read_list(None)?;
-  let commands = reader.done.into_iter().map(|(_, command)| command).collect();
+  let mut commands: Vec<Command> = reader.done.into_iter().map(|(_, command)| command).collect();
+  if reader.unsure_bodies {
+    commands.iter_mut().for_each(|command| command.heredoc_body = None);
+  }
   Ok(Lexed { commands, saw_case: reader.saw_case })
 }
 
@@ -145,6 +154,7 @@ struct Simple {
   redirects: Vec<Redirect>,
   stdin: Option<String>,
   heredoc_expansions: bool,
+  heredoc_body: Option<Range<usize>>,
 }
 
 /// The `case` constructs whose arms the reader is inside, whether the next word is an arm's pattern, and whether that
@@ -159,6 +169,8 @@ struct Arms {
 /// A heredoc whose body starts on the line after its opener.
 struct Heredoc {
   delimiter: String,
+  /// Whether the delimiter is plain, so the body may get a span.
+  plain: bool,
   /// Whether the delimiter is unquoted, so the body's substitutions run.
   expands: bool,
   /// Whether the opener is `<<-`, which strips leading tabs from each body line before the delimiter test.
@@ -196,6 +208,10 @@ struct Reader {
   word_expansion: bool,
   /// Whether the next finished command is the right side of a `|` (or `|&`), so its stdin is the left side's stdout.
   piped_pending: bool,
+  /// Whether the reader may have taken for a heredoc body lines that bash runs: after a `((`, where bash reads `<<` as a
+  /// shift, or after a heredoc still pending when its substitution closes, whose body bash does not read in backticks.
+  /// No command then gets a body span, since the lines in the lost body are no command of the result.
+  unsure_bodies: bool,
 }
 
 impl Reader {
@@ -224,6 +240,7 @@ impl Reader {
       next_scope_id: 1,
       word_expansion: false,
       piped_pending: false,
+      unsure_bodies: false,
     }
   }
 
@@ -296,11 +313,13 @@ impl Reader {
     let outer_operand = mem::replace(&mut self.operand, Operand::Word);
     let outer_piped = mem::take(&mut self.piped_pending);
     let outer_depth = self.scope.len();
+    let outer_heredocs = self.heredocs.len();
     if close.is_some() {
       let scope = self.fresh_scope_id();
       self.scope.push(scope);
     }
     let result = self.read_commands(close);
+    self.unsure_bodies |= close.is_some() && self.heredocs.len() > outer_heredocs;
     self.scope.truncate(outer_depth);
     self.arms = outer_arms;
     self.operand = outer_operand;
@@ -344,6 +363,8 @@ impl Reader {
             self.arms.separated = true;
           } else {
             self.end(&mut word, &mut words);
+            let rest = self.chars[self.pos..].iter().collect::<String>();
+            self.unsure_bodies |= rest.trim_start_matches("\\\n").starts_with('(');
             groups += 1;
             let scope = self.fresh_scope_id();
             self.scope.push(scope);
@@ -607,6 +628,7 @@ impl Reader {
         redirects: finished.redirects,
         stdin: finished.stdin,
         heredoc_expansions: finished.heredoc_expansions,
+        heredoc_body: finished.heredoc_body,
         scope: self.scope.clone(),
         piped: mem::take(&mut self.piped_pending),
         line: finished.line,
@@ -708,6 +730,7 @@ impl Reader {
     while matches!(self.peek(), Some(' ' | '\t')) {
       self.bump();
     }
+    let opener = self.pos;
     let mut delimiter = String::new();
     let mut expands = true;
     while let Some(character) = self.peek() {
@@ -729,7 +752,9 @@ impl Reader {
     if delimiter.is_empty() {
       return Err("a heredoc has no delimiter".to_string());
     }
-    self.heredocs.push(Heredoc { delimiter, expands, strips_tabs, runs_script, owner });
+    let written: String = self.chars[opener..self.pos].iter().collect();
+    let plain = body_span::is_plain_delimiter(&delimiter, &written);
+    self.heredocs.push(Heredoc { delimiter, plain, expands, strips_tabs, runs_script, owner });
     Ok(())
   }
 
@@ -739,6 +764,8 @@ impl Reader {
   fn read_heredocs(&mut self) -> Result<(), String> {
     for heredoc in mem::take(&mut self.heredocs) {
       let body_line = self.line_at(self.pos);
+      let body_start = self.pos;
+      let mut body_end = None;
       let mut body = String::new();
       while self.pos < self.chars.len() {
         let start = self.pos;
@@ -751,12 +778,16 @@ impl Reader {
         let candidate =
           if heredoc.strips_tabs { line.trim_start_matches('\t') } else { line.as_str() };
         if candidate == heredoc.delimiter.as_str() {
+          body_end = Some(start);
           break;
         }
         body.push_str(candidate);
         body.push('\n');
       }
       self.note_backtick_heredoc(&heredoc, &body);
+      let span = body_end.filter(|_| heredoc.plain).and_then(|end| {
+        body_span::sure_span(body_start..end, &heredoc.delimiter, heredoc.expands, &body)
+      });
       let nested = if self.bodies == Bodies::Script && heredoc.runs_script {
         let mut script = self.nested(&body, body_line);
         script.read_list(None)?;
@@ -771,6 +802,7 @@ impl Reader {
       if let Some((_, command)) = self.done.iter_mut().rev().find(|(id, _)| *id == heredoc.owner) {
         command.heredoc_expansions |= heredoc.expands && has_unescaped_expansion(&body);
         command.stdin = Some(body);
+        command.heredoc_body = span;
       }
       if let Some(nested) = nested {
         self.absorb(nested);
@@ -873,34 +905,6 @@ fn case_header(words: &[String]) -> bool {
 
 fn open(word: &mut Option<String>) -> &mut String {
   word.get_or_insert_with(String::new)
-}
-
-/// Whether `character` starts a shell expansion before `next`.
-fn expansion_starts(character: char, next: Option<char>) -> bool {
-  match character {
-    '`' => true,
-    '$' => next.is_some_and(|next| {
-      next == '('
-        || next == '{'
-        || next == '_'
-        || next.is_ascii_alphanumeric()
-        || matches!(next, '@' | '*' | '#' | '?' | '-' | '$' | '!')
-    }),
-    _ => false,
-  }
-}
-
-/// Whether `text` contains an unescaped parameter, command or backtick expansion.
-fn has_unescaped_expansion(text: &str) -> bool {
-  let mut characters = text.chars().peekable();
-  while let Some(character) = characters.next() {
-    if character == '\\' {
-      characters.next();
-    } else if expansion_starts(character, characters.peek().copied()) {
-      return true;
-    }
-  }
-  false
 }
 
 fn push(word: &mut Option<String>, character: char) {

@@ -285,6 +285,7 @@ impl Guard {
         redirects: entry.command.redirects.clone(),
         stdin: entry.command.stdin.clone(),
         heredoc_expansions: entry.command.heredoc_expansions,
+        heredoc_body: entry.command.heredoc_body.clone(),
         scope: entry.command.scope.clone(),
         piped: entry.command.piped,
         line: entry.command.line,

@@ -76,6 +76,7 @@ fn check_command(command: &Command) -> Result<Option<String>, String> {
       redirects: Vec::new(),
       stdin: command.stdin.clone(),
       heredoc_expansions: command.heredoc_expansions,
+      heredoc_body: command.heredoc_body.clone(),
       scope: command.scope.clone(),
       piped: command.piped,
       line: command.line,

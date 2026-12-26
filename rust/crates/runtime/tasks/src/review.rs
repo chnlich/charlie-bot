@@ -207,12 +207,18 @@ fn other_model_reviewer(
     .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
     .and_then(model_key);
   let Some(author_model) = author_model else { return Ok(None) };
+  // Model diversity is a preference. Only the usual selection can exhaust the primary members.
+  let mut excluded = tried_backends.to_vec();
+  for id in target.ids() {
+    if let Some(pool) = cfg.backends.pool(id) {
+      excluded.extend(pool.fallback.iter().map(|member| member.backend.clone()));
+    }
+  }
   if earlier_review_models.is_empty() {
     if !target.ids().iter().any(|id| cfg.backends.pool(id).is_some()) {
       return Ok(None);
     }
     let family = review_family(author_model);
-    let mut excluded = tried_backends.to_vec();
     excluded.extend(target.members(cfg).into_iter().filter(|member| {
       member == worker_backend
         || cfg
@@ -225,13 +231,6 @@ fn other_model_reviewer(
   let mut used_models =
     earlier_review_models.iter().filter_map(|model| model_key(model)).collect::<HashSet<_>>();
   used_models.insert(author_model);
-  // Model diversity is a preference. Only the usual selection can exhaust the primary members.
-  let mut excluded = tried_backends.to_vec();
-  for id in target.ids() {
-    if let Some(pool) = cfg.backends.pool(id) {
-      excluded.extend(pool.fallback.iter().map(|member| member.backend.clone()));
-    }
-  }
   excluded.extend(target.members(cfg).into_iter().filter(|member| {
     cfg
       .get_backend_option(member)
@@ -621,6 +620,10 @@ mod tests {
     assert!(matches!(first, ReviewerBackendDecision::Selected((id, _, _)) if id == "b"));
     let fallback = review_decision::<100>(config.into(), "a", &[], &[])?;
     assert!(matches!(fallback, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
+    // A cross-family pool fallback member waits until the primary members are exhausted.
+    let primary_first = config.replace("[a, c, b]}", "[a, c], fallback: [b]}");
+    let kept = review_decision::<0>(primary_first, "a", &[], &[])?;
+    assert!(matches!(kept, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
     Ok(())
   }
 

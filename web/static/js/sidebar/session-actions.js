@@ -126,7 +126,7 @@ function subtreeNameLookup(body) {
 
 function unfinishedGroupHtml(label, items, headingClass) {
   let html = `<h3 class="mb-1 mt-2.5 text-xs font-semibold ${headingClass}">${label} (${items.length})</h3>`
-    + '<ul class="list-disc space-y-1 pl-4 text-slate-200">';
+    + '<ul class="list-disc space-y-1 pl-4 break-words text-slate-200">';
   for (const item of items) {
     const owner = item.owner
       ? ` <span class="text-slate-400">· child session: ${escapeHtml(item.owner)}</span>` : '';

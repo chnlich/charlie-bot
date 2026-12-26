@@ -41,6 +41,9 @@ review record shows no read of a screenshot the body names; it carries the `View
 message. Each `View:` line follows the contract `charliebot land --help` states, and the squash message comes from
 the pull request's title and body.
 
+Category rule: in every wait of the round that sleeps or repeats a check, one call waits at most 60 seconds, and the
+round calls again until the wait ends. A wait that a kit script holds inside one call keeps that script's own bound.
+
 ## The round's state sources
 
 A round runs on the improve host, which has no CharlieBot server. Its state sources are the launch directory
@@ -187,16 +190,16 @@ again.
 
 ### A side past one tool call
 
-A side can outlast one foreground tool call. Start it through the round-job entry, keep its pid, and wait for it in
-calls that each end before the limit:
+A side can outlast one foreground tool call. Start it through the round-job entry, keep its pid, and repeat
+the wait call until the side ends (Rules every round keeps):
 
     dev/improve/round-job.sh dev/improve/trial-side.sh --serve --seed-home "$IMPROVE_MOCK_HOME" <commit> <server binary> \
       -- <driver command> >"$side_out" 2>&1 &
     echo "$!" >"$side_pid"
 
-    timeout 780 bash -c 'while kill -0 "$(cat "$1")" 2>/dev/null; do sleep 5; done' _ "$side_pid"
+    timeout 60 bash -c 'while kill -0 "$(cat "$1")" 2>/dev/null; do sleep 5; done' _ "$side_pid"
 
-A wait that ends first leaves the side running, and the next call waits again. The side's exit status is in its side
+A wait call that exits 124 leaves the side running, and the next call waits again. The side's exit status is in its side
 record, and its stderr is in `$side_out`. To stop a side, send SIGTERM to its pid — a side started in the background by
 a non-interactive shell ignores SIGINT — and the side forwards it to its trial, records `exit_status=143` and exits
 143 after the trial's cleanup ends — the side waits up to `IMPROVE_TRIAL_STOP_WAIT_SECONDS` (120 s by default) for it
@@ -439,8 +442,12 @@ rebase is required — rebase onto the latest `origin/main` and push the rebased
 as Step 7 describes — and exit 2 means the check could not decide: stop and report the cause it names on stderr,
 never skip the rebase silently. The rebase, or the clean check, proves the topic still applies to today's `main`.
 
-Then wait for the checks of the head: checks a push has not registered yet read as empty, so read them again until
-they appear; a red check whose failure the newest concluded main commit also has is inherited and does not hold the
+Then wait for the checks of the head with this call, repeated while it exits 8 (a check is pending) or prints
+`no checks reported` (the push has registered none yet):
+
+    sleep 60; gh pr checks <n> --repo "$IMPROVE_REPOSITORY"
+
+In its result, a red check whose failure the newest concluded main commit also has is inherited and does not hold the
 merge (when that commit lacks the failure and the head's newer base has pending runs, wait for the base — a failure
 the base's completed run then has is inherited the same way); a red
 check the base does not share takes the fix steps of Step 7 and the fixed head runs the freshness step again; a check
@@ -593,9 +600,9 @@ main run passed, the failure comes from this diff and the inside-diff steps appl
 
 ## Step 8: repair main first when main is red
 
-Main's CI state is the newest run of `ci.yml` on `main`. When it is in progress, wait for it by re-checking in calls
-of 60 seconds or less — the round's guard refuses `gh run watch` and `gh pr checks --watch`, which wait past the
-round's limit and spend the shared REST quota. When it failed, repair `main` before the round continues: a red main
+Main's CI state is the newest run of `ci.yml` on `main`. When it is in progress, wait for it as Rules every round
+keeps states — the round's guard refuses `gh run watch` and `gh pr checks --watch`, which wait past that limit and
+spend the shared REST quota. When it failed, repair `main` before the round continues: a red main
 turns every direction's checks red.
 
 The repair branch is the fixed name `main-repair/current`, shared by all five directions, one repair at a time; the

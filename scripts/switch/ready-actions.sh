@@ -413,6 +413,13 @@ action_voice() {
     -o "$ACT_WORK/body" -w '%{http_code}' "$BASE/api/voice/$session" 2>"$ACT_WORK/curl-error")
   CURL_RC=$?
   API_ERROR=$(<"$ACT_WORK/curl-error")
+  # The server stores the audio before it transcribes, so a failed upload leaves a recording too.
+  dir="$HOME_DIR/sessions/$session/voice"
+  for file in "$dir"/*_"$run_id".*; do
+    [ -e "$file" ] || continue
+    rm -f -- "$file"
+  done
+  rmdir "$dir" 2> /dev/null || true
   [ "$API_STATUS" = 200 ] || {
     timed=
     [ "$CURL_RC" = 28 ] && timed="; the bound passed, $(timeout_words)"
@@ -427,12 +434,6 @@ action_voice() {
     return 1
   }
   log "session=$session transcribed: ${text:0:120}"
-  dir="$HOME_DIR/sessions/$session/voice"
-  for file in "$dir"/*_"$run_id".*; do
-    [ -e "$file" ] || continue
-    rm -f -- "$file"
-  done
-  rmdir "$dir" 2> /dev/null || true
   api_until "$END" GET "/api/voice/recordings?limit=200"
   [ "$API_STATUS" = 200 ] || {
     log "session=$session listing the recordings answered $(answer_words)"

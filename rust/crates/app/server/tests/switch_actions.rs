@@ -9,7 +9,7 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::thread;
 
 use tempfile::Builder;
@@ -47,8 +47,9 @@ fn write_executable(path: &Path, text: &str) {
 }
 
 /// A WebSocket stand-in for the voice provider: answers the setup with setupComplete and sends one final
-/// transcription when the client starts its audio. The listener is bound here so the config names its port.
-fn start_voice_provider() -> u16 {
+/// transcription when the client starts its audio. With `fails` it closes at the setup instead, as a provider outage
+/// does. The listener is bound here so the config names its port.
+fn start_voice_provider(fails: bool) -> u16 {
   let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a voice provider port is free");
   let port = listener.local_addr().expect("the voice provider address").port();
   thread::spawn(move || {
@@ -59,6 +60,11 @@ fn start_voice_provider() -> u16 {
         match socket.read() {
           Ok(Message::Text(text)) => {
             let text = text.as_str();
+            if fails {
+              let _ = socket.close(None);
+              let _ = socket.flush();
+              break;
+            }
             if text.contains("\"setup\"") {
               let _ = socket.send(Message::Text(r#"{"setupComplete":{}}"#.into()));
             } else if text.contains("activityStart") {
@@ -91,9 +97,9 @@ fn config_text(port: u16, voice_port: u16) -> String {
   )
 }
 
-#[test]
-#[ignore = "integration"]
-fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
+/// `ready-actions.sh` with `extra` arguments against a real server on a synthetic home. Returns the home's directory,
+/// which holds the server's log, and the actions' output.
+fn run_actions(voice_fails: bool, extra: &[&str]) -> (tempfile::TempDir, Output) {
   // The cron fire refuses a prompt file inside a checkout that is not at its origin tip, so the whole world sits in
   // the system temp dir, outside every checkout, not in the target dir inside this worktree.
   let root =
@@ -111,7 +117,7 @@ fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
     format!("synthetic_voice:\n  api_key: synthetic\ncharliebot:\n  access_key: {ACCESS_KEY}\n"),
   )
   .expect("the credentials are written");
-  let voice_port = start_voice_provider();
+  let voice_port = start_voice_provider(voice_fails);
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
   let log = root.path().join("server.log");
@@ -148,11 +154,36 @@ fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
       "--work",
       work.to_str().expect("the work path is UTF-8"),
     ])
+    .args(extra)
     .env("LIVE_SHOT_CHROME", &chrome)
     .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()))
     .output()
     .expect("the ready actions run");
 
+  drop(server);
+  (root, output)
+}
+
+/// The `voice/` directories the home's sessions keep: each one is an entry in the recordings list.
+fn voice_dirs(home: &Path) -> Vec<String> {
+  fs::read_dir(home.join("sessions"))
+    .map(|entries| {
+      entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("voice"))
+        .filter(|path| path.exists())
+        .map(|path| path.display().to_string())
+        .collect()
+    })
+    .unwrap_or_default()
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
+  let (root, output) = run_actions(false, &[]);
+  let home = root.path().join("home");
+  let log = root.path().join("server.log");
   let stdout = String::from_utf8_lossy(&output.stdout);
   let stderr = String::from_utf8_lossy(&output.stderr);
   // The actions' own verdict lines, for the run's log and for the evidence of a passing check.
@@ -178,16 +209,7 @@ fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
   assert!(stdout.contains(&format!("assistant answer: {ANSWER}")), "{stdout}");
   assert!(stdout.contains(TRANSCRIPT), "{stdout}");
   // The voice action left no entry in the recordings list: no session keeps a voice directory.
-  let voice_dirs: Vec<String> = fs::read_dir(home.join("sessions"))
-    .map(|entries| {
-      entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join("voice"))
-        .filter(|path| path.exists())
-        .map(|path| path.display().to_string())
-        .collect()
-    })
-    .unwrap_or_default();
+  let voice_dirs = voice_dirs(&home);
   assert!(voice_dirs.is_empty(), "the voice action left recordings: {voice_dirs:?}");
   // The scheduled task and its prompt file are gone, and no switch-check task file remains.
   let cron_dir = home.join("config.d/cron.d");
@@ -204,10 +226,21 @@ fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
 }
 
 #[test]
+#[ignore = "integration"]
+fn a_failed_voice_action_leaves_no_recording() {
+  let (root, output) = run_actions(true, &["--only", "voice"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert_eq!(output.status.code(), Some(1), "{stdout}");
+  assert!(stdout.contains("action=voice verdict=fail"), "{stdout}");
+  let voice_dirs = voice_dirs(&root.path().join("home"));
+  assert!(voice_dirs.is_empty(), "the failed voice action left recordings: {voice_dirs:?}");
+}
+
+#[test]
 fn the_stand_in_voice_provider_answers_the_gemini_setup() {
   // The provider itself, without a server: the test holds it to the protocol the voice backend speaks, so a broken
   // stand-in fails here instead of inside the slow server check.
-  let port = start_voice_provider();
+  let port = start_voice_provider(false);
   let (mut socket, _) = tungstenite::connect(format!("ws://127.0.0.1:{port}"))
     .expect("the stand-in accepts a connection");
   socket

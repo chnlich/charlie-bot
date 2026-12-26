@@ -19,7 +19,7 @@
 //! `git worktree prune` or `add` of the same repository runs beside another.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -207,7 +207,7 @@ fn stored_verdict(target: &Target, patch_path: &Path) -> Option<RunResult> {
 fn read_result(path: &Path) -> anyhow::Result<Option<RunResult>> {
   let bytes = match std::fs::read(path) {
     Ok(bytes) => bytes,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
     Err(error) => return Err(error).with_context(|| path.display().to_string()),
   };
   serde_json::from_slice(&bytes).map(Some).with_context(|| path.display().to_string())
@@ -251,7 +251,7 @@ async fn run_once(
   }
   // A result without a verdict from an earlier run would read as this run's.
   match std::fs::remove_file(&result_path) {
-    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() != ErrorKind::NotFound => {
       return Err(error).with_context(|| result_path.display().to_string());
     }
     _ => {}

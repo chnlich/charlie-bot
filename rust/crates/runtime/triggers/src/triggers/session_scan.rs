@@ -9,8 +9,8 @@ use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::parallel_walk;
 use charliebot_services::StartupStop;
-use charliebot_store::layout;
 use charliebot_store::trigger_files::{self, TriggerStatus};
+use charliebot_store::{Store, layout};
 
 use super::model::{SLOW_TRIGGER_RECOVERY_MS, SessionTriggers, TriggerWalk};
 use crate::trigger_index::{TriggerFileIdentity, TriggerIndex, TriggerIndexRow};
@@ -34,7 +34,7 @@ pub(super) fn read_session_triggers(
   sessions_dir: &Path,
   stop: &StartupStop,
   index: &TriggerIndex,
-  store: &charliebot_store::Store,
+  store: &Store,
 ) -> TriggerWalk {
   let none_read = |end| TriggerWalk { sessions: Vec::new(), index_rows: Vec::new(), end };
   let entries = match std::fs::read_dir(sessions_dir) {
@@ -85,7 +85,7 @@ pub(super) fn read_session_triggers(
 pub(super) fn read_one_session_triggers(
   entry: &DirEntry,
   index: &TriggerIndex,
-  store: &charliebot_store::Store,
+  store: &Store,
 ) -> anyhow::Result<Option<SessionTriggers>> {
   if !entry.file_type()?.is_dir() {
     return Ok(None);

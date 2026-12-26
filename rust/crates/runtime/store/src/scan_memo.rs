@@ -4,6 +4,7 @@
 //! A kept scan holds while its file has the same inode, has not shrunk, and still holds the bytes that ended the covered
 //! prefix. Any other file is scanned whole again. The memo keeps at most [`MAX_TOTAL_BYTES`] of matched lines.
 
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use lru::LruCache;
 
 use crate::file_scan::{FileMatches, open_fact_file, scan_bytes};
 use crate::lock::lock;
-use crate::{StoreError, StoreResult};
+use crate::{ChatEvent, StoreError, StoreResult};
 
 /// The switch of the memo.
 const ENABLE_SCAN_MEMO: bool = true;
@@ -25,7 +26,7 @@ const MAX_TOTAL_BYTES: usize = 128 << 20;
 const TAIL_BYTES: usize = 128;
 
 /// The condition a matched event must pass beside its type.
-pub type FactFilter = fn(&crate::ChatEvent) -> bool;
+pub type FactFilter = fn(&ChatEvent) -> bool;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Key {
@@ -74,7 +75,7 @@ impl ScanMemo {
   ) -> StoreResult<FileMatches> {
     let inode = match std::fs::metadata(path) {
       Ok(metadata) => metadata.ino(),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+      Err(error) if error.kind() == ErrorKind::NotFound => {
         return Ok(FileMatches::default());
       }
       Err(error) => return Err::<_, StoreError>(crate::path_error(path, error)),

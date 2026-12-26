@@ -1,5 +1,6 @@
 //! The registered cc-claude option fields.
 
+use charliebot_core::accounts::ACCOUNT_KEY;
 use charliebot_core::backend_types;
 use charliebot_core::config::{CONTEXT_WINDOW_KEY, OptionField, OptionFieldDefault};
 use charliebot_services::option_model::{self, UnknownOptionFieldStyle};
@@ -10,10 +11,6 @@ use crate::shared::options::flag;
 /// The `effort` key of a `backends.options[]` entry: the Claude Code `--effort` level. The Anthropic-compatible
 /// backend launches `claude` too and reads the same field, so both backends import this name.
 pub const EFFORT_KEY: &str = "effort";
-
-/// The `account` key of a `backends.options[]` entry: the one `accounts.claude` login the option runs on. The option
-/// is one account; a pool chooses between accounts by choosing among options.
-pub const ACCOUNT_KEY: &str = "account";
 
 /// The smallest `context_window` an option may declare. Claude Code clamps a window below 100K to 100K with a warning,
 /// so an option below it is refused at config load instead.

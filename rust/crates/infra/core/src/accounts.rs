@@ -43,7 +43,9 @@ pub struct CodexAccount {
   pub config_dir: String,
 }
 
-/// The `account` key of a `codex` option: the label of the `accounts.codex` login the option runs on.
+/// The `account` key of a `backends.options[]` entry: the label of the one login the option runs on, from
+/// `accounts.claude` for a `cc-claude` option and from `accounts.codex` for a `codex` option. The option is one
+/// account; a pool chooses between accounts by choosing among options.
 pub const ACCOUNT_KEY: &str = "account";
 
 /// The label of the default Codex home, which `accounts.codex` cannot reuse.

@@ -11,9 +11,10 @@ use charliebot_core::config::CallClass;
 use charliebot_core::event_types::{
   AGENT_MESSAGE, DISCORD_REPLY, FEISHU_REPLY, INPUT_DELIVERED, INPUT_EVENT_ID,
   OPERATOR_SENDER_ROLE, SENDER_ROLE, SLACK_REPLY, THREAD_PLATFORM_KEYS, USER, WEB_REPLY,
-  WEB_STATUS, is_user_or_summon_message,
+  WEB_STATUS, is_real_user_message, is_user_or_summon_message,
 };
 use charliebot_services::FeatureContext;
+use charliebot_store::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_probe::block_on;
@@ -155,7 +156,7 @@ fn facts(features: &FeatureContext, session_id: &str) -> anyhow::Result<Facts> {
   ];
   let events: Vec<Value> = features
     .store
-    .chat_facts_of_types_sync(session_id, &types)?
+    .chat_facts_matching_sync(session_id, &types, is_reach_fact)?
     .iter()
     .map(|event| event.to_value())
     .collect();
@@ -167,6 +168,16 @@ fn facts(features: &FeatureContext, session_id: &str) -> anyhow::Result<Facts> {
   };
   let untold_item = has_untold_item(&events)?;
   Ok(Facts { pending_message, untold_item, user_messages, events })
+}
+
+/// Every event `facts` uses: of the message types, which also carry tool output, only the user's messages.
+fn is_reach_fact(event: &CompactValue) -> bool {
+  match event.get("type").and_then(CompactValue::as_str) {
+    // Decided on the stored form: a session holds hundreds of megabytes of tool output under this type.
+    Some(USER) => is_real_user_message(event),
+    Some(AGENT_MESSAGE) => is_from_user(&event.to_value()),
+    _ => true,
+  }
 }
 
 /// Whether an item of the latest stored list has had no reply without `digest` since it came onto the list.

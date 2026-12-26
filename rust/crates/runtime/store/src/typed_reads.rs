@@ -9,7 +9,8 @@ use std::sync::Arc;
 use charliebot_core::off_worker::off_worker;
 use memchr::memchr_iter;
 
-use crate::events::{ChatEventHistory, open_fact_file, type_head_verdict};
+use crate::events::ChatEventHistory;
+use crate::file_scan::{open_fact_file, type_head_verdict};
 use crate::lock::lock;
 use crate::ndjson;
 use crate::store::CachedChatEvents;

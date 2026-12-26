@@ -6,7 +6,7 @@
 //! starts inside one without a newline that closes that line.
 
 use crate::event_types::{ChatEvent, FileIdentity};
-use crate::events::open_fact_file;
+use crate::file_scan::open_fact_file;
 use crate::history_version::ChatHistoryVersion;
 use crate::ndjson;
 use crate::{Store, StoreError, StoreResult};

@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, session_cgroup_dir};
 use charliebot_agents::launch_loop;
-use charliebot_agents::model_pool::{self, TurnStart};
+use charliebot_agents::model_pool::{self, ExhaustedTurn, TurnStart};
 use charliebot_core::cgroup::system_cgroup_base_dir;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -241,7 +241,7 @@ impl TaskExecutionAdapter {
     let mut switch_intent: Option<(SessionMetadata, Value)> = None;
     // An Auto set with no selectable member ends the turn here, after the end of this lock. The flag marks a single-model
     // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
-    let mut exhausted_turn: Option<(String, model_pool::ExhaustedTurn, bool)> = None;
+    let mut exhausted_turn: Option<(String, ExhaustedTurn, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
     // manager's after its handoff is assembled. The turn start loads no log and waits for no aggregator build, which
     // feeds the whole live log.

@@ -23,7 +23,7 @@ use charliebot_store::layout;
 use charliebot_store::trigger_files;
 use charliebot_user_text_checks::code_and_link_ranges;
 use jiff::civil::Date;
-use jiff::{Span, Timestamp};
+use jiff::{Span, Timestamp, Zoned};
 use regex::{Captures, Regex};
 
 /// `2027-01-09` and `2027-1-9`: a four-digit year and one- or two-digit month and day, hyphen-joined.
@@ -84,7 +84,7 @@ pub fn hint(home: &Path, session_id: &str, text: &str) -> Option<String> {
   hint_on(home, session_id, text, now)
 }
 
-fn hint_on(home: &Path, session_id: &str, text: &str, now: jiff::Zoned) -> Option<String> {
+fn hint_on(home: &Path, session_id: &str, text: &str, now: Zoned) -> Option<String> {
   let date = future_date(text, now.date())?;
   if covered(home, session_id) {
     return None;

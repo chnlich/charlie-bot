@@ -1,5 +1,6 @@
 //! Chat message, chat cancel, retry, and run cancel routes.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -505,7 +506,7 @@ async fn run_delegation(
   // git and filesystem reads, so they run off the async workers.
   let source_check = delegate_sources::check_off_runtime(
     task_spec.goal.clone(),
-    request.repo_path.clone().map(std::path::PathBuf::from).zip(request.base_branch.clone()),
+    request.repo_path.clone().map(PathBuf::from).zip(request.base_branch.clone()),
     vec![cfg.charliebot_home.clone()],
     cfg.paths.workspace_dirs.clone(),
     request.repo_path.is_none() && request.task_type == TaskType::Implement,

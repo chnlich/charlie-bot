@@ -2,7 +2,7 @@
 //! request ran.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::master_state::{LiveConversation, RequestIdentity};
 
@@ -39,7 +39,7 @@ impl SessionConversations {
     self.records().last_requests.insert(session_id.to_string(), identity);
   }
 
-  fn records(&self) -> std::sync::MutexGuard<'_, Records> {
+  fn records(&self) -> MutexGuard<'_, Records> {
     self.0.lock().expect("the session conversations mutex is not poisoned")
   }
 }

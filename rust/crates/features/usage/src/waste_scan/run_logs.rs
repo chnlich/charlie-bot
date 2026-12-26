@@ -24,6 +24,7 @@ use regex::Regex;
 use serde_json::Value;
 use zstd::stream::read::Decoder;
 
+use super::scheduled::Kind;
 use super::shell_code::executed_code;
 use super::types::{CostParts, RunMeta, price_parts};
 
@@ -90,7 +91,7 @@ pub(crate) struct RunLogSummary {
   pub launch_prompt_chars: Option<usize>,
   pub prompt_snapshot_chars: Option<f64>,
   pub user_wake: bool,
-  pub schedule: Option<super::scheduled::Kind>,
+  pub schedule: Option<Kind>,
 }
 
 pub(crate) fn scan_runs(runs: &[&RunMeta]) -> anyhow::Result<Vec<RunLogSummary>> {
@@ -185,8 +186,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
   let launch =
     launch_prompt.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()).unwrap_or_default();
   let user_wake = user_wake_regex().is_match(launch);
-  let schedule =
-    only_triggers(launch, run.input_count).then(|| super::scheduled::Kind::from_launch(launch));
+  let schedule = only_triggers(launch, run.input_count).then(|| Kind::from_launch(launch));
   Ok(RunLogSummary {
     run_id: run.id.clone(),
     calls,

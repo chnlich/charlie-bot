@@ -1,11 +1,13 @@
 //! Tests for the renderer close. The hook they set runs once, between the scan of a profile's renderer processes and
 //! the kill of their matches.
 
+use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tracing::field::{Field, Visit};
-use tracing::span;
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
 
 use super::after_scan_hook::set_test_after_scan;
 use super::tests::read_record;
@@ -62,27 +64,27 @@ impl Visit for SkipFields {
     }
   }
 
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     if field.name() == "message" {
       self.skipped = format!("{value:?}") == "headless_renderer_kill_skipped_profile_unnamed";
     }
   }
 }
 
-impl tracing::Subscriber for SkipLog {
-  fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+impl Subscriber for SkipLog {
+  fn enabled(&self, _: &Metadata<'_>) -> bool {
     true
   }
 
-  fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
-    span::Id::from_u64(1)
+  fn new_span(&self, _: &Attributes<'_>) -> Id {
+    Id::from_u64(1)
   }
 
-  fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+  fn record(&self, _: &Id, _: &Record<'_>) {}
 
-  fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+  fn record_follows_from(&self, _: &Id, _: &Id) {}
 
-  fn event(&self, event: &tracing::Event<'_>) {
+  fn event(&self, event: &Event<'_>) {
     let mut fields = SkipFields::default();
     event.record(&mut fields);
     if fields.skipped && fields.pid == Some(u64::from(self.pid)) {
@@ -90,9 +92,9 @@ impl tracing::Subscriber for SkipLog {
     }
   }
 
-  fn enter(&self, _: &span::Id) {}
+  fn enter(&self, _: &Id) {}
 
-  fn exit(&self, _: &span::Id) {}
+  fn exit(&self, _: &Id) {}
 }
 
 #[test]

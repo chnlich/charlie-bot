@@ -14,7 +14,9 @@ use axum::extract::{Query, State};
 use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use charliebot_agents::test_scripted::{ScriptRecord, TOOL_LESS_TYPE, register_scripted_types};
+use charliebot_agents::test_scripted::{
+  Responder, ScriptRecord, ScriptedCall, TOOL_LESS_TYPE, register_scripted_types,
+};
 use charliebot_core::event_types::{
   AUTO_REPLY_HELD, AUTO_REPLY_SEEN, AUTO_REPLY_SKIPPED, DRAFT_FAILED, DRAFT_REGISTERED, DRAFT_SENT,
 };
@@ -27,6 +29,7 @@ use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
 use charliebot_tasks::prompts::SLACK_AUTO_REPLY_WRITE;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
+use futures_util::FutureExt;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -44,7 +47,7 @@ use super::super::tests::{
 };
 use super::super::ts::SlackTs;
 use super::context::Run;
-use super::log::{Key, Log, Outcome, Record};
+use super::log::{Key, Log, Outcome, Record, SkippedRow};
 use charliebot_core::auto_reply_row::RowReason;
 use charliebot_services::AutoReplyStatus;
 
@@ -374,7 +377,7 @@ impl Harness {
   }
 
   async fn start_responding(
-    respond: Arc<charliebot_agents::test_scripted::Responder>,
+    respond: Arc<Responder>,
     places: Option<&[&str]>,
     bound: bool,
     slack: Slack,
@@ -2693,7 +2696,7 @@ async fn a_message_needing_no_reply_gets_no_interim() {
 async fn a_failed_classifier_leaves_no_post_or_record_and_the_next_run_answers() {
   let first = AtomicBool::new(true);
   let answer = responder(Script::answering(true));
-  let respond = Arc::new(move |call: &charliebot_agents::test_scripted::ScriptedCall| {
+  let respond = Arc::new(move |call: &ScriptedCall| {
     if first.swap(false, Ordering::SeqCst) {
       anyhow::bail!("classifier unavailable");
     }
@@ -2729,13 +2732,12 @@ async fn reaching_an_hour_during_classification_stops_the_interim() {
   let slack = Slack::with_asks(vec![mention(2101)]);
   let first = AtomicBool::new(true);
   let answer = responder(Script::answering(true));
-  let respond = Arc::new(move |call: &charliebot_agents::test_scripted::ScriptedCall| {
+  let respond = Arc::new(move |call: &ScriptedCall| {
     if first.swap(false, Ordering::SeqCst) {
       // Advance between Slack reads so their own deadlines stay intact. The clock moves before
       // advance yields. The fixture starts at 2100 whole seconds because its ts ends in .000100.
       tokio::time::pause();
-      let _ =
-        futures_util::FutureExt::now_or_never(tokio::time::advance(Duration::from_secs(1500)));
+      let _ = FutureExt::now_or_never(tokio::time::advance(Duration::from_secs(1500)));
       tokio::time::resume();
     }
     answer(call)
@@ -2777,7 +2779,7 @@ async fn write_row(harness: &Harness, ts: &str, covered: &str) -> Key {
   log::write_skipped(
     &harness.features,
     &harness.slack.session,
-    log::SkippedRow {
+    SkippedRow {
       channel: PUBLIC_CHANNEL,
       ts: ts.parse().expect("the ts parses"),
       asker: COLLEAGUE,

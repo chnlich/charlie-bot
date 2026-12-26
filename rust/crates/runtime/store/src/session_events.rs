@@ -72,10 +72,11 @@ impl Store {
     Ok(self.epoch(session_id))
   }
 
-  /// Load the session's live events into the event cache before a caller takes the control lock. With a cold cache,
-  /// the node-state read under that lock parses the archive checkpoint again on every send.
-  pub async fn prime_event_cache(&self, session_id: &str) -> StoreResult<()> {
-    let _ = self.load_chat_events_shared_async(session_id).await?;
+  /// Fold the session's node state before a caller takes the control lock, so the same read under the lock answers from
+  /// the memo while the log is unchanged. A session with a cold event cache folds its fact checkpoint, or scans its log
+  /// without parsing chat content, and the cache stays cold: a send must not wait for a parse of the whole log.
+  pub fn warm_node_state(&self, session_id: &str) -> StoreResult<()> {
+    let _ = self.node_state(session_id)?;
     Ok(())
   }
 

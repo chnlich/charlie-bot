@@ -202,8 +202,8 @@ impl Dispatcher {
 
     let closed_items = page_answer::check(&self.features, session_id, event_type, content).await;
 
-    // The event cache loads before the lock. Under the lock, a cold cache sends the node-state read to the checkpoint.
-    self.store.prime_event_cache(session_id).await?;
+    // The node state folds before the lock and loads no log, so the reads under the lock answer from the memo.
+    self.store.warm_node_state(session_id)?;
     lap("load");
     let live_epoch = self.store.live_aggregator_epoch(session_id);
     crate::session_archive::checkpoint(

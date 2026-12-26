@@ -76,7 +76,9 @@ fn add_session(server: &Server, session_id: &str, status: Option<Value>) {
     meta.to_json_string(&server.features.hooks.metadata_slots(), true),
   )
   .expect("the metadata writes");
-  fs::write(directory.join("data").join("chat_events.jsonl"), "").expect("the log writes");
+  // A call for an existing session replaces its status and keeps its log, as a status post does.
+  let log = directory.join("data").join("chat_events.jsonl");
+  fs::OpenOptions::new().append(true).create(true).open(log).expect("the log exists");
   server.store().invalidate_cache(session_id);
 }
 

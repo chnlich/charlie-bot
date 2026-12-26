@@ -243,10 +243,10 @@ impl TaskExecutionAdapter {
     // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
     let mut exhausted_turn: Option<(String, model_pool::ExhaustedTurn, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
-    // manager's after its handoff is assembled. The turn start loads the log before the lock and waits for no aggregator
-    // build, which feeds the whole live log.
-    let live_epoch =
-      live_append::prime_without_cold_build(&self.features.store, session_id).await?;
+    // manager's after its handoff is assembled. The turn start loads no log and waits for no aggregator build, which
+    // feeds the whole live log.
+    let live_epoch = self.features.store.live_aggregator_epoch(session_id);
+    self.features.store.warm_node_state(session_id)?;
     // A new worker run may continue a review, which the parent's reports decide. They are read before the lock.
     let parent_reports = match launch_run_id {
       None => self.read_parent_reports_before_lock(session_id).await?,

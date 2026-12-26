@@ -10,11 +10,6 @@ fn main() {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
   match args.first().and_then(|argument| argument.to_str()) {
     Some("config") => config(&args[1..]),
-    // Older releases read the window sizes even when the switch back has no views to capture.
-    Some("screenshots") => match charliebot_cli::commands::screenshots::main(&args[1..]) {
-      Ok(()) => exit(0),
-      Err(failure) => exit_with_failure(&failure.body, failure.code),
-    },
     Some("slack") => slack(&args[1..]),
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}
     _ => {

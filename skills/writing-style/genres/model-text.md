@@ -1,8 +1,9 @@
 # Text a Model Reads
 
 Rules for text that a model reads: prompts, skills, task specs, memory entries, messages to other agents, and
-`CLAUDE.md` and `AGENTS.md` files. Load this file before you write or revise such text. This file holds the three
-admission checks and the delegation rule for repo rule text, in its section Admission Checks for Repo Rule Text.
+`CLAUDE.md` and `AGENTS.md` files. Load this file before you write or revise such text. This file holds the four
+admission criteria and the delegation rule for repo rule text, in its section Admission Criteria for New Prompts and
+Rules.
 
 A model reads these kinds of text:
 - prompts;
@@ -21,28 +22,35 @@ Write this text at the level of outcomes, boundaries, and contracts so the agent
   CLI assertions).
 - State rules at the category level so one rule covers the whole fault class, and revise or replace an
   existing rule in place when it fails in practice.
-- Name things with plain words and the established terms of the domain.
-  The reader then knows each name without a definition.
+- Use commas, colons, parentheses, or sentence restructuring for clauses, keeping prose free of dashes.
+- Name things with plain words and the established terms of the domain, so the reader knows each name
+  directly.
 - Give each concept one name, and use that name every time.
 - Before you name a new concept, find the name that the existing text uses.
-- Name a rejected alternative only on pages for the user.
-- When you remove a rejected alternative, keep its fact: name the exact target or condition.
-- Show only the practice itself in examples. Contrasting examples belong to pages for the user.
-- A statement of current system state describes what the system does. It states an absent
-  feature by what serves in its place.
+- Place rejected alternatives and contrasting examples on pages for the user alone; keep model-read rules
+  and examples focused on the practice itself.
+- When you replace a rejected alternative, keep its fact by naming the exact target or condition.
+- Describe current system state by what the system does, stating an absent feature by what serves in its
+  place.
 
-## Admission Checks for Repo Rule Text
+## Admission Criteria for New Prompts and Rules
 
 Delegate each change to repo rule text in `prompts/` or `skills/` of the charlie-bot checkout as
-`charliebot delegate --task-type implement`, and include these three checks in its Reviewer Checklist:
+`charliebot delegate --task-type implement`. Every new or revised prompt or rule meets four conditions before
+landing, and its Reviewer Checklist carries all four:
 
-1. Outcome and boundary: each rule states, as what to do, a target outcome, safety boundary, or
-   external contract, and leaves execution steps, command pipelines, slot layouts, and phrasing
-   templates to the agent.
-2. Category and in-place revision: each rule states a category-level invariant and revises or
-   replaces existing rules in place.
-3. Harness enforcement: deterministic checks live in code or CLI assertions, and the prompt states
-   only the contract.
+1. Real recurring need: name the recurring failure or user boundary that a capable model misses without
+   this text.
+2. Merge or replace in place: state a category-level invariant, fold into or replace an existing rule in
+   place so total rule load stays bounded, and list every other file still stating the old rule so every copy
+   updates together.
+3. Narrowest surface and positive form: place the rule once at the command refusal, owning skill, or owning
+   repository doc that meets the case (reserving shared prompts for rules every run needs), state the target
+   outcome, safety boundary, or external contract as what to do (leaving execution steps, command pipelines,
+   slot layouts, and phrasing templates to the agent), and keep deterministic checks in code or CLI
+   assertions.
+4. Cross-family trimming review: when another model family is configured, have a reviewer from a different
+   model family confirm that a capable model would miss the requirement if the new lines were removed.
 
 Host rule files under `$CHARLIEBOT_HOME` follow Direct Work in `prompts/master.md`: a small edit goes in directly, and
 a larger one goes to a repo-less worker.

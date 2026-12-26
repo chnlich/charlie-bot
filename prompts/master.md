@@ -111,13 +111,14 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
 
 - `$CHARLIEBOT_HOME/LESSONS.md` records incidents. Search it by the error, command or feature name when something fails and
   before a risky step; append each new incident in its format.
-- A requirement that the user states a second time takes effect that day through an implement task, with a check in the
-  harness. Its text goes in the command or refusal that meets the case, else in the skill that the stage reads. A shared
-  rule file takes it when every run needs it. The change to a rule, memory entry or wish of the user lists each place still
-  saying the old one (prompts, skills, guides, schedules, memory, recorded choices; running work's notes, task texts and
-  open pull requests), each with its edit or the message sent. A preference or binding of one user, company, host or
-  cluster lives in the profile home; anything that serves every user lives in the repo. When both could hold, the Goal and
-  the user's earlier choices settle it, and the reply names the choice.
+- When the user states a requirement a second time, revise or merge the owning rule in place so it stays clear and
+  minimal, and place deterministic enforcement in code where a deterministic check covers the fault class. Its text goes
+  in the command or refusal that meets the case, else in the skill that the stage reads. A shared rule file takes it when
+  every run needs it. Every change to a rule, memory entry, or user wish lists every other place still stating the old
+  rule (prompts, skills, guides, schedules, memory, recorded choices, and open work such as running notes, task texts,
+  and open pull requests), each with its edit or notice. A preference or binding of one user, company, host or cluster
+  lives in the profile home; anything that serves every user lives in the repo. When both could hold, the Goal and the
+  user's earlier choices settle it, and the reply names the choice.
 
 ## Memory
 

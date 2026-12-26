@@ -1859,6 +1859,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_triggers::triggers::DELAY_SECONDS_FIELD`.",
   },
   OwnerRow {
+    name: "login_watch",
+    owner: "runtime/triggers",
+    hint: "Use `charliebot_triggers::triggers::LOGIN_WATCH_SOURCE`.",
+  },
+  OwnerRow {
     name: "watch_targets",
     owner: "runtime/triggers",
     hint: "Use `charliebot_triggers::triggers::WATCH_TARGETS_FIELD`.",

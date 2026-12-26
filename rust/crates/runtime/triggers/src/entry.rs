@@ -19,7 +19,7 @@ pub fn register(hooks: &mut RuntimeHooks, manager: &Late<TriggerManager>) -> Res
   let router_manager = manager.clone();
   hooks
     .router_patterns(move |_| triggers::routes(&router_manager.get()), triggers::ROUTE_PATTERNS)?;
-  hooks.derived_waiting_items("login_watch", login_watch::derived_waiting_rows)?;
+  hooks.derived_waiting_items(triggers::LOGIN_WATCH_SOURCE, login_watch::derived_waiting_rows)?;
   let step_manager = manager.clone();
   hooks.trigger_step(
     "triggers",

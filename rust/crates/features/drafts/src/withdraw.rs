@@ -39,9 +39,8 @@ pub async fn withdraw_draft(
       });
       features
         .store
-        .persist_and_broadcast(session_id, event)
+        .persist_unreturned(session_id, event)
         .await
-        .map(|_| ())
         .map_err(|error| DraftError::Internal(error.to_string()))
     }
   }

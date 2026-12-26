@@ -34,7 +34,7 @@ impl Store {
     mut event: Value,
   ) -> StoreResult<ChatEvent> {
     let (event, ticket) = self
-      .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
+      .append_chat_event_checked(session_id, &mut event, true, |_| Ok(true))?
       .expect("an unguarded append always writes");
     self.wait_append_sync(ticket)?;
     Ok(event)
@@ -63,7 +63,7 @@ impl Store {
   ) -> StoreResult<ChatEvent> {
     self.require_control_guard(guard)?;
     let (event, _) = self
-      .append_chat_event_checked(session_id, &mut event, |_| Ok(true))?
+      .append_chat_event_checked(session_id, &mut event, true, |_| Ok(true))?
       .expect("an unguarded append always writes");
     Ok(event)
   }
@@ -77,7 +77,7 @@ impl Store {
     expected: &ChatHistoryVersion,
   ) -> StoreResult<Option<ChatEvent>> {
     let Some((event, ticket)) =
-      self.append_chat_event_checked(session_id, &mut event, |store| {
+      self.append_chat_event_checked(session_id, &mut event, true, |store| {
         Ok(store.chat_history_version_sync(session_id)? == *expected)
       })?
     else {
@@ -100,7 +100,7 @@ impl Store {
     F: FnMut(&ChatEvent) -> bool,
   {
     let Some((event, ticket)) =
-      self.append_chat_event_checked(session_id, &mut event, |store| {
+      self.append_chat_event_checked(session_id, &mut event, true, |store| {
         let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
         Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
       })?
@@ -124,7 +124,7 @@ impl Store {
     F: FnMut(&ChatEvent) -> bool,
   {
     self.require_control_guard(guard)?;
-    let appended = self.append_chat_event_checked(session_id, &mut event, |store| {
+    let appended = self.append_chat_event_checked(session_id, &mut event, true, |store| {
       let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
       Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
     })?;
@@ -132,7 +132,7 @@ impl Store {
   }
 
   /// Wait for a deferred append's data sync off the async workers, as the write's own sync used to run.
-  fn wait_append_sync(&self, ticket: SyncTicket) -> StoreResult<()> {
+  pub(crate) fn wait_append_sync(&self, ticket: SyncTicket) -> StoreResult<()> {
     if DEFER_SYNC.try_with(|()| ()).is_ok() {
       return Ok(());
     }
@@ -140,11 +140,13 @@ impl Store {
   }
 
   /// Append under the session's event-cache lock, after `admit` approves the history under that same lock. The line's
-  /// data sync defers to the returned [`SyncTicket`]; the caller owns its wait.
-  fn append_chat_event_checked(
+  /// data sync defers to the returned [`SyncTicket`]; the caller owns its wait. With `stamp_index` off, an append with no
+  /// cached events leaves the returned event without its index and reads no log.
+  pub(crate) fn append_chat_event_checked(
     &self,
     session_id: &str,
     event: &mut Value,
+    stamp_index: bool,
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
     off_worker(|| -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
@@ -197,7 +199,7 @@ impl Store {
       if let Some(events) = cached_events {
         self.cached_events_changed(session_id, events);
       }
-      if cached_events.is_none() {
+      if cached_events.is_none() && stamp_index {
         // No warm cache named the line's index. The count read runs under the cache lock that serializes this
         // session's appends, so the total still names this append's line.
         let offset = self.read_archive_offset(session_id)?;

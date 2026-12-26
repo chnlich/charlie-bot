@@ -2,6 +2,7 @@
 //!
 //! A line whose first bytes prove another type is skipped unparsed, and nothing read here enters the event cache, so
 //! the log's other events cost no parse and no memory. An event list that is already cached is filtered instead.
+//! A read of archived and live events takes them from the fact checkpoint when it can ([`crate::checkpoint_typed`]).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,8 +47,15 @@ impl Store {
     let started = Instant::now();
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
-    let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
     let offset = self.read_archive_offset(session_id)?;
+    if let Some(history) =
+      off_worker(|| self.typed_history_from_checkpoint(session_id, cache.as_ref(), offset, types))?
+    {
+      drop(cache);
+      self.log_slow_typed_read(session_id, types, started)?;
+      return Ok(history);
+    }
+    let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
     // The archive scan below needs no lock, as in [`Store::load_all_facts_view_sync`].
     drop(cache);
     let mut remaining = offset;
@@ -121,7 +129,7 @@ impl Store {
   }
 }
 
-fn has_type(event: &ChatEvent, types: &[&str]) -> bool {
+pub(crate) fn has_type(event: &ChatEvent, types: &[&str]) -> bool {
   event.get("type").and_then(CompactValue::as_str).is_some_and(|kind| types.contains(&kind))
 }
 
@@ -134,7 +142,16 @@ fn scan_typed(
   events: &mut Vec<SharedChatEvent>,
 ) -> StoreResult<usize> {
   let Some(map) = open_fact_file(path)? else { return Ok(0) };
-  let bytes: &[u8] = &map;
+  Ok(scan_typed_lines(&map, types, limit, events).0)
+}
+
+/// [`scan_typed`] over `bytes`: the lines it visited, and the offset where the first line it did not visit begins.
+pub(crate) fn scan_typed_lines(
+  bytes: &[u8],
+  types: &[&str],
+  limit: usize,
+  events: &mut Vec<SharedChatEvent>,
+) -> (usize, usize) {
   let ends = memchr_iter(b'\n', bytes).chain([bytes.len()]);
   let mut start = 0;
   let mut lines = 0;
@@ -157,7 +174,7 @@ fn scan_typed(
       events.push(Arc::new(event));
     }
   }
-  Ok(lines)
+  (lines, start.min(bytes.len()))
 }
 
 #[cfg(test)]

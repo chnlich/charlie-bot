@@ -54,7 +54,7 @@ use crate::task_tree_state::{
 use crate::{Store, StoreError, StoreResult};
 
 /// The event types that carry chat content: the facts fold reads only their `id` and `type`.
-const CHAT_CONTENT_TYPES: [&str; 8] = [
+pub(crate) const CHAT_CONTENT_TYPES: [&str; 8] = [
   event_types::ASSISTANT,
   event_types::SYSTEM,
   event_types::RESULT,

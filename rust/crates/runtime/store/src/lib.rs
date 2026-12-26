@@ -16,6 +16,7 @@ mod checkpoint_extend;
 pub mod checkpoint_refresh;
 #[cfg(test)]
 mod checkpoint_refresh_tests;
+mod checkpoint_typed;
 pub mod checkpoint_versions;
 #[cfg(test)]
 mod checkpoint_versions_tests;
@@ -157,6 +158,7 @@ mod unbuilt_checkpoint_log;
 mod undelivered;
 #[cfg(test)]
 mod undelivered_tests;
+mod unindexed_append;
 mod unsettled_runs;
 pub mod v1_session_conversion;
 pub mod v1_sessions;

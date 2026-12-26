@@ -10,7 +10,6 @@
 //! grant and the landing target do.
 
 use std::path::Path;
-use std::process::Stdio;
 
 use charliebot_core::git::{
   GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, REMOTE_NAME, command_in, heads_ref,
@@ -18,7 +17,6 @@ use charliebot_core::git::{
 };
 use charliebot_store::Store;
 use charliebot_store::metadata::{TaskSpec, TaskType};
-use tokio::process::Command;
 use tokio::runtime::Builder;
 
 use crate::delivery_mode::{self, Delivery};
@@ -134,16 +132,17 @@ async fn on_origin(repo: &Path, reference: &str) -> Result<bool, Unpushable> {
       repo.display()
     ))
   };
-  let mut command = Command::from(command_in(repo));
+  let mut command = command_in(repo);
   command
     .args(["ls-remote", "--exit-code", "--refs", REMOTE_NAME, reference])
-    .env(GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)
-    .stdin(Stdio::null())
-    .kill_on_drop(true);
-  let output = tokio::time::timeout(git::subprocess_git_remote_attempt_timeout(), command.output())
-    .await
-    .map_err(|_| failed("git ls-remote timed out".to_string()))?
-    .map_err(|error| failed(error.to_string()))?;
+    .env(GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF);
+  let output = charliebot_core::git::command_output_in_own_group_within(
+    command,
+    git::subprocess_git_remote_attempt_timeout(),
+  )
+  .await
+  .map_err(|error| failed(error.to_string()))?
+  .ok_or_else(|| failed("git ls-remote timed out".to_string()))?;
   match output.status.code() {
     // The pattern matches a ref's tail, so the listed name must be the reference itself.
     Some(0) => Ok(

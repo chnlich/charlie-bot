@@ -637,6 +637,14 @@ pub enum SideRefusal {
   CacheExpired,
 }
 
+/// The newest model request of a conversation, as the backend's own files prove it.
+pub struct RecordedRequest {
+  /// The login the request ran on.
+  pub account_label: String,
+  pub model: String,
+  pub at: UtcDateTime,
+}
+
 /// The process of one side question. The question goes to its stdin.
 pub struct SideCommand {
   pub argv: Vec<String>,
@@ -669,6 +677,16 @@ pub trait SideFork: Send + Sync {
   ) -> anyhow::Result<Result<SideCommand, SideRefusal>>;
   /// The login `option` pins its conversations to, or `None` when it runs on whichever login holds them.
   fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>>;
+  /// The newest model request of the conversation `native_id` that `option` runs, read from disk. `None` when the
+  /// files cannot prove its login or its model.
+  fn recorded_request(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    native_id: &str,
+  ) -> anyhow::Result<Option<RecordedRequest>>;
+  /// Whether a prompt cache whose last request ran at `last_request_at` has expired.
+  fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool;
   /// The answer in the finished process's stdout.
   fn answer(&self, stdout: &str, model: &str) -> anyhow::Result<SideAnswer>;
 }

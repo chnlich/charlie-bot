@@ -34,6 +34,7 @@ use crate::completion::RUN_NOT_RERUN_CLOSING;
 use crate::launch_stop::is_stopped_stdin_write;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::midturn_delivery::FreshTranslate;
+use crate::native_session;
 use crate::refused_turn;
 use crate::run_error;
 use crate::run_support::{
@@ -1230,7 +1231,12 @@ pub(crate) async fn resume_cc(
   let backend_type = option.backend_type.as_str();
   let model = Some(option.model.as_str());
   let tracker = Arc::new(Mutex::new(RunTimingTracker::new(&metadata.id, backend_type, model)));
-  let callback_cc_session_id = Arc::new(Mutex::new(metadata.cc_session_id.clone()));
+  // The run's own log names its conversation. The session metadata holds that id only from the turn's end, and a side
+  // question beside this run needs it now.
+  let own_native_id =
+    native_session::native_session_id(&item.callbacks.features, &raw_path, &option).await?;
+  let callback_cc_session_id =
+    Arc::new(Mutex::new(own_native_id.or_else(|| metadata.cc_session_id.clone())));
   let mut exit_code = -1;
   let mut error_msg = None;
   let features = Arc::clone(&item.callbacks.features);

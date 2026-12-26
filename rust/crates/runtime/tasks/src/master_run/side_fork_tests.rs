@@ -8,6 +8,7 @@ use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_services::backend::{BackendLifecycle, SideForkRequest};
 
 use super::*;
+use crate::master_state::MasterResumeRecord;
 use crate::test_fixtures;
 
 const CC_SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -135,4 +136,52 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
   expected_env.remove(RUN_TOKEN_ENV);
   expected_env.remove(SESSION_CGROUP_ENV);
   assert_eq!(side.env, expected_env);
+}
+
+/// A restarted server follows a turn that may make no event for a long time. A side question beside it needs the
+/// turn's conversation at once, and the session metadata names none until a first turn ends.
+#[tokio::test]
+async fn a_reattached_run_publishes_the_conversation_its_log_names() {
+  let root = tempfile::tempdir().unwrap();
+  let tasks =
+    test_fixtures::claude_tasks(&root.path().join("home"), &test_fixtures::claude_config(None));
+  let features = &tasks.features;
+  let mut meta = test_fixtures::manager_session(
+    features,
+    "reattached_side_question",
+    "fable",
+    None,
+    CC_SESSION_ID,
+  )
+  .await;
+  meta.cc_session_id = None;
+  let raw_log = root.path().join("run/raw.jsonl");
+  std::fs::create_dir_all(raw_log.parent().unwrap()).unwrap();
+  let init = json!({"type": "system", "subtype": "init", "session_id": CC_SESSION_ID});
+  std::fs::write(&raw_log, format!("{init}\n")).unwrap();
+  let mut item = test_fixtures::work_item(&tasks.queue, features, meta.clone());
+  item.backend_option = features.config.get().unwrap().get_backend_option("fable").cloned();
+  item.resume_record = Some(MasterResumeRecord {
+    pid: None,
+    pid_start: None,
+    started_at: UtcDateTime::now(),
+    raw_log,
+    native_session_id: None,
+    user_event_ids: Vec::new(),
+  });
+  let run = test_fixtures::run_record(&meta.id, &item.task_run.run_id, RunKind::ManagerTurn);
+  {
+    let guard = features.store.control_lock().await;
+    features.store.register_run_locked(&guard, &meta.id, run, None).await.unwrap();
+  }
+  // The follow reads the log to its end and stops; the queue ends the turn, so the record stays readable here.
+  item.resume_is_alive = Some(Arc::new(|| false));
+  // The follow starts past the whole log, as after a restart during a silent tool call.
+  let end = std::fs::metadata(&item.resume_record.as_ref().unwrap().raw_log).unwrap().len();
+  std::fs::write(root.path().join("run").join(CURSOR_NAME), end.to_string()).unwrap();
+
+  resume_cc(Arc::clone(&tasks.queue) as Arc<dyn RunTracking>, &mut item).await.unwrap();
+
+  let live = tasks.queue.conversations.live(&meta.id).unwrap();
+  assert_eq!(live.native_id.as_deref(), Some(CC_SESSION_ID));
 }

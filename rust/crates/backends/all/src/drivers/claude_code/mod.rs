@@ -19,6 +19,7 @@ pub mod claude_lifecycle;
 pub mod claude_metadata;
 mod claude_pinned;
 pub mod claude_pool;
+mod claude_recorded_request;
 pub mod claude_relay;
 pub mod claude_side_fork;
 mod claude_streamed_usage;

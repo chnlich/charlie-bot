@@ -264,3 +264,81 @@ fn a_prompt_round_fails_with_the_worker_it_delegated() {
   assert_eq!(rows.len(), 1, "{rows:?}");
   assert_eq!(rows[0].examples, vec!["work".to_string()]);
 }
+
+/// How the worker of one round of the job `improve` ended. A failed one holds its record's exit code and error text.
+#[derive(Clone, Copy)]
+enum Worker {
+  Succeeded,
+  Failed(i32, &'static str),
+}
+
+const SKIPPED: Worker =
+  Worker::Failed(10, "improve launch: capacity-skip: the round was not started");
+const FAILED: Worker = Worker::Failed(1, "host unreachable");
+
+/// The job `improve`, one round an hour from 01:00 on 2026-11-10: a turn that succeeded, then the round's workers.
+fn improve_rounds(rounds: &[&[Worker]]) -> Home {
+  let home = Home::new();
+  let bind = |session: &str, meta: Value| {
+    fs::create_dir_all(home.session(session)).unwrap();
+    fs::write(home.session(session).join("metadata.json"), meta.to_string()).unwrap();
+  };
+  bind("cron", json!({"id": "cron", "task_schedule_slots": {"improve": {}}}));
+  for (round, workers) in rounds.iter().enumerate() {
+    let hour = round + 1;
+    let at = |minute: u32| format!("2026-11-10T{hour:02}:{minute:02}:00+00:00");
+    let trigger = format!("cron:improve:{}", at(0));
+    home.chat("cron", json!({"id": trigger, "type": "scheduled_trigger", "timestamp": at(0)}));
+    home.chat(
+      "cron",
+      json!({"type": "run_finished", "run_id": format!("turn-{hour}"), "outcome": "success",
+        "input_event_ids": [trigger], "timestamp": at(1)}),
+    );
+    for (index, worker) in workers.iter().enumerate() {
+      let leaf = format!("leaf-{hour}-{index}");
+      let run = format!("work-{hour}-{index}");
+      bind(&leaf, json!({"id": leaf, "task_parent_id": "cron", "created_at": at(2)}));
+      let request = format!("cron:improve:{}:leaf", at(2));
+      home.chat(&leaf, json!({"type": "task_created", "request_id": request, "timestamp": at(2)}));
+      let outcome = match *worker {
+        Worker::Succeeded => "success",
+        Worker::Failed(code, error) => {
+          let dir = home.session(&leaf).join("data").join("runs").join(&run);
+          fs::create_dir_all(&dir).unwrap();
+          let record = json!({"id": run, "kind": "work", "exit_code": code, "error": error,
+            "ended_at": at(3)});
+          fs::write(dir.join("metadata.json"), record.to_string()).unwrap();
+          "failed"
+        }
+      };
+      home.chat(
+        &leaf,
+        json!({"type": "run_finished", "run_id": run, "outcome": outcome, "timestamp": at(3)}),
+      );
+    }
+  }
+  home
+}
+
+/// The failure count of each `job` row of the day.
+fn job_counts(rounds: &[&[Worker]]) -> Vec<usize> {
+  let home = improve_rounds(rounds);
+  home.rows(&home.day(), Source::Job).iter().map(|row| row.count).collect()
+}
+
+#[test]
+fn a_round_skipped_for_capacity_neither_adds_to_a_streak_nor_ends_one() {
+  assert!(job_counts(&[&[SKIPPED], &[SKIPPED], &[SKIPPED]]).is_empty());
+  assert_eq!(job_counts(&[&[FAILED], &[SKIPPED], &[FAILED]]), [2]);
+  assert_eq!(job_counts(&[&[Worker::Succeeded], &[SKIPPED], &[FAILED]]), [1]);
+}
+
+#[test]
+fn only_the_marker_with_its_exit_code_on_every_failed_run_skips_a_round() {
+  assert_eq!(job_counts(&[&[Worker::Failed(10, "host unreachable")]]), [1]);
+  assert_eq!(job_counts(&[&[Worker::Failed(1, "the capacity-skip test failed")]]), [1]);
+  let home = improve_rounds(&[&[SKIPPED, FAILED]]);
+  let rows = home.rows(&home.day(), Source::Job);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert!(rows[0].example_error.ends_with("host unreachable"), "{rows:?}");
+}

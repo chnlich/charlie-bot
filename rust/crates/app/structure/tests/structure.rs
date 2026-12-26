@@ -1276,6 +1276,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
   OwnerRow {
+    name: "proc/pressure",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::host_pressure`.",
+  },
+  OwnerRow {
     name: "PreToolUse",
     owner: "infra/core",
     hint: "Use `charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT`.",

@@ -98,11 +98,6 @@ impl AppState {
     self.features.config.get()
   }
 
-  /// The current credentials.
-  pub fn credentials(&self) -> Result<Arc<Credentials>, ConfigError> {
-    self.features.credentials.get()
-  }
-
   /// The configured access key, or `None` when access-key auth is off (`configured_access_key`).
   pub fn access_key(&self) -> Result<Option<String>, ConfigError> {
     Ok(self.features.credentials.get()?.access_key())

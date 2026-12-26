@@ -13,7 +13,8 @@
     #topbar .spacer { flex: 1; }
     #topbar .warn { color: #fbbf24; font-size: 13px; }
     #status { display: flex; align-items: center; justify-content: center; flex: 1; font-size: 15px; color: #94a3b8; }
-    #status.error { color: #fca5a5; }
+    /* A failed load names the whole file, so the line keeps off the screen edges and wraps inside a long name. */
+    #status.error { color: #fca5a5; padding: 0 16px; text-align: center; overflow-wrap: anywhere; }
     /* The empty state: with no trace selected, the page states how to open it in its own panel.
        The panel takes the top of the status area, where the reader's eye starts. */
     #status.empty { align-items: flex-start; padding: 24px; font-size: 14px; line-height: 1.6; color: #cbd5e1; }
@@ -141,6 +142,12 @@
         return await fetchTrace();
       } catch (error) {
         showError(`Error: ${error.message}`);
+        // With no trace to hand over, a click on the new-tab link would only repeat this error. The bar's slot
+        // takes the way out that the empty state offers.
+        const home = document.createElement('a');
+        home.href = '/home';
+        home.textContent = 'Home';
+        openNewTabLink.replaceWith(home);
         return null;
       }
     }

@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use axum::http::StatusCode;
 use charliebot_compat::file_urls;
 use charliebot_core::artifact_genre::Genre;
+use charliebot_html::draft_card::DRAFT_FRAGMENT_PREFIX;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageGenreFn;
 
@@ -30,8 +31,6 @@ const PAGE_TO_MERGE: &str = "Write one waiting page (`charliebot artifact wrap -
   open question once. Before you write it, read the pull request, ticket, folder or job behind each question again, and \
   state on the page when you read it. Drop each question that the new facts or the user's earlier choices settle. Name \
   on the page the pages it replaces. Then store the items with that page as their link.";
-/// The session route that a draft card names: `/?session=<id>#draft-<id>`.
-const DRAFT_FRAGMENT_PREFIX: &str = "draft-";
 /// The page that each refused item needs, named once after the refused items.
 const PAGE_TO_ADD: &str = "Link each item to its own decision page: a waiting page \
   (`artifacts/waiting_<slug>.html`, written with `charliebot artifact wrap --genre waiting`), or the plan, understanding, \

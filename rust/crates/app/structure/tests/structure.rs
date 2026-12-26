@@ -2130,6 +2130,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "draft-",
+    owner: "infra/html",
+    hint: "Use `charliebot_html::draft_card::DRAFT_FRAGMENT_PREFIX`.",
+  },
+  OwnerRow {
     name: "cron:",
     owner: "runtime/store",
     hint: "Build and read a cron fire's ids through `charliebot_store::cron_ids`.",

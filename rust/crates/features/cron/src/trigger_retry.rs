@@ -27,15 +27,12 @@ use time::Duration;
 use crate::config::ScheduledTaskConfig;
 use crate::fire_log;
 use crate::fire_timing::{FireDelay, TickTiming, parse_instant, with_sentence};
-use crate::firing::parse_firing_ref;
 use crate::loader;
 use crate::rounds::{ARCHIVED_BINDING_SKIP, round_task_of};
 use crate::schedule::isoformat_text;
 use crate::task_slots::update_task_slot;
+use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref};
 
-/// The suffix of a retry's input id. The retry of `cron:<task>:<firing>` is `cron:<task>:<firing>:retry`, which keeps
-/// the task's prefix, so the task's skip rules read it as the task's queued input.
-pub(crate) const RETRY_SUFFIX: &str = ":retry";
 /// The key, in a task's entry of `TASK_SCHEDULE_SLOTS`, holding the retry that the task's session has pending, or null.
 const PENDING_RETRY: &str = "pending_retry";
 
@@ -60,16 +57,15 @@ pub(crate) fn on_lost_turn<'a>(
       let Some(input_id) = trigger.get("id").and_then(CompactValue::as_str) else { continue };
       let Some((task, firing)) = parse_firing_ref(input_id) else { continue };
       if firing.ends_with(RETRY_SUFFIX) {
-        record_failure(features, &lost.session_id, &task, &lost.reason).await?;
+        record_failure(features, &lost.session_id, task, &lost.reason).await?;
       } else if let Some(round) =
-        round_started_since(features, &lost.session_id, &task, fired_at(trigger)?)?
+        round_started_since(features, &lost.session_id, task, fired_at(trigger)?)?
       {
-        let skipped_at = task_clock(features, &task)?;
+        let skipped_at = task_clock(features, task)?;
         let reason = duplicate_reason(&round);
-        record_skip(features, &lost.session_id, &task, &firing, &skipped_at, false, &reason)
-          .await?;
+        record_skip(features, &lost.session_id, task, firing, &skipped_at, false, &reason).await?;
       } else {
-        schedule(features, &lost, &task, input_id, trigger).await?;
+        schedule(features, &lost, task, input_id, trigger).await?;
       }
     }
     Ok(())
@@ -196,7 +192,7 @@ fn round_started_since(
 fn retry_due(input_id: &str) -> anyhow::Result<String> {
   let (_, firing) = parse_firing_ref(input_id)
     .ok_or_else(|| anyhow::anyhow!("the retry input {input_id} names no fire"))?;
-  Ok(firing.strip_suffix(RETRY_SUFFIX).unwrap_or(&firing).to_string())
+  Ok(firing.strip_suffix(RETRY_SUFFIX).unwrap_or(firing).to_string())
 }
 
 /// Record a fire that is skipped, with the reason, as the scheduler records its other skips. `retry` marks a skip of a

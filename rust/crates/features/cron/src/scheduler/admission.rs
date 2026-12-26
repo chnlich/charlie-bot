@@ -14,10 +14,10 @@ use super::{CronScheduler, TaskRunResult};
 use crate::config::ScheduledTaskConfig;
 use crate::fire_log;
 use crate::fire_timing::{FireDelay, TickTiming, parse_instant, with_sentence};
-use crate::firing::firing_ref;
 use crate::occurrence::{AdmittedOccurrence, UNLAUNCHED_STEP_ZERO_ERROR};
 use crate::schedule::isoformat_text;
 use crate::session_input;
+use charliebot_store::cron_ids::firing_ref;
 
 impl CronScheduler {
   /// A prompt task's fire: its trigger input goes to the bound session, which decides whether and when the round runs.
@@ -49,7 +49,7 @@ impl CronScheduler {
             event_types::SCHEDULED_TRIGGER,
             &text,
             ACTOR_SYSTEM,
-            json!({(event_types::INPUT_ID): firing_ref(task, firing)}),
+            json!({(event_types::INPUT_ID): firing_ref(&task.name, firing)}),
           )
           .await?;
         let decision = dispatcher.dispatch_pending(&session.id).await?;

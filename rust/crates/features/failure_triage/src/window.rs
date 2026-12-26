@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::cron_ids::input_prefix;
 use charliebot_store::layout::metadata_path;
 use charliebot_store::metadata::read_session_metadata;
 use jiff::Timestamp;
@@ -54,7 +55,7 @@ pub fn cron_window(home: &Path, session_id: &str, task: &str) -> Result<Window> 
 
 /// Every timestamp of this task's fire events across the session's archives and live log.
 fn fires(session_dir: &Path, task: &str) -> Result<Vec<Timestamp>> {
-  let prefix = format!("cron:{task}:");
+  let prefix = input_prefix(task);
   let paths = chat_events::session_log_paths(session_dir)
     .with_context(|| format!("listing the chat logs of {}", session_dir.display()))?;
   let mut fires = Vec::new();

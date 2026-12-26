@@ -32,13 +32,13 @@ use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::fire_timing::{
   FireDelay, TICK_SECONDS, TickTiming, next_wake, parse_instant, sleep_until, with_sentence,
 };
-use crate::firing::{firing_ref, round_request_id};
 use crate::occurrence;
 use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::scheduler::broken_files::BrokenFiles;
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
 use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
+use charliebot_store::cron_ids::{firing_ref, round_request_id};
 
 mod admission;
 mod broken_files;
@@ -700,7 +700,7 @@ impl CronScheduler {
       let leaf_id = leaf.id.clone();
       let run_id = run.id.clone();
       let task_name = task.name.clone();
-      let owner_ref = firing_ref(&task, &firing);
+      let owner_ref = firing_ref(&task.name, &firing);
       let boundary = crate::boundary::subscribe_boundary(&leaf_id, &owner_ref);
       let features = Arc::clone(&self.features);
       tokio::spawn(async move {
@@ -772,7 +772,7 @@ impl CronScheduler {
       .store
       .create_task(
         CreateTask {
-          request_id: round_request_id(task, firing),
+          request_id: round_request_id(&task.name, firing),
           task_parent_id: Some(parent.id.clone()),
           profile: TaskProfile::Worker,
           task: Some(TaskSpec {
@@ -812,7 +812,7 @@ impl CronScheduler {
         )
         .await?;
     }
-    let run_request = format!("{}:step:0", firing_ref(task, firing));
+    let run_request = format!("{}:step:0", firing_ref(&task.name, firing));
     let run_id = charliebot_store::control_events::stable_run_id(&leaf.id, &run_request);
     let record = RunRecord {
       charliebot_home: None,
@@ -843,7 +843,7 @@ impl CronScheduler {
       force_push_start_sha: None,
       sequence_ref: Some(SequenceRef {
         kind: SEQUENCE_KIND.to_string(),
-        owner_ref: firing_ref(task, firing),
+        owner_ref: firing_ref(&task.name, firing),
         position: 0,
       }),
       raw_log_ref: None,

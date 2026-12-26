@@ -26,6 +26,7 @@ use charliebot_services::hooks::{ScheduledKind, ScheduledRoundStart};
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
+use charliebot_store::cron_ids;
 use charliebot_store::metadata::{
   BACKEND_FIELD, BASE_BRANCH_FIELD, COLD_READ_FIELD, ColdReadSpec, KEEP_WORKTREE_FIELD,
   PARENT_SESSION_ID, REPO_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskApprover, TaskProfile,
@@ -281,11 +282,11 @@ fn delegate_field_contract(request: &DelegateRequest) -> Result<(), String> {
   if request
     .request_id
     .as_deref()
-    .is_some_and(|id| id.starts_with(control_events::CRON_REQUEST_ID_PREFIX))
+    .is_some_and(|id| id.starts_with(cron_ids::CRON_REQUEST_ID_PREFIX))
   {
     return Err(format!(
       "a request id starting with {} belongs to a scheduled task's round; delegate with bound_task instead",
-      control_events::CRON_REQUEST_ID_PREFIX
+      cron_ids::CRON_REQUEST_ID_PREFIX
     ));
   }
   // The server checks the form of a section that is present; the command also checks the sources and requires the

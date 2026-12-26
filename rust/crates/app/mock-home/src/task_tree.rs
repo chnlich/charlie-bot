@@ -45,6 +45,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
 use charliebot_core::home::BOOT_RECOVERY_FILE_NAME;
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
+use charliebot_store::cron_ids::firing_ref;
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunRecord, SequenceRef};
@@ -1091,7 +1092,7 @@ fn run_record(session_id: &str, run: &RunPlan, inputs: Vec<String>, worktrees: &
     force_push_start_sha: None,
     sequence_ref: run.sequence.then(|| SequenceRef {
       kind: charliebot_cron::SEQUENCE_KIND.to_string(),
-      owner_ref: format!("cron:{LAB_CRON_TASK}:{}", stamp_firing(run.started_at)),
+      owner_ref: firing_ref(LAB_CRON_TASK, &stamp_firing(run.started_at)),
       position: 0,
     }),
     raw_log_ref: None,

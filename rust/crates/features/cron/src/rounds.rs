@@ -23,10 +23,10 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
-use crate::firing::{input_prefix, round_request_id, round_request_task};
 use crate::loader::CronSnapshot;
 use crate::steps::StepMember;
 use crate::{host_gate, loader, steps};
+use charliebot_store::cron_ids::{input_prefix, round_request_id, round_request_task};
 
 /// The skip reason of a fire whose bound session is archived.
 pub(crate) const ARCHIVED_BINDING_SKIP: &str = "binding unavailable: archived";
@@ -125,7 +125,7 @@ pub(crate) fn trigger_input_in_flight(
   task: &ScheduledTaskConfig,
   session_id: &str,
 ) -> anyhow::Result<Option<String>> {
-  let prefix = input_prefix(task);
+  let prefix = input_prefix(&task.name);
   input_in_flight(features, dispatcher, session_id, |input_id| input_id.starts_with(&prefix))
 }
 
@@ -349,7 +349,7 @@ fn round_reader<'a>(
     };
     let session_backend = cfg.backends.pool(&configured).is_some().then(|| configured.clone());
     Ok(ScheduledRoundStart::Ready(Box::new(ScheduledRound {
-      request_id: round_request_id(task, &UtcDateTime::now().to_isoformat_text()),
+      request_id: round_request_id(&task.name, &UtcDateTime::now().to_isoformat_text()),
       task_spec: round_task_spec(task, note),
       session_backend,
       run_backend: option.id.clone(),

@@ -18,12 +18,12 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 use crate::fire_runs::FireRuns;
-use crate::firing::parse_firing_ref;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
   auto_manager, feature_context_with_auto, install_execution, write_prompted_task,
 };
 use crate::trigger_retry;
+use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref};
 use charliebot_tasks::task_runtime::TaskRuntime;
 
 const TASK: &str = "trigger-retry";
@@ -170,7 +170,7 @@ async fn a_lost_fire_is_retried_once_at_the_reset_and_fails_on_the_second_failur
   // The server log names the admitted retry, deferred with no executor, with the fire's due time: the firing its input id names,
   // without the retry suffix.
   let (_, retried) = parse_firing_ref(&pending.input_id).unwrap();
-  let due = retried.strip_suffix(trigger_retry::RETRY_SUFFIX).unwrap();
+  let due = retried.strip_suffix(RETRY_SUFFIX).unwrap();
   let text = log.text();
   let lines: Vec<&str> = text
     .lines()

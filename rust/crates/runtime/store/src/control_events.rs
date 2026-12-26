@@ -16,10 +16,6 @@ pub const ACTOR_SERVER: &str = "server";
 /// The request event's header field naming who made the event: one of `ACTOR_USER`, `ACTOR_AGENT`, `ACTOR_SYSTEM` or
 /// `ACTOR_SERVER`.
 pub const ACTOR_FIELD: &str = "actor";
-/// The prefix of the request id of every round that a scheduled task starts: `cron:<task>:<time>:leaf`. A delegation
-/// outside a bound task may not carry it, so a round in flight is only ever a scheduled task's.
-pub const CRON_REQUEST_ID_PREFIX: &str = "cron:";
-
 /// The field of a run record and a task-created event that carries the hash of the task spec.
 pub const TASK_SPEC_HASH_FIELD: &str = "task_spec_hash";
 

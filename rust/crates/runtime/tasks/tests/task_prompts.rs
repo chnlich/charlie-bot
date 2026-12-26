@@ -30,6 +30,7 @@ use charliebot_tasks::prompts::{
   assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain,
   capture_session_goals, prompt_task_type, read_run_context, resolve_launch_overlay,
 };
+use charliebot_tasks::review_text;
 use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -469,6 +470,11 @@ async fn worker_kinds_get_their_applicable_contracts() {
       assert!(has_ref(&snapshot, "prompts/worker.md"), "{kind}");
     }
     assert!(!has_ref(&snapshot, "prompts/verify.md"), "{kind}");
+    assert_eq!(
+      snapshot.instructions_text().contains(review_text::REVIEW_WRITE_RULE),
+      kind == "review",
+      "{kind}"
+    );
   }
 }
 

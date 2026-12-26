@@ -242,8 +242,8 @@ struct SetApproverArgs {
 struct SendArgs {
   /// Target session id
   target: String,
-  /// Read the message text from this file; - reads stdin. A message over 4000 weighted characters (CJK characters
-  /// and fullwidth characters count 2) exits 2.
+  /// Read the message text from this file, inside this session's own directory; - reads stdin. A message over 4000
+  /// weighted characters (CJK characters and fullwidth characters count 2) exits 2.
   #[arg(long)]
   file: String,
   /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes)

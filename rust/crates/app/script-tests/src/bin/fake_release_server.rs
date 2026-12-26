@@ -20,7 +20,9 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::shared::{Behavior, PARENT_SESSION, PROBE_SESSION, RunRecord, Server, State};
+use crate::shared::{
+  Behavior, PARENT_SESSION, PROBE_SESSION, ProbeMessage, RunRecord, Server, State,
+};
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
@@ -317,6 +319,13 @@ impl Server {
       return Ok((200, json!({"ok": true})));
     }
     self.log_call(method, path)?;
+    if method == "POST"
+      && let Some(session) = path
+        .strip_prefix(session_routes::SESSIONS_PATH)
+        .and_then(|rest| rest.strip_suffix("/unarchive"))
+    {
+      return Ok(self.unarchive(session));
+    }
     let delegation_prefixes = [
       task_routes::DELEGATE_PATH.to_string(),
       route::fill(session_routes::SESSION_PATH, &[PARENT_SESSION]),
@@ -330,6 +339,7 @@ impl Server {
     }
     if method == "POST" && path == session_routes::SESSIONS_PATH {
       let session = ready_actions::created_session(request["name"].as_str());
+      self.create_session(session);
       self.log_body_field("create", request)?;
       return Ok((200, json!({"id": session})));
     }
@@ -341,13 +351,15 @@ impl Server {
       if self.behavior.message_status != ACCEPTED {
         return Ok((self.behavior.message_status, json!({"detail": "message refused"})));
       }
-      {
+      let number = {
         let mut state = self.lock();
-        state
-          .runs
-          .push(RunRecord { id: "probe-run".to_string(), state: self.behavior.run_state.clone() });
-        state.probe_sent_at = Some(Instant::now());
+        state.probe_uses += 1;
+        state.probe_uses
+      };
+      if self.behavior.refused_uses.contains(&number) {
+        return Ok((500, json!({"detail": "message refused"})));
       }
+      self.start_probe_run(request["content"].as_str().unwrap_or_default());
       self.write_probe_error()?;
       self.write_probe_chat_error()?;
       return Ok((ACCEPTED, json!({(event_types::INPUT_EVENT_ID): "probe-input"})));
@@ -373,6 +385,51 @@ impl Server {
       return Ok((status, reply));
     }
     Ok((404, json!({"detail": "not found"})))
+  }
+
+  /// A created session has no history. The stand-in names one id for each kind of check, so it drops what the last
+  /// session of that id held.
+  fn create_session(&self, session: &str) {
+    let mut state = self.lock();
+    state.created.insert(session.to_string());
+    if session == PROBE_SESSION {
+      state.runs.clear();
+      state.probe_messages.clear();
+    }
+    state.action_state.forget_runs(session);
+  }
+
+  /// The reopen of an archived check session: this server reopens the sessions it created.
+  fn unarchive(&self, session: &str) -> (u16, Value) {
+    if self.behavior.reopen == "refused" {
+      return (409, json!({"detail": "the session cannot be reopened"}));
+    }
+    if !self.lock().created.contains(session) {
+      return (404, json!({"detail": "session not found"}));
+    }
+    (200, json!({"restored": [session]}))
+  }
+
+  /// One message to the probe session: its run, `probe-run` for the first and `probe-run-N` for the Nth. A later
+  /// message follows the behavior's `later_input`.
+  fn start_probe_run(&self, content: &str) {
+    let mut state = self.lock();
+    let number = state.probe_messages.len() + 1;
+    let later = if number > 1 { self.behavior.later_input.as_str() } else { "answers" };
+    state.probe_messages.push(ProbeMessage { content: content.to_string(), answered: false });
+    state.bootstrap_reads = 0;
+    state.probe_answered = false;
+    if later == "starts_no_run" {
+      return;
+    }
+    let id = if number == 1 { "probe-run".to_string() } else { format!("probe-run-{number}") };
+    let run_state = if later == "ends_without_answer" {
+      "success".to_string()
+    } else {
+      self.behavior.run_state.clone()
+    };
+    state.runs.push(RunRecord { id, state: run_state });
+    state.probe_sent_at = Some(Instant::now());
   }
 
   /// The probe run's error event, when the behavior names one: the run's log is where the server writes a failure.
@@ -493,22 +550,27 @@ impl Server {
   }
 
   fn bootstrap(&self) -> Value {
-    let reads = {
-      let mut state = self.lock();
-      state.bootstrap_reads += 1;
-      state.bootstrap_reads
-    };
-    let mut messages = vec![
-      json!({"role": "user", "content": "Reply with the single word HELLO.", "id": "probe-user"}),
-    ];
+    let mut state = self.lock();
+    state.bootstrap_reads += 1;
+    let due = state.bootstrap_reads > self.behavior.output_after_polls;
+    let silent = state.probe_messages.len() > 1 && self.behavior.later_input != "answers";
     let mut draft = Value::Null;
-    if reads > self.behavior.output_after_polls {
+    if due && !silent {
       if self.behavior.output == "message" {
-        messages.push(json!({"role": "assistant", "content": "HELLO", "id": "probe-reply"}));
-        self.lock().probe_answered = true;
+        if let Some(message) = state.probe_messages.last_mut() {
+          message.answered = true;
+        }
+        state.probe_answered = true;
       } else if self.behavior.output == "tool" {
         draft = json!({"role": "assistant", "content": "", "tools": [{"name": SHELL_TOOL}]});
-        self.lock().probe_answered = true;
+        state.probe_answered = true;
+      }
+    }
+    let mut messages = Vec::new();
+    for message in &state.probe_messages {
+      messages.push(json!({"role": "user", "content": message.content, "id": "probe-user"}));
+      if message.answered {
+        messages.push(json!({"role": "assistant", "content": "HELLO", "id": "probe-reply"}));
       }
     }
     json!({
@@ -533,7 +595,7 @@ impl Server {
     if !due {
       return;
     }
-    if let Some(run) = state.runs.iter_mut().find(|run| run.id == "probe-run")
+    if let Some(run) = state.runs.iter_mut().rev().find(|run| run.id.starts_with("probe-run"))
       && !TERMINAL.contains(&run.state.as_str())
     {
       run.state = "success".to_string();
@@ -579,7 +641,12 @@ impl Server {
   ) -> io::Result<(u16, Value)> {
     let path = path_and_query.split('?').next().unwrap_or_default();
     if method == "POST" && path == task_routes::DELEGATE_PATH {
-      if self.behavior.delegate == "refused" {
+      let number = {
+        let mut state = self.lock();
+        state.delegate_uses += 1;
+        state.delegate_uses
+      };
+      if self.behavior.delegate == "refused" || self.behavior.refused_uses.contains(&number) {
         return Ok((400, json!({"detail": "backend router failed: no backend is available"})));
       }
       self.log_body_field("delegate", request)?;

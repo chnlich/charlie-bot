@@ -634,11 +634,22 @@ fn starts_with_slack_sender_label(line: &str) -> bool {
   })
 }
 
-/// The `request_id` prefix `scripts/switch-server.sh` puts, with the session's id, on the message of its probe turn.
+/// The `request_id` prefix `scripts/switch-server.sh` puts, with the session's id and a mark of the use, on the message
+/// of its probe turn.
 pub const SWITCH_PROBE_REQUEST_PREFIX: &str = "switch-server-probe:";
 
-/// The `request_id` prefix `scripts/switch/chat-check.mjs` puts, with the session's id, on the message it sends.
+/// The `request_id` prefix `scripts/switch/chat-check.mjs` puts, with the session's id and a mark of the use, on the
+/// message it sends.
 pub const SWITCH_CHAT_CHECK_REQUEST_PREFIX: &str = "switch-chat-check:";
+
+/// Whether `request_id` is a switch check's message to this session: `prefix`, the session's own id, then nothing or
+/// `:` and the mark of one use of the session.
+pub fn is_switch_check_request(request_id: &str, prefix: &str, session_id: &str) -> bool {
+  request_id
+    .strip_prefix(prefix)
+    .and_then(|rest| rest.strip_prefix(session_id))
+    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}
 
 /// A draft body that starts with this prefix may be sent by its agent run, and a message that starts with it is not
 /// the operator's own text.

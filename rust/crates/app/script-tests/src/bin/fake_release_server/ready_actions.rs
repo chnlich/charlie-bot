@@ -24,7 +24,7 @@ use charliebot_voice::UPLOAD_PATH as VOICE_UPLOAD_PATH;
 use http::StatusCode;
 use serde_json::{Value, json};
 
-use crate::shared::{PARENT_SESSION, PROBE_SESSION, Server};
+use crate::shared::{ActionState, PARENT_SESSION, PROBE_SESSION, Server};
 
 /// The check sessions of the switch's five ready actions.
 const VOICE_SESSION: &str = "voice-session";
@@ -64,6 +64,18 @@ pub(crate) fn request_json(headers: &HashMap<String, String>, body: &[u8]) -> io
   Ok(json!({}))
 }
 
+impl ActionState {
+  /// Drops the runs of a session that was just created again.
+  pub(crate) fn forget_runs(&mut self, session: &str) {
+    if session == CRON_SESSION {
+      self.cron_fires = 0;
+    }
+    if session == WAKE_SESSION {
+      self.wake_fires = 0;
+    }
+  }
+}
+
 impl Server {
   /// The routes of the switch's five ready actions. `None` leaves the request to the routes after them.
   pub(crate) fn action_route(
@@ -93,7 +105,8 @@ impl Server {
       {
         let mut state = self.lock();
         state.action_state.cron_name = name.clone();
-        state.action_state.cron_created = fires;
+        let repeat = state.action_state.cron_fires > 0 && self.behavior.later_input != "answers";
+        state.action_state.cron_fires += u64::from(fires && !repeat);
       }
       if !fires {
         self.write_chat_error(
@@ -121,7 +134,8 @@ impl Server {
       {
         let mut state = self.lock();
         state.action_state.wake_message = message;
-        state.action_state.wake_created = fires;
+        let repeat = state.action_state.wake_fires > 0 && self.behavior.later_input != "answers";
+        state.action_state.wake_fires += u64::from(fires && !repeat);
       }
       return Ok(Some((
         200,
@@ -154,16 +168,22 @@ impl Server {
     Some((200, self.action_runs(session)))
   }
 
-  /// One ready action's session runs: the scheduled task's or the wake's run once it fired, and none otherwise.
+  /// One ready action's session runs: the newest run its scheduled tasks or triggers started, and none before one
+  /// fired. The first run is `cron-run` or `wake-run`, the Nth ends in `-N`.
   fn action_runs(&self, session: &str) -> Value {
     let (cron, wake) = {
       let state = self.lock();
-      (state.action_state.cron_created, state.action_state.wake_created)
+      (state.action_state.cron_fires, state.action_state.wake_fires)
     };
-    let run = match session {
-      CRON_SESSION if cron => Some("cron-run"),
-      WAKE_SESSION if wake => Some("wake-run"),
-      _ => None,
+    let (name, fires) = match session {
+      CRON_SESSION => ("cron-run", cron),
+      WAKE_SESSION => ("wake-run", wake),
+      _ => ("", 0),
+    };
+    let run = match fires {
+      0 => None,
+      1 => Some(name.to_string()),
+      fires => Some(format!("{name}-{fires}")),
     };
     let hangs = session == WAKE_SESSION && self.behavior.actions.wake_fire == "hangs";
     let state = if hangs { "running" } else { "success" };

@@ -243,6 +243,7 @@ impl World {
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
     copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
+    copy_repo_file("scripts/switch/check-session.sh", &scripts.join("switch/check-session.sh"));
     copy_repo_file(
       "scripts/switch/delegation-removal.sh",
       &scripts.join("switch/delegation-removal.sh"),
@@ -946,6 +947,24 @@ switch_forward
       .arg(&self.clone);
     let run = harness::run(&mut command);
     (run, server.calls())
+  }
+
+  /// `checks`, a line of the switch's own check functions, run in a shell against `server`, which the caller started
+  /// with [`World::start_fake_server`]. Two calls against one server are two switches on one host. `extra` adds to
+  /// the environment.
+  pub fn run_checks(&self, checks: &str, extra: &[(&str, &str)]) -> Run {
+    self.git(&self.clone, &["checkout", "-q", "main"]);
+    let mut env = self.check_env();
+    env.extend(extra.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
+    let snippet =
+      format!(r#"source "$1" rust "$2" && {CHOOSE_HELPER} && REPO_ROOT="$3" && {checks}"#);
+    let mut command = harness::command("bash", &env);
+    command
+      .args(["-c", snippet.as_str(), "bash"])
+      .arg(repo_switch())
+      .arg(step_target_sha())
+      .arg(&self.clone);
+    harness::run(&mut command)
   }
 
   /// The environment of one check that the script serves over the port: the home, the port, the key and the work
@@ -2014,6 +2033,9 @@ fn behavior_defaults() -> Map<String, Value> {
     "check_config_requires": "",
     "adopt": true,
     "run_state": "running",
+    "later_input": "answers",
+    "reopen": "accepts",
+    "refused_uses": [],
     "output": "message",
     "output_after_polls": 0,
     "cancel": "settles",

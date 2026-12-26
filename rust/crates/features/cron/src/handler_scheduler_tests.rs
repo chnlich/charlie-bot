@@ -7,6 +7,7 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS,
 };
+use charliebot_store::run_records::RunOutcomeKind;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -759,12 +760,12 @@ async fn a_failing_handler_runs_one_turn_on_a_stub_backend() {
   fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await;
   let session_id = bound_session(&task_path);
 
-  let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+  let (run_id, outcome) = tokio::time::timeout(Duration::from_secs(30), async {
     loop {
       if let Some(run) = features.store.list_run_records_sync(&session_id).unwrap().first() {
         let facts = features.store.node_state(&session_id).unwrap();
         if let Some(outcome) = facts.runs.terminal_outcome(&run.id).unwrap() {
-          return format!("{outcome:?}");
+          return (run.id.clone(), outcome);
         }
       }
       tokio::time::sleep(Duration::from_millis(20)).await;
@@ -772,7 +773,8 @@ async fn a_failing_handler_runs_one_turn_on_a_stub_backend() {
   })
   .await
   .expect("the stub turn ends");
-  assert!(outcome.to_lowercase().contains("success"), "{outcome}");
+  let ended = features.store.read_run_sync(&session_id, &run_id).unwrap().unwrap();
+  assert_eq!(outcome, RunOutcomeKind::Success, "the turn's recorded end: {ended:?}");
 
   fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 10, 17, 30).unwrap()).await;
   let runs = features.store.list_run_records_sync(&session_id).unwrap();

@@ -129,6 +129,21 @@ test('an all() diff of scripts and the mapping runs no Node file and never impro
   assert.doesNotMatch(planned.rustFilter, /improve_remote/);
 });
 
+// A store or usage-read change reaches too many crates for its rdeps() filter, so only the entry keeps the switch check.
+test('a reply-delivery or usage-read change keeps the switch check in the narrowed filter', () => {
+  const mapping = select.parseIntegrationPaths(
+    readFileSync(new URL('../integration-paths.toml', import.meta.url), 'utf8'));
+  mapping.trackedFiles = [];
+  mapping.cratePackages = [{ path: 'rust/crates/runtime/store', name: 'charliebot-store' },
+    { path: 'rust/crates/runtime/agents', name: 'charliebot-agents' }];
+  const check = /binary_id\(charliebot-server::switch_actions\)/;
+  for (const file of ['rust/crates/runtime/store/src/events.rs', 'rust/crates/runtime/agents/src/usage.rs']) {
+    const selection = select.selectIntegrationTests([file], mapping);
+    assert.match(selection.rustFilter, check);
+    assert.match(planRounds(selection, [file], mapping, select).narrowFilter, check);
+  }
+});
+
 test('all() keeps the Node files of the entries the diff matches', () => {
   assert.deepEqual(plan('Cargo.lock', 'web/static/app.js').nodeFiles, WEB_TESTS);
 });

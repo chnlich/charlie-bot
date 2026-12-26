@@ -73,6 +73,9 @@ rust = "binary_id(charliebot-server::web_reply_deadline_hint)"
 # The switch's ready-actions check runs scripts/switch/ready-actions.sh, its chat page check, the usage capture and
 # the voice fixture against a real server, so a change to those files selects it. The voice action and the voice
 # offer read the served page's VOICE_BACKENDS menu, which the voice page head template prints.
+# The chat check sees a reply only if the server delivers its frames to the open page: the store appends and publishes
+# them, and the session websocket sends them. The store's caches also depend on what the usage page's read, which runs
+# beside the chat action, leaves behind, so the usage owner is on the same path.
 [[entry]]
 paths = [
   "rust/crates/app/server/tests/switch_actions.rs",
@@ -80,6 +83,10 @@ paths = [
   "scripts/switch/ready-actions.sh",
   "scripts/switch/chat-check.mjs",
   "rust/crates/features/web_reply/src/reply_post.rs",
+  "rust/crates/runtime/store/src/**",
+  "rust/crates/runtime/agents/src/usage.rs",
+  "rust/crates/runtime/session-api/src/websocket.rs",
+  "rust/crates/runtime/session-api/src/websocket/**",
   "web/static/js/chat/**",
   "scripts/switch/fixtures/**",
   "scripts/live-shot.mjs",

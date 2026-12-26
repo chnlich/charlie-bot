@@ -1,4 +1,4 @@
-//! The shorthand rule that the cold reads of a reply, a Waiting on you item and a page carry, and the `CODES:` line that
+//! The shorthand rule that the cold reads of a Waiting on you item and a page carry, and the `CODES:` line that
 //! each of them answers with.
 //!
 //! The rule is the shorthand paragraph of the `## Naming` section of `prompts/master.md`, read from that file, so the

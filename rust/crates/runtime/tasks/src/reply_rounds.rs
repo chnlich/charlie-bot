@@ -1,4 +1,4 @@
-//! The hold rounds shared by web and thread replies. One finding on a submission leads to one more read; any other
+//! The hold rounds shared by web and thread replies. Findings on the first submission allow a second check; any other
 //! history posts with the findings of its held submissions recorded.
 
 /// One recorded submission of a reply: its findings.

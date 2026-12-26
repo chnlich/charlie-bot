@@ -171,7 +171,7 @@ pub const TO_SESSION: &str = "to_session";
 pub const TO_SESSION_NAME: &str = "to_session_name";
 pub const WEB_ASK_CHECK: &str = "web_ask_check";
 pub const WEB_REPLY_CHECK: &str = "web_reply_check";
-/// One cold read of a command-side check, named by its registry row in `cold_read.rs` (`reply`, `ask`, `settle`).
+/// A command-side cold read or web reply wording hold.
 /// The legacy `web_ask_check` and `web_reply_check` records keep their names; every reader maps them to `ask` and
 /// `reply` through the web reply package's `cold_read_record_name`.
 pub const COLD_READ_CHECK: &str = "cold_read_check";

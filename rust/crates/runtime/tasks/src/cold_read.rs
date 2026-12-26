@@ -13,8 +13,7 @@ pub use crate::cold_read_checks::{
   ColdReadRow, PLAN_CLOSE, PLAN_CLOSE_QUESTIONS_SECTION, PLAN_CLOSE_SYSTEM_SECTION,
   REPLY_SHA256_FIELD, REPORT_SHA256_FIELD, RefusalRule, TASK_CONDITIONS,
   TASK_CONDITIONS_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY,
-  THREAD_REPLY_QUESTIONS_SECTION, THREAD_REPLY_SYSTEM_SECTION, TURN_RECORD_HEADER,
-  thread_reply_probe_input,
+  TURN_RECORD_HEADER, reply_findings, reply_probe_input,
 };
 use crate::cold_read_checks::{PLAN_CLOSE_ROW, TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;
@@ -24,12 +23,8 @@ pub use crate::cold_read_probe::{
   COLD_READ_TOTAL_TIMEOUT, LightProbe, PROBE_TIMEOUT, run_probe, run_probe_within,
 };
 pub use crate::cold_read_probe_inputs::{
-  CURRENT_NOW_HEADER, RECENT_WEB_REPLIES_HEADER, REPLY_ANSWER_QUESTION_NUMBER,
-  REPLY_ANSWER_QUESTION_SECTION, REPLY_OWNWORK_QUESTION_NUMBER, REPLY_OWNWORK_QUESTION_SECTION,
-  REPLY_UNDO_QUESTION_NUMBER, REPLY_UNDO_QUESTION_SECTION, ReplyTurn, SESSION_GOAL_HEADER,
-  UNREAD_SOURCES_HEADER, USER_MESSAGE_HEADER, draft_probe_input, load_reply_tail_questions,
-  remaining_probe_input, reply_probe_input, reply_probe_numbers, reply_probe_questions,
-  settle_probe_input, settle_probe_input_with_remaining,
+  SESSION_GOAL_HEADER, draft_probe_input, remaining_probe_input, settle_probe_input,
+  settle_probe_input_with_remaining,
 };
 use crate::cold_read_reread;
 use crate::cold_read_trim::sanitize_page_source;
@@ -49,9 +44,6 @@ const ASK_SYSTEM_SECTION: &str = "ask_system_prompt";
 const ASK_QUESTIONS_SECTION: &str = "ask_questions";
 const ASK_OPTIONAL_SYSTEM_SECTION: &str = "ask_optional_system_prompt";
 const ASK_OPTIONAL_QUESTIONS_SECTION: &str = "ask_optional";
-/// The reply prompt pair under `prompts/cold_read.md`; a draft's cold read reads its system prompt and questions too.
-pub const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
-pub const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
 /// The section under `prompts/cold_read.md` that judges how a web reply reaches the user.
 const REPLY_REACH_SECTION: &str = "reply_reach_system_prompt";
 /// The Now-status prompt pair under `prompts/cold_read.md`.
@@ -66,11 +58,8 @@ pub const REMAINING_QUESTIONS_SECTION: &str = "remaining_questions";
 /// The opening check's judge prompt pair under `prompts/cold_read.md`: the registry row's pair.
 const OPENING_SYSTEM_SECTION: &str = "opening_judge_system_prompt";
 const OPENING_QUESTIONS_SECTION: &str = "opening_judge_questions";
-/// The question counts of the Now-status and web-reply prompt pairs.
+/// The question count of the Now-status prompt pair.
 pub const NOW_QUESTION_COUNT: usize = 4;
-/// The most questions a web-reply answer numbers for a session with no Goal: questions (1) to (10), the conditional
-/// answer question (11) and the undo question (12); a session with a Goal is also asked the own-work question (13).
-pub const REPLY_QUESTION_COUNT: usize = 12;
 
 /// The name of each registered cold read. A `cold_read_check` event carries its check's name.
 pub const PAGE: &str = "page";
@@ -81,24 +70,17 @@ pub const ASK_OPTIONAL: &str = "ask_optional";
 pub const SETTLE: &str = "settle";
 /// Advisory, as `settle` is.
 pub const REMAINING: &str = "remaining";
-/// The cold read of a draft card before it registers: it reads the reply questions that `cold_read_draft` names.
+/// The cold read of a draft card before it registers.
 pub const DRAFT: &str = "draft";
 pub const NOW: &str = "now";
 pub const OPENING: &str = "opening";
-/// The registry: every command-side cold read that has its own prompt sections, one row each. The draft card's read
-/// reads the reply questions, so it is named by `DRAFT` and has no row here.
-pub const REGISTRY: [ColdReadRow; 11] = [
+/// Command-side checks with fixed prompts. Draft cards build their questions from the draft.
+pub const REGISTRY: [ColdReadRow; 10] = [
   ColdReadRow {
     name: PAGE,
     system_section: SYSTEM_SECTION,
     questions_section: QUESTIONS_SECTION,
     refusal: RefusalRule::RecordForGate,
-  },
-  ColdReadRow {
-    name: REPLY,
-    system_section: REPLY_SYSTEM_SECTION,
-    questions_section: REPLY_QUESTIONS_SECTION,
-    refusal: RefusalRule::HoldOnFindings,
   },
   THREAD_REPLY_ROW,
   ColdReadRow {
@@ -153,7 +135,7 @@ impl ColdReadRow {
   }
 }
 
-/// The names a `cold_read_check` event may carry: the registry's recorded rows, then the draft card's.
+/// Stored check names include code holds and historical web reply reads.
 pub const RECORDED_NAMES: &[&str] =
   &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS, PLAN_CLOSE];
 /// The placeholder in the questions that the trigger message replaces.
@@ -658,7 +640,6 @@ mod tests {
   fn the_registry_names_every_check_with_its_refusal_rule() {
     let expected = [
       (PAGE, RefusalRule::RecordForGate),
-      (REPLY, RefusalRule::HoldOnFindings),
       (THREAD_REPLY, RefusalRule::HoldOnFindings),
       (ASK, RefusalRule::RequireRecord),
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
@@ -683,13 +664,14 @@ mod tests {
     );
   }
 
-  /// Every registry row's prompt pair resolves from the sections it names, and no row shares a section with another.
+  /// Every registry row's prompt pair resolves from the sections it names.
   #[test]
   fn every_registry_row_reads_its_own_prompt_pair() {
     let repo = tempfile::tempdir().unwrap();
     let prompt_dir = repo.path().join("prompts");
     std::fs::create_dir_all(&prompt_dir).unwrap();
-    let sections = REGISTRY
+    let own_rows = &REGISTRY;
+    let sections = own_rows
       .iter()
       .flat_map(|row| {
         [
@@ -702,7 +684,7 @@ mod tests {
     std::fs::write(prompt_dir.join(PROMPT_FILENAME), sections).unwrap();
 
     let mut used = std::collections::HashSet::new();
-    for registered in &REGISTRY {
+    for registered in own_rows {
       let (system, questions) = registered.prompt_pair(&repo_root_at(repo.path())).unwrap();
       assert_eq!(system, format!("{} system", registered.name));
       assert_eq!(questions, format!("{} questions", registered.name));
@@ -711,23 +693,7 @@ mod tests {
     }
   }
 
-  /// The parsed reply prompt numbers every question in order, through the own-work question (13).
-  #[test]
-  fn the_reply_questions_number_every_question_in_order() {
-    let repo =
-      repo_root_at(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root"));
-    let (_, questions) =
-      row(REPLY).expect("the reply row is registered").prompt_pair(&repo).unwrap();
-    let (answer_question, undo_question, ownwork_question) =
-      load_reply_tail_questions(&repo).unwrap();
-    let numbers = format!("{questions}\n{answer_question}\n{undo_question}\n{ownwork_question}")
-      .lines()
-      .filter_map(|line| line.strip_prefix('(')?.split_once(") ")?.0.parse::<usize>().ok())
-      .collect::<Vec<_>>();
-    assert_eq!(numbers, (1..=REPLY_OWNWORK_QUESTION_NUMBER).collect::<Vec<_>>());
-  }
-
-  /// The Now prompt numbers exactly `NOW_QUESTION_COUNT` questions, the same as the reply prompt does.
+  /// The Now prompt numbers exactly `NOW_QUESTION_COUNT` questions.
   #[test]
   fn the_now_questions_number_exactly_the_now_question_count() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("repo root");
@@ -737,124 +703,6 @@ mod tests {
       assert!(questions.contains(&format!("({number})")), "the Now questions lack ({number})");
     }
     assert!(!questions.contains(&format!("({})", NOW_QUESTION_COUNT + 1)));
-  }
-
-  #[test]
-  fn the_reply_probe_input_is_the_text_the_blocks_the_turn_record_the_message_the_goal_then_the_questions()
-   {
-    let turn = ReplyTurn {
-      turn_text: "[t] agent: done",
-      recent_replies: &[],
-      current_now: None,
-      user_message: Some("Why is A slow?"),
-      goal: Some("Make A fast"),
-      unread_sources: &[],
-    };
-    let input = reply_probe_input(
-      "reply text",
-      "READER VOCABULARY",
-      "SHORTHAND RULE",
-      "ACTION BOUNDARIES",
-      turn,
-      "questions",
-    )
-    .unwrap();
-    assert_eq!(
-      input,
-      "reply text\n\nREADER VOCABULARY\n\nSHORTHAND RULE\n\nACTION BOUNDARIES\n\nTURN RECORD\n[t] agent: done\n\nUSER MESSAGE\nWhy is A slow?\n\nSESSION GOAL\nMake A fast\n\nquestions"
-    );
-  }
-
-  /// The recent replies (numbered, oldest first) and the Now sit right after the turn record, and each is omitted when empty.
-  #[test]
-  fn the_recent_replies_and_the_current_now_follow_the_turn_record_and_are_omitted_when_empty() {
-    let replies = vec!["first reply".to_string(), "second reply".to_string()];
-    let turn = ReplyTurn {
-      turn_text: "turn",
-      recent_replies: &replies,
-      current_now: Some("Waiting on the build."),
-      user_message: Some("Why?"),
-      goal: None,
-      unread_sources: &[],
-    };
-    let input =
-      reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", turn, "questions").unwrap();
-    assert_eq!(
-      input,
-      "reply text\n\nVOCAB\n\nRULE\n\nBOUNDARIES\n\nTURN RECORD\nturn\n\nRECENT WEB REPLIES\n1. first reply\n2. second reply\n\nCURRENT NOW\nWaiting on the build.\n\nUSER MESSAGE\nWhy?\n\nquestions"
-    );
-    let bare_turn = ReplyTurn {
-      turn_text: "turn",
-      recent_replies: &[],
-      current_now: None,
-      user_message: None,
-      goal: None,
-      unread_sources: &[],
-    };
-    let bare =
-      reply_probe_input("reply text", "VOCAB", "RULE", "BOUNDARIES", bare_turn, "questions")
-        .unwrap();
-    assert!(
-      !bare.contains(RECENT_WEB_REPLIES_HEADER) && !bare.contains(CURRENT_NOW_HEADER),
-      "{bare}"
-    );
-  }
-
-  #[test]
-  fn the_reply_probe_leaves_the_conditional_questions_out_when_the_turn_has_no_message_and_the_session_no_goal()
-   {
-    let turn = ReplyTurn {
-      turn_text: "turn",
-      recent_replies: &[],
-      current_now: None,
-      user_message: None,
-      goal: None,
-      unread_sources: &[],
-    };
-    let questions = reply_probe_questions(
-      "(1) first\n(10) last",
-      "(11) What does the result answer?",
-      "(12) Undo?",
-      "(13) Own work?",
-      false,
-      false,
-    );
-    let input = reply_probe_input(
-      "reply text",
-      "READER VOCABULARY",
-      "SHORTHAND RULE",
-      "BOUNDARIES",
-      turn,
-      &questions,
-    )
-    .unwrap();
-    assert!(input.ends_with("\n\n(1) first\n(10) last\n(12) Undo?"), "{input}");
-    assert!(
-      !input.contains("(11)")
-        && !input.contains("(13)")
-        && !input.contains(USER_MESSAGE_HEADER)
-        && !input.contains(SESSION_GOAL_HEADER)
-    );
-    assert_eq!(reply_probe_numbers(false, false), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12]);
-    assert_eq!(reply_probe_numbers(true, false), (1..=REPLY_QUESTION_COUNT).collect::<Vec<_>>());
-    assert_eq!(reply_probe_numbers(false, true), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13]);
-    assert_eq!(
-      reply_probe_numbers(true, true),
-      (1..=REPLY_OWNWORK_QUESTION_NUMBER).collect::<Vec<_>>()
-    );
-
-    let with_goal = reply_probe_questions(
-      "(1) first\n(10) last",
-      "(11) What does the result answer?",
-      "(12) Undo?",
-      "(13) Own work?",
-      true,
-      true,
-    );
-    assert!(
-      with_goal.ends_with("\n(11) What does the result answer?\n(12) Undo?\n(13) Own work?"),
-      "{with_goal}"
-    );
   }
 
   #[test]

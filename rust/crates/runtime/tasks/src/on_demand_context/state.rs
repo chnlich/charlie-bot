@@ -33,10 +33,9 @@ const FORM_POINTER: &str = "pointer";
 /// How a source was delivered in a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-  /// The body was inlined: the model has it, so the source is neither re-sent nor unread.
+  /// The body was inlined: the model has it, so the source is not re-sent.
   Full,
-  /// Only an outline, a path or a topic pointer was delivered: the source is not re-sent, and it stays unread until a
-  /// tool reads it.
+  /// Only an outline, a path or a topic pointer was delivered: the source is not re-sent.
   Pointer,
 }
 

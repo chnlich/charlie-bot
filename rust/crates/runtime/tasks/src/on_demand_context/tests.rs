@@ -22,10 +22,7 @@ use super::read_events::{self, ToolRead, ToolUse};
 use super::render::{self, OUTLINE_MAX_LINES, SINGLE_ITEM_INLINE_BYTES, TURN_BLOCK_BYTES};
 use super::state::{self, Form};
 use super::triggers::{ranking_tokens, skill_triggers, title_entities};
-use super::{
-  Recorded, UNREAD_SOURCE_MAX_CHARS, UNREAD_SOURCES_MAX, due_items, matcher, push_session_signals,
-  read_indices, record, unread_lines,
-};
+use super::{Recorded, due_items, matcher, push_session_signals, read_indices, record};
 use crate::test_fixtures;
 
 const DOC: &str = "repo:demo-repo/CLAUDE.md";
@@ -1000,43 +997,31 @@ fn due_keys(catalog: &Catalog, recorded: &Recorded) -> Vec<String> {
   due_items(catalog, FIXTURE_SIGNALS, recorded).iter().map(|item| item.key.clone()).collect()
 }
 
-fn unread_has(lines: &[String], key: &str) -> bool {
-  let prefix = format!("{key} ");
-  lines.iter().any(|line| line.starts_with(prefix.as_str()))
-}
-
 #[test]
-fn a_source_nothing_delivered_is_due_and_unread() {
+fn a_source_nothing_delivered_is_due() {
   let catalog = fixture_catalog();
   let recorded = Recorded::default();
   assert_eq!(due_keys(&catalog, &recorded), [DOC, MEMORY, SKILL]);
-  let lines = unread_lines(&catalog, FIXTURE_SIGNALS, &recorded);
-  assert!(unread_has(&lines, DOC) && unread_has(&lines, MEMORY) && unread_has(&lines, SKILL));
 }
 
 #[test]
-fn a_full_delivery_is_neither_due_nor_unread() {
+fn a_full_delivery_is_not_due() {
   let catalog = fixture_catalog();
   let mut recorded = Recorded::default();
   record(&mut recorded.forms, DOC.to_string(), Form::Full);
   assert_eq!(due_keys(&catalog, &recorded), [MEMORY, SKILL]);
-  let lines = unread_lines(&catalog, FIXTURE_SIGNALS, &recorded);
-  assert!(!unread_has(&lines, DOC));
-  assert!(unread_has(&lines, MEMORY));
 }
 
 #[test]
-fn a_pointer_delivery_is_not_due_but_stays_unread() {
+fn a_pointer_delivery_is_not_due() {
   let catalog = fixture_catalog();
   let mut recorded = Recorded::default();
   record(&mut recorded.forms, MEMORY.to_string(), Form::Pointer);
   assert_eq!(due_keys(&catalog, &recorded), [DOC, SKILL]);
-  let lines = unread_lines(&catalog, FIXTURE_SIGNALS, &recorded);
-  assert!(unread_has(&lines, MEMORY));
 }
 
 #[test]
-fn a_tool_read_opens_the_source_it_names_and_a_read_source_is_neither_due_nor_unread() {
+fn a_tool_read_opens_the_source_it_names_and_a_read_source_is_not_due() {
   let catalog = fixture_catalog();
   let reads = [
     ToolRead::File(PathBuf::from("/synthetic/demo-repo/CLAUDE.md")),
@@ -1050,8 +1035,6 @@ fn a_tool_read_opens_the_source_it_names_and_a_read_source_is_neither_due_nor_un
   assert_eq!(due_keys(&catalog, &recorded), [DOC, MEMORY]);
   let one_entry = [ToolRead::MemoryTopic("demo-topic/alpha".to_string())];
   assert_eq!(read_indices(&catalog, &one_entry), BTreeSet::from([1]));
-  let lines = unread_lines(&catalog, FIXTURE_SIGNALS, &recorded);
-  assert!(!unread_has(&lines, SKILL));
 }
 
 #[test]
@@ -1062,37 +1045,4 @@ fn a_full_delivery_outranks_a_pointer_for_the_same_source() {
   assert_eq!(forms.get(DOC), Some(&Form::Full));
   record(&mut forms, DOC.to_string(), Form::Pointer);
   assert_eq!(forms.get(DOC), Some(&Form::Full));
-}
-
-#[test]
-fn an_unread_line_names_the_key_its_size_and_its_title() {
-  let item = memory_item("demo-topic/entry-0", "demo-topic", &["lantern"], "Body.".to_string());
-  let catalog = Catalog {
-    items: vec![item.clone()],
-    repos: BTreeSet::new(),
-    self_repo: None,
-    topics: BTreeSet::new(),
-  };
-  let lines = unread_lines(&catalog, "lantern", &Recorded::default());
-  assert_eq!(lines, [format!("{} ({} B) — {}", item.key, item.bytes, item.title)]);
-}
-
-#[test]
-fn the_unread_list_names_at_most_eight_sources_of_at_most_120_characters() {
-  let items: Vec<Item> = (0..10)
-    .map(|n| {
-      let mut item = memory_item(
-        &format!("demo-topic/entry-{n}"),
-        "demo-topic",
-        &["lantern"],
-        "Body.".to_string(),
-      );
-      item.title = "A very long synthetic title ".repeat(12);
-      item
-    })
-    .collect();
-  let catalog = Catalog { items, repos: BTreeSet::new(), self_repo: None, topics: BTreeSet::new() };
-  let lines = unread_lines(&catalog, "lantern", &Recorded::default());
-  assert_eq!(lines.len(), UNREAD_SOURCES_MAX);
-  assert!(lines.iter().all(|line| line.chars().count() <= UNREAD_SOURCE_MAX_CHARS));
 }

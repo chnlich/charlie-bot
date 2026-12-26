@@ -16,7 +16,7 @@ use charliebot_store::ChatEvent;
 use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
-use charliebot_tasks::{cold_read, cold_read_shorthand};
+use charliebot_tasks::cold_read;
 use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
@@ -24,7 +24,6 @@ use crate::cold_read_record::{self, CheckRecord};
 use crate::reach;
 use crate::reply_history;
 use crate::reply_holds;
-use crate::reply_probe_inputs;
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::REPLY_SHA256;
 // Re-exported so the crate's other modules keep one import path for the shared error and fact lookups.
@@ -198,9 +197,7 @@ pub fn reply_sha256(text: &str) -> String {
   charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes())
 }
 
-/// Return whether `text` has no matching cold-read check in the session yet, running code assertions if unread. It records
-/// nothing: the verb records the round of a submission that holds on its findings, so a check that the server answers
-/// past its limit leaves no second round behind.
+/// Check wording while holds remain. The CLI records each hold once.
 pub async fn unread_reply(
   features: &FeatureContext,
   session_id: &str,
@@ -229,34 +226,27 @@ pub async fn unread_reply(
   };
   let digest = reply_sha256(text);
   let records = reply_rounds::check_records(features, session_id, &digest, run_id).await?;
-  let round = match reply_rounds::round_of(&records) {
-    Round::Post { findings } => {
-      return Ok(with_reach(json!({ "unread": false, "remaining_findings": findings })));
-    }
-    Round::Read { round } => round,
-  };
+  if let Round::Post { findings } = reply_rounds::round_of(&records) {
+    return Ok(with_reach(json!({ "unread": false, "remaining_findings": findings })));
+  }
   let file_scan_context = file_link_scan_context(features, session_id)?;
   refuse_dead_links([text], &file_scan_context)?;
   let wording = reply_holds::wording_of(features, text)?;
-  reply_probe_inputs::unread_answer(features, &meta, wording, round)
-    .map(with_reach)
-    .map_err(WebReplyError::Failed)
+  Ok(with_reach(json!({
+    "unread": true,
+    "code_findings": wording,
+  })))
 }
 
-/// Record one cold read of `text` with its findings.
+/// Record a hold on `text` with its findings.
 pub async fn record_reply_check(
   features: &FeatureContext,
   session_id: &str,
   text: &str,
-  backend: &str,
   findings: &[String],
-  answer: Option<&str>,
   run_id: Option<&str>,
 ) -> Result<Value, WebReplyError> {
   require_manager_session(features, session_id).await?;
-  if let Some(answer) = answer {
-    cold_read_shorthand::codes_of(answer).map_err(WebReplyError::Failed)?;
-  }
   let digest = reply_sha256(text);
   let run = if let Some(run_id) = run_id {
     Some((run_id, reply_history::run_reply_index(features, session_id, run_id).await?))
@@ -268,8 +258,8 @@ pub async fn record_reply_check(
     session_id,
     CheckRecord {
       name: cold_read::REPLY,
-      backend,
-      answer,
+      backend: reply_holds::HELD_BACKEND,
+      answer: None,
       digest_field: REPLY_SHA256,
       digest: &digest,
       findings: Some(findings),
@@ -530,36 +520,19 @@ mod tests {
     let first_text = "已完成部署。";
     let revised_text = "部署已经完成。";
     let findings = vec!["deployment name is unclear".to_string()];
-    let answer = "(1) CODES: none\n(2) unclear";
 
-    record_reply_check(
-      &home.features,
-      &sid,
-      first_text,
-      "probe",
-      &findings,
-      Some(answer),
-      Some(run_id),
-    )
-    .await
-    .expect("the failed cold read is recorded");
+    record_reply_check(&home.features, &sid, first_text, &findings, Some(run_id))
+      .await
+      .expect("the first hold is recorded");
     let request_id = "checked-reply";
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
       .expect("the revised submission is read in round two");
-    assert_eq!((unread["unread"].clone(), unread["round"].clone()), (json!(true), json!(2)));
+    assert_eq!(unread["unread"], json!(true));
     assert_eq!(unread["code_findings"], json!([]));
-    record_reply_check(
-      &home.features,
-      &sid,
-      revised_text,
-      "probe",
-      &findings,
-      Some(answer),
-      Some(run_id),
-    )
-    .await
-    .expect("the second cold read is recorded");
+    record_reply_check(&home.features, &sid, revised_text, &findings, Some(run_id))
+      .await
+      .expect("the second hold is recorded");
 
     let unread = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
@@ -584,7 +557,7 @@ mod tests {
 
     let retry = unread_reply(&home.features, &sid, revised_text, Some(run_id), Some(request_id))
       .await
-      .expect("an already posted reply does not cold-read again");
+      .expect("an already posted reply skips wording checks");
     assert_eq!(retry["unread"], json!(false));
 
     let next_reply = unread_reply(&home.features, &sid, "修复已经完成。", Some(run_id), None)

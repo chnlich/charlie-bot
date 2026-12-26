@@ -5,7 +5,7 @@ use charliebot_core::home;
 
 use crate::basis_reply;
 
-/// Refuses the reply before any read or post when it fails a configured basis check.
+/// Refuses the reply before submission when it fails a configured basis check.
 pub(crate) fn check(text: &str) -> Result<(), CliExit> {
   let home = home::charliebot_home_dir().map_err(|error| CliExit::error(error.to_string()))?;
   let findings = basis_reply::reply_findings(&home, text)

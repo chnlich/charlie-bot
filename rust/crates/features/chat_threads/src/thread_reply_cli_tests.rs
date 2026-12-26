@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_tasks::cold_read_answer::parse_questions;
 use serde_json::{Map, Value, json};
 
 use super::{Reading, ReplySubmission, run_reply};
@@ -38,24 +37,21 @@ fn read_required() -> Value {
   json!({
     "read_required": true,
     "round": 1,
-    "turn_text": "[time] user: synthetic request\n[time] agent: synthetic result",
+    "turn_text": "[time] user: synthetic request\n[time] tool: 3 tests failed",
     "target": "synthetic:thread",
   })
 }
 
 fn reading(findings: &[&str]) -> Reading {
   let answer = if findings.is_empty() {
-    "(1) none\n(2) none".to_string()
+    "(1) none".to_string()
   } else {
-    format!(
-      "{}\n(2) none",
-      findings.iter().map(|finding| format!("(1) {finding}")).collect::<Vec<_>>().join("\n")
-    )
+    findings.iter().map(|finding| format!("(1) {finding}")).collect::<Vec<_>>().join("\n")
   };
   Reading::Verdict {
     backend: "reader-stub".to_string(),
+    findings: charliebot_tasks::cold_read::reply_findings(&answer).unwrap(),
     answer,
-    findings: findings.iter().map(|finding| finding.to_string()).collect(),
   }
 }
 
@@ -85,16 +81,13 @@ fn execute(
 }
 
 #[test]
-fn each_platform_holds_a_finding_records_it_and_posts_nothing() {
+fn each_platform_holds_a_contradiction_records_it_and_posts_nothing() {
   for (check_endpoint, post_endpoint) in PLATFORMS {
     let calls = Calls::new([read_required()]);
-    let result = execute(
-      check_endpoint,
-      post_endpoint,
-      "Synthetic reply states an unchecked result.",
-      &calls,
-      |_, _| reading(&["Synthetic reply states an unchecked result."]),
-    );
+    let result = execute(check_endpoint, post_endpoint, "5 tests failed.", &calls, |_, record| {
+      assert!(record.contains("3 tests failed"));
+      reading(&["5 tests failed. Record shows 3."])
+    });
     assert_eq!(result.unwrap_err().code, 3, "{check_endpoint}");
     let calls = calls.into_inner();
     assert_eq!(calls.requests.len(), 2, "{check_endpoint}");
@@ -121,12 +114,15 @@ fn a_held_slack_reply_keeps_its_picture_out_of_preflight_and_post() {
       check_endpoint: "/api/internal/slack/reply-check",
       post_endpoint: "/api/internal/slack/reply",
       session_id: "session",
-      text: "Synthetic reply states an unchecked result.",
+      text: "5 tests failed.",
       check_extra: Some(&check_extra),
       post_extra: Some(&post_extra),
     },
     |endpoint, body| calls.borrow_mut().post(endpoint, body),
-    |_, _| reading(&["Synthetic reply states an unchecked result."]),
+    |_, record| {
+      assert!(record.contains("3 tests failed"));
+      reading(&["5 tests failed. Record shows 3."])
+    },
   );
   assert_eq!(result.unwrap_err().code, 3);
   let calls = calls.into_inner();
@@ -138,12 +134,14 @@ fn a_held_slack_reply_keeps_its_picture_out_of_preflight_and_post() {
 }
 
 #[test]
-fn each_platform_posts_after_a_clean_read() {
+fn each_platform_posts_an_uncited_matching_value() {
   for (check_endpoint, post_endpoint) in PLATFORMS {
     let calls = Calls::new([read_required()]);
-    let result =
-      execute(check_endpoint, post_endpoint, "Synthetic reply.", &calls, |_, _| reading(&[]))
-        .unwrap();
+    let result = execute(check_endpoint, post_endpoint, "3 tests failed.", &calls, |_, record| {
+      assert!(record.contains("3 tests failed"));
+      reading(&[])
+    })
+    .unwrap();
     assert_eq!(result["posted"], true, "{check_endpoint}");
     let calls = calls.into_inner();
     assert_eq!(calls.requests.len(), 2, "{check_endpoint}");
@@ -277,18 +275,4 @@ fn each_platform_replays_a_posted_request_without_starting_a_reader() {
     assert_eq!(calls.requests.len(), 1, "{check_endpoint}");
     assert_eq!(calls.requests[0].0, check_endpoint, "{post_endpoint}");
   }
-}
-
-#[test]
-fn reader_none_and_listed_sentences_have_the_required_finding_shape() {
-  let none = parse_questions("(1) none\n(2) none", 2).unwrap();
-  assert_eq!(none.len(), 2);
-  assert!(none.iter().all(Vec::is_empty));
-  let parsed = parse_questions(
-    "(1) The reply says the result is 8.\n(1) It says the code skips missing rows.\n(2) none",
-    2,
-  )
-  .unwrap();
-  assert_eq!(parsed[0], ["The reply says the result is 8", "It says the code skips missing rows"]);
-  assert!(parsed[1].is_empty());
 }

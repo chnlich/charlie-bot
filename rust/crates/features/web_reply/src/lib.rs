@@ -39,14 +39,10 @@ pub mod remaining_reminder;
 mod remaining_rounds;
 mod reply;
 mod reply_bound;
-mod reply_decisions;
 mod reply_history;
 mod reply_holds;
 mod reply_locked;
-mod reply_ownwork;
 mod reply_post;
-mod reply_probe;
-mod reply_probe_inputs;
 mod reply_rounds;
 mod reply_shared;
 mod reply_verb;
@@ -62,8 +58,6 @@ mod status_record;
 mod status_set_readback;
 mod task_conditions_rounds;
 mod taste_delivery;
-#[cfg(test)]
-mod third_submission_large_log;
 mod turn_contribution;
 mod waiting_id;
 mod waiting_kind;
@@ -305,7 +299,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn the_cold_read_routes_validate_record_and_gate_a_web_reply() {
+  async fn the_reply_routes_count_wording_holds() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
 
@@ -318,11 +312,9 @@ mod tests {
         Some(json!({"session_id": sid, "text": plain_text})),
       )
       .await;
-    assert_eq!(
-      (status, body["unread"].clone(), body["round"].clone()),
-      (StatusCode::OK, json!(true), json!(1))
-    );
+    assert_eq!((status, body["unread"].clone()), (StatusCode::OK, json!(true)));
     assert_eq!(body["code_findings"], json!([]));
+    assert!(body.get("turn_text").is_none());
 
     let (status, body) = home
       .send(
@@ -349,7 +341,6 @@ mod tests {
     assert_eq!(code_findings.len(), 1);
     assert!(code_findings[0].as_str().unwrap().contains("a6799847a"));
 
-    // First attempt to post directly without a model read is refused with 422
     let (status, _) = home
       .send(
         Method::POST,
@@ -359,7 +350,6 @@ mod tests {
       .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // A model read that lists no codes is recorded
     let (status, body) = home
       .send(
         Method::POST,
@@ -368,9 +358,8 @@ mod tests {
           "session_id": sid,
           "name": "reply",
           "text": bare_hash_text,
-          "backend": "probe",
-          "answer": "(1) CODES: none\n(2) none",
-          "findings": [],
+          "backend": "code",
+          "findings": code_findings,
         })),
       )
       .await;
@@ -389,7 +378,7 @@ mod tests {
     assert_eq!(body["unread"], json!(false));
     assert_eq!(body["remaining_findings"].as_array().map(Vec::len), Some(1));
 
-    // Second submission posts and records the code finding on the web_reply event
+    // Third submission posts and records the code finding on the web_reply event
     let (status, body) = home
       .send(
         Method::POST,

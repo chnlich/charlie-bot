@@ -1,6 +1,5 @@
 //! The `shorthand-glossed` check through the composed server's web reply and status routes, with the real taste
-//! package registered. Each command refuses its unglossed text in the unread step, before a cold read, and records no
-//! cold-read check for the refused text.
+//! package registered. The unread check flags unglossed text without recording a hold.
 
 use std::fs;
 use std::sync::Arc;
@@ -193,7 +192,7 @@ async fn a_reply_with_a_bare_id_is_held_by_the_check_and_a_glossed_one_passes() 
   let (status, body) =
     post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
   assert_eq!(status, StatusCode::OK, "{body}");
-  assert_eq!(body["round"], json!(1));
+  assert_eq!(body["unread"], json!(true));
   assert!(body["code_findings"].to_string().contains("shorthand-glossed: T636"), "{body}");
   assert!(
     !server.events().contains("cold_read_check"),

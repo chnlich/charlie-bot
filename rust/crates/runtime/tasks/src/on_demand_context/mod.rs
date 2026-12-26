@@ -1,7 +1,7 @@
 //! The on-demand context of a manager session. A turn's text, its session's Goal and name, its repositories, and the same
 //! fields of its dispatched children name the sources that the turn needs: repository documents, non-resident master
 //! memory entries and skills. The matched sources the session has not received yet are rendered into the turn's prompt
-//! or into a mid-turn input. The reply check lists the matched sources the model has not read.
+//! or into a mid-turn input.
 //!
 //! The engine keeps no state of its own. The launch prompts of the session's manager runs record every delivery, at the
 //! turn start and mid-turn alike, as the marker line of the block that was delivered, and the tool reads come from the
@@ -22,24 +22,16 @@ mod triggers;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use charliebot_core::event_types::{INPUT_EVENT_TYPES, WEB_STATUS};
+use charliebot_core::event_types::WEB_STATUS;
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_store::{ChatEvent, Store};
 use serde_json::Value;
 
-use crate::session_turn;
 use catalog::{Catalog, Item, Roots};
 use read_events::ToolRead;
 use render::Rendered;
 use state::Form;
-
-/// The field of the unread answer that carries the unread matched sources.
-pub const UNREAD_MATCHED_SOURCES_FIELD: &str = "unread_matched_sources";
-/// The most sources that one unread list names.
-pub const UNREAD_SOURCES_MAX: usize = 8;
-/// The most characters that one unread line holds.
-pub const UNREAD_SOURCE_MAX_CHARS: usize = 120;
 
 /// The on-demand block for one turn: the matched sources that the session has not received, rendered in priority order.
 /// `turn_text` is the text the turn adds, which is the launch text of a turn start or the joined text of a mid-turn
@@ -79,53 +71,6 @@ fn due_items<'a>(catalog: &'a Catalog, signals: &str, recorded: &Recorded) -> Ve
       !recorded.forms.contains_key(&catalog.items[*index].key) && !recorded.read.contains(index)
     })
     .map(|index| &catalog.items[index])
-    .collect()
-}
-
-/// The matched sources that the session's history since its last boundary does not show as received or read. A source
-/// delivered only as a pointer stays on the list until a tool reads it. `turn` holds the events of the current turn, and
-/// its input events supply the turn's signals.
-pub fn unread_matched_sources(
-  features: &FeatureContext,
-  meta: &SessionMetadata,
-  turn: &[Value],
-) -> anyhow::Result<Vec<String>> {
-  let catalog = scan(features)?;
-  let mut turn_text = String::new();
-  for event in turn {
-    let is_input = event
-      .get("type")
-      .and_then(Value::as_str)
-      .is_some_and(|kind| INPUT_EVENT_TYPES.contains(&kind));
-    if is_input {
-      turn_text.push_str(&session_turn::input_body(event));
-      turn_text.push('\n');
-    }
-  }
-  let signals = signals_text(features, meta, &turn_text)?;
-  let recorded = recorded(features, meta, &catalog)?;
-  Ok(unread_lines(&catalog, &signals, &recorded))
-}
-
-/// The unread lines of the matched items: those the window did not deliver in full and did not read. A pointer stays on
-/// the list until a tool reads it.
-fn unread_lines(catalog: &Catalog, signals: &str, recorded: &Recorded) -> Vec<String> {
-  matcher::matched_indices(catalog, signals)
-    .into_iter()
-    .filter(|index| {
-      let item = &catalog.items[*index];
-      recorded.forms.get(&item.key) != Some(&Form::Full) && !recorded.read.contains(index)
-    })
-    .take(UNREAD_SOURCES_MAX)
-    .map(|index| unread_line(&catalog.items[index]))
-    .collect()
-}
-
-/// One unread entry: the key, the size and the title, cut to [`UNREAD_SOURCE_MAX_CHARS`] characters.
-fn unread_line(item: &Item) -> String {
-  format!("{} ({} B) — {}", item.key, item.bytes, item.title)
-    .chars()
-    .take(UNREAD_SOURCE_MAX_CHARS)
     .collect()
 }
 

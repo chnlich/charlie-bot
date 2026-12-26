@@ -1,4 +1,4 @@
-//! The configured reply checks of the text-basis checks, run by `web reply` before the reply is read or posted.
+//! The configured reply checks of the text-basis checks, run by `web reply` before submission.
 //!
 //! Two rules come from `web_reply.basis_checks`. A reply that matches a configured basis phrase must carry a basis
 //! reference that resolves. A reply that matches a rule's trigger must carry `<required_prefix>:` with content after the

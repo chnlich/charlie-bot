@@ -107,3 +107,20 @@ async fn facts_from_the_checkpoint_equal_a_scan_of_the_files_or_are_refused() {
   let scanned = store.chat_facts_matching_sync(id, &types, real_users).unwrap();
   assert_eq!(answer, values(scanned.iter()));
 }
+
+#[tokio::test]
+async fn a_checkpoint_answers_for_a_history_with_no_archive() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let id = &create_node(&store, "live-only", None, TaskProfile::Manager).await.id;
+  append(&store, id, 0..8).await;
+  store.clear_chat_events_cache(id);
+  assert!(store.scan_live_facts(id).unwrap().unwrap().checkpoint_persisted());
+  append(&store, id, 8..12).await;
+  store.clear_chat_events_cache(id);
+  let answer = store.facts_from_checkpoint(id, &TYPES, &[], |_| true, true).unwrap().unwrap();
+  let full = store.load_all_facts_view_sync(id).unwrap();
+  assert_eq!(values(answer.iter()), values(full.iter().filter(|event| has_type(event, &TYPES))));
+  let none = store.facts_from_checkpoint(id, &["web_status"], &[], |_| true, true).unwrap();
+  assert_eq!(none, Some(Vec::new()));
+}

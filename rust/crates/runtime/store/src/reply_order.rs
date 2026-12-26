@@ -184,6 +184,23 @@ pub fn running_receipts<E: Borrow<ChatEvent>>(
   }
 }
 
+/// [`running_receipts`] for the inputs that `events` holds, for a reader that holds only a part of the log. An input's
+/// `input_delivered` row follows the input, so a part that runs to the log's end times each of them as the whole log
+/// does.
+pub fn running_receipts_of_held<E: Borrow<ChatEvent>>(
+  store: &Store,
+  session_id: &str,
+  events: &[E],
+) -> StoreResult<Vec<Receipt>> {
+  let Some(mut run) = running_manager_run(store, session_id)? else { return Ok(Vec::new()) };
+  let held: HashSet<&str> = events
+    .iter()
+    .filter_map(|event| event.borrow().get("id").and_then(CompactValue::as_str))
+    .collect();
+  run.input_event_ids.retain(|id| held.contains(id.as_str()));
+  receipts(&run, events)
+}
+
 /// The newest manager turn whose run record has no end time.
 pub fn running_manager_run(store: &Store, session_id: &str) -> StoreResult<Option<RunRecord>> {
   Ok(

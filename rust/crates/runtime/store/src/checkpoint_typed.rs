@@ -28,8 +28,8 @@ const HEAD_BYTES: usize = 256;
 impl Store {
   /// The events of `types` that pass `filter` in the archived history, and with `with_live` also the live log, in log
   /// order, or `None` when the
-  /// checkpoint cannot give them as a scan of the files would: the history has no archive, no valid checkpoint covers
-  /// it, `types` names a chat-content type outside `bare`, or `filter` accepts a `user` line that the checkpoint keeps
+  /// checkpoint cannot give them as a scan of the files would: the read wants only archived events and the history has
+  /// none, no valid checkpoint covers it, `types` names a chat-content type outside `bare`, or `filter` accepts a `user` line that the checkpoint keeps
   /// in short form. An event of a type in `bare` may hold only its `id` and `type`.
   pub(crate) fn facts_from_checkpoint(
     &self,
@@ -41,7 +41,7 @@ impl Store {
   ) -> StoreResult<Option<Vec<ChatEvent>>> {
     let archived = self.read_archive_offset(session_id)?;
     if !self.use_checkpoint_typed_reads
-      || archived == 0
+      || (archived == 0 && !with_live)
       || types.iter().any(|kind| CHAT_CONTENT_TYPES.contains(kind) && !bare.contains(kind))
     {
       return Ok(None);

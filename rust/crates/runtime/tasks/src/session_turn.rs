@@ -46,22 +46,23 @@ const PYTHON_JSON: JsonStyle = JsonStyle {
 /// The session's current turn: the events since the previous `master_done`, with `received_at` on each input the
 /// running run received.
 pub fn current_turn(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<Value>> {
-  let loaded = features.store.load_chat_events_shared_sync(session_id)?;
-  split_turn(features, session_id, loaded.as_slice())
+  let turn = features.store.load_live_turn_sync(session_id)?;
+  split_turn(features, session_id, &turn)
 }
 
-/// [`current_turn`] over a log the caller already loaded. Only the events after the last `master_done` are converted
+/// [`current_turn`] over a log, or a tail of it that holds the turn, that the caller already loaded. Only the events after the last `master_done` are converted
 /// to values; the events before it stay in their compact form.
 pub fn split_turn(
   features: &FeatureContext,
   session_id: &str,
   loaded: &[SharedChatEvent],
 ) -> anyhow::Result<Vec<Value>> {
-  let receipts = reply_order::running_receipts(&features.store, session_id, loaded)?;
   let start = loaded
     .iter()
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
     .map_or(0, |index| index + 1);
+  let receipts =
+    reply_order::running_receipts_of_held(&features.store, session_id, &loaded[start..])?;
   let mut turn = values_from(loaded, start);
   for event in &mut turn {
     let Some(id) = event["id"].as_str() else { continue };

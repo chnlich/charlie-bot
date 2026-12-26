@@ -1,5 +1,5 @@
 use std::ffi::CString;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use charliebot_services::session_path_removal::SessionPathRemoval;
 use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
@@ -2858,7 +2859,7 @@ const DEVIN_SCHEMA: &str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, last_act
 fn devin_root(data_home: &Path, conversations: &[(&str, i64)]) -> PathBuf {
   let root = data_home.join("devin").join("cli");
   fs::create_dir_all(&root).unwrap();
-  let database = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+  let database = Connection::open(root.join("sessions.db")).unwrap();
   database.execute_batch(DEVIN_SCHEMA).unwrap();
   for (id, days) in conversations {
     let last = fixed_now().timestamp() - days * DAY;
@@ -2869,7 +2870,7 @@ fn devin_root(data_home: &Path, conversations: &[(&str, i64)]) -> PathBuf {
 }
 
 fn devin_ids(root: &Path, table: &str, column: &str) -> Vec<String> {
-  let database = rusqlite::Connection::open(root.join("sessions.db")).unwrap();
+  let database = Connection::open(root.join("sessions.db")).unwrap();
   let mut statement =
     database.prepare(&format!("SELECT {column} FROM {table} ORDER BY {column}")).unwrap();
   statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
@@ -2903,11 +2904,11 @@ fn fake_devin() {
     std::process::exit(1);
   }
   let data_home = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
-  let database = rusqlite::Connection::open(data_home.join("devin/cli/sessions.db")).unwrap();
+  let database = Connection::open(data_home.join("devin/cli/sessions.db")).unwrap();
   database.execute("DELETE FROM sessions WHERE id = ?1", [id]).unwrap();
   database.execute("DELETE FROM message_nodes WHERE session_id = ?1", [id]).unwrap();
   if let Ok(log) = fs::read_to_string(data_home.join("reopens")) {
-    let mut log = fs::OpenOptions::new().append(true).open(log).unwrap();
+    let mut log = OpenOptions::new().append(true).open(log).unwrap();
     writeln!(log, "{}", json!({"type": "task_reopened"})).unwrap();
   }
 }
@@ -2995,7 +2996,7 @@ fn test_devin_conversations_leave_only_when_idle_and_unowned_or_closed() {
   assert_eq!(candidate_paths(&selections, ClassName::ClosedTranscripts), paths(&["closed-old"]));
 
   // One conversation is used again between the selection and its delete.
-  rusqlite::Connection::open(root.join("sessions.db"))
+  Connection::open(root.join("sessions.db"))
     .unwrap()
     .execute(
       "UPDATE sessions SET last_activity_at = ?1 WHERE id = 'taken-up'",
@@ -3035,7 +3036,7 @@ fn test_a_devin_database_of_an_unknown_layout_skips_its_root_with_the_reason() {
   let base = tempdir().unwrap();
   let root = base.path().join("data").join("devin").join("cli");
   fs::create_dir_all(&root).unwrap();
-  rusqlite::Connection::open(root.join("sessions.db"))
+  Connection::open(root.join("sessions.db"))
     .unwrap()
     .execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY, updated TEXT)")
     .unwrap();

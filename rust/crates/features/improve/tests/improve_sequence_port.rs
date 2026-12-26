@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -39,6 +41,7 @@ use charliebot_tasks::test_support::recovery_support::{self, Scripts, Stack, Syn
 use futures_util::future::BoxFuture;
 use std::time::Instant;
 use tempfile::TempDir;
+use tokio::runtime::Builder;
 use tower::ServiceExt;
 
 /// A pool over the empty quota ledger of a fresh home. These sites never record.
@@ -2166,7 +2169,7 @@ async fn a_held_iteration_of_a_stopped_loop_ends_without_a_build_when_space_retu
 const STARTS: &str = "starts";
 
 /// A script that records its start under `dir`, waits for `gate` when one is named, and ends with a result.
-fn counted_script(dir: &std::path::Path, gate: Option<&std::path::Path>) -> String {
+fn counted_script(dir: &Path, gate: Option<&Path>) -> String {
   let wait = gate.map_or(String::new(), |gate| {
     format!("until [ -e '{}' ]; do sleep 0.05; done; ", gate.display())
   });
@@ -2204,7 +2207,7 @@ async fn closed(harness: &LoopHarness) -> anyhow::Result<()> {
 /// What a loop of `iterations` iterations leaves, however often its server restarted.
 async fn assert_complete(
   harness: &LoopHarness,
-  dir: &std::path::Path,
+  dir: &Path,
   iterations: usize,
 ) -> anyhow::Result<()> {
   closed(harness).await?;
@@ -2281,10 +2284,8 @@ restart_point_tests! {
 
 /// Runs one server's lifetime on a runtime of its own. Its end takes every task of that server with it, as a process
 /// exit does, and leaves the agent processes running.
-fn server_lifetime<T>(
-  life: impl std::future::Future<Output = anyhow::Result<T>>,
-) -> anyhow::Result<T> {
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+fn server_lifetime<T>(life: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+  let runtime = Builder::new_current_thread().enable_all().build()?;
   let result = runtime.block_on(life);
   runtime.shutdown_background();
   result
@@ -2361,7 +2362,7 @@ async fn a_taken_over_loop_completes_with_origin_unreachable() -> anyhow::Result
   let task = harness.start_loop(2);
   running_run(&harness, 1).await?;
   drop(task);
-  let status = std::process::Command::new("git")
+  let status = Command::new("git")
     .args(["remote", "set-url", "origin", "/nonexistent/origin.git"])
     .current_dir(&harness._repo.repo)
     .status()?;
@@ -2382,7 +2383,7 @@ async fn a_taken_over_loop_completes_with_a_local_base_commit_that_is_not_pushed
   let task = harness.start_loop(2);
   running_run(&harness, 1).await?;
   drop(task);
-  let status = std::process::Command::new("git")
+  let status = Command::new("git")
     .args(["commit", "-q", "--allow-empty", "-m", "local base work"])
     .current_dir(&harness._repo.repo)
     .status()?;
@@ -2512,7 +2513,7 @@ async fn a_restart_after_a_merge_back_reports_it_landed_when_the_base_moved_on()
     &["commit", "-q", "--allow-empty", "-m", "another landing"],
     &["push", "-q", "origin", "HEAD:main"],
   ] {
-    let status = std::process::Command::new("git").args(args).current_dir(&repo).status()?;
+    let status = Command::new("git").args(args).current_dir(&repo).status()?;
     anyhow::ensure!(status.success(), "git {args:?} failed");
   }
   harness.restart(0).await?;
@@ -2564,7 +2565,7 @@ async fn a_restart_before_state_save_lands_only_on_the_plain_base() -> anyhow::R
   drop(task);
   harness.restart(0).await?;
   closed(&harness).await?;
-  let heads = std::process::Command::new("git")
+  let heads = Command::new("git")
     .args(["ls-remote", "--heads", "origin"])
     .current_dir(&harness._repo.repo)
     .output()?;
@@ -2581,7 +2582,7 @@ async fn a_restart_before_state_save_lands_only_on_the_plain_base() -> anyhow::R
 /// The loop and child directories that a script of these tests reads, written once the harness exists.
 const PATHS: &str = "paths";
 
-fn write_paths(harness: &LoopHarness, dir: &std::path::Path) -> anyhow::Result<()> {
+fn write_paths(harness: &LoopHarness, dir: &Path) -> anyhow::Result<()> {
   let loop_dir = command::loop_dir(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id);
   let child = harness.stack.cfg.sessions_dir().join(&harness.child.id);
   std::fs::write(
@@ -2591,12 +2592,12 @@ fn write_paths(harness: &LoopHarness, dir: &std::path::Path) -> anyhow::Result<(
   Ok(())
 }
 
-fn scripted(dir: &std::path::Path, body: &str) -> String {
+fn scripted(dir: &Path, body: &str) -> String {
   format!(". '{}'; {body}; {}", dir.join(PATHS).display(), recovery_support::result_script("done"))
 }
 
 /// A round that reports `target` under `### Target`, and no such section when `target` is empty.
-fn round_report(dir: &std::path::Path, iteration: i64, before: &str, target: &str) -> String {
+fn round_report(dir: &Path, iteration: i64, before: &str, target: &str) -> String {
   let section =
     if target.is_empty() { String::new() } else { format!("### Target\\n- {target}\\n") };
   scripted(
@@ -2607,7 +2608,7 @@ fn round_report(dir: &std::path::Path, iteration: i64, before: &str, target: &st
   )
 }
 
-fn check_report(dir: &std::path::Path, verdict: &str, before: &str) -> String {
+fn check_report(dir: &Path, verdict: &str, before: &str) -> String {
   scripted(
     dir,
     &format!(
@@ -2617,7 +2618,7 @@ fn check_report(dir: &std::path::Path, verdict: &str, before: &str) -> String {
 }
 
 /// A run that names its conversation, registers the trigger `job` and ends its turn without a report.
-fn waiting_round(dir: &std::path::Path) -> String {
+fn waiting_round(dir: &Path) -> String {
   let init = json!({"type": "system", "subtype": "init", "session_id": "native-round"});
   scripted(
     dir,
@@ -2673,7 +2674,7 @@ async fn fire_job(harness: &LoopHarness) -> anyhow::Result<()> {
   Ok(())
 }
 
-async fn target_loop(dir: &std::path::Path, scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
+async fn target_loop(dir: &Path, scripts: Vec<String>) -> anyhow::Result<LoopHarness> {
   let harness = LoopHarness::new(&[], &[], scripts).await?;
   write_paths(&harness, dir)?;
   Ok(harness)
@@ -2721,7 +2722,7 @@ async fn a_confirmed_target_ends_the_loop_with_its_merge_back() -> anyhow::Resul
 }
 
 /// A check that does not confirm: round 2 starts, and reads the check report when there is one.
-async fn unconfirmed(dir: &std::path::Path, check: String, holds: bool) -> anyhow::Result<()> {
+async fn unconfirmed(dir: &Path, check: String, holds: bool) -> anyhow::Result<()> {
   let scripts = vec![round_report(dir, 1, "", "met"), check, round_report(dir, 2, "", "")];
   let harness = target_loop(dir, scripts).await?;
   harness.finish_loop(harness.start_loop(2)).await;
@@ -2732,7 +2733,7 @@ async fn unconfirmed(dir: &std::path::Path, check: String, holds: bool) -> anyho
   assert_eq!(builds[2].prompt_contains("measured-by-check"), holds);
   assert_eq!(harness.iteration_reports().len(), 2);
   assert_ne!(loop_status(&harness)?, LoopStatus::Completed);
-  let log = std::process::Command::new("git")
+  let log = Command::new("git")
     .args(["log", "--format=%s", &harness.state.work_branch])
     .current_dir(&harness._repo.repo)
     .output()?;
@@ -2771,7 +2772,7 @@ async fn a_check_that_commits_confirms_nothing_and_its_commit_stays_off_the_bran
   unconfirmed(dir.path(), check_report(dir.path(), "met", commit), true).await
 }
 
-fn waiting_scripts(dir: &std::path::Path) -> Vec<String> {
+fn waiting_scripts(dir: &Path) -> Vec<String> {
   vec![waiting_round(dir), round_report(dir, 1, "", "")]
 }
 

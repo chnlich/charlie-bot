@@ -281,6 +281,9 @@ mod tests {
   use charliebot_store::SIDEBAR_CHANNEL;
   use charliebot_store::metadata::UtcDateTime;
   use serde_json::{Value, json};
+  use std::time::Duration;
+  use time::OffsetDateTime;
+  use time::format_description::well_known::Rfc3339;
 
   use super::digest_of;
   use crate::reply::for_you_entries;
@@ -332,7 +335,7 @@ mod tests {
     assert_eq!(replies[0]["content"], "A part is merged.");
     assert_eq!(replies[0]["web_reply"]["digest"], json!(true));
     assert!(!home.meta(&sid).await.has_unread);
-    let frame = tokio::time::timeout(std::time::Duration::from_millis(1), sidebar.recv()).await;
+    let frame = tokio::time::timeout(Duration::from_millis(1), sidebar.recv()).await;
     assert!(frame.is_err(), "no sidebar frame");
     let rows = for_you_entries(&home.features.store, &home.events(&sid)).expect("rows");
     assert!(rows.iter().any(|row| row["content"] == "A part is merged."), "{rows:?}");
@@ -463,8 +466,8 @@ mod tests {
 
     let now = UtcDateTime::now().into_inner().unix_timestamp();
     let at = |age: i64| {
-      let time = time::OffsetDateTime::from_unix_timestamp(now - age).expect("a time");
-      time.format(&time::format_description::well_known::Rfc3339).expect("formats")
+      let time = OffsetDateTime::from_unix_timestamp(now - age).expect("a time");
+      time.format(&Rfc3339).expect("formats")
     };
     let reply = |kind: &str, age: i64, content: &str| json!({"type": kind, "timestamp": at(age), "content": content});
     let long = "x".repeat(501);

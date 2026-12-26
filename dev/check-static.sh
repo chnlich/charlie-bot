@@ -24,6 +24,10 @@ STEPS=(
   check-key-file-growth
   check-rust-width-self-test
   check-rust-width
+  check-prompt-dashes-self-test
+  check-prompt-dashes
+  check-cold-read-growth-self-test
+  check-cold-read-growth
   check-static-coverage
 )
 
@@ -93,6 +97,10 @@ run_step() {  # <step> [<base-ref>]
     check-key-file-growth) dev/check-key-file-growth.sh "$base" ;;
     check-rust-width-self-test) dev/check-rust-width.sh --self-test ;;
     check-rust-width) dev/check-rust-width.sh "$base" ;;
+    check-prompt-dashes-self-test) node dev/check-prompt-dashes.mjs --self-test ;;
+    check-prompt-dashes) node dev/check-prompt-dashes.mjs "$base" ;;
+    check-cold-read-growth-self-test) node dev/check-cold-read-growth.mjs --self-test ;;
+    check-cold-read-growth) node dev/check-cold-read-growth.mjs "$base" ;;
     check-static-coverage) coverage "$(git rev-parse --show-toplevel)/.github/workflows/ci.yml" ;;
     *)
       printf 'unknown static step: %s\n' "$step" >&2

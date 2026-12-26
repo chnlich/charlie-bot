@@ -13,7 +13,7 @@ mod tests;
 mod text;
 
 pub use api::{
-  CHECK_NAMES, COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED,
+  CHECK_NAMES, COMMIT_NAMED, LINK_RENDERABLE, PROSE_DASH, RULE_DEFINED_TERMS, SESSION_LINKED,
   TRACKER_ID_NEARBY, TextViolation, UserTextChecks, VOCABULARY_RULE_TERM, page_failure_detail,
 };
 pub use config::UserTextChecksConfig;

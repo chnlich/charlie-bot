@@ -78,6 +78,7 @@ fn content(name: &str) -> &'static str {
     cold_read::SETTLE => "Cold read of the kept Waiting on you items",
     cold_read::REMAINING => "Cold read of the Remaining list",
     cold_read::NOW => "Cold read of the Now line",
+    cold_read::OPENING => "Cold read of a Waiting on you item's opening",
     cold_read::DRAFT => "Cold read of a draft card",
     cold_read::PLAN_CLOSE => "Cold read of a plan close",
     other => unreachable!("no cold-read record is named {other}"),

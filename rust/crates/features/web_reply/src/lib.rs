@@ -27,6 +27,7 @@ mod now_claim;
 mod now_read;
 mod now_rounds;
 mod opening_gate;
+mod opening_rounds;
 pub mod pending_wake;
 mod pending_wake_timing;
 mod plan_close_rounds;
@@ -233,6 +234,58 @@ mod tests {
     assert_eq!(ask_checks[0]["name"], "ask");
     assert_eq!(ask_checks[0]["backend"], "haiku");
     assert_eq!(ask_checks[0]["answer"], "Deploy.\nKIND: takeoff\nCODES: none");
+  }
+
+  #[tokio::test]
+  async fn the_cold_read_route_records_an_opening_check_with_its_findings() {
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let item = json!({
+      "text": "Decide",
+      "context": "Options: go or stop.",
+      "link": home.decision_link(),
+      "kind": "takeoff",
+    });
+    let path = "/api/internal/web/cold-read-check";
+
+    let (status, body) = home
+      .send(
+        Method::POST,
+        path,
+        Some(json!({
+          "session_id": sid, "name": "opening", "item": item.clone(), "backend": "haiku",
+        })),
+      )
+      .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"][0]["loc"], json!(["body", "findings"]));
+
+    let (status, body) = home
+      .send(
+        Method::POST,
+        path,
+        Some(json!({
+          "session_id": sid,
+          "name": "opening",
+          "item": item.clone(),
+          "backend": "haiku",
+          "findings": ["FROBNICATOR is not explained"],
+          "answer": "judge reply",
+        })),
+      )
+      .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["item_sha256"].as_str().unwrap().len(), 64);
+
+    let check = home
+      .events(&sid)
+      .into_iter()
+      .find(|event| event["type"] == "cold_read_check" && event["name"] == "opening")
+      .expect("the opening check is recorded");
+    assert_eq!(check["content"], "Cold read of a Waiting on you item's opening");
+    assert_eq!(check["findings"], json!(["FROBNICATOR is not explained"]));
+    assert_eq!(check["link"], item["link"]);
+    assert_eq!(check["answer"], "judge reply");
   }
 
   #[tokio::test]

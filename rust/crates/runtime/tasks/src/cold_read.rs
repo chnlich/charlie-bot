@@ -111,13 +111,13 @@ pub const REGISTRY: [ColdReadRow; 10] = [
     name: NOW,
     system_section: NOW_SYSTEM_SECTION,
     questions_section: NOW_QUESTIONS_SECTION,
-    refusal: RefusalRule::RefuseOnFindings,
+    refusal: RefusalRule::HoldTwoReads,
   },
   ColdReadRow {
     name: OPENING,
     system_section: OPENING_SYSTEM_SECTION,
     questions_section: OPENING_QUESTIONS_SECTION,
-    refusal: RefusalRule::RefuseOnFindings,
+    refusal: RefusalRule::HoldTwoReads,
   },
   TASK_CONDITIONS_ROW,
   PLAN_CLOSE_ROW,
@@ -136,8 +136,19 @@ impl ColdReadRow {
 }
 
 /// Stored check names include code holds and historical web reply reads.
-pub const RECORDED_NAMES: &[&str] =
-  &[PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS, PLAN_CLOSE];
+pub const RECORDED_NAMES: &[&str] = &[
+  PAGE,
+  REPLY,
+  THREAD_REPLY,
+  ASK,
+  SETTLE,
+  REMAINING,
+  DRAFT,
+  NOW,
+  OPENING,
+  TASK_CONDITIONS,
+  PLAN_CLOSE,
+];
 /// The placeholder in the questions that the trigger message replaces.
 pub const TRIGGER_PLACEHOLDER: &str = "<trigger message verbatim>";
 
@@ -645,8 +656,8 @@ mod tests {
       (ASK_OPTIONAL, RefusalRule::RefuseOnFindings),
       (SETTLE, RefusalRule::RequireRecordSinceInput),
       (REMAINING, RefusalRule::HoldTwoReads),
-      (NOW, RefusalRule::RefuseOnFindings),
-      (OPENING, RefusalRule::RefuseOnFindings),
+      (NOW, RefusalRule::HoldTwoReads),
+      (OPENING, RefusalRule::HoldTwoReads),
       (TASK_CONDITIONS, RefusalRule::HoldOnFindings),
       (PLAN_CLOSE, RefusalRule::HoldOnFindings),
     ];
@@ -660,7 +671,19 @@ mod tests {
     assert!(row("unknown-check").is_none());
     assert_eq!(
       RECORDED_NAMES,
-      [PAGE, REPLY, THREAD_REPLY, ASK, SETTLE, REMAINING, DRAFT, NOW, TASK_CONDITIONS, PLAN_CLOSE]
+      [
+        PAGE,
+        REPLY,
+        THREAD_REPLY,
+        ASK,
+        SETTLE,
+        REMAINING,
+        DRAFT,
+        NOW,
+        OPENING,
+        TASK_CONDITIONS,
+        PLAN_CLOSE
+      ]
     );
   }
 

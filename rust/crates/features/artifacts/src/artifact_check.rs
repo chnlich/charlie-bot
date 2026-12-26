@@ -62,6 +62,8 @@ const BYTE_INTEGRITY: &str = "byte-integrity";
 const TRACKER_ID_NEARBY: &str = user_text_checks::TRACKER_ID_NEARBY;
 const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
 const LINK_RENDERABLE: &str = user_text_checks::LINK_RENDERABLE;
+const VOCABULARY_RULE_TERM: &str = user_text_checks::VOCABULARY_RULE_TERM;
+const PROSE_DASH: &str = user_text_checks::PROSE_DASH;
 pub(crate) const TASTE_CITED: &str = "taste-cited";
 const DRAFT_CARD: &str = "draft-card";
 
@@ -188,6 +190,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
     ],
     Genre::Understanding => &[
       TASTE_CITED,
@@ -211,6 +215,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
     ],
     Genre::Sitrep => &[
       TASTE_CITED,
@@ -232,6 +238,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
     ],
     Genre::Debug => &[
       TASTE_CITED,
@@ -251,6 +259,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
     ],
     Genre::Explain => &[
       TASTE_CITED,
@@ -274,6 +284,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
     ],
     Genre::Waiting => &[
       TASTE_CITED,
@@ -292,6 +304,8 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
+      VOCABULARY_RULE_TERM,
+      PROSE_DASH,
       DRAFT_CARD,
     ],
   }
@@ -2195,8 +2209,9 @@ mod tests {
       let chrome_text = chrome.to_string_lossy().into_owned();
       let outcomes =
         run_assertions_sync(Genre::Plan, &page, &chrome_text, &repo_checkout()).unwrap();
-      // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state and head-text
-      // assertions, so they have no recorded counterpart. Both sides skip style-verbatim: the fixture's style is old.
+      // The fixture predates the fork-counts, fork, schema-dropped, non-goals-line, added-state, head-text and
+      // user-text vocabulary and prose-dash assertions, so they have no recorded counterpart. Both sides skip
+      // style-verbatim: the fixture's style is old.
       let mut actual = outcomes
         .iter()
         .filter(|outcome| {
@@ -2210,6 +2225,8 @@ mod tests {
             HEAD_TEXT,
             STYLE_VERBATIM,
             claim_labels::CLAIM_LABELS,
+            VOCABULARY_RULE_TERM,
+            PROSE_DASH,
           ]
           .contains(&outcome.name.as_str())
         })
@@ -2278,7 +2295,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 21);
+    assert_eq!(outcomes.len(), 23);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2999,6 +3016,8 @@ mod tests {
         TRACKER_ID_NEARBY,
         SESSION_LINKED,
         LINK_RENDERABLE,
+        VOCABULARY_RULE_TERM,
+        PROSE_DASH,
         DRAFT_CARD,
       ]
     );
@@ -3176,6 +3195,7 @@ mod tests {
   }
 
   mod chart_page_tests;
+  mod user_text_page_tests;
   mod user_view_tests;
 
   /// A sitrep page that passes every sitrep assertion: four numbered sections, a body with a source link, and an
@@ -3384,7 +3404,7 @@ mod tests {
     let template = repo_root().join("prompts/explain_template.html");
     let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
     let outcomes = run_assertions_in_home(Genre::Explain, &template, home.path()).unwrap();
-    assert_eq!(outcomes.len(), 19, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 21, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

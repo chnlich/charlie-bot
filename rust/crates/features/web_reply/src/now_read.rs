@@ -27,8 +27,8 @@ pub enum NowTest {
 }
 
 impl NowTest {
-  /// The test in the reader's words, as the refusal line quotes it.
-  fn words(self) -> &'static str {
+  /// The test in the reader's words, as the refusal and listed lines quote it.
+  pub(crate) fn words(self) -> &'static str {
     match self {
       NowTest::UserAction => "names something the user is to do",
       NowTest::Shorthand => "a shorthand that lacks its gloss",
@@ -136,7 +136,7 @@ fn tagged(quotes: Vec<String>, test: NowTest) -> impl Iterator<Item = NowFinding
 }
 
 /// A quoted part on one line: its lines joined by spaces, each line without its list mark.
-fn one_line(quote: &str) -> String {
+pub(crate) fn one_line(quote: &str) -> String {
   quote
     .lines()
     .map(|line| line.trim().trim_start_matches("- ").trim())

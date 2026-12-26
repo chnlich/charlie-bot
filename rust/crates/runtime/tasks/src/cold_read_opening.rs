@@ -206,10 +206,23 @@ pub fn check_opening(
   opening: &str,
   session_dir: &Path,
 ) -> anyhow::Result<OpeningVerdict> {
+  Ok(check_opening_record(host, opening, session_dir)?.0)
+}
+
+/// The verdict of one opening block with the backend and judge replies of its calls, for the record a caller keeps.
+/// A check whose calls named no backend records `code`: its findings came from the selection in code.
+pub fn check_opening_record(
+  host: &CliHost,
+  opening: &str,
+  session_dir: &Path,
+) -> anyhow::Result<(OpeningVerdict, String, Vec<String>)> {
   let trace = trace_opening(host, opening, session_dir)?;
   let marked = cold_read_coined::marked_terms(opening)?;
   let coined = trace.failed.iter().filter(|term| marked.contains(term)).cloned().collect();
-  Ok(OpeningVerdict { failed: trace.failed, agent_work: trace.agent_work, coined })
+  let backend =
+    trace.calls.iter().find_map(|call| call.backend.clone()).unwrap_or_else(|| "code".to_string());
+  let verdict = OpeningVerdict { failed: trace.failed, agent_work: trace.agent_work, coined };
+  Ok((verdict, backend, trace.judge_replies))
 }
 
 /// One opening check with each step's output. The page's `?session=` links and `session_dir` supply the user's words
@@ -383,28 +396,37 @@ async fn ask(
   Ok((answer, trace))
 }
 
-/// The refusal lines for one page: one `FAIL opening` line per failed term, naming the page. A listed agent-work term
-/// asks for plain words in its place, and a gloss does not pass it. A coined label asks for its bracket at its first
-/// use. Any other term is an ordinary word the reader does not know, and asks for plain words or for its omission, never
-/// for a bracket. Empty when no term fails, which lets the page through.
+/// What one failed term asks of the page: what it is and the fix the page applies.
+fn finding_text(term: &str, verdict: &OpeningVerdict) -> String {
+  if verdict.agent_work.iter().any(|known| known == term) {
+    format!("{term} is a rule term for agent work; {AGENT_WORK_ADVICE}")
+  } else if verdict.coined.iter().any(|known| known == term) {
+    format!(
+      "{term} is a coined label not explained where the page first uses it; gloss it in a bracket with its key \
+       point in plain words at its first occurrence"
+    )
+  } else {
+    format!("{term} is not explained where the page first uses it; {PLAIN_WORDS_ADVICE}")
+  }
+}
+
+/// The refusal lines for one page: one `FAIL opening` line per failed term, naming the page. Empty when no term
+/// fails, which lets the page through.
 pub fn refusal_lines(page_label: &str, verdict: &OpeningVerdict) -> Vec<String> {
   verdict
     .failed
     .iter()
-    .map(|term| {
-      if verdict.agent_work.contains(term) {
-        format!("FAIL opening ({page_label}): {term} is a rule term for agent work; {AGENT_WORK_ADVICE}")
-      } else if verdict.coined.contains(term) {
-        format!(
-          "FAIL opening ({page_label}): {term} is a coined label not explained where the page first uses it; gloss it \
-           in a bracket with its key point in plain words at its first occurrence"
-        )
-      } else {
-        format!(
-          "FAIL opening ({page_label}): {term} is not explained where the page first uses it; {PLAIN_WORDS_ADVICE}"
-        )
-      }
-    })
+    .map(|term| format!("FAIL opening ({page_label}): {}", finding_text(term, verdict)))
+    .collect()
+}
+
+/// The listed lines for one page: the same findings as `refusal_lines`, printed as reminders once the page's held
+/// reads reach the cap, so the set stores with them listed.
+pub fn listed_lines(page_label: &str, verdict: &OpeningVerdict) -> Vec<String> {
+  verdict
+    .failed
+    .iter()
+    .map(|term| format!("Listed opening ({page_label}): {}", finding_text(term, verdict)))
     .collect()
 }
 

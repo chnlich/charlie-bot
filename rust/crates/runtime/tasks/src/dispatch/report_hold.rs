@@ -15,6 +15,7 @@ use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{ChatEvent, StoreError, StoreResult};
 use serde_json::Value;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use super::Dispatcher;
 
@@ -44,7 +45,7 @@ impl Dispatcher {
     parent_id: &str,
     report: &ChatEvent,
   ) -> StoreResult<bool> {
-    let deadline = tokio::time::Instant::now() + CHILD_REPORT_BATCH_DELAY;
+    let deadline = Instant::now() + CHILD_REPORT_BATCH_DELAY;
     if !self.report_hold_applies(parent_id, report).await? {
       return Ok(false);
     }

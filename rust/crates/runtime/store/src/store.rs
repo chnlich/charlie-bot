@@ -41,6 +41,7 @@ use crate::metadata::{
 use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
 use crate::scan_flight::ScanFlights;
+use crate::scan_memo::ScanMemo;
 use crate::session_records_gen::SessionRecordsGen;
 use crate::streaming::StreamingManager;
 #[cfg(test)]
@@ -449,7 +450,7 @@ pub struct Store {
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) mention_names_memo: StdMutex<MentionNamesMemo>,
   /// The kept typed history scans ([`crate::scan_memo`]).
-  pub(crate) scan_memo: crate::scan_memo::ScanMemo,
+  pub(crate) scan_memo: ScanMemo,
   pub(crate) events_cache: StdMutex<HashMap<String, Arc<StdMutex<Option<CachedChatEvents>>>>>,
   /// The sessions whose parsed logs `events_cache` holds, for the bound's least-recently-used eviction.
   pub(crate) event_cache_ledger: Arc<StdMutex<EventCacheLedger>>,

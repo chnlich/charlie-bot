@@ -9,6 +9,7 @@
 //! as it is.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
@@ -258,7 +259,7 @@ fn reconcile_patch(dest: &Path, patch: &[u8]) -> anyhow::Result<()> {
   if patch.is_empty() {
     return match fs::remove_file(&target) {
       Ok(()) => Ok(()),
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
       Err(error) => Err(error).with_context(|| {
         format!("remove {} from the worktree archive; the worktree is kept", target.display())
       }),

@@ -355,6 +355,44 @@ fn test_a_trigger_that_is_never_delivered_switches_back() {
 
 #[test]
 #[ignore = "integration"]
+fn test_a_triggered_run_that_never_ends_switches_back_and_is_named_as_started() {
+  let world = World::new();
+  let run = post_ready_with_actions(
+    &world,
+    &[
+      ("voice_backend", json!("gemini")),
+      ("cron_fire", json!("fires")),
+      ("wake_fire", json!("hangs")),
+    ],
+    "",
+    NODE_PASSES,
+  );
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=wake verdict=fail"), "{}", run.describe());
+  assert!(run.stdout.contains("started and did not end in time"), "{}", run.describe());
+  assert!(!run.stdout.contains("the trigger did not wake the session"), "{}", run.describe());
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_wake_trigger_tells_the_woken_model_where_its_turn_ends() {
+  // A bare marker gives the model no task, and it keeps working past the action's bound.
+  let world = World::new();
+  let run = post_ready_with_actions(&world, &passing_behavior(), "gemini", NODE_PASSES);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let log =
+    fs::read_to_string(world.root().join("server").join("triggers.log")).expect("the triggers log");
+  let message: String =
+    serde_json::from_str(log.lines().next().expect("one trigger")).expect("the message JSON");
+  assert!(message.contains("switch-wake-check-"), "{message}");
+  assert!(message.contains("HELLO"), "{message}");
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_the_switch_reports_switch_complete_when_all_five_actions_pass() {
   // The whole forward path with the real actions file: the probe turn and the delegation check are stubs, and the
   // five actions run against the serving stand-in. A pass reaches SWITCH COMPLETE and switches nothing back.

@@ -22,7 +22,8 @@ pub(crate) struct ActionsBehavior {
   /// What a scheduled task's fire does: `fires` starts the task's run, and `refused` answers without a run, as
   /// `refuse_fire` does.
   pub(crate) cron_fire: String,
-  /// What a registered trigger does: `fires` starts the session's run, and `never` delivers nothing.
+  /// What a registered trigger does: `fires` starts the session's run, `hangs` starts a run that never ends, and
+  /// `never` delivers nothing.
   pub(crate) wake_fire: String,
 }
 
@@ -32,7 +33,7 @@ pub(crate) struct ActionsBehavior {
 pub(crate) struct ActionState {
   pub(crate) cron_name: String,
   pub(crate) cron_created: bool,
-  pub(crate) wake_marker: String,
+  pub(crate) wake_message: String,
   pub(crate) wake_created: bool,
 }
 

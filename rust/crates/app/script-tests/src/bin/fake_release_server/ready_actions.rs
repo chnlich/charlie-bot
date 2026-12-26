@@ -111,11 +111,16 @@ impl Server {
       return Ok(Some((200, json!({"ok": true}))));
     }
     if method == "POST" && path == trigger_routes::SCHEDULE_TRIGGER_PATH {
-      let marker = request["message"].as_str().unwrap_or_default().to_string();
+      let message = request["message"].as_str().unwrap_or_default().to_string();
+      // The registration's message, one JSON string per line beside calls.log, so a test can hold what the woken
+      // model reads.
+      let mut triggers =
+        fs::OpenOptions::new().create(true).append(true).open(self.dir.join("triggers.log"))?;
+      writeln!(triggers, "{}", json!(message))?;
       let fires = self.behavior.actions.wake_fire != "never";
       {
         let mut state = self.lock();
-        state.action_state.wake_marker = marker;
+        state.action_state.wake_message = message;
         state.action_state.wake_created = fires;
       }
       return Ok(Some((
@@ -160,20 +165,21 @@ impl Server {
       WAKE_SESSION if wake => Some("wake-run"),
       _ => None,
     };
-    let items: Vec<Value> =
-      run.map(|id| json!({"id": id, "state": "success"})).into_iter().collect();
+    let hangs = session == WAKE_SESSION && self.behavior.actions.wake_fire == "hangs";
+    let state = if hangs { "running" } else { "success" };
+    let items: Vec<Value> = run.map(|id| json!({"id": id, "state": state})).into_iter().collect();
     json!({"items": items, (paging::NEXT_CURSOR): null})
   }
 
   /// One ready action's bootstrap: the task's or the trigger's input and the assistant's answer.
   fn action_bootstrap(&self, session: &str) -> Value {
-    let (cron_name, wake_marker) = {
+    let (cron_name, wake_message) = {
       let state = self.lock();
-      (state.action_state.cron_name.clone(), state.action_state.wake_marker.clone())
+      (state.action_state.cron_name.clone(), state.action_state.wake_message.clone())
     };
     let input = match session {
       CRON_SESSION => format!("This is the switch's scheduled-task check {cron_name}."),
-      WAKE_SESSION => format!("[Scheduled trigger fired] {wake_marker}"),
+      WAKE_SESSION => format!("[Scheduled trigger fired] {wake_message}"),
       _ => "switch check".to_string(),
     };
     json!({

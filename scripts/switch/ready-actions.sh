@@ -575,13 +575,16 @@ action_cron() {
 
 # action_wake: register a trigger of a few seconds on an idle check session, and wait for the run it starts.
 action_wake() {
-  local session trigger_id rc marker end
+  local session trigger_id rc marker message end
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
   create_session "switch wake" || return 1
   session=$SESSION
   marker="switch-wake-check-$(random_hex)"
+  # The woken model reads only this message: without a stated end it looks for work and outlives the bound.
+  message="This is a release switch's check, $marker. Your whole task is to reply with the single word HELLO, then end"\
+" your turn. No command, file, page, status or web reply is needed."
   api_until "$END" POST /api/internal/schedule-trigger \
-    "{\"session_id\":$(json_quote "$session"),\"delay_seconds\":3,\"message\":$(json_quote "$marker")}"
+    "{\"session_id\":$(json_quote "$session"),\"delay_seconds\":3,\"message\":$(json_quote "$message")}"
   [ "$API_STATUS" = 200 ] || {
     log "session=$session registering the trigger answered $(answer_words)"
     cleanup_session "$session"
@@ -589,6 +592,8 @@ action_wake() {
   }
   trigger_id=$(json_field trigger_id) || { cleanup_session "$session"; return 1; }
   log "session=$session registered trigger $trigger_id"
+  RUN_ID=""
+  RUN_STATE=""
   wait_run_success wake
   rc=$?
   if [ "$rc" = 0 ] && ! grep -Fq "$marker" "$ACT_WORK/body"; then
@@ -596,7 +601,11 @@ action_wake() {
     rc=1
   fi
   if [ "$rc" != 0 ]; then
-    log "session=$session the trigger did not wake the session: $(session_words "$session")"
+    if [ -z "$RUN_ID" ]; then
+      log "session=$session the trigger did not wake the session: $(session_words "$session")"
+    elif ! run_terminal "$RUN_STATE"; then
+      log "session=$session the trigger's run $RUN_ID started and did not end in time (state $RUN_STATE)"
+    fi
   fi
   end=$(( $(now_us) + CLEANUP_WAIT_S * 1000000 ))
   api_until "$end" POST "/api/internal/triggers/$session/$trigger_id/cancel"

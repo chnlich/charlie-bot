@@ -1,4 +1,6 @@
-//! The status page's task subtree, whose lifecycle facts must already be exact before a status read uses them.
+//! The status page's task subtree. A node's open or closed state is [`Store::task_state_for_tree_index`], the verdict
+//! the task tree reads: the walk needs no other fact of a node, and the full fact fold of every node of a large
+//! subtree takes seconds after a restart.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use crate::task_tree_state::{TASK_ANCESTOR_HOP_LIMIT, TaskState, TreeIndex, inde
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
-  /// The direct children and open descendants, in the task index's order, using exact sealed status facts. The third
+  /// The direct children and open descendants, in the task index's order, using each node's lifecycle state. The third
   /// value is the node whose task state archives `session_id`: itself when its own task is not open, else its nearest
   /// ancestor whose task is not open, else None.
   #[allow(clippy::type_complexity)]
@@ -51,7 +53,7 @@ impl Store {
       if let Some(state) = task_states.get(id) {
         return Ok(state.clone());
       }
-      let state = self.status_task_state(id)?;
+      let state = self.task_state_for_tree_index(id)?;
       task_states.insert(id.to_string(), state.clone());
       Ok(state)
     };
@@ -80,8 +82,8 @@ impl Store {
     Ok((children, open, closed))
   }
 
-  /// The task states of the session, its ancestors and its descendants, read across threads. After a restart each read
-  /// parses that node's checkpoint or log, and one thread spends seconds on a subtree of thousands of nodes.
+  /// The task states of the session, its ancestors and its descendants, read across threads. Each read stats its
+  /// node's log, and one thread spends hundreds of milliseconds on a subtree of thousands of nodes.
   ///
   /// A state that fails to read is left out: the walk reads it again if its answer depends on it, and raises then.
   fn read_status_states_ahead(
@@ -108,7 +110,7 @@ impl Store {
       }
     }
     let states = parallel_walk::map_until_around(&ids, &|| false, &|work| work(), |id| {
-      self.status_task_state(id)
+      self.task_state_for_tree_index(id)
     })
     .expect("the no-stop state read completes");
     ids

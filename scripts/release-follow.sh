@@ -78,7 +78,7 @@
 #     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
-#     taken over before it exits 0 or 8. Exits 5 and 6 are also 4: the new release serves and a check failed.
+#     taken over before it exits 0 or 8. Exit 5 is also 4: the new release serves and a check failed.
 #     scripts/switch-server.sh exit 7 is 4 only when a live capture judged a view `broken`, a check failed or a
 #     recorded run died; captures that are only `not-visible` are printed with their record's path and the program
 #     goes on;
@@ -572,7 +572,7 @@ switch_to() {
         || finish 4 "a recorded run died during the switch to $1; switch log $SWITCH_LOG"
       capture_stage_clear \
         || finish 4 "the live capture stage of the switch to $1 failed a check or judged a view broken; switch log $SWITCH_LOG" ;;
-    4 | 5 | 6)
+    4 | 5)
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1

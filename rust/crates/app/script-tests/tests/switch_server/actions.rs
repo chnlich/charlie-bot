@@ -1,0 +1,284 @@
+//! The switch's five ready actions (scripts/switch/ready-actions.sh), run for real against the stand-in release
+//! server. Each test holds the switch to the user's decision: a release goes live only when all five pass, and an
+//! action that fails twice switches back. The probe turn and the delegation check are stubs here, so a failure is the
+//! action's; the probe and delegation tests live beside this file.
+
+use std::fs;
+
+use charliebot_shell_harness::{self as harness, Run};
+use serde_json::{Value, json};
+
+use super::drain_line;
+use super::world::{ACCESS_KEY, World, repo_switch, step_target_sha, write_behavior};
+
+/// The node stub that passes both page actions: the usage capture and the chat page.
+const NODE_PASSES: &str = r#"#!/usr/bin/env bash
+case "$*" in
+  *live-shot.mjs*) echo "live-shot: /token-usage at 1920x955: the input profile passed" ;;
+  *chat-check.mjs*) echo "chat-check: the page shows the assistant answer: HELLO" ;;
+esac
+exit 0
+"#;
+
+/// The node stub that fails the usage capture.
+const NODE_FAILS_USAGE: &str = r#"#!/usr/bin/env bash
+case "$*" in
+  *live-shot.mjs*)
+    echo "live-shot: /token-usage at 1920x955: the page raised an uncaught script error: boom" >&2
+    exit 1
+    ;;
+  *chat-check.mjs*) echo "chat-check: the page shows the assistant answer: HELLO" ;;
+esac
+exit 0
+"#;
+
+/// The node stub that fails the chat page.
+const NODE_FAILS_CHAT: &str = r#"#!/usr/bin/env bash
+case "$*" in
+  *live-shot.mjs*) echo "live-shot: /token-usage at 1920x955: the input profile passed" ;;
+  *chat-check.mjs*)
+    echo "chat-check: the page showed no assistant answer within 20000 ms" >&2
+    exit 1
+    ;;
+esac
+exit 0
+"#;
+
+/// The action bounds a test runs under: short enough to keep a failing action's retry inside the test's time.
+const BOUNDS: [(&str, &str); 6] = [
+  ("CHARLIEBOT_SWITCH_VOICE_WAIT_S", "10"),
+  ("CHARLIEBOT_SWITCH_USAGE_WAIT_S", "10"),
+  ("CHARLIEBOT_SWITCH_CHAT_WAIT_S", "10"),
+  ("CHARLIEBOT_SWITCH_CRON_WAIT_S", "3"),
+  ("CHARLIEBOT_SWITCH_WAKE_WAIT_S", "3"),
+  ("CHARLIEBOT_SWITCH_ACTIONS_CLEANUP_WAIT_S", "3"),
+];
+
+/// The real actions file, which the switch runs instead of the world's stand-in.
+fn real_actions() -> String {
+  harness::repo_root().join("scripts/switch/ready-actions.sh").display().to_string()
+}
+
+/// `post_ready_checks` with the real ready actions against a stand-in server that answers with `behavior`. The probe
+/// turn and the delegation check pass, so a nonzero exit is the actions' or the switch back's. Returns the run.
+fn post_ready_with_actions(
+  world: &World,
+  behavior: &[(&str, Value)],
+  voice_backend: &str,
+  node: &str,
+) -> Run {
+  let server = world.start_fake_server(behavior);
+  world.sandbox.stub("node", node);
+  let work = world.root().join("actions-work");
+  fs::create_dir_all(&work).expect("the actions work directory");
+  let key_dir = world.root().join("actions-key");
+  fs::create_dir_all(&key_dir).expect("the actions key directory");
+  fs::write(key_dir.join("access-key"), format!("{ACCESS_KEY}\n")).expect("the key file");
+  let mut env = world.env.clone();
+  env.insert("PORT".to_string(), world.port.to_string());
+  env.insert("KEY".to_string(), ACCESS_KEY.to_string());
+  env.insert("WORK".to_string(), work.display().to_string());
+  for (name, value) in BOUNDS {
+    env.insert(name.to_string(), value.to_string());
+  }
+  let script = r#"
+source "$1" rust "$2"
+REPO_ROOT="$3"
+PORT="$4"
+HOME_DIR="$5"
+KEY="$6"
+WORK="$7"
+ACTIONS_KEY_DIR="$8"
+CHECK_BACKEND="$9"
+VOICE_BACKEND="${10}"
+READY_ACTIONS="${11}"
+OLD_STOPPED=0
+OLD_IMPL="rust ${12}"
+probe_turn() { :; }
+delegation_check() { :; }
+post_ready_checks
+"#;
+  let mut command = harness::command("bash", &env);
+  command
+    .args(["-c", script, "bash"])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(&world.clone)
+    .arg(world.port.to_string())
+    .arg(&world.home)
+    .arg(ACCESS_KEY)
+    .arg(&work)
+    .arg(&key_dir)
+    .arg("claude-opus")
+    .arg(voice_backend)
+    .arg(real_actions())
+    .arg(&world.old_sha);
+  let run = harness::run(&mut command);
+  drop(server);
+  run
+}
+
+/// The behavior a passing action set needs: the voice menu offers the backend, and the task and the trigger fire.
+fn passing_behavior() -> Vec<(&'static str, Value)> {
+  vec![
+    ("voice_backend", json!("gemini")),
+    ("cron_fire", json!("fires")),
+    ("wake_fire", json!("fires")),
+  ]
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_five_ready_actions_pass_against_the_stand_in_server() {
+  let world = World::new();
+  let run = post_ready_with_actions(&world, &passing_behavior(), "gemini", NODE_PASSES);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for action in ["voice", "usage", "chat", "cron", "wake"] {
+    assert!(
+      run.stdout.contains(&format!("action={action} verdict=pass time=")),
+      "{action}: {}",
+      run.describe()
+    );
+  }
+  assert!(run.stdout.contains("ready-actions: PASS"), "{}", run.describe());
+  assert!(run.stdout.contains("ready-actions: total="), "{}", run.describe());
+  // The voice action removed its recording and archived its session; the cron action removed its task file.
+  let tasks: Vec<String> = fs::read_dir(world.home.join("config.d/cron.d"))
+    .map(|entries| {
+      entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+    })
+    .unwrap_or_default();
+  assert!(tasks.iter().all(|name| !name.starts_with("switch-check-")), "{tasks:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_voice_action_that_the_new_server_no_longer_offers_switches_back() {
+  // The old server offered gemini, and the new one offers none: the release dropped the host's voice backend.
+  let world = World::new();
+  let run = post_ready_with_actions(
+    &world,
+    &[("voice_backend", json!("")), ("cron_fire", json!("fires")), ("wake_fire", json!("fires"))],
+    "gemini",
+    NODE_PASSES,
+  );
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=voice verdict=fail"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("the new server does not offer voice backend gemini"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+  assert!(run.stdout.contains("switch back: nothing changed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_usage_page_that_answers_an_error_switches_back() {
+  let world = World::new();
+  let run = post_ready_with_actions(&world, &passing_behavior(), "", NODE_FAILS_USAGE);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=usage verdict=fail"), "{}", run.describe());
+  assert!(run.stdout.contains("opening /token-usage failed"), "{}", run.describe());
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_chat_page_that_refuses_the_message_switches_back() {
+  let world = World::new();
+  let run = post_ready_with_actions(&world, &passing_behavior(), "", NODE_FAILS_CHAT);
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=chat verdict=fail"), "{}", run.describe());
+  assert!(
+    run.stdout.contains("the chat page did not show the assistant's answer"),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_refused_scheduled_task_fire_switches_back() {
+  let world = World::new();
+  let run = post_ready_with_actions(
+    &world,
+    &[
+      ("voice_backend", json!("gemini")),
+      ("cron_fire", json!("refused")),
+      ("wake_fire", json!("fires")),
+    ],
+    "",
+    NODE_PASSES,
+  );
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=cron verdict=fail"), "{}", run.describe());
+  assert!(run.stdout.contains("did not run"), "{}", run.describe());
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_trigger_that_is_never_delivered_switches_back() {
+  let world = World::new();
+  let run = post_ready_with_actions(
+    &world,
+    &[
+      ("voice_backend", json!("gemini")),
+      ("cron_fire", json!("fires")),
+      ("wake_fire", json!("never")),
+    ],
+    "",
+    NODE_PASSES,
+  );
+
+  assert_eq!(run.code, 2, "{}", run.describe());
+  assert!(run.stdout.contains("action=wake verdict=fail"), "{}", run.describe());
+  assert!(run.stdout.contains("the trigger did not wake the session"), "{}", run.describe());
+  assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_switch_reports_switch_complete_when_all_five_actions_pass() {
+  // The whole forward path with the real actions file: the probe turn and the delegation check are stubs, and the
+  // five actions run against the serving stand-in. A pass reaches SWITCH COMPLETE and switches nothing back.
+  let mut world = World::new();
+  world.sandbox.stub("node", NODE_PASSES);
+  world.seed_live_run("run-live", Some("claude-opus"));
+  world.record_outcome("run-live", "success");
+  let pid = world.live[0].id();
+  let old = world.old_sha.clone();
+  let new = world.new_sha.clone();
+  let behavior = passing_behavior();
+  write_behavior(&world.releases.join(&old), &behavior);
+  write_behavior(&world.releases.join(&new), &behavior);
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let mut extra = BOUNDS.to_vec();
+  let actions = real_actions();
+  extra.push(("CHARLIEBOT_SWITCH_READY_ACTIONS", actions.as_str()));
+
+  let run = world.switch_forward_with_ready_actions(pid, &drain_line("run-live"), &extra);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
+  for action in ["voice", "usage", "chat", "cron", "wake"] {
+    assert!(
+      run.stdout.contains(&format!("action={action} verdict=pass time=")),
+      "{action}: {}",
+      world.report(&run)
+    );
+  }
+  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
+}

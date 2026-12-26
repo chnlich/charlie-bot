@@ -8,6 +8,8 @@
 //! because a replacement string such as `-I{}` stands for it. Every other git subcommand passes. A script file that a
 //! command runs is not read, and the remote text of an ssh call is not read either, since a remote host has its own
 //! worktree root.
+//!
+//! A target that starts with a variable reads as the value its text sets once (`words::once_set_value`).
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -20,6 +22,7 @@ use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::paths;
 
 use super::command::{self as words, base_name};
+use super::words::{once_set_value, referenced_name};
 use crate::commands::hook_io;
 use crate::commands::shell_lexer::{Command, SUBSTITUTION};
 
@@ -145,7 +148,7 @@ fn is_under(path: &str, root: &str) -> bool {
 /// Adds the target of each `git worktree add` in `text`, run in `dir`, including those in its shell texts.
 fn collect_targets(text: &str, dir: &str, targets: &mut Vec<Target>) -> Result<(), String> {
   words::each_command_in_dir::<()>(text, dir, |command, dir| {
-    collect_command(command, dir, targets)?;
+    collect_command(command, text, dir, targets)?;
     Ok(ControlFlow::Continue(()))
   })?;
   Ok(())
@@ -155,6 +158,7 @@ fn collect_targets(text: &str, dir: &str, targets: &mut Vec<Target>) -> Result<(
 /// directory in a way this guard does not read leaves it unknown.
 fn collect_command(
   command: &Command,
+  text: &str,
   dir: &mut String,
   targets: &mut Vec<Target>,
 ) -> Result<(), String> {
@@ -164,7 +168,7 @@ fn collect_command(
   let command_dir =
     invocation.chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
   let replaced = xargs_replaces(&invocation.stages);
-  if let Some(target) = git_worktree_add(argv, &command_dir)? {
+  if let Some(target) = git_worktree_add(argv, text, &command_dir)? {
     targets.push(if replaced { Target::Unreadable } else { target });
   }
   if let Some(text) = words::nested_text(argv) {
@@ -224,8 +228,9 @@ fn xargs_replaces(stages: &[Vec<String>]) -> bool {
   })
 }
 
-/// The target of the `git worktree add` that `argv` runs in `dir`, or `None` when `argv` runs no such command.
-fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String> {
+/// The target of the `git worktree add` that `argv`, a command of `text`, runs in `dir`, or `None` when `argv` runs no
+/// such command.
+fn git_worktree_add(argv: &[String], text: &str, dir: &str) -> Result<Option<Target>, String> {
   let Some(first) = argv.first() else {
     return Ok(None);
   };
@@ -277,7 +282,7 @@ fn git_worktree_add(argv: &[String], dir: &str) -> Result<Option<Target>, String
     }
     skip_add_option(arg, &mut args)?;
   };
-  Ok(Some(path.map_or(Target::Unreadable, |path| target(path, &dir))))
+  Ok(Some(path.map_or(Target::Unreadable, |path| target(&with_value(path, text), &dir))))
 }
 
 /// Reads one `git worktree add` option word `arg`, and takes its value from `args` when the option has one.
@@ -308,6 +313,14 @@ fn skip_add_option(arg: &str, args: &mut Iter<'_, String>) -> Result<(), String>
 
 fn unknown_add_option(arg: &str) -> String {
   format!("the guard does not read the git worktree add option {arg}")
+}
+
+/// `path` with a leading `$NAME` or `${NAME}` replaced by the value that `text` sets once. Any other path, and one whose
+/// variable has no such value, stays as written.
+fn with_value(path: &str, text: &str) -> String {
+  let (first, rest) = path.split_at(path.find('/').unwrap_or(path.len()));
+  let value = referenced_name(first).and_then(|name| once_set_value(text, name));
+  value.map_or_else(|| path.to_string(), |value| format!("{value}{rest}"))
 }
 
 /// The target that `path` names in `dir`.

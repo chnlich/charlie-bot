@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
+use charliebot_services::test_home;
 
 pub mod chrome;
 pub mod dom;
@@ -21,10 +22,13 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 /// The `backends` section of a check that names no backend of its own: one Claude option, which opens new sessions.
 pub const DEFAULT_BACKENDS: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
 
-fn config_text(port: u16, backends: &str) -> String {
-  format!(
+fn config_text(port: u16, backends: &str, home: &Path) -> String {
+  let body = format!(
     "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  session_swap_max_mb: 0\n  session_tasks_max: 0\n  min_free_disk_gib: 0\n  enable_local_work_guard: false\n{backends}"
-  )
+  );
+  // A web reply's unread check scans the workspace directories, which refuse a missing entry; the home names its own
+  // empty one in place of the missing default `~/workspace`.
+  test_home::config_with_workspace(home, &body)
 }
 
 /// A server process on its own home. It is killed when the test ends.
@@ -60,7 +64,7 @@ impl Server {
     backends: &str,
   ) -> Self {
     Self::start_with_config(root, home, log, server_bin, repo_root, env, |port| {
-      config_text(port, backends)
+      config_text(port, backends, home)
     })
   }
 

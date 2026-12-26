@@ -31,7 +31,6 @@ fn task_goal_at(goal: &str, loop_dir: &Path, repo: Option<&str>) -> StoreResult<
 #[cfg(test)]
 mod tests {
   use super::*;
-  use tempfile::Builder;
 
   #[test]
   fn generated_goal_declares_escaped_iteration_reports() {
@@ -78,20 +77,14 @@ mod tests {
 
   #[test]
   fn unrelated_tmpfs_output_in_goal_is_refused() {
-    let loop_dir = Builder::new()
-      .prefix("improve-loop-")
-      .tempdir_in("/tmp")
-      .expect("a temporary loop directory");
-    let outside = Builder::new()
-      .prefix("improve-outside-")
-      .tempdir_in("/tmp")
-      .expect("an unrelated temporary directory");
-    let output = outside.path().join("other.md");
-    std::fs::write(&output, "outside").unwrap();
-    let goal = format!("Improve the model.\n\n## Expected Outputs\n- {}\n", output.display());
+    // Nothing is created: an improve round may not write directly in `/tmp`, and the check needs no file.
+    let loop_dir = Path::new("/tmp/synthetic-improve-loop");
+    let output = "/tmp/synthetic-unrelated/other.md";
+    let goal = format!("Improve the model.\n\n## Expected Outputs\n- {output}\n");
 
-    let error = task_goal_at(&goal, loop_dir.path(), None).unwrap_err().to_string();
+    let error = task_goal_at(&goal, loop_dir, None).unwrap_err().to_string();
 
+    assert!(error.contains(output), "{error}");
     assert!(error.contains("tmpfs root outside the allowed directories"), "{error}");
   }
 }

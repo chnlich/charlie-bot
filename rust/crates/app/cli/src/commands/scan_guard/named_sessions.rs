@@ -1,5 +1,5 @@
-//! The text the per-session-process rule reads: a store path that names one session stands outside the store, a quoted
-//! `;` stays visible, and a `find ... -exec ... {} +` is told apart from a per-file one.
+//! The text the per-session-process rule reads: in a command whose every store path names one session, those paths stand
+//! outside the store. A quoted `;` stays visible, and a `find ... -exec ... {} +` is told apart from a per-file one.
 
 use std::sync::OnceLock;
 
@@ -35,33 +35,34 @@ pub(super) fn per_session_text(shell: &str, command: &str, store: &str) -> Resul
   Ok(batched_exec_pattern().replace_all(&hidden, "-batched${1}").into_owned())
 }
 
-/// `shell` with each store path whose session component names one session moved out of the store. A component that is a
-/// variable counts as the value that `command` sets once.
+/// `shell` with its store paths moved out of the store when each of them names one session and has no `..` after it, and
+/// `shell` as written otherwise. A component that is a variable counts as the value that `command` sets once.
 fn hide_named_sessions(shell: &str, command: &str, store: &str) -> Result<String, String> {
-  Ok(
-    named_session_pattern(store)?
-      .replace_all(shell, |captures: &Captures<'_>| {
-        let component = &captures[1];
-        let value = match referenced_name(component) {
-          Some(name) => once_set_value(command, name),
-          None => Some(component.to_string()),
-        };
-        if value.is_some_and(|value| !value.contains('/') && names_one_session(&value)) {
-          NAMED_SESSION.to_string()
-        } else {
-          captures[0].to_string()
-        }
-      })
-      .into_owned(),
-  )
+  let hidden = named_session_pattern(store)?.replace_all(shell, |captures: &Captures<'_>| {
+    let component = &captures[1];
+    let value = match referenced_name(component) {
+      Some(name) => once_set_value(command, name),
+      None => Some(component.to_string()),
+    };
+    let climbs = captures[2].split('/').any(|part| part == "..");
+    if !climbs && value.is_some_and(|value| !value.contains('/') && names_one_session(&value)) {
+      format!("{NAMED_SESSION}{}", &captures[2])
+    } else {
+      captures[0].to_string()
+    }
+  });
+  // A store path that stays can sit beside a named one, as a second search root does.
+  let reaches_store = Regex::new(store).map_err(parse_error)?.is_match(&hidden);
+  Ok(if reaches_store { shell.to_string() } else { hidden.into_owned() })
 }
 
-/// A store path up to the end of its session component.
+/// A store path: its session component, then the rest of its word.
 fn named_session_pattern(store: &str) -> Result<&'static Regex, String> {
   static PATTERN: OnceLock<Result<Regex, String>> = OnceLock::new();
   PATTERN
     .get_or_init(|| {
-      Regex::new(&format!(r#"(?:{})/([^\s/;&|()<>"'`]+)"#, store)).map_err(parse_error)
+      Regex::new(&format!(r#"(?:{})/([^\s/;&|()<>"'`]+)([^\s;&|()<>"'`]*)"#, store))
+        .map_err(parse_error)
     })
     .as_ref()
     .map_err(Clone::clone)
@@ -111,7 +112,13 @@ mod tests {
   fn processes_over_unnamed_sessions_stay_refused() {
     let store = format!("{}/.charliebot/sessions", home());
     let named = format!("{store}/0123abcd*");
+    let climbed = format!("{store}/0123abcd/..");
     let commands = [
+      format!("find {climbed} -maxdepth 2 -exec cat {{}} \\;"),
+      format!("for s in $(ls {climbed}); do basename $s; done"),
+      format!("find {named} {store} -maxdepth 2 -exec cat {{}} \\;"),
+      format!("for s in $(ls -d {named} {store}); do basename $s; done"),
+      format!("ls -d {named} {store} | xargs -n1 basename"),
       format!("for s in $(ls {store}); do basename $s; done"),
       format!("for s in $(ls -d {named} {store}/*); do basename $s; done"),
       format!("ls -d {named} {store}/* | xargs -n1 basename"),

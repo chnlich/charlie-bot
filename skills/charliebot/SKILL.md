@@ -294,7 +294,7 @@ locally.
 
 One job per file, `$CHARLIEBOT_HOME/config.d/cron.d/<name>.yaml`, hot-reloaded. A broken file fails that job alone,
 and a restarted server does not start until it is repaired. A file that stops loading is posted once, as an error, to
-the session it names (else to `CharlieBot Manager`), which turns unread. Read the directory again before you edit it,
+the session it names (else to `CharlieBot Manager`), which turns unread and is woken with it. Read the directory again before you edit it,
 since other sessions change it.
 
 - Manage tasks with your run token through `/api/cron/tasks` (`POST`, `PUT /{name}`, `DELETE /{name}`, `POST
@@ -317,6 +317,8 @@ since other sessions change it.
   `failed` at the next start, with an error in the bound session, which turns unread, and is not run again; a cut
   `backup` run also sends the host owner a DM. An orderly stop puts a scheduled run back, so the next start runs it
   once. A `steps` fire that finds no free model is marked `failed`, and one that starts is marked `delivered`.
+- A failed or cut `handler` run wakes the bound session with the task, the time and the error. It wakes once per cause
+  until the task next succeeds; only the error's first line tells causes apart, and words that hold a digit do not.
 - The bound session's backend runs the task, except a `steps` entry that names its own `backend`; both steps of a
   `distinct_backend_from` pair name one. Set the session's with `POST /api/sessions/{id}/backend`.
 - Slack auto-reply: `handler: slack_auto_reply`, `cron: "* * * * *"`, a bound `session_id`, no `mode`. `enabled` is its

@@ -90,14 +90,6 @@ impl LiveHistory {
   }
 }
 
-/// A stable cache identity plus either the full event list or its newly appended suffix.
-pub struct ChatEventsDelta {
-  pub generation: u64,
-  pub start_index: usize,
-  pub event_count: usize,
-  pub events: Arc<Vec<SharedChatEvent>>,
-}
-
 /// A selected event range that borrows the cached list when no archive is present.
 pub struct SharedChatEventRange {
   pub events: Arc<Vec<SharedChatEvent>>,
@@ -271,32 +263,6 @@ impl Store {
       stored_events_parsed: self.history_work.stored_events_parsed.load(Ordering::Relaxed),
       checkpoint_parses: self.history_work.checkpoint_parses.load(Ordering::Relaxed),
     }
-  }
-
-  /// Read the live event cache from `covered` when its identity still matches, otherwise from the beginning.
-  #[track_caller]
-  pub fn load_chat_events_delta_sync(
-    &self,
-    session_id: &str,
-    known_generation: Option<u64>,
-    covered: usize,
-  ) -> StoreResult<ChatEventsDelta> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let _ = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    let cached = cache.as_ref().expect("event cache entry was loaded above");
-    let start_index =
-      if known_generation == Some(cached.generation) && covered <= cached.events.len() {
-        covered
-      } else {
-        0
-      };
-    Ok(ChatEventsDelta {
-      generation: cached.generation,
-      start_index,
-      event_count: cached.events.len(),
-      events: Arc::clone(&cached.events),
-    })
   }
 
   /// The live events and the `archive_offset` that together name one history, read under the session's event-cache
@@ -662,6 +628,11 @@ impl Store {
     end: usize,
   ) -> StoreResult<Vec<SharedChatEvent>> {
     off_worker(|| -> StoreResult<Vec<SharedChatEvent>> {
+      // A range that starts past the oldest event is read from the newest one, so the older files stay unread.
+      let archived = self.read_archive_offset(session_id)?;
+      if start > 0 && end <= archived {
+        return self.load_archive_range_from_newest(session_id, start, end, archived);
+      }
       let mut events = Vec::new();
       let mut pos = 0usize;
       for path in self.archive_paths(session_id)?.iter() {

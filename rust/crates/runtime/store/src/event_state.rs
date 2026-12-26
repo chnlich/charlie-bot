@@ -5,12 +5,17 @@ use std::sync::Arc;
 
 use charliebot_core::memo::BoundedMemo;
 
+use crate::archive_tail::ArchiveTail;
 use crate::event_types::{ChatEvent, SharedChatEvent};
+use crate::log_anchor::Anchor;
 use crate::read_memos::{FileSignature, StatSignatureMemo};
 
-pub(crate) const EVENT_COUNT_MEMO_LIMIT: usize = 64;
+/// The logs whose line index is kept. Each entry also spares a later count the bytes it already counted, so the limit
+/// covers every long log of a home.
+pub(crate) const EVENT_COUNT_MEMO_LIMIT: usize = 512;
 pub(crate) const EVENT_TAIL_MEMO_LIMIT: usize = 64;
 pub(crate) const ARCHIVE_MEMO_LIMIT: usize = 16;
+pub(crate) const ARCHIVE_TAIL_MEMO_LIMIT: usize = 64;
 pub(crate) const LIVE_RANGE_MEMO_LIMIT: usize = 4;
 pub(crate) const TAIL_WINDOW_SIZE: usize = 512 * 1024;
 pub(crate) const LIVE_RANGE_WALK_BYTE_BUDGET: usize = 32 * 1024 * 1024;
@@ -98,6 +103,9 @@ pub(crate) struct EventReadCaches {
   pub(crate) archive_paths: StatSignatureMemo<PathBuf, Arc<Vec<PathBuf>>>,
   pub(crate) archive_events: StatSignatureMemo<PathBuf, Arc<Vec<SharedChatEvent>>>,
   pub(crate) live_ranges: BoundedMemo<PathBuf, LiveRangeMemo>,
+  pub(crate) archive_tails: StatSignatureMemo<PathBuf, Arc<ArchiveTail>>,
+  /// Each counted log's line index with the boundary it ends at, so an appended log counts its new bytes alone.
+  pub(crate) count_bases: BoundedMemo<PathBuf, (LineIndex, Anchor)>,
   #[cfg(test)]
   pub(crate) tail_window_reads: usize,
   #[cfg(test)]
@@ -140,6 +148,8 @@ impl Default for EventReadCaches {
       archive_paths: StatSignatureMemo::new(ARCHIVE_MEMO_LIMIT),
       archive_events: StatSignatureMemo::new(ARCHIVE_MEMO_LIMIT),
       live_ranges: BoundedMemo::new(LIVE_RANGE_MEMO_LIMIT),
+      archive_tails: StatSignatureMemo::new(ARCHIVE_TAIL_MEMO_LIMIT),
+      count_bases: BoundedMemo::new(EVENT_COUNT_MEMO_LIMIT),
       #[cfg(test)]
       tail_window_reads: 0,
       #[cfg(test)]

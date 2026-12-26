@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use charliebot_services::{HookError, Late, RuntimeHooks};
 
+use crate::long_log_warmup::LongLogWarmupService;
 use crate::{Handles, backend_routes, concurrency, prompt_routes, websocket};
 
 /// The crate's registration entry point: the session listing router, the prompt-inspection router and their
@@ -25,6 +26,7 @@ pub fn register(hooks: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(),
   hooks.router(move |_| prompt_routes::routes(&prompt.get()), prompt_routes::matches)?;
   let backend = handles.clone();
   hooks.router(move |_| backend_routes::routes(&backend.get()), backend_routes::matches)?;
+  hooks.service(Arc::new(LongLogWarmupService::new(handles.clone())))?;
   hooks.websocket("/ws/sessions/*", websocket::session_websocket)
 }
 

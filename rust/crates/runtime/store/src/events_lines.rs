@@ -18,6 +18,7 @@ use crate::event_state::{
 };
 use crate::event_types::ChatEvent;
 use crate::lock::lock;
+use crate::log_anchor::{Anchor, read_up_to};
 use crate::ndjson;
 use crate::read_memos::{StampedSignature, file_signature, stamped_file_signature};
 use crate::{Store, StoreResult};
@@ -367,6 +368,17 @@ impl Store {
       Err(error) => return Err(crate::path_error(path, error)),
     };
     let size = stamp.signature.size;
+    let metadata = file.metadata().map_err(|error| crate::path_error(path, error))?;
+    let base =
+      lock(&self.event_read_caches, "event read cache mutex").count_bases.get(&path.to_path_buf());
+    if let Some((mut index, anchor)) = base
+      && anchor.end <= size
+      && anchor.holds(&file, &metadata, path)?
+    {
+      let bytes_read = count_appended_lines(&file, &mut index, anchor.end, size, path)?;
+      self.keep_line_index(path, stamp, &file, &metadata, &index, bytes_read)?;
+      return Ok(index);
+    }
     let ranges = if size >= PARALLEL_COUNT_MIN_BYTES {
       let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
       let filled = usize::try_from(size / PARALLEL_COUNT_RANGE_BYTES).unwrap_or(usize::MAX);
@@ -375,6 +387,26 @@ impl Store {
       1
     };
     let (index, bytes_read) = count_lines_in_ranges(&file, size, ranges, path)?;
+    self.keep_line_index(path, stamp, &file, &metadata, &index, bytes_read)?;
+    Ok(index)
+  }
+
+  /// Memoize a counted log's index, and keep it as the base of a later count when the log ends on a line boundary.
+  fn keep_line_index(
+    &self,
+    path: &Path,
+    stamp: StampedSignature,
+    file: &File,
+    metadata: &std::fs::Metadata,
+    index: &LineIndex,
+    bytes_read: usize,
+  ) -> StoreResult<()> {
+    let size = stamp.signature.size;
+    let base = if last_byte_of(file, size, path)?.is_none_or(|byte| byte == b'\n') {
+      Anchor::at(file, metadata, size, path)?
+    } else {
+      None
+    };
     {
       let mut caches = lock(&self.event_read_caches, "event read cache mutex");
       #[cfg(test)]
@@ -384,9 +416,31 @@ impl Store {
       #[cfg(not(test))]
       let _ = bytes_read;
       caches.count.record_settled(path.to_path_buf(), stamp, index.clone());
+      if let Some(anchor) = base {
+        caches.count_bases.store(path.to_path_buf(), (index.clone(), anchor));
+      }
     }
-    Ok(index)
+    Ok(())
   }
+}
+
+/// Count into `index` the lines of `file` from `from`, a line boundary, to `len`, and return the bytes read.
+fn count_appended_lines(
+  file: &File,
+  index: &mut LineIndex,
+  from: u64,
+  len: u64,
+  path: &Path,
+) -> StoreResult<usize> {
+  let mut bytes = vec![0; (len - from) as usize];
+  let held = read_up_to(file, &mut bytes, from, path)?;
+  bytes.truncate(held);
+  let mut start = 0;
+  while start < bytes.len() {
+    index.record_append(from + start as u64);
+    start = memchr::memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |at| start + at + 1);
+  }
+  Ok(bytes.len())
 }
 
 /// The smallest log whose line count is split across the host's cores. A smaller log counts faster than the cores it

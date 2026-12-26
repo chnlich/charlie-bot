@@ -539,26 +539,6 @@ async fn cancelled_archive_read_checks_lines_and_does_not_memoize_a_prefix() {
   );
 }
 
-#[tokio::test]
-async fn event_deltas_share_the_cached_vector_and_expose_the_suffix_index() {
-  let (_home, store) = make_test_store();
-  store.append_chat_event("synthetic-delta", json!({"id": "first", "type": "user"})).await.unwrap();
-  store
-    .append_chat_event("synthetic-delta", json!({"id": "second", "type": "user"}))
-    .await
-    .unwrap();
-  let events = store.load_chat_events_shared_sync("synthetic-delta").unwrap();
-
-  let first = store.load_chat_events_delta_sync("synthetic-delta", None, 0).unwrap();
-  assert!(Arc::ptr_eq(&events, &first.events));
-  assert_eq!(first.start_index, 0);
-  let suffix =
-    store.load_chat_events_delta_sync("synthetic-delta", Some(first.generation), 1).unwrap();
-  assert!(Arc::ptr_eq(&events, &suffix.events));
-  assert_eq!(suffix.start_index, 1);
-  assert_eq!(suffix.events[suffix.start_index]["id"].as_str(), Some("second"));
-}
-
 /// The `\n`-separated segments of `bytes`, as `slice::split` yields them. memchr finds the newlines, because a
 /// per-byte `split` is slow in the unoptimized test build.
 fn newline_segments(bytes: &[u8]) -> Vec<&[u8]> {
@@ -1667,5 +1647,62 @@ mod parity {
         assert_eq!(starts[*line], *byte, "{ranges} ranges: line {line} starts at {byte}");
       }
     }
+  }
+
+  /// A range that starts past the oldest event is read backwards from the newest one. It must answer the events the
+  /// forward read answers, across file boundaries and lines longer than one backwards step.
+  #[test]
+  fn an_archive_range_read_from_the_newest_event_matches_the_read_from_the_oldest() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    let session_id = "synthetic-session";
+    seed_metadata(&store, session_id);
+    let archive_dir = store.session_dir(session_id).join("data").join("archives");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let long = "x".repeat(700 * 1024);
+    let ids = [["a", "b"], ["c", "d"], ["e", "f"]];
+    for (week, pair) in ids.iter().enumerate() {
+      let lines: String = pair
+        .iter()
+        .map(|id| {
+          let pad = if *id == "d" { long.as_str() } else { "" };
+          format!("{{\"id\":\"{id}\",\"pad\":\"{pad}\"}}\n")
+        })
+        .collect();
+      std::fs::write(archive_dir.join(format!("chat_events.2026-W0{week}.jsonl")), lines).unwrap();
+    }
+    let all = shared_ids(&store.load_archive_range(session_id, 0, 6).unwrap());
+    for start in 1..6 {
+      for end in start + 1..=6 {
+        let events = store.load_archive_range_from_newest(session_id, start, end, 6).unwrap();
+        assert_eq!(shared_ids(&events), all[start..end], "[{start}, {end})");
+      }
+    }
+  }
+
+  /// A count after the first one reads on from where that one ended. A log that was appended to, cut back and then
+  /// appended to, or replaced must count as its present content.
+  #[test]
+  fn a_line_count_follows_an_appended_cut_and_replaced_log() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    let session_id = "synthetic-session";
+    seed_metadata(&store, session_id);
+    let path = store.chat_events_path(session_id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines = |prefix: &str, count: usize| -> String {
+      (0..count).map(|line| format!("{{\"id\":\"{prefix}{line}\"}}\n")).collect()
+    };
+    let count = || store.get_chat_event_count_sync(session_id).unwrap();
+    std::fs::write(&path, lines("a", 200)).unwrap();
+    assert_eq!(count(), 200);
+    std::fs::write(&path, lines("a", 300)).unwrap();
+    assert_eq!(count(), 300, "appended");
+    std::fs::write(&path, format!("{}{}", lines("a", 100), lines("long-after-the-cut-", 250)))
+      .unwrap();
+    assert_eq!(count(), 350, "cut back and appended");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, lines("b", 500)).unwrap();
+    assert_eq!(count(), 500, "replaced");
   }
 }

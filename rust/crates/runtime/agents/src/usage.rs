@@ -37,13 +37,15 @@ use charliebot_services::usage::{
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::RunKind;
 use charliebot_store::{
-  ChatEvent, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker,
+  ChatEvent, LiveLogMark, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker,
 };
 use serde_json::{Map, Value, json};
 
 use crate::usage::window::{declared_window, subtract_reserve, usage_option};
 
-const FACTS_MEMO_CAP: usize = 8;
+/// The folds kept. A fold is small, and rebuilding one reads its session's whole log, so the cap covers every long log
+/// of a home.
+const FACTS_MEMO_CAP: usize = 256;
 
 /// The event types a context-state tail walk keeps: the only types that set a reading kind, carry a compaction
 /// record the Claude reading needs, or stamp the last request time.
@@ -537,8 +539,7 @@ impl UsageFold {
 
 struct FactsMemoEntry {
   session_id: String,
-  generation: u64,
-  covered: usize,
+  mark: LiveLogMark,
   fold: UsageFold,
 }
 
@@ -713,47 +714,43 @@ impl SessionUsage {
     Ok(resolver)
   }
 
+  /// The session's whole live log folded. The memo keeps each fold with the log boundary it reached, so a later call
+  /// reads the appended bytes alone, whether or not the parsed events are still cached.
   fn fold_cached(&self, session_id: &str) -> StoreResult<UsageFold> {
     let cached = {
       let mut memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
       let index = memo.iter().position(|entry| entry.session_id == session_id);
       index.map(|index| {
         let entry = memo.remove(index).expect("memo index points at an entry");
-        let cached = (entry.generation, entry.covered, entry.fold.clone());
+        let cached = (entry.mark.clone(), entry.fold.clone());
         memo.push_back(entry);
         cached
       })
     };
-    let delta = self.store.load_chat_events_delta_sync(
-      session_id,
-      cached.as_ref().map(|entry| entry.0),
-      cached.as_ref().map_or(0, |entry| entry.1),
-    )?;
-    // A stale entry must not seed the fold, because its generation or covered index no longer matches the events.
+    let mut read =
+      self.store.read_live_log_since(session_id, cached.as_ref().map(|entry| &entry.0))?;
+    // A fold of a log that no longer holds its boundary must not seed this one.
     let mut fold = match cached {
-      Some((generation, covered, fold))
-        if generation == delta.generation && covered == delta.start_index =>
-      {
-        fold
-      }
+      Some((_, fold)) if read.resumed => fold,
       Some(_) | None => UsageFold::default(),
     };
-    let refs =
-      delta.events[delta.start_index..].iter().map(Arc::as_ref).collect::<Vec<&ChatEvent>>();
-    fold.feed(&refs, session_id)?;
-    let memo_entry = FactsMemoEntry {
-      session_id: session_id.to_string(),
-      generation: delta.generation,
-      covered: delta.event_count,
-      fold: fold.clone(),
-    };
-    let mut memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
-    if let Some(index) = memo.iter().position(|entry| entry.session_id == session_id) {
-      memo.remove(index);
+    while let Some(events) = read.next_batch()? {
+      fold.feed(&events.iter().collect::<Vec<&ChatEvent>>(), session_id)?;
     }
-    memo.push_back(memo_entry);
-    if memo.len() > FACTS_MEMO_CAP {
-      memo.pop_front();
+    if let Some(mark) = read.mark()? {
+      let memo_entry =
+        FactsMemoEntry { session_id: session_id.to_string(), mark, fold: fold.clone() };
+      let mut memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
+      if let Some(index) = memo.iter().position(|entry| entry.session_id == session_id) {
+        memo.remove(index);
+      }
+      memo.push_back(memo_entry);
+      if memo.len() > FACTS_MEMO_CAP {
+        memo.pop_front();
+      }
+    }
+    if let Some(last) = read.unterminated() {
+      fold.feed(&[&last], session_id)?;
     }
     Ok(fold)
   }

@@ -4,7 +4,9 @@ pub mod aggregator;
 mod aggregator_hold;
 mod append_sync;
 mod archive_cursor;
+mod archive_range;
 mod archive_recycle;
+mod archive_tail;
 mod archive_write;
 mod backend_switch;
 mod boot_lifecycle;
@@ -78,6 +80,8 @@ mod listing_corpus_state;
 pub mod live_append;
 mod loading_marks;
 mod lock;
+mod log_anchor;
+mod log_growth;
 mod log_prefix;
 pub mod mention_names;
 mod mention_names_memo;
@@ -179,14 +183,13 @@ pub use compact::CompactValue;
 pub use control::ControlGuard;
 pub use cron_binding::enabled_bound_sessions;
 pub use error::{StoreError, StoreResult, path_error};
-pub use events::{
-  ChatEvent, ChatEventHistory, ChatEventsDelta, SharedChatEvent, SharedChatEventRange,
-};
+pub use events::{ChatEvent, ChatEventHistory, SharedChatEvent, SharedChatEventRange};
 pub use events_indexed::thread_history_read_bytes;
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
 pub use input_receipts::RECEIVED_INDEX;
 pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
+pub use log_growth::{LiveLogMark, LiveLogRead};
 pub use message_utils::{
   MessageProvenance, SESSION_NOT_FOUND_DETAIL, build_scheduled_trigger_event,
 };

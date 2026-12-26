@@ -550,6 +550,10 @@ pub struct Store {
   pub(crate) unbuilt_checkpoints: UnbuiltCheckpointLog,
   /// Set by [`Store::stop_checkpoint_writes`]; a scan then writes no checkpoint.
   pub(crate) checkpoint_writes_stopped: AtomicBool,
+  /// Whether a by-type history read takes its events from the fact checkpoint ([`crate::checkpoint_typed`]).
+  pub(crate) use_checkpoint_typed_reads: bool,
+  /// Whether an append whose event no one reads skips the log's line count ([`crate::unindexed_append`]).
+  pub(crate) use_unindexed_appends: bool,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
   /// still hold.
   pub(crate) tree_page_memo: StdMutex<Option<CachedTreePage>>,
@@ -686,6 +690,8 @@ impl Store {
       scan_flights: ScanFlights::default(),
       unbuilt_checkpoints: UnbuiltCheckpointLog::default(),
       checkpoint_writes_stopped: AtomicBool::new(false),
+      use_checkpoint_typed_reads: true,
+      use_unindexed_appends: true,
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
       write_faults: Arc::default(),

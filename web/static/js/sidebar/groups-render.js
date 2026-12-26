@@ -236,8 +236,10 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
       : groupRowCount;
     const fetchesMore = groupCount > groupRowCount;
     // A group that shows a Show all line takes its quiet roots behind that
-    // line, with no second one; the rest fold behind Show N quiet.
-    const showAllLine = groupRows.some((row) => row.options.extraClass)
+    // line, with no second one; the rest fold behind Show N quiet. A group the
+    // reader expanded keeps that line when the full listing has no row past the
+    // preview, so the click that fetched the listing shows the quiet roots.
+    const showAllLine = isLimitExpanded || groupRows.some((row) => row.options.extraClass)
       || !!(listing && listing.partial && fetchesMore);
 
     // The limit toggle sits in front of the first row it hides. Expanding then
@@ -256,7 +258,14 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
         childrenOf,
         quietIds
       );
-    }).join('') + quietSectionHtml(key, quietRows, filter, options, childrenOf, quietIds, showAllLine, isLimitExpanded);
+    }).join('');
+    // Show less leads the quiet rows of an expanded group that placed it in front of no preview row.
+    let quietToggle = '';
+    if (isLimitExpanded && quietRows.length && !limitTogglePlaced && !(listing && listing.partial && fetchesMore)) {
+      quietToggle = renderGroupLimitToggle(key, true);
+      limitTogglePlaced = true;
+    }
+    const quietHtml = quietSectionHtml(key, quietRows, filter, options, childrenOf, quietIds, showAllLine, isLimitExpanded);
 
     // The header row sits on slate-850. The count is 12 px text there, so it takes slate-400 (6.3:1).
     // slate-500 holds 3.4:1, under the 4.5:1 floor. The chevron and the hover actions are icons, which
@@ -273,7 +282,7 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
         <span class="text-xs text-slate-400 ml-auto">${groupCount.toLocaleString('en-US')}</span>
       </div>
       <div class="session-group-items ${isCollapsed ? 'hidden' : ''}" data-sgroup-items="${safeKey}">
-        ${groupItemsHtml}
+        ${groupItemsHtml}${quietToggle}${quietHtml}
         ${listing && listing.partial && fetchesMore && !limitTogglePlaced ? renderGroupLimitToggle(key, isLimitExpanded) : ''}
       </div>
     </div>`;

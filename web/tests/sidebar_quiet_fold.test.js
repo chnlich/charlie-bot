@@ -147,6 +147,17 @@ test('a group that shows Show all takes its quiet roots behind that line', () =>
   assert.doesNotMatch(anchor(nav.innerHTML, 'busy4'), /hidden/);
 });
 
+test('Show all reveals the quiet roots when no row stands past the preview', () => {
+  const {context, load, nav} = harness();
+  const rows = [manager('live', null, {has_unread: true}), manager('quiet')];
+  load(rows);
+  context.toggleSessionGroupLimit('Work');
+  load(rows);
+  assert.equal(anchor(nav.innerHTML, 'quiet').includes('hidden'), false);
+  assert.match(nav.innerHTML, />Show less<\/button>[\s\S]*id="session-quiet"/);
+  assert.deepEqual(lines(nav.innerHTML), []);
+});
+
 test('a bound schedule root folds although the preview limit exempts it', () => {
   const {load, nav} = harness();
   load([manager('bound', null, {schedule_task: 'job', task_schedule_slots: {job: {last_run_status: 'ok'}}})]);

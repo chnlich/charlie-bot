@@ -10,7 +10,6 @@
 //! handler tasks cannot name a host (the loader refuses the key on them), so they probe no host.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_compat::host_auth_page::{PAGE_PATH, login_row_link};
@@ -53,14 +52,6 @@ fn task_host(task: &ScheduledTaskConfig) -> Option<&str> {
   task.improve_host.as_deref()
 }
 
-/// The lifecycle state of `session_id` from the checkpoint-backed status read, which the status subtree also uses. It
-/// runs on the blocking pool, so a read that scans a cold history does not stall the async worker.
-async fn status_state(features: &FeatureContext, session_id: &str) -> anyhow::Result<String> {
-  let store = Arc::clone(&features.store);
-  let session_id = session_id.to_string();
-  Ok(tokio::task::spawn_blocking(move || store.status_task_state(&session_id)).await??)
-}
-
 /// One Waiting on you item per holder session and host that awaits approval, for each enabled task on that host whose bound
 /// session is open.
 async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
@@ -86,7 +77,7 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     let Some(bound) = task.session_id.as_deref() else {
       continue;
     };
-    if status_state(features, bound).await? != "open" {
+    if features.store.status_task_state_off_worker(bound).await? != "open" {
       continue;
     }
     let Some(login) =
@@ -111,7 +102,7 @@ async fn holder_of(features: &FeatureContext, bound: &str) -> anyhow::Result<Str
     .await?
     .with_context(|| format!("bound session {bound} does not exist"))?;
   if let Some(parent_id) = meta.task_parent_id.as_deref()
-    && status_state(features, parent_id).await? == "open"
+    && features.store.status_task_state_off_worker(parent_id).await? == "open"
   {
     let parent = features
       .store

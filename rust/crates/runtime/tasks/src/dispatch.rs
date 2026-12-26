@@ -1,7 +1,7 @@
 //! Durable task input admission, claims, finishes, and child reports.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use charliebot_core::event_types;
 use charliebot_core::step_laps::{lap, lap_with};
@@ -23,6 +23,7 @@ use charliebot_store::{
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
 use crate::midturn_delivery::ClaimEchoedInputs;
 use crate::running_changed::broadcast_running_changed;
@@ -37,6 +38,7 @@ pub mod deferred_delivery;
 mod input_body;
 mod message_sent;
 mod page_answer;
+mod report_hold;
 mod wake_retry;
 
 pub(crate) use admission::Admission;
@@ -75,6 +77,10 @@ pub trait RunFinishedCompletion: Send + Sync {
   ) -> BoxFuture<'a, StoreResult<()>>;
 }
 
+/// The armed child-report holds, one pending timer per parent session (`report_hold`). A clone of
+/// the dispatcher shares the map, and a successful dispatch retires its timer.
+type ReportHolds = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
+
 /// The task input, run claim, and child report owner over the shared store.
 #[derive(Clone)]
 pub struct Dispatcher {
@@ -84,6 +90,8 @@ pub struct Dispatcher {
   run_completion: Arc<dyn RunFinishedCompletion>,
   /// Shared with the clones that the wake retries hold, so they launch through the installed executor.
   executor: Arc<RwLock<Option<Arc<dyn DispatchExecutor>>>>,
+  /// The armed child-report holds, one timer per parent (`report_hold`).
+  report_holds: ReportHolds,
 }
 
 impl Dispatcher {
@@ -94,7 +102,14 @@ impl Dispatcher {
     sequence_completion: Arc<dyn SequenceCompletion>,
     run_completion: Arc<dyn RunFinishedCompletion>,
   ) -> Dispatcher {
-    Dispatcher { store, features, sequence_completion, run_completion, executor: Arc::default() }
+    Dispatcher {
+      store,
+      features,
+      sequence_completion,
+      run_completion,
+      executor: Arc::default(),
+      report_holds: Arc::default(),
+    }
   }
 
   /// Install the execution adapter used by later dispatch decisions.
@@ -513,8 +528,8 @@ impl Dispatcher {
     Ok(appended)
   }
 
-  /// Decide whether pending inputs should start a run, and ask the executor when one is available.
-  pub async fn dispatch_pending(&self, session_id: &str) -> StoreResult<Value> {
+  /// The decision behind `dispatch_pending` (`report_hold`), which also ends a parent's hold.
+  async fn dispatch_inputs(&self, session_id: &str) -> StoreResult<Value> {
     // A dispatch lists the session's run records in several steps (the claimed-input check, the
     // queued-run scan, the claim); the session hold reads them once and answers the later steps
     // from that listing.
@@ -634,6 +649,9 @@ impl Dispatcher {
   /// report starts no turn: the parent's next turn claims it with its other inputs.
   pub async fn wake_parent(&self, parent_id: &str, report: &ChatEvent) -> StoreResult<bool> {
     if deferred_delivery::is_deferred(report) {
+      return Ok(false);
+    }
+    if self.hold_report_wake(parent_id, report).await? {
       return Ok(false);
     }
     self.dispatch_pending(parent_id).await?;

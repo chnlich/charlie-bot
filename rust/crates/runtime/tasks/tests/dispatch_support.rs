@@ -385,6 +385,13 @@ fn register_origin_slots(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 impl Harness {
   pub fn new() -> Harness {
+    Harness::with_registrations(|_| Ok(()))
+  }
+
+  /// A harness whose hook registry `register` fills before the store and features bind it.
+  pub fn with_registrations(
+    register: impl FnOnce(&mut RuntimeHooks) -> Result<(), HookError>,
+  ) -> Harness {
     let home = tempfile::tempdir().expect("temporary CharlieBot home is available");
     let cfg = Arc::new(config(home.path()));
     let mut registry = RuntimeHooks::new();
@@ -393,6 +400,7 @@ impl Harness {
       .expect("memory entries reader registers");
     charliebot_tasks::test_support::plan_registry::register(&mut registry)
       .expect("the plan registry reader registers");
+    register(&mut registry).expect("extra registrations apply");
     let registry = Arc::new(registry);
     let hooks = Arc::new(TestHooks::default());
     let store = Arc::new(

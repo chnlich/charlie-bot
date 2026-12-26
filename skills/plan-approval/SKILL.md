@@ -108,9 +108,7 @@ the lead to write the page from.
   `charliebot plan amend --note <why this version differs>`. The body stays the complete current design with no
   revision marks; `charliebot plan diff` gives the differences.
 - A style finding on one passage stands for its pattern across the whole artifact.
-- When the user names a text change for review, a change touches the user's schema, or the delivery of an option lands
-  rule text that decides what requires approval, show the original text beside its diff, with every command written
-  out in full.
+- Any page that asks the user to approve a concrete change shows the change itself on the page—quoted text beside what it replaces for a rule, prompt, setting, document, or message, with every command written out in full, or before-and-after behavior for code—rather than only a summary or a link.
 - Only a user reply changes the goal. Section 1 of each version keeps the words of its lineage's most recent
   registered version (`plan amend` refuses other words). A user reply that changes section 1 starts a new lineage,
   whose source names the replaced lineage's first version. A lineage keeps its first version's form: later versions

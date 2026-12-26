@@ -2,8 +2,8 @@
 //! message it answers or the operator's request for it, and no other body may name one. `draft` applies the rule before
 //! it registers, so a refused command registers nothing. clap refuses the two flags together.
 
-use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
 
 use super::auto_reply::ts::SlackTs;
 
@@ -16,9 +16,9 @@ pub fn answers_of(
 ) -> Result<Option<String>, CliExit> {
   if !body.starts_with(AI_AUTO_REPLY_PREFIX) {
     if answers.is_some() || asked_by.is_some() {
-      return Err(CliExit::usage(
-        "--answers and --asked-by apply only to a body that starts with [AI auto reply]",
-      ));
+      return Err(CliExit::usage(format!(
+        "--answers and --asked-by apply only to a body that starts with {AI_AUTO_REPLY_PREFIX}"
+      )));
     }
     return Ok(None);
   }
@@ -28,10 +28,10 @@ pub fn answers_of(
       Ok(Some(answers.to_string()))
     }
     None if asked_by.is_some() => Ok(None),
-    None => Err(CliExit::usage(
-      "a body that starts with [AI auto reply] takes --answers or --asked-by: name the earliest message that it \
-       answers, or the event in which the operator asked for it",
-    )),
+    None => Err(CliExit::usage(format!(
+      "a body that starts with {AI_AUTO_REPLY_PREFIX} takes --answers or --asked-by: name the earliest message that it \
+       answers, or the event in which the operator asked for it"
+    ))),
   }
 }
 

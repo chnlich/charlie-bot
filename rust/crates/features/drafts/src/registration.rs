@@ -3,8 +3,7 @@
 //! The register route and the program's automatic drafts both run through [`register_draft`], so a draft from either
 //! origin passes the same cold-read check and the same target validation.
 
-use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
 use charliebot_core::reply_to;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;

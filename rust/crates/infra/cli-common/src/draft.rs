@@ -1,5 +1,6 @@
 //! The draft commands' shared registration, send and withdrawal routes, the `draft withdraw` subcommand, plus the prefix that permits an agent to send a draft.
 
+use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
@@ -21,9 +22,6 @@ pub const WITHDRAW_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/wi
 
 /// The route that answers whether an event is the operator's own message, with the messages around it.
 pub const ASKED_PATH: &str = "/api/internal/drafts/asked-by";
-
-/// A draft body starting with this prefix may be sent by its agent run.
-pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
 
 /// The registration payload's field names that belong to the draft alone. The session field comes from `crate::fields`.
 /// The `charliebot-drafts` package's register route declares the same names, and its draft events carry them.

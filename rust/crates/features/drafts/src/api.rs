@@ -225,8 +225,7 @@ pub(crate) mod tests {
 
   use axum::body::{Body, to_bytes};
   use axum::http::{Request as HttpRequest, StatusCode, header};
-  use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
-  use charliebot_core::event_types;
+  use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
   use charliebot_core::run_token::{self, CALLER_SESSION_HEADER, RunTokenClaims};
   use charliebot_core::text_repr::sha256_hex;
   use charliebot_services::draft::OperatorPost;

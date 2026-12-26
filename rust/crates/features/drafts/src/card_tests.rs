@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request as HttpRequest, StatusCode, header};
-use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
 use charliebot_services::FeatureContext;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use serde_json::{Value, json};

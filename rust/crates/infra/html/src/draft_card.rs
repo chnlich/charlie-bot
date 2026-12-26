@@ -5,6 +5,8 @@ use crate::dom::{Element, find};
 
 /// The class that makes a draft link stand as a card.
 pub const DRAFT_CARD_CLASS: &str = "draft-card";
+/// What opens the fragment of a draft link; the draft id follows it.
+pub const DRAFT_FRAGMENT_PREFIX: &str = "draft-";
 
 /// The draft that a link names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +18,7 @@ pub struct DraftLink {
 /// The draft that `href` names: the root page of any host, a `session` query and a `draft-<id>` fragment.
 pub fn parse_draft_link(href: &str) -> Option<DraftLink> {
   let (address, fragment) = href.trim().split_once('#')?;
-  let draft_id = fragment.strip_prefix("draft-")?;
+  let draft_id = fragment.strip_prefix(DRAFT_FRAGMENT_PREFIX)?;
   let (path, query) = address.split_once('?')?;
   let path = match path.split_once("://") {
     Some((_, rest)) => rest.find('/').map_or("", |slash| &rest[slash..]),

@@ -22,6 +22,7 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::reply_to::ReplyTo;
+use charliebot_html::draft_card::DRAFT_FRAGMENT_PREFIX;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -122,7 +123,7 @@ async fn register(State(features): State<Arc<FeatureContext>>, request: Request<
   match register_draft(&features, draft).await {
     Ok(draft_id) => responses::json(
       StatusCode::OK,
-      &json!({(log::DRAFT_ID): draft_id, "card": format!("{}#draft-{draft_id}", session_page_path(&session_id))}),
+      &json!({(log::DRAFT_ID): draft_id, "card": format!("{}#{DRAFT_FRAGMENT_PREFIX}{draft_id}", session_page_path(&session_id))}),
     ),
     Err(error) => error_response(error),
   }

@@ -79,17 +79,21 @@ fn loop_state(world: &World, sid: &str, lid: &str, status: &str, pid: i64) {
 
 #[ignore = "integration"]
 #[test]
-fn only_a_change_somebody_can_notice_starts_a_switch() {
+fn only_a_change_of_a_shipped_file_starts_a_switch() {
   let cases = [
     ("revert(x): back", "rust/a.rs", true),
     ("Revert \"fix(x): one\"", "rust/a.rs", true),
     ("docs(prompts): rule", "prompts/a.md", true),
-    ("refactor(skills): split", "skills/a/SKILL.md", true),
-    ("store: untyped", "rust/a.rs", true),
-    ("refactor(x)!: breaking", "rust/a.rs", true),
-    ("style(x): tidy", "rust/a.rs", false),
-    ("refactor(x): tidy", "rust/a.rs", false),
+    ("refactor(x): tidy", "rust/a.rs", true),
+    ("style(x): tidy", "rust/a.rs", true),
+    ("chore(x): tidy", "rust/a.rs", true),
+    ("fix(x): production", "rust/src/commit_tests.rs", true),
+    ("test(x): cover", "rust/crates/a/tests/support/mod.rs", false),
+    ("test(x): cover", "rust/crates/a/src/b/tests.rs", false),
+    ("test(x): stub", "rust/crates/app/script-tests/src/bin/fake.rs", false),
+    ("test(x): cover", "dev/a.test.mjs", false),
     ("docs(x): notes", "docs/a.md", false),
+    ("ci(x): jobs", ".github/workflows/ci.yml", false),
     ("fix(x): not shipped", "docs/a.md", false),
   ];
   let mut wrong = Vec::new();
@@ -97,11 +101,8 @@ fn only_a_change_somebody_can_notice_starts_a_switch() {
     let mut world = World::new();
     let commit = world.land_green(subject, path);
     let follower = world.start("f", &["--dry-run"]);
-    let said = if starts {
-      format!("target: {commit}")
-    } else {
-      "brings no change somebody can notice".to_string()
-    };
+    let said =
+      if starts { format!("target: {commit}") } else { "changes no shipped file".to_string() };
     let output = follower.output_at_end();
     if !output.contains(&said) {
       wrong.push(format!("{subject} ({path}):\n{output}"));

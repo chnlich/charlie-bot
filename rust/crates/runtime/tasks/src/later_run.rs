@@ -11,7 +11,7 @@ use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{Store, StoreResult};
 
-use crate::completion_evidence::{REVIEW_REF_PREFIX, RUN_REF_PREFIX};
+use crate::completion_evidence::{review_ref, run_ref};
 use crate::review_supersession::{replayed_failure_superseded, review_superseded};
 
 /// How a worker run's end was settled. A `Recovered` end is one the server settles without observing the run's process:
@@ -133,10 +133,7 @@ fn child_report_names_run(event: &CompactValue, child_id: &str, run_ids: &[&str]
   }
   event.get(event_types::RESULT_REFS).and_then(CompactValue::as_array).is_some_and(|refs| {
     refs.iter().filter_map(CompactValue::as_str).any(|result_ref| {
-      run_ids.iter().any(|id| {
-        result_ref == format!("{RUN_REF_PREFIX}{id}")
-          || result_ref == format!("{REVIEW_REF_PREFIX}{id}")
-      })
+      run_ids.iter().any(|id| result_ref == run_ref(id) || result_ref == review_ref(id))
     })
   })
 }

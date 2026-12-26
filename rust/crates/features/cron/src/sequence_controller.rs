@@ -23,8 +23,8 @@ use charliebot_store::run_records::{
 };
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_tasks::auto_switch::{self, MemberSwitch};
-use charliebot_tasks::completion::RUN_REF_PREFIX;
 use charliebot_tasks::completion::SequenceCloseOutcome::{self, Blocked, Failed};
+use charliebot_tasks::completion::run_ref;
 use charliebot_tasks::handoff::HandoffSource;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::worker_blocker;
@@ -858,7 +858,7 @@ async fn finish_successful_chain(
       backend,
       if result.is_empty() { "(no result)" } else { &result }
     ));
-    result_refs.push(format!("{RUN_REF_PREFIX}{}", run.id));
+    result_refs.push(run_ref(&run.id));
   }
   let summary = format!(
     "Scheduled task '{}' completed all {} step(s).\n\n{}",

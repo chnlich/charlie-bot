@@ -43,7 +43,7 @@ use charliebot_store::run_records::{RUN_EVENTS_NAME, RunOutcomeKind, RunRecord, 
 use charliebot_store::{
   CreateTask, SharedChatEvent, Store, StoreError, StoreResult, TaskCaller, control_events,
 };
-use charliebot_tasks::completion::{RUN_REF_PREFIX, SequenceCloseOutcome};
+use charliebot_tasks::completion::{SequenceCloseOutcome, run_ref};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::expected_outputs::TARGET_CHECK_REF_PREFIX;
 use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
@@ -1034,7 +1034,7 @@ async fn deliver_iteration_report(
     judgment.commits_added,
     judgment.report_path.display()
   ));
-  let result_refs = vec![format!("loop:{}", spec.loop_id), format!("{RUN_REF_PREFIX}{}", run.id)];
+  let result_refs = vec![format!("loop:{}", spec.loop_id), run_ref(&run.id)];
   // An iteration that declared a stop reports `blocked` in the worker's own words; the loop goes on.
   let declared = worker_blocker::read_report(&tree.run_dir(spec.child_id, &run.id))?;
   let (outcome, body) = match &declared {

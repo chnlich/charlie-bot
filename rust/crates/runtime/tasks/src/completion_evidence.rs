@@ -13,6 +13,16 @@ pub const REVIEW_REF_PREFIX: &str = "review:";
 /// Prefix for landing evidence, `<branch>@<commit>`.
 pub const LANDING_REF_PREFIX: &str = "landed:";
 
+/// The `result_refs` entry that names a run.
+pub fn run_ref(run_id: &str) -> String {
+  format!("{RUN_REF_PREFIX}{run_id}")
+}
+
+/// The `result_refs` entry that names a review run.
+pub fn review_ref(run_id: &str) -> String {
+  format!("{REVIEW_REF_PREFIX}{run_id}")
+}
+
 /// The target branch and commit offered as landing evidence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

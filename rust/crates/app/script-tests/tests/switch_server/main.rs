@@ -1512,6 +1512,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/talk-open.sh",
     "switch/missing-settings.sh",
     "switch/skill-sync.sh",
+    "switch/ready-check.sh",
     "switch/target-tree.sh",
   ] {
     let dest = scripts.join(path);

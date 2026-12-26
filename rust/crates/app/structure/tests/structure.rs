@@ -1260,6 +1260,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::paths::PIXI_ENV_DIR_NAME`.",
   },
   OwnerRow {
+    name: ".uv-cache",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::paths::UV_CACHE_DIR_NAME`.",
+  },
+  OwnerRow {
     name: "pyvenv.cfg",
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::PYVENV_CFG_NAME`.",

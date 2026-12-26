@@ -14,7 +14,7 @@ use charliebot_core::git::{
   GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, output_within,
   tracked_diff_args,
 };
-use charliebot_core::paths::{PYCACHE_DIR_NAME, VENV_DIR_NAME};
+use charliebot_core::paths::{PYCACHE_DIR_NAME, UV_CACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ pub(crate) struct WorktreeInspection {
 /// A checkout can recreate these cache directories at any depth.
 const REBUILDABLE_CACHE_DIRS: [&str; 4] =
   [PYCACHE_DIR_NAME, ".pytest_cache", ".mypy_cache", ".ruff_cache"];
-const UV_CACHE_DIRS: [&str; 3] = ["uv-cache", ".uv-cache", ".task-uv-cache"];
+const UV_CACHE_DIRS: [&str; 3] = ["uv-cache", UV_CACHE_DIR_NAME, ".task-uv-cache"];
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
 
 pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {

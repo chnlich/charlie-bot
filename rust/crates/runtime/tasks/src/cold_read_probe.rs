@@ -163,7 +163,7 @@ async fn probe_members(
   Ok(LightProbe { attempts, backend_id: None, answer: None })
 }
 
-/// The cold read's total limit ran out before a light backend answered. A reply records such a read as unanswered,
+/// The cold read's total limit ran out before a light backend answered. A thread reply records it as unanswered,
 /// so the caller tells it apart from a configuration or store fault by this type.
 #[derive(Debug)]
 pub struct ReadBudgetSpent {

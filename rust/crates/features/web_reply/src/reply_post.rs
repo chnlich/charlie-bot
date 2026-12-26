@@ -138,16 +138,7 @@ async fn post_phases(
   let findings = if counts_post || wording.is_empty() {
     reply_holds::union(reply_rounds::recorded_findings(&records), wording)
   } else {
-    record_reply_check(
-      features,
-      session_id,
-      text,
-      reply_holds::HELD_BACKEND,
-      &wording,
-      None,
-      run_id,
-    )
-    .await?;
+    record_reply_check(features, session_id, text, &wording, run_id).await?;
     tracing::info!(session = %session_id, chars, "web_reply_held");
     return Err(reply_holds::hold_refusal(&wording));
   };

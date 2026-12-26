@@ -6,7 +6,6 @@ use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::{SESSION_ID, TEXT};
 use charliebot_cli_common::{files, json_out, resolve};
 use charliebot_core::config::CallClass;
-use charliebot_tasks::cold_read_answer::parse_questions;
 use charliebot_tasks::cold_read_probe::{attempts_text, no_verdict_reason, read_probe};
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
 use charliebot_tasks::reply_deadline;
@@ -174,10 +173,8 @@ fn read_verdict(host: &LazyHost, text: &str, turn_text: &str) -> anyhow::Result<
   let (system, questions) = cold_read::row(cold_read::THREAD_REPLY)
     .expect("the thread reply row is registered")
     .prompt_pair(&host.repo_root)?;
-  let prompt = cold_read::thread_reply_probe_input(text, turn_text, &questions);
-  let probe = read_probe(host, CallClass::ColdRead, &prompt, &system, |answer| {
-    parse_questions(answer, 2).map(|_| ())
-  })?;
+  let prompt = cold_read::reply_probe_input(text, turn_text, &questions);
+  let probe = read_probe(host, CallClass::ColdRead, &prompt, &system, cold_read::reply_findings)?;
   let Some(backend) = probe.backend_id else {
     return Ok(Reading::NoVerdict(format!(
       "could not start a reader; attempts: {}",
@@ -186,7 +183,7 @@ fn read_verdict(host: &LazyHost, text: &str, turn_text: &str) -> anyhow::Result<
   };
   let answer =
     probe.answer.expect("a successful thread-reply probe has the answering backend's response");
-  let findings = parse_questions(&answer, 2)?.into_iter().flatten().collect();
+  let findings = cold_read::reply_findings(&answer)?;
   Ok(Reading::Verdict { backend, answer, findings })
 }
 

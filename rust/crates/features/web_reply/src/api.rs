@@ -189,7 +189,7 @@ pub async fn post_task_conditions_round(
   answer(task_conditions_rounds::round(&features, &model.session_id, &model.target, run_id).await)
 }
 
-/// `POST /api/internal/web/reply/unread`: returns whether the reply text has not been cold-read yet.
+/// Return wording findings while the reply can still be held.
 pub async fn post_reply_unread(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
@@ -220,7 +220,7 @@ pub async fn post_reply_unread(
   let session_id = model.session_id.clone();
   let text = model.text.clone();
   answer(
-    reply_bound::run_bounded_unread(async move {
+    reply_bound::run_bounded(async move {
       reply::unread_reply(&features, &session_id, &text, run_id.as_deref(), request_id.as_deref())
         .await
     })
@@ -228,8 +228,7 @@ pub async fn post_reply_unread(
   )
 }
 
-/// `POST /api/internal/web/cold-read-check`: records one cold read of a reply, a Waiting on you item, the kept
-/// items of a status set, or the Remaining list. The event it writes is `cold_read_record::record`'s.
+/// Record a wording hold or a cold read under the check name in the request.
 pub async fn post_cold_read_check(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
@@ -408,9 +407,7 @@ async fn dispatch(
         features,
         &model.session_id,
         model.text.as_deref().expect("a validated reply check carries its text"),
-        &model.backend,
         model.findings.as_deref().expect("a validated reply check carries its findings"),
-        model.answer.as_deref(),
         run_id,
       )
       .await

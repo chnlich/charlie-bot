@@ -7,17 +7,12 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use charliebot_cli_common::timeouts::WEB_REPLY_SERVER_LIMIT;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::reply_shared::WebReplyError;
 
 const LIMIT_REASON: &str = "The reply call passed the server's limit. It keeps running and stores its result when it \
   finishes; retry the reply to read the stored receipt";
-
-/// The unread check's answer when it passes the limit. The read it asks for has not started, so the CLI records the
-/// submission as a round with this reason, and the third submission then posts without a read.
-pub(crate) const UNREAD_LIMIT_REASON: &str =
-  "did not answer in time: the reply's read inputs passed the server limit";
 
 /// Run `call` as a task and wait for its result at most `WEB_REPLY_SERVER_LIMIT`. Past the limit the caller gets a
 /// timeout error.
@@ -25,38 +20,17 @@ pub async fn run_bounded<Call>(call: Call) -> Result<Value, WebReplyError>
 where
   Call: Future<Output = Result<Value, WebReplyError>> + Send + 'static,
 {
-  bounded_within(WEB_REPLY_SERVER_LIMIT, call, || {
-    Err(WebReplyError::refused(StatusCode::GATEWAY_TIMEOUT, LIMIT_REASON))
-  })
-  .await
+  bounded_within(WEB_REPLY_SERVER_LIMIT, call).await
 }
 
-/// Run an unread check as [`run_bounded`] runs a post. Past the limit the check answers that no read answered in time,
-/// so the submission counts as a round; the check itself keeps running to its end.
-pub async fn run_bounded_unread<Call>(call: Call) -> Result<Value, WebReplyError>
+async fn bounded_within<Call>(limit: Duration, call: Call) -> Result<Value, WebReplyError>
 where
   Call: Future<Output = Result<Value, WebReplyError>> + Send + 'static,
-{
-  bounded_within(WEB_REPLY_SERVER_LIMIT, call, || {
-    Ok(json!({ "unread": true, "no_verdict": UNREAD_LIMIT_REASON }))
-  })
-  .await
-}
-
-/// Run `call` as a task and wait for its result at most `limit`; past it, answer with `on_limit`.
-async fn bounded_within<Call, OnLimit>(
-  limit: Duration,
-  call: Call,
-  on_limit: OnLimit,
-) -> Result<Value, WebReplyError>
-where
-  Call: Future<Output = Result<Value, WebReplyError>> + Send + 'static,
-  OnLimit: FnOnce() -> Result<Value, WebReplyError>,
 {
   let task = tokio::spawn(call);
   match tokio::time::timeout(limit, task).await {
     Ok(joined) => joined.map_err(|error| WebReplyError::Failed(error.into()))?,
-    Err(_) => on_limit(),
+    Err(_) => Err(WebReplyError::refused(StatusCode::GATEWAY_TIMEOUT, LIMIT_REASON)),
   }
 }
 
@@ -74,7 +48,7 @@ mod tests {
   use serde_json::json;
   use tokio::sync::oneshot;
 
-  use super::{UNREAD_LIMIT_REASON, bounded_within};
+  use super::bounded_within;
   use crate::reply_post::post_web_reply_with_identity;
   use crate::reply_shared::WebReplyError;
   use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,22 +73,17 @@ mod tests {
     let (release, released) = oneshot::channel::<()>();
     let finished = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&finished);
-    let answer = bounded_within(
-      Duration::from_millis(10),
-      async move {
-        released.await.expect("the test releases the call");
-        flag.store(true, Ordering::SeqCst);
-        Ok(json!({"posted": true}))
-      },
-      || Err(WebReplyError::refused(StatusCode::GATEWAY_TIMEOUT, "over the limit")),
-    )
+    let answer = bounded_within(Duration::from_millis(10), async move {
+      released.await.expect("the test releases the call");
+      flag.store(true, Ordering::SeqCst);
+      Ok(json!({"posted": true}))
+    })
     .await;
 
-    let Err(WebReplyError::Refused { status, detail }) = answer else {
+    let Err(WebReplyError::Refused { status, .. }) = answer else {
       panic!("a call past its limit answers with a refusal");
     };
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
-    assert_eq!(detail, "over the limit");
     assert!(!finished.load(Ordering::SeqCst), "the call waits for its release");
 
     release.send(()).expect("the call is still waiting");
@@ -125,28 +94,6 @@ mod tests {
     })
     .await
     .expect("the call runs to its end after the caller's answer");
-  }
-
-  /// An unread check past the limit answers that no read answered in time, and the check runs to its end.
-  #[tokio::test]
-  async fn an_unread_check_past_the_limit_answers_no_verdict_and_still_runs_to_its_end() {
-    let (release, released) = oneshot::channel::<()>();
-    let finished = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&finished);
-    let check = async move {
-      released.await.expect("the test releases the check");
-      flag.store(true, Ordering::SeqCst);
-      Ok(json!({"unread": true, "code_findings": [], "round": 1}))
-    };
-    let answer = bounded_within(Duration::from_millis(10), check, || {
-      Ok(json!({"unread": true, "no_verdict": UNREAD_LIMIT_REASON}))
-    })
-    .await;
-
-    let answer = answer.expect("an unread check past its limit answers");
-    assert_eq!(answer["no_verdict"], json!(UNREAD_LIMIT_REASON));
-    assert!(!finished.load(Ordering::SeqCst), "the check waits for its release");
-    release.send(()).expect("the check is still waiting");
   }
 
   /// A caller that disconnects after its post is accepted leaves the post to run. The stored reply then appears without

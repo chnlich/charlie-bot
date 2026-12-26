@@ -1,6 +1,9 @@
-//! The thread-reply and task-condition cold reads registered by `cold_read`.
+//! The thread-reply, task-condition and plan-close cold reads registered by `cold_read`, and the input and findings that
+//! the thread reply read uses.
 
 use charliebot_core::event_types;
+
+use crate::cold_read_answer;
 
 /// What a caller does with a cold read's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +35,9 @@ pub struct ColdReadRow {
 
 pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
 
-pub const THREAD_REPLY_SYSTEM_SECTION: &str = "thread_reply_system_prompt";
-pub const THREAD_REPLY_QUESTIONS_SECTION: &str = "thread_reply_questions";
+/// The prompt pair under `prompts/cold_read.md` that the thread reply read uses.
+const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
+const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
 pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
 pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
 pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
@@ -49,8 +53,8 @@ pub const REPORT_SHA256_FIELD: &str = "report_sha256";
 
 pub const THREAD_REPLY_ROW: ColdReadRow = ColdReadRow {
   name: THREAD_REPLY,
-  system_section: THREAD_REPLY_SYSTEM_SECTION,
-  questions_section: THREAD_REPLY_QUESTIONS_SECTION,
+  system_section: REPLY_SYSTEM_SECTION,
+  questions_section: REPLY_QUESTIONS_SECTION,
   refusal: RefusalRule::HoldOnFindings,
 };
 
@@ -68,8 +72,15 @@ pub const PLAN_CLOSE_ROW: ColdReadRow = ColdReadRow {
   refusal: RefusalRule::HoldOnFindings,
 };
 
-pub fn thread_reply_probe_input(text: &str, turn_text: &str, questions: &str) -> String {
+/// The whole input of a reply's cold read: the reply text, the turn record, then the question.
+pub fn reply_probe_input(text: &str, turn_text: &str, questions: &str) -> String {
   format!("{text}\n\n{TURN_RECORD_HEADER}\n{turn_text}\n\n{questions}")
+}
+
+/// The findings of a reply read's answer to its one question: the sentences that differ from the turn record. Each
+/// holds the reply.
+pub fn reply_findings(answer: &str) -> anyhow::Result<Vec<String>> {
+  Ok(cold_read_answer::parse_questions(answer, 1)?.concat())
 }
 
 #[cfg(test)]
@@ -77,9 +88,9 @@ mod tests {
   use super::*;
 
   #[test]
-  fn the_thread_reply_probe_input_is_the_reply_then_turn_record_then_questions() {
+  fn the_reply_probe_input_is_the_reply_then_turn_record_then_questions() {
     assert_eq!(
-      thread_reply_probe_input("reply", "[time] agent: result", "questions"),
+      reply_probe_input("reply", "[time] agent: result", "questions"),
       "reply\n\nTURN RECORD\n[time] agent: result\n\nquestions"
     );
   }

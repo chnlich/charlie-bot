@@ -1,16 +1,13 @@
 //! The post-reply deadline hint in process: a `web reply` submission posts through the real routes of a synthetic
-//! home, and the hint the verb prints after the post reads that home's trigger and cron files. The model read is a
-//! stub verdict and no server process runs.
+//! home, and the hint the verb prints after the post reads that home's trigger and cron files.
 
 use std::fs;
 
-use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME, sessions_dir_in};
 use charliebot_store::layout;
 use charliebot_tasks::reply_deadline;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::reply_probe::ReplyRead;
 use crate::reply_verb::test_calls::InProcess;
 use crate::reply_verb::{Outcome, run};
 use crate::test_support::Home;
@@ -18,26 +15,15 @@ use crate::test_support::Home;
 /// A date every run finds in the future, so the hint names a scheduled task.
 const FAR_DATE: &str = "2099-01-09";
 
-/// The stub backend's read: a verdict with no findings, so the submission posts on its first try.
-fn clean_read(_: &Value) -> Result<ReplyRead, CliExit> {
-  Ok(ReplyRead::Verdict {
-    backend: "stub-backend".to_string(),
-    answer: "(1) none".to_string(),
-    findings: Vec::new(),
-  })
-}
-
 fn no_digest(_: &str) -> bool {
   false
 }
 
 /// One `web reply` submission of `text` through the home's real routes.
 async fn post(home: &Home, session_id: &str, text: &str) {
-  let calls = InProcess { home, fail_on: None };
-  let mut read = clean_read;
+  let calls = InProcess { home };
   let mut digest = no_digest;
-  let outcome =
-    run(&calls, &mut read, &mut digest, session_id, text, None).expect("the reply posts");
+  let outcome = run(&calls, &mut digest, session_id, text, None).expect("the reply posts");
   assert!(matches!(outcome, Outcome::Posted(_)), "the reply posts, it does not hold");
 }
 

@@ -45,7 +45,6 @@ use crate::now_rounds::{self, NowCheck, NowOutcome};
 use crate::opening_gate;
 use crate::reach::{self, DIGEST_FIELD};
 use crate::remaining_rounds;
-use crate::reply_probe;
 use crate::reply_verb::{self, HttpCalls, Outcome};
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
@@ -69,11 +68,8 @@ struct WebCli {
 enum WebCommand {
   /// Record a web reply for this session
   ///
-  /// A code finding can hold a reply before its first cold read.
-  /// The first cold read holds on any finding. A finding on that read leads to a second cold read.
-  /// That read also holds on any finding. A held reply posts nothing and exits 3.
-  /// A cold read that gives no answer exits 1 and posts nothing; that submission still counts toward the third.
-  /// Revise and resubmit. A reply posts by its third submission at the latest, also when its read gave no answer.
+  /// Wording findings hold at most twice. A hold exits 3 without posting. Revise and resubmit.
+  /// The third submission posts with any remaining wording findings.
   /// A reply that answers no user message and only reports progress is stored for the daily digest, without an
   /// unread mark.
   Reply(ReplyArgs),
@@ -170,11 +166,9 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = reply_file_text(&args.file, &session_id)?;
   basis_reply_cli::check(&text)?;
-  let mut read = |unread: &Value| reply_probe::read_reply(lazy_host, &text, unread);
   let mut digest_read = |input: &str| reach::read_digest(lazy_host, input);
   let keep_language = args.keep_language.as_deref();
-  match reply_verb::run(&HttpCalls, &mut read, &mut digest_read, &session_id, &text, keep_language)?
-  {
+  match reply_verb::run(&HttpCalls, &mut digest_read, &session_id, &text, keep_language)? {
     Outcome::Held(findings) => {
       for finding in &findings {
         println!("FAIL: {finding}");

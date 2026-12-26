@@ -1,7 +1,7 @@
 //! The stored web status of a session: the `WebStatus` record, the keys it is stored under, and the write gate that
 //! holds each `web_status` metadata write to that record's shape.
 //!
-//! `status.rs` sets the record. `read_stored` and `stored_goal` read it here, as a leaf that the reply's probe inputs can
+//! `status.rs` sets the record. `read_stored` and `stored_goal` read it here, as a leaf that the reply's checks can
 //! reach without the status module. `entry.rs` registers `validate_session_fields` with the metadata slot of the
 //! `web_status` field, so every write to that field passes the gate.
 

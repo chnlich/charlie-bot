@@ -3,9 +3,9 @@
 
 /// The route that records the body's text as the session's web reply.
 pub const REPLY_PATH: &str = "/api/internal/web/reply";
-/// The route that answers whether the reply text has been cold-read.
+/// The route that checks wording while holds remain.
 pub const REPLY_UNREAD_PATH: &str = "/api/internal/web/reply/unread";
-/// The route that records one cold read of a reply, a Waiting on you item or the kept lists.
+/// The route that records wording holds and cold reads.
 pub const COLD_READ_CHECK_PATH: &str = charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
 /// The route that returns the session's For-you layer, in log order.
 pub const DIALOG_PATH: &str = "/api/internal/web/dialog";

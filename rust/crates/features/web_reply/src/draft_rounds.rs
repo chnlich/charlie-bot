@@ -1,7 +1,6 @@
 //! The cold-read rounds of a draft card before it registers.
 //!
-//! A draft's body is read the way a web reply is read: the first read holds it on any finding, a finding on that read
-//! leads to a second read, and the third submission registers it without a read (an
+//! A finding holds the draft for another read. The third submission registers it without a read (an
 //! `[AI auto reply]` body then waits for the operator's click). The rounds are `reply_rounds::round_of`. A held read
 //! is recorded as a `cold_read_check` named `draft` and keyed by the body's SHA-256, so a body counts only its own
 //! reads. The draft record keeps no findings.
@@ -145,7 +144,7 @@ mod tests {
       )
       .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["round"], json!(1));
+    assert_eq!(body["unread"], json!(true));
   }
 
   #[tokio::test]

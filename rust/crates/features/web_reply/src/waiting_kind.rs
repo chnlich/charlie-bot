@@ -18,7 +18,7 @@ use crate::metadata::WaitingItem;
 use crate::reply::WebReplyError;
 
 /// The judgement of a decision that no user-only kind fits, such as a reversible wording or design choice.
-pub(crate) const OTHER: &str = "other";
+const OTHER: &str = "other";
 
 /// The kinds a cold read may judge: the user-only kinds and `other`.
 const JUDGED_KINDS: [&str; 4] = [TAKEOFF, USER_ACTION, REVIEW, OTHER];
@@ -115,7 +115,7 @@ const KIND_SEPARATORS: [char; 5] = ['—', '–', '-', ':', '：'];
 /// The judged kind that a kind line's text names: `takeoff`, `user_action`, `review` or `other`, with the code ticks
 /// around it. The kind word must end the text, or be followed by whitespace, a separator of `KIND_SEPARATORS`
 /// or a code tick; the free text after it gives the reason and does not change the kind. `None` for any other text.
-pub(crate) fn judged_kind_of_text(text: &str) -> Option<&'static str> {
+fn judged_kind_of_text(text: &str) -> Option<&'static str> {
   let text = text.trim().trim_start_matches('`');
   let word_end =
     text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len());

@@ -227,7 +227,10 @@ fn plain_line(line: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::cold_read::{NOW_QUESTION_COUNT, REPLY_QUESTION_COUNT};
+  use crate::cold_read::NOW_QUESTION_COUNT;
+
+  /// The question count of the multi-question answers below.
+  const QUESTION_COUNT: usize = 12;
 
   /// The findings of every question of `answer`, in question order.
   fn findings(answer: &str, question_count: usize) -> anyhow::Result<Vec<String>> {
@@ -246,20 +249,17 @@ mod tests {
   #[test]
   fn findings_parser_extracts_findings_and_ignores_none_answers() {
     let clean = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
-    assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
+    assert!(findings(clean, QUESTION_COUNT).unwrap().is_empty());
 
     let with_findings = "(1) 0a1c1ef stands without a name.\n(2) 「读回」is a rule-defined agent term.\n\
                          (3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
     assert_eq!(
-      findings(with_findings, REPLY_QUESTION_COUNT).unwrap(),
+      findings(with_findings, QUESTION_COUNT).unwrap(),
       vec!["0a1c1ef stands without a name", "「读回」is a rule-defined agent term"]
     );
 
     let current_state = "(1) none\n(2) none\n(3) none\n(4) The queue is empty now.\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
-    assert_eq!(
-      findings(current_state, REPLY_QUESTION_COUNT).unwrap(),
-      vec!["The queue is empty now"]
-    );
+    assert_eq!(findings(current_state, QUESTION_COUNT).unwrap(), vec!["The queue is empty now"]);
   }
 
   #[test]
@@ -268,7 +268,7 @@ mod tests {
                   (3) The cost of option B is not stated; the deadline is missing.\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
 
     assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      findings(answer, QUESTION_COUNT).unwrap(),
       vec!["The cost of option B is not stated; the deadline is missing"]
     );
   }
@@ -279,7 +279,7 @@ mod tests {
                   (5) /etc/example/app.yaml and ~/.example/rc are raw file paths.\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
 
     assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      findings(answer, QUESTION_COUNT).unwrap(),
       vec!["/etc/example/app.yaml and ~/.example/rc are raw file paths"]
     );
   }
@@ -293,7 +293,7 @@ mod tests {
     );
 
     assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      findings(answer, QUESTION_COUNT).unwrap(),
       vec!["你之前的「提前批准」照旧有效，不需要你再点；要收回，回复“不是 e2e”。"]
     );
   }
@@ -405,13 +405,13 @@ mod tests {
       "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
       "(6) none. Every sentence reads as a colleague's speech.\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none",
     );
-    assert!(findings(clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
+    assert!(findings(clean, QUESTION_COUNT).unwrap().is_empty());
 
     let answer = concat!(
       "(1) CODES: none\n(2) none\n(3) none\n(4) none\n(5) none\n",
       "(6) \"To withdraw, reply 'not e2e'.\" tells the user to send a fixed phrase.\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none",
     );
-    let found = findings(answer, REPLY_QUESTION_COUNT).unwrap();
+    let found = findings(answer, QUESTION_COUNT).unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("To withdraw, reply 'not e2e'"), "{found:?}");
   }
@@ -426,7 +426,7 @@ mod tests {
     // Each literal above holds questions 1 to 11 in its label style; question 12 is appended here in ASCII.
     for answer in answers {
       let answer = format!("{answer}\n(12) none");
-      assert!(findings(&answer, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{answer}");
+      assert!(findings(&answer, QUESTION_COUNT).unwrap().is_empty(), "{answer}");
     }
   }
 
@@ -443,7 +443,7 @@ mod tests {
       let response = format!(
         "(1) {answer}\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none"
       );
-      assert!(findings(&response, REPLY_QUESTION_COUNT).unwrap().is_empty(), "{response}");
+      assert!(findings(&response, QUESTION_COUNT).unwrap().is_empty(), "{response}");
     }
   }
 
@@ -490,37 +490,23 @@ mod tests {
 (12) none"#;
 
     assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      findings(answer, QUESTION_COUNT).unwrap(),
       [r#"有三个：一是 "session" stands bare. None"#]
-    );
-  }
-
-  /// Question (10) is the filler question and (11) the answer question; both are read like the other questions' findings.
-  #[test]
-  fn findings_parser_reads_the_filler_question_as_the_tenth_and_the_answer_question_as_the_eleventh()
-   {
-    let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n\
-                  (10) \"Waiting on the build.\" repeats the stored Now.\n(11) The result answers nothing asked.\n(12) none";
-    assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
-      vec!["\"Waiting on the build.\" repeats the stored Now", "The result answers nothing asked"]
     );
   }
 
   #[test]
   fn findings_parser_rejects_an_incomplete_answer() {
-    assert!(findings("(1) none", REPLY_QUESTION_COUNT).is_err());
-    assert!(findings("(1) none\n(2) none", REPLY_QUESTION_COUNT).is_err());
-    assert!(findings("(1) none\n(2) none\n(3) none", REPLY_QUESTION_COUNT).is_err());
-    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none", REPLY_QUESTION_COUNT).is_err());
+    assert!(findings("(1) none", QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none", QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none\n(3) none", QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none", QUESTION_COUNT).is_err());
+    assert!(findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none", QUESTION_COUNT).is_err());
     assert!(
-      findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none", REPLY_QUESTION_COUNT).is_err()
-    );
-    assert!(
-      findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none", REPLY_QUESTION_COUNT)
+      findings("(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none", QUESTION_COUNT)
         .is_err()
     );
-    assert!(findings("No findings.", REPLY_QUESTION_COUNT).is_err());
+    assert!(findings("No findings.", QUESTION_COUNT).is_err());
   }
 
   #[test]
@@ -528,7 +514,7 @@ mod tests {
     let answer = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) The clearance covers this page only.\n(8) none\n(9) none\n(10) none\n(11) none\n(12) none";
 
     assert_eq!(
-      findings(answer, REPLY_QUESTION_COUNT).unwrap(),
+      findings(answer, QUESTION_COUNT).unwrap(),
       vec!["The clearance covers this page only"]
     );
   }
@@ -538,18 +524,18 @@ mod tests {
     let eleven_none = "(1) none\n(2) none\n(3) none\n(4) none\n(5) none\n(6) none\n(7) none\n(8) none\n(9) none\n(10) none\n(11) none";
     let flagged = format!("{eleven_none}\n(12) To undo it, delete the rejected line.");
     assert_eq!(
-      findings(&flagged, REPLY_QUESTION_COUNT).unwrap(),
+      findings(&flagged, QUESTION_COUNT).unwrap(),
       vec!["To undo it, delete the rejected line"]
     );
     let clean = format!("{eleven_none}\n(12) none");
-    assert!(findings(&clean, REPLY_QUESTION_COUNT).unwrap().is_empty());
+    assert!(findings(&clean, QUESTION_COUNT).unwrap().is_empty());
   }
 
   #[test]
   fn findings_parser_refuses_an_unnumbered_answer_to_a_multi_question_read() {
     assert!(findings("None.", NOW_QUESTION_COUNT).is_err());
     assert!(findings("None.\n(2) none.", NOW_QUESTION_COUNT).is_err());
-    assert!(findings("None.", REPLY_QUESTION_COUNT).is_err());
+    assert!(findings("None.", QUESTION_COUNT).is_err());
   }
 
   #[test]
@@ -577,7 +563,7 @@ mod tests {
   #[test]
   fn findings_parser_reports_an_unlabelled_answer() {
     let answer = "无。这条回复里没有 commit、session id ... 不构成裸标识符。";
-    let error = findings(answer, REPLY_QUESTION_COUNT).unwrap_err().to_string();
+    let error = findings(answer, QUESTION_COUNT).unwrap_err().to_string();
 
     assert!(error.contains(answer), "{error}");
   }

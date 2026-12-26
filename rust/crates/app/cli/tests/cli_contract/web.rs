@@ -202,45 +202,39 @@ fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item(
   assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread"]);
 }
 
+/// The reader's one question is which sentences differ from the turn record. A reply that states no source and asks for
+/// a decision with no link passes a read that finds no difference, and the reader receives only the reply, the record
+/// and that question.
 #[test]
 #[ignore = "integration"]
-fn test_the_cli_web_reply_missing_a_decision_fact_is_sent_back() {
+fn test_the_cli_web_reply_posts_on_first_submission_without_a_reader() {
   let sandbox = Sandbox::new();
+  let unread = json!({"status": 200, "body": {"unread": true, "code_findings": []}});
   let stub = start_stub(&[
-    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
-    json!({"status": 200, "body": {"reply_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}),
+    unread,
+    json!({"status": 200, "body": {"posted": true, "chars": 17, "over_budget": false}}),
   ]);
   sandbox.configure(stub.port, "");
   configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
-  sandbox.write_executable(
-    "bin/claude",
-    "#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '(1) CODES: none' '(2) none' '(3) The cost of waiting under option B is not stated.' '(4) none' '(5) none' '(6) none' '(7) none' '(8) none' '(9) none' '(10) none' '(12) none'\n",
-  );
-  let reply = write_session_file(&sandbox, "reply.md", "建议部署方案 A。回复「B」则改为等待。");
-
-  let finished = run(&mut web(
+  let seen = sandbox.root().join("reader-input");
+  sandbox.write_executable("bin/claude", &format!("#!/bin/sh\n: > '{}'\nexit 1\n", seen.display()));
+  let reply = write_session_file(&sandbox, "reply.md", "三项测试失败。");
+  let passed = run(&mut web(
     &sandbox,
     &["web", "reply", "--file", reply.to_str().expect("a UTF-8 path"), "--session", "abc"],
   ));
 
-  assert_eq!(finished.code, 3, "{}", finished.stderr);
-  assert!(
-    finished.stdout.contains("The cost of waiting under option B is not stated"),
-    "{}",
-    finished.stdout
-  );
+  assert_eq!(passed.code, 0, "{}{}", passed.stdout, passed.stderr);
+  assert!(!seen.exists());
   assert_eq!(
     stub.routes(),
-    ["POST /api/internal/web/reply/unread", "POST /api/internal/web/cold-read-check"]
+    ["POST /api/internal/web/reply/unread", "POST /api/internal/web/reply"]
   );
-  let sent = stub.sent();
-  assert_eq!(sent[0].body["text"], "建议部署方案 A。回复「B」则改为等待。");
-  assert_eq!(sent[1].body["findings"], json!(["The cost of waiting under option B is not stated"]));
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_the_cli_web_reply_second_submission_of_sent_back_reply_posts() {
+fn test_the_cli_web_reply_third_submission_of_sent_back_reply_posts() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[
     json!({"status": 200, "body": {"unread": false, "remaining_findings": ["bare commit hash a6799847a stands without a readable name"]}}),
@@ -314,7 +308,7 @@ fn test_session_scoped_file_commands_refuse_outside_files_and_missing_session_di
   assert!(stub.routes().is_empty(), "a refused input reached the server: {:?}", stub.routes());
 }
 
-/// The status checks run on `backends.calls.probe`, and a web reply and a page run on `backends.calls.cold_read`: each
+/// The status checks run on `backends.calls.probe`, and a page runs on `backends.calls.cold_read`: each
 /// command calls the model of its class. The stub CLI records the model and fails, which ends each command there.
 #[test]
 #[ignore = "integration"]
@@ -325,7 +319,6 @@ fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
     json!({"status": 200, "body": {"web_status": {"now": "Old step"}, "descendants": [], "children": [], "derived_waiting": []}}),
     json!({"status": 200, "body": {"unread": [], "remaining": ["Milestone"], "turn_text": ""}}),
     json!({"status": 200, "body": {"web_status": {"waiting": []}, "descendants": [], "children": [], "derived_waiting": []}}),
-    json!({"status": 200, "body": {"unread": true, "unread_matched_sources": [], "code_findings": [], "round": 1, "turn_text": ""}}),
   ]);
   sandbox.configure(
     stub.port,
@@ -345,7 +338,6 @@ fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
   );
   let now = write_session_file(&sandbox, "now.json", r#"{"now": "New step"}"#);
   let remaining = write_session_file(&sandbox, "remaining.json", r#"{"remaining": ["Milestone"]}"#);
-  let reply = write_session_file(&sandbox, "reply.md", "Deploy plan A.");
   let template = std::fs::read_to_string(format!("{CHECKOUT}/prompts/sitrep_template.html"))
     .expect("the sitrep template");
   sandbox.write("home/page.html", &template);
@@ -355,7 +347,6 @@ fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
   let commands = [
     ("status-model", vec!["web", "status", "set", "--session", "abc", "--file"], path(&now)),
     ("status-model", vec!["web", "status", "set", "--session", "abc", "--file"], path(&remaining)),
-    ("text-model", vec!["web", "reply", "--session", "abc", "--file"], path(&reply)),
     (
       "text-model",
       vec!["artifact", "check", "--genre", "sitrep", "--trigger", "where are we?"],

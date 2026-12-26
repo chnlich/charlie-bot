@@ -278,7 +278,6 @@ pub(crate) fn digest_of(answer: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_cli_common::exit::CliExit;
   use charliebot_store::SIDEBAR_CHANNEL;
   use charliebot_store::metadata::UtcDateTime;
   use serde_json::{Value, json};
@@ -286,7 +285,6 @@ mod tests {
   use super::digest_of;
   use crate::reply::for_you_entries;
   use crate::reply_post::post_web_reply_request;
-  use crate::reply_probe::ReplyRead;
   use crate::reply_verb::test_calls::InProcess;
   use crate::reply_verb::{self, Outcome};
   use crate::test_support::{Home, user_event_with_id};
@@ -305,20 +303,12 @@ mod tests {
   /// Submits `text` with a reach read that answers `digest`, and returns the receipt and the number of reads.
   fn submit(home: &Home, sid: &str, text: &str, digest: bool) -> (Value, usize) {
     let mut reads = 0;
-    let mut read = |_: &Value| -> Result<ReplyRead, CliExit> {
-      Ok(ReplyRead::Verdict {
-        backend: "probe".into(),
-        answer: "(1) none".into(),
-        findings: vec![],
-      })
-    };
     let mut reach = |_: &str| {
       reads += 1;
       digest
     };
-    let calls = InProcess { home, fail_on: None };
-    let outcome =
-      reply_verb::run(&calls, &mut read, &mut reach, sid, text, None).expect("the reply submits");
+    let calls = InProcess { home };
+    let outcome = reply_verb::run(&calls, &mut reach, sid, text, None).expect("the reply submits");
     let Outcome::Posted(receipt) = outcome else { panic!("the reply posts") };
     (receipt, reads)
   }
@@ -424,20 +414,13 @@ mod tests {
   async fn the_third_submission_of_a_held_reply_is_judged_too() {
     let home = Home::new();
     let sid = woken_by_a_report(&home).await;
-    let mut read = |_: &Value| -> Result<ReplyRead, CliExit> {
-      Ok(ReplyRead::Verdict {
-        backend: "probe".into(),
-        answer: "(1) CODES: F12".into(),
-        findings: vec!["the words 'F12' have no gloss".into()],
-      })
-    };
-    let calls = InProcess { home: &home, fail_on: None };
+    let calls = InProcess { home: &home };
     let mut reach = |_: &str| true;
     for _ in 0..2 {
-      let held = reply_verb::run(&calls, &mut read, &mut reach, &sid, "F12 is merged.", None);
+      let held = reply_verb::run(&calls, &mut reach, &sid, "已合并 a6799847a。", None);
       assert!(matches!(held, Ok(Outcome::Held(_))));
     }
-    let third = reply_verb::run(&calls, &mut read, &mut reach, &sid, "F12 is merged.", None);
+    let third = reply_verb::run(&calls, &mut reach, &sid, "已合并 a6799847a。", None);
     let Ok(Outcome::Posted(receipt)) = third else { panic!("the third submission posts") };
     assert_eq!(receipt["digest"], json!(true));
   }

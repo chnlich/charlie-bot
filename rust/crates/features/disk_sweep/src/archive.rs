@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::fsutil;
+use charliebot_core::git::TRACKED_PATCH_NAME;
 use tar::{Builder, EntryType, Header};
 
 use crate::git;
@@ -37,8 +38,8 @@ pub(crate) fn archive_worktree(
     );
     patch_header.set_cksum();
     builder
-      .append_data(&mut patch_header, "tracked.patch", patch.as_slice())
-      .context("adding tracked.patch to the worktree archive")?;
+      .append_data(&mut patch_header, TRACKED_PATCH_NAME, patch.as_slice())
+      .with_context(|| format!("adding {TRACKED_PATCH_NAME} to the worktree archive"))?;
     for path in untracked {
       let relative = path.strip_prefix(worktree).with_context(|| {
         format!("untracked path {} is outside worktree {}", path.display(), worktree.display())

@@ -377,6 +377,9 @@ pub fn tracked_diff_args() -> [&'static str; 3] {
   ["diff", "--binary", "HEAD"]
 }
 
+/// The name under which a worktree archive keeps the `tracked_diff_args` diff.
+pub const TRACKED_PATCH_NAME: &str = "tracked.patch";
+
 #[cfg(test)]
 mod tests {
   use std::process::Command;

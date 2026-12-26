@@ -14,13 +14,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 
 use super::process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes};
-use charliebot_core::git::{GIT_DIR_NAME, tracked_diff_args};
+use charliebot_core::git::{GIT_DIR_NAME, TRACKED_PATCH_NAME, tracked_diff_args};
 use charliebot_core::paths;
 
 /// The directory under the run directory that holds one worktree's archived files.
 pub(crate) const WORKTREE_ARCHIVE_DIR_NAME: &str = "worktree_archive";
-/// The file under the archive directory that holds the worktree's tracked diff.
-const TRACKED_PATCH_NAME: &str = "tracked.patch";
 /// The most bytes one worktree's archive may hold. An archive over this size keeps the worktree.
 const WORKTREE_ARCHIVE_CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Directory names that mark rebuildable caches or build output, at any depth. They are not archived.

@@ -8,6 +8,7 @@ mod attention;
 mod attention_rows;
 mod browser_login;
 mod checking;
+mod claude_row;
 pub mod cli;
 mod concurrent_wait;
 mod config;

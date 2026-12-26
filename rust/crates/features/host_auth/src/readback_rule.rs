@@ -146,7 +146,7 @@ pub fn check_load(facts: &RuleFacts, logins: &[BrowserLoginConfig]) -> Result<()
 
 /// `check_config`: the config check the registry runs on every load of `config.yaml`.
 pub fn check_config(cfg: &CharlieBotConfig) -> Result<(), String> {
-  let logins = browser_logins(cfg);
+  let logins = browser_logins(cfg).map_err(|error| error.to_string())?;
   let tailscale_hosts = crate::config::tailscale_check_hosts(cfg);
   check_load(&RuleFacts::new(cfg.charliebot_home.clone(), &logins, &tailscale_hosts), &logins)
 }

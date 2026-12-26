@@ -48,6 +48,10 @@ pub(crate) fn next_step(row: &Row) -> String {
         row.name
       )
     }
+    (RowState::Broken, Some(login)) if login.claude_config_dir.is_some() => {
+      "Start login again. If this persists, check the Claude config directory and .credentials.json."
+        .to_string()
+    }
     (RowState::Broken, Some(_)) => {
       "Start login again. If it fails the same way, fix this entry in host_auth.browser_logins."
         .to_string()

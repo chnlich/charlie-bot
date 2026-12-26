@@ -30,6 +30,7 @@ fn login(name: &str, login_command: &[&str], readback_command: &[&str]) -> Brows
     user_code_pattern: None,
     input_prompt: None,
     lifetime_sec: None,
+    claude_config_dir: None,
   }
 }
 

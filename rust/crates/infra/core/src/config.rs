@@ -1024,6 +1024,10 @@ pub struct BrowserLoginConfig {
   /// row shows only the last approval time.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub lifetime_sec: Option<u64>,
+  /// The Claude config directory whose `.credentials.json` the row reads for its credential state. Only the logins
+  /// `browser_logins` generates from `accounts.claude` carry it; a config entry cannot set it.
+  #[serde(skip)]
+  pub claude_config_dir: Option<PathBuf>,
 }
 
 /// The `config.yaml` key of the `host_auth:` section, which the host-auth feature and the cron loader both read.

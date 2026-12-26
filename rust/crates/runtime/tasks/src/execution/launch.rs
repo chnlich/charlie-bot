@@ -447,7 +447,7 @@ impl TaskExecutionAdapter {
       Arc::clone(&self.features.hooks),
       checkout,
       meta,
-      run.kind.as_str(),
+      run,
       option,
     )
     .await?;

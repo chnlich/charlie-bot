@@ -26,11 +26,10 @@ pub(crate) struct WorktreeInspection {
   pub skip_reason: Option<&'static str>,
 }
 
-/// Caches and the one env file that a checkout rebuilds, so a removal may drop them. The 11-22 audit allowed exactly
-/// these. A `.venv` entry is judged by `venv_entry_is_rebuildable`: a real `.venv` directory in a linked task worktree
-/// is rebuildable too, since the env is rebuilt from the lockfile.
+/// A checkout can recreate these cache directories at any depth.
 const REBUILDABLE_CACHE_DIRS: [&str; 4] =
   [PYCACHE_DIR_NAME, ".pytest_cache", ".mypy_cache", ".ruff_cache"];
+const UV_CACHE_DIRS: [&str; 3] = ["uv-cache", ".uv-cache", ".task-uv-cache"];
 const TORCH_LOCK_NAME: &str = ".torch-runtime.lock";
 
 pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
@@ -46,7 +45,7 @@ pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
       skip_reason: Some("dirty-submodule"),
     });
   }
-  if let Some(reason) = head_keeping_reason(path)? {
+  if let Some(reason) = head_keeping_reason(path, status.is_empty())? {
     return Ok(WorktreeInspection { status, untracked: Vec::new(), skip_reason: Some(reason) });
   }
   if has_non_rebuildable_ignored(path)? {
@@ -69,8 +68,10 @@ pub(crate) fn inspect_worktree(path: &Path) -> Result<WorktreeInspection> {
   Ok(WorktreeInspection { status, untracked, skip_reason: None })
 }
 
-/// Whether HEAD survives the removal of this checkout: some ref other than the checkout's own branch must contain it.
-/// `unborn-head` names a repository with no commit, which keeps nothing and is skipped.
+/// Whether HEAD survives the removal of this checkout. A clean checkout on a named local branch keeps it: the removal
+/// drops only the checkout directory, so `refs/heads/<branch>` and every commit on it remain. Any other checkout needs
+/// a ref other than its own branch that contains HEAD. `unborn-head` names a repository with no commit, which keeps
+/// nothing and is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeadKeeping {
   Reachable,
@@ -78,15 +79,15 @@ enum HeadKeeping {
   Unborn,
 }
 
-fn head_keeping_reason(path: &Path) -> Result<Option<&'static str>> {
-  Ok(match head_keeping(path)? {
+fn head_keeping_reason(path: &Path, clean: bool) -> Result<Option<&'static str>> {
+  Ok(match head_keeping(path, clean)? {
     HeadKeeping::Reachable => None,
     HeadKeeping::Unreachable => Some("unreachable-head"),
     HeadKeeping::Unborn => Some("unborn-head"),
   })
 }
 
-fn head_keeping(path: &Path) -> Result<HeadKeeping> {
+fn head_keeping(path: &Path, clean: bool) -> Result<HeadKeeping> {
   let head = run_git(path, &["rev-parse", "--verify", "-q", "HEAD"], None)?;
   match head.status.code() {
     Some(0) => {}
@@ -102,6 +103,9 @@ fn head_keeping(path: &Path) -> Result<HeadKeeping> {
       bail!("git symbolic-ref HEAD failed in {}: {}", path.display(), decode_error(&branch.stderr))
     }
   };
+  if clean && own_branch.is_some() {
+    return Ok(HeadKeeping::Reachable);
+  }
   let containing = git_output(
     path,
     &[
@@ -132,7 +136,8 @@ fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
   let ignored_entries = collapsed
     .split(|byte| *byte == 0)
     .filter_map(|entry| entry.strip_prefix(b"!! "))
-    .map(|raw| raw.strip_suffix(b"/").unwrap_or(raw));
+    // A collapsed `.cache/` directory is judged by the files under it, which `ls-files` lists one by one.
+    .filter(|raw| !(raw.ends_with(b"/") && Path::new(OsStr::from_bytes(raw)).ends_with(".cache")));
   let ignored = ignored_files.chain(ignored_entries);
   for raw in ignored {
     let relative = PathBuf::from(OsString::from_vec(raw.to_vec()));
@@ -145,11 +150,20 @@ fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
 
 fn is_rebuildable(repo: &Path, relative: &Path, main_venv: &Path) -> Result<bool> {
   let mut prefix = PathBuf::new();
-  for component in relative.components() {
+  let mut components = relative.components();
+  while let Some(component) = components.next() {
     prefix.push(component);
     let name = component.as_os_str();
     if name == OsStr::new(VENV_DIR_NAME) {
       return venv_entry_is_rebuildable(&repo.join(&prefix), main_venv);
+    }
+    // Only uv owns a rebuildable subtree here. A deeper cache name cannot authorize a sibling.
+    if name == ".cache" || UV_CACHE_DIRS.iter().any(|cache| name == OsStr::new(cache)) {
+      if name == ".cache" && !components.next().is_some_and(|child| child.as_os_str() == "uv") {
+        return Ok(false);
+      }
+      // Git marks a collapsed directory with a trailing slash. A bare leaf may be a private file.
+      return Ok(components.next().is_some() || relative.as_os_str().as_bytes().ends_with(b"/"));
     }
     if REBUILDABLE_CACHE_DIRS.iter().any(|cache| name == OsStr::new(cache)) {
       return Ok(true);
@@ -361,15 +375,52 @@ pub(crate) fn sorted_entries(path: &Path) -> Result<Vec<DirEntry>> {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
   use std::process::Command;
 
   use tempfile::tempdir;
 
-  use super::expanded_untracked_paths;
+  use super::{WorktreeInspection, decode_error, expanded_untracked_paths, inspect_worktree};
+
+  fn git(path: &Path, arguments: &[&str]) -> Vec<u8> {
+    let output = Command::new("git").args(arguments).current_dir(path).output().unwrap();
+    assert!(
+      output.status.success(),
+      "git {arguments:?} in {}: {}",
+      path.display(),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+  }
 
   fn git_init(path: &Path) {
     assert!(Command::new("git").args(["init", "-q"]).current_dir(path).status().unwrap().success());
+  }
+
+  fn create_repo(path: &Path) -> PathBuf {
+    fs::create_dir_all(path).unwrap();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "Disk Sweep Test"]);
+    git(path, &["config", "user.email", "disk-sweep@example.test"]);
+    fs::write(path.join("tracked.txt"), b"original\n").unwrap();
+    git(path, &["add", "tracked.txt"]);
+    git(path, &["commit", "-q", "-m", "initial"]);
+    path.to_path_buf()
+  }
+
+  fn add_worktree(repo: &Path, path: &Path, branch: &str) -> PathBuf {
+    git(repo, &["worktree", "add", "-q", "-b", branch, path.to_str().unwrap(), "HEAD"]);
+    path.to_path_buf()
+  }
+
+  fn head(path: &Path) -> String {
+    decode_error(&git(path, &["rev-parse", "HEAD"]))
+  }
+
+  /// `inspect_worktree` runs on the blocking pool, which its git calls need for their runtime handle.
+  async fn inspect(path: &Path) -> WorktreeInspection {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || inspect_worktree(&path)).await.unwrap().unwrap()
   }
 
   /// Every leaf of the nested repository is ignored by the outer one, so `check-ignore` answers 10,000 paths on its
@@ -393,5 +444,144 @@ mod tests {
       tokio::task::spawn_blocking(move || expanded_untracked_paths(&repo)).await.unwrap().unwrap();
     // The outer `.gitignore` is untracked and not ignored, so it is the one candidate that survives.
     assert_eq!(kept, vec![gitignore]);
+  }
+
+  /// The four uv cache shapes are rebuildable at any depth; any other entry under `.cache` is not.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_uv_caches_are_rebuildable_and_other_cache_entries_are_not() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    fs::write(
+      repo.join(".gitignore"),
+      "**/uv-cache/\n**/.uv-cache/\n**/.task-uv-cache/\n**/.cache/uv/\n**/.cache/other/\n",
+    )
+    .unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-q", "-m", "ignore rules"]);
+
+    let caches = add_worktree(&repo, &root.path().join("caches"), "charliebot/caches");
+    for relative in [
+      "uv-cache/wheels-v6/root.whl",
+      ".uv-cache/archive-v0/root",
+      ".task-uv-cache/simple-v25/root",
+      ".cache/uv/wheels-v6/root.whl",
+      "pkg/uv-cache/wheels-v6/nested.whl",
+      "pkg/.uv-cache/archive-v0/nested",
+      "pkg/.task-uv-cache/simple-v25/nested",
+      "pkg/.cache/uv/wheels-v6/nested.whl",
+    ] {
+      let path = caches.join(relative);
+      fs::create_dir_all(path.parent().unwrap()).unwrap();
+      fs::write(path, b"cache").unwrap();
+    }
+    let inspection = inspect(&caches).await;
+    assert_eq!(inspection.skip_reason, None);
+    assert!(inspection.status.is_empty());
+
+    let other = add_worktree(&repo, &root.path().join("other"), "charliebot/other-cache");
+    fs::create_dir_all(other.join(".cache/other/uv-cache")).unwrap();
+    fs::write(other.join(".cache/other/uv-cache/data"), b"private").unwrap();
+    assert_eq!(inspect(&other).await.skip_reason, Some("non-rebuildable-ignored"));
+    fs::write(other.join(".cache/other/blob"), b"not a cache").unwrap();
+    let inspection = inspect(&other).await;
+    assert_eq!(inspection.skip_reason, Some("non-rebuildable-ignored"));
+  }
+
+  /// A `.cache/` ignore rule makes git report the whole directory as one entry, which the files under it decide.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_an_ignored_cache_directory_is_judged_by_its_files() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    fs::write(repo.join(".gitignore"), ".cache/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-q", "-m", "ignore rules"]);
+    let worktree = add_worktree(&repo, &root.path().join("cache"), "charliebot/cache-dir");
+    for relative in [".cache/uv/wheels-v6/root.whl", "pkg/.cache/uv/wheels-v6/nested.whl"] {
+      let path = worktree.join(relative);
+      fs::create_dir_all(path.parent().unwrap()).unwrap();
+      fs::write(path, b"cache").unwrap();
+    }
+    assert_eq!(inspect(&worktree).await.skip_reason, None);
+
+    fs::write(worktree.join("pkg/.cache/blob"), b"not a cache").unwrap();
+    assert_eq!(inspect(&worktree).await.skip_reason, Some("non-rebuildable-ignored"));
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_ignored_files_named_like_uv_cache_directories_are_protected() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    fs::write(repo.join(".gitignore"), "uv-cache\n.uv-cache\n.task-uv-cache\n.cache/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-q", "-m", "ignore rules"]);
+    let tree = add_worktree(&repo, &root.path().join("tree"), "charliebot/files");
+    fs::create_dir(tree.join(".cache")).unwrap();
+    for name in ["uv-cache", ".uv-cache", ".task-uv-cache", ".cache/uv"] {
+      let file = tree.join(name);
+      fs::write(&file, b"private").unwrap();
+      assert_eq!(inspect(&tree).await.skip_reason, Some("non-rebuildable-ignored"), "{name}");
+      fs::remove_file(file).unwrap();
+    }
+  }
+
+  /// A clean worktree on a named branch is removable although no other ref holds its commit, and the removal keeps
+  /// the branch and every commit on it.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_a_clean_named_branch_worktree_keeps_its_branch_after_removal() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    let worktree = add_worktree(&repo, &root.path().join("clean"), "charliebot/clean");
+    fs::write(worktree.join("tracked.txt"), b"branch commit\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "branch commit"]);
+    let commit = head(&worktree);
+
+    let inspection = inspect(&worktree).await;
+    assert_eq!(inspection.skip_reason, None);
+    assert!(inspection.status.is_empty());
+
+    git(&repo, &["worktree", "remove", "--force", worktree.to_str().unwrap()]);
+    assert!(!worktree.exists());
+    assert_eq!(decode_error(&git(&repo, &["rev-parse", "refs/heads/charliebot/clean"])), commit);
+    assert_eq!(
+      decode_error(&git(&repo, &["log", "-1", "--format=%s", "charliebot/clean"])),
+      "branch commit"
+    );
+  }
+
+  /// A named branch keeps HEAD only while the checkout is clean: a modified or untracked file still needs another ref.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_a_dirty_named_branch_worktree_with_an_unmerged_commit_is_skipped() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    let modified = add_worktree(&repo, &root.path().join("modified"), "charliebot/modified");
+    fs::write(modified.join("tracked.txt"), b"branch commit\n").unwrap();
+    git(&modified, &["commit", "-q", "-am", "branch commit"]);
+    fs::write(modified.join("tracked.txt"), b"uncommitted edit\n").unwrap();
+
+    assert_eq!(inspect(&modified).await.skip_reason, Some("unreachable-head"));
+    git(&modified, &["restore", "tracked.txt"]);
+    fs::write(modified.join("new.txt"), b"untracked\n").unwrap();
+    assert_eq!(inspect(&modified).await.skip_reason, Some("unreachable-head"));
+  }
+
+  /// A clean detached checkout still needs a ref that contains its commit, since the removal keeps no branch for it.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn test_a_clean_detached_worktree_with_an_unreferenced_commit_is_skipped() {
+    let root = tempdir().unwrap();
+    let repo = create_repo(&root.path().join("repo"));
+    let worktree = add_worktree(&repo, &root.path().join("detached"), "charliebot/detached");
+    git(&worktree, &["checkout", "-q", "--detach"]);
+    fs::write(worktree.join("tracked.txt"), b"detached commit\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "commit no ref holds"]);
+
+    let inspection = inspect(&worktree).await;
+    assert_eq!(inspection.skip_reason, Some("unreachable-head"));
+    assert!(inspection.status.is_empty());
   }
 }

@@ -1548,6 +1548,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `task_tree::is_staging_name` for a create's staging directory.",
   },
   OwnerRow {
+    name: "tracked.patch",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::TRACKED_PATCH_NAME`.",
+  },
+  OwnerRow {
     name: "triggers",
     owner: "runtime/store",
     hint: "Use `charliebot_store::layout::triggers_dir`.",

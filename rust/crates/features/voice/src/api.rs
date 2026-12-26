@@ -56,14 +56,14 @@ const RECORDINGS_PAGE_TEMPLATE: &str = "voice/recordings.html";
 /// The Recent recordings page's path (`RECORDINGS_PAGE_PATH`): the page route and the home card's link.
 pub(crate) const RECORDINGS_PAGE_PATH: &str = "/voice-recordings";
 
+/// The upload route's path pattern: the route and the callers that post a recording to it.
+pub const UPLOAD_PATH: &str = "/api/voice/{session_id}";
+
 /// The routes of the voice feature, with the feature context as their state.
 pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
   Router::new()
     // The upload's body limit is `upload_limit`'s, enforced while the body is read, so axum's default limit is off.
-    .route(
-      "/api/voice/{session_id}",
-      post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()),
-    )
+    .route(UPLOAD_PATH, post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()))
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
     .route("/api/voice/talk", post_only(talk::create_session))
     .route("/api/voice/talk/speak", post_only(talk::speak))

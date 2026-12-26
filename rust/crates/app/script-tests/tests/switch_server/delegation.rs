@@ -5,7 +5,6 @@
 //! waits; a test that lets a wait run out shortens that wait to [`EXPIRING_WAIT_S`].
 
 use std::fs;
-use std::path::PathBuf;
 
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
 use serde_json::{Value, json};
@@ -974,9 +973,9 @@ printf '%s\n%s\n' "$CHECK_MODEL_ERROR" "$CHECK_ERROR""#,
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_keeps_the_new_release_and_exits_6_when_the_model_fails_the_delegation_twice() {
+fn test_switch_switches_back_when_the_model_fails_the_delegation_twice() {
   // The delegation run ends failed with a gateway error: a model-side failure. The check is retried once, the retry
-  // fails the same way, and the new release keeps serving with the exit status of its own.
+  // fails the same way, and the switch switches back, because a release goes live only when every check passes.
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
@@ -987,37 +986,34 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_model_fails_the_delega
     ],
   );
 
-  assert_eq!(run.code, 6, "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
-  assert!(report.contains("skill sync: the agent skill directories match"), "{report}");
+  assert!(report.contains("delegation_check: model-side error on attempt 1"), "{report}");
   assert!(
     report.contains(&format!(
-      "SWITCH KEPT, MODEL CHECK FAILED: delegation_check failed on both attempts ({GATEWAY_ERROR}); rust {} serves \
-       port {}",
-      world.new_sha, world.port
+      "delegation_check: model-side error on both attempts ({GATEWAY_ERROR}); the switch switches back"
     )),
     "{report}"
   );
-  assert!(report.contains("delegation_check: model-side error on attempt 1"), "{report}");
+  assert!(report.contains("switch back: the delegation check failed"), "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
   assert_eq!(
     release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
     2,
     "{report}"
   );
-  assert!(world.serves_release(&world.new_sha), "{report}");
-  assert_eq!(
-    fs::read_link(world.releases.join("current")).expect("current"),
-    PathBuf::from(&world.new_sha)
-  );
-  assert_eq!(world.git(&world.clone, &["rev-parse", "HEAD"]), world.new_sha, "{report}");
+  world.assert_untouched();
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{report}");
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_retries_the_delegation_once_when_the_model_service_reports_usage_quota_exhaustion() {
-  // The model service's usage-quota refusal is its own failure, not the server's. The check is retried once, and the
-  // same refusal on the retry keeps the new release serving with the exit status of its own.
+fn test_switch_switches_back_when_the_model_service_reports_usage_quota_exhaustion_twice() {
+  // The model service's usage-quota refusal is a model-side failure. The check is retried once, and the same refusal
+  // on the retry switches back.
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
@@ -1028,19 +1024,16 @@ fn test_switch_retries_the_delegation_once_when_the_model_service_reports_usage_
     ],
   );
 
-  assert_eq!(run.code, 6, "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("delegation_check: model-side error on attempt 1"), "{report}");
-  assert!(
-    report.contains("SWITCH KEPT, MODEL CHECK FAILED: delegation_check failed on both attempts"),
-    "{report}"
-  );
+  assert!(report.contains("delegation_check: model-side error on both attempts"), "{report}");
   assert_eq!(
     release_calls(&world, &world.new_sha).iter().filter(|call| **call == DELEGATE).count(),
     2,
     "{report}"
   );
-  assert!(world.serves_release(&world.new_sha), "{report}");
+  world.assert_untouched();
   assert_eq!(task_left_behind(&world), Vec::<String>::new(), "{report}");
 }
 
@@ -1112,7 +1105,7 @@ const POOL_EXHAUSTED_ERROR: &str = "pool 'claude-opus-5' has no selectable membe
 fn test_switch_retries_the_probe_when_only_the_session_record_holds_the_pool_exhaustion() {
   // The probe run never launched, so its event log holds no error and the failure text sits in the session's chat
   // events alone. That text is the model side's class: the check is retried once, and the same refusal on the retry
-  // keeps the new release serving instead of switching back.
+  // switches back.
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
@@ -1123,26 +1116,45 @@ fn test_switch_retries_the_probe_when_only_the_session_record_holds_the_pool_exh
     ],
   );
 
-  assert_eq!(run.code, 6, "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
   assert!(report.contains("probe_turn: model-side error on attempt 1"), "{report}");
   assert!(
-    report.contains(
-      "SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts (pool 'claude-opus-5'"
-    ),
+    report.contains("probe_turn: model-side error on both attempts (pool 'claude-opus-5'"),
     "{report}"
   );
-  assert!(world.serves_release(&world.new_sha), "{report}");
-  assert_eq!(
-    fs::read_link(world.releases.join("current")).expect("current"),
-    PathBuf::from(&world.new_sha)
-  );
+  assert!(report.contains("switch back: the probe turn failed"), "{report}");
+  world.assert_untouched();
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_switch_keeps_the_new_release_and_exits_6_when_the_probe_fails_on_the_model_side_twice() {
-  // The probe run ends failed with a rate limit: a model-side failure, retried once and then kept and reported.
+fn test_a_back_run_with_the_model_down_still_ends_with_the_release_it_restores_serving() {
+  // A back run restores the previous release while the model service is down. The probe's model-side failure is
+  // logged and does not fail the back run: the release it restores already serves, so there is nothing to switch
+  // away from.
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
+  let run = switch_to_new_release(
+    &mut world,
+    &[
+      ("run_state", json!("failed")),
+      ("output", json!("none")),
+      ("probe_error", json!("Error code: 429: rate limited")),
+    ],
+  );
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let report = world.report(&run);
+  assert!(report.contains("probe_turn: model-side error on attempt 1"), "{report}");
+  assert!(report.contains("the back run keeps the old release serving"), "{report}");
+  assert!(world.serves_release(&world.new_sha), "{report}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_switches_back_when_the_probe_fails_on_the_model_side_twice() {
+  // The probe run ends failed with a rate limit: a model-side failure, retried once and then switched back.
   let mut world = World::new();
   let run = switch_to_new_release(
     &mut world,
@@ -1153,13 +1165,10 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_probe_fails_on_the_mod
     ],
   );
 
-  assert_eq!(run.code, 6, "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
   let report = world.report(&run);
-  assert!(
-    report.contains("SWITCH KEPT, MODEL CHECK FAILED: probe_turn failed on both attempts"),
-    "{report}"
-  );
-  assert!(world.serves_release(&world.new_sha), "{report}");
+  assert!(report.contains("probe_turn: model-side error on both attempts"), "{report}");
+  assert!(report.contains("switch back: the probe turn failed"), "{report}");
   assert_eq!(
     release_calls(&world, &world.new_sha)
       .iter()
@@ -1168,6 +1177,7 @@ fn test_switch_keeps_the_new_release_and_exits_6_when_the_probe_fails_on_the_mod
     2,
     "{report}"
   );
+  world.assert_untouched();
 }
 
 #[test]

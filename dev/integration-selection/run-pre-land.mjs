@@ -37,7 +37,9 @@ const IMPROVE_REMOTE_BINARY_ID = 'charliebot-script-tests::improve_remote';
 const SCRIPT_TESTS_PACKAGE = 'charliebot-script-tests';
 // A source scan under web/tests/, which the frontend-test job of CI runs.
 const WEB_SOURCE_TEST = /^web\/tests\/.*\.source\.test\.m?js$/;
-const RERUN_CAP_SECS = 120;
+// A single-test rerun can hold a browser test that waits 90 s before it fails (switch_actions), plus the build host's
+// sync and startup.
+const RERUN_CAP_SECS = 240;
 // The line remote-exec.pl prints when a run waits for a build slot. Only the whole line counts: the output of a test
 // that quotes it is indented or prefixed.
 const SLOT_WAIT_LINE = 'remote-exec: waiting for a build slot';

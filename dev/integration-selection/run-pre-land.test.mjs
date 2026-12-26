@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import reporter, { buildScope, filterScope, namePatterns, nodeConcurrency, parseNextestFailures, runInOrder,
   rustScope, withEmptyHome } from './pre-land-legs.mjs';
-import { makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
+import { classify, makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
 import * as select from './select.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
@@ -41,6 +41,17 @@ test('a failure that passes on rerun is flaky and does not block', async () => {
   const done = await run([round([FAILED]), round()]);
   assert.deepEqual([done.record.outcome, done.exitCode, done.record.flaky_failures, done.trees],
     ['failed_flaky_or_base_red', 0, ['a::t x'], ['head', 'head']]);
+});
+
+test('a rerun gets 240 s, or the rest of the run budget when that is less', async () => {
+  for (const [remaining, expected] of [[600, 240], [100, 100]]) {
+    const caps = [];
+    await classify({ rustFilter: 'f', narrowFilter: '', nodeFiles: [] }, {}, async ({ timeoutSecs }) => {
+      caps.push(timeoutSecs);
+      return caps.length === 1 ? round([FAILED]) : round();
+    }, () => remaining);
+    assert.deepEqual(caps, [remaining, expected]);
+  }
 });
 
 test('a failure that the base shares does not block', async () => {

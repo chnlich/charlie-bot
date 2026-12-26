@@ -189,8 +189,8 @@ async fn elone_session(
       );
       let waits = if waits_note.is_empty() { String::new() } else { format!("{waits_note} ") };
       let directive = format!(
-        "Understand what the user wanted and where it went wrong, then give your read and a better approach. \
-         Confirm with the user before acting. {}{}",
+        "Understand what the user wanted and where it went wrong, then carry out what the user already stated or \
+         approved; ask first only if you propose changing direction. {}{}",
         waits,
         successor_tree_note(&meta.id)
       );

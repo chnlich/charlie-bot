@@ -11,7 +11,7 @@
 //! is out of range, and the kernel goes on to pick the server's own. Kernel 7.0 refuses a socket filter on a TCP
 //! socket without privilege, so dropping the SYNs is no option.
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::pin::Pin;
@@ -24,7 +24,7 @@ use axum::serve::Listener;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver, Sender};
 use tokio::time::{Instant, sleep, timeout};
 
 /// How long after its accept a connection that sent nothing still holds the shutdown back. An older silent connection
@@ -43,8 +43,8 @@ const TICK: Duration = Duration::from_millis(2);
 /// A listener that serves until its stop request, then drains as the module states.
 pub struct DrainingListener {
   listener: TcpListener,
-  stop: oneshot::Receiver<()>,
-  drained: Option<oneshot::Sender<()>>,
+  stop: Receiver<()>,
+  drained: Option<Sender<()>>,
   stopping_since: Option<Instant>,
   /// The connections that sent nothing yet, with their accept time.
   silent: Vec<(Instant, Arc<AtomicBool>)>,
@@ -55,7 +55,7 @@ impl DrainingListener {
   /// sender of `stop` also stops it.
   pub fn new(
     listener: TcpListener,
-    stop: oneshot::Receiver<()>,
+    stop: Receiver<()>,
   ) -> (Self, impl Future<Output = ()> + Send + 'static) {
     let (drained, done) = oneshot::channel::<()>();
     let this =
@@ -210,7 +210,7 @@ impl AsyncWrite for Connection {
   fn poll_write_vectored(
     mut self: Pin<&mut Self>,
     cx: &mut Context<'_>,
-    buffers: &[io::IoSlice<'_>],
+    buffers: &[IoSlice<'_>],
   ) -> Poll<io::Result<usize>> {
     Pin::new(&mut self.stream).poll_write_vectored(cx, buffers)
   }

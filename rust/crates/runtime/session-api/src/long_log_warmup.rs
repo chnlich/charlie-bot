@@ -5,6 +5,7 @@
 //! it. This service reads each long log once, in the background. The store and the usage owner keep both results in
 //! memory and extend them by the appended bytes, so a later request reads the log's end alone.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -105,6 +106,6 @@ fn long_log_sessions(handles: &Handles, min_bytes: u64) -> anyhow::Result<Vec<Se
       long.push((log.modified()?, meta));
     }
   }
-  long.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+  long.sort_by_key(|(modified, _)| Reverse(*modified));
   Ok(long.into_iter().map(|(_, meta)| meta).collect())
 }

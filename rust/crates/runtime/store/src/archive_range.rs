@@ -6,6 +6,7 @@
 //! lines. Files and lines older than the range are never read.
 
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,7 +57,7 @@ impl Store {
   ) -> StoreResult<usize> {
     let stamp = match stamped_signature_of(path) {
       Ok(stamp) => stamp,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
       Err(error) => return Err(path_error(path, error)),
     };
     let key = path.to_path_buf();

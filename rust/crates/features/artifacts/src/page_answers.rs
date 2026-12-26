@@ -16,6 +16,8 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::SystemTime;
 
@@ -120,7 +122,7 @@ pub(crate) struct PageAnswers {
   turns: Turns,
   /// The bytes read from all logs.
   #[cfg(test)]
-  bytes_read: std::sync::atomic::AtomicU64,
+  bytes_read: AtomicU64,
 }
 
 impl PageAnswers {
@@ -275,7 +277,7 @@ impl PageAnswers {
 
   fn count_read(&self, _bytes: u64) {
     #[cfg(test)]
-    self.bytes_read.fetch_add(_bytes, std::sync::atomic::Ordering::Relaxed);
+    self.bytes_read.fetch_add(_bytes, Ordering::Relaxed);
   }
 }
 

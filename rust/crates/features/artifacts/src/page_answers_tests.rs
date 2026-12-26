@@ -1,13 +1,15 @@
 use std::fs;
 use std::io::Write;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use super::*;
 
 struct Home {
-  dir: tempfile::TempDir,
+  dir: TempDir,
 }
 
 impl Home {
@@ -78,7 +80,7 @@ fn answers_of(index: &PageAnswers, home: &Home, page: &Path) -> Vec<(String, Str
 
 /// The bytes that `ask` made `index` read.
 fn bytes_read_by(index: &PageAnswers, ask: impl FnOnce()) -> u64 {
-  let count = || index.bytes_read.load(std::sync::atomic::Ordering::Relaxed);
+  let count = || index.bytes_read.load(Ordering::Relaxed);
   let before = count();
   ask();
   count() - before

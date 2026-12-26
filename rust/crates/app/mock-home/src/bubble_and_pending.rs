@@ -330,6 +330,6 @@ mod tests {
       "the bubble names the page's path"
     );
     let html = fs::read_to_string(v19.join(artifact_path(&after.id))).unwrap();
-    assert!(html.contains("<title>CharlieBot Debug Template</title>"), "the page is a debug page");
+    crate::artifact_pages::assert_page_of("debug", &html);
   }
 }

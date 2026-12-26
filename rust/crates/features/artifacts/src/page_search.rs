@@ -26,7 +26,7 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::io_ledger;
-use charliebot_html::dom::{self, Child, Element};
+use charliebot_html::heading_text;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_store::Store;
@@ -255,9 +255,11 @@ impl PageSearch {
 
   /// The page's texts, or `None` when the page is gone.
   fn texts(&self, page: &Page, session_name: &Arc<str>) -> io::Result<Option<Texts>> {
-    let title = self
-      .headings
-      .read(&page.path, page.stamp, || Ok(heading(&read_to_heading(&page.path)?, &page.path)))?;
+    let title = self.headings.read(&page.path, page.stamp, || {
+      let bytes = read_to_heading(&page.path)?;
+      let source = String::from_utf8_lossy(&bytes);
+      Ok(heading_text(&source).unwrap_or_else(|| file_name(&page.path).to_owned()))
+    })?;
     Ok(title.map(|title| Texts { title, session_name: Arc::clone(session_name) }))
   }
 
@@ -510,41 +512,6 @@ fn split_version(relative: &str) -> (String, u32) {
     }
   }
   (relative.to_owned(), 1)
-}
-
-/// The text of the page's first `h1` in the body without its genre badge, or the file name when there is none.
-fn heading(source: &[u8], path: &Path) -> String {
-  let source = String::from_utf8_lossy(source);
-  let body = &source[source.find("<body").unwrap_or(0)..];
-  let title = body
-    .match_indices("<h1")
-    .find(|(at, tag)| {
-      body[at + tag.len()..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
-    })
-    .and_then(|(at, _)| {
-      let end = body[at..].find("</h1>")?;
-      let nodes = dom::parse_dom(&body[at..at + end]).ok()?;
-      let mut text = String::new();
-      title_text(&nodes, 0, &mut text);
-      Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
-    })
-    .filter(|title| !title.is_empty());
-  title.unwrap_or_else(|| file_name(path).to_owned())
-}
-
-/// The text below `element`, leaving out the `span.status` badge.
-fn title_text(nodes: &[Element], element: usize, output: &mut String) {
-  for child in &nodes[element].children {
-    match child {
-      Child::Element(child) => {
-        let node = &nodes[*child];
-        if !(node.tag == "span" && node.classes.contains("status")) {
-          title_text(nodes, *child, output);
-        }
-      }
-      Child::Text(text) => output.push_str(text),
-    }
-  }
 }
 
 #[cfg(test)]

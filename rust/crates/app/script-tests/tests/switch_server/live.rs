@@ -863,12 +863,14 @@ fn the_page_check_retries_and_names_http_and_script_failures() {
   assert_ne!(run.code, 0, "{}", run.describe());
   for (page, reason) in [("/home", "500"), ("/diff", "boom")] {
     for size in ["1920x955", "859x826", "411x830"] {
-      let failed = format!("{page} {size} attempt 2");
-      assert!(
-        run.stderr.lines().any(|line| line.contains(&failed) && line.contains(reason)),
-        "{}",
-        run.describe()
-      );
+      for attempt in [1, 2] {
+        let failed = format!("{page} {size} attempt {attempt}");
+        assert!(
+          run.stderr.lines().any(|line| line.contains(&failed) && line.contains(reason)),
+          "{}",
+          run.describe()
+        );
+      }
     }
   }
   let requests = seen.lock().unwrap();
@@ -911,13 +913,17 @@ shift 3
 exec /usr/bin/timeout "$((limit / 30))" "$@"
 "#,
   );
+  // One pair fails its first attempt.
+  let failed_once = sandbox.dir("state").join("failed-once");
   sandbox.stub(
     "node",
-    r#"
+    &r#"
 [ "${LIVE_SHOT_LOAD_TIMEOUT_MS:-60000}" = 60000 ] || exit 1
+if [ "$3 $4" = "/diff 411" ] && [ ! -e '{failed_once}' ]; then touch '{failed_once}'; exit 1; fi
 sleep 0.5
 touch "$6"
-"#,
+"#
+    .replace("{failed_once}", &failed_once.display().to_string()),
   );
   let shots = sandbox.dir("shots");
   let mut command =
@@ -926,6 +932,13 @@ touch "$6"
   let run = harness::run(&mut command);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert_eq!(fs::read_dir(shots).unwrap().count(), 24);
+  // A passing run prints one line for all pages, so the switch's log keeps its earlier warnings in view. The retried
+  // pair still shows: its failed attempt has a line, and the summary counts it.
+  let summary: Vec<&str> = run.stdout.lines().collect();
+  assert_eq!(summary.len(), 1, "{}", run.describe());
+  assert!(summary[0].contains(" 24 ") && summary[0].contains(" 1 "), "{}", run.describe());
+  assert_eq!(run.stderr.lines().count(), 1, "{}", run.describe());
+  assert!(run.stderr.contains("/diff 411x830 attempt 1"), "{}", run.describe());
 
   // A home with no open session passes on the seven other pages.
   sandbox.stub("curl", "echo '[]'");

@@ -1,5 +1,7 @@
 //! The shared preflight, cold read and post path for command-side thread replies.
 
+use std::io::Write;
+
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
@@ -59,7 +61,7 @@ pub(crate) fn post_reply(
   if let Ok(home) = charliebot_home_or_exit()
     && let Some(hint) = reply_deadline::hint(&home, &session_id, &text)
   {
-    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
+    let _ = Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
   }
   Ok(())
 }

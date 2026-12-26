@@ -56,6 +56,20 @@ paths = [
 ]
 rust = "binary_id(charliebot-server::page_cold_read_rounds)"
 
+# The post-reply deadline hint's end-to-end test runs the built server and the built CLI on a synthetic home. A change
+# to the hint, its `web reply` wiring, its coverage reads or the test support selects it.
+[[entry]]
+paths = [
+  "rust/crates/app/server/tests/web_reply_deadline_hint.rs",
+  "rust/crates/app/server/tests/support/**",
+  "rust/crates/runtime/tasks/src/reply_deadline.rs",
+  "rust/crates/features/web_reply/src/cli.rs",
+  "rust/crates/runtime/store/src/cron_binding.rs",
+  "rust/crates/runtime/store/src/trigger_files.rs",
+  "rust/crates/runtime/user_text_checks/src/markup.rs",
+]
+rust = "binary_id(charliebot-server::web_reply_deadline_hint)"
+
 # The third-submission large-log tests live in the web_reply crate's library binary. A change to the crate's sources
 # selects that binary, and the page cold read's round test beside it.
 [[entry]]

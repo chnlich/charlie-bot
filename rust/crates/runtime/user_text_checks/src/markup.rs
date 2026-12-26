@@ -25,6 +25,36 @@ pub fn markdown_link_targets(text: &str) -> anyhow::Result<Vec<Range<usize>>> {
   Ok(markdown_links(text)?.into_iter().map(|link| link.target).collect())
 }
 
+/// The byte ranges of `text` that hold code or a link rather than prose: each fenced code block, each
+/// inline code span's content and each Markdown link, sorted and merged. A scan that reads only the
+/// reply's prose, such as the post-reply date hint, skips these ranges.
+pub fn code_and_link_ranges(text: &str) -> anyhow::Result<Vec<Range<usize>>> {
+  let fenced = fenced_code_ranges(text);
+  let inline = inline_code_spans(text, &fenced);
+  let mut ranges: Vec<Range<usize>> = fenced
+    .into_iter()
+    .chain(inline.into_iter().map(|span| span.content))
+    .chain(
+      MARKDOWN_LINK_RE
+        .find_iter(text)
+        .map(|found| found.map(|m| m.range()).map_err(anyhow::Error::from))
+        .collect::<Result<Vec<_>, _>>()?,
+    )
+    .collect();
+  ranges.sort_by_key(|range| range.start);
+  let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+  for range in ranges {
+    if let Some(last) = merged.last_mut()
+      && range.start <= last.end
+    {
+      last.end = last.end.max(range.end);
+      continue;
+    }
+    merged.push(range);
+  }
+  Ok(merged)
+}
+
 pub(crate) struct InlineCode {
   pub(crate) content: Range<usize>,
 }

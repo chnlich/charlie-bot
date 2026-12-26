@@ -30,7 +30,7 @@ use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer}
 use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use charliebot_tasks::{
   cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand,
-  reader_vocabulary,
+  reader_vocabulary, reply_deadline,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -197,6 +197,11 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       print!("{}", json_out::render(&readback, None));
       if readback.get(DIGEST_FIELD).and_then(Value::as_bool) == Some(true) {
         println!("Stored for the daily digest; this turn needs no further reply for it.");
+      }
+      if let Ok(home) = charliebot_home_or_exit()
+        && let Some(hint) = reply_deadline::hint(&home, &session_id, &text)
+      {
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{hint}\n"));
       }
       Ok(())
     }
@@ -1104,3 +1109,7 @@ mod tests {
     assert_eq!(refusal(&stored, json!([{"text": "old decision", "link": old}])), None);
   }
 }
+
+#[cfg(test)]
+#[path = "reply_deadline_hint_tests.rs"]
+mod reply_deadline_hint_tests;

@@ -14,11 +14,10 @@
 #
 # Target, each pass: the newest commit on origin/main, newer than the live release and not excluded, whose check
 # runs pass the rule scripts/release.sh applies, read without its waits (release_checks below). A commit with red
-# or unfinished checks is passed over, never a stop. Some commit between the live release and the target must bring a
-# change somebody can notice: it changes a file a release ships, whatever its title. A refactor, style, test, chore,
-# ci, build or docs title without the breaking mark `!` counts only for a change of text under prompts/, skills/ or
-# the markdown of SERVED_PROMPT_DIRS. A release ships rust/ (the CI build), scripts/systemd/ (the units
-# scripts/release.sh installs), the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
+# or unfinished checks is passed over, never a stop. Some commit between the live release and the target must change a
+# shipped file; its title does not count. A release ships rust/ (the CI build; not tests/ directories, tests.rs or the
+# script-tests crate, which leave the program the same), scripts/systemd/ (the units scripts/release.sh installs),
+# the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
 # and the EMBEDDED files below that no served tree covers — every file the release build embeds from outside
 # rust/, which the release_follow script test keeps this list complete against.
 #
@@ -214,9 +213,8 @@ EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_
 PROMPT_MD=("${PROMPT_DIRS[@]/#/:(glob)}")
 PROMPT_MD=("${PROMPT_MD[@]/%//**/*.md}")
 SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_MD[@]}" "${EMBEDDED[@]}")
-# The text that agents read: all that a commit of a QUIET_TITLE can change for somebody to notice.
-AGENT_TEXT=(prompts/ skills/ "${PROMPT_MD[@]}")
-QUIET_TITLE='^(refactor|style|test|chore|ci|build|docs)(\([^)]*\))?:'
+# Test-only paths under rust/. *_tests.rs is not one: tasks/src/commit_tests.rs is production code.
+SHIPPED+=(':(exclude,glob)rust/**/tests/**' ':(exclude,glob)rust/**/tests.rs' ':(exclude)rust/crates/app/script-tests/')
 
 FOLLOW_LOG=""
 if [ "$DRY_RUN" = 0 ]; then
@@ -358,8 +356,7 @@ read_failed() {
 select_target() {
   TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
   ROLLBACK=""
-  local live green sha commits changes paths subject commit messages excluded
-  local -a noticed
+  local live green sha commits paths messages excluded
   local -A EXCLUDED=()
   if [ "$DRY_RUN" = 0 ]; then
     git -C "$RUNTIME" fetch --quiet origin || { read_failed "git fetch origin"; return; }
@@ -383,7 +380,7 @@ select_target() {
     done <<< "$excluded"
     EXCLUDED[$EXCLUDE_SHA]=1
   fi
-  WHY="no commit newer than $live passes the release checks and ships a change somebody can notice"
+  WHY="no commit newer than $live passes the release checks and changes a shipped file"
   while read -r sha; do
     [ -n "$sha" ] && [ -z "${EXCLUDED[$sha]:-}" ] || continue
     grep -qx "$sha" <<< "$green" || continue
@@ -393,26 +390,22 @@ select_target() {
       3) read_failed "git or gh release checks of $sha"; return ;;
       *) continue ;;
     esac
-    changes=$(git -C "$RUNTIME" log --format='%H%x09%s' "$live..$sha") || { read_failed "git log"; return; }
-    while IFS=$'\t' read -r commit subject; do
-      noticed=("${SHIPPED[@]}")
-      [[ ! $subject =~ $QUIET_TITLE ]] || noticed=("${AGENT_TEXT[@]}")
-      paths=$(git -C "$RUNTIME" diff --name-only --no-renames "$commit^" "$commit" -- "${noticed[@]}") \
-        || { read_failed "git diff $commit"; return; }
-      [ -n "$paths" ] || continue
-      # The whole body, not git's trailers: a squash merge puts more paragraphs after the step.
-      messages=$(git -C "$RUNTIME" log --format='%x01%H%n%B' "$live..$sha") \
-        || { read_failed "git log Rollback-step"; return; }
-      ROLLBACK=$(awk '
-        step && /^[ \t]+[^ \t]/ { sub(/^[ \t]+/, " "); step = step $0; next }  # a wrapped step
-        step { exit }
-        /^\001/ { commit = substr($0, 2) }
-        /^Rollback-step: / { step = commit " " substr($0, 16) }
-        END { if (step) print step }' <<< "$messages")
-      TARGET=$sha
+    paths=$(git -C "$RUNTIME" log --format= --name-only --no-renames "$live..$sha" -- "${SHIPPED[@]}") \
+      || { read_failed "git log of shipped files"; return; }
+    if [ -z "$paths" ]; then
+      WHY="newest passing $sha changes no shipped file"
       return
-    done <<< "$changes"
-    WHY="newest passing $sha brings no change somebody can notice"
+    fi
+    # The whole body, not git's trailers: a squash merge puts more paragraphs after the step.
+    messages=$(git -C "$RUNTIME" log --format='%x01%H%n%B' "$live..$sha") \
+      || { read_failed "git log Rollback-step"; return; }
+    ROLLBACK=$(awk '
+      step && /^[ \t]+[^ \t]/ { sub(/^[ \t]+/, " "); step = step $0; next }  # a wrapped step
+      step { exit }
+      /^\001/ { commit = substr($0, 2) }
+      /^Rollback-step: / { step = commit " " substr($0, 16) }
+      END { if (step) print step }' <<< "$messages")
+    TARGET=$sha
     return
   done <<< "$commits"
 }

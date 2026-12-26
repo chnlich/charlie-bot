@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::report::totals_json;
 use super::run_logs::{RunLogSummary, ToolClass, ToolResult, ToolUse};
+use super::scheduled::Table;
 use super::types::{
   Analysis, ExtractedData, RunMeta, UsageCall, Window, median, percentage, price_parts, ratio,
   ratio_value, run_in_window,
@@ -257,7 +258,7 @@ pub(crate) fn analyze(
       grouped.entry(call.run_id.clone()).or_default().push(call);
       grouped
     });
-  let mut scheduled = super::scheduled::Table::default();
+  let mut scheduled = Table::default();
   for run in &window_runs {
     if run.kind != RunKind::ManagerTurn {
       continue;

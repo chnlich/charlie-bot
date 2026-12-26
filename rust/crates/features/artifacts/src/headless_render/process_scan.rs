@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use charliebot_core::cgroup::CRASHPAD_HANDLER_EXE;
@@ -13,6 +15,9 @@ use charliebot_core::proc_identity::{
 };
 
 use crate::renderer_owner::RENDERER_TEMP_PREFIX;
+
+/// How long a read waits for a process to leave `execve`.
+const EXEC_WAIT: Duration = Duration::from_secs(1);
 
 /// One process the orphan sweep reads from `/proc`.
 pub(super) struct ProcessRecord {
@@ -33,7 +38,7 @@ pub(super) struct ProcessScan {
 
 /// One read of `/proc/<pid>`.
 pub(super) enum ProcessRead {
-  /// The process has no command line, or it exited during the read.
+  /// The process has no command line outside `execve`, or it exited during the read.
   Gone,
   /// A `/proc` field refused permission, so the process cannot be classified from this read.
   Refused,
@@ -87,13 +92,31 @@ pub(super) fn exe_name_needed(argv: &[String]) -> bool {
 }
 
 pub(super) fn read_process_record(pid: u32) -> anyhow::Result<ProcessRead> {
-  let argv_raw = match read_cmdline(&process_dir(pid)) {
-    Ok(argv) => argv,
-    Err(error) => return field_read_failure(pid, CMDLINE_FIELD, error),
+  let deadline = Instant::now() + EXEC_WAIT;
+  // A process inside `execve` has no command line yet. A read that took it for an ended process would let a close or a
+  // sweep pass over a renderer process. The memory size in `stat` can read 0 there too, so the task's flags decide.
+  let argv_raw = loop {
+    let argv = match read_cmdline(&process_dir(pid)) {
+      Ok(argv) => argv,
+      Err(error) => return field_read_failure(pid, CMDLINE_FIELD, error),
+    };
+    if !argv.is_empty() {
+      break argv;
+    }
+    let stat = match read_stat_text(pid) {
+      Ok(stat) => stat,
+      Err(error) => return field_read_failure(pid, "stat", error),
+    };
+    let fields = parse_stat_fields(&stat).map_err(|error| anyhow!("/proc/{pid}/stat {error}"))?;
+    if fields.has_ended() || fields.exiting || fields.kernel_thread {
+      return Ok(ProcessRead::Gone);
+    }
+    if Instant::now() >= deadline {
+      tracing::warn!(pid, "headless_renderer_process_command_line_stayed_empty");
+      return Ok(ProcessRead::Gone);
+    }
+    thread::sleep(Duration::from_millis(1));
   };
-  if argv_raw.is_empty() {
-    return Ok(ProcessRead::Gone);
-  }
   // Chrome rewrites its argv into one space-joined string, so each NUL-separated part splits on spaces too.
   let mut argv = Vec::new();
   for part in argv_raw.split(|byte| *byte == 0) {

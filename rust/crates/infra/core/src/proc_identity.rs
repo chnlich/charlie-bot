@@ -9,7 +9,7 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::num::ParseIntError;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -100,8 +100,20 @@ pub fn list_process_dirs(
 /// The argument bytes of a process, read from the `CMDLINE_FIELD` file in its `/proc/<pid>` directory. A process that
 /// has ended has no file, so the read fails with `NotFound`, or with `ESRCH` when the file goes away during the read;
 /// each caller decides what that absence means.
+///
+/// The bytes come from one `read`. The kernel looks up the process's memory anew for each `read`, so an `execve` between
+/// two of them cuts the command line short. `fs::read` starts with a 32-byte `read`.
 pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
-  fs::read(process_dir.join(CMDLINE_FIELD))
+  let path = process_dir.join(CMDLINE_FIELD);
+  let mut buffer = vec![0; 4096];
+  loop {
+    let length = File::open(&path)?.read(&mut buffer)?;
+    if length < buffer.len() {
+      buffer.truncate(length);
+      return Ok(buffer);
+    }
+    buffer.resize(buffer.len() * 2, 0);
+  }
 }
 
 /// The environment block of a process, from `/proc/<pid>/environ`: its `NAME=value` entries, each ended by a NUL byte.
@@ -202,6 +214,8 @@ pub struct StatFields {
   pub parent_pid: u32,
   /// Field 9: whether the task carries the kernel's `PF_KTHREAD` flag. A kernel thread has no environment.
   pub kernel_thread: bool,
+  /// Field 9: whether the task carries the kernel's `PF_EXITING` flag, which it gets before it gives up its memory.
+  pub exiting: bool,
   /// Field 22: the start tick, which tells a process from an earlier one that held the same pid.
   pub start_tick: u64,
 }
@@ -215,6 +229,9 @@ impl StatFields {
 
 /// The kernel's task flag for a kernel thread, `PF_KTHREAD` in `include/linux/sched.h`.
 const PF_KTHREAD: u64 = 0x0020_0000;
+
+/// The kernel's task flag for a task that is exiting, `PF_EXITING` in `include/linux/sched.h`.
+const PF_EXITING: u64 = 0x0000_0004;
 
 /// Why a stat text does not give its [`StatFields`]. Each message completes a sentence that names the stat file.
 #[derive(Debug)]
@@ -272,7 +289,8 @@ pub fn parse_stat_fields(stat: &str) -> Result<StatFields, StatFieldError> {
     .ok_or(StatFieldError::MissingStartTick)?
     .parse()
     .map_err(StatFieldError::InvalidStartTick)?;
-  Ok(StatFields { state, parent_pid, kernel_thread: flags & PF_KTHREAD != 0, start_tick })
+  let kernel_thread = flags & PF_KTHREAD != 0;
+  Ok(StatFields { state, parent_pid, kernel_thread, exiting: flags & PF_EXITING != 0, start_tick })
 }
 
 /// Why [`try_read_pid_stat`] gives no [`ProcessStat`]. Each message names the stat file and the part that failed.
@@ -360,7 +378,13 @@ mod tests {
     let fields = parse_stat_fields(stat).unwrap();
     assert_eq!(
       fields,
-      StatFields { state: 'S', parent_pid: 4321, kernel_thread: false, start_tick: 98765 }
+      StatFields {
+        state: 'S',
+        parent_pid: 4321,
+        kernel_thread: false,
+        exiting: false,
+        start_tick: 98765
+      }
     );
   }
 
@@ -372,7 +396,7 @@ mod tests {
     let fields = parse_stat_fields(stat).unwrap();
     assert_eq!(
       fields,
-      StatFields { state: 'S', parent_pid: 0, kernel_thread: true, start_tick: 29 }
+      StatFields { state: 'S', parent_pid: 0, kernel_thread: true, exiting: false, start_tick: 29 }
     );
   }
 

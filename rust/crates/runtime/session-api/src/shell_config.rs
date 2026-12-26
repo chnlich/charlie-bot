@@ -25,6 +25,9 @@ pub struct ShellConfig {
   pub fingerprint: String,
   /// The model tables, keyed as the chat page's template context and `js/model-tables.js` read them.
   pub tables: Value,
+  /// The document's other config values, keyed as the chat page's template context reads them: the access-key switch
+  /// and the sessions root.
+  pub document: Map<String, Value>,
 }
 
 struct Memo {
@@ -50,13 +53,19 @@ pub fn shell_config(features: &FeatureContext) -> Result<Arc<ShellConfig>, Strin
   }
   let tables = model_tables(&globals.config, &features.hooks)?;
   let by_name: BTreeMap<_, _> = globals.values.iter().collect();
-  let rendered = json!({
+  let document = Map::from_iter([
+    ("auth_enabled".to_string(), Value::Bool(globals.credentials.access_key().is_some())),
+    ("sessions_root".to_string(), Value::String(paths::display(&globals.config.sessions_dir()))),
+  ]);
+  let mut rendered = json!({
     "tables": tables,
-    "auth_enabled": globals.credentials.access_key().is_some(),
-    "sessions_root": paths::display(&globals.config.sessions_dir()),
     "globals": serde_json::to_value(by_name).map_err(|error| error.to_string())?,
   });
-  let value = Arc::new(ShellConfig { fingerprint: fingerprint(rendered), tables });
+  rendered
+    .as_object_mut()
+    .expect("the fingerprinted values are an object")
+    .extend(document.clone());
+  let value = Arc::new(ShellConfig { fingerprint: fingerprint(rendered), tables, document });
   *memo = Some(Memo {
     config: globals.config,
     credentials: globals.credentials,

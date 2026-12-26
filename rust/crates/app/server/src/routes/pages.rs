@@ -19,7 +19,6 @@ use charliebot_compat::routing::get_only;
 use charliebot_compat::session_links::{EVENTS_PAGE_ROUTE, events_page_session};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::headers::ACCEPT_ENCODING;
-use charliebot_core::paths;
 use charliebot_core::timefmt::duration_millis;
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::{STATIC_ASSET_VERSION_KEY, TemplateGlobal};
@@ -147,7 +146,6 @@ struct IndexAnswerKey {
   path: String,
   query: String,
   hostname: String,
-  auth_enabled: bool,
   shell_config: String,
   session: String,
   meta: Arc<SessionMetadata>,
@@ -170,7 +168,6 @@ impl IndexAnswerKey {
       && self.path == other.path
       && self.query == other.query
       && self.hostname == other.hostname
-      && self.auth_enabled == other.auth_enabled
       && self.shell_config == other.shell_config
       && self.session == other.session
       && self.meta == other.meta
@@ -232,11 +229,6 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
     Ok(cfg) => cfg,
     Err(error) => return responses::internal_error("ValueError", error.to_string()),
   };
-  let credentials = match state.credentials() {
-    Ok(credentials) => credentials,
-    Err(error) => return responses::internal_error("ValueError", error.to_string()),
-  };
-  let auth_enabled = credentials.access_key().is_some();
   let shell_config = match shell_config::shell_config(&state.features) {
     Ok(config) => config,
     Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error),
@@ -253,8 +245,7 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
       spawn_queue_ms: Some(duration_millis(blocking_started.duration_since(submitted))),
       ..Default::default()
     };
-    let rendered =
-      chat_page(&state, &request, cfg, &page_config, auth_enabled, session, &mut phases);
+    let rendered = chat_page(&state, &request, cfg, &page_config, session, &mut phases);
     if let Err(error) = &rendered {
       phases.error = Some(error.kind.clone());
     }
@@ -288,7 +279,6 @@ fn chat_page(
   request: &Parts,
   cfg: Arc<CharlieBotConfig>,
   shell_config: &ShellConfig,
-  auth_enabled: bool,
   session: Option<String>,
   phases: &mut PagePhases,
 ) -> Result<Response, Failure> {
@@ -407,7 +397,6 @@ fn chat_page(
       request,
       &cfg,
       shell_config,
-      auth_enabled,
       &hostname,
       encoding,
       shell,
@@ -433,7 +422,6 @@ fn chat_page(
         path: request.uri.path().to_string(),
         query: request.uri.query().unwrap_or("").to_string(),
         hostname: hostname.clone(),
-        auth_enabled,
         shell_config: shell_config.fingerprint.clone(),
         session: session.clone().unwrap_or_default(),
         meta: meta.clone(),
@@ -474,7 +462,6 @@ fn index_answer(
   request: &Parts,
   cfg: &Arc<CharlieBotConfig>,
   shell_config: &ShellConfig,
-  auth_enabled: bool,
   hostname: &str,
   encoding: PageEncoding,
   shell: bool,
@@ -537,9 +524,10 @@ fn index_answer(
   });
   // The model tables the status answer sends too, under their own names; `default_backend_id` is checked above.
   let tables = shell_config.tables.as_object().expect("the model tables are an object");
-  context.as_object_mut().expect("a page context is a JSON object").extend(tables.clone());
-  let runtime =
-    PageRuntime::Index { cfg: Arc::clone(cfg), auth_enabled, sidebar_text, bootstrap_text };
+  let object = context.as_object_mut().expect("a page context is a JSON object");
+  object.extend(tables.clone());
+  object.extend(shell_config.document.clone());
+  let runtime = PageRuntime::Index { sidebar_text, bootstrap_text };
   page_answer(state, request, "index.html", context, &runtime, encoding, hostname, phases)
 }
 
@@ -761,8 +749,6 @@ async fn render_events_unavailable(
 
 pub(super) enum PageRuntime {
   Index {
-    cfg: Arc<CharlieBotConfig>,
-    auth_enabled: bool,
     sidebar_text: Arc<String>,
     /// The session bootstrap JSON text, or `None` for a page without one.
     bootstrap_text: Option<Arc<String>>,
@@ -839,14 +825,11 @@ fn page_answer(
   let object = context.as_object_mut().expect("a page context is a JSON object");
   object.insert("hostname".to_string(), Value::String(hostname.to_string()));
   match runtime {
-    PageRuntime::Index { cfg, auth_enabled, .. } => {
+    PageRuntime::Index { .. } => {
       let asset_version =
         templating.static_asset_version().map_err(|error| failure("OSError", error))?;
-      object
-        .insert("sessions_root".to_string(), Value::String(paths::display(&cfg.sessions_dir())));
       object.insert("version".to_string(), Value::String(templating.git_version().to_string()));
       object.insert(STATIC_ASSET_VERSION_KEY.to_string(), Value::String(asset_version));
-      object.insert("auth_enabled".to_string(), Value::Bool(*auth_enabled));
     }
     PageRuntime::Home | PageRuntime::Events => {
       let asset_version =
@@ -1073,7 +1056,6 @@ mod tests {
       path: "/".to_string(),
       query: "session=synthetic".to_string(),
       hostname: "host".to_string(),
-      auth_enabled: false,
       shell_config: String::new(),
       session: "synthetic".to_string(),
       meta: meta.clone(),

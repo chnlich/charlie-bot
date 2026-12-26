@@ -2387,6 +2387,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
            the switch helper read the key there.",
   },
   OwnerRow {
+    name: "sessions_root",
+    owner: "runtime/session-api",
+    hint: "Render it from `charliebot_session_api::shell_config::ShellConfig::document`.",
+  },
+  OwnerRow {
     name: "older_for_you",
     owner: "runtime/session-api",
     hint: "Use `charliebot_session_api::detail::OLDER_FOR_YOU_FIELD`.",

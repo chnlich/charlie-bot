@@ -6,6 +6,11 @@ use charliebot_core::str_methods;
 
 use crate::dom::{Child, Element, find, folded_ancestor, parse_dom};
 
+/// The class of the block that draws an example on a page, such as what an option changes.
+pub const DEMO_CLASS: &str = "demo";
+/// The class of the line that says why an option carries no demo.
+pub const NO_DEMO_CLASS: &str = "no-demo";
+
 /// Whether an element carrying `class` lies between `element` and its ancestor `up_to`, or among all of its ancestors
 /// when `up_to` is `None`.
 fn ancestor_with_class(
@@ -34,7 +39,7 @@ pub fn visible_option_lines(nodes: &[Element], fork: usize) -> Vec<usize> {
     .into_iter()
     .filter(|&line| {
       !folded_ancestor(nodes, line, Some(fork))
-        && !ancestor_with_class(nodes, line, Some(fork), "demo")
+        && !ancestor_with_class(nodes, line, Some(fork), DEMO_CLASS)
     })
     .collect()
 }
@@ -53,8 +58,8 @@ pub fn option_line_text(nodes: &[Element], line: usize) -> String {
     for child in &nodes[element].children {
       match child {
         Child::Element(child)
-          if nodes[*child].classes.contains("demo")
-            || nodes[*child].classes.contains("no-demo") => {}
+          if nodes[*child].classes.contains(DEMO_CLASS)
+            || nodes[*child].classes.contains(NO_DEMO_CLASS) => {}
         Child::Element(child) => append(nodes, *child, output),
         Child::Text(text) => output.push_str(text),
       }

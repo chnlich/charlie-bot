@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use charliebot_html::fork_options::DEMO_CLASS;
 use charliebot_html::{self, BLOCK_TAGS, EventKind, VOID_TAGS};
 use serde_json::Value;
 
@@ -146,7 +147,7 @@ pub(crate) fn visible_text(html: &str, skip_demo: bool) -> anyhow::Result<String
         hidden.push(tag.to_owned());
       }
       if !VOID_TAGS.contains(&tag) {
-        open.push((tag.to_owned(), skip_demo && has_class(&event.args[1], "demo")));
+        open.push((tag.to_owned(), skip_demo && has_class(&event.args[1], DEMO_CLASS)));
       }
     }
     EventKind::StartEndTag => {

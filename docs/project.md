@@ -155,7 +155,14 @@ The current option list is in `configs/config.example.yaml` and in each deployme
 
 ### 9.2 Pools and Call Classes
 
-- `backends.pools` groups options into pools. A pool's `rule` is `rotate` or `priority`. The rules live in `rust/crates/runtime/agents/src/slot_selector.rs`. With `priority`, each member's option names `billing: subscription` or `billing: payg`.
+- `backends.pools` groups options into pools. The `rule` selects a member in
+  `rust/crates/runtime/agents/src/slot_selector.rs`.
+  - `rotate` takes the next selectable member in rotation. Repeating a member increases its share.
+  - `priority` and `ordered` require distinct members with `billing: subscription` or `billing: payg`.
+    Both try healthy subscriptions, near-full subscriptions, the first selectable pay-as-you-go slot in list order,
+    then overflow subscriptions.
+  - In the best available subscription tier, `priority` ranks logins across members by weekly score.
+    `ordered` takes the first listed member represented in that tier and ranks its logins there by weekly score.
 - `backends.calls` names the option or pool that each call class runs on. The call classes are `worker`, `improve`, `verify`, `review`, `cold_read`, `probe`, `autoname`, `triage`, `thread`, `new_session`, `improve_review`, `compaction`, `web_search` and `judge` (`rust/crates/infra/core/src/config.rs`).
 - A call class with no setting refuses to run and names its key.
 - A member that runs out of quota cools until its stated reset, or for 30 minutes when the error states none. The state is kept in `state/quota_ledger.json`. The quota panel keeps the last reading of each account in `state/quota_readings.json`, so a restart shows the readings at once. A turn that hits the limit continues on the next member under a switch note (`rust/crates/runtime/tasks/src/handoff.rs`).

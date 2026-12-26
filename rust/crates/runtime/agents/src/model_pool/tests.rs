@@ -762,3 +762,15 @@ async fn a_move_off_an_old_reading_is_decided_on_one_fresh_read_of_the_login() {
     );
   }
 }
+
+#[test]
+fn ordered_keeps_a_healthy_later_member_until_it_runs_out() {
+  let fixture =
+    Fixture::build(&CONFIG.replace("rule: priority", "rule: ordered"), RuntimeHooks::new());
+  let selector = fixture.selector();
+  let current = session("auto", Some("sub-b"));
+  let decide = || turn(&selector, &fixture.cfg, &current, true).unwrap();
+  assert!(matches!(decide(), TurnDecision::Keep(member) if member == "sub-b"));
+  fixture.hold_out("sub-b", "2026-12-04T05:00:00Z");
+  assert_eq!(moved(decide()).0, "sub-a");
+}

@@ -7,7 +7,8 @@
 //! slots whose usage is spent. The rule of the pool picks one slot from the rest.
 //!
 //! A priority pool takes subscription slots first, the healthy tier before the near-full one, then the login the weekly
-//! score ranks first across every member. Pay-as-you-go slots follow in declared order, when no subscription slot is
+//! score ranks first across every member. Ordered pools rank only the first member in that tier.
+//! Pay-as-you-go slots follow in declared order when no subscription slot is
 //! selectable or when every subscription slot is in the overflow tier. A login whose run keeps on its overage past a
 //! rejection is a pay-as-you-go slot until the rejected window resets, in the process that recorded the rejection. A
 //! rotate pool walks its members from a position it keeps in memory.
@@ -412,8 +413,10 @@ impl<'a> SlotSelector<'a> {
       .iter()
       .map(|member| {
         let label = match (plan.pool.rule, self.billing(&member.backend)) {
-          (PoolRule::Priority, Some(billing)) => format!(" ({})", billing_label(billing)),
-          (PoolRule::Priority, None) | (PoolRule::Rotate, _) => String::new(),
+          (PoolRule::Priority | PoolRule::Ordered, Some(billing)) => {
+            format!(" ({})", billing_label(billing))
+          }
+          (PoolRule::Priority | PoolRule::Ordered, None) | (PoolRule::Rotate, _) => String::new(),
         };
         let state = member_state(&plan.skipped, &member.backend)
           .unwrap_or_else(|| "not selectable".to_string());
@@ -661,7 +664,7 @@ impl<'a> SlotSelector<'a> {
     }
     let start = match pool.rule {
       PoolRule::Rotate => self.positions.position(&pool.id),
-      PoolRule::Priority => 0,
+      PoolRule::Priority | PoolRule::Ordered => 0,
     };
     Ok(Plan { pool, candidates, skipped, start })
   }
@@ -790,7 +793,7 @@ impl<'a> SlotSelector<'a> {
 /// The candidate a pool's rule takes, with the rotate position it moves to. `None` when no candidate is selectable.
 fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>) {
   match plan.pool.rule {
-    PoolRule::Priority => (choose_priority(&plan.candidates, ctx), None),
+    PoolRule::Priority | PoolRule::Ordered => (choose_by_tier(plan, ctx), None),
     PoolRule::Rotate => {
       let count = plan.pool.members.len();
       match choose_rotate(&plan.candidates, count, plan.start, ctx) {
@@ -801,11 +804,9 @@ fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>)
   }
 }
 
-/// A priority pool's pick. The subscription candidates of the best tier rank across every member by weekly score, so no
-/// member is locked by its reset. When no subscription candidate is selectable, or the best subscription tier is overflow
-/// and a pay-as-you-go candidate is selectable, the first pay-as-you-go candidate in declared order takes the run. With
-/// no pay-as-you-go candidate the overflow subscription logins remain the fallback.
-fn choose_priority(candidates: &[Candidate], ctx: &SelectionContext) -> Option<usize> {
+/// Candidates follow member order. Pay-as-you-go precedes overflow for both billing rules.
+fn choose_by_tier(plan: &Plan, ctx: &SelectionContext) -> Option<usize> {
+  let candidates = &plan.candidates;
   let payg = candidates.iter().position(|candidate| !candidate.subscription);
   let subscriptions = candidates
     .iter()
@@ -818,11 +819,15 @@ fn choose_priority(candidates: &[Candidate], ctx: &SelectionContext) -> Option<u
   if tier == Tier::Overflow && payg.is_some() {
     return payg;
   }
-  let in_tier = subscriptions
+  let mut in_tier = subscriptions
     .iter()
     .filter(|(_, candidate)| candidate.tier == tier)
     .map(|(index, _)| *index)
     .collect::<Vec<_>>();
+  if plan.pool.rule == PoolRule::Ordered {
+    let first = candidates[in_tier[0]].member;
+    in_tier.retain(|&index| candidates[index].member == first);
+  }
   pick_login(candidates, &in_tier, ctx)
 }
 

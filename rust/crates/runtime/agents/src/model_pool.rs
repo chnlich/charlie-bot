@@ -141,9 +141,9 @@ fn validate_pool_member(values: &mut Map<String, Value>) -> Option<String> {
 ///
 /// A model id resolves to itself. A pool session with no recorded member, or whose member cannot run now, gets a fresh
 /// selection. The first assignment records the member without a change event. A rotate pool's session otherwise keeps
-/// its member. A priority pool's session keeps its member unless a subscription is selectable for a pay-as-you-go
-/// member, or the member is near or past its quota and a healthy subscription is selectable. When no member is
-/// selectable the turn ends with the error that lists every member.
+/// its member. Priority and ordered pools move a pay-as-you-go session to an available subscription.
+/// They move a near-full or exhausted member to a healthy subscription when available.
+/// With no selectable member the turn ends with an error listing every member.
 pub async fn start_turn(
   features: &FeatureContext,
   pool: &BackendPool,
@@ -276,18 +276,18 @@ fn decide_turn(
   if let Some(current) = &current
     && let Some(own) = selector.peek(current, &own_ctx)?.choice
   {
-    if pool.rule == PoolRule::Rotate {
-      return Ok(TurnDecision::Keep(current.clone()));
-    }
-    return decide_keep_or_switch(
-      selector,
-      &ctx,
-      &meta.backend,
-      current,
-      &own,
-      current_slot.as_ref(),
-      advance,
-    );
+    return match pool.rule {
+      PoolRule::Rotate => Ok(TurnDecision::Keep(current.clone())),
+      PoolRule::Priority | PoolRule::Ordered => decide_keep_or_switch(
+        selector,
+        &ctx,
+        &meta.backend,
+        current,
+        &own,
+        current_slot.as_ref(),
+        advance,
+      ),
+    };
   }
   decide_fresh(selector, &ctx, &meta.backend, current.as_deref(), current_slot.as_ref(), advance)
 }
@@ -360,9 +360,8 @@ fn decide_fresh(
   Ok(TurnDecision::Move { member: choice.option.id, change, switch })
 }
 
-/// Apply the priority turn-start rules to a session whose current member is selectable with its best slot `own`. The
-/// rules compare the pool's choice with the current member. A move takes its new member through `select` when the turn
-/// advances the rotation.
+/// Priority and ordered pools compare the pool's choice with the current member's best slot.
+/// A move takes its new member through `select` when the turn advances the rotation.
 fn decide_keep_or_switch(
   selector: &SlotSelector<'_>,
   ctx: &SelectionContext,

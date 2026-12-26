@@ -94,8 +94,7 @@ pub const OPTION_TYPE_KEY: &str = "type";
 /// The `prompt_overlay` key of a `backends.options[]` entry: the overlay text a run composes its prompt with.
 pub const OPTION_PROMPT_OVERLAY_KEY: &str = "prompt_overlay";
 
-/// The `billing` key of a `backends.options[]` entry: how the option's account is paid for, which a priority pool's
-/// member needs.
+/// Priority and ordered pools require `billing` on each member option.
 pub const OPTION_BILLING_KEY: &str = "billing";
 
 /// The `visible` key of a `backends.options[]` entry: whether the web pickers list the entry, true by default.
@@ -473,8 +472,7 @@ pub struct BackendOption {
   /// The name of the prompt overlay that this entry's runs compose their prompt with. `none` composes the prompt with
   /// no overlay.
   pub prompt_overlay: Option<String>,
-  /// How the model's account is paid for: `billing: subscription | payg`. A priority pool's member needs it; every pool
-  /// that names this option reads it here.
+  /// How this option is paid for, required in priority and ordered pools.
   pub billing: Option<PoolBilling>,
   /// The registered backend type, one of [`ConfigSchema::backend_types`].
   pub backend_type: String,
@@ -542,14 +540,15 @@ pub struct RoutingConfig {
 /// `backends.options` and `backends.pools`, so neither may use it as an id.
 pub const SESSION_CALL_TARGET: &str = "session";
 
-/// How a pool picks the member a call runs on: `rule: priority | rotate` in `backends.pools[]`.
+/// Selection rules for `backends.pools[]`: `priority`, `ordered` and `rotate`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PoolRule {
-  /// Subscriptions first: the members below the 90% line, or every subscription when none is below it. Within that
-  /// tier the members take turns in config order, from the member after the tier's last pick. Pay-as-you-go members
-  /// take turns the same way, and only when no subscription is selectable.
+  /// Rank logins across all members of the best subscription tier by weekly score.
+  /// Healthy and near-full tiers precede pay-as-you-go in list order, then overflow comes last.
   Priority,
+  /// Use priority tiers. Rank logins of the first member in the best tier by weekly score.
+  Ordered,
   /// The first selectable member after the pool's rotation position, which then moves past the chosen member.
   Rotate,
 }
@@ -559,6 +558,7 @@ impl PoolRule {
   pub const fn key(self) -> &'static str {
     match self {
       PoolRule::Priority => "priority",
+      PoolRule::Ordered => "ordered",
       PoolRule::Rotate => "rotate",
     }
   }
@@ -621,7 +621,7 @@ pub struct PoolConfig {
   pub id: String,
   /// The name that the web pickers show for this pool.
   pub label: String,
-  /// How the pool picks a member for each call: `priority` or `rotate`. [`PoolRule`] says what each one does.
+  /// The selection rule for each call. See [`PoolRule`].
   pub rule: PoolRule,
   /// The members in config order. A rotate pool may name one option twice; the repeat takes a larger share of calls.
   pub members: Vec<PoolMember>,
@@ -1583,9 +1583,8 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
   Ok(PoolConfig { id, label, rule, members, visible })
 }
 
-/// Refuse pools that break the id rules, name a member that is not a `backends.options` id, or name a billingless
-/// option on a priority pool. Options ids, pool ids and the word `session` share one namespace, so each id is unique
-/// across them. The error names the entry.
+/// Check the shared namespace of options, pools and `session`, then validate each member
+/// against the pool's rule. Errors name the entry.
 fn check_pools(
   config_path: &str,
   pools: &[PoolConfig],
@@ -1642,17 +1641,22 @@ fn check_pools(
           member.backend
         )));
       };
-      if pool.rule == PoolRule::Priority && option.billing.is_none() {
+      match pool.rule {
+        PoolRule::Rotate => continue,
+        PoolRule::Priority | PoolRule::Ordered => {}
+      }
+      let rule = pool.rule.key();
+      if option.billing.is_none() {
         return Err(ConfigError(format!(
-          "{member_location}: backend '{}' has no billing; priority pool '{}' needs billing: subscription or payg on \
+          "{member_location}: backend '{}' has no billing; {rule} pool '{}' needs billing: subscription or payg on \
            its backends.options entry",
           member.backend, pool.id
         )));
       }
-      if pool.rule == PoolRule::Priority && !seen.insert(member.backend.as_str()) {
+      if !seen.insert(member.backend.as_str()) {
         return Err(ConfigError(format!(
-          "{member_location}: backend '{}' appears twice",
-          member.backend
+          "{member_location}: backend '{}' appears twice in {rule} pool '{}'",
+          member.backend, pool.id
         )));
       }
     }
@@ -2379,6 +2383,22 @@ voice: {}
       error.contains("backends.pools[1].members[0]: 'auto' is a pool; a pool member must be a backends.options id"),
       "{error}"
     );
+  }
+
+  #[test]
+  fn ordered_pools_require_distinct_billed_options() {
+    let config = |options: &str, members: &str| {
+      home_with(&format!(
+        "{options}  pools:\n    - {{id: p, label: P, rule: ordered, members: [{members}]}}\n"
+      ))
+    };
+    load(&config(TWO_BILLED_OPTIONS, "a, b")).unwrap();
+    for (options, members, reason) in
+      [(TWO_OPTIONS, "a", "no billing"), (TWO_BILLED_OPTIONS, "a, a", "appears twice")]
+    {
+      let error = load(&config(options, members)).unwrap_err().to_string();
+      assert!(error.contains("ordered") && error.contains(reason), "{error}");
+    }
   }
 
   #[test]

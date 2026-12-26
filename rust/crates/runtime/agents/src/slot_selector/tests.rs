@@ -1558,3 +1558,58 @@ fn a_newer_reading_returns_an_overage_login_to_subscription_billing() {
   let choice = fixture.selector().select("haiku", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(choice.billing, Some(PoolBilling::Subscription));
 }
+
+fn ordered_fixture() -> Fixture {
+  Fixture::new(&HAIKU_AND_PAYG.replace(
+    "  pools:",
+    "    - {id: third, label: Third, type: fake-sub, model: m, billing: subscription}
+  pools:
+    - {id: by-list, label: List, rule: ordered, members: [haiku, codex-a, third, payg-1]}
+    - {id: by-score, label: Score, rule: priority, members: [haiku, codex-a, third, payg-1]}",
+  ))
+}
+
+#[test]
+fn ordered_limits_weekly_ranking_to_the_first_selectable_member() {
+  let fixture = ordered_fixture();
+  logins("haiku", &["main", "ext-1"]);
+  logins("codex-a", &["main"]);
+  for (option, label, reset) in [
+    ("haiku", "main", "2026-12-11T03:00:00Z"),
+    ("haiku", "ext-1", "2026-12-07T03:00:00Z"),
+    ("codex-a", "main", "2026-12-04T23:00:00Z"),
+  ] {
+    set_reading(option, label, reading(&[(0.10, Some(10_080), Some(reset))], None));
+  }
+  let pick = |id| chosen(&fixture.selector().select(id, &fixture.ctx()).unwrap());
+  assert_eq!(pick("by-score"), Some(sub_slot("codex-a", "main")));
+  assert_eq!(pick("by-list"), Some(sub_slot("haiku", "ext-1")));
+}
+
+#[test]
+fn ordered_uses_member_order_within_the_best_tier_then_falls_back_to_payg() {
+  let fixture = ordered_fixture();
+  set_reservations(true);
+  for option in ["haiku", "codex-a", "third"] {
+    logins(option, &["main"]);
+  }
+  let usage = |option, used| {
+    set_reading(option, "main", reading(&[(used, Some(300), Some("2026-12-04T05:00:00Z"))], None));
+  };
+  let pick = || chosen(&fixture.selector().select("by-list", &fixture.ctx()).unwrap());
+  usage("codex-a", 0.2);
+  usage("third", 0.1);
+  let _hold =
+    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
+  for used in [1.0, 0.91, 0.96] {
+    usage("haiku", used);
+    assert_eq!(pick(), Some(sub_slot("codex-a", "main")));
+  }
+  usage("haiku", 1.0);
+  usage("codex-a", 1.0);
+  assert_eq!(pick(), Some(sub_slot("third", "main")));
+  usage("third", 1.0);
+  assert_eq!(pick(), Some(payg_slot("payg-1")));
+  usage("haiku", 0.96);
+  assert_eq!(pick(), Some(payg_slot("payg-1")));
+}

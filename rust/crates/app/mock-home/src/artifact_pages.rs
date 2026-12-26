@@ -72,6 +72,36 @@ pub(crate) fn page(genre: &str, name: &str, session: &str, language: Language) -
   assemble_page(genre, template, &filled).map_err(anyhow::Error::msg)
 }
 
+/// The text of `html`'s head `<title>`.
+#[cfg(test)]
+fn page_title(html: &str) -> &str {
+  let open = html.find("<title>").expect("the page has a title") + "<title>".len();
+  let close = html.find("</title>").expect("the page closes its title");
+  &html[open..close]
+}
+
+/// Asserts that `html` is a page of `genre`: the head of the genre's template, its own heading in the template's
+/// `<title>`.
+#[cfg(test)]
+pub(crate) fn assert_page_of(genre: &str, html: &str) {
+  let template = template_of(genre);
+  let head = &template[..template.find("<body").expect("the template opens a body")];
+  let open = head.find("<title>").expect("the template head holds a title") + "<title>".len();
+  let close = head.find("</title>").expect("the template head closes its title");
+  let expected = format!("{}{}{}", &head[..open], page_title(html), &head[close..]);
+  assert!(html.starts_with(&expected), "{genre}: the page keeps its template's head");
+  assert_ne!(
+    page_title(html),
+    &head[open..close],
+    "{genre}: the title is the page's heading, not its template's"
+  );
+  assert_eq!(
+    page_title(html),
+    charliebot_html::heading_text(html).expect("the page has a heading"),
+    "{genre}: the tab names the page's heading"
+  );
+}
+
 #[cfg(test)]
 mod tests {
   use std::fs;
@@ -100,14 +130,6 @@ mod tests {
   use crate::usage_ledger;
   use crate::voice_recordings::{self, Host};
   use crate::{DATA_VERSION, Shape};
-
-  /// Each genre's template marker: the `<title>` that only its template carries, in the head that the page keeps.
-  const MARKERS: [(&str, &str); 4] = [
-    ("explain", "<title>CharlieBot Explain Template</title>"),
-    ("debug", "<title>CharlieBot Debug Template</title>"),
-    ("sitrep", "<title>CharlieBot Sitrep Template</title>"),
-    ("understanding", "<title>CharlieBot Plan Template</title>"),
-  ];
 
   /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
   fn checks_registry() -> RuntimeHooks {
@@ -155,14 +177,14 @@ mod tests {
 
   #[test]
   #[ignore = "integration"]
-  fn each_genre_page_carries_its_template_marker_and_passes_the_artifact_checks() {
+  fn each_genre_page_keeps_its_template_head_and_passes_the_artifact_checks() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let registry = checks_registry();
-    for (genre, marker) in MARKERS {
+    for genre in GENRES {
       let name = longest_name(genre);
       let html = page(genre, &name, "session-check", Language::Mixed).unwrap();
-      assert!(html.contains(marker), "{genre}: the page carries its template's marker");
+      assert_page_of(genre, &html);
       if OPENING_GENRES.contains(&genre) {
         write_opening_source(dir.path(), &html);
       }
@@ -194,7 +216,7 @@ mod tests {
 
   #[test]
   fn one_seed_gives_the_same_page_bytes_twice() {
-    for (genre, _) in MARKERS {
+    for genre in GENRES {
       let name = longest_name(genre);
       let first = page(genre, &name, "session-repeat", Language::Mixed).unwrap();
       let second = page(genre, &name, "session-repeat", Language::Mixed).unwrap();
@@ -209,7 +231,7 @@ mod tests {
   #[ignore = "integration"]
   fn generated_pages_carry_no_value_of_the_generating_host() {
     let values = generating_host_values().unwrap();
-    for (genre, _) in MARKERS {
+    for genre in GENRES {
       for session in ["session-privacy-a", "session-privacy-b"] {
         let html = page(genre, &longest_name(genre), session, Language::Mixed).unwrap();
         if let Some(kind) = leaked(&html, &values) {

@@ -176,15 +176,11 @@ fn a_full_answer_holds_thirty_delivered_pages() {
 }
 
 #[test]
-fn a_title_is_the_heading_without_its_badge_or_the_file_name() {
-  let title = |body: &str| heading(body.as_bytes(), Path::new("/a/plain.html"));
-  assert_eq!(
-    title(
-      "<body><h1 class=\"t\">A &amp; B\n  &lt;fast&gt; <span class=\"status\">EXPLAIN</span></h1>"
-    ),
-    "A & B <fast>"
-  );
-  assert_eq!(title("<style>/* <h1>no</h1> */</style><body><p>none</p>"), "plain.html");
+fn a_page_without_a_heading_is_listed_by_its_file_name() {
+  let home = Home::new();
+  home.page("one", "plain.html", "<p>no heading</p>", 1);
+  home.deliver("one", "plain.html");
+  assert_eq!(home.titles(&PageSearch::default(), ""), ["plain.html"]);
 }
 
 #[tokio::test]

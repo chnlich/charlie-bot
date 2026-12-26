@@ -23,7 +23,7 @@ pub(crate) const WORKTREE_ARCHIVE_DIR_NAME: &str = "worktree_archive";
 const WORKTREE_ARCHIVE_CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Directory names that mark rebuildable caches or build output, at any depth. They are not archived.
 const EXCLUDED_DIR_NAMES: [&str; 5] =
-  [".uv-cache", ".pixi-cache", paths::PIXI_ENV_DIR_NAME, "target", "node_modules"];
+  [paths::UV_CACHE_DIR_NAME, ".pixi-cache", paths::PIXI_ENV_DIR_NAME, "target", "node_modules"];
 /// The entries of a root `.venv` that make up the installed environment, rebuilt from the lock. The rest of `.venv`
 /// (for example evidence a run wrote there) is archived.
 const VENV_INSTALL_DIR_NAMES: [&str; 5] = ["bin", "lib", "lib64", "include", "share"];

@@ -199,13 +199,28 @@ test('a refusal offers the question, and a cache miss is marked', async () => {
   });
 });
 
-test('a narrow window gives the pane the whole window', async () => {
-  await withPage({width: 954, height: 730}, async (page) => {
-    await page.evaluate(`document.getElementById('ask-aside').click()`);
-    await until(() => page.evaluate(`${PANE} !== null`), 'the pane', WAIT_MS);
-    assert.equal(await page.evaluate(`${PANE}.getBoundingClientRect().width`), 954);
+test('a narrow window gives the pane the whole window, and leaving for the message box keeps the question in flight',
+  async () => {
+    await withPage({width: 954, height: 730}, async (page) => {
+      await page.evaluate(`document.getElementById('ask-aside').click()`);
+      await until(() => page.evaluate(`${PANE} !== null`), 'the pane', WAIT_MS);
+      assert.equal(await page.evaluate(`${PANE}.getBoundingClientRect().width`), 954);
+      nextAnswer = 'hit';
+      await ask(page, 'first?');
+      holdAnswer = true;
+      sendHeldAnswer = null;
+      const second = ask(page, 'second?');
+      await until(() => sendHeldAnswer !== null, 'the question at the server', WAIT_MS);
+      await page.evaluate(`${PANE}.querySelector('.sq-usage button').click()`);
+      assert.equal(await page.evaluate(`${PANE}.offsetWidth`), 0, 'the message box is uncovered');
+      holdAnswer = false;
+      sendHeldAnswer();
+      await second;
+      await page.evaluate(`document.getElementById('ask-aside').click()`);
+      await until(() => page.evaluate(`${PANE}.offsetWidth === 954`), 'the pane again', WAIT_MS);
+      assert.equal(await page.evaluate(`${PANE}.querySelectorAll('.sq-usage').length`), 2);
+    });
   });
-});
 
 test('the page pane and this pane take each other\'s place', async () => {
   await withPage({width: 1920, height: 955}, async (page) => {

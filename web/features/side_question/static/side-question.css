@@ -3,6 +3,7 @@
 #side-question { display: flex; flex-direction: column; flex: none; width: 440px; min-width: 0;
   border-left: 1px solid #334155; background: #0f172a; color: #e2e8f0; font-size: 14px; line-height: 1.5; }
 #side-question.full { position: fixed; inset: 0; z-index: 70; width: auto; border-left: 0; }
+#side-question[hidden] { display: none; }
 .sq-bar { display: flex; align-items: center; gap: 8px; height: 44px; flex: none; padding: 0 12px;
   border-bottom: 1px solid #334155; background: rgba(30, 41, 59, 0.5); }
 .sq-bar h2 { flex: 1; font-size: 14px; font-weight: 600; }

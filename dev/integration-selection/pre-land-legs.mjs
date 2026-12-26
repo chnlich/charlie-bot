@@ -10,9 +10,9 @@
 // that records failures.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
@@ -62,6 +62,22 @@ export async function runInOrder(legs, timedOut) {
     if (timedOut()) break;
   }
   return settled;
+}
+
+// Calls `use` with the environment tests run in: `base` with a new HOME, removed afterwards. CI runners have no
+// workspace directory under HOME, so a test that reaches the build host's one must fail here too. The toolchains keep
+// their homes, and the browser cache stays reachable for dev/poor-network/chrome-binary.mjs, which looks under HOME.
+export async function withEmptyHome(base, use) {
+  const home = mkdtempSync(path.join(tmpdir(), 'pre-land-home-'));
+  try {
+    mkdirSync(path.join(home, '.cache'));
+    symlinkSync(path.join(base.HOME, '.cache', 'ms-playwright'), path.join(home, '.cache', 'ms-playwright'));
+    return await use({
+      CARGO_HOME: path.join(base.HOME, '.cargo'), RUSTUP_HOME: path.join(base.HOME, '.rustup'), ...base, HOME: home,
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }
 
 // The options that run the failed tests again. A subtest runs only when its parents are selected too: a pattern of
@@ -147,8 +163,9 @@ async function main() {
 
   // Output goes to stderr, so stdout carries only the result line. The child leads its own process group, so the
   // deadline stops everything it started.
-  const run = (command, args, { cwd = '.', capture = false } = {}) => new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, detached: true, stdio: ['ignore', capture ? 'pipe' : 2, 2] });
+  const run = (command, args, { cwd = '.', capture = false, childEnv = env } = {}) => new Promise((resolve, reject) => {
+    const stdio = ['ignore', capture ? 'pipe' : 2, 2];
+    const child = spawn(command, args, { cwd, env: childEnv, detached: true, stdio });
     let stdout = '';
     child.stdout?.on('data', (chunk) => { stdout += chunk; });
     const timer = setTimeout(() => {
@@ -186,7 +203,7 @@ async function main() {
     return { tests, filter, packages };
   };
 
-  const rustLeg = async ({ tests, filter, packages }) => {
+  const rustLeg = async ({ tests, filter, packages }, testEnv) => {
     if (request.onBase) {
       const suites = JSON.parse(await succeed('cargo',
         ['nextest', 'list', ...common, ...scopeOf(packages), '--message-format', 'json', '-E', 'all()'],
@@ -201,7 +218,7 @@ async function main() {
     const report = 'rust/target/nextest/integration/junit.xml';
     rmSync(report, { force: true });
     const { code } = await run('cargo', ['nextest', 'run', ...common, ...scopeOf(packages), '--no-fail-fast',
-      '--no-tests=pass', '--test-threads', '6', '-E', runFilterset(filter)], { cwd: 'rust' });
+      '--no-tests=pass', '--test-threads', '6', '-E', runFilterset(filter)], { cwd: 'rust', childEnv: testEnv });
     if (existsSync(report)) result.rustFailures = parseNextestFailures(readFileSync(report, 'utf8'));
     if (code !== 0 && result.rustFailures.length === 0 && !result.timedOut) {
       throw new Error(`cargo nextest run exited ${code} with no failed test`);
@@ -209,7 +226,7 @@ async function main() {
   };
 
   const again = request.nodeTests ?? [];
-  const nodeLeg = async (files) => {
+  const nodeLeg = async (files, testEnv) => {
     if (!existsSync('web/node_modules')) {
       await succeed('npm', ['install', '--no-audit', '--no-fund', '--no-package-lock'], { cwd: 'web' });
     }
@@ -220,7 +237,8 @@ async function main() {
     rmSync(report, { force: true });
     const { code } = await run('node', ['--test', `--test-concurrency=${nodeConcurrency()}`,
       `--test-reporter=${fileURLToPath(import.meta.url)}`, `--test-reporter-destination=${report}`,
-      '--test-reporter=spec', '--test-reporter-destination=stderr', ...patterns, ...files]);
+      '--test-reporter=spec', '--test-reporter-destination=stderr', ...patterns, ...files],
+      { childEnv: testEnv });
     if (existsSync(report)) {
       result.nodeFailures = readFileSync(report, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
     }
@@ -250,8 +268,9 @@ async function main() {
       await succeed('sh', ['-c', `target/debug/inline-js-table > '${table}'`], { cwd: 'rust' });
       env.CHARLIEBOT_INLINE_JS_TABLE = table;
     }
-    return runInOrder([rust && (() => rustLeg(rust)), files.length > 0 && (() => nodeLeg(files))],
-      () => result.timedOut);
+    return withEmptyHome(env, (testEnv) => runInOrder(
+      [rust && (() => rustLeg(rust, testEnv)), files.length > 0 && (() => nodeLeg(files, testEnv))],
+      () => result.timedOut));
   };
 
   const legs = await runLegs().catch((reason) => [{ status: 'rejected', reason }]);

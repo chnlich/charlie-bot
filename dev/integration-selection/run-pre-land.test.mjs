@@ -7,7 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import reporter, { buildScope, filterScope, namePatterns, nodeConcurrency, parseNextestFailures, runInOrder,
-  rustScope } from './pre-land-legs.mjs';
+  rustScope, withEmptyHome } from './pre-land-legs.mjs';
 import { makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
 import * as select from './select.mjs';
 
@@ -271,4 +271,24 @@ test('the legs do not overlap, a failed leg does not stop the next, and a timeou
   events.length = 0;
   await runInOrder([leg('rust', () => { timedOut = true; }), leg('node')], () => timedOut);
   assert.deepEqual(events, ['start rust', 'end rust']);
+});
+
+test('tests run under a new HOME without a workspace, which is removed also after a failure', async () => {
+  const host = mkdtempSync(path.join(tmpdir(), 'pre-land-host-'));
+  const cached = path.join(host, '.cache', 'ms-playwright', 'chrome');
+  mkdirSync(path.dirname(cached), { recursive: true });
+  writeFileSync(cached, '');
+  mkdirSync(path.join(host, 'workspace'));
+  let home;
+  await assert.rejects(withEmptyHome({ HOME: host, CARGO_HOME: '/cargo' }, async (env) => {
+    home = env.HOME;
+    assert.notEqual(home, host);
+    assert.equal(existsSync(path.join(home, 'workspace')), false);
+    assert.equal(existsSync(path.join(home, '.cache', 'ms-playwright', 'chrome')), true);
+    assert.deepEqual([env.CARGO_HOME, env.RUSTUP_HOME], ['/cargo', path.join(host, '.rustup')]);
+    throw new Error('leg');
+  }), /leg/);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(cached), true);
+  rmSync(host, { recursive: true, force: true });
 });

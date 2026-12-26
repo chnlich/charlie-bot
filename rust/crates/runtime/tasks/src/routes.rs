@@ -18,6 +18,7 @@ use charliebot_compat::routing::post_only;
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
+use charliebot_core::step_laps::{lap, time_steps};
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -1172,8 +1173,26 @@ async fn send_message(
     let session_id = session_id.clone();
     let content = request.content.clone();
     async move {
-      let admitted = dispatch.admit_input(&session_id, event_type, &content, actor, fields).await?;
-      let decision = dispatch.dispatch_pending(&session_id).await;
+      let started = Instant::now();
+      let (admitted, admit_steps) =
+        time_steps(dispatch.admit_input(&session_id, event_type, &content, actor, fields)).await;
+      let admitted = admitted?;
+      let admit_ms = started.elapsed().as_millis() as u64;
+      let (decision, dispatch_steps) = time_steps(async {
+        let decision = dispatch.dispatch_pending(&session_id).await;
+        lap("remaining");
+        decision
+      })
+      .await;
+      tracing::info!(
+        target: "charliebot_tasks",
+        session = %session_id,
+        admit_ms,
+        %admit_steps,
+        dispatch_ms = started.elapsed().as_millis() as u64 - admit_ms,
+        %dispatch_steps,
+        "chat_message_dispatched"
+      );
       Ok::<_, StoreError>((admitted, decision))
     }
   };

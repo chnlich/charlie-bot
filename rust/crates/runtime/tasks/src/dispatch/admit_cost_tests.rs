@@ -75,5 +75,8 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   );
   assert_eq!(history.iter().next_back().unwrap(), &test_fixtures::stored_form(&sent));
   // The steps that the log line of a slow send names.
-  assert_eq!(laps.steps().collect::<Vec<_>>(), ["lock", "state", "replay", "append", "announce"]);
+  assert_eq!(
+    laps.steps().collect::<Vec<_>>(),
+    ["load", "lock", "state", "replay", "append", "announce"]
+  );
 }

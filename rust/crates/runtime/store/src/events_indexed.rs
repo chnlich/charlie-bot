@@ -8,6 +8,7 @@
 
 use charliebot_core::off_worker::off_worker;
 use std::cell::Cell;
+use std::future::Future;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::Arc;
@@ -237,12 +238,25 @@ impl Store {
   }
 
   /// Read a live event file into the shared cache from Tokio's blocking pool, with each event's global index.
-  pub(crate) async fn load_chat_events_shared_async(
+  #[track_caller]
+  pub(crate) fn load_chat_events_shared_async<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> impl Future<Output = StoreResult<IndexedEvents>> + Send + 'a {
+    // Taken here: `#[track_caller]` does not reach into the future below.
+    let caller = Location::caller();
+    async move { self.load_chat_events_shared(session_id, caller).await }
+  }
+
+  async fn load_chat_events_shared(
     &self,
     session_id: &str,
+    caller: &'static Location<'static>,
   ) -> StoreResult<IndexedEvents> {
+    let started = Instant::now();
     let cache_entry = self.events_cache_entry(session_id);
     let path = self.chat_events_path(session_id);
+    let loaded_path = path.clone();
     let generation = self.next_events_cache_generation.fetch_add(1, Ordering::Relaxed);
     let archive_offset = self.read_archive_offset(session_id)?;
     #[cfg(test)]
@@ -283,6 +297,7 @@ impl Store {
     .await
     .map_err(|error| StoreError::new(error.to_string()))??;
     if let Some(bytes) = read_bytes {
+      self.log_whole_log_load(&loaded_path, started, caller);
       self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
       self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
       // The entry lock is released here, so the bound may evict other sessions.

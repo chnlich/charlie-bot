@@ -189,6 +189,7 @@ impl Dispatcher {
 
     // The event cache loads before the lock. Under the lock, a cold cache sends the node-state read to the checkpoint.
     self.store.prime_event_cache(session_id).await?;
+    lap("load");
     let live_epoch = self.store.live_aggregator_epoch(session_id);
     crate::session_archive::checkpoint(
       crate::session_archive::point::INPUT_BEFORE_ADMISSION,

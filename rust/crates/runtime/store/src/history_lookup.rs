@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 use charliebot_core::logging::STORE_LOG_TARGET;
@@ -265,6 +266,7 @@ impl Store {
     if types.is_empty() {
       return Err(StoreError::new("a history fact lookup needs at least one event type"));
     }
+    let started = Instant::now();
     let archives = self.archive_paths(session_id)?;
     let archive_offset = self.read_archive_offset(session_id)?;
     let mut archived_lines = 0;
@@ -283,6 +285,7 @@ impl Store {
     let live =
       scan_file(&self.chat_events_path(session_id), 0, u64::MAX, Some(types), None, |_| true)?;
     events.extend(chronological(live).into_iter().map(|(_, event)| event));
+    self.log_slow_typed_read(session_id, types, started)?;
     Ok(events)
   }
 

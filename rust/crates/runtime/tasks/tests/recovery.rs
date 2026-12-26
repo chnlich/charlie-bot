@@ -5525,6 +5525,9 @@ async fn recovery_replays_a_failed_run_whose_retry_an_operator_registered_once_t
     .find(|candidate| candidate.retry_of_run_id.as_deref() == Some("run-failed"))
     .context("the operator registered its retry")?;
 
+  // With no executor the pass schedules no launch, so the retry stays waiting to start. A scheduled launch would race
+  // the stop below and could report its own withheld start.
+  stack.dispatch.set_executor(None);
   stack.node_pass(&worker.id).await?;
   assert_eq!(
     child_reports(&stack, &manager.id)?.len(),
@@ -5532,6 +5535,7 @@ async fn recovery_replays_a_failed_run_whose_retry_an_operator_registered_once_t
     "the queued retry holds the failed run's report"
   );
   stack.store().request_stop(&worker.id, &retry.id, "the operator cancelled the retry").await?;
+  stack.dispatch.set_executor(Some(stack.adapter.clone()));
   for _ in 0..2 {
     stack.boot().await?;
     let reports = child_reports(&stack, &manager.id)?;

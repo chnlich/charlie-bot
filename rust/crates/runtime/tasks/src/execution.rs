@@ -69,6 +69,7 @@ use charliebot_services::sequence::{SequenceExecutor, SequenceLaunchSettlement};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
+use charliebot_store::live_append;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
   self, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID,
@@ -240,9 +241,10 @@ impl TaskExecutionAdapter {
     // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
     let mut exhausted_turn: Option<(String, String, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
-    // manager's after its handoff is assembled. The epoch primes the live aggregator the announce after the lock feeds.
-    let member_epoch = self.features.store.prime_aggregator(session_id).await?;
-    lap("prime");
+    // manager's after its handoff is assembled. The turn start loads the log before the lock and waits for no aggregator
+    // build, which feeds the whole live log.
+    let live_epoch =
+      live_append::prime_without_cold_build(&self.features.store, session_id).await?;
     // A new worker run may continue a review, which the parent's reports decide. They are read before the lock.
     let parent_reports = match launch_run_id {
       None => self.read_parent_reports_before_lock(session_id).await?,
@@ -503,7 +505,13 @@ impl TaskExecutionAdapter {
       }
     }
     if let Some(event) = member_event {
-      self.features.store.announce_appended_event(session_id, &event, member_epoch).await?;
+      live_append::announce_without_cold_build(
+        &self.features.store,
+        session_id,
+        &event,
+        live_epoch,
+      )
+      .await?;
     }
     if let Some(fallback) = &fallback
       && let Some((_, scheduled_run)) = &scheduled

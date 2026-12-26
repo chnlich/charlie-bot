@@ -1,5 +1,7 @@
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use charliebot_core::fsutil::{self, FileBytes};
 use charliebot_core::io_ledger;
@@ -100,8 +102,50 @@ pub(crate) fn read_file_compact_sized_until_indexed(
       Some(map) => map,
       None => return Ok((Some((Vec::new(), 0)), 0)),
     };
-    Ok((indexed_mapped_lines(&map, should_stop), map.len() as u64))
+    Ok((indexed_split_lines(&map, should_stop, &BOOT_SPLIT), map.len() as u64))
   })
+}
+
+/// [`indexed_mapped_lines`] with a large log's lines split across threads at `sizes`. The caller's thread reads the
+/// first run and is the only one that asks `should_stop`; the other threads stop at their next line once it answers yes.
+fn indexed_split_lines(
+  bytes: &[u8],
+  should_stop: &mut impl FnMut() -> bool,
+  sizes: &SplitSizes,
+) -> Option<(Vec<(usize, CompactValue)>, usize)> {
+  let runs = line_runs(bytes, sizes);
+  let stopped = AtomicBool::new(false);
+  let parts = std::thread::scope(|scope| {
+    let handles: Vec<_> = runs[1..]
+      .iter()
+      .map(|run| {
+        let (run, stopped) = (&bytes[run.clone()], &stopped);
+        scope.spawn(move || indexed_mapped_lines(run, &mut || stopped.load(Ordering::Relaxed)))
+      })
+      .collect();
+    let first = indexed_mapped_lines(&bytes[runs[0].clone()], &mut || {
+      let stop = should_stop();
+      if stop {
+        stopped.store(true, Ordering::Relaxed);
+      }
+      stop
+    });
+    std::iter::once(first)
+      .chain(
+        handles.into_iter().map(|handle| handle.join().expect("a split read thread completes")),
+      )
+      .collect::<Option<Vec<_>>>()
+  })?;
+  if parts.len() > 1 && should_stop() {
+    return None;
+  }
+  let mut parts = parts.into_iter();
+  let (mut events, mut lines) = parts.next().expect("a log has at least one run of lines");
+  for (run_events, run_lines) in parts {
+    events.extend(run_events.into_iter().map(|(line, event)| (lines + line, event)));
+    lines += run_lines;
+  }
+  Some((events, lines))
 }
 
 /// Every `\n`-bounded line of `bytes` plus the final fragment, each parsed event paired with its line index,
@@ -186,7 +230,7 @@ struct SplitSizes {
   max_threads: usize,
 }
 
-/// The boot walk's split sizes.
+/// The split sizes of the boot walk and of a whole-log load into the event cache.
 ///
 /// A thread start takes the process's mapping lock for writing, behind every page fault of the logs mapped beside it.
 /// So a split pays only for the few logs that would end the walk's scan phase alone. On the 8,100-session lab home,
@@ -219,32 +263,41 @@ pub(crate) fn split_lines_of(
   split_lines_of_sized(bytes, line, &BOOT_SPLIT)
 }
 
+/// The runs of whole lines that a split read of `bytes` at `sizes` gives its threads, one run each. Each run ends just
+/// after a newline, so every line lies whole in one run. A log too small to split is one run.
+fn line_runs(bytes: &[u8], sizes: &SplitSizes) -> Vec<Range<usize>> {
+  let threads = (bytes.len() / sizes.chunk_bytes).min(sizes.max_threads);
+  let mut runs = Vec::new();
+  let mut start = 0;
+  if bytes.len() >= sizes.min_bytes {
+    for part in 1..threads {
+      let target = (bytes.len() * part / threads).max(start);
+      match memchr::memchr(b'\n', &bytes[target..]) {
+        Some(offset) if target + offset + 1 < bytes.len() => {
+          runs.push(start..target + offset + 1);
+          start = target + offset + 1;
+        }
+        _ => break,
+      }
+    }
+  }
+  runs.push(start..bytes.len());
+  runs
+}
+
 /// [`lines_of`] with the lines of `bytes` split across threads at `sizes`.
 fn split_lines_of_sized(
   bytes: &[u8],
   line: &(impl Fn(&[u8], &ParseKeys) -> Option<CompactValue> + Sync),
   sizes: &SplitSizes,
 ) -> Vec<CompactValue> {
-  let threads = (bytes.len() / sizes.chunk_bytes).min(sizes.max_threads);
-  if bytes.len() < sizes.min_bytes || threads < 2 {
+  let bounds = line_runs(bytes, sizes);
+  if bounds.len() < 2 {
     return lines_of(bytes, line);
   }
-  // Each run of lines ends just after a newline, so every line lies whole in one run.
-  let mut bounds = vec![0];
-  for part in 1..threads {
-    let target =
-      (bytes.len() * part / threads).max(*bounds.last().expect("the bounds start at zero"));
-    match memchr::memchr(b'\n', &bytes[target..]) {
-      Some(offset) if target + offset + 1 < bytes.len() => bounds.push(target + offset + 1),
-      _ => break,
-    }
-  }
-  bounds.push(bytes.len());
   let runs: Vec<Vec<CompactValue>> = std::thread::scope(|scope| {
-    let handles: Vec<_> = bounds
-      .windows(2)
-      .map(|run| scope.spawn(move || lines_of(&bytes[run[0]..run[1]], line)))
-      .collect();
+    let handles: Vec<_> =
+      bounds.into_iter().map(|run| scope.spawn(move || lines_of(&bytes[run], line))).collect();
     handles
       .into_iter()
       .map(|handle| handle.join().expect("a split read thread completes"))
@@ -523,6 +576,9 @@ mod tests {
     let split = split_lines_of_sized(text.as_bytes(), &parse_file_line, &sizes);
     assert_eq!(split.len(), 52, "every object line, the blob and the final line");
     assert_eq!(split, lines_of(text.as_bytes(), &parse_file_line));
+    // The indexed read names each event's line in the file, so every run's lines count into the next run's.
+    let indexed = indexed_split_lines(text.as_bytes(), &mut || false, &sizes);
+    assert_eq!(indexed, indexed_mapped_lines(text.as_bytes(), &mut || false));
   }
 
   #[test]

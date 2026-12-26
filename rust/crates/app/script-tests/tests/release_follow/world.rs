@@ -63,6 +63,10 @@ fi
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
 echo "SWITCH COMPLETE" >> "$log"
 rc=$(cat "$STATE/switch_rc" 2> /dev/null || echo 0)
+if [ "$rc" = 2 ]; then
+  previous=$(basename "$(readlink "$CHARLIEBOT_RELEASES_DIR/current")")
+  echo "switch: switched back: rust $previous serves port 1" >> "$log"
+fi
 [ "$rc" = 0 ] || { echo "switch ended $rc"; exit "$rc"; }
 away=$(cat "$STATE/away" 2> /dev/null || echo 1)
 server="$CHARLIEBOT_LOG_DIR/server_$stamp.$RANDOM.log"

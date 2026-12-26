@@ -538,6 +538,9 @@ switch_to() {
         rm -rf -- "$dir"
         return 2
       fi
+      if [ "$rc" = 2 ] && grep -Fq "switched back: rust $before serves port " "$SWITCH_LOG"; then
+        finish 3 "the switch to $1 switched back (exit 2): $before serves again; switch log $SWITCH_LOG"
+      fi
       [ "$(live_sha)" != "$1" ] \
         || finish 4 "the switch to $1 exited $rc but $1 serves: $(one_line "$out")"
       finish 3 "the switch to $1 did not go live (exit $rc): $(one_line "$out")" ;;

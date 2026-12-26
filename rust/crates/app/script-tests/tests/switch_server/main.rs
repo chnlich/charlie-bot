@@ -1556,20 +1556,31 @@ fn test_switch_with_config_keeps_target_config_after_success() {
 #[test]
 #[ignore = "integration"]
 fn test_switch_with_config_restores_the_serving_config_only_when_switch_back_is_refused() {
-  for (serving, code, expected) in [("yes", 5, "new"), ("no", 3, "old")] {
+  for (back_rc, serving, code, expected) in [
+    (1, "yes", 5, "new"),
+    (1, "no", 3, "old"),
+    (6, "no", 2, "old"),
+    (7, "no", 2, "old"),
+    (8, "no", 2, "old"),
+  ] {
     let world = World::new();
     let work = world.sandbox.dir("config-work");
     let backup = world.home.join("config-backup");
     let config = world.home.join("config.yaml");
     fs::write(&backup, "old").expect("backup");
     fs::write(&config, "new").expect("new config");
-    // The back run is the previous release's own switch, which this stub stands in for: it checks that the backup is
-    // the home's config, then refuses it like a previous release whose --check-config rejects the home.
+    // The old switch reads its restored config before refusing it or serving with a check outstanding.
     let stub = world.sandbox.dir("back-run-stub");
     fs::create_dir_all(stub.join("switch")).expect("the back run stub");
     fs::write(
       stub.join("switch/target-tree.sh"),
-      "cmp \"$HOME_DIR/config.yaml\" \"$CONFIG_BACKUP\" || exit 90\ntouch \"$WORK/old-config-checked\"\necho refused\nexit 1\n",
+      format!(
+        r#"cmp "$HOME_DIR/config.yaml" "$CONFIG_BACKUP" || exit 90
+touch "$WORK/old-config-checked"
+if [ {back_rc} = 1 ]; then echo refused; fi
+exit {back_rc}
+"#
+      ),
     )
     .expect("the back run stub");
     let script = r#"

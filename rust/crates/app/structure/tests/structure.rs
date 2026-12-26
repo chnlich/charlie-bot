@@ -1327,6 +1327,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::sessions_dir_in`.",
   },
   OwnerRow {
+    name: "logs/server",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::SERVER_LOGS_DIR_NAME`.",
+  },
+  OwnerRow {
     name: "charliebot_runs",
     owner: "infra/core",
     hint: "Use `charliebot_core::ssh::REMOTE_RUNS_DIR`.",

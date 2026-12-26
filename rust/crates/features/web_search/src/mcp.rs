@@ -9,7 +9,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use charliebot_compat::responses;
-use charliebot_core::config::CallClass;
+use charliebot_core::config::source::CONFIG_STAR_FILENAME;
+use charliebot_core::config::{CONFIG_FILENAME, CallClass};
 use charliebot_core::web_search::MCP_SERVER_NAME;
 use serde_json::{Value, json};
 
@@ -126,16 +127,19 @@ async fn call_tool(server: WebSearch, params: Option<&Value>) -> Value {
   let config = match server.config.get() {
     Ok(config) => config,
     Err(error) => {
-      return tool_result(format!("reading config.yaml failed: {error}"), ToolOutcome::Failure);
+      // The load error names the file in use.
+      let error = error.to_string();
+      let file =
+        if error.contains(CONFIG_STAR_FILENAME) { CONFIG_STAR_FILENAME } else { CONFIG_FILENAME };
+      return tool_result(format!("reading {file} failed: {error}"), ToolOutcome::Failure);
     }
   };
   let Some(option) = config.backends.call_option(CallClass::WebSearch) else {
     return tool_result(
-      concat!(
-        "web search is not configured: backends.calls.web_search is unset; ",
-        "name a backends.options id for it in config.yaml"
-      )
-      .to_string(),
+      format!(
+        "web search is not configured: backends.calls.web_search is unset; name a backends.options id for it in {}",
+        config.config_file_name()
+      ),
       ToolOutcome::Failure,
     );
   };

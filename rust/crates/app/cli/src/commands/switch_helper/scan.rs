@@ -19,6 +19,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result, anyhow, bail};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
+use charliebot_core::config::source::config_file_name;
 use charliebot_core::proc_identity::{PID_START_FIELD, is_same_process};
 use charliebot_core::text_repr;
 use charliebot_improve::command::{
@@ -196,7 +197,7 @@ fn backend_types(home: &Path) -> Result<HashMap<String, String>, CliExit> {
     .get(config::BACKENDS_KEY)
     .and_then(|backends| backends.get(config::BACKENDS_OPTIONS_KEY))
     .and_then(Value::as_array)
-    .ok_or_else(|| CliExit::error("config.yaml has no backends.options"))?;
+    .ok_or_else(|| CliExit::error(format!("{} has no backends.options", config_file_name(home))))?;
   let mut types = HashMap::new();
   for option in options {
     let id = option

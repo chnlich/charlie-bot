@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::config::source::config_file_name;
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::repo_root::{CONFIG_EXAMPLE_FILE_NAME, CONFIGS_DIR_NAME};
 use regex::Regex;
@@ -291,7 +292,8 @@ fn report(home: &Path, clone: &Path, old: &str, target: &str) -> Result<Vec<Stri
   let before = example_at(clone, old)?;
   let after = example_at(clone, target)?;
   // The parse error could quote the file, so it is dropped: no value of the home's config reaches the log.
-  let Ok(config) = read_config(home) else { bail!("cannot read the home's config.yaml") };
+  let file_name = config_file_name(home);
+  let Ok(config) = read_config(home) else { bail!("cannot read the home's {file_name}") };
 
   let mut order: Vec<(usize, &String)> = after.iter().map(|(path, key)| (key.line, path)).collect();
   order.extend(
@@ -308,7 +310,7 @@ fn report(home: &Path, clone: &Path, old: &str, target: &str) -> Result<Vec<Stri
     .collect();
   if found.is_empty() {
     return Ok(vec![format!(
-      "none: config.yaml lacks nothing that {} added or changed from {old:.12} to {target:.12}",
+      "none: {file_name} lacks nothing that {} added or changed from {old:.12} to {target:.12}",
       example_path()
     )]);
   }

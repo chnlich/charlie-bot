@@ -9,7 +9,8 @@ use std::process::exit;
 
 use anyhow::Result;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::{BACKENDS_CALLS_KEY, CONFIG_FILENAME, CallClass};
+use charliebot_core::config::source::config_path;
+use charliebot_core::config::{BACKENDS_CALLS_KEY, CallClass};
 use serde_json::Value;
 
 use super::common::{exact, failed, read_config};
@@ -18,9 +19,9 @@ use super::common::{exact, failed, read_config};
 /// outside `calls`, prints the refusal and exits 1.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let [home] = exact::<1>(args)?;
-  let config_path = Path::new(&home).join(CONFIG_FILENAME);
+  let file = config_path(Path::new(&home));
   let config = read_config(Path::new(&home)).map_err(failed)?;
-  match probe_backend(&config, &config_path.display().to_string()) {
+  match probe_backend(&config, &file.display().to_string()) {
     Ok(id) => {
       println!("{id}");
       Ok(())

@@ -4,7 +4,7 @@
 //! The text is built from the row alone: its config entry, its state record and the server log's location. It names no
 //! host, group or backend, and it states no limit on what the session may do.
 
-use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::config::source::config_path;
 use charliebot_core::home;
 use charliebot_core::log_dir::log_dir_from_environment;
 use charliebot_services::backend::Env;
@@ -19,7 +19,7 @@ const NEWEST_SERVER_LOG: &str = "server-latest.log";
 /// The first message of the debug session for `row`.
 pub(crate) fn message(row: &Row) -> anyhow::Result<String> {
   let home = home::charliebot_home_dir()?;
-  let config_file = home.join(CONFIG_FILENAME);
+  let config_file = config_path(&home);
   let state_file = host_auth::default_state_path()?;
   let env: Env = std::env::vars().collect();
   let server_log = log_dir_from_environment(&env)?.join(NEWEST_SERVER_LOG);

@@ -66,12 +66,15 @@ async fn open(features: &FeatureContext, text: &str) -> Result<Speech, (StatusCo
     .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
   let settings = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
   let Some(talk) = &settings.talk else {
-    return Err((StatusCode::BAD_REQUEST, "voice.talk is not set in config.yaml".to_string()));
+    return Err((
+      StatusCode::BAD_REQUEST,
+      format!("voice.talk is not set in {}", cfg.config_file_name()),
+    ));
   };
   let Some(model) = &talk.speech_model else {
     return Err((
       StatusCode::BAD_REQUEST,
-      "voice.talk.speech_model is not set in config.yaml".to_string(),
+      format!("voice.talk.speech_model is not set in {}", cfg.config_file_name()),
     ));
   };
   let key = talk_key(features, talk)?;

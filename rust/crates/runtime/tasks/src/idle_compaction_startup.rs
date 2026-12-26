@@ -179,8 +179,9 @@ fn startup_member(
   }
   match recorded {
     Some(recorded) => Err(anyhow::anyhow!(
-      "session backend '{backend}' records {} '{recorded}', which config.yaml backends.pools no longer lists",
-      model_pool::POOL_MEMBER_FIELD
+      "session backend '{backend}' records {} '{recorded}', which {} backends.pools no longer lists",
+      model_pool::POOL_MEMBER_FIELD,
+      cfg.config_file_name()
     )),
     None => Err(anyhow::anyhow!(
       "session backend '{backend}' has no recorded {}, and its last round ran on no member that backends.pools lists",

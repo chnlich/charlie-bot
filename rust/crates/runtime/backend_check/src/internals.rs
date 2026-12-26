@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use charliebot_core::config::source::CONFIG_STAR_FILENAME;
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths::{PYCACHE_DIR_NAME, VENV_DIR_NAME};
 use charliebot_core::{config, repo_root};
@@ -59,11 +60,14 @@ fn is_mock_or_fixture(name: &str) -> bool {
   name.contains("mock") || name.contains("fixture")
 }
 
-/// The files that carry values by design and are no source: the profile's `config.yaml`, bytecode, and mock or fixture
+/// The files that carry values by design and are no source: the profile's configuration file, bytecode, and mock or fixture
 /// files.
 fn is_skipped_file(path: &Path) -> bool {
   let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-  name == config::CONFIG_FILENAME || name.ends_with(".pyc") || is_mock_or_fixture(name)
+  name == config::CONFIG_FILENAME
+    || name == CONFIG_STAR_FILENAME
+    || name.ends_with(".pyc")
+    || is_mock_or_fixture(name)
 }
 
 /// Whether a path is a skipped file or sits under a directory the tree walk skips. Explicit file and directory

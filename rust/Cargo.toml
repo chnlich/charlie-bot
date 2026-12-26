@@ -4,6 +4,7 @@ members = [
     "crates/backends/all",
     "crates/runtime/agents",
     "crates/infra/core",
+    "crates/infra/config-star",
     "crates/infra/web_paths",
     "crates/infra/shell-harness",
     "crates/infra/compat",
@@ -106,6 +107,8 @@ percent-encoding = "2"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 procfs = { version = "0.18", default-features = false }
 prost = "0.14"
+prost-reflect = "0.16"
+protox = "0.9"
 quote = "1"
 regex = "1"
 roxmltree = "0.21"
@@ -122,6 +125,8 @@ serde_path_to_error = "0.1"
 serde_yaml = "0.9"
 indexmap = { version = "2", features = ["serde"] }
 shlex = "2"
+# Built from ../vendor/starlark (see [patch.crates-io] below).
+starlark = "=0.14.3"
 sha1 = "0.10"
 # The asm backends: SHA-256 intrinsics on aarch64 behind a runtime check with the soft path as fallback, and sha2-asm
 # on an x86_64 CPU without SHA-NI. The digest is the same either way; the request path's entity tag hashes a page's
@@ -165,6 +170,7 @@ charliebot-code-server = { path = "crates/features/code_server" }
 charliebot-cron = { path = "crates/features/cron" }
 charliebot-backend-check = { path = "crates/runtime/backend_check" }
 charliebot-compat = { path = "crates/infra/compat" }
+charliebot-config-star = { path = "crates/infra/config-star" }
 charliebot-core = { path = "crates/infra/core" }
 charliebot-diag = { path = "crates/features/diag" }
 charliebot-disk-sweep = { path = "crates/features/disk_sweep" }
@@ -198,6 +204,12 @@ charliebot-voice = { path = "crates/features/voice" }
 charliebot-web-reply = { path = "crates/features/web_reply" }
 charliebot-web-search = { path = "crates/features/web_search" }
 charliebot-web-paths = { path = "crates/infra/web_paths" }
+
+# The released starlark 0.14 turns on serde_json/arbitrary_precision, which Cargo would give every crate of the
+# workspace: a JSON number then serializes as a map into YAML and templates. 0.13 has no limit on an evaluation's loops
+# or memory. ../vendor/starlark is 0.14.3 without that feature (../vendor/README.md); drop it for the first release without it.
+[patch.crates-io]
+starlark = { path = "../vendor/starlark" }
 
 # Line tables keep backtrace file and line numbers; full debug info bloats each test binary to ~400 MB.
 [profile.dev]

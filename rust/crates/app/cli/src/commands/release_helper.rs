@@ -21,6 +21,7 @@ use charliebot_core::cgroup::{
 };
 use charliebot_core::config;
 use charliebot_core::config::CallClass;
+use charliebot_core::config::source::read_config_document;
 use charliebot_core::credentials::{self, CredentialValue};
 use charliebot_core::event_types;
 use charliebot_core::git::GIT_PROGRAM;
@@ -347,7 +348,7 @@ fn sweep_check(args: &[String]) -> Result<i32, String> {
 
 /// A YAML file as the JSON document the release verbs read.
 fn yaml_document_json(path: &str) -> Result<Value, String> {
-  let document = config::read_yaml_document(Path::new(path)).map_err(|error| error.to_string())?;
+  let document = read_config_document(Path::new(path)).map_err(|error| error.to_string())?;
   config::yaml_to_json(&document)
 }
 

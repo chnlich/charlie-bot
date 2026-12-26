@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::source::name_config_file;
 use charliebot_core::credentials::Credentials;
 
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
@@ -28,9 +29,8 @@ pub async fn transcribe_file(
   )
   .await
   .map_err(|error| match error {
-    RecordingError::BackendSelection(message) | RecordingError::TranscriptionFailed(message) => {
-      message
-    }
+    RecordingError::BackendSelection(message) => name_config_file(message, &cfg.config_file()),
+    RecordingError::TranscriptionFailed(message) => message,
   })?;
   Ok(transcript.text)
 }

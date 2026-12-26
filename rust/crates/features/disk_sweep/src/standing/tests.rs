@@ -1733,6 +1733,32 @@ fn test_a_host_config_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
 }
 
 #[test]
+fn test_a_path_that_config_star_builds_from_parts_is_kept() {
+  let (base, root) = temp_root();
+  let named = make_tree(&root.join("run-a"));
+  let unnamed = make_tree(&root.join("run-b"));
+  for tree in [&named, &unnamed] {
+    set_tree_mtime(tree, days_before_now(5));
+  }
+  let config = section_for("scripts_dirs", &[&root], 72);
+  let home = base.path().join("home");
+  fs::create_dir_all(home.join("sessions")).unwrap();
+  let source = format!(
+    "root = {:?}\n{{\"backup\": {{\"password_file\": root + \"/run-\" + \"a\"}}}}\n",
+    root.display().to_string()
+  );
+  fs::write(home.join("config.star"), source).unwrap();
+  let selections = select(&config, inputs_at(&home)).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::ScriptsDirs), vec![unnamed]);
+
+  fs::write(home.join("config.star"), "{\"backup\": nowhere}\n").unwrap();
+  assert!(
+    select(&config, inputs_at(&home)).is_err(),
+    "a config that does not evaluate fails the run"
+  );
+}
+
+#[test]
 fn test_a_unit_directory_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
   let (base, root) = temp_root();
   let candidate = make_tree(&root.join("old"));

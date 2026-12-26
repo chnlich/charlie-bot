@@ -1,0 +1,204 @@
+//! `config.star` against the whole registry: every field of `config.proto` is one the Rust types accept, both formats
+//! load to equal values, and a broken file is refused with the place of the fault.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use charliebot_artifacts::cli::publish::check_publish_config;
+use charliebot_config_star::{Kind, MessageDescriptor};
+use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::source::read_config_document;
+use charliebot_services::RuntimeHooks;
+use serde_json::Value;
+
+const FULL_SAMPLE: &str = include_str!("fixtures/config_star/full.star");
+
+fn registry() -> std::sync::Arc<RuntimeHooks> {
+  charliebot_wiring::hooks().unwrap()
+}
+
+fn load(
+  registry: &RuntimeHooks,
+  home: &Path,
+  name: &str,
+  text: &str,
+) -> Result<CharlieBotConfig, String> {
+  fs::write(home.join(name), text).unwrap();
+  registry.load_config(home).map_err(|error| error.to_string())
+}
+
+/// Every value of the loaded config but `backends`, with the home's path taken out. `backends` is compared as a value:
+/// its call table prints in no fixed order.
+fn values(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> String {
+  let sections: BTreeMap<_, _> = registry
+    .config_sections()
+    .map(|section| (section.key, (section.dump)(cfg.section_value(section.key).unwrap()).unwrap()))
+    .collect();
+  let mut rest = cfg.clone();
+  rest.backends = Default::default();
+  format!("{rest:?}{sections:?}").replace(&cfg.charliebot_home.display().to_string(), "<home>")
+}
+
+fn assert_equal_configs(registry: &RuntimeHooks, star: &CharlieBotConfig, yaml: &CharlieBotConfig) {
+  assert_eq!(star.backends, yaml.backends);
+  assert_eq!(values(registry, star), values(registry, yaml));
+}
+
+/// The fields that `value` sets, as `Message.field` names.
+fn set_fields(desc: &MessageDescriptor, value: &Value, out: &mut BTreeSet<String>) {
+  let Value::Object(map) = value else { return };
+  for field in desc.fields() {
+    let Some(item) = map.get(field.name()).filter(|item| !item.is_null()) else { continue };
+    out.insert(field.full_name().to_string());
+    let (kind, items): (Kind, Vec<&Value>) = if field.is_map() {
+      let Kind::Message(entry) = field.kind() else { unreachable!() };
+      let entries = item.as_object().unwrap().values().collect();
+      (entry.map_entry_value_field().kind(), entries)
+    } else if field.is_list() {
+      (field.kind(), item.as_array().unwrap().iter().collect())
+    } else {
+      (field.kind(), vec![item])
+    };
+    if let Kind::Message(inner) = kind {
+      for item in items {
+        set_fields(&inner, item, out);
+      }
+    }
+  }
+}
+
+/// Every field of `desc` and of the messages under it.
+fn all_fields(desc: &MessageDescriptor, out: &mut BTreeSet<String>) {
+  if desc.full_name() == "google.protobuf.Struct" {
+    return;
+  }
+  for field in desc.fields() {
+    out.insert(field.full_name().to_string());
+    let kind = match field.kind() {
+      Kind::Message(entry) if field.is_map() => entry.map_entry_value_field().kind(),
+      kind => kind,
+    };
+    if let Kind::Message(inner) = kind {
+      all_fields(&inner, out);
+    }
+  }
+}
+
+#[test]
+fn a_sample_that_fills_every_proto_field_loads_and_equals_its_yaml_form() {
+  let registry = registry();
+  let star_home = tempfile::tempdir().unwrap();
+  let cfg = load(&registry, star_home.path(), "config.star", FULL_SAMPLE).unwrap();
+  let document = read_config_document(&star_home.path().join("config.star")).unwrap();
+
+  let root = charliebot_config_star::schema().message("charliebot.Config").unwrap();
+  let (mut set, mut all) = (BTreeSet::new(), BTreeSet::new());
+  set_fields(&root, &serde_json::to_value(&document).unwrap(), &mut set);
+  all_fields(&root, &mut all);
+  assert_eq!(all.difference(&set).collect::<Vec<_>>(), Vec::<&String>::new(), "fields not filled");
+
+  // The publish section stays raw at load, and its two lanes exclude each other.
+  let publish = cfg.section::<serde_yaml::Value>("publish").as_mapping().unwrap().clone();
+  for unused in [vec!["command"], vec!["dir", "public_base_url"]] {
+    let mut lane = publish.clone();
+    for key in unused {
+      lane.remove(key).unwrap();
+    }
+    check_publish_config(&cfg.config_file(), &lane.into()).unwrap();
+  }
+
+  let yaml_home = tempfile::tempdir().unwrap();
+  let yaml = serde_yaml::to_string(&document).unwrap();
+  let from_yaml = load(&registry, yaml_home.path(), "config.yaml", &yaml).unwrap();
+  assert_equal_configs(&registry, &cfg, &from_yaml);
+}
+
+const YAML_SAMPLE: &str = r#"
+server:
+  port: 18000
+backends:
+  options:
+    - {id: claude-low, label: Low, type: cc-claude, model: m, effort: low, billing: subscription}
+    - {id: claude-high, label: High, type: cc-claude, model: m, effort: high, billing: subscription}
+  pools:
+    - {id: both, label: Both, rule: priority, members: [claude-low, claude-high]}
+  calls:
+    new_session: claude-low
+    worker: both
+"#;
+
+const STAR_SAMPLE: &str = r#"
+def claude(effort, label):
+  return {
+    "id": "claude-" + effort,
+    "label": label,
+    "type": "cc-claude",
+    "model": "m",
+    "effort": effort,
+    "billing": "subscription",
+  }
+
+options = [claude("low", "Low"), claude("high", "High")]
+
+{
+  "server": {"port": 18000},
+  "backends": {
+    "options": options,
+    "pools": [{"id": "both", "label": "Both", "rule": "priority", "members": [o["id"] for o in options]}],
+    "calls": {"new_session": "claude-low", "worker": "both"},
+  },
+}
+"#;
+
+#[test]
+fn both_formats_of_one_config_load_to_equal_values() {
+  let registry = registry();
+  let (yaml_home, star_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+  let yaml = load(&registry, yaml_home.path(), "config.yaml", YAML_SAMPLE).unwrap();
+  let star = load(&registry, star_home.path(), "config.star", STAR_SAMPLE).unwrap();
+  assert_equal_configs(&registry, &star, &yaml);
+}
+
+#[test]
+fn a_broken_config_star_is_refused_with_the_place_of_the_fault() {
+  let registry = registry();
+  let home = tempfile::tempdir().unwrap();
+  let cases = [
+    // (what to replace, with what, what the message names)
+    ("options = [", "options = [[", "config.star:"),
+    ("claude(\"low\", \"Low\")", "claude(\"low\", \"Low\", speed = 1)", "speed"),
+    ("\"port\": 18000", "\"prot\": 18000", "server.prot: unknown field"),
+    (
+      "\"port\": 18000",
+      "\"port\": \"18000\"",
+      "server.port: expected a whole number, got a string",
+    ),
+    (
+      "claude(\"high\", \"High\")",
+      "claude(\"lwo\", \"High\")",
+      "backends.options[1].effort: \"lwo\" is not one of low, medium, high, xhigh, max",
+    ),
+    ("\"label\": \"Both\", ", "", "backends.pools[0].label: required field is missing"),
+    (
+      "[o[\"id\"] for o in options]",
+      "[\"claude-low\", \"claude-low\"]",
+      "backends.pools[0].members[1]: backend 'claude-low' appears twice",
+    ),
+    (
+      "\"worker\": \"both\"",
+      "\"worker\": \"nobody\"",
+      "backends.calls.worker: backend 'nobody' is not",
+    ),
+  ];
+  for (from, to, expected) in cases {
+    assert!(STAR_SAMPLE.contains(from), "{from}");
+    let text = STAR_SAMPLE.replace(from, to);
+    let error = load(&registry, home.path(), "config.star", &text).expect_err(to);
+    assert!(error.contains("config.star"), "{error}");
+    assert!(error.contains(expected), "expected {expected} in {error}");
+  }
+  // A syntax error states its source line.
+  let error = load(&registry, home.path(), "config.star", "x = 1\n{\"a\": }\n").unwrap_err();
+  assert!(error.contains("config.star:2:"), "{error}");
+}

@@ -39,8 +39,9 @@ pub fn resolve_call(
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
-        "backends.calls.{} is unset; name a backends.options or backends.pools id for it in config.yaml",
-        class.key()
+        "backends.calls.{} is unset; name a backends.options or backends.pools id for it in {}",
+        class.key(),
+        cfg.config_file_name()
       )));
     }
     Some(CallTarget::Backend(id)) => id.as_str(),
@@ -74,8 +75,9 @@ pub fn call_target_members(
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
-        "backends.calls.{} is unset; name a backends.options or backends.pools id for it in config.yaml",
-        class.key()
+        "backends.calls.{} is unset; name a backends.options or backends.pools id for it in {}",
+        class.key(),
+        cfg.config_file_name()
       )));
     }
     Some(CallTarget::Session) => {

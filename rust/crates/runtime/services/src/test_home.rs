@@ -6,9 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
-use charliebot_core::config::{
-  CONFIG_FILENAME, CREDENTIALS_FILENAME, CharlieBotConfig, ConfigError,
-};
+use charliebot_core::config::{CREDENTIALS_FILENAME, CharlieBotConfig, ConfigError};
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types::{CONFIG_RELOAD_FAILED_EVENT, CREDENTIALS_RELOAD_FAILED_EVENT};
 use charliebot_core::hot_reload::HotReload;
@@ -125,7 +123,7 @@ fn assemble_over_store(
   reload: ConfigLoader,
 ) -> Arc<FeatureContext> {
   let config =
-    Arc::new(HotReload::new(home.join(CONFIG_FILENAME), CONFIG_RELOAD_FAILED_EVENT, reload));
+    Arc::new(HotReload::for_config(home.to_path_buf(), CONFIG_RELOAD_FAILED_EVENT, reload));
   let credentials_home = home.to_path_buf();
   let credentials = Arc::new(HotReload::new(
     home.join(CREDENTIALS_FILENAME),

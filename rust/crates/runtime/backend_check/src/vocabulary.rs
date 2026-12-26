@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use charliebot_core::config::source::config_path;
 use charliebot_core::config::{self, API_BASE_KEY, CharlieBotConfig};
 use charliebot_core::list_price;
 use charliebot_core::providers::GEMINI_HOST;
@@ -33,7 +34,7 @@ impl Vocabulary {
   pub fn load(registry: &RuntimeHooks, home: &Path, repo: Option<&Path>) -> anyhow::Result<Self> {
     let schema = registry.config_schema();
     let mut vocab = Vocabulary::registered(registry)?;
-    if home.join(config::CONFIG_FILENAME).is_file() {
+    if config_path(home).is_file() {
       vocab.add_config(&config::load_config(home, &schema)?);
     }
     if let Some(repo) = repo {

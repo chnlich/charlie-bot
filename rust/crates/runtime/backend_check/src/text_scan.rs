@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use charliebot_core::config;
+use charliebot_core::config::source::CONFIG_STAR_FILENAME;
 
 use crate::rules::{self, CALL_MARKERS, Class, Found, fixed_command};
 use crate::vocabulary::Vocabulary;
@@ -270,7 +271,7 @@ fn scan_line(vocab: &Vocabulary, line: &str, number: usize, mode: Mode, found: &
     found.push(site(number, Class::Gateway, url));
   }
   if mode == Mode::Code
-    && line.contains(config::CONFIG_FILENAME)
+    && (line.contains(config::CONFIG_FILENAME) || line.contains(CONFIG_STAR_FILENAME))
     && words.iter().any(|word| word.text == "backends")
   {
     found.push(site(number, Class::ConfigBypass, "backends"));

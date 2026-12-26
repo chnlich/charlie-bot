@@ -6,7 +6,7 @@ use std::fmt::Display;
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::{self, CONFIG_FILENAME};
+use charliebot_core::config::source::{config_path, read_config_document};
 use charliebot_store::metadata::MetadataReadError;
 use serde_json::Value;
 
@@ -49,9 +49,9 @@ pub(crate) fn metadata_read_failure(path: &Path, error: MetadataReadError) -> St
   }
 }
 
-/// The profile home's `config.yaml` as a JSON value. The switch reads the raw file rather than the loaded
+/// The profile home's configuration file as a JSON value. The switch reads the raw file rather than the loaded
 /// `CharlieBotConfig`. The scan reports a backend option whose type no package registers, and the loader refuses such
 /// a config instead.
 pub(crate) fn read_config(home: &Path) -> anyhow::Result<Value> {
-  Ok(serde_json::to_value(config::read_yaml_document(&home.join(CONFIG_FILENAME))?)?)
+  Ok(serde_json::to_value(read_config_document(&config_path(home))?)?)
 }

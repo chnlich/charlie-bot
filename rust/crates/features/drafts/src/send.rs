@@ -7,8 +7,7 @@
 
 use std::sync::Arc;
 
-use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
 use charliebot_core::reply_to::{ReplyTo, from_stored};
 use charliebot_core::run_token::user_step_refusal;
 use charliebot_html::draft_card::DraftLink;

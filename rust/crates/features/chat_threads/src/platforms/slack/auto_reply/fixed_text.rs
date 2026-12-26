@@ -1,7 +1,7 @@
 //! The fixed sentences a reply can carry without a model's words, each in the language of the message it answers, and
 //! the one place that marks a reply as an AI reply and recognises the mark.
 
-use charliebot_cli_common::draft::AI_AUTO_REPLY_PREFIX;
+use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
 
 use super::burst::WAIT_SECS;
 

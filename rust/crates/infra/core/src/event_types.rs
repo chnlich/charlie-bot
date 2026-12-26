@@ -640,6 +640,10 @@ pub const SWITCH_PROBE_REQUEST_PREFIX: &str = "switch-server-probe:";
 /// The `request_id` prefix `scripts/switch/chat-check.mjs` puts, with the session's id, on the message it sends.
 pub const SWITCH_CHAT_CHECK_REQUEST_PREFIX: &str = "switch-chat-check:";
 
+/// A draft body that starts with this prefix may be sent by its agent run, and a message that starts with it is not
+/// the operator's own text.
+pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
+
 /// The operator's own text for taste and memory extraction. The server's switch probe is not the operator's. A summon whose text after the backlog still has a Slack
 /// sender label line yields `None`: stored events with unindented backlogs can leave a colleague's lines there.
 pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
@@ -667,7 +671,7 @@ pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
       }
     }
   }
-  (!text.trim_start().starts_with("[AI auto reply]")).then_some(text)
+  (!text.trim_start().starts_with(AI_AUTO_REPLY_PREFIX)).then_some(text)
 }
 
 /// The platform block key of a Slack message. The Slack listener also uses it as the platform's name.

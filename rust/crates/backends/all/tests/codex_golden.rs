@@ -848,16 +848,7 @@ fn rfc3339_offset(at: OffsetDateTime) -> String {
   rfc3339(at).replace('Z', "+00:00")
 }
 
-/// The fake-program helper that cargo builds beside this test binary. `CARGO_BIN_EXE_*` names only this package's
-/// binaries, and the helper belongs to `charliebot-agents`.
+/// The fake-program helper of `charliebot-agents`.
 fn fake_program_bin() -> PathBuf {
-  let exe = std::env::current_exe().expect("the test binary path");
-  exe
-    .ancestors()
-    .skip(1)
-    .map(|directory| directory.join("fake_program"))
-    .find(|candidate| candidate.is_file())
-    .expect(
-      "cargo builds the fake-program helper into the target directory that holds the test binary",
-    )
+  charliebot_shell_harness::built_binary("fake_program")
 }

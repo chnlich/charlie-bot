@@ -1489,6 +1489,7 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-services",
+ "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
  "futures-util",

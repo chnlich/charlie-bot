@@ -292,16 +292,9 @@ fn probe_behavior(stdout: &str, stderr: &str, exit: i64) -> Value {
   json!({ "stdout": stdout, "stderr": stderr, "exit": exit })
 }
 
+/// The fake-probe helper of `charliebot-triggers`.
 fn fake_probe_bin() -> PathBuf {
-  let exe = std::env::current_exe().expect("the test binary path");
-  exe
-    .ancestors()
-    .skip(1)
-    .map(|directory| directory.join("fake_probe"))
-    .find(|candidate| candidate.is_file())
-    .expect(
-      "cargo builds the fake-probe helper into the target directory that holds the test binary",
-    )
+  charliebot_shell_harness::built_binary("fake_probe")
 }
 
 fn fake_manager(

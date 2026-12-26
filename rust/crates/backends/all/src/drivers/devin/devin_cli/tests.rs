@@ -90,18 +90,9 @@ fn recorded_call_argv(root: &Path, call: usize) -> Vec<String> {
     .collect()
 }
 
-/// The fake-program helper that cargo builds beside this test binary. The final-stdout supervisor is a separate
-/// process, and `CARGO_BIN_EXE_*` names only this package's binaries.
+/// The fake-program helper of `charliebot-agents`.
 fn fake_program_bin() -> PathBuf {
-  let exe = std::env::current_exe().expect("the test binary path");
-  exe
-    .ancestors()
-    .skip(1)
-    .map(|directory| directory.join("fake_program"))
-    .find(|candidate| candidate.is_file())
-    .expect(
-      "cargo builds the fake-program helper into the target directory that holds the test binary",
-    )
+  charliebot_shell_harness::built_binary("fake_program")
 }
 
 /// One turn run through the agent runner: what the runner returned, the events it emitted before it returned, and

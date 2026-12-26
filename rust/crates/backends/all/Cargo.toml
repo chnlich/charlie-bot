@@ -8,7 +8,7 @@ publish.workspace = true
 [features]
 # The test support that the drivers' tests share. Off by default; only the dev-dependencies turn it on, so a production
 # build compiles none of it.
-test-support = []
+test-support = ["dep:charliebot-shell-harness"]
 
 [dependencies]
 anyhow.workspace = true
@@ -20,6 +20,7 @@ charliebot-agents.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-services.workspace = true
+charliebot-shell-harness = { workspace = true, optional = true }
 charliebot-store.workspace = true
 futures-util.workspace = true
 glob.workspace = true

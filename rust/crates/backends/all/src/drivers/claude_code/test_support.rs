@@ -132,18 +132,9 @@ pub fn load_config(
   registry.load_config(home).expect("the synthetic config loads")
 }
 
-/// The fake-program helper that cargo builds beside the test binary. `CARGO_BIN_EXE_*` names only the test package's
-/// own binaries, and the helper belongs to `charliebot-agents`.
+/// The fake-program helper of `charliebot-agents`.
 pub fn fake_program_bin() -> PathBuf {
-  let exe = std::env::current_exe().expect("the test binary path");
-  exe
-    .ancestors()
-    .skip(1)
-    .map(|directory| directory.join("fake_program"))
-    .find(|candidate| candidate.is_file())
-    .expect(
-      "cargo builds the fake-program helper into the target directory that holds the test binary",
-    )
+  charliebot_shell_harness::built_binary("fake_program")
 }
 
 /// The inherited process environment a one-shot receives: the fake `claude` directory on `PATH`.

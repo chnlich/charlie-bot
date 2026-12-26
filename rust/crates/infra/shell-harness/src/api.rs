@@ -16,6 +16,7 @@ use charliebot_core::systemd::RUN_BINARY;
 use tempfile::NamedTempFile;
 use wait_timeout::ChildExt;
 
+use crate::built;
 use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
 use crate::temp_root::{SANDBOX_ROOT_PREFIX, TempRoot};
 
@@ -148,20 +149,18 @@ impl Sandbox {
   }
 }
 
-/// A program cargo built for another workspace package, in the target directory that holds this test binary.
+/// A program of another workspace package, built from this tree, in the target directory that holds this test binary.
 ///
 /// `CARGO_BIN_EXE_<name>` names only the test package's own binaries, so a test that runs another package's program
-/// finds it beside the running test binary instead.
+/// takes it from here: the call builds a missing or outdated one, or panics with the command that builds it.
 pub fn built_binary(name: &str) -> PathBuf {
   let executable = env::current_exe().expect("the test binary path");
-  executable
+  let profile = executable
     .ancestors()
-    .skip(1)
-    .map(|directory| directory.join(name))
-    .find(|candidate| candidate.is_file())
-    .unwrap_or_else(|| {
-      panic!("cargo builds {name} into the target directory that holds the test binary")
-    })
+    .find(|directory| directory.file_name() == Some(OsStr::new("deps")))
+    .and_then(Path::parent)
+    .expect("cargo puts a test binary in the deps directory of its profile");
+  built::current_binary(&repo_root(), profile, name)
 }
 
 /// A command for `program` that sees exactly the variables of `env`.

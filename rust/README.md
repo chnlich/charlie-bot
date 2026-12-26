@@ -116,6 +116,10 @@ without `--scope`) expands its command's `${...}` forms as systemd does, unless 
 `--expand-environment=no`. The switch tests in `crates/app/script-tests/tests/switch_server/` show the full pattern,
 including the stand-in servers that the release roots copy.
 
+A test that runs a program of another workspace package takes it from `harness::built_binary(name)`. Cargo builds only
+the selected packages' own programs, so when anything in the tree is newer than the program there, the call has
+`cargo build` rebuild it or find it current. A test unpacked from an archive, as in CI, runs the programs that came with it.
+
 A test that writes an executable and then runs it writes it with `harness::write_executable(path, body)`, or copies a
 built program with `harness::copy_file(from, to)`. It does not write the file with `fs::write` or `fs::copy` and then set
 its mode. A fork copies the write descriptors its process holds, and a copy held open for writing makes the run fail

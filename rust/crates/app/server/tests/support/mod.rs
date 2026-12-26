@@ -98,6 +98,9 @@ impl Server {
       .env("CHARLIEBOT_HOME", home)
       .env("CHARLIEBOT_REPO_ROOT", repo_root)
       .env(USE_INHERITED_LISTENER_ENV, "1")
+      // The server spools uploads in its temporary directory. It takes the test's own: an improve round's sandbox
+      // refuses writes to /tmp itself.
+      .envs(std::env::var_os("TMPDIR").map(|directory| ("TMPDIR", directory)))
       .envs(env.iter().copied())
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log_file.try_clone().expect("the server log handle")))

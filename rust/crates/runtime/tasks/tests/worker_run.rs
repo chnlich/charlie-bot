@@ -6786,17 +6786,9 @@ fn stage_devin_response(
   Ok(())
 }
 
-/// The helper binary that supervises a final-stdout transport run in tests.
+/// The fake-program helper of `charliebot-agents`.
 fn fake_program_bin() -> PathBuf {
-  let exe = std::env::current_exe().expect("the test binary path");
-  exe
-    .ancestors()
-    .skip(1)
-    .map(|dir| dir.join("fake_program"))
-    .find(|candidate| candidate.is_file())
-    .expect(
-      "cargo builds the fake-program helper into the target directory that holds the test binary",
-    )
+  charliebot_shell_harness::built_binary("fake_program")
 }
 
 /// The `devin` backend option: its type names no fields.

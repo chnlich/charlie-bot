@@ -5,6 +5,7 @@
 //! process. The README section "Shell-script tests" shows the calls.
 
 mod api;
+mod built;
 mod git_hooks;
 mod internals;
 mod temp_root;

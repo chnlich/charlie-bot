@@ -7,7 +7,7 @@ use std::process::Command;
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::test_support::LoopbackServer;
 use charliebot_core::run_token::SESSION_ID_ENV;
-use serde_json::{Value, json};
+use serde_json::{Deserializer, Value, json};
 
 use super::*;
 
@@ -56,7 +56,7 @@ fn a_third_submission_of_an_auto_reply_registers_a_card_and_sends_nothing() {
   assert!(server.no_request(), "the command sent the draft");
   // The test harness writes around the command's output, so the readback is the first JSON value from its brace.
   let mut values =
-    serde_json::Deserializer::from_str(&stdout[stdout.find('{').unwrap()..]).into_iter::<Value>();
+    Deserializer::from_str(&stdout[stdout.find('{').unwrap()..]).into_iter::<Value>();
   let readback = values.next().unwrap().unwrap();
   assert_eq!(readback["outcome"], "held");
   assert_eq!(readback["card"], "synthetic-card");

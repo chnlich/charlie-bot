@@ -107,6 +107,7 @@ fn is_usage_captured(ledger: &UsageLedger, host: &str, run_dir: &Path) -> anyhow
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::fs::File;
   use std::path::{Path, PathBuf};
 
   use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
@@ -192,8 +193,7 @@ mod tests {
     capture(&mut ledger, HOST, &run);
     let plain = run.join(RAW_LOG_NAME);
     let archive = charliebot_store::run_logs::compressed_path(&plain);
-    fs::write(&archive, zstd::stream::encode_all(fs::File::open(&plain).unwrap(), 1).unwrap())
-      .unwrap();
+    fs::write(&archive, zstd::stream::encode_all(File::open(&plain).unwrap(), 1).unwrap()).unwrap();
     fs::remove_file(plain).unwrap();
     assert_eq!(
       remove_run_entry(&ledger, HOST, &run, &archive).unwrap(),

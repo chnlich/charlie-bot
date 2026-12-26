@@ -242,6 +242,7 @@ fn read_defaults(repo_root: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::process::Command;
 
   use super::*;
   use charliebot_core::config::BackendOption;
@@ -383,7 +384,7 @@ mod tests {
     // The installed zone is process-wide. Keep it separate from other scheduler tests.
     const CHILD: &str = "CHARLIEBOT_TEST_PROJECT_WAKE_ZONE";
     if std::env::var_os(CHILD).is_none() {
-      let status = std::process::Command::new(std::env::current_exe().unwrap())
+      let status = Command::new(std::env::current_exe().unwrap())
         .args(["project_wake_inherits_the_instance_zone", "--ignored"])
         .env(CHILD, "1")
         .status()

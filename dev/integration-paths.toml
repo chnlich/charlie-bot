@@ -79,6 +79,8 @@ paths = [
   "rust/crates/app/server/tests/support/**",
   "scripts/switch/ready-actions.sh",
   "scripts/switch/chat-check.mjs",
+  "rust/crates/features/web_reply/src/reply_post.rs",
+  "web/static/js/chat/**",
   "scripts/switch/fixtures/**",
   "scripts/live-shot.mjs",
   "dev/window-sizes.json",

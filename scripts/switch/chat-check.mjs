@@ -1,4 +1,4 @@
-// The chat action of the switch's ready checks: one message typed in the page's composer and the assistant's answer
+// The chat action of the switch's ready checks: one message typed in the page's composer and the session's web reply
 // read back from the page, in headless Chrome over the DevTools pipe.
 //
 //   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <out file>
@@ -6,10 +6,15 @@
 // The page is the one a person uses. The browser is signed in the way the user's browser is: a bearer request earns
 // the server's own login cookie, which Chrome keeps for the origin, and the access key is put in the page origin's
 // localStorage before any page script runs, so the page's own same-origin requests carry it. The check then types
-// into #msg-input, clicks #send-btn, and waits until an assistant bubble under #messages holds text. It writes
-// {"answer": "<text>"} to the out file and prints the answer's first line. A page that raises an uncaught script
-// error, shows the access-key login page, or shows no answer within the timeout fails with a reason on stderr — the
-// timeout's reason names the host's load average — and exits 1.
+// into #msg-input, clicks #send-btn, and waits in the page's default view until it shows a web reply bubble
+// (`charliebot web reply`) whose text holds HELLO, compared without case. No other row counts: not the turn's output,
+// its thinking, an error row or the sent message. It writes {"answer": "<text>"} to the out file and prints the
+// answer's first line. A page that raises an uncaught script error, shows the access-key login page, or shows no such
+// reply within the timeout fails with a reason on stderr and exits 1. The timeout's reason names the host's load
+// average, what the page held, and the output of a refused `web reply` command when the session recorded one.
+//
+// The message's request id is `switch-chat-check:<session id>`. With it, on a session whose status checks are off, the
+// server sends the turn no web follow-up prompt and leaves the reply without an unread mark.
 //
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright, then
 // `chromium`, `chromium-browser` and `google-chrome`. CHAT_CHECK_TIMEOUT_MS sets the wait for the answer, 90000 by
@@ -36,6 +41,7 @@ if (!/^[1-9][0-9]*$/.test(timeoutText)) {
   process.exit(2);
 }
 const TIMEOUT_MS = Number(timeoutText);
+const EXPECTED_WORD = 'hello';
 
 function chromeBinary() {
   const candidates = [];
@@ -110,6 +116,26 @@ class Cdp {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The output of the session's last `web reply` command that posted nothing, or '' when it recorded none.
+async function refusedReply(page) {
+  const evaluated = await page.send('Runtime.evaluate', {
+    expression: `fetch('/api/sessions/' + encodeURIComponent(${JSON.stringify(sessionId)}) + '/bootstrap')
+      .then((response) => response.json())
+      .then((body) => [...(body.messages || []), body.pending_draft]
+        .flatMap((message) => (message && message.tools) || [])
+        .filter((tool) => JSON.stringify(tool.input ?? '').includes('web reply'))
+        .map((tool) => String(tool.output ?? '').replace(/\\s+/g, ' ').trim())
+        .filter((output) => output && !/"posted": ?true/.test(output))
+        .pop() || '')`,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (evaluated.exceptionDetails) {
+    return `unread: ${evaluated.exceptionDetails.exception?.description ?? evaluated.exceptionDetails.text}`;
+  }
+  return String(evaluated.result?.value ?? '').slice(0, 300);
+}
+
 // The host's load average, which a timeout's message names, as ready-actions.sh's timeout_words prints it.
 function loadAverage() {
   try {
@@ -158,14 +184,12 @@ async function readPage(cdp, cdpSessionId) {
   const evaluated = await cdp.send('Runtime.evaluate', {
     expression: `(() => {
       const input = document.getElementById('msg-input');
-      const answers = [...document.querySelectorAll('#messages .bg-slate-700')]
-        .filter((bubble) => !bubble.closest('#streaming-msg'))
-        .filter((bubble) => bubble.getClientRects().length > 0)
-        .map((bubble) => bubble.innerText.trim())
-        .filter((text) => text.length > 0);
+      const replies = [...document.querySelectorAll('#messages [data-message-role="web_reply"] .prose-msg')]
+        .filter((body) => body.getClientRects().length > 0)
+        .map((body) => body.innerText.trim());
       return {
         hasComposer: !!input,
-        answers,
+        replies,
         url: location.href,
         // The server's login page names its key field k; the app's own page keeps a hidden auth-key-input in its
         // auth overlay, which auth-overlay's computed display tells apart.
@@ -174,7 +198,7 @@ async function readPage(cdp, cdpSessionId) {
           const el = document.getElementById('auth-overlay');
           return !!el && getComputedStyle(el).display !== 'none';
         })(),
-        messages: (document.getElementById('messages')?.innerText || '').replace(/\s+/g, ' ').slice(0, 200),
+        messages: (document.getElementById('messages')?.innerText || '').replace(/\\s+/g, ' ').slice(0, 200),
         streaming: (document.getElementById('streaming-content')?.innerText || '').trim().slice(0, 80),
       };
     })()`,
@@ -244,9 +268,7 @@ async function main() {
     const started = Date.now();
     const deadline = started + TIMEOUT_MS;
     let sent = false;
-    let viewSwitched = false;
     let lastSend = '';
-    let lastView = '';
     let lastPoll = '';
     let answer = '';
     while (Date.now() <= deadline) {
@@ -256,24 +278,6 @@ async function main() {
       }
       if (pageState.overlay) {
         throw new Error('the page shows its access-key overlay');
-      }
-      if (!viewSwitched && pageState.hasComposer) {
-        // A manager session opens in the For you view, which shows no assistant bubble; the Everything view shows
-        // every message, so the check reads the reply where a person looking for it finds it.
-        const viewResult = await page.send('Runtime.evaluate', {
-          expression: `(() => {
-            const option = document.querySelector('[data-chat-view-option="everything"]');
-            if (!option) return 'no-option';
-            option.click();
-            return 'clicked';
-          })()`,
-          returnByValue: true,
-        });
-        if (viewResult.exceptionDetails) {
-          throw new Error(`switching the view threw: ${viewResult.exceptionDetails.text}`);
-        }
-        lastView = String(viewResult.result?.value ?? '');
-        viewSwitched = lastView === 'clicked';
       }
       if (!sent && pageState.hasComposer) {
         // The page's scripts and socket open after the load event; a send before they exist is lost, so the click
@@ -285,7 +289,14 @@ async function main() {
             const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
             setter.call(input, ${JSON.stringify(message)});
             input.dispatchEvent(new Event('input', { bubbles: true }));
-            document.getElementById('send-btn').click();
+            // The send takes its request id from crypto.randomUUID during the click; this one marks the check.
+            const randomUUID = crypto.randomUUID;
+            crypto.randomUUID = () => ${JSON.stringify(`switch-chat-check:${sessionId}`)};
+            try {
+              document.getElementById('send-btn').click();
+            } finally {
+              crypto.randomUUID = randomUUID;
+            }
             return input.value === '' ? 'sent' : 'kept';
           })()`,
           returnByValue: true,
@@ -296,21 +307,24 @@ async function main() {
         lastSend = String(typedResult.result?.value ?? '');
         if (lastSend === 'sent') sent = true;
       }
-      if (sent && pageState.answers.length > 0) {
-        answer = pageState.answers[pageState.answers.length - 1];
+      const reply = pageState.replies.find((text) => text.toLowerCase().includes(EXPECTED_WORD));
+      if (sent && reply !== undefined) {
+        answer = reply;
         break;
       }
       lastPoll = JSON.stringify({
-        hasComposer: pageState.hasComposer, answers: pageState.answers.length, lastSend, view: lastView,
+        hasComposer: pageState.hasComposer, replies: pageState.replies, lastSend,
         url: pageState.url, messages: pageState.messages, streaming: pageState.streaming,
       });
       await sleep(500);
     }
     if (!answer) {
+      const refused = await refusedReply(page);
       throw new Error(
-        `the page showed no assistant answer within ${TIMEOUT_MS} ms (loadavg ${loadAverage()})`
+        `the page showed no web reply holding HELLO within ${TIMEOUT_MS} ms (loadavg ${loadAverage()})`
           + ` (${lastPoll || 'no page state'})`
-          + ` navigations=${JSON.stringify(navigations.slice(-4))}`,
+          + ` navigations=${JSON.stringify(navigations.slice(-4))}`
+          + (refused ? ` refused reply: ${refused}` : ''),
       );
     }
     if (pageErrors.length > 0) {
@@ -320,7 +334,7 @@ async function main() {
     }
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     fs.writeFileSync(outFile, JSON.stringify({ answer }));
-    console.log(`chat-check: the page shows the assistant answer: ${answer.split('\n')[0].slice(0, 80)}`);
+    console.log(`chat-check: the page shows the web reply: ${answer.split('\n')[0].slice(0, 80)}`);
   } finally {
     await browser.close();
   }

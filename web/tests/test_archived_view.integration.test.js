@@ -161,6 +161,18 @@ test('entering the archived tab renders one merged project-grouped tree with the
   assert.doesNotMatch(rows.innerHTML, /id="unread-/);
 });
 
+test('an archived group header counts the whole group, not the loaded rows', async () => {
+  const sessions = [makeArchivedSession('arch-000', {group: null}), makeArchivedSession('arch-001', {group: 'Work'})];
+  const groups = [{group: 'Work', total: 4}, {group: null, total: 14178}];
+  const {context, nav} = archivedContext([makePage(sessions, {hasMore: true, groups})]);
+
+  context.switchSidebarFilter('archived');
+  await new Promise(setImmediate);
+
+  const counts = [...nav.children[1].innerHTML.matchAll(/text-slate-400 ml-auto">([\d,]+)</g)].map((m) => m[1]);
+  assert.deepEqual(counts, ['4', '14,178']);
+});
+
 test('archived listing facts clear an old waiting item before the context ancestor paints', async () => {
   const parent = makeContextSession('parent', {
     status: 'active',

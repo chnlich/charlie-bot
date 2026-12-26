@@ -123,8 +123,8 @@ async fn restart_owner_subprocess_entry() {
     .await;
   let directory = run_directory(&harness);
   harness.wait_for_raw_cursor(&directory).await;
-  fs::write(std::env::var_os("TEST_OWNER_READY").unwrap(), directory.to_string_lossy().as_bytes())
-    .unwrap();
+  let ready = PathBuf::from(std::env::var_os("TEST_OWNER_READY").unwrap());
+  charliebot_core::fsutil::atomic_write_text(&ready, &directory.to_string_lossy()).unwrap();
   std::future::pending::<()>().await;
 }
 

@@ -4,6 +4,7 @@
 //! beside the script under test. It sleeps while it holds the lock. Killing it leaves the lock free and its record
 //! stale, which is the state a holder that died leaves.
 
+use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -53,7 +54,8 @@ impl LockHolder {
     let mut child = harness::spawn(&mut command);
     let pid = child.id();
     let deadline = Instant::now() + RECORD_WAIT;
-    while !record.is_file() {
+    // The lock creates the record before it writes the line.
+    while !fs::read_to_string(&record).is_ok_and(|text| text.ends_with('\n')) {
       assert!(Instant::now() <= deadline, "the holder wrote no record in {RECORD_WAIT:?}");
       if let Some(status) = child.try_wait().expect("check the lock holder") {
         panic!("the lock holder ended before it wrote its record: {status:?}");

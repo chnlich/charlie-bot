@@ -1440,7 +1440,8 @@ mod tests {
     let login = stub.login.clone();
     let probe =
       tokio::spawn(async move { probe_link_within(&login, Duration::from_secs(5)).await });
-    until(|| Path::new(&starts).exists()).await;
+    // The append creates the file before it writes the line.
+    until(|| fs::read_to_string(&starts).is_ok_and(|text| text.ends_with('\n'))).await;
 
     let failure = start_login_with_paths(&stub.login, stub.paths())
       .await

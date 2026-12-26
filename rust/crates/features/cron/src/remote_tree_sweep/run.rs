@@ -229,8 +229,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn a_sweep_past_its_cap_is_stopped_with_its_whole_process_group() {
-    let root =
-      checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid.new\nmv runner.pid.new runner.pid\nsleep 30\n",
+    );
     let started = Instant::now();
 
     let error = run_sweep(root.path(), root.path(), Duration::from_secs(2), Duration::from_secs(1))
@@ -255,8 +256,9 @@ mod tests {
   #[tokio::test]
   #[ignore = "integration"]
   async fn an_aborted_sweep_kills_its_process_group() {
-    let root =
-      checkout_with_runner("#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid\nsleep 30\n");
+    let root = checkout_with_runner(
+      "#!/usr/bin/env bash\nsleep 30 &\necho \"$$\" > runner.pid.new\nmv runner.pid.new runner.pid\nsleep 30\n",
+    );
     let checkout = root.path().to_path_buf();
     let sweep = tokio::spawn(async move {
       run_sweep(&checkout, &checkout, Duration::from_secs(60), Duration::from_secs(30)).await

@@ -117,7 +117,7 @@ mod tests {
     let script = dir.join(format!("{name}-login"));
     charliebot_shell_harness::write_executable(
       &script,
-      "#!/bin/sh\necho $$ > \"$0.root\"\nsleep 600\n",
+      "#!/bin/sh\necho $$ > \"$0.root.new\"\nmv \"$0.root.new\" \"$0.root\"\nsleep 600\n",
     );
     BrowserLoginConfig {
       name: name.to_string(),

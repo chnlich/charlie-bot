@@ -32,7 +32,7 @@ impl CmdGroup {
     let child_file = launch_dir.join("child-pid");
     let exit_file = launch_dir.join("exit");
     let script = format!(
-      "sleep 600 & echo $! > '{}'; sleep 600; echo 0 > '{}'",
+      "sleep 600 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; sleep 600; echo 0 > '{1}'",
       child_file.display(),
       exit_file.display()
     );

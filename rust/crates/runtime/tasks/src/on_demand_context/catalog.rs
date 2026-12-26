@@ -17,6 +17,8 @@ use serde::Deserialize;
 use super::ownership::Ownership;
 use super::triggers::{ranking_tokens, skill_triggers};
 
+pub const MODEL_TEXT: &str = "skill:writing-style/model-text";
+
 /// The repository documents that the scan reads, in the order a repository lists them.
 const REPO_DOC_NAMES: [&str; 2] = [CLAUDE_INSTRUCTIONS_FILE_NAME, AGENTS_INSTRUCTIONS_FILE_NAME];
 /// The config directories of a repository; the `skills` directory under each one holds its private skills.
@@ -166,6 +168,12 @@ pub fn scan(roots: &Roots<'_>, memory: &[MemoryEntryView]) -> anyhow::Result<Cat
   for skill in &global_skills {
     if let Some(item) = skill_item(None, skill, &mut seen)? {
       global_items.push(item);
+      for genre in genres(skill)? {
+        if let Some(mut item) = skill_item(None, &genre, &mut seen)? {
+          item.title = first_heading(&item.text).unwrap_or_else(|| genre.name.clone());
+          global_items.push(item);
+        }
+      }
     }
   }
   for (repo, skill) in &repo_skills {
@@ -276,6 +284,26 @@ fn skill_item(
     match_triggers: skill_triggers(&skill.name),
     ranking_tokens: ranking_tokens(&skill.name, &header.description),
   }))
+}
+
+fn genres(skill: &SkillDir) -> anyhow::Result<Vec<SkillDir>> {
+  let dir = skill.skill_file.with_file_name("genres");
+  let entries = match fs::read_dir(&dir) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+    Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+  };
+  let mut files = Vec::new();
+  for entry in entries {
+    let path = entry?.path();
+    if let Some(stem) = file_name(&path)?.strip_suffix(".md")
+      && path.is_file()
+    {
+      files.push(SkillDir { name: format!("{}/{stem}", skill.name), skill_file: path });
+    }
+  }
+  files.sort_by(|a, b| a.name.cmp(&b.name));
+  Ok(files)
 }
 
 /// The skill directories directly under `root` that hold a skill file. A missing root holds none.

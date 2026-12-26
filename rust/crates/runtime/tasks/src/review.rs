@@ -105,10 +105,10 @@ pub struct ReviewScope<'a> {
 /// Select a reviewer using `backends.calls.review`, or the worker session's route when that call target is unset or
 /// names `session`.
 ///
+/// A first review prefers a pool member from another model family.
 /// A second review takes another model first: a member of the review target on a model that neither the author nor a
 /// review of an earlier round used (logins and effort levels of a model are one model), which is paid by subscription,
-/// reads images and is in the healthy tier with the reservations counted. A first review, and a second review with no
-/// such member, choose as follows.
+/// reads images and is in the healthy tier with the reservations counted.
 ///
 /// Prefer a selectable backend the worker session has not used. If none is available, try the
 /// worker's backend first, then another selectable member already used by the worker session. Never select a backend
@@ -193,8 +193,7 @@ pub fn select_reviewer_backend(
   Ok(ReviewerBackendDecision::Unavailable { reason })
 }
 
-/// The second review's member on a model that no earlier run of the change used, under the terms
-/// [`select_reviewer_backend`] states. `None` for a first review and when no member qualifies. It peeks, so a pool's rotate position stays where the usual choice expects it.
+/// Prefer another family on the first review and an unused model on later rounds.
 fn other_model_reviewer(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
@@ -209,7 +208,19 @@ fn other_model_reviewer(
     .and_then(model_key);
   let Some(author_model) = author_model else { return Ok(None) };
   if earlier_review_models.is_empty() {
-    return Ok(None);
+    if !target.ids().iter().any(|id| cfg.backends.pool(id).is_some()) {
+      return Ok(None);
+    }
+    let family = review_family(author_model);
+    let mut excluded = tried_backends.to_vec();
+    excluded.extend(target.members(cfg).into_iter().filter(|member| {
+      member == worker_backend
+        || cfg
+          .get_backend_option(member)
+          .and_then(|option| model_key(&option.model))
+          .is_none_or(|model| review_family(model) == family)
+    }));
+    return target.select(selector, &excluded);
   }
   let mut used_models =
     earlier_review_models.iter().filter_map(|model| model_key(model)).collect::<HashSet<_>>();
@@ -248,6 +259,11 @@ fn other_model_reviewer(
     }
     excluded.push(choice.option.id);
   }
+}
+
+fn review_family(model: &str) -> String {
+  let name = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+  name.split(['-', '.', ':']).next().unwrap_or_default().to_string()
 }
 
 /// The selection of a reviewer at the moment, with the option ids `excluded` left out. A reviewer must read the
@@ -587,6 +603,25 @@ mod tests {
         earlier_review_models: &earlier,
       },
     )
+  }
+
+  #[test]
+  fn first_review_prefers_another_family_when_selectable() -> anyhow::Result<()> {
+    let config = "backends:
+  options:
+    - {id: a, label: A, type: fake, model: alpha-one, billing: subscription}
+    - {id: b, label: B, type: fake, model: beta-one, billing: subscription}
+    - {id: c, label: C, type: fake, model: alpha-two, billing: subscription}
+  pools:
+    - {id: p, label: P, rule: priority, members: [a, c, b]}
+  calls:
+    review: p
+";
+    let first = review_decision::<0>(config.into(), "a", &[], &[])?;
+    assert!(matches!(first, ReviewerBackendDecision::Selected((id, _, _)) if id == "b"));
+    let fallback = review_decision::<100>(config.into(), "a", &[], &[])?;
+    assert!(matches!(fallback, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
+    Ok(())
   }
 
   #[test]

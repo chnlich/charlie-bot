@@ -5,16 +5,18 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::RepoRoot;
 use charliebot_core::home::{PROMPT_BODIES_DIR_NAME, prompt_body_file_name};
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_core::text_repr::str_repr;
+use charliebot_core::{RepoRoot, git};
 use charliebot_services::turn::{DELIVERY_FULL, SCOPE_BASE, SCOPE_GOAL, SCOPE_NODE, SCOPE_SUBTREE};
+use charliebot_store::RunRecord;
 use charliebot_store::metadata::{
   SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line,
 };
 use charliebot_store::test_conditions;
+use std::time::Duration;
 
 use super::{
   HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE,
@@ -113,6 +115,16 @@ pub fn build_segments(
   kind: &str,
   inputs: &RuleInputs<'_>,
 ) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
+  build_for_run(env, meta, kind, inputs, None)
+}
+
+pub(super) fn build_for_run(
+  env: &PromptEnv<'_>,
+  meta: &SessionMetadata,
+  kind: &str,
+  inputs: &RuleInputs<'_>,
+  review_diff: Option<bool>,
+) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
   let repo = env.checkout;
   let mut segments = if MANAGER_KINDS.contains(&kind) {
     manager_rule_segments(env, meta)?
@@ -129,7 +141,7 @@ pub fn build_segments(
         None,
       ));
     }
-    worker_kind_rule_segments(env, kind, meta.task.as_ref())?
+    worker_kind_rule_segments(repo, kind, meta.task.as_ref(), review_diff)?
   } else {
     return Err(
       TaskPromptError::new(format!(
@@ -324,13 +336,36 @@ fn manager_rule_segments(
   Ok(segments)
 }
 
+pub(super) async fn review_diff(run: &RunRecord) -> Option<bool> {
+  if run.kind != RunKind::Review {
+    return None;
+  }
+  let dir = run.worktree_path.as_deref().or(run.repo_path.as_deref())?;
+  let base = crate::review_text::review_landing_target(run.base_branch.as_deref()?);
+  let branch = run.branch_name.as_deref()?;
+  let range = format!("{base}...{branch}");
+  let args = ["diff", "--name-only", "--no-renames", "-z", &range, "--"];
+  let output =
+    git::output_within(Path::new(dir), &args, None, &[], Duration::from_secs(5)).await.ok()??;
+  output
+    .status
+    .success()
+    .then(|| crate::model_text::mentions_path(&String::from_utf8_lossy(&output.stdout)))
+}
+
 /// The worker contract: the review rules, the verify contract, or the role and the task's workflow.
 fn worker_kind_rule_segments(
-  env: &PromptEnv<'_>,
+  repo: &RepoRoot,
   kind: &str,
   task: Option<&TaskSpec>,
+  review_diff: Option<bool>,
 ) -> anyhow::Result<Vec<RuleSegment>> {
-  let repo = env.checkout;
+  let spec_matches = || task.is_some_and(|task| crate::model_text::mentions_path(&task.goal));
+  let model_text = match RunKind::parse(kind) {
+    Some(RunKind::Work) => spec_matches(),
+    Some(RunKind::Review) => review_diff.unwrap_or_else(spec_matches),
+    _ => false,
+  };
   let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &WORKER_BASE_SECTIONS)?;
   let mut segments = vec![segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)])];
   if kind == RunKind::ConditionsCheck.as_str() {
@@ -342,7 +377,7 @@ fn worker_kind_rule_segments(
     let genre =
       read_prompt_source(repo, review_text::COMMITS_GENRE_FILE, "the commits-and-PRs genre")?;
     segments.push(segment(
-      review_text::review_rules_text(&genre),
+      review_text::review_rules_text(&genre, model_text),
       vec![
         base_source("rust/crates/runtime/tasks/src/review_text.rs:review_rules_text"),
         base_source(review_text::COMMITS_GENRE_FILE),
@@ -392,6 +427,13 @@ fn worker_kind_rule_segments(
       )?;
       segments.push(segment(conditions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
     }
+  }
+  if model_text {
+    let path = crate::model_text::FILE;
+    segments.push(segment(
+      read_prompt_source(repo, path, "the model-text genre")?,
+      vec![base_source(path)],
+    ));
   }
   Ok(segments)
 }
@@ -459,6 +501,61 @@ mod tests {
   use charliebot_store::metadata::TaskProfile;
 
   use super::*;
+
+  #[tokio::test]
+  async fn model_text_follows_work_specs_and_review_diffs() -> anyhow::Result<()> {
+    use crate::model_text::FILE;
+    use crate::test_support::recovery_support::synthetic_git;
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let repo = RepoRoot::new(Some(path.into_os_string()))?;
+    let rules = |kind, goal: &str, diff| {
+      let task = TaskSpec { goal: goal.into(), ..Default::default() };
+      worker_kind_rule_segments(&repo, kind, Some(&task), diff).unwrap()
+    };
+    let injected = |segments: &[RuleSegment]| {
+      segments.iter().flat_map(|s| &s.sources).any(|source| source.source_ref == FILE)
+    };
+    for path in [
+      "prompts/example.md",
+      "skills/example/SKILL.md",
+      "memory/entries/topic/x.md",
+      "AGENTS.md",
+      "sub/CLAUDE.md",
+    ] {
+      assert!(injected(&rules("work", path, None)));
+    }
+    let code = "src/main.rs";
+    let prompt = "prompts/example.md";
+    assert!(!injected(&rules("work", code, None)));
+    let dir = tempfile::tempdir()?;
+    let git = |args: &[&str]| synthetic_git(dir.path(), args);
+    git(&["init", "-b", "task"])?;
+    git(&["config", "user.name", "Test"])?;
+    git(&["config", "user.email", "test@example.org"])?;
+    git(&["commit", "--allow-empty", "-m", "base"])?;
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let mut run = crate::test_fixtures::run_record("session", "review", RunKind::Review);
+    run.worktree_path = Some(dir.path().display().to_string());
+    run.branch_name = Some("task".into());
+    run.base_branch = Some("main".into());
+    let mut reviews = Vec::new();
+    for (path, goal, expected) in [(code, prompt, false), (prompt, code, true)] {
+      let file = dir.path().join(path);
+      fs::create_dir_all(file.parent().unwrap())?;
+      fs::write(file, "example")?;
+      git(&["add", path])?;
+      git(&["commit", "-m", "change"])?;
+      let diff = review_diff(&run).await;
+      assert_eq!(diff, Some(expected));
+      let segments = rules("review", goal, diff);
+      assert_eq!(injected(&segments), expected);
+      reviews.push(segments[1].text.clone());
+    }
+    assert_ne!(reviews[0], reviews[1]);
+    assert!(injected(&rules("review", prompt, None)));
+    Ok(())
+  }
 
   fn link(session_id: &str) -> ChainLink {
     ChainLink { session_id: session_id.to_string(), subtree_ref: None }

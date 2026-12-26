@@ -39,10 +39,13 @@ on tests.\n\n\
 The Later Messages section holds each message that the worker received\n\
 after the task spec, in claim order.\n\
 When a later message changes the task spec, judge the work against the later\n\
-message.\n\
-When the task spec and a skill disagree, follow the task spec. \
-When a spec item contradicts a Coding Principle in these instructions, report the conflict with the item and the \
-principle named, and leave the branch unlanded.";
+message.\n";
+
+const SPEC_PRIORITY: &str = "When the task spec and a skill disagree, follow the task spec. ";
+
+const PRINCIPLE_PRIORITY: &str = "When a spec item contradicts a Coding Principle in these \
+instructions, report the conflict with the item and the principle named, and leave the \
+branch unlanded.";
 
 /// The one rule on what a repo review run changes. The managed rules and the numbered step 9 quote it, so both give the
 /// same rule.
@@ -164,8 +167,20 @@ pub struct ReviewCommits {
 
 /// The reviewer contract's stable rules: the managed instruction block of a review Run (`review_rules_text`).
 /// `commits_genre` is the text of `COMMITS_GENRE_FILE`.
-pub fn review_rules_text(commits_genre: &str) -> String {
-  let checklist = format!("## Review Checklist\n{CHECKLIST_INTRO}\n\n");
+pub fn review_rules_text(commits_genre: &str, model_text: bool) -> String {
+  let priority = if model_text {
+    format!(
+      "For prompt, skill and memory files, {} governs wording and overrides verbatim drafts \
+       from the task spec. Check every added or revised rule against its admission and writing \
+       criteria, including whether removing the new lines would cause a capable model to miss \
+       the requirement. For other skill conflicts, follow the task spec. ",
+      crate::model_text::FILE
+    )
+  } else {
+    SPEC_PRIORITY.to_string()
+  };
+  let checklist =
+    format!("## Review Checklist\n{CHECKLIST_INTRO}{priority}{PRINCIPLE_PRIORITY}\n\n");
   let commit_rule = format!("**Commit rule**: {COMMIT_RULE}");
   let write_rule = format!("**Write rule**: {REVIEW_WRITE_RULE}");
   let stable_rules = [
@@ -433,7 +448,7 @@ mod tests {
   fn rendered_review_prompt_never_stashes() {
     let rendered =
       review_numbered_steps("task-1", "/wt", "origin/main", commits(1, 2), Delivery::Land)
-        + &review_rules_text("genre");
+        + &review_rules_text("genre", false);
     assert!(!rendered.to_lowercase().contains("stash"));
   }
 

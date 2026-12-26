@@ -170,6 +170,9 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 - A local `--cmd` starts in the session cgroup and outlives the run.
 - Watch messages begin `[Scheduled trigger fired | <reason>]`: `completed` (every target finished and every `--cmd`
   exited 0; read a SLURM job's state in the suffix, so `FAILED 2:0` is a failed job), `watch failed`, `timeout`.
+- A monitor (a trigger or scheduled task that watches for a message, a page change or another sign) counts as installed
+  only after its check has recognized one real sign that already exists. Its first run also covers signs that arrived
+  before it started. The report that the monitor works names the example.
 
 ---
 

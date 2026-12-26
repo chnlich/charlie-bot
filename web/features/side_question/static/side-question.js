@@ -43,8 +43,9 @@
     const block = [entry.quote && quoted(entry.quote), entry.question && 'Q: ' + entry.question,
       entry.answer && 'A: ' + entry.answer].filter(Boolean).join('\n\n');
     input.value = input.value ? input.value.replace(/\n*$/, '') + '\n\n' + block : block;
-    // A pane over the whole window hides the message box.
-    if (pane && pane.aside.classList.contains('full')) close();
+    // A pane over the whole window covers the message box. It is hidden, not closed: a question in flight goes on and
+    // the typed text stays for the next "Ask aside".
+    if (pane && pane.aside.classList.contains('full')) pane.aside.hidden = true;
     autoResize(input);
     saveDraft();
     input.focus();
@@ -203,6 +204,7 @@
   globalThis.showSideQuestion = function(sessionId, quote) {
     globalThis.closeSidePane?.();
     if (!pane) build(sessionId);
+    pane.aside.hidden = false;
     if (quote) pendingQuote = quote;
     paint();
     fit();

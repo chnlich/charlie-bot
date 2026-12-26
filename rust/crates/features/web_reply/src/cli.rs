@@ -90,8 +90,8 @@ enum StatusCommand {
   ///
   /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
   /// An ownership-held Remaining list stores on its third submission, revised or not.
-  /// A Now line whose only finding is a shorthand without a gloss stores on its third submission, and the set lists
-  /// each such shorthand. A Now finding that asks the user to act, or reads as rule wording, holds at every count.
+  /// Now line findings and a linked page's opening findings each hold two submissions. The next one stores and lists
+  /// them. A refused Now claim holds at every count.
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,
@@ -262,7 +262,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   if !unread.is_empty() {
     gate_fork_assertions(host, unread)?;
     gate_optional_items(host, unread)?;
-    opening_gate::gate(host, &session_id, unread)?;
+    opening_gate::gate(host, &session_id, unread, unread_result.get("opening_held_reads"))?;
   }
   let now_check = match now_to_check {
     Some(now) => match now_rounds::check_now(host, &session_id, &now, &unread_result)? {

@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::cold_read_record::{self, CheckRecord};
 use crate::draft_rounds;
 use crate::now_rounds;
+use crate::opening_rounds;
 use crate::plan_close_rounds;
 use crate::remaining_reminder;
 use crate::reply::{self, WebReplyError};
@@ -356,6 +357,9 @@ impl ColdReadCheckBody {
         (&["item", "findings", "page", "target"], &["text", "answer"])
       }
       cold_read::DRAFT => (&["item", "page", "target"], &["text", "findings", "answer"]),
+      cold_read::OPENING => {
+        (&["text", "page", "target", cold_read::REPORT_SHA256_FIELD], &["item", "findings"])
+      }
       cold_read::PAGE => (&["text", "item", "findings", "target"], &["page", "answer"]),
       cold_read::TASK_CONDITIONS => (&["item", "page", "text"], &["target", "findings"]),
       cold_read::PLAN_CLOSE => {
@@ -503,6 +507,17 @@ async fn dispatch(
         &model.backend,
         model.findings.as_deref().expect("a validated draft check carries its findings"),
         model.answer.as_deref().expect("a validated draft check carries its answer"),
+      )
+      .await
+    }
+    cold_read::OPENING => {
+      opening_rounds::record_check(
+        features,
+        &model.session_id,
+        &Value::Object(model.item.expect("a validated opening check carries its item")),
+        &model.backend,
+        model.answer.as_deref(),
+        model.findings.as_deref().expect("a validated opening check carries its findings"),
       )
       .await
     }

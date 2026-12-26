@@ -573,6 +573,33 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: dev/check-static.sh check-rust-width "$BASE_SHA"
 
+      # The prompt-dash self-test proves on a synthetic repository that the guard fails an em-dash in added prose
+      # and passes each exemption. It needs git and node alone, so it runs before the installs.
+      - name: Prompt dash self-test
+        run: dev/check-static.sh check-prompt-dashes-self-test
+
+      # The prompt-dash guard fails a pull request whose diff adds an em-dash to prose under prompts/ or skills/,
+      # outside fenced code, HTML comments and markdown tables. The base is empty outside a pull request, so the
+      # guard runs only there.
+      - name: Prompt dashes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: dev/check-static.sh check-prompt-dashes "$BASE_SHA"
+
+      # The cold-read growth self-test proves on a synthetic repository that the guard fails a diff that nets new
+      # sections or questions into prompts/cold_read.md without the review trailer.
+      - name: Cold-read growth self-test
+        run: dev/check-static.sh check-cold-read-growth-self-test
+
+      # The cold-read growth guard fails a pull request whose diff nets new `<!-- section:` blocks or numbered
+      # questions into prompts/cold_read.md without a Cross-family-review trailer or offsetting removals.
+      - name: Cold-read growth
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: dev/check-static.sh check-cold-read-growth "$BASE_SHA"
+
       # Fails on a hardcoded backend choice in the repository's text source files, naming each file:line.
       - name: Backend check
         working-directory: rust

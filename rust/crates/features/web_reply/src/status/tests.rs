@@ -1593,6 +1593,52 @@ async fn the_unread_query_tracks_ask_check_and_linked_file_changes_without_stori
 }
 
 #[tokio::test]
+async fn the_unread_query_reports_each_links_held_opening_reads() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  let directory = tempfile::tempdir().expect("the status page directory exists");
+  let page = directory.path().join("waiting_page.html");
+  fs::write(&page, "first").expect("the status page writes");
+  let item = json!({
+    "text": "Decide the sample size",
+    "context": "The sweep costs $5 an hour. Options: 1k or 10k; 1k is recommended.",
+    "link": file_link(&page), "kind": "takeoff",
+  });
+  let text = json!({"waiting": [item]}).to_string();
+  let link = item["link"].as_str().unwrap().to_string();
+
+  let before = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
+  assert_eq!(before, json!({"unread": [item]}), "no held reads yet");
+
+  let findings = vec!["FROBNICATOR".to_string()];
+  for _ in 0..2 {
+    crate::opening_rounds::record_check(
+      &home.features,
+      &sid,
+      &item,
+      "synthetic-haiku",
+      Some("judge answer"),
+      &findings,
+    )
+    .await
+    .expect("the opening read records");
+  }
+
+  let after = unread_waiting(&home.features, &sid, &text).await.expect("the unread query answers");
+  assert_eq!(after["unread"], json!([item]));
+  assert_eq!(after["opening_held_reads"][link.as_str()], json!(2));
+  assert_eq!(after["opening_held_reads"].as_object().map(Map::len), Some(1));
+  let opens: Vec<Value> = home
+    .events(&sid)
+    .into_iter()
+    .filter(|event| event["type"] == COLD_READ_CHECK && event["name"] == cold_read::OPENING)
+    .collect();
+  assert_eq!(opens.len(), 2);
+  assert_eq!(opens[0]["link"], json!(link));
+  assert_eq!(opens[0]["findings"], json!(["FROBNICATOR"]));
+}
+
+#[tokio::test]
 async fn an_unread_query_refuses_an_item_without_context_and_records_nothing() {
   let home = Home::new();
   let sid = home.manager("session", None).await;

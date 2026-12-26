@@ -386,3 +386,45 @@ fn known_terms_and_ordinary_english_agent_terms_pass_but_the_fixed_rule_term_is_
   assert_eq!(count_named(&findings, VOCABULARY_RULE_TERM), 1);
   assert_eq!(findings[0].snippet, "Waiting on you");
 }
+
+#[test]
+fn rule_terms_and_em_dashes_in_page_prose_fail_but_code_quotes_and_urls_pass() {
+  let (_, checks) = loaded_checks("");
+  let term = "<p>这次取舍写进了说明。</p>";
+  let dash = "<p>第一步完成——继续下一步。</p>";
+  let asked = "<blockquote class=\"asked\">取舍—— 原样引用。</blockquote>";
+  let code = "<p><code>取舍——</code></p><pre>取舍——</pre>";
+  let hidden = "<style>/* 取舍—— */</style><script>取舍——</script>";
+  let url = "<p>见 https://example.invalid/x—y 的记录。</p>";
+
+  assert_eq!(count_named(&checks.check_page(term).unwrap(), VOCABULARY_RULE_TERM), 1);
+  assert_eq!(count_named(&checks.check_page(dash).unwrap(), PROSE_DASH), 1);
+  for exempt in [asked, code, hidden, url] {
+    let hits = checks.check_page(exempt).unwrap();
+    assert_eq!(count_named(&hits, VOCABULARY_RULE_TERM), 0, "{exempt}");
+    assert_eq!(count_named(&hits, PROSE_DASH), 0, "{exempt}");
+  }
+}
+
+#[test]
+fn em_dashes_in_reply_prose_fail_but_code_targets_urls_and_quotes_pass() {
+  let (home, checks) = loaded_checks("");
+  let prose = "第一步完成——继续。再—停。";
+  assert_eq!(count_named(&violations(&checks, &home, prose), PROSE_DASH), 2);
+
+  let label = "[——](https://example.invalid)";
+  assert_eq!(count_named(&violations(&checks, &home, label), PROSE_DASH), 1);
+
+  for exempt in
+    ["```\n——\n```", "`——`", "[x](https://example.invalid/a——b)", "https://example.invalid/x—y"]
+  {
+    assert_eq!(count_named(&violations(&checks, &home, exempt), PROSE_DASH), 0, "{exempt}");
+  }
+
+  // A `>` line quotes the user, so the quoted em-dash is not the reply's prose.
+  for quote in ["> quoted —— text", "  > indented — quote", ">> nested —— quote"] {
+    assert_eq!(count_named(&violations(&checks, &home, quote), PROSE_DASH), 0, "{quote}");
+  }
+  let mixed = "> quoted —— text\nplain —— prose";
+  assert_eq!(count_named(&violations(&checks, &home, mixed), PROSE_DASH), 1);
+}

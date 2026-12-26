@@ -276,7 +276,7 @@ fn status_payload_with_clicked(status: &WebStatus, clicked: &[ClickRecord]) -> V
 
 /// `status.item_sha256`: the SHA-256 that names an item as it stands, its three fields and then the bytes of the host
 /// file its link names, when that path is a file. A link to a missing path or to a directory adds no bytes.
-fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
+pub(crate) fn item_sha256(item: &WaitingItem) -> Result<String, WebReplyError> {
   let payload = json!({"text": &item.text, "context": &item.context, "link": &item.link});
   let mut bytes = json_dumps(&payload, &ITEM_DIGEST_JSON).into_bytes();
   let host_path = file_urls::host_file(item.link.as_deref()).map_err(anyhow::Error::msg)?;
@@ -583,12 +583,25 @@ pub async fn unread_waiting(
   }
   let ask_log = ask_rounds::log(features, session_id).await?;
   let unread = unread_items(items, &ask_log)?;
+  // The opening check's held reads per linked page: only the links whose count is nonzero, so the gate's cap reads
+  // a missing entry as zero.
+  let opening_held: Map<String, Value> = unread
+    .iter()
+    .filter_map(|item| {
+      let link = item.link.as_deref()?;
+      let held = ask_rounds::opening_held(&ask_log, Some(link));
+      (held > 0).then(|| (link.to_string(), json!(held)))
+    })
+    .collect();
   let turn = session_turn::current_turn(features, session_id)?;
   let settle = settle_items(items, &stored_waiting, &turn);
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
   plan_close_rounds::refuse_emptying(features, session_id, &patch, &stored_remaining)?;
   let remaining = remaining_read(&patch, &stored_remaining, &turn);
   let mut answer = json!({"unread": unread});
+  if !opening_held.is_empty() {
+    answer["opening_held_reads"] = Value::Object(opening_held);
+  }
   let stored_now = stored.as_ref().and_then(|status| status.now.as_deref());
   if let Some(Some(now)) = &patch.now
     && Some(now.as_str()) != stored_now

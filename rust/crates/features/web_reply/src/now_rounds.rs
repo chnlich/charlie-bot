@@ -1,11 +1,10 @@
 //! The Now line's round: the record of each Now read, the verdict that a replayed read gives, and the split of a read's
-//! findings into the ones that hold the set and the shorthands that it lists.
+//! findings into the ones that hold the set and the ones that it lists.
 //!
-//! The round count itself is `ask_rounds`' window: each Now read counts as one held or unheld read in it. A finding of
-//! question (1) or (4) holds the set at every count. A shorthand of question (2) holds it while fewer than
-//! `SHORTHAND_HOLD_LIMIT` held reads precede it. Once that many precede it, a read whose only finding is a shorthand
-//! stores, and the command lists each such shorthand. Question (3), the claims, is checked by `now_claim` and never
-//! holds the window.
+//! The round count itself is `ask_rounds`' window: each Now read counts as one held or unheld read in it. A read with
+//! findings holds the set while fewer than `HOLD_LIMIT` held reads precede it. Once that many precede it, the set
+//! stores and the command lists each finding. Question (3), the claims, is checked by `now_claim` and never holds the
+//! window.
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_cli_common::client;
@@ -20,14 +19,14 @@ use serde_json::{Value, json};
 use crate::ask_rounds::{NowRound, Replay};
 use crate::cli_requests::ColdReadCheck;
 use crate::cold_read_record::{self, CheckRecord};
-use crate::now_read::{self, NowAnswer, NowFinding, NowRead, NowReading, NowTest};
+use crate::now_read::{self, NowAnswer, NowFinding, NowRead, NowReading};
 use crate::reply;
 use crate::reply_shared::WebReplyError;
 use crate::route_paths::COLD_READ_CHECK_PATH;
 use crate::status_record::NOW_SHA256;
 
-/// The held Now reads that must precede a read whose only finding is a shorthand before the set stores on it.
-pub(crate) const SHORTHAND_HOLD_LIMIT: usize = 2;
+/// The held Now reads that must precede a read before the set stores on it and lists its findings.
+pub(crate) const HOLD_LIMIT: usize = 2;
 
 /// The digest of a Now text, which the Now record and the replay lookup name.
 pub(crate) fn digest_of(text: &str) -> String {
@@ -87,26 +86,24 @@ pub(crate) fn verdict_read(
   }))
 }
 
-/// Splits the findings of one Now read by the held reads that precede it: the findings that hold the set, and the
-/// shorthands that the set lists and does not hold. A shorthand is listed only when no other finding stands beside it
-/// and `SHORTHAND_HOLD_LIMIT` held reads precede it.
+/// Splits the findings of one Now read by the held reads that precede it: every finding holds the set below
+/// `HOLD_LIMIT` held reads, and at the limit the set stores and lists them all.
 pub(crate) fn split(
   findings: Vec<NowFinding>,
   held_reads: usize,
 ) -> (Vec<NowFinding>, Vec<NowFinding>) {
-  let (shorthands, refusing): (Vec<NowFinding>, Vec<NowFinding>) =
-    findings.into_iter().partition(|finding| finding.test == NowTest::Shorthand);
-  if refusing.is_empty() && held_reads >= SHORTHAND_HOLD_LIMIT {
-    return (Vec::new(), shorthands);
+  if held_reads >= HOLD_LIMIT {
+    return (Vec::new(), findings);
   }
-  (refusing.into_iter().chain(shorthands).collect(), Vec::new())
+  (findings, Vec::new())
 }
 
-/// The line that lists one shorthand the set stores without holding it.
+/// The line that lists one finding the set stores without holding it.
 pub(crate) fn listed_line(finding: &NowFinding) -> String {
   format!(
-    "Listed, not held: {} — a shorthand without a gloss, listed after {SHORTHAND_HOLD_LIMIT} held reads of the Now",
-    finding.quote
+    "Listed, not held: {} — fails the test \"{}\", listed after {HOLD_LIMIT} held reads of the Now",
+    now_read::one_line(&finding.quote),
+    finding.test.words(),
   )
 }
 
@@ -173,7 +170,7 @@ mod tests {
   use charliebot_tasks::cold_read::LightProbe;
 
   use super::*;
-  use crate::now_read::read_probe;
+  use crate::now_read::{NowTest, read_probe};
 
   /// A replay of a read that listed one shorthand.
   fn replay() -> Replay {
@@ -215,19 +212,18 @@ mod tests {
   }
 
   #[test]
-  fn a_refusing_finding_holds_the_set_at_every_count() {
-    for held in [0, SHORTHAND_HOLD_LIMIT, 5] {
-      let (holds, listed) = split(vec![finding(NowTest::UserAction, "Pick A or B.")], held);
-      assert_eq!(quotes(&holds), ["Pick A or B."], "held reads {held}");
-      assert!(listed.is_empty(), "held reads {held}");
+  fn a_finding_holds_below_the_limit_and_lists_at_it_whatever_its_test() {
+    for test in [NowTest::UserAction, NowTest::Shorthand, NowTest::RuleWording] {
+      let one = || vec![finding(test, "Pick A or B.")];
+      for held in 0..HOLD_LIMIT {
+        let (holds, listed) = split(one(), held);
+        assert_eq!(quotes(&holds), ["Pick A or B."], "{test:?} held reads {held}");
+        assert!(listed.is_empty(), "{test:?} held reads {held}");
+      }
+      let (holds, listed) = split(one(), HOLD_LIMIT);
+      assert!(holds.is_empty(), "{test:?}");
+      assert_eq!(quotes(&listed), ["Pick A or B."], "{test:?}");
     }
-  }
-
-  #[test]
-  fn a_rule_wording_finding_holds_the_set_at_every_count() {
-    let (holds, _) =
-      split(vec![finding(NowTest::RuleWording, "Reply to withdraw.")], SHORTHAND_HOLD_LIMIT);
-    assert_eq!(quotes(&holds), ["Reply to withdraw."]);
   }
 
   #[test]
@@ -235,28 +231,31 @@ mod tests {
     let shorthands =
       || vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::Shorthand, "DCL")];
 
-    for held in 0..SHORTHAND_HOLD_LIMIT {
+    for held in 0..HOLD_LIMIT {
       let (holds, listed) = split(shorthands(), held);
       assert_eq!(quotes(&holds), ["协议 25", "DCL"], "held reads {held}");
       assert!(listed.is_empty(), "held reads {held}");
     }
-    let (holds, listed) = split(shorthands(), SHORTHAND_HOLD_LIMIT);
+    let (holds, listed) = split(shorthands(), HOLD_LIMIT);
     assert!(holds.is_empty());
     assert_eq!(quotes(&listed), ["协议 25", "DCL"]);
   }
 
   #[test]
-  fn a_refusing_finding_beside_a_shorthand_refuses_at_the_limit() {
-    let findings =
-      vec![finding(NowTest::Shorthand, "协议 25"), finding(NowTest::UserAction, "Approve it.")];
-    let (holds, listed) = split(findings, SHORTHAND_HOLD_LIMIT);
+  fn every_finding_of_a_read_at_the_limit_is_listed() {
+    let findings = vec![
+      finding(NowTest::Shorthand, "协议 25"),
+      finding(NowTest::UserAction, "Approve it."),
+      finding(NowTest::RuleWording, "Reply to withdraw."),
+    ];
+    let (holds, listed) = split(findings, HOLD_LIMIT);
 
-    assert_eq!(quotes(&holds), ["Approve it.", "协议 25"]);
-    assert!(listed.is_empty());
+    assert!(holds.is_empty());
+    assert_eq!(quotes(&listed), ["协议 25", "Approve it.", "Reply to withdraw."]);
   }
 
   #[test]
-  fn a_user_action_read_holds_at_the_limit_with_a_fake_model() {
+  fn a_user_action_read_lists_at_the_limit_with_a_fake_model() {
     let answer = "(1) \"Pick A or B on the plan page.\"\n(2) \"协议 25\"\n(3) none\n(4) none";
     let fake_probe = || LightProbe {
       attempts: Vec::new(),
@@ -267,15 +266,16 @@ mod tests {
     let NowRead::Answered(answered) = verdict.expect("the fake model answers") else {
       panic!("the fake model answers")
     };
-    let (holds, listed) = split(answered.reading.findings, SHORTHAND_HOLD_LIMIT);
+    let (holds, listed) = split(answered.reading.findings, HOLD_LIMIT);
 
-    assert_eq!(quotes(&holds), ["\"Pick A or B on the plan page.\"", "\"协议 25\""]);
-    assert!(listed.is_empty());
+    assert!(holds.is_empty());
+    assert_eq!(quotes(&listed), ["\"Pick A or B on the plan page.\"", "\"协议 25\""]);
   }
 
   #[test]
-  fn a_listed_line_names_its_shorthand() {
+  fn a_listed_line_names_its_finding_and_test() {
     let line = listed_line(&finding(NowTest::Shorthand, "C1"));
     assert!(line.starts_with("Listed, not held: C1"), "{line}");
+    assert!(line.contains("a shorthand that lacks its gloss"), "{line}");
   }
 }

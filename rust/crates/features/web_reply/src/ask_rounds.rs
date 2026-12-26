@@ -6,9 +6,8 @@
 //! the record. Items are identified by their linked page, so an edited text does not restart the count, and the count
 //! covers the reads since the user's last message.
 //!
-//! The Now line shares the window. A read of the Now holds it when its findings list anything, except that a read whose
-//! only finding is a shorthand without a gloss stores once two held reads precede it (`now_rounds`). A finding that asks
-//! the user to act or reads as rule wording holds at every count. A claim refusal is not a finding, so it holds nothing
+//! The Now line shares the window. A read of the Now holds it when its findings list anything, and two held reads
+//! store the set, which then lists the findings (`now_rounds`). A claim refusal is not a finding, so it holds nothing
 //! here. Each submission counts as one read, replayed or fresh. A stored Now starts the Now count again, as a user
 //! message does, and leaves the item count as it was. A submission whose Now text the window already read replays that
 //! read's answer, so the same text gets the same verdict.
@@ -36,10 +35,11 @@ pub(crate) struct AskLog {
   window: Vec<AskRead>,
 }
 
-/// What one read judged: the Waiting on you item of a link, or the Now line.
+/// What one read judged: the Waiting on you item of a link, the opening of the page a link names, or the Now line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Subject {
   Item(Option<String>),
+  Opening(Option<String>),
   Now,
 }
 
@@ -74,6 +74,10 @@ impl AskRead {
 
   fn is_now(&self) -> bool {
     self.subject == Subject::Now
+  }
+
+  fn is_opening_of(&self, link: Option<&str>) -> bool {
+    matches!(&self.subject, Subject::Opening(own) if own.as_deref() == link)
   }
 }
 
@@ -138,6 +142,25 @@ fn log_of(events: &[CompactValue]) -> AskLog {
           replay: None,
         });
       }
+      Some(cold_read::OPENING) => {
+        let Some(digest) =
+          event.get(crate::reply_shared::ITEM_SHA256).and_then(CompactValue::as_str)
+        else {
+          continue;
+        };
+        let held = event
+          .get("findings")
+          .and_then(CompactValue::as_array)
+          .is_some_and(|findings| !findings.is_empty());
+        window.push(AskRead {
+          digest: digest.to_string(),
+          subject: Subject::Opening(
+            event.get("link").and_then(CompactValue::as_str).map(str::to_string),
+          ),
+          held,
+          replay: None,
+        });
+      }
       _ => {}
     }
   }
@@ -184,6 +207,11 @@ pub(crate) fn now_round(log: &AskLog, digest: &str) -> NowRound {
       .find(|read| read.is_now() && read.digest == digest)
       .and_then(|read| read.replay.clone()),
   }
+}
+
+/// The held opening reads of the window for the page `link` names: the count that caps the opening check's holds.
+pub(crate) fn opening_held(log: &AskLog, link: Option<&str>) -> usize {
+  log.window.iter().filter(|read| read.is_opening_of(link) && read.held).count()
 }
 
 /// The texts that explain an item's terms: its text, and its context when the item has one.
@@ -581,23 +609,32 @@ mod tests {
   }
 
   #[test]
-  fn a_user_action_or_rule_wording_finding_holds_at_every_count() {
+  fn a_user_action_or_rule_wording_finding_holds_below_the_limit_and_lists_at_it() {
     let mut events = Vec::new();
     let mut probes = 0;
-    for count in 0..4 {
+    for count in 0..2 {
       let text = format!("Plan the release, read {count}.");
       let (holds, listed) =
         submit(&mut events, &text, &answer_to(1, "\"Pick A or B on the plan page.\""), &mut probes);
       assert_eq!(quotes(&holds), ["\"Pick A or B on the plan page.\""], "submission {count}");
       assert!(listed.is_empty(), "submission {count}");
     }
-    let (holds, _) = submit(
+    let (holds, listed) = submit(
+      &mut events,
+      "Plan the release, third read.",
+      &answer_to(1, "\"Pick A or B on the plan page.\""),
+      &mut probes,
+    );
+    assert!(holds.is_empty(), "the third submission lists its finding");
+    assert_eq!(quotes(&listed), ["\"Pick A or B on the plan page.\""]);
+    let (holds, listed) = submit(
       &mut events,
       "Plan the release, rule wording.",
       &answer_to(4, "\"Reply to withdraw.\""),
       &mut probes,
     );
-    assert_eq!(quotes(&holds), ["\"Reply to withdraw.\""]);
+    assert_eq!(quotes(&holds), ["\"Reply to withdraw.\""], "the store restarted the count");
+    assert!(listed.is_empty());
   }
 
   #[test]
@@ -644,6 +681,44 @@ mod tests {
 
     assert_eq!(quotes(&holds), ["\"C1\""], "the user's message starts a new count, so C1 holds");
     assert!(listed.is_empty());
+  }
+
+  /// An opening read of the page `link` names: its findings decide whether it holds.
+  fn opening_read(digest: &str, link: &str, findings: &[&str]) -> CompactValue {
+    CompactValue::from_value(&json!({
+      "type": COLD_READ_CHECK,
+      "name": cold_read::OPENING,
+      "item_sha256": digest,
+      "link": link,
+      "findings": findings,
+    }))
+  }
+
+  #[test]
+  fn opening_reads_count_held_only_with_findings_and_per_link() {
+    let log = log_of(&[
+      opening_read("a", "file:///a.html", &["term"]),
+      opening_read("b", "file:///a.html", &[]),
+      opening_read("c", "file:///b.html", &["term"]),
+      opening_read("d", "file:///b.html", &["term"]),
+      now_read("n", &["x"], "ans"),
+    ]);
+
+    assert_eq!(opening_held(&log, Some("file:///a.html")), 1);
+    assert_eq!(opening_held(&log, Some("file:///b.html")), 2);
+    assert_eq!(opening_held(&log, None), 0);
+    assert_eq!(now_round(&log, "x").held_reads, 1, "an opening read is no Now read");
+  }
+
+  #[test]
+  fn a_user_message_restarts_the_opening_count() {
+    let log = log_of(&[
+      opening_read("a", "file:///a.html", &["term"]),
+      opening_read("b", "file:///a.html", &["term"]),
+      user(),
+    ]);
+
+    assert_eq!(opening_held(&log, Some("file:///a.html")), 0);
   }
 
   /// The 12-15 case of session 8dcbbccc: three submissions of one Now whose shorthands were quoted in its FAIL lines. The

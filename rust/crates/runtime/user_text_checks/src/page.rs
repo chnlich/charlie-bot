@@ -36,6 +36,8 @@ pub(crate) struct PageText {
   pub(crate) block: Option<usize>,
   pub(crate) anchor_href: Option<String>,
   pub(crate) in_pre: bool,
+  /// Inside a `blockquote.asked`: the requester's verbatim words, which the prose checks exempt.
+  pub(crate) asked: bool,
 }
 
 pub(crate) struct PageCode {
@@ -59,6 +61,7 @@ struct ElementState {
   in_pre: bool,
   hidden: bool,
   folded: bool,
+  asked: bool,
 }
 
 /// The value of the attribute `name`, or `None` when the element lacks it or it is a bare attribute.
@@ -74,6 +77,12 @@ fn has_attribute(attributes: &[Value], name: &str) -> bool {
   attributes.iter().any(|attribute| {
     attribute.as_array().expect("an attribute has a pair")[0].as_str() == Some(name)
   })
+}
+
+/// Whether the element's `class` list holds `name`.
+fn has_class(attributes: &[Value], name: &str) -> bool {
+  attribute_value(attributes, "class")
+    .is_some_and(|class| class.split_whitespace().any(|value| value == name))
 }
 
 pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
@@ -92,6 +101,7 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
     in_pre: false,
     hidden: false,
     folded: false,
+    asked: false,
   }];
   parse_with(html, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
@@ -141,8 +151,10 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
         "details" => parent.folded || !has_attribute(attributes, "open"),
         _ => parent.folded,
       };
+      // A `blockquote.asked` quotes the requester verbatim, so the prose checks exempt its text.
+      let asked = parent.asked || (tag == "blockquote" && has_class(attributes, "asked"));
       if event.kind == EventKind::StartTag && !VOID_TAGS.contains(&tag.as_str()) {
-        stack.push(ElementState { tag, block, anchor, code, in_pre, hidden, folded });
+        stack.push(ElementState { tag, block, anchor, code, in_pre, hidden, folded, asked });
       }
     }
     EventKind::EndTag => {
@@ -178,6 +190,7 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
           block: current.block,
           anchor_href: current.anchor.map(|anchor| page.links[anchor].href.clone()),
           in_pre: current.in_pre,
+          asked: current.asked,
         });
       }
     }

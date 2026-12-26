@@ -8,7 +8,7 @@ use charliebot_compat::file_urls;
 use fancy_regex::Regex;
 
 use crate::api::{
-  COMMIT_NAMED, LINK_RENDERABLE, RULE_DEFINED_TERMS, SESSION_LINKED, TRACKER_ID_NEARBY,
+  COMMIT_NAMED, LINK_RENDERABLE, PROSE_DASH, RULE_DEFINED_TERMS, SESSION_LINKED, TRACKER_ID_NEARBY,
   TextViolation, UserTextChecks, VOCABULARY_RULE_TERM,
 };
 use crate::links::check_page_link;
@@ -17,7 +17,8 @@ use crate::markup::{
 };
 use crate::page::PageScan;
 use crate::text::{
-  display_block, is_inside, is_url_or_path, line_blocks, line_for_span, within_linear_window,
+  display_block, em_dash_runs, is_inside, is_url_or_path, line_blocks, line_for_span,
+  within_linear_window,
 };
 
 const LINEAR_ID_PATTERN: &str = r"[A-Z]{2,}-\d+";
@@ -228,6 +229,57 @@ impl UserTextChecks {
     Ok(violations)
   }
 
+  /// The fixed rule terms that stand in the page's prose: every text run outside preformatted text and a verbatim
+  /// requester quote. Code elements land in `page.code`, so `page.text` already skips `<code>` and `<pre>`.
+  pub(crate) fn page_vocabulary_violations(
+    &self,
+    page: &PageScan,
+  ) -> anyhow::Result<Vec<TextViolation>> {
+    let mut violations = Vec::new();
+    for text in &page.text {
+      if text.in_pre || text.asked {
+        continue;
+      }
+      for &term in RULE_DEFINED_TERMS {
+        let mut cursor = 0;
+        while let Some(index) = text.text[cursor..].find(term) {
+          let start = cursor + index;
+          cursor = start + term.len();
+          violations.push(TextViolation::new(
+            VOCABULARY_RULE_TERM,
+            term.to_string(),
+            violation_block(page, text.block, &text.text),
+          ));
+        }
+      }
+    }
+    Ok(violations)
+  }
+
+  /// The em-dash runs of the page's prose, outside preformatted text, a verbatim requester quote and a URL or path.
+  pub(crate) fn page_prose_dash_violations(
+    &self,
+    page: &PageScan,
+  ) -> anyhow::Result<Vec<TextViolation>> {
+    let mut violations = Vec::new();
+    for text in &page.text {
+      if text.in_pre || text.asked {
+        continue;
+      }
+      for run in em_dash_runs(&text.text) {
+        if is_url_or_path(&text.text, &run, &[]) {
+          continue;
+        }
+        violations.push(TextViolation::new(
+          PROSE_DASH,
+          text.text[run.clone()].to_string(),
+          violation_block(page, text.block, &text.text),
+        ));
+      }
+    }
+    Ok(violations)
+  }
+
   fn session_matches(&self, text: &str) -> anyhow::Result<Vec<SessionMatch>> {
     let mut matches = Vec::new();
     for captures in SESSION_ID_RE.captures_iter(text) {
@@ -314,6 +366,41 @@ impl UserTextChecks {
           continue;
         }
         violations.push(TextViolation::new(VOCABULARY_RULE_TERM, term.to_string(), None));
+      }
+    }
+    Ok(violations)
+  }
+
+  /// The em-dash runs of the reply outside fenced and inline code, link targets, URLs and blockquote lines: a `>`
+  /// line quotes the user, so its dashes are the user's own punctuation, not the reply's prose.
+  pub(crate) fn reply_prose_dash_violations(
+    &self,
+    text: &str,
+  ) -> anyhow::Result<Vec<TextViolation>> {
+    let fenced = fenced_code_ranges(text);
+    let inline = inline_code_spans(text, &fenced);
+    let links = markdown_links(text)?;
+    let exempt: Vec<Range<usize>> = fenced
+      .iter()
+      .cloned()
+      .chain(inline.iter().map(|code| code.content.clone()))
+      .chain(links.iter().map(|link| link.target.clone()))
+      .collect();
+    let mut violations = Vec::new();
+    for (offset, line) in line_blocks(text) {
+      if line.trim_start().starts_with('>') {
+        continue;
+      }
+      for run in em_dash_runs(line) {
+        let span = offset + run.start..offset + run.end;
+        if is_inside(&exempt, &span) || is_url_or_path(line, &run, &[]) {
+          continue;
+        }
+        violations.push(TextViolation::new(
+          PROSE_DASH,
+          line[run].to_string(),
+          Some(display_block(line)),
+        ));
       }
     }
     Ok(violations)

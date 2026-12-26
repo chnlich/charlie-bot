@@ -21,8 +21,11 @@ pub const LINK_RENDERABLE: &str = "link-renderable";
 pub const COMMIT_NAMED: &str = "commit-named";
 /// The vocabulary check name: words must be the user's own or everyday words, with rule-defined agent terms kept out.
 pub const VOCABULARY_RULE_TERM: &str = "vocabulary-rule-term";
-/// The three checks, in the order each entry point reports them.
-pub const CHECK_NAMES: [&str; 3] = [TRACKER_ID_NEARBY, SESSION_LINKED, LINK_RENDERABLE];
+/// The prose-dash check name: user-facing prose keeps no em-dash.
+pub const PROSE_DASH: &str = "prose-dash";
+/// The checks a page runs, in the order the entry point reports them.
+pub const CHECK_NAMES: [&str; 5] =
+  [TRACKER_ID_NEARBY, SESSION_LINKED, LINK_RENDERABLE, VOCABULARY_RULE_TERM, PROSE_DASH];
 
 const TRACKER_FIX: &str = "move the internal id into a link target or a folded block, or write the Linear id right next to it";
 const TRACKER_PURPOSE: &str = "This lets the reader identify the work item.";
@@ -34,6 +37,8 @@ const COMMIT_FIX: &str = "name the commit by what it changes, with its hash in t
 const COMMIT_PURPOSE: &str = "This lets the reader know what changed.";
 const VOCABULARY_FIX: &str = "use everyday words instead of rule-defined agent terms";
 const VOCABULARY_PURPOSE: &str = "This keeps agent jargon out of text for the user.";
+const PROSE_DASH_FIX: &str = "replace the em-dash with a comma, a colon or a period";
+const PROSE_DASH_PURPOSE: &str = "This keeps user-facing prose in plain punctuation.";
 
 /// Rule-defined agent terms that must stay out of text for the user (Vocabulary).
 pub const RULE_DEFINED_TERMS: &[&str] = &[
@@ -114,6 +119,7 @@ impl UserTextChecks {
     violations.extend(self.reply_link_violations(text)?);
     violations.extend(self.reply_commit_violations(text)?);
     violations.extend(self.reply_vocabulary_violations(text)?);
+    violations.extend(self.reply_prose_dash_violations(text)?);
     Ok(violations)
   }
 
@@ -129,6 +135,8 @@ impl UserTextChecks {
     let mut violations = self.tracker_violations(blocks, &[])?;
     violations.extend(self.page_session_violations(&page)?);
     violations.extend(self.page_link_violations(&page)?);
+    violations.extend(self.page_vocabulary_violations(&page)?);
+    violations.extend(self.page_prose_dash_violations(&page)?);
     Ok(violations)
   }
 }
@@ -141,6 +149,7 @@ impl TextViolation {
       LINK_RENDERABLE => (LINK_FIX, LINK_PURPOSE),
       COMMIT_NAMED => (COMMIT_FIX, COMMIT_PURPOSE),
       VOCABULARY_RULE_TERM => (VOCABULARY_FIX, VOCABULARY_PURPOSE),
+      PROSE_DASH => (PROSE_DASH_FIX, PROSE_DASH_PURPOSE),
       other => unreachable!("unknown user-text check {other:?}"),
     };
     TextViolation { check, snippet, block, fix, purpose }

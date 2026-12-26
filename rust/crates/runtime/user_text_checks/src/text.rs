@@ -83,3 +83,20 @@ pub(crate) fn is_url_or_path(text: &str, span: &Range<usize>, links: &[MarkdownL
 pub(crate) fn is_inside(ranges: &[Range<usize>], span: &Range<usize>) -> bool {
   ranges.iter().any(|range| range.start <= span.start && span.end <= range.end)
 }
+
+/// The maximal runs of U+2014 em-dashes in `text`, as byte ranges; `——` is one run.
+pub(crate) fn em_dash_runs(text: &str) -> Vec<Range<usize>> {
+  let mut runs = Vec::new();
+  let mut start = None;
+  for (index, character) in text.char_indices() {
+    if character == '—' {
+      start.get_or_insert(index);
+    } else if let Some(from) = start.take() {
+      runs.push(from..index);
+    }
+  }
+  if let Some(from) = start {
+    runs.push(from..text.len());
+  }
+  runs
+}

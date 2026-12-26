@@ -41,6 +41,18 @@ impl Week {
     Week { end, ..self }
   }
 
+  /// The span of the week before that matches this to-date window: from its Monday 00:00 to the same weekday and wall
+  /// time as this window's end, both in the instance zone. An empty window has an empty span.
+  pub fn same_span_before(self) -> anyhow::Result<Week> {
+    let previous = self.previous()?;
+    if self.end == self.start {
+      return Ok(previous.to_date(None));
+    }
+    let zone = zone()?;
+    let wall = self.end.to_zoned(zone.clone()).datetime().checked_sub(Span::new().days(7))?;
+    Ok(Week { end: wall.to_zoned(zone)?.timestamp(), ..previous })
+  }
+
   /// The week before this one.
   pub fn previous(self) -> anyhow::Result<Week> {
     Week::starting(self.monday.checked_sub(Span::new().days(7))?)

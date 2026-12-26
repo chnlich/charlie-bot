@@ -28,6 +28,7 @@ use time::OffsetDateTime;
 use crate::calendar::{self, Week};
 use crate::capture::host_name;
 use crate::count::Count;
+use crate::first_screen::{self, FirstScreen};
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
 use crate::page_memo::{PageInputs, PageMemo, exception};
@@ -130,6 +131,8 @@ pub(crate) struct LedgerRead {
   pub previous_week_rows: Vec<LedgerRow>,
   pub to_date: Week,
   pub to_date_rows: Vec<LedgerRow>,
+  pub earlier_outputs: Vec<Count>,
+  pub same_span_output: Count,
   pub usd: WindowUsd,
   pub native_starts: BTreeMap<String, String>,
   pub last_capture: Option<OffsetDateTime>,
@@ -173,6 +176,8 @@ fn read_in_ledger(
     previous_week_rows: snapshot.previous_week_rows,
     to_date: snapshot.to_date,
     to_date_rows: snapshot.to_date_rows,
+    earlier_outputs: snapshot.earlier_outputs,
+    same_span_output: snapshot.same_span_output,
     usd: snapshot.usd,
     native_starts: snapshot.native_starts,
     last_capture: snapshot.last_capture,
@@ -261,6 +266,7 @@ pub(crate) fn token_usage_context(
     "tot_calls": group_thousands(Count::Int(tot.calls)),
     "week": week_context(read, &week_tot, &previous, &tot, week_merged.len(), week_top, &usd_weeks)?,
     "to_date": to_date_context(read, to_date_merged.len())?,
+    "first": first_screen_context(read, &week_tot, &previous, &to_date_merged)?,
     "elapsed_s": read.elapsed.as_secs_f64(),
   });
   Ok(json!({
@@ -276,6 +282,24 @@ pub(crate) fn token_usage_context(
     "as_of": as_of(read.last_capture)?,
     "zone": charliebot_core::instance_zone::current(),
   }))
+}
+
+/// The first screen: this week to date beside the weeks before it.
+fn first_screen_context(
+  read: &LedgerRead,
+  week_tot: &Totals,
+  previous: &Totals,
+  models: &[PageRow],
+) -> anyhow::Result<Value> {
+  let tot = Totals::of(&read.to_date_rows)?;
+  let recent = [previous.output, week_tot.output, tot.output];
+  first_screen::context(FirstScreen {
+    monday: read.to_date.monday,
+    weeks: read.earlier_outputs.iter().copied().chain(recent).collect(),
+    total: tot.total,
+    change: change(tot.output, read.same_span_output),
+    models,
+  })
 }
 
 /// The hero shows the last calendar week's figures. They are its totals in compact and exact form, its share of all

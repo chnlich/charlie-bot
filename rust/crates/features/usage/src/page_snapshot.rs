@@ -19,13 +19,14 @@ use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 
 use crate::calendar::Week;
+use crate::count::Count;
 use crate::ledger::{LedgerRow, PageSnapshot, UsageLedger, parse_capture_time};
 use crate::list_usd::{Unlisted, UsdFigure, UsdMap, WindowUsd};
 use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 
 /// The format tag of the stored value. A change to the stored fields, or to how a figure is computed from the rows,
 /// takes a new tag, so a value an earlier build stored is computed again.
-const FORMAT: &str = "1";
+const FORMAT: &str = "2";
 
 static PRICES: LazyLock<String> = LazyLock::new(|| {
   Sha256::digest(list_price::table_text().as_bytes())
@@ -234,6 +235,8 @@ struct Value {
   previous_week_rows: Vec<LedgerRow>,
   to_date: WeekValue,
   to_date_rows: Vec<LedgerRow>,
+  earlier_outputs: Vec<Count>,
+  same_span_output: Count,
   last_capture: Option<String>,
   /// The windows' figures: all time, last week, the week before it, and this week to date.
   usd: [UsdValue; 4],
@@ -327,6 +330,8 @@ fn encode(host: &str, snapshot: &PageSnapshot) -> anyhow::Result<String> {
     previous_week_rows: snapshot.previous_week_rows.clone(),
     to_date: WeekValue::of(snapshot.to_date),
     to_date_rows: snapshot.to_date_rows.clone(),
+    earlier_outputs: snapshot.earlier_outputs.clone(),
+    same_span_output: snapshot.same_span_output,
     last_capture: snapshot.last_capture.map(|moment| moment.format(&Rfc3339)).transpose()?,
     usd: [&usd.all, &usd.week, &usd.previous, &usd.to_date].map(UsdValue::of),
     rows_priced: snapshot.rows_priced,
@@ -354,6 +359,8 @@ fn decode(host: &str, text: &str) -> anyhow::Result<Stored> {
       previous_week_rows: value.previous_week_rows,
       to_date: value.to_date.week()?,
       to_date_rows: value.to_date_rows,
+      earlier_outputs: value.earlier_outputs,
+      same_span_output: value.same_span_output,
       last_capture: value.last_capture.as_deref().map(parse_capture_time).transpose()?,
       usd: WindowUsd {
         all: all.map()?,

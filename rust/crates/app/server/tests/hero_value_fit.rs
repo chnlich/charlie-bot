@@ -198,6 +198,9 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
     fs::create_dir_all(&dir).expect("the window's directory is created");
     let mut browser = Browser::launch(&chrome, &dir, width, height, touch);
     browser.open(&server.base(), "/token-usage", ACCESS_KEY);
+    // The hero cards lie in a closed section. Opening it lays them out, and the fit's resize observer then runs.
+    browser.evaluate("document.getElementById('all-figures').open = true");
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let measured = browser.evaluate(MEASURE);
     let cards = measured.as_array().expect("the page's hero cards are read as a list");
     assert_eq!(cards.len(), 5, "{window} shows {} hero cards: {measured}", cards.len());

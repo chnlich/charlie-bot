@@ -164,6 +164,8 @@ fn the_usage_and_recordings_tables_stack_within_the_window_at_the_fold_inner_scr
     let mut browser = Browser::launch(&chrome, &dir, width, height, true);
     for (name, path) in PAGES {
       browser.open(&server.base(), path, ACCESS_KEY);
+      // The usage page's tables lie in a closed section; a closed table has no layout to measure.
+      browser.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })");
       let measured = browser.evaluate(MEASURE);
       let at = format!("{name} at {width}x{height}");
       assert!(measured["rows"].as_u64() > Some(0), "{at} shows no table rows: {measured}");

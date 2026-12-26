@@ -11,6 +11,7 @@ mod capture_cache;
 mod count;
 mod entry;
 mod ext_usage;
+mod first_screen;
 mod gemini_daily_alert;
 mod initial_strip;
 pub mod ledger;

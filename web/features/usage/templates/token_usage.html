@@ -51,7 +51,41 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
   .sub { color:var(--mut); margin:0 0 16px; font-size:13.5px; max-width:82ch }
   /* The prose lists and the closing line keep the intro's 82ch measure. The page's tables and section rules
      take the wrap's full width, but a bullet drawn across all 1080 px reads past a comfortable line. */
-  .wrap > ul, .wrap > p.foot { max-width:82ch }
+  .more > ul, .more > p.foot { max-width:82ch }
+  /* The first screen: the week's headline, then the trend beside the model bars, or above them on a narrow window. */
+  .headline { margin:8px 0 16px }
+  .headline p { margin:0 }
+  .headline .lab, .headline .quiet { color:var(--mut); font-size:12.5px }
+  .headline .big { font-size:52px; line-height:1.1; font-weight:640; letter-spacing:-1.5px;
+    font-variant-numeric:tabular-nums }
+  .headline .delta { font-size:15px }
+  .headline .delta b { font-variant-numeric:tabular-nums }
+  .first { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  .first .card { padding:14px 16px }
+  .first h3 { font-size:13px; margin:0 0 10px }
+  .first h3 span { font-weight:400; color:var(--mut) }
+  .trend { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:6px; margin:0; padding:0; list-style:none }
+  .trend li { margin:0; min-width:0; text-align:center; font-size:11px; color:var(--mut); font-variant-numeric:tabular-nums }
+  /* The plot keeps a label's height above the tallest column. */
+  .trend .plotCol { height:150px; display:flex; flex-direction:column; justify-content:flex-end; align-items:center;
+    border-bottom:1px solid var(--bd) }
+  .trend .col { width:100%; max-width:34px; background:var(--series-1); border-radius:4px 4px 0 0 }
+  /* This week is not over: its column is hatched and named. */
+  .trend .partial .col { background:repeating-linear-gradient(135deg,var(--series-1) 0 3px,transparent 3px 6px);
+    border:1.5px solid var(--series-1); border-bottom:none }
+  .trend .val { line-height:18px; color:var(--tx); white-space:nowrap }
+  .trend .wk { display:block; white-space:nowrap; margin-top:3px; line-height:14px }
+  .shares { margin:0; padding:0; list-style:none }
+  .shares li { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:10px; margin:0 0 7px; font-size:12.5px }
+  .shares .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .shares .vl { color:var(--mut); font-variant-numeric:tabular-nums; white-space:nowrap }
+  .shares .track { grid-column:1/3; height:8px; background:var(--panel2); border-radius:0 4px 4px 0 }
+  .shares .bar { display:block; height:100%; background:var(--series-1); border-radius:0 4px 4px 0; min-width:2px }
+  .shares .other .bar { background:var(--mut2) }
+  .more { margin-top:18px }
+  .more > summary { cursor:pointer; color:var(--acc); font-weight:600; padding:8px 0 }
+  .more > summary:focus-visible { outline:2px solid var(--acc); outline-offset:2px }
+  .more > .sub { margin-top:8px }
   .meta { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 22px }
   .mtag { font-size:11.5px; font-family:var(--mono); background:var(--panel2);
     border:1px solid var(--bd); border-radius:6px; padding:3px 9px; color:var(--tx) }
@@ -154,6 +188,11 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
     body { padding:18px 14px 30px }
     .heroCard .val { font-size:30px }
     .hero { grid-template-columns:1fr }
+    .headline { margin:4px 0 10px }
+    .headline .big { font-size:42px }
+    .trend { gap:3px }
+    .trend .plotCol { height:104px }
+    .trend li { font-size:10.5px }
     table.data.stack thead { display:none }
     table.data.stack, table.data.stack tbody, table.data.stack tr, table.data.stack td { display:block; width:100% }
     table.data.stack tr.mrow { margin:12px 0 0; border:1px solid var(--bd); border-radius:10px 10px 0 0; background:var(--panel); padding:6px 10px 2px }
@@ -170,6 +209,10 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
     table.data.stack td:empty { display:none }
     table.data.stack tr.mrow td.mdl { white-space:normal; padding:0 0 4px }
   }
+  /* The trend and the model bars share a row only while each column can hold 8 week labels. */
+  @media (max-width:760px) {
+    .first { grid-template-columns:minmax(0,1fr) }
+  }
 </style>
 </head>
 <body>
@@ -177,8 +220,50 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
 {% include 'partials/concurrency_badge.html' %}
 <div class="wrap">
   <h1>Token usage</h1>
+  {% if not ctx.rows %}
+  <div class="card empty" id="usage-empty"><p><b>No token usage is recorded yet.</b> The usage ledger fills on the next
+  capture, and this page never captures; the figures below read zero until then.</p></div>
+  {% else %}
+  <div class="headline" id="first-headline">
+    <p class="lab">Output tokens &middot; this week to date</p>
+    <p class="big">{{ ctx.first.output }}</p>
+    <p class="delta">{% if ctx.first.change is none %}Nothing to compare: the same span of last week had no output.
+      {%- else %}<b>{{ "&#9650;"|safe if ctx.first.change >= 0 else "&#9660;"|safe }} {{ "%.1f"|format(ctx.first.change|abs) }}%</b> against the same span of last week{% endif %}</p>
+    {% if ctx.to_date.models %}<p class="quiet">{{ ctx.first.total }} total tokens &middot; {{ ctx.first.usd }} list-price equivalent</p>{% endif %}
+  </div>
+  <div class="first">
+    <section class="card" id="first-trend">
+      <h3>Weekly output <span>&middot; last 8 weeks, from Monday</span></h3>
+      <ol class="trend">
+        {% for w in ctx.first.trend %}
+        <li{% if w.partial %} class="partial"{% endif %} title="week of {{ w.week }}: {{ w.output }} output{{ ', so far' if w.partial }}">
+          <div class="plotCol"><span class="val">{{ w.output }}</span><div class="col" style="height:calc((100% - 18px) * {{ w.height }} / 100)"></div></div>
+          <span class="wk">{{ w.week }}</span><span class="wk">{{ "so far" if w.partial else "&nbsp;"|safe }}</span>
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    <section class="card" id="first-models">
+      <h3>Main models <span>&middot; share of this week&rsquo;s output</span></h3>
+      {% if ctx.first.bars %}
+      <ul class="shares">
+        {% for b in ctx.first.bars %}
+        <li{% if b.other %} class="other"{% endif %}><span class="nm" title="{{ b.model }}">{{ b.model }}</span>
+          <span class="vl">{{ b.output }} &middot; {{ "%.1f"|format(b.share) }}%</span>
+          <span class="track"><span class="bar" style="width:{{ b.share }}%"></span></span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="none">No records this week yet.</p>{% endif %}
+    </section>
+  </div>
+  {% endif %}
+
+  <details class="more" id="all-figures">
+  <summary>All figures and methodology</summary>
   <p class="sub">Last week is the calendar week in {{ zone }}, Monday 00:00 to Monday 00:00. This week to date runs from this
-  Monday 00:00 to the ledger&rsquo;s last capture. All-time figures are read from the ledger ({{ as_of }}).</p>
+  Monday 00:00 to the ledger&rsquo;s last capture. The change on the first screen compares this week&rsquo;s output to date
+  with last week from Monday 00:00 to the same weekday and wall time as that capture. Its trend holds 8 calendar weeks,
+  the last one this week to date. All-time figures are read from the ledger ({{ as_of }}).</p>
   <div class="meta">
     {% if ctx.rows %}<span class="mtag">window &middot; {{ window[0] }} &rarr; {{ window[1] }} {{ zone }}</span>{% endif %}
     <button class="mtag detBtn" type="button" aria-expanded="false" aria-controls="usage-details">Details {{ icon('disclosure', 7, 'det-chev') }}</button>
@@ -191,11 +276,6 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       {% if ctx.week.usd_previous_unlisted.rows != "0" %}{{ unlisted_detail(ctx.week.usd_previous_unlisted, "week before") }}{% endif %}
     </span>
   </div>
-
-  {% if not ctx.rows %}
-  <div class="card empty" id="usage-empty"><p><b>No token usage is recorded yet.</b> The usage ledger fills on the next
-  capture, and this page never captures; the figures below read zero until then.</p></div>
-  {% endif %}
 
   <div class="hero">
     <div class="heroCard">
@@ -367,6 +447,7 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
   </ul>
 
   <p class="foot">Read from the ledger in <b>{{ "%.2f"|format(ctx.elapsed_s) }}&thinsp;s</b> ({{ as_of }}). A capture refreshes it; this page never captures.</p>
+  </details>
 </div>
 
 <div class="tip" id="tip" role="tooltip" aria-hidden="true"></div>
@@ -656,11 +737,18 @@ const detBtn = document.querySelector('.detBtn');
 if (detBtn) openable(detBtn, document.getElementById('usage-details'));
 
 if (DATA.to_date.length > 0) weekTable('tbl_to_date', DATA.to_date);
-if (DATA.week.length > 0) {
-  bars('c_week', DATA.week);
-  weekTable('tbl_week', DATA.week);
-}
+if (DATA.week.length > 0) weekTable('tbl_week', DATA.week);
 if (DATA.rows.length > 0) allTimeTable();
+
+const more = document.getElementById('all-figures');
+// The chart's gridlines take their offsets from the laid-out bars, so it draws when the section first opens.
+if (DATA.week.length > 0) more.addEventListener('toggle', () => bars('c_week', DATA.week), {once: true});
+// A link to an anchor inside the closed section opens it.
+const anchor = location.hash && document.getElementById(location.hash.slice(1));
+if (anchor && more.contains(anchor)) {
+  more.open = true;
+  anchor.scrollIntoView();
+}
 </script>
 </body>
 </html>

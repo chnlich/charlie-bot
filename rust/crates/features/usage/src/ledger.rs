@@ -22,6 +22,10 @@ use crate::sql;
 
 const LOCK_WAIT_SECONDS: u64 = 30;
 
+/// The full weeks before the week before last that the weekly trend reads. With last week, the week before it and this
+/// week to date, the trend holds 8 calendar weeks.
+const TREND_EARLIER_WEEKS: usize = 5;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LedgerAccount {
   pub name: String,
@@ -45,6 +49,10 @@ pub struct PageSnapshot {
   pub previous_week_rows: Vec<LedgerRow>,
   pub to_date: Week,
   pub to_date_rows: Vec<LedgerRow>,
+  /// The output of each full week before `previous`'s, oldest first, for the weekly trend.
+  pub earlier_outputs: Vec<Count>,
+  /// The output of the span of `week` that matches `to_date`.
+  pub same_span_output: Count,
   pub last_capture: Option<OffsetDateTime>,
   pub(crate) usd: WindowUsd,
   /// The counted rows the list-price pass read.
@@ -579,6 +587,14 @@ impl UsageLedger {
     let as_of = last_capture.map(calendar::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
     let (usd, rows_priced) = list_usd::price_page(&self.conn, &week, &previous, &to_date)?;
+    let mut earlier = previous;
+    let mut earlier_outputs = Vec::with_capacity(TREND_EARLIER_WEEKS);
+    for _ in 0..TREND_EARLIER_WEEKS {
+      earlier = earlier.previous()?;
+      earlier_outputs.push(self.window_output(aggregate_serves, earlier)?);
+    }
+    earlier_outputs.reverse();
+    let same_span_output = self.window_output(aggregate_serves, to_date.same_span_before()?)?;
     Ok(PageSnapshot {
       rows,
       native_starts,
@@ -587,6 +603,8 @@ impl UsageLedger {
       previous_week_rows: rows_from_accs(self.week_accs(aggregate_serves, previous)?)?.0,
       to_date,
       to_date_rows: rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0,
+      earlier_outputs,
+      same_span_output,
       last_capture,
       usd,
       rows_priced,
@@ -742,6 +760,12 @@ impl UsageLedger {
       return fold_rows(self.group_rows(&sql::week_rows_sql(), params![lo, hi])?);
     }
     fold_rows(self.agg_week_rows(week)?)
+  }
+
+  /// The counted output of one window of a calendar week.
+  fn window_output(&self, aggregate_serves: bool, window: Week) -> anyhow::Result<Count> {
+    let (rows, _) = rows_from_accs(self.week_accs(aggregate_serves, window)?)?;
+    rows.iter().try_fold(Count::Int(0), |sum, row| sum.add(row.output, "window output total"))
   }
 
   /// A week from the aggregate: the days `[first UTC day, last UTC day)` of the aggregate, minus the slice of the first

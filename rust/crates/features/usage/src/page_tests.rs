@@ -257,6 +257,8 @@ fn read_of(
     previous_week_rows: Vec::new(),
     to_date: Week::containing(now).expect("the week resolves").to_date(None),
     to_date_rows: Vec::new(),
+    earlier_outputs: vec![Count::Int(0); 5],
+    same_span_output: Count::Int(0),
     native_starts: native_starts
       .iter()
       .map(|(source, start)| (source.to_string(), start.to_string()))
@@ -1478,4 +1480,114 @@ fn the_stored_snapshot_renders_the_page_a_computation_renders() {
 
   add_records(home.path(), "/logs/new.jsonl", "sig-new", &[priced("claude:new", "o3", &current)]);
   assert_eq!(build().1, SnapshotSource::Computed, "a new row drops the stored snapshot");
+}
+
+/// The first screen's context of a ledger holding one record per `(ts, model, output)`, captured at `captured` and
+/// read twice: the first read takes the table pass, the second the aggregate, and both must agree.
+fn first_screen_of(records: &[(&str, &str, i64)], captured: &str) -> Value {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let records: Vec<UsageRecord> = records
+    .iter()
+    .enumerate()
+    .map(|(index, (ts, model, output))| {
+      record(&format!("r-{index}"), CC, model, ts, *output, "acct-a")
+    })
+    .collect();
+  add_records(home.path(), "/logs/cc.jsonl", "sig-cc", &records);
+  stamp_capture(home.path(), captured);
+  let first = |_| {
+    let read = read_ledger_at(&features, at(captured)).expect("the ledger reads");
+    token_usage_context(&read, &features.hooks).expect("the context builds")["ctx"]["first"].take()
+  };
+  let [table, aggregate] = [0, 1].map(first);
+  assert_eq!(table, aggregate);
+  table
+}
+
+/// The clocks fell back on 2026-11-01, so the week of 10-26 runs 169 hours. The capture is Wednesday 10:00 PST, and the
+/// same span of the week before ends Wednesday 10:00 PDT, at 17:00Z.
+#[test]
+#[ignore = "integration"]
+fn the_first_screen_compares_the_same_wall_time_span_and_trends_8_calendar_weeks() {
+  let first = first_screen_of(
+    &[
+      ("2026-09-14T06:59:59Z", "claude-sonnet-4", 999),
+      ("2026-09-14T07:00:00Z", "claude-sonnet-4", 5),
+      ("2026-10-20T12:00:00Z", "claude-sonnet-4", 40),
+      ("2026-10-28T16:59:59Z", "claude-sonnet-4", 100),
+      ("2026-10-28T17:00:00Z", "claude-sonnet-4", 1000),
+      ("2026-11-02T07:59:59Z", "claude-sonnet-4", 7),
+      ("2026-11-02T08:00:00Z", "claude-sonnet-4", 150),
+    ],
+    "2026-11-04T18:00:00Z",
+  );
+  let trend: Vec<(&str, &str, bool)> = first["trend"]
+    .as_array()
+    .expect("the trend is a list")
+    .iter()
+    .map(|week| {
+      (
+        week["week"].as_str().expect("a week names its Monday"),
+        week["output"].as_str().expect("a week states its output"),
+        week["partial"].as_bool().expect("a week says whether it is over"),
+      )
+    })
+    .collect();
+  assert_eq!(
+    trend,
+    [
+      ("09-14", "5", false),
+      ("09-21", "0", false),
+      ("09-28", "0", false),
+      ("10-05", "0", false),
+      ("10-12", "0", false),
+      ("10-19", "40", false),
+      ("10-26", "1.11K", false),
+      ("11-02", "150", true),
+    ]
+  );
+  assert_eq!(first["change"], json!(50.0));
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_earlier_span_with_no_output_gives_no_change() {
+  // Last week's only record falls after the span the capture's wall time cuts.
+  let first = first_screen_of(
+    &[
+      ("2026-10-30T12:00:00Z", "claude-sonnet-4", 100),
+      ("2026-11-03T12:00:00Z", "claude-sonnet-4", 150),
+    ],
+    "2026-11-04T18:00:00Z",
+  );
+  assert_eq!(first["change"], Value::Null);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_first_screen_keeps_5_models_and_merges_the_rest() {
+  let ts = "2026-11-03T12:00:00Z";
+  let models = ["m-a", "m-b", "m-c", "m-d", "m-e", "m-f", "m-g"];
+  let records: Vec<(&str, &str, i64)> =
+    models.iter().zip([70, 60, 50, 40, 30, 20, 10]).map(|(model, out)| (ts, *model, out)).collect();
+  let first = first_screen_of(&records, "2026-11-04T18:00:00Z");
+  let bars: Vec<(&str, &str)> = first["bars"]
+    .as_array()
+    .expect("the bars are a list")
+    .iter()
+    .map(|bar| (bar["model"].as_str().unwrap(), bar["output"].as_str().unwrap()))
+    .collect();
+  assert_eq!(
+    bars,
+    [
+      ("m-a", "70"),
+      ("m-b", "60"),
+      ("m-c", "50"),
+      ("m-d", "40"),
+      ("m-e", "30"),
+      ("Other (2 models)", "30")
+    ]
+  );
 }

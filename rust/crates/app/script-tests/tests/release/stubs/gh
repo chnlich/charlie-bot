@@ -25,6 +25,11 @@ case "$1 $2" in
     ;;
   "repo view")
     test "$(cat "$behavior/auth")" = 1 || exit 1
+    # A non-empty repo_error file is the failure of this read while authentication holds.
+    if [ -s "$behavior/repo_error" ]; then
+      cat "$behavior/repo_error" >&2
+      exit 1
+    fi
     cat "$behavior/slug"
     ;;
   "run list")

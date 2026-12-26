@@ -211,6 +211,21 @@ fn test_preflight_refuses_without_gh_authentication() {
 
 #[test]
 #[ignore = "integration"]
+fn test_a_failed_repository_read_is_not_reported_as_missing_authentication() {
+  let world = World::new();
+  fs::write(world.bin().join("gh_behavior/repo_error"), "HTTP 502: Bad Gateway\n")
+    .expect("the repository read error");
+
+  let run = world.release(&world.on_main);
+
+  world.assert_refused_and_wrote_nothing(&run);
+  // scripts/release-follow.sh retries on this prefix.
+  assert!(run.stderr.contains("preflight refused: gh failed while reading"), "{}", run.describe());
+  assert!(run.stderr.contains("HTTP 502"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_preflight_refuses_a_commit_without_a_green_release_build_run_job_failed() {
   preflight_refuses_a_commit_without_a_green_release_build_run("release-build-failed");
 }

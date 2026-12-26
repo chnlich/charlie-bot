@@ -152,7 +152,7 @@ fn two_fixes_inside_the_gap_give_one_switch() {
   follower.says(PASSED);
   let next = world.land_green("fix(x): two", "rust/b.rs");
   follower.says("the min-gap");
-  assert!(world.calls("release").contains(&next));
+  assert!(!world.calls("release").contains(&next));
   follower.terminate();
   assert_eq!(follower.end().0, 0);
   assert_eq!(world.switches().len(), 1);
@@ -776,21 +776,18 @@ fn other_holds_add_up_across_a_planned_wait() {
   // A held lock, the min-gap, then the held lock again. The second hold gets what the first left of the budget, and
   // the planned wait between them takes none of it.
   let mut world = World::new();
-  let target = world.land_green("fix(x): one", "rust/a.rs");
-  // The newest switch log says the last switch began 3592 s ago: the 60-minute gap ends in about 8 s.
-  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3592))), STOPPED)
-    .expect("the old switch log");
+  world.land_green("fix(x): one", "rust/a.rs");
   world.set("locked", "");
   world.env.insert(BUDGET.0.to_string(), "6".to_string());
   let follower = world.start("f", &["--min-gap", "60"]);
   follower.says("host release lock");
   thread::sleep(Duration::from_secs(3));
-  fs::remove_file(world.state.join("locked")).expect("release the lock");
-  until("the install", || world.releases.join(&target).join("charliebot-server").exists());
+  // A switch log that says the last switch began 3592 s ago: the 60-minute gap ends in about 8 s.
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3592))), STOPPED)
+    .expect("the old switch log");
   follower.says("the min-gap");
-  // The switch meets the lock once the gap ends.
-  world.set("locked", "");
-  until("the switch meets the lock", || !world.switches().is_empty());
+  let before = world.calls("release").len();
+  until("the install meets the lock again", || world.calls("release").len() > before);
   let held = Instant::now();
   let (code, last) = follower.end();
   assert_eq!(code, 5, "{last}");
@@ -1013,5 +1010,96 @@ fn a_refusal_other_than_a_busy_disk_exits_3_at_once() {
   for log in [stopped, unread, foreign, other, gate_other] {
     let (code, last, switches) = stops(&[("refusal_log", &log)], &[]);
     assert_eq!((code, switches), (3, 1), "{log}: {last}");
+  }
+}
+
+#[ignore = "integration"]
+#[test]
+fn commits_landing_during_the_min_gap_give_one_install_of_the_newest() {
+  let mut world = World::new();
+  // The last switch began 3588 s ago: the 60-minute gap ends in about 12 s.
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(3588))), STOPPED)
+    .expect("the old switch log");
+  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
+  world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &["--min-gap", "60"]);
+  follower.says("the min-gap");
+  world.land_green("fix(x): two", "rust/b.rs");
+  let newest = world.land_green("fix(x): three", "rust/c.rs");
+  follower.says(&format!("target {newest} waits: the min-gap"));
+  assert!(world.calls("release").is_empty());
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.calls("release"), std::slice::from_ref(&newest));
+  assert_eq!(world.switches(), [format!("rust {newest}")]);
+}
+
+/// A preflight refusal that reports a failed gh read.
+const GH_READ_REFUSAL: &str = "release: preflight refused: gh failed while reading repository info; gh's error is printed above\n";
+
+#[ignore = "integration"]
+#[test]
+fn a_failed_checkout_fetch_is_retried_until_it_clears() {
+  let mut world = World::new();
+  let target = world.land_green("fix(x): one", "rust/a.rs");
+  // Only the fetch of the follower's clean checkout fails; every other git call reaches the real git.
+  world.sandbox.stub(
+    "git",
+    r#"if [[ "$1 $2 $3" == "-C "*/checkout-*" fetch" && -e "$STATE/fetch_down" ]]; then
+  echo "fatal: unable to access origin: Network is unreachable" >&2
+  exit 128
+fi
+PATH=${PATH#*:} exec git "$@"
+"#,
+  );
+  world.set("fetch_down", "");
+  let follower = world.start("f", &[]);
+  follower.says("cannot build a clean checkout");
+  assert!(world.calls("release").is_empty());
+  fs::remove_file(world.state.join("fetch_down")).expect("restore the network");
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches(), [format!("rust {target}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_transient_release_failure_is_retried_until_it_clears() {
+  let download_log = "download.log";
+  for (rc, said) in [("2", GH_READ_REFUSAL), ("1", "release: stage download failed: ")] {
+    let mut world = World::new();
+    let target = world.land_green("fix(x): one", "rust/a.rs");
+    world.set(download_log, "HTTP 502: Bad Gateway\n");
+    let said = if rc == "1" {
+      format!("{said}{}\n", world.state.join(download_log).display())
+    } else {
+      said.to_string()
+    };
+    world.set("release_rc", rc);
+    world.set("release_said", &said);
+    let follower = world.start("f", &[]);
+    follower.says(&format!("waits: release.sh exited {rc}"));
+    fs::remove_file(world.state.join("release_rc")).expect("the failure clears");
+    follower.says(PASSED);
+    follower.terminate();
+    assert_eq!(follower.end().0, 0);
+    assert_eq!(world.switches(), [format!("rust {target}")]);
+  }
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_persistent_release_failure_exits_5_and_a_permanent_refusal_exits_3() {
+  let (code, last, _) = stops(&[("release_rc", "2"), ("release_said", GH_READ_REFUSAL)], &[BUDGET]);
+  assert_eq!(code, 5, "{last}");
+  for refusal in [
+    "release: preflight refused: gh is not authenticated\n",
+    "release: preflight refused: required check rust-test concluded failure\n",
+    "release.sh: refused: the server did not answer the /runs request (curl exit 28)\n",
+  ] {
+    let (code, last, _) = stops(&[("release_rc", "2"), ("release_said", refusal)], &[]);
+    assert_eq!(code, 3, "{refusal}: {last}");
   }
 }

@@ -39,11 +39,14 @@
 #     more `talk_relay_opened` than `talk_relay_closed` events (scripts/switch/talk-open.sh). A server that logs
 #     neither cannot show one;
 #   - it is 11:10Z to 11:50Z;
-#   - the 5-minute render-error window of the previous switch is still open: the next target is already chosen
-#     and installed; only its switch waits;
+#   - the 5-minute render-error window of the previous switch is still open and the min-gap holds nothing: the next
+#     target is already chosen and installed; only its switch waits;
 #   - the filesystem of the releases directory has under DISK_MIN_GIB (12) GiB free: before an install and before
 #     a switch;
-#   - the min-gap since the newest switch has not passed.
+#   - the min-gap since the newest switch has not passed: nothing installs until it has, so the commits that land
+#     during it give one install, of the newest target;
+#   - an install failed for a reason that may clear: the host release lock is held, the clean checkout cannot be
+#     built, release.sh refused because a gh read or its git fetch failed, or its download stage hit a network error.
 # The switch preflight owns improve-loop takeover. Before a switch the follower notes the running improve loops
 # and reads each one after it: a loop `interrupted` by the restart, or `running` under a process other than the
 # new server's, is a failed check. No hold guards the daily backup: a restart during its run is made up at the
@@ -64,7 +67,7 @@
 # Waits come in three kinds. Planned waits — the min-gap, the daily window and the render window — count toward
 # no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
 # one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — reads that
-# keep failing, the host release lock, free disk space, installs each overtaken by a newer target before their
+# keep failing, the host release lock, free disk space, install failures that may clear, installs each overtaken by a newer target before their
 # switch — exits 5 after WAIT_S (30 min) of such waiting in one stretch; a switch, or no target, ends the stretch.
 #
 # Follower git and gh reads have 60 s to finish and 5 s to terminate. Persistent read failures exit 5 after
@@ -73,7 +76,7 @@
 #
 # Stop conditions and their sources:
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
-#     3 (the two refusals above excepted), a caller refusal, a failed checkout or install, or a commit in
+#     3 (the two refusals and the install failures that may clear, above, excepted), a caller refusal, or a commit in
 #     live..target with a message line that starts `Rollback-step: ` (the refusal names the commit and the required
 #     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
@@ -466,13 +469,15 @@ gap_remaining() {
 make_checkout() {
   local dir="$WORK/checkout-$1"
   [ -d "$dir" ] && { echo "$dir"; return 0; }
+  # A failure leaves no directory: the next call would take a partial one for a whole checkout.
   git clone --quiet --no-checkout "$RUNTIME" "$dir" \
     && git -C "$dir" remote set-url origin "$ORIGIN_URL" \
     && git -C "$dir" config remote.origin.fetch '+refs/heads/main:refs/remotes/origin/followed-main' \
     && git -C "$dir" fetch --quiet origin \
     && git -C "$dir" update-ref refs/remotes/origin/main "$1" \
     && git -C "$dir" checkout --quiet --detach "$1" \
-    && echo "$dir"
+    && echo "$dir" \
+    || { rm -rf -- "$dir"; return 1; }
 }
 
 # in_checkout DIR TIMEOUT_S SCRIPT ARGS...: runs the checkout's script.
@@ -484,18 +489,39 @@ in_checkout() {
 
 lock_held() { grep -q 'host release lock .* is held' "$1"; }
 
-# install_release TARGET: 0 installed, 1 the host release lock is held.
+# transient_release_failure RC OUTFILE: whether a failed release.sh may pass on a later try. Exit 2 is a preflight
+# refusal, which may pass when it reports a failed gh read or git fetch. Exit 1 may pass when the download stage failed
+# and its log names a network error. Every other refusal and failure stays.
+transient_release_failure() {
+  local log
+  case $1 in
+    2)
+      grep -qE '^release: preflight refused: (gh failed while reading|gh could not read|gh or git could not read|git fetch origin failed)' "$2" ;;
+    1)
+      log=$(sed -n 's/^release: stage download failed: //p' "$2")
+      [ -n "$log" ] && grep -qiE 'network is unreachable|could not resolve host|error connecting to|connection (reset|refused|closed)|timed out|timeout|HTTP 50[234]' "$log" ;;
+    *) return 1 ;;
+  esac
+}
+
+# install_release TARGET: 0 installed, 1 a failure that may clear, named in INSTALL_WAIT.
 install_release() {
   local dir out="$WORK/release.out" rc=0
-  dir=$(make_checkout "$1") || finish 3 "cannot build a clean checkout of $1"
+  dir=$(make_checkout "$1") || { INSTALL_WAIT="cannot build a clean checkout of $1"; return 1; }
   # A pass can be long: a follower told to stop, or whose first process is gone, starts nothing more.
   exit_on_term
   say "installing release $1"
   in_checkout "$dir" "$RELEASE_TIMEOUT_S" scripts/release.sh "$1" > "$out" 2>&1 || rc=$?
   cat "$out" >> "$FOLLOW_LOG"
   [ "$rc" != 0 ] || return 0
-  lock_held "$out" && return 1
-  finish 3 "release.sh of $1 exited $rc: $(one_line "$out")"
+  if lock_held "$out"; then
+    INSTALL_WAIT="the host release lock is held"
+  elif transient_release_failure "$rc" "$out"; then
+    INSTALL_WAIT="release.sh exited $rc: $(one_line "$out")"
+  else
+    finish 3 "release.sh of $1 exited $rc: $(one_line "$out")"
+  fi
+  return 1
 }
 
 # host_refusal: prints what refused when the switch log shows a refusal that waiting cures, made before any stop: an
@@ -843,18 +869,17 @@ while :; do
     planned_wait "target $TARGET waits: the daily window"
     continue
   fi
-  if installed "$TARGET"; then
-    planned="" gap=$(gap_remaining)
-    if [ -n "$POST_TARGET" ]; then
-      planned="the render-error window of $POST_TARGET" gap=$POLL_S
-    elif (( gap > 0 )); then
-      planned="the min-gap"
-    fi
-    if [ -n "$planned" ]; then
-      server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
-      planned_wait "target $TARGET waits: $planned" "$gap"
-      continue
-    fi
+  # The min-gap also holds the install: a release installed now would be overtaken before the gap ends.
+  planned="" gap=$(gap_remaining)
+  if (( gap > 0 )); then
+    planned="the min-gap"
+  elif [ -n "$POST_TARGET" ] && installed "$TARGET"; then
+    planned="the render-error window of $POST_TARGET" gap=$POLL_S
+  fi
+  if [ -n "$planned" ]; then
+    server_answers || finish 4 "no server answered before the switch to $TARGET; live $(live_sha)"
+    planned_wait "target $TARGET waits: $planned" "$gap"
+    continue
   fi
   holds=$(host_holds | paste -sd';' -)
   if [ -n "$holds" ]; then
@@ -885,7 +910,7 @@ while :; do
     if install_release "$TARGET"; then
       PENDING=$TARGET PENDING_MS=$(($(now_ms) - began))
     else
-      other_wait "target $TARGET waits: the host release lock is held"
+      other_wait "target $TARGET waits: $INSTALL_WAIT"
     fi
     continue
   fi

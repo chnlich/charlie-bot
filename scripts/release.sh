@@ -12,8 +12,8 @@
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
 #      release directory already exists as a whole release (a directory the prune reduced to its text files is
-#      replaced instead), the user manager does not answer, gh is not authenticated for this repository,
-#      gh fails while it reads the CI runs or the check runs, the commit's ci.yml run (push or manual) concluded
+#      replaced instead), the user manager does not answer, gh is not authenticated,
+#      gh fails while it reads the repository info, the CI runs or the check runs, the commit's ci.yml run (push or manual) concluded
 #      other than success or none completed inside the wait, a required check (dev/required-checks.txt at the commit)
 #      concluded other than success or has no run (the refusal names the check and its run URL, or the commit's checks
 #      page),
@@ -183,8 +183,8 @@ trap 'exit 143' TERM
 
 command -v gh > /dev/null 2>&1 || refuse "gh is not on PATH"
 gh auth status > /dev/null 2>&1 || refuse "gh is not authenticated"
-REPO_SLUG="$(cd "$REPO_ROOT" && gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null)" \
-  || refuse "gh is not authenticated for this repository"
+REPO_SLUG="$(cd "$REPO_ROOT" && gh repo view --json nameWithOwner --jq .nameWithOwner)" \
+  || refuse "gh failed while reading repository info; gh's error is printed above"
 
 git -C "$REPO_ROOT" remote get-url origin > /dev/null 2>&1 \
   || refuse "origin remote is not configured in $REPO_ROOT"

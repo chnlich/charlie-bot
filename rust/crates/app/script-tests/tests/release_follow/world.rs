@@ -34,7 +34,7 @@ echo "token ${CHARLIEBOT_RUN_TOKEN:-none}" >> "$STATE/calls"
 [ ! -e "$STATE/locked" ] || { echo "host release lock /test is held"; exit 1; }
 sleep "$(cat "$STATE/release_sleep" 2> /dev/null || echo 0)"
 rc=$(cat "$STATE/release_rc" 2> /dev/null || echo 0)
-[ "$rc" = 0 ] || { echo "release refused"; exit "$rc"; }
+[ "$rc" = 0 ] || { cat "$STATE/release_said" 2> /dev/null || echo "release refused"; exit "$rc"; }
 mkdir -p "$CHARLIEBOT_RELEASES_DIR/$1"
 cp "$STATE/helper" "$CHARLIEBOT_RELEASES_DIR/$1/charliebot"
 touch "$CHARLIEBOT_RELEASES_DIR/$1/charliebot-server"

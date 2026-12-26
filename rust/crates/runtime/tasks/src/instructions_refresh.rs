@@ -9,6 +9,7 @@ use std::sync::Arc;
 use charliebot_agents::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::fsutil;
+#[cfg(test)]
 use charliebot_core::run_kind::RunKind;
 use charliebot_services::backend::LaunchArgs;
 use charliebot_services::hooks::FeatureContext;
@@ -38,7 +39,7 @@ pub async fn refresh_manager_instructions(
     Arc::clone(&features.hooks),
     Arc::clone(&features.services.repo_root),
     &meta,
-    RunKind::ManagerTurn.as_str(),
+    &run,
     &option,
   )
   .await?;

@@ -2,8 +2,8 @@
 //! most [`SINGLE_ITEM_INLINE_BYTES`]. Otherwise it gets an outline with its path, shortened to the room that is left, or
 //! else a one-line path pointer. A memory entry that does not fit is named by a topic pointer. Every section counts
 //! against [`TURN_BLOCK_BYTES`] together with the header and the trailing marker line that records each source's form,
-//! so the block as returned never exceeds that cap. The order is the repository documents, then the memory entries by
-//! topic, then the skills with the repository-private ones first.
+//! so the block as returned never exceeds that cap. The model-text genre comes first, followed by
+//! repository documents, memory entries by topic, repository skills and global skills.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -37,11 +37,13 @@ pub struct Rendered {
 /// Render the due items, which the caller gives in catalog order. `words` are the words of the turn's signals, which
 /// rank a topic's entries by their overlap with the signals.
 pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Rendered> {
+  let mut out = Output::default();
   let mut docs = Vec::new();
   let mut memory: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
   let mut skills = Vec::new();
   for item in items {
     match item.kind {
+      Kind::GlobalSkill if item.key == super::catalog::MODEL_TEXT => out.document(item)?,
       Kind::RepoDoc => docs.push(*item),
       Kind::Memory => {
         memory.entry(item.topic.as_deref().unwrap_or_default()).or_default().push(*item)
@@ -49,7 +51,6 @@ pub fn render(items: &[&Item], words: &HashSet<String>) -> anyhow::Result<Render
       Kind::RepoSkill | Kind::GlobalSkill => skills.push(*item),
     }
   }
-  let mut out = Output::default();
   for item in docs {
     out.document(item)?;
   }

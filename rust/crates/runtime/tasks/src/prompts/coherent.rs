@@ -27,6 +27,7 @@ pub struct CoherentSnapshot {
 }
 
 struct LaunchPromptEnv {
+  review_diff: Option<bool>,
   cfg: Arc<CharlieBotConfig>,
   registry: Arc<RuntimeHooks>,
   checkout: Arc<RepoRoot>,
@@ -204,11 +205,13 @@ pub async fn assemble_coherent_snapshot_for_launch(
   registry: Arc<RuntimeHooks>,
   checkout: Arc<RepoRoot>,
   meta: &SessionMetadata,
-  kind: &str,
+  run: &charliebot_store::RunRecord,
   option: &BackendOption,
 ) -> anyhow::Result<CoherentSnapshot> {
   let (overlay, declared) = resolve_launch_overlay(option);
-  let env = LaunchPromptEnv { cfg, registry, checkout };
+  let kind = run.kind.as_str();
+  let review_diff = super::sources::review_diff(run).await;
+  let env = LaunchPromptEnv { cfg, registry, checkout, review_diff };
   for _ in 0..COHERENCE_PASSES {
     let (view, fresh) = capture_under_control_lock(store, &env.registry, &meta.id).await?;
     let (built, overlay_error) =
@@ -246,6 +249,7 @@ async fn build_segments_off_thread(
   overlay: Option<&str>,
   view: CapturedView,
 ) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
+  let review_diff = env.review_diff;
   let cfg = Arc::clone(&env.cfg);
   let registry = Arc::clone(&env.registry);
   let checkout = Arc::clone(&env.checkout);
@@ -253,7 +257,13 @@ async fn build_segments_off_thread(
   let overlay = overlay.map(str::to_string);
   tokio::task::spawn_blocking(move || {
     let env = PromptEnv { cfg: &cfg, registry: &registry, checkout: &checkout };
-    build_segments(&env, &meta, &kind, &view_inputs(&view, overlay.as_deref()))
+    super::sources::build_for_run(
+      &env,
+      &meta,
+      &kind,
+      &view_inputs(&view, overlay.as_deref()),
+      review_diff,
+    )
   })
   .await
   .map_err(anyhow::Error::new)

@@ -1046,3 +1046,38 @@ fn a_full_delivery_outranks_a_pointer_for_the_same_source() {
   record(&mut forms, DOC.to_string(), Form::Pointer);
   assert_eq!(forms.get(DOC), Some(&Form::Full));
 }
+
+#[test]
+fn writing_genres_are_delivered_and_recorded_independently() {
+  let tree = Tree::new();
+  let style = tree.checkout.join("skills/writing-style");
+  write(&style.join("SKILL.md"), "# Genres");
+  let path = tree.checkout.join(crate::model_text::FILE);
+  write(&path, "# Model");
+  write(&style.join("genres/explaining.md"), "# Explanation");
+  let catalog = tree.catalog(&[]);
+  let read = read_indices(&catalog, &[ToolRead::Skill("writing-style".into())]);
+  let mut recorded = Recorded { read, ..Default::default() };
+  for signal in [
+    "edit prompts/example.md",
+    "skills/example/SKILL.md",
+    "revise rules",
+    "AGENTS.md",
+    "memory/entries/topic/test.md",
+  ] {
+    let due = due_items(&catalog, signal, &recorded);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].key, catalog::MODEL_TEXT);
+  }
+  assert!(due_items(&catalog, "edit src/main.rs", &recorded).is_empty());
+  let signal = "edit prompts/example.md";
+  let due = due_items(&catalog, signal, &recorded);
+  let block = render::render(&due, &matcher::words_of(signal)).unwrap();
+  recorded.forms = state::markers_in(&block.marker).into_iter().collect();
+  assert!(due_items(&catalog, signal, &recorded).is_empty());
+  recorded.forms.clear();
+  recorded.read = read_indices(&catalog, &[ToolRead::File(path.canonicalize().unwrap())]);
+  assert!(due_items(&catalog, signal, &recorded).is_empty());
+  let due = due_items(&catalog, "write HTML", &recorded);
+  assert_eq!(due[0].key, "skill:writing-style/explaining");
+}

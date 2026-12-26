@@ -1,6 +1,6 @@
 //! The exact word-boundary matcher. A signal text names a source when one of the source's match triggers is a whole word
 //! of the text, or when a topic, a repository or a skill name is. The tables come from the catalog, so the matcher holds
-//! no list of repositories, clusters, tools or skills.
+//! no list of repositories or clusters. Writing genres also match the kind of text being written.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -37,6 +37,14 @@ pub fn remove_operator_name(catalog: &mut Catalog, operator_name: Option<&str>) 
 /// match trigger when its repository matches.
 pub fn matched_indices(catalog: &Catalog, signals: &str) -> Vec<usize> {
   let words = words_of(signals);
+  let has = |terms: &[&str]| terms.iter().any(|word| words.contains(*word));
+  let writing =
+    has(&["edit", "editing", "write", "writing", "update", "revise", "rewrite", "add", "create"]);
+  let model_text = has(&["model-text"])
+    || crate::model_text::mentions_path(signals)
+    || (writing && has(&["prompt", "prompts", "skill", "skills", "rule", "rules"]));
+  let explaining = (writing && has(&["html", "explanation", "explainer"]))
+    || (has(&["explain", "explanation"]) && has(&["user", "user-facing"]));
   let self_hinted = signals.to_ascii_lowercase().contains(SELF_REPO_PATH_HINT);
   let repos: BTreeSet<&str> = catalog
     .repos
@@ -52,7 +60,17 @@ pub fn matched_indices(catalog: &Catalog, signals: &str) -> Vec<usize> {
     .items
     .iter()
     .enumerate()
-    .filter(|(_, item)| is_matched(item, &words, &repos, &topics))
+    .filter(|(_, item)| {
+      is_matched(item, &words, &repos, &topics)
+        || (item.kind == Kind::GlobalSkill
+          && match item.key.as_str() {
+            super::catalog::MODEL_TEXT => model_text,
+            "skill:writing-style/explaining" if explaining => true,
+            _ => item.skill.as_deref().and_then(|name| name.split_once('/')).is_some_and(
+              |(skill, genre)| signals.contains(&format!("{skill}/genres/{genre}.md")),
+            ),
+          })
+    })
     .map(|(index, _)| index)
     .collect()
 }

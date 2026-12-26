@@ -23,14 +23,16 @@ use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 use serde_json::{Map, Value, json};
 use tempfile::{Builder, TempDir};
+use tungstenite::Message;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::protocol::WebSocket;
-use tungstenite::{Message, client};
 
 use crate::renderer_owner::{self, RENDERER_TEMP_PREFIX};
 
+mod devtools_socket;
 mod process_scan;
 
+use devtools_socket::{connect_devtools, retry_interrupted};
 use process_scan::{
   ProcessRead, ProcessRecord, ProcessScan, exe_name_needed, read_process_record, read_process_scan,
 };
@@ -292,23 +294,15 @@ impl WarmRenderer {
     };
 
     let address = format!("127.0.0.1:{port}");
-    let stream = match TcpStream::connect(address.as_str()) {
-      Ok(stream) => stream,
-      Err(error) => return Err(self.launch_failure(error.to_string())?),
-    };
-    stream
-      .set_read_timeout(Some(HEADLESS_LAUNCH_TIMEOUT))
-      .map_err(|error| RenderFailure::Other(error.to_string()))?;
-    stream
-      .set_write_timeout(Some(HEADLESS_LAUNCH_TIMEOUT))
-      .map_err(|error| RenderFailure::Other(error.to_string()))?;
     let url = format!("ws://{address}{path}");
     let request = url
       .as_str()
       .into_client_request()
       .map_err(|error| RenderFailure::Other(error.to_string()))?;
-    self.socket = match client(request, stream) {
-      Ok((socket, _response)) => Some(socket),
+    let deadline = self.deadline.expect("the launch set its deadline");
+    let socket = connect_devtools(&address, &request, deadline, HEADLESS_LAUNCH_TIMEOUT);
+    self.socket = match socket {
+      Ok(socket) => Some(socket),
       Err(error) => return Err(self.launch_failure(error.to_string())?),
     };
     let target = self.command(
@@ -356,6 +350,7 @@ impl WarmRenderer {
     }
     let encoded = serde_json::to_string(&Value::Object(message))
       .map_err(|error| RenderFailure::Other(error.to_string()))?;
+    let deadline = self.deadline.ok_or(RenderFailure::Timeout)?;
     let socket = self
       .socket
       .as_mut()
@@ -366,7 +361,7 @@ impl WarmRenderer {
       Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
       result => result.map_err(|error| RenderFailure::Other(error.to_string()))?,
     }
-    retry_interrupted(|| socket.flush())
+    retry_interrupted(deadline, |_| socket.flush())
       .map_err(|error| RenderFailure::Other(error.to_string()))?;
     loop {
       let reply = self.next_message()?;
@@ -397,28 +392,19 @@ impl WarmRenderer {
 
   fn next_message(&mut self) -> Result<Value, RenderFailure> {
     loop {
-      let remaining = self
+      let deadline = self
         .deadline
-        .and_then(|deadline| deadline.checked_duration_since(Instant::now()))
-        .filter(|duration| !duration.is_zero())
+        .filter(|deadline| Instant::now() < *deadline)
         .ok_or(RenderFailure::Timeout)?;
       let socket = self
         .socket
         .as_mut()
         .ok_or_else(|| RenderFailure::Other("headless renderer websocket is closed".to_owned()))?;
-      socket
-        .get_mut()
-        .set_read_timeout(Some(remaining))
-        .map_err(|error| RenderFailure::Other(error.to_string()))?;
-      let message = match socket.read() {
-        Ok(message) => message,
-        // A signal that a handler took ends a timed read with EINTR, and the read did not fail: it runs again with the
-        // time that is left.
-        Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {
-          continue;
-        }
-        Err(error) => return Err(read_failure(error)),
-      };
+      let message = retry_interrupted(deadline, |remaining| {
+        socket.get_mut().set_read_timeout(Some(remaining))?;
+        socket.read()
+      })
+      .map_err(read_failure)?;
       match message {
         Message::Text(text) => {
           return serde_json::from_str(&text)
@@ -867,11 +853,15 @@ fn is_load_event(value: &Value) -> bool {
   value.get("method").and_then(Value::as_str) == Some("Page.loadEventFired")
 }
 
-/// The render failure of a socket read that returned no message: a timed-out read is a timeout.
+/// The render failure of a socket read that returned no message: a timed-out read is a timeout, and so is a read that
+/// signals interrupted until the deadline.
 fn read_failure(error: tungstenite::Error) -> RenderFailure {
   match &error {
     tungstenite::Error::Io(io_error)
-      if matches!(io_error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+      if matches!(
+        io_error.kind(),
+        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+      ) =>
     {
       RenderFailure::Timeout
     }
@@ -887,19 +877,6 @@ fn read_failure(error: tungstenite::Error) -> RenderFailure {
     | tungstenite::Error::Url(_)
     | tungstenite::Error::Http(_)
     | tungstenite::Error::HttpFormat(_) => RenderFailure::Other(error.to_string()),
-  }
-}
-
-/// Runs a socket step again while a signal interrupts it. A timed socket call fails with EINTR when a signal that a
-/// handler took arrives, even under SA_RESTART, so the interrupted step did not fail.
-fn retry_interrupted<T>(
-  mut step: impl FnMut() -> tungstenite::Result<T>,
-) -> tungstenite::Result<T> {
-  loop {
-    match step() {
-      Err(tungstenite::Error::Io(io_error)) if io_error.kind() == ErrorKind::Interrupted => {}
-      result => return result,
-    }
   }
 }
 
@@ -938,7 +915,7 @@ mod tests {
 
   /// A fake Chrome that records each launch in `launches_path`, writes the DevTools port into the profile it is given,
   /// and runs until it is killed.
-  fn chrome_stub(directory: &Path, port: u16, launches_path: &Path) -> PathBuf {
+  pub(super) fn chrome_stub(directory: &Path, port: u16, launches_path: &Path) -> PathBuf {
     chrome_program(
       directory,
       json!([
@@ -971,7 +948,7 @@ mod tests {
     program
   }
 
-  fn cdp_server(listener: TcpListener, count: usize, height: &str) -> JoinHandle<()> {
+  pub(super) fn cdp_server(listener: TcpListener, count: usize, height: &str) -> JoinHandle<()> {
     let height = height.to_owned();
     thread::spawn(move || {
       for _ in 0..count {

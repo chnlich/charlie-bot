@@ -239,6 +239,14 @@ function answerChatRequest(req, res, store) {
     res.end(JSON.stringify(store.planRegistry));
     return true;
   }
+  // The newest events, which the page reads before it puts an unsent text back (chat/input.js dropTakenSends). An older
+  // page is the suite's own to answer.
+  if (url.pathname === `/api/sessions/${encodeURIComponent(store.sessionId)}/events`
+      && url.searchParams.get('before') === String(Number.MAX_SAFE_INTEGER)) {
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({messages: store.messages, has_more: false, next_before: 0}));
+    return true;
+  }
   const file = staticFile(url.pathname);
   if (!file) return false;
   const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';

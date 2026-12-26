@@ -213,7 +213,8 @@ test('a body over 64 KiB posts while the page is open, and leaves no record once
       await until(() => posted.length === 1, 'the large POST to reach the server');
       assert.ok(Buffer.byteLength(posted[0]) > 65536, 'the body is over the keepalive budget');
       assert.ok(posted[0].includes(text), 'the message carries the whole comment');
-      assert.equal(await storedSends(base), null, 'an answered post leaves no record');
+      // The server holds the message before the page has its answer, and the page removes the record at the answer.
+      await until(async () => await storedSends(base) === null, 'the answered post to leave the store');
     } finally {
       await chrome.cdp.send('Target.closeTarget', {targetId});
     }
@@ -319,6 +320,8 @@ test('receipt keeps later typing and clears the pending message across tabs', ()
     await close(sender);
     // Queue behind the reader's recovery so even a late, erroneous put-back reaches the assertion.
     await reader.evaluate(`navigator.locks.request(${JSON.stringify(owner)}, () => {})`);
+    // The sender's draft write can reach the reader after the lock.
+    await until(async () => (await composerState(reader))[1] !== null, 'a draft in the reader');
     await saveProofScreenshot(reader);
     assert.deepEqual(await composerState(reader), ['', 'next', null]);
     assert.equal(posted.length, 1);

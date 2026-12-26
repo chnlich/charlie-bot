@@ -71,6 +71,8 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     'session-a': bootstrapPayload('session-a', 0, false),
     'session-b': bootstrapPayload('session-b', 0, false),
   };
+  // What the server's newest events hold: a test sets the answer of the check that runs before a put-back.
+  const newestEvents = {messages: [], status: 200};
   const chatPosts = [];
   // A chat POST the test has not answered yet; answer(held) settles it.
   const heldChatPosts = [];
@@ -85,6 +87,9 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
     // A network answer: no stored-copy header (view-requests.js isStoredResponse reads it).
     if (bootstrapMatch) return {ok: true, status: 200, headers: {get: () => null},
       json: async () => bootstraps_[bootstrapMatch[1]]};
+    if (/\/api\/sessions\/[^/]+\/events\?/.test(url)) {
+      return jsonResponse({messages: newestEvents.messages}, newestEvents.status);
+    }
     return jsonResponse({});
   };
   stubPageTimers(context);
@@ -101,7 +106,7 @@ function buildHarness({localStorageItems = {}, bootstraps} = {}) {
   // The delivery-status writes the send path and the echo listener make.
   const deliveryUpdates = [];
   context.setMessageDeliveryStatus = (msg, status) => deliveryUpdates.push({request_id: msg.request_id, status});
-  return {context, input: elements.get('msg-input'), elements, bootstraps: bootstraps_, chatPosts,
+  return {context, input: elements.get('msg-input'), elements, bootstraps: bootstraps_, newestEvents, chatPosts,
     heldChatPosts, localStorageData, appendedMessages, deliveryUpdates};
 }
 
@@ -199,6 +204,29 @@ test('a receipt while checking another tab prevents a stale recovery', async () 
   await flush();
   assert.equal(h.input.value, '');
   assert.equal(h.localStorageData.has(PENDING_SEND_KEY), false);
+});
+
+test('a send the server holds stays out of the composer though the store and the history lag behind', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([
+      {request_id: 'taken', content: 'delivered'}, {request_id: 'lost', content: 'undelivered'},
+    ]),
+  }});
+  h.newestEvents.messages = [{role: 'assistant', content: 'hi'}, {role: 'user', content: 'x', request_id: 'taken'}];
+  h.context.renderSessionView(h.bootstraps['session-a']);
+  await flush();
+  assert.equal(h.input.value, 'undelivered');
+  assert.equal(h.localStorageData.has(PENDING_SEND_KEY), false);
+});
+
+test('a send comes back when the server cannot say whether it holds it', async () => {
+  const h = buildHarness({localStorageItems: {
+    [PENDING_SEND_KEY]: JSON.stringify([{request_id: 'lost', content: 'hello'}]),
+  }});
+  h.newestEvents.status = 503;
+  h.context.renderSessionView(h.bootstraps['session-a']);
+  await flush();
+  assert.equal(h.input.value, 'hello');
 });
 
 test('two pending sends come back in click order after a reload', async () => {

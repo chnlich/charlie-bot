@@ -6,7 +6,8 @@
 // (comment_post.js). A sender takes the send lock of its request id, records the text and the id under
 // charliebot-pending-send-<session>, and only then posts. The entry leaves the list on the first proof the
 // server holds the message: the POST response, the socket echo of its request id, or a loaded history that
-// carries the id. A comment post or a Talk send also removes it when the server refuses the message, since its
+// carries the id. The chat page also reads the server's newest events for the id before it returns a text to its
+// composer (chat/input.js dropTakenSends). A comment post or a Talk send also removes it when the server refuses the message, since its
 // page shows the refusal. Until then the record is the only copy the browser keeps: the composer, the bubble
 // and the comment tray live in the page, so a reload, a closed tab or a crash loses the text they hold. The
 // chat page returns the record to its composer once the sending page is gone.

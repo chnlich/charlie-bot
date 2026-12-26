@@ -139,12 +139,37 @@ async function recoverPendingSends(sessionId, ids) {
   if (!candidates.length) return;
 
   const recover = await recoverableSendIds(sessionId, candidates, (ids) => returnPendingSends(sessionId, ids));
-  returnPendingSends(sessionId, recover);
+  await returnPendingSends(sessionId, recover);
 }
 
-function returnPendingSends(sessionId, recover) {
-  if (!recover.size || composerTargetSession().id !== sessionId) return;
-  // A receipt or another render can consume a record while the browser checks or waits for a lock.
+// The check reads this many of the session's newest events. A record in doubt was sent moments ago.
+const TAKEN_SEND_CHECK_EVENTS = 40;
+// The longest that the check keeps an unsent text out of the composer.
+const TAKEN_SEND_CHECK_LIMIT_MS = 5000;
+
+// Removes the records of the messages that the server holds. The browser can release a sender's lock before this page
+// sees the sender's last store writes, and the page's history can lack the message too, so only the server can tell a
+// taken message from a lost one. Without an answer every record stays: a text shown twice is better than a lost one.
+async function dropTakenSends(sessionId) {
+  try {
+    const response = await fetch(
+        `/api/sessions/${sessionId}/events?before=${Number.MAX_SAFE_INTEGER}&limit=${TAKEN_SEND_CHECK_EVENTS}`,
+        {signal: AbortSignal.timeout(TAKEN_SEND_CHECK_LIMIT_MS)});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const {messages} = await response.json();
+    for (const {request_id} of messages) {
+      if (request_id) removePendingSend(sessionId, request_id);
+    }
+  } catch (error) {
+    console.error('Taken-send check of session ' + sessionId + ' failed, no record is dropped: ' + error);
+  }
+}
+
+async function returnPendingSends(sessionId, recover) {
+  if (!recover.size) return;
+  await dropTakenSends(sessionId);
+  if (composerTargetSession().id !== sessionId) return;
+  // A receipt or another render can consume a record while this page waits for a lock or for the server.
   const current = readPendingSends(sessionId);
   const returned = current.filter((entry) => recover.has(entry.request_id));
   if (!returned.length) return;

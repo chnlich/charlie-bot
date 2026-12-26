@@ -195,10 +195,11 @@ pub(crate) const RENDER_MEMO_ENTRIES: usize = 4;
 /// Both hot reloads hand out a new `Arc` when their file moves, so the memo keeps a version's values while both
 /// pointers hold. A live global is not here: its value may move without either file, so the engine evaluates it at
 /// every render.
-pub(crate) struct StableGlobalsMemo {
-  pub(crate) config: Arc<CharlieBotConfig>,
-  pub(crate) credentials: Arc<Credentials>,
-  pub(crate) values: Arc<HashMap<&'static str, Value>>,
+#[derive(Clone)]
+pub struct StableGlobalsMemo {
+  pub config: Arc<CharlieBotConfig>,
+  pub credentials: Arc<Credentials>,
+  pub values: Arc<HashMap<&'static str, Value>>,
 }
 
 impl Templating {

@@ -121,40 +121,47 @@ impl Templating {
     Ok(html)
   }
 
+  /// The stable globals of the current config and credentials, evaluated once per version of the two files and served
+  /// from the memo until either moves, with the two values they were read from.
+  pub fn stable_globals(
+    &self,
+    features: &FeatureContext,
+  ) -> Result<StableGlobalsMemo, RenderError> {
+    let config = features.config.get().map_err(|error| RenderError::Global(error.to_string()))?;
+    let credentials =
+      features.credentials.get().map_err(|error| RenderError::Global(error.to_string()))?;
+    let held = self
+      .globals_memo
+      .lock()
+      .expect("the globals memo mutex is not poisoned")
+      .as_ref()
+      .filter(|entry| {
+        Arc::ptr_eq(&entry.config, &config) && Arc::ptr_eq(&entry.credentials, &credentials)
+      })
+      .cloned();
+    if let Some(held) = held {
+      return Ok(held);
+    }
+    let mut values = HashMap::new();
+    for (global_name, global) in features.hooks.template_globals() {
+      if global.scope == TemplateGlobalScope::Stable {
+        let value = (global.function)(features).map_err(RenderError::Global)?;
+        values.insert(global_name, value);
+      }
+    }
+    let entry = StableGlobalsMemo { config, credentials, values: Arc::new(values) };
+    *self.globals_memo.lock().expect("the globals memo mutex is not poisoned") =
+      Some(entry.clone());
+    Ok(entry)
+  }
+
   /// The registered template globals of the feature context's current config and credentials.
   ///
   /// A stable global is evaluated once per config and credentials version and served from the memo until either
   /// file moves; a live global is evaluated here at every render. Both hot reloads hand out a new `Arc` when their
   /// file moves, so a reload still reaches every template.
   fn globals(&self, features: &FeatureContext) -> Result<Vec<TemplateGlobal>, RenderError> {
-    let config = features.config.get().map_err(|error| RenderError::Global(error.to_string()))?;
-    let credentials =
-      features.credentials.get().map_err(|error| RenderError::Global(error.to_string()))?;
-    let stable = {
-      let memo = self.globals_memo.lock().expect("the globals memo mutex is not poisoned");
-      memo
-        .as_ref()
-        .filter(|entry| {
-          Arc::ptr_eq(&entry.config, &config) && Arc::ptr_eq(&entry.credentials, &credentials)
-        })
-        .map(|entry| Arc::clone(&entry.values))
-    };
-    let stable = match stable {
-      Some(values) => values,
-      None => {
-        let mut values = HashMap::new();
-        for (global_name, global) in features.hooks.template_globals() {
-          if global.scope == TemplateGlobalScope::Stable {
-            let value = (global.function)(features).map_err(RenderError::Global)?;
-            values.insert(global_name, value);
-          }
-        }
-        let values = Arc::new(values);
-        *self.globals_memo.lock().expect("the globals memo mutex is not poisoned") =
-          Some(StableGlobalsMemo { config, credentials, values: Arc::clone(&values) });
-        values
-      }
-    };
+    let stable = self.stable_globals(features)?.values;
     let mut globals = Vec::new();
     for (global_name, global) in features.hooks.template_globals() {
       let value = match global.scope {

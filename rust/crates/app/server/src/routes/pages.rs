@@ -21,16 +21,17 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::paths;
 use charliebot_core::timefmt::duration_millis;
-use charliebot_services::RuntimeHooks;
-use charliebot_services::templating::{STATIC_ASSET_VERSION_KEY, TemplateGlobal, Templating};
+use charliebot_services::FeatureContext;
+use charliebot_services::templating::{STATIC_ASSET_VERSION_KEY, TemplateGlobal};
 use charliebot_session_api::api as session_routes;
 use charliebot_session_api::detail::{self, PageBootstrap, PageBootstrapMemo};
 use charliebot_session_api::listing::{self, PageRowsMemo};
 use charliebot_session_api::page_phases::PagePhases;
+use charliebot_session_api::shell_config::{self, ShellConfig};
 use charliebot_store::StoreError;
 use charliebot_store::metadata::{NATIVE_MODEL, RUN_BACKEND, SessionMetadata, THINKING_SINCE};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::asset_version::stamp_asset_version;
 use super::family::Family;
@@ -86,16 +87,28 @@ static PAGE_BOOTSTRAP_MEMO: LazyLock<PageBootstrapMemo> = LazyLock::new(PageBoot
 const NAVIGATION_PRELOAD: &str = "service-worker-navigation-preload";
 
 /// The body-less answer to a navigation preload, naming the server's build, or `None` for any other request.
-fn preload_answer(headers: &HeaderMap, templating: &Templating) -> Option<Response> {
+fn preload_answer(headers: &HeaderMap, features: &FeatureContext) -> Option<Response> {
   headers.contains_key(NAVIGATION_PRELOAD).then(|| {
     let mut response = Response::builder()
       .status(StatusCode::NO_CONTENT)
       .header(header::CACHE_CONTROL, "no-store")
       .body(Body::empty())
       .expect("a no-content response is valid");
-    stamp_asset_version(&mut response, templating);
+    stamp_asset_version(&mut response, &features.services.templating);
+    // A config that cannot be read names nothing, and the worker then answers from its stored shell, as offline.
+    match shell_config::shell_config(features) {
+      Ok(config) => stamp_shell_config(&mut response, &config.fingerprint),
+      Err(error) => tracing::error!(error, "preload_shell_config_failed"),
+    }
     response
   })
+}
+
+fn stamp_shell_config(response: &mut Response, fingerprint: &str) {
+  response.headers_mut().insert(
+    shell_config::SHELL_CONFIG_HEADER,
+    HeaderValue::from_str(fingerprint).expect("a hex fingerprint is a header value"),
+  );
 }
 
 /// The chat page's finished answers, up to [`PAGE_BODY_MEMO_ENTRIES_PER_PAGE`] of them, each kept while every
@@ -135,6 +148,7 @@ struct IndexAnswerKey {
   query: String,
   hostname: String,
   auth_enabled: bool,
+  shell_config: String,
   session: String,
   meta: Arc<SessionMetadata>,
   bootstrap_text: Arc<String>,
@@ -157,6 +171,7 @@ impl IndexAnswerKey {
       && self.query == other.query
       && self.hostname == other.hostname
       && self.auth_enabled == other.auth_enabled
+      && self.shell_config == other.shell_config
       && self.session == other.session
       && self.meta == other.meta
       && Arc::ptr_eq(&self.bootstrap_text, &other.bootstrap_text)
@@ -210,7 +225,7 @@ static INDEX_ANSWER_MEMO: LazyLock<Mutex<IndexAnswerMemo>> =
 /// The chat page. The access gate answers a request without the key before this runs, so the session data it renders
 /// reaches an unlocked browser, or any browser when no access key is configured.
 async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
-  if let Some(answer) = preload_answer(&request.headers, &state.features.services.templating) {
+  if let Some(answer) = preload_answer(&request.headers, &state.features) {
     return answer;
   }
   let cfg = match state.config() {
@@ -222,18 +237,24 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
     Err(error) => return responses::internal_error("ValueError", error.to_string()),
   };
   let auth_enabled = credentials.access_key().is_some();
+  let shell_config = match shell_config::shell_config(&state.features) {
+    Ok(config) => config,
+    Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error),
+  };
   let session = request.uri.query().and_then(|query| route::session_params(query).pop());
   // The page reads the session row, its bootstrap, the sidebar rows and the rendered body, and a repeat request
   // re-checks the memo of each. One blocking task runs every check and the render, so the request pays one
   // blocking-pool round trip instead of one per piece.
   let submitted = Instant::now();
+  let page_config = Arc::clone(&shell_config);
   let (rendered, mut phases, blocking_ended) = tokio::task::spawn_blocking(move || {
     let blocking_started = Instant::now();
     let mut phases = PagePhases {
       spawn_queue_ms: Some(duration_millis(blocking_started.duration_since(submitted))),
       ..Default::default()
     };
-    let rendered = chat_page(&state, &request, cfg, auth_enabled, session, &mut phases);
+    let rendered =
+      chat_page(&state, &request, cfg, &page_config, auth_enabled, session, &mut phases);
     if let Err(error) = &rendered {
       phases.error = Some(error.kind.clone());
     }
@@ -247,6 +268,7 @@ async fn index(State(state): State<Arc<AppState>>, request: Parts) -> Response {
   match rendered {
     Ok(mut response) => {
       responses::refuse_framing(&mut response);
+      stamp_shell_config(&mut response, &shell_config.fingerprint);
       // The body answers a navigation without the preload header, so a cache keeps the page apart from the body-less
       // answer to a preload.
       response
@@ -265,6 +287,7 @@ fn chat_page(
   state: &Arc<AppState>,
   request: &Parts,
   cfg: Arc<CharlieBotConfig>,
+  shell_config: &ShellConfig,
   auth_enabled: bool,
   session: Option<String>,
   phases: &mut PagePhases,
@@ -383,6 +406,7 @@ fn chat_page(
       state,
       request,
       &cfg,
+      shell_config,
       auth_enabled,
       &hostname,
       encoding,
@@ -410,6 +434,7 @@ fn chat_page(
         query: request.uri.query().unwrap_or("").to_string(),
         hostname: hostname.clone(),
         auth_enabled,
+        shell_config: shell_config.fingerprint.clone(),
         session: session.clone().unwrap_or_default(),
         meta: meta.clone(),
         bootstrap_text: Arc::clone(&bootstrap.text),
@@ -448,6 +473,7 @@ fn index_answer(
   state: &Arc<AppState>,
   request: &Parts,
   cfg: &Arc<CharlieBotConfig>,
+  shell_config: &ShellConfig,
   auth_enabled: bool,
   hostname: &str,
   encoding: PageEncoding,
@@ -487,24 +513,10 @@ fn index_answer(
     .ok_or_else(|| Failure::new(responses::CONFIG_ERROR_CLASS, MISSING_BACKEND_OPTION))?;
   let active_backend = active_backend_id(cfg, &active_session, &default_backend_id);
   let active_option = cfg.get_backend_option(active_backend);
-  let backend_pools = cfg
-    .backends
-    .pools
-    .iter()
-    .map(|pool| json!({"id": pool.id, "label": pool.label}))
-    .collect::<Vec<_>>();
-  let labels = cfg.backends.session_labels();
-  let picker_entries = cfg
-    .backends
-    .picker_entries()
-    .into_iter()
-    .map(|(id, label)| json!({"id": id, "label": label}))
-    .collect::<Vec<_>>();
   let session_backend = active_session.get("backend").and_then(Value::as_str).unwrap_or_default();
   let active_pool_member = active_session.get(POOL_MEMBER_FIELD).cloned().unwrap_or(Value::Null);
   let active_native_model = active_session.get(NATIVE_MODEL).cloned().unwrap_or(Value::Null);
-  let backend_compact = compact_facts(cfg, &state.features.hooks)?;
-  let context = json!({
+  let mut context = json!({
     "initial_sessions_json": INITIAL_SESSIONS_PLACEHOLDER,
     "session_bootstrap_json": SESSION_BOOTSTRAP_PLACEHOLDER,
     "for_you_rule": charliebot_store::for_you::page_rule(),
@@ -515,22 +527,17 @@ fn index_answer(
     (EVENT_COUNT_FIELD): event_count,
     "web_protocol": session_routes::WEB_PROTOCOL,
     "lazy_highlight": state.lazy_highlight,
-    "backend_options": cfg.backends.options
-      .iter()
-      .map(|option| json!({"id": option.id, "label": option.label, "type": option.backend_type}))
-      .collect::<Vec<_>>(),
-    "backend_pools": backend_pools,
-    "labels": labels,
-    "picker_entries": picker_entries,
+    "shell_config": shell_config.fingerprint,
     "active_session_backend": session_backend,
     "active_pool_member": active_pool_member,
     "active_native_model": active_native_model,
-    "backend_compact": Value::Object(backend_compact),
-    "default_backend_id": default_backend_id,
     (detail::ACTIVE_BACKEND_FIELD): active_backend,
     (detail::ACTIVE_BACKEND_TYPE_FIELD): active_option.map_or("", |option| option.backend_type.as_str()),
     "load_errors": load_errors,
   });
+  // The model tables the status answer sends too, under their own names; `default_backend_id` is checked above.
+  let tables = shell_config.tables.as_object().expect("the model tables are an object");
+  context.as_object_mut().expect("a page context is a JSON object").extend(tables.clone());
   let runtime =
     PageRuntime::Index { cfg: Arc::clone(cfg), auth_enabled, sidebar_text, bootstrap_text };
   page_answer(state, request, "index.html", context, &runtime, encoding, hostname, phases)
@@ -934,27 +941,11 @@ fn active_backend_id<'a>(
     .unwrap_or(default_backend)
 }
 
-/// `_compact_facts`: per configured backend type, whether manual compaction runs and the hint.
-fn compact_facts(
-  cfg: &CharlieBotConfig,
-  registry: &RuntimeHooks,
-) -> Result<Map<String, Value>, Failure> {
-  let mut facts = Map::new();
-  for option in &cfg.backends.options {
-    let registration = registry.backend_type_of(&option.backend_type).ok_or_else(|| {
-      failure("KeyError", format!("backend type {:?} is not registered", option.backend_type))
-    })?;
-    let traits = registration.traits;
-    facts.insert(
-      option.backend_type.clone(),
-      json!({"manual": traits.manual_compact, "hint": traits.compact_hint}),
-    );
-  }
-  Ok(facts)
-}
-
 #[cfg(test)]
 mod tests {
+  use charliebot_services::RuntimeHooks;
+  use serde_json::Map;
+
   use super::*;
   use crate::composition::{PAGE_STATE, composed_app_at};
   use crate::login_cookie;
@@ -1082,6 +1073,7 @@ mod tests {
       query: "session=synthetic".to_string(),
       hostname: "host".to_string(),
       auth_enabled: false,
+      shell_config: String::new(),
       session: "synthetic".to_string(),
       meta: meta.clone(),
       bootstrap_text: Arc::clone(&bootstrap_text),
@@ -1375,18 +1367,25 @@ mod tests {
   }
 
   #[test]
-  fn a_navigation_preload_gets_no_body_naming_the_build_and_a_plain_navigation_gets_no_special_answer()
+  fn a_navigation_preload_gets_no_body_naming_the_build_and_config_and_a_plain_navigation_gets_no_special_answer()
    {
     let mut preload = HeaderMap::new();
     preload.insert(NAVIGATION_PRELOAD, HeaderValue::from_static("true"));
-    let repo_root = tempfile::tempdir().expect("temporary repo root");
-    let templating = Templating::new(repo_root.path(), repo_root.path(), &[], None);
+    let home = tempfile::tempdir().expect("temporary home");
+    let features =
+      charliebot_services::test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
     let answer =
-      preload_answer(&preload, &templating).expect("a preload is answered without the page");
+      preload_answer(&preload, &features).expect("a preload is answered without the page");
     assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-    let version = templating.static_asset_version().expect("the version reads the empty tree");
+    let version = features
+      .services
+      .templating
+      .static_asset_version()
+      .expect("the version reads the empty tree");
     assert_eq!(answer.headers()[ASSET_VERSION_HEADER], version.as_str());
-    assert!(preload_answer(&HeaderMap::new(), &templating).is_none());
+    let config = shell_config::shell_config(&features).expect("the shell config builds");
+    assert_eq!(answer.headers()[shell_config::SHELL_CONFIG_HEADER], config.fingerprint.as_str());
+    assert!(preload_answer(&HeaderMap::new(), &features).is_none());
   }
 
   /// The index head script declares `FOR_YOU_RULE` from the context's `for_you_rule`, which `index_answer` sets from the
@@ -1412,7 +1411,7 @@ mod tests {
       .expect("the crate lies under the repo");
     let template = std::fs::read_to_string(repo_root.join("web/templates/index.html"))
       .expect("the index template reads");
-    assert!(template.contains("const BACKEND_LABELS = {{ labels|tojson }};"));
+    assert!(template.contains("let BACKEND_LABELS = {{ labels|tojson }};"));
 
     let labels = label_config().backends.session_labels();
     assert_eq!(labels["auto"][""], ["Auto".to_string(), "Auto".to_string()]);
@@ -1581,7 +1580,10 @@ mod tests {
       .await
       .expect("the chat page answers");
     assert_eq!(response.status(), StatusCode::OK);
+    let fingerprint = response.headers()[shell_config::SHELL_CONFIG_HEADER].clone();
     let body = body_text(response).await;
+    let fingerprint = fingerprint.to_str().expect("a hex fingerprint");
+    assert!(body.contains(fingerprint), "the page names the config it renders");
     assert!(body.contains("INITIAL_SESSIONS"), "the sidebar is embedded");
     assert!(body.contains(&session_id), "the open session is named");
     assert!(body.contains(SYNTHETIC_SESSION_NAME), "the open session's name is shown");

@@ -93,10 +93,35 @@ function backendDisplayLabel(backendId) {
   return sessionModelLabel(backendId, null, null, 'full');
 }
 
+// Runs `repaint` for a select the user is not in; otherwise when the select loses focus, so an open picker, a pick in
+// progress and the focus stay as they are.
+function repaintWhenBlurred(select, repaint) {
+  if (select !== document.activeElement) {
+    repaint();
+    return;
+  }
+  select.onblur = () => {
+    select.onblur = null;
+    repaint();
+  };
+}
+
 // The switch markup the header last took. The usage poll calls updateActiveBackendBadges every 3 s while the session is
 // busy; rewriting an unchanged switch would replace its <select> and drop the focus or the pick the user is making.
 // The memo clears when the badge takes its plain label.
 let renderedSwitchMarkup = null;
+// The config the painted switch was drawn from. A switch the user is in keeps its options through a config change.
+let renderedSwitchConfig = null;
+
+// The switch menu's ids by the current config: the listed options then pools, and the session's own entry, which a
+// hidden one keeps and an id the config does not hold leads. It mirrors the server's `switchable_backends`
+// (detail/bootstrap_payload.rs), whose copy in a stored first screen may predate the config the page holds.
+function switchMenuIds(activeId) {
+  const listed = new Set(BACKEND_PICKER_ENTRIES.map((entry) => entry.id));
+  const ids = [...Object.keys(BACKEND_OPTIONS), ...(BACKEND_POOLS || []).map((pool) => pool.id)]
+    .filter((id) => id === activeId || listed.has(id));
+  return isKnownBackend(activeId) ? ids : [activeId, ...ids];
+}
 
 function updateActiveBackendBadges() {
   const activeBackendId = getActiveBackendId();
@@ -106,8 +131,15 @@ function updateActiveBackendBadges() {
   const backendBadge = document.getElementById('backend-badge');
   if (backendBadge) {
     backendBadge.title = activeBackendLabel;
-    if (switchableBackends.length > 1 && SESSION_ID) {
-      renderSwitchableBackendBadge(backendBadge, switchableBackends, activeBackendId);
+    const painted = backendBadge.querySelector('select[data-backend-switch]');
+    if (painted && painted === document.activeElement && renderedSwitchConfig !== globalThis.SHELL_CONFIG) {
+      repaintWhenBlurred(painted, updateActiveBackendBadges);
+      return;
+    }
+    // An empty server list offers no switch.
+    const menuIds = switchableBackends.length ? switchMenuIds(activeBackendId) : [];
+    if (menuIds.length > 1 && SESSION_ID) {
+      renderSwitchableBackendBadge(backendBadge, menuIds, activeBackendId);
     } else {
       renderedSwitchMarkup = null;
       backendBadge.textContent = activeBackendLabel;
@@ -124,6 +156,7 @@ function renderSwitchableBackendBadge(badge, backendIds, activeId) {
     + 'text-xs px-1.5 py-0.5">' + options + '</select>';
   if (markup === renderedSwitchMarkup) return;
   renderedSwitchMarkup = markup;
+  renderedSwitchConfig = globalThis.SHELL_CONFIG;
   badge.innerHTML = markup;
   const select = badge.querySelector('select[data-backend-switch]');
   if (select) {

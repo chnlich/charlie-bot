@@ -37,6 +37,7 @@ use serde_json::{Map, Value, json};
 use crate::api;
 use crate::listing::{self, CompactListingMemo, ListingForm, SessionsListMemos};
 use crate::route_support::{Query, blocking_store, store_error};
+use crate::shell_config;
 use crate::sidebar::SidebarFields;
 use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
@@ -78,6 +79,7 @@ enum StatusKey {
     generation: u64,
     since: Option<String>,
     answer: StatusAnswer,
+    newer_config: Option<String>,
   },
   Ids {
     filter: Option<String>,
@@ -86,6 +88,7 @@ enum StatusKey {
     generation: u64,
     since: Option<String>,
     answer: StatusAnswer,
+    newer_config: Option<String>,
   },
 }
 
@@ -714,6 +717,9 @@ impl Drop for PollReservation {
 /// set membership follows. A page that paints its first screen therefore downloads the rows it paints. The answer is
 /// `{"token": <state>, "rows": {<id>: <state>}, "gone": [<id>, ...]}`: the token to send back, the rows that moved,
 /// and the ids that left the filter's set.
+///
+/// `config` names the config fingerprint the page holds (shell_config.rs). A page behind the server's also gets
+/// `"config": {"fingerprint": <current>, "tables": <model tables>}`.
 fn session_status_response(features: &FeatureContext, request: &Request<Body>) -> Response {
   let query = Query::new(request);
   let filter = query.get("filter");
@@ -744,6 +750,11 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
     }
   };
   let since = query.get("since").map(str::to_string);
+  let newer = match shell_config::newer_than(features, query.get("config")) {
+    Ok(newer) => newer,
+    Err(error) => return responses::internal_error(responses::CONFIG_ERROR_CLASS, error),
+  };
+  let newer_config = newer.as_ref().map(|config| config.fingerprint.clone());
   // Read the generation before the rows, so a state change during this request leaves the body stamped with a
   // generation no later request serves.
   let generation = sidebar_state::derived_generation();
@@ -759,6 +770,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
           generation,
           since: since.clone(),
           answer,
+          newer_config: newer_config.clone(),
         }
       }
       Err(error) => return store_error(error),
@@ -799,6 +811,7 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
         generation,
         since: since.clone(),
         answer,
+        newer_config,
       }
     }
   };
@@ -896,12 +909,16 @@ fn session_status_response(features: &FeatureContext, request: &Request<Body>) -
   let payloads =
     sessions.iter().map(|meta| status_row_payload(features, meta, derived.get(&meta.id))).collect();
   let delta = status_delta::record(filter, &members, &ids, payloads, since.as_deref());
+  let mut answer_body = json!({
+    "token": delta.token,
+    "rows": Value::Object(delta.rows),
+    "gone": delta.gone,
+  });
+  if let Some(config) = newer {
+    answer_body["config"] = json!({"fingerprint": config.fingerprint, "tables": config.tables});
+  }
   let body =
-    Arc::new(StatusBody::new(Bytes::from(charliebot_compat::json::fast_json_bytes(&json!({
-      "token": delta.token,
-      "rows": Value::Object(delta.rows),
-      "gone": delta.gone,
-    })))));
+    Arc::new(StatusBody::new(Bytes::from(charliebot_compat::json::fast_json_bytes(&answer_body))));
   if !force {
     store_status_body(key, Arc::clone(&body));
   }

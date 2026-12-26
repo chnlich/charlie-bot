@@ -27,6 +27,7 @@ memchr.workspace = true
 nix = { workspace = true, features = ["resource"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true

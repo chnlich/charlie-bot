@@ -10,7 +10,8 @@
 // of its user-waiting requests (offline-shell.js); the worker only holds its own installs against them.
 //
 // Storage has three parts. The shell is the page code of one release: it lives in the shell cache, named for
-// the release, and activation drops every other release's shell cache. The copies of the first screen and the
+// the release, and activation drops every other release's shell cache. The shell also renders values of the server's
+// config (the model tables among them), which move without a release; its CONFIG_HEADER names the ones it holds. The copies of the first screen and the
 // sidebar list, and an index of session ids with their last open time, live in the data cache, named for
 // COPY_FORMAT, the copy shape the page reads. A release keeps the data cache, so the copies answer its first
 // offline open; a release that changes the copy shape bumps COPY_FORMAT, and activation drops the data cache of
@@ -35,6 +36,9 @@ const INDEX_KEY = self.location.origin + '/index';
 // The header the chat route names its build on, in the answer to a navigation preload. A navigation takes the stored
 // shell only when that build is the shell's own build.
 const BUILD_HEADER = 'X-Asset-Version';
+// The header that carries the fingerprint of the config values a shell renders: on the preload answer the server's
+// current one, on the chat page and the stored shell the one that page holds.
+const CONFIG_HEADER = 'X-Shell-Config';
 // The longest a navigation waits for the server's build before the stored shell answers. A blackout drops packets
 // without a fast error, so the check needs a deadline. The check is a body-less answer, so the deadline only bounds a
 // link that answers nothing.
@@ -134,20 +138,23 @@ function isSidebarListRequest(url) {
     url.searchParams.get('compact') !== 'move';
 }
 
-// The build the server names for a navigation, read from the answer to the navigation's preload. Undefined when no
-// answer comes by the deadline, when the request cannot reach the server, or when the answer names no build; then the
-// stored shell answers, as the offline open needs.
-async function serverBuildOf(event) {
+// The build and the config fingerprint the server names for a navigation, read from the answer to the navigation's
+// preload. Both are undefined when no answer comes by the deadline or the request cannot reach the server, and each is
+// undefined when the answer does not name it; then the stored shell answers, as the offline open needs.
+async function serverStateOf(event) {
   let timer;
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => resolve(undefined), BUILD_CHECK_CAP_MS);
   });
   try {
     const preload = await Promise.race([event.preloadResponse, deadline]);
-    return preload?.headers.get(BUILD_HEADER) ?? undefined;
+    return {
+      build: preload?.headers.get(BUILD_HEADER) ?? undefined,
+      config: preload?.headers.get(CONFIG_HEADER) ?? undefined,
+    };
   } catch (error) {
     // A server that does not answer ends the preload with a fetch's TypeError, or with Chromium's NetworkError.
-    if (error.name === 'TypeError' || error.name === 'NetworkError') return undefined;
+    if (error.name === 'TypeError' || error.name === 'NetworkError') return {};
     throw error;
   } finally {
     clearTimeout(timer);
@@ -162,15 +169,15 @@ function responseMatchesRequestVersion(url, response) {
   return version === null || response.headers.get('X-Asset-Version') === version;
 }
 
-// The navigation's shell: the stored one while the server runs this worker's build, else the network's page. The network
-// page also answers the first load (no shell stored yet). A worker that just started can match before the cache's disk
+// The navigation's shell: the stored one while the server runs this worker's build and holds the config values the shell
+// renders, else the network's page. The network page also answers the first load (no shell stored yet). A worker that just started can match before the cache's disk
 // index has settled, while the same cache answers a moment later, so a miss re-reads twice before it falls back to the
 // network. A miss while a warm is in flight waits for that warm instead (answerWhenWarmed), so the warm's own fetch is
 // the only download of the shell.
 async function answerShell(event, request) {
-  const build = await serverBuildOf(event);
+  const {build, config} = await serverStateOf(event);
   if (build !== undefined && build !== WORKER_CONFIG.version) return fetch(request);
-  return storedShell(request);
+  return storedShell(request, config);
 }
 
 // The update switch's shell: the stored one when this worker is the release the page last received. The page already
@@ -181,11 +188,18 @@ async function answerUpdate(event, request, version) {
   return storedShell(request);
 }
 
-async function storedShell(request) {
+// Whether the shell renders the config the server names. An unnamed config (offline, a late preload) accepts any.
+function holdsConfig(shell, config) {
+  return config === undefined || shell.headers.get(CONFIG_HEADER) === config;
+}
+
+// The stored shell, or the network's page when there is none or it renders another config than `config`. The page that
+// answers from the network then warms the worker, which replaces the stored shell.
+async function storedShell(request, config) {
   const cache = await caches.open(SHELL_CACHE);
   for (let attempt = 0; attempt < 3; attempt++) {
     const shell = await cache.match(SHELL_KEY);
-    if (shell) return shell;
+    if (shell) return holdsConfig(shell, config) ? shell : fetch(request);
     if (shellWarms.size > 0) return answerWhenWarmed(cache);
     if (attempt < 2) await waitCap(WAIT_CAP_MS);
   }
@@ -574,16 +588,23 @@ function trackWarm(warm) {
 async function fetchShellAnswer() {
   const response = await installFetch('/?session=', {cache: 'no-store', credentials: 'same-origin'});
   if (!response.ok) return {status: response.status, ok: false, response};
-  return {status: response.status, ok: true, html: await response.text(), etag: response.headers.get('ETag')};
+  return {
+    status: response.status,
+    ok: true,
+    html: await response.text(),
+    etag: response.headers.get('ETag'),
+    config: response.headers.get(CONFIG_HEADER),
+  };
 }
 
 // Fetches the shell and the files it names, stores them, and drops the stored files it no longer names. The page's
 // on-demand files (storeOnDemandFiles) are named too, so a warm keeps them.
-// The shell cache is named for this release, so a stored shell is this release's: a warm that finds it fetches nothing.
-async function warmShell(onDemand = []) {
+// The shell cache is named for this release, so a stored shell is this release's: a warm that finds it fetches nothing,
+// unless the warm names a config fingerprint the stored shell does not carry. A refetch that fails keeps the stored one.
+async function warmShell(onDemand = [], config = undefined) {
   const cache = await caches.open(SHELL_CACHE);
   const stored = await cache.match(SHELL_KEY);
-  if (stored) return {stored: true};
+  if (stored && holdsConfig(stored, config)) return {stored: true};
   if (shellFetch === null) shellFetch = fetchShellAnswer();
   const fetching = shellFetch;
   try {
@@ -625,9 +646,9 @@ async function storeWarmedShell(cache, answer, onDemand) {
     const url = new URL(request.url);
     if (!refs.includes(url.pathname + url.search) && !onDemandPaths.includes(url.pathname)) await files.delete(request);
   }
-  await cache.put(SHELL_KEY, new Response(html, {
-    headers: {'Content-Type': 'text/html; charset=utf-8', ETag: answer.etag},
-  }));
+  const headers = {'Content-Type': 'text/html; charset=utf-8', ETag: answer.etag};
+  if (answer.config !== null) headers[CONFIG_HEADER] = answer.config;
+  await cache.put(SHELL_KEY, new Response(html, {headers}));
   return {stored: true};
 }
 
@@ -706,7 +727,7 @@ self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (!WORKER_CONFIG.enabled) return;
   if (data.type === 'warm') {
-    const warming = trackWarm(warmShell(data.files)).then(async (result) => {
+    const warming = trackWarm(warmShell(data.files, data.config)).then(async (result) => {
       if (result.stored) await storePageCopies(data.copies);
       return result;
     });

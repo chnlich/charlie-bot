@@ -387,7 +387,7 @@ async function showGroupSelector(sessionId, currentGroup) {
   const groupButtons = groups.map(g => {
     const isActive = g === currentGroup;
     const activeClass = isActive ? 'bg-purple-600/30 text-purple-300 border-purple-500/50' : 'bg-slate-700 hover:bg-slate-600 text-slate-300 border-transparent';
-    return `<button data-group="${escapeHtmlAttr(g)}" class="dialog-choice-row w-full text-left px-3 py-2 rounded-lg text-sm border transition-colors ${activeClass}">${escapeHtml(g)}</button>`;
+    return `<button data-group="${escapeHtmlAttr(g)}" class="dialog-choice-row w-full text-left break-words px-3 py-2 rounded-lg text-sm border transition-colors ${activeClass}">${escapeHtml(g)}</button>`;
   }).join('');
 
   // The Remove group row keeps the group rows' slate-300 label. Slate-400 reads 4.04:1 on the

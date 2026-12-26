@@ -22,6 +22,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -130,9 +131,10 @@ impl FactCheckpoint {
     Some(checkpoint)
   }
 
-  /// The checkpoint a file's bytes hold, with the byte offset where its facts line begins. It is `None` when the bytes
-  /// are not a checkpoint of this version or do not hold the sections their header names.
-  pub(crate) fn parse(bytes: &Arc<FileBytes>, decode: LineDecoder) -> Option<ParsedCheckpoint> {
+  /// The header of a checkpoint file's bytes, with the byte ranges of its facts line and of its event lines, none of
+  /// them parsed. It is `None` when the bytes are not a checkpoint of this version or do not hold the sections their
+  /// header names.
+  pub(crate) fn sections(bytes: &[u8]) -> Option<(Self, Range<usize>, Range<usize>)> {
     let header_end = bytes.iter().position(|byte| *byte == b'\n')?;
     let checkpoint = Self::from_header(&bytes[..header_end])?;
     let facts_start = header_end + 1;
@@ -144,7 +146,16 @@ impl FactCheckpoint {
     if lines_end != bytes.len() || (lines_end > lines_start && bytes[lines_end - 1] != b'\n') {
       return None;
     }
-    let facts: Value = serde_json::from_slice(&bytes[facts_start..facts_end]).ok()?;
+    Some((checkpoint, facts_start..facts_end, lines_start..lines_end))
+  }
+
+  /// The checkpoint a file's bytes hold, with the byte offset where its facts line begins. It is `None` when the bytes
+  /// are not a checkpoint of this version or do not hold the sections their header names.
+  pub(crate) fn parse(bytes: &Arc<FileBytes>, decode: LineDecoder) -> Option<ParsedCheckpoint> {
+    let (checkpoint, facts_range, lines) = Self::sections(bytes)?;
+    let table_start = facts_range.end + 1;
+    let (lines_start, lines_end) = (lines.start, lines.end);
+    let facts: Value = serde_json::from_slice(&bytes[facts_range]).ok()?;
     let TaskCheckpointFacts { mut facts, runs, prompt_changes } = task_facts_from_value(&facts)?;
     let prefix = Arc::new(PrefixIndex {
       bytes: Arc::clone(bytes),

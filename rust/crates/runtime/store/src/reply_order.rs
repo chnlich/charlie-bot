@@ -209,7 +209,7 @@ pub fn running_receipt_history(
   };
   let deliveries =
     store.input_deliveries_for_run_sync(session_id, &run.id, &run.input_event_ids)?;
-  let input_events = store.chat_events_by_ids_sync(session_id, &run.input_event_ids)?;
+  let input_events = store.stored_events_sync(session_id, &run.input_event_ids)?;
   let mut receipts = Vec::with_capacity(run.input_event_ids.len());
   for input_event_id in &run.input_event_ids {
     let at = match deliveries.get(input_event_id) {

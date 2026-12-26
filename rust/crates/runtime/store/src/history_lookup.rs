@@ -111,6 +111,21 @@ impl Store {
     }
   }
 
+  /// [`Store::stored_event_sync`] for each of `event_ids`: the events that the history holds, by id.
+  pub fn stored_events_sync(
+    &self,
+    session_id: &str,
+    event_ids: &[String],
+  ) -> StoreResult<HashMap<String, ChatEvent>> {
+    let mut found = HashMap::new();
+    for event_id in event_ids {
+      if let Some(event) = self.stored_event_sync(session_id, event_id)? {
+        found.insert(event_id.clone(), event);
+      }
+    }
+    Ok(found)
+  }
+
   /// Visit the session's events of the given types, newest first, and return the first value that `visit` returns. The
   /// walk reads back from the end of the live log, so a recent fact costs only the bytes after it.
   pub fn newest_chat_fact_sync<T>(
@@ -267,10 +282,37 @@ impl Store {
     types: &[&str],
     filter: FactFilter,
   ) -> StoreResult<Vec<ChatEvent>> {
+    self.chat_facts_sync(session_id, types, &[], filter)
+  }
+
+  /// [`Store::chat_facts_of_types_sync`] for a reader that uses only the place and `type` of each event of a type in
+  /// `bare`: such an event may hold nothing but its `id` and `type`.
+  pub fn chat_facts_with_bare_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    bare: &[&str],
+  ) -> StoreResult<Vec<ChatEvent>> {
+    self.chat_facts_sync(session_id, types, bare, |_| true)
+  }
+
+  fn chat_facts_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    bare: &[&str],
+    filter: FactFilter,
+  ) -> StoreResult<Vec<ChatEvent>> {
     if types.is_empty() {
       return Err(StoreError::new("a history fact lookup needs at least one event type"));
     }
     let started = Instant::now();
+    if let Some(events) =
+      off_worker(|| self.facts_from_checkpoint(session_id, types, bare, filter, true))?
+    {
+      self.log_slow_typed_read(session_id, types, started)?;
+      return Ok(events);
+    }
     let archives = self.archive_paths(session_id)?;
     let archive_offset = self.read_archive_offset(session_id)?;
     let mut archived_lines = 0;
@@ -302,48 +344,12 @@ impl Store {
     if wanted.is_empty() {
       return Ok(HashMap::new());
     }
-    let id_hints = raw_id_hints(&wanted);
-    let matches_delivery = |event: &ChatEvent| {
-      event.get(RUN_ID).and_then(ChatEvent::as_str) == Some(run_id)
-        && event
-          .get(INPUT_EVENT_ID)
-          .and_then(ChatEvent::as_str)
-          .is_some_and(|id| wanted.contains(id))
-    };
-    let archives = self.archive_paths(session_id)?;
-    let archive_offset = self.read_archive_offset(session_id)?;
-    let mut archived_lines = 0;
-    let mut scans = Vec::new();
-    for path in archives.iter() {
-      if archived_lines >= archive_offset {
-        break;
-      }
-      let scan = scan_file_prefix(
-        path,
-        archive_offset - archived_lines,
-        Some(&[INPUT_DELIVERED]),
-        id_hints.as_deref(),
-        matches_delivery,
-      )?;
-      archived_lines += scan.event_lines;
-      scans.push(scan);
-    }
     let mut found = HashMap::new();
-    visit_archive_prefix(archive_offset, scans, |event| {
-      if let Some(id) = event.get(INPUT_EVENT_ID).and_then(ChatEvent::as_str) {
-        found.entry(id.to_string()).or_insert(event);
-      }
-    });
-    let live = scan_file(
-      &self.chat_events_path(session_id),
-      0,
-      u64::MAX,
-      Some(&[INPUT_DELIVERED]),
-      id_hints.as_deref(),
-      matches_delivery,
-    )?;
-    for (_, event) in chronological(live) {
-      if let Some(id) = event.get(INPUT_EVENT_ID).and_then(ChatEvent::as_str) {
+    for event in self.chat_facts_of_types_sync(session_id, &[INPUT_DELIVERED])? {
+      if event.get(RUN_ID).and_then(ChatEvent::as_str) == Some(run_id)
+        && let Some(id) = event.get(INPUT_EVENT_ID).and_then(ChatEvent::as_str)
+        && wanted.contains(id)
+      {
         found.entry(id.to_string()).or_insert(event);
       }
     }

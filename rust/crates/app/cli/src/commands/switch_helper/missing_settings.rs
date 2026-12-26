@@ -235,7 +235,11 @@ fn describe(old: Option<&Key>, new: Option<&Key>) -> Option<String> {
       Some(with("default went away", "was", old))
     }
     (Some(old), Some(new)) if old.default_value() != new.default_value() => {
-      Some(format!("default changed: {} -> {}", shown(old), shown(new)))
+      let value = |key: &Key| match key.default_value() {
+        value if value.is_empty() => "(no inline value)".to_string(),
+        value => short(&value),
+      };
+      Some(format!("default changed: {} -> {}", value(old), value(new)))
     }
     _ => None,
   }
@@ -412,6 +416,13 @@ mod tests {
         "a.z: removed from the example, was: 3",
       ]
     );
+  }
+
+  #[test]
+  fn a_block_that_becomes_empty_is_listed_once() {
+    let old = "a:\n  # The servers.\n  b:\n    c:\n      d: 1\n";
+    let new = "a:\n  b: {}\n  #  c:\n  #    d: 1\n";
+    assert_eq!(found("{}", old, new), vec!["a.b: default changed: (no inline value) -> {}"]);
   }
 
   #[test]

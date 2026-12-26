@@ -17,7 +17,7 @@ use charliebot_services::hooks::SudoIsPendingFn;
 use charliebot_services::host_row::{HostLoginRow, RowState};
 use charliebot_store::ClickRecord;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_triggers::triggers::MAX_WATCH_WAIT_SECONDS;
+use charliebot_triggers::triggers::{LOGIN_WATCH_SOURCE, MAX_WATCH_WAIT_SECONDS};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -32,8 +32,6 @@ const PLACEHOLDER_ORIGIN: &str = "http://charliebot.invalid/";
 const SESSION_SOURCE: &str = "session";
 /// The `source` kind of a login item that a scheduled task derives.
 const CRON_SOURCE: &str = "cron";
-/// The `source` kind of a login item that an open `login` watch derives.
-const LOGIN_WATCH_SOURCE: &str = "login_watch";
 
 /// The link resolved against the placeholder origin. `None` when the link is not a URL reference.
 pub(crate) fn resolve_link(link: &str) -> Option<Url> {

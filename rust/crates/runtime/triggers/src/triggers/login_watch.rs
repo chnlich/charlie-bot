@@ -36,6 +36,9 @@ use super::model::{
 };
 use crate::pending_scan::pending_in_listed_sessions;
 
+/// The name of the open `login` watches as a source of Waiting on you items: the key of their derived reader, and the
+/// `source` kind of the items that reader gives.
+pub const LOGIN_WATCH_SOURCE: &str = "login_watch";
 /// The interval between cached login-row reads of a `login` watch.
 pub(super) const LOGIN_WATCH_POLL: Duration = Duration::from_secs(60);
 

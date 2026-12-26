@@ -55,6 +55,7 @@ use fire_log::log_remote_fired;
 use github_state::GithubWatches;
 use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
 use local_verify::verify_local_pids;
+pub use login_watch::LOGIN_WATCH_SOURCE;
 pub use model::*;
 use probe::{held_ssh_argv, pid_probe_command, pidfd_available, program_available};
 use renewal_record::{RenewalState, is_not_found};

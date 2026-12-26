@@ -435,9 +435,15 @@ mod tests {
       "messages": [{"role": "user"}, {"role": "assistant"}, {"role": "tool"}],
       "pending_draft": {"role": "assistant"},
     });
-    assert_eq!(assistant_count(&bootstrap).expect("the count"), 2);
+    assert_eq!(assistant_count(&bootstrap, None).expect("the count"), 2);
+    // Only what follows this use's message counts: an earlier switch's answer must not pass a check.
+    let reused = json!({"messages": [
+      {"role": "user", "content": "old"}, {"role": "assistant"}, {"role": "user", "content": "new mark-2"},
+    ]});
+    assert_eq!(assistant_count(&reused, Some("mark-2")).expect("the count"), 0);
+    assert_eq!(assistant_count(&reused, Some("mark-3")).expect("the count"), 0);
     assert_eq!(
-      assistant_count(&json!({"messages": [], "pending_draft": null})).expect("the count"),
+      assistant_count(&json!({"messages": [], "pending_draft": null}), None).expect("the count"),
       0
     );
   }

@@ -2,6 +2,7 @@
 //! report and a reviewer's verdict alike. One model call groups the blockers by cause, and a cause becomes a row when
 //! it stopped [`TASKS_PER_CAUSE`] or more tasks.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -118,7 +119,7 @@ pub(crate) fn cause_rows(
     if members.len() < TASKS_PER_CAUSE {
       continue;
     }
-    members.sort_by_key(|member| std::cmp::Reverse(member.ended_at));
+    members.sort_by_key(|member| Reverse(member.ended_at));
     let cause = normalize(group.cause.trim());
     let mut row =
       CollectedSignature::new(format!("blocker:{cause}"), Source::Blocker, "blocked task");

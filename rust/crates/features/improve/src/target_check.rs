@@ -3,6 +3,7 @@
 //! changes reaches the next round or the landing. Its verdict is the check report's own `### Target` section. A verdict
 //! the loop does not accept is rewritten to `not met`, so the file alone says whether the target was confirmed.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -49,7 +50,7 @@ fn read_report(path: &Path) -> Option<String> {
   match std::fs::read_to_string(path) {
     Ok(text) => Some(text),
     Err(error) => {
-      if error.kind() != std::io::ErrorKind::NotFound {
+      if error.kind() != ErrorKind::NotFound {
         tracing::warn!(path = %path.display(), %error, "unreadable target report");
       }
       None

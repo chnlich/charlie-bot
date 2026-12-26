@@ -5,6 +5,7 @@
 //! A handler's success can post no row to its session. The server log's delivered line then ends the streak: a
 //! delivered fire with no handler result before the next delivered one succeeded.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind};
@@ -283,7 +284,7 @@ fn round_fires(
   }
   items.extend(children.iter().map(|(at, dir)| (*at, Item::Child(dir))));
   items.retain(|(at, _)| *at < window.until);
-  items.sort_by_key(|item| std::cmp::Reverse(item.0));
+  items.sort_by_key(|item| Reverse(item.0));
 
   let mut fires = Vec::new();
   let mut round: Vec<Fire> = Vec::new();

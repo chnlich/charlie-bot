@@ -773,6 +773,7 @@ mod tests {
         .send(ServerMessage::Text(r#"{"setupComplete":{}}"#.into()))
         .await
         .expect("send the fake setup reply");
+      let mut recording_answered = false;
       while let Some(message) = socket.next().await {
         match message.expect("read the Gemini client frame") {
           ServerMessage::Text(text) => {
@@ -788,23 +789,34 @@ mod tests {
                 ))
                 .await
                 .expect("send the early final");
+              socket
+                .send(ServerMessage::Text(r#"{"voiceActivity":{"type":"ACTIVITY_END"}}"#.into()))
+                .await
+                .expect("end the turn early");
               socket.close(None).await.expect("close the fake backend after its final");
               return;
             }
             if matches!(mode, FakeMode::FinalAfterEnd) && is_end {
+              // Only the recording's turn brings text; the silent turn after it ends without any.
+              if !std::mem::replace(&mut recording_answered, true) {
+                socket
+                  .send(ServerMessage::Text(
+                    r#"{"serverContent":{"interimInputTranscription":{"text":"synthetic partial"}}}"#
+                      .into(),
+                  ))
+                  .await
+                  .expect("send the partial");
+                socket
+                  .send(ServerMessage::Text(
+                    r#"{"serverContent":{"inputTranscription":{"text":"synthetic final"}}}"#.into(),
+                  ))
+                  .await
+                  .expect("send the final");
+              }
               socket
-                .send(ServerMessage::Text(
-                  r#"{"serverContent":{"interimInputTranscription":{"text":"synthetic partial"}}}"#
-                    .into(),
-                ))
+                .send(ServerMessage::Text(r#"{"voiceActivity":{"type":"ACTIVITY_END"}}"#.into()))
                 .await
-                .expect("send the partial");
-              socket
-                .send(ServerMessage::Text(
-                  r#"{"serverContent":{"inputTranscription":{"text":"synthetic final"}}}"#.into(),
-                ))
-                .await
-                .expect("send the final");
+                .expect("end the turn");
             }
           }
           ServerMessage::Close(_) => {

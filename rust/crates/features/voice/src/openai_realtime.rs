@@ -33,8 +33,8 @@ use crate::resample::{StreamResampler, s16_le_to_f32, to_s16};
 use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, Backend, TranscriptEvent, TranscriptKind,
   TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit,
-  language_spec, message_text, missing_credential, normalize_transcript, parse_json,
-  receive_result, wait_cancelled,
+  join_segments, language_spec, message_text, missing_credential, parse_json, receive_result,
+  wait_cancelled,
 };
 
 /// The open timeout. It bounds the connection and the wait for `session.created`.
@@ -313,14 +313,6 @@ fn session_update(model: &str, hints: &SessionHints) -> Value {
 
 async fn send_json(sender: &Sender, value: Value) -> Result<(), String> {
   sender.send(Message::Text(value.to_string())).await.map_err(|error| error.to_string())
-}
-
-/// The segments joined by single spaces, normalized as the other protocols' transcripts are. An empty segment adds
-/// no space.
-fn join_segments(segments: &[String]) -> String {
-  let parts: Vec<&str> =
-    segments.iter().map(String::as_str).filter(|text| !text.is_empty()).collect();
-  normalize_transcript(parts.join(" "))
 }
 
 /// The JSON event in a text frame. A frame that is not JSON fails the session.

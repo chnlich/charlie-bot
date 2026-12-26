@@ -8,6 +8,7 @@ use charliebot_compat::ws_client::{self, CloseFrame, Message, Sender};
 use charliebot_core::credentials::Credentials;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::str_methods;
+use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use futures_util::future::BoxFuture;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -302,6 +303,27 @@ impl Clock for EventLoopClock {
   fn sleep<'a>(&'a self, seconds: f64) -> BoxFuture<'a, ()> {
     Box::pin(tokio::time::sleep(Duration::from_secs_f64(seconds)))
   }
+}
+
+/// The segments of one recording joined by single spaces and normalized. An empty segment adds no space.
+pub(crate) fn join_segments(segments: &[String]) -> String {
+  let parts: Vec<&str> =
+    segments.iter().map(String::as_str).filter(|text| !text.is_empty()).collect();
+  normalize_transcript(parts.join(" "))
+}
+
+/// The text-frame socket a protocol session drives.
+pub(crate) trait VoiceSocket: Send + Sync {
+  fn send(&self, message: Message) -> BoxFuture<'_, Result<(), String>>;
+  fn recv(&self) -> BoxFuture<'_, Option<Result<Message, ws_client::Error>>>;
+}
+
+pub(crate) async fn send_json<S: VoiceSocket>(socket: &S, value: Value) -> Result<(), String> {
+  socket.send(Message::Text(dumps_default(&value))).await
+}
+
+pub(crate) fn dumps_default(value: &Value) -> String {
+  text_repr::json_dumps(value, &DEFAULT_JSON)
 }
 
 pub(crate) fn parse_json(raw: &str) -> Result<Value, String> {

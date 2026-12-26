@@ -2,6 +2,9 @@
 //! took its trigger or a worker of its round failed. A task gets a row when a streak of it passed a mark of
 //! [`STREAK_MARKS`] inside the window, however far back the streak began.
 //!
+//! A run that the improve launcher skipped because the host was busy is scheduled work that did not start. A round with
+//! such a run and no failed one says nothing about its job.
+//!
 //! A handler's success can post no row to its session. The server log's delivered line then ends the streak: a
 //! delivered fire with no handler result before the next delivered one succeeded.
 
@@ -38,6 +41,10 @@ use crate::window::Window;
 
 /// The failure counts at which a streak gives a row.
 pub(crate) const STREAK_MARKS: [usize; 3] = [1, 3, 9];
+
+/// The exit code and the error text marker with which `dev/improve/remote-launch.sh` skips a round for a busy host.
+const CAPACITY_SKIP_EXIT_CODE: i64 = 10;
+const CAPACITY_SKIP_MARKER: &str = "capacity-skip";
 
 /// One fire's result.
 #[derive(Clone, Debug)]
@@ -144,22 +151,29 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
   Ok(())
 }
 
-/// Add to a failed run's `error` what its record says: its error text, else its exit code.
-fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Fire> {
-  let Some(error) = fire.error.as_mut() else { return Ok(fire) };
+/// Add to a failed run's `error` what its record says: its error text, else its exit code. `None` when the record shows
+/// a capacity skip.
+fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Option<Fire>> {
+  let Some(error) = fire.error.as_mut() else { return Ok(Some(fire)) };
   let path = runs_dir(session_dir).join(&fire.id).join(RUN_METADATA_NAME);
   if !path.try_exists().with_context(|| format!("stating {}", path.display()))? {
-    return Ok(fire);
+    return Ok(Some(fire));
   }
   let record = run_records::read_run_metadata(&path)
     .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
   let text = record.get("error").and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+  let code = record.get(EXIT_CODE_FIELD).and_then(Value::as_i64);
+  if code == Some(CAPACITY_SKIP_EXIT_CODE)
+    && text.is_some_and(|text| text.contains(CAPACITY_SKIP_MARKER))
+  {
+    return Ok(None);
+  }
   if let Some(text) = text {
     *error = format!("{error}: {}", text.trim());
-  } else if let Some(code) = record.get(EXIT_CODE_FIELD).and_then(Value::as_i64) {
+  } else if let Some(code) = code {
     *error = format!("{error} with exit code {code}");
   }
-  Ok(fire)
+  Ok(Some(fire))
 }
 
 /// The sessions bound to tasks, and each session's children.
@@ -281,7 +295,8 @@ fn round_fires(
   items.sort_by_key(|item| Reverse(item.0));
 
   let mut fires = Vec::new();
-  let mut round: Vec<Fire> = Vec::new();
+  // The finished runs of the open round, `None` for a capacity skip.
+  let mut round: Vec<Option<Fire>> = Vec::new();
   for (at, item) in items {
     let closes = match item {
       Item::Child(dir) => {
@@ -311,11 +326,12 @@ fn round_fires(
     if !closes {
       continue;
     }
-    // A round is failed when any of its runs failed, and says nothing while none has finished.
-    let failed = round.iter().position(|fire| fire.error.is_some());
+    // A round is failed when any of its runs failed. Else it says nothing when a run was skipped or none has finished.
+    let failed = round.iter().position(|run| run.as_ref().is_some_and(|fire| fire.error.is_some()));
     let fire = match failed {
-      Some(index) => Some(round.swap_remove(index)),
-      None => round.pop(),
+      Some(index) => round.swap_remove(index),
+      None if round.iter().any(Option::is_none) => None,
+      None => round.pop().flatten(),
     };
     round.clear();
     let Some(fire) = fire else { continue };

@@ -1380,6 +1380,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
            for the path under a home.",
   },
   OwnerRow {
+    name: "pass_started_at",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::boot_marker::boot_marker_payload`, the boot marker's one encoder.",
+  },
+  OwnerRow {
     name: "boot_skip_proof.json",
     owner: "infra/core",
     hint: "Use `charliebot_core::home::BOOT_SKIP_PROOF_FILE_NAME`, or `charliebot_core::home::boot_skip_proof_path` for \

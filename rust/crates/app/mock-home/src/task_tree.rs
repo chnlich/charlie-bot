@@ -36,6 +36,7 @@
 //! The loader, which the same row paints for that paused child, holds the spinner's place in the row's lead column.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
@@ -43,12 +44,12 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use charliebot_core::event_types;
 use charliebot_core::home::BOOT_RECOVERY_FILE_NAME;
-use charliebot_core::text_repr::{self, DEFAULT_JSON};
 use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunRecord, SequenceRef};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
+use charliebot_tasks::boot_marker::{boot_marker_payload, boot_marker_text};
 use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -1137,11 +1138,11 @@ fn trigger(
   }
 }
 
-/// Writes the marker the walk reads, in the bytes the server writes it (`write_boot_recovery_marker`).
+/// Writes the marker the walk reads, through the server's marker encoder. `scripts/release/trial.sh --seed-home` copies
+/// the file into a trial home's `state/boot_recovery.json`, where the walk reads it.
 ///
-/// The marker names the plan's open sessions, as a server's pass writes the sessions it left open. A build without that
-/// key reads each state itself. `scripts/release/trial.sh --seed-home` copies the file into a trial home's
-/// `state/boot_recovery.json`, where the walk reads it.
+/// `open_sessions` names the plan's open sessions. The server does not read this key; it is part of the bytes that each
+/// data version writes, so removing it takes a new data version.
 fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
   let open: Vec<&str> = plan
     .sessions
@@ -1149,12 +1150,12 @@ fn write_marker_seed(home: &Path, plan: &HomePlan) -> Result<()> {
     .filter(|session| session.close.is_none())
     .map(|session| session.id.as_str())
     .collect();
-  let mut payload = json!({"pass_started_at": utc(marker_time()).to_isoformat_text()});
+  let mut payload = boot_marker_payload(utc(marker_time()), &BTreeSet::new(), &BTreeSet::new());
   if !open.is_empty() {
-    payload["open_sessions"] = json!(open);
+    payload.insert("open_sessions".to_string(), json!(open));
   }
   let path = home.join(BOOT_RECOVERY_FILE_NAME);
-  fs::write(&path, text_repr::json_dumps(&payload, &DEFAULT_JSON))
+  fs::write(&path, boot_marker_text(payload))
     .with_context(|| format!("cannot write {}", path.display()))
 }
 

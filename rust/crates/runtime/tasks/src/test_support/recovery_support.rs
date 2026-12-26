@@ -829,6 +829,20 @@ impl Stack {
     Stack::assemble(home, cfg, registry(None)?).await
   }
 
+  /// The stack of the next boot on an earlier home, whose backends carry the priority pool `auto`, with one
+  /// additional package registration.
+  pub async fn start_on_home_with_auto_and_package(
+    home: Arc<TempDir>,
+    options: Vec<BackendOption>,
+    pool: Vec<String>,
+    auto: PoolConfig,
+    extra: PackageRegistration,
+  ) -> anyhow::Result<Stack> {
+    let mut cfg = config(home.path(), options, pool, 0);
+    cfg.backends.pools.push(auto);
+    Stack::assemble(home, cfg, registry(Some(extra))?).await
+  }
+
   /// The agent base environment the server builds with `agent_environment`: `path` follows the checkout's `gh` wrapper
   /// and ssh guard, and the agent CLI is a stub under `home`.
   fn agent_base_env(home: &Path, checkout: &Path, path: &str) -> anyhow::Result<Env> {

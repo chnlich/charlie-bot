@@ -265,6 +265,10 @@ pub const SWITCH_ENDED_RUNS_FILE_NAME: &str = "switch_ended_runs";
 /// The quota panel's last reading of each account, keyed `<provider>:<label>`, so that the readings outlive a restart.
 pub const QUOTA_READINGS_FILE_NAME: &str = "quota_readings.json";
 
+/// The causes the owner was told about and that have not recovered, so one cause sends one message across sessions
+/// and across a restart.
+pub const MODEL_ALERTS_FILE_NAME: &str = "model_alerts.json";
+
 /// The home's `state` directory.
 pub fn state_dir(home: &Path) -> PathBuf {
   home.join(STATE_DIR_NAME)
@@ -303,6 +307,11 @@ pub fn quota_ledger_path(home: &Path) -> PathBuf {
 /// The quota panel's stored readings.
 pub fn quota_readings_path(home: &Path) -> PathBuf {
   state_dir(home).join(QUOTA_READINGS_FILE_NAME)
+}
+
+/// The record of the model causes the owner was told about.
+pub fn model_alerts_path(home: &Path) -> PathBuf {
+  state_dir(home).join(MODEL_ALERTS_FILE_NAME)
 }
 
 /// The must-schedule record: the JSON array of must-be-scheduled handlers that a cron file named at an earlier server

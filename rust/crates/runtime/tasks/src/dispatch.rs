@@ -64,8 +64,8 @@ pub trait DispatchExecutor: Send + Sync {
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>>;
 
-  /// A run of the session finished successfully.
-  fn run_succeeded(&self, _session_id: &str) {}
+  /// A run of the session finished successfully on `backend`.
+  fn run_succeeded(&self, _session_id: &str, _backend: Option<&str>) {}
 }
 
 /// The completion operation that follows a successful durable run finish.
@@ -698,7 +698,7 @@ impl Dispatcher {
       if let Some(executor) =
         self.executor.read().expect("dispatcher executor lock is not poisoned").as_ref()
       {
-        executor.run_succeeded(session_id);
+        executor.run_succeeded(session_id, run.backend.as_deref());
       }
       match self.run_completion.after_run_finished(session_id, run_id).await {
         Err(StoreError::Conflict(blockers)) => {

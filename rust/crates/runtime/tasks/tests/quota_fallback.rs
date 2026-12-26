@@ -2,17 +2,24 @@
 //! or waits for the earliest recovery and runs once. A policy refusal moves the input on the same way, and ends it
 //! once no backend is left that has not refused it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use charliebot_agents::quota_ledger::CooldownReason;
-use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
+use charliebot_services::account_usage::{
+  AccountProvider, AccountUsageReading, ProviderAccount, option_bucket,
+};
+use charliebot_services::backend::Env;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{self, RunRecord};
 use charliebot_store::{CreateTask, TaskCaller, control_events};
-use charliebot_tasks::test_support::recovery_support::{Stack, script_option, settle_until};
+use charliebot_tasks::test_support::recovery_support::{
+  BACKEND_TYPE, Stack, script_option, settle_until,
+};
 use serde_json::{Map, Value, json};
 
 /// The default manager pool: `backends.calls.new_session` names it.
@@ -90,7 +97,7 @@ async fn manager(stack: &Stack, backend: &str) -> anyhow::Result<SessionMetadata
       .store()
       .create_task(
         CreateTask {
-          request_id: "quota-manager".to_string(),
+          request_id: format!("quota-manager-{}", uuid::Uuid::new_v4()),
           task_parent_id: None,
           profile: TaskProfile::Manager,
           task: None,
@@ -449,5 +456,374 @@ async fn a_policy_refusal_waits_for_the_default_pool_and_leaves_the_refusing_mod
   let (original, retry) = original_and_retry(&runs);
   assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
   assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
+  Ok(())
+}
+
+struct Login;
+
+impl AccountProvider for Login {
+  fn provider_id(&self) -> &'static str {
+    "synthetic"
+  }
+
+  fn accounts_for_option(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+  ) -> anyhow::Result<Vec<ProviderAccount>> {
+    let label = if cfg.charliebot_home.join("shared").exists() { OWN } else { &option.id };
+    Ok(vec![ProviderAccount { label: label.to_string(), config_dir: None }])
+  }
+
+  fn quota_buckets(
+    &self,
+    _: &CharlieBotConfig,
+    option: &BackendOption,
+    _: Option<&str>,
+  ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    Ok(option_bucket(option))
+  }
+
+  fn read_usage(
+    &self,
+    cfg: &CharlieBotConfig,
+    option: &BackendOption,
+    login: &str,
+    now: UtcDateTime,
+  ) -> anyhow::Result<Option<AccountUsageReading>> {
+    if option.id == OWN && cfg.charliebot_home.join("unreadable").exists() {
+      anyhow::bail!("synthetic-sensitive-content");
+    }
+    Ok(Some(AccountUsageReading {
+      sampled_at: Some(now),
+      windows: Vec::new(),
+      last_event_at: None,
+      credentials_present: login != OWN || cfg.charliebot_home.join("signed-in").exists(),
+      token_ttl_seconds: None,
+    }))
+  }
+
+  fn account_env(&self, _: &CharlieBotConfig, _: &str) -> anyhow::Result<Env> {
+    Ok(Env::default())
+  }
+}
+
+/// The login provider and owner DM sender of the alert stacks. Every send attempt appends its text to `attempts`;
+/// a delivered one also appends to `messages`, and a `fail-send` file in the home makes the send fail.
+fn login_alerts(
+  hooks: &mut charliebot_services::RuntimeHooks,
+) -> Result<(), charliebot_services::HookError> {
+  hooks.account_provider(BACKEND_TYPE, Arc::new(Login))?;
+  hooks.owner_dm(|features, text| {
+    Box::pin(async move {
+      use std::io::Write;
+      let home = features.config.get()?.charliebot_home.clone();
+      let mut attempts =
+        std::fs::OpenOptions::new().create(true).append(true).open(home.join("attempts"))?;
+      writeln!(attempts, "{text}")?;
+      anyhow::ensure!(!home.join("fail-send").exists(), "synthetic send failure");
+      let mut messages =
+        std::fs::OpenOptions::new().create(true).append(true).open(home.join("messages"))?;
+      writeln!(messages, "{text}")?;
+      Ok("sent".to_string())
+    })
+  })
+}
+
+async fn alert_stack(home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
+  let stack = Stack::start_on_home_with_package(
+    home,
+    options(&answer("own answered")),
+    vec![DEFAULT.to_string()],
+    0,
+    ("test.login", login_alerts),
+  )
+  .await?;
+  stack.write_access_key()?;
+  Ok(stack)
+}
+
+/// The alert stack whose backends also carry the priority pool `auto`.
+async fn alert_stack_with_pool(
+  home: Arc<tempfile::TempDir>,
+  auto: PoolConfig,
+) -> anyhow::Result<Stack> {
+  let stack = Stack::start_on_home_with_auto_and_package(
+    home,
+    options(&answer("own answered")),
+    vec![DEFAULT.to_string()],
+    auto,
+    ("test.login", login_alerts),
+  )
+  .await?;
+  stack.write_access_key()?;
+  Ok(stack)
+}
+
+fn lines_of(path: &std::path::Path) -> anyhow::Result<usize> {
+  Ok(std::fs::read_to_string(path).map_or(0, |text| text.lines().count()))
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_lost_login_alerts_once_until_it_recovers() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  let mut stack = alert_stack(dir.clone()).await?;
+  for i in 0..12 {
+    if i == 5 {
+      drop(stack);
+      stack = alert_stack(dir.clone()).await?;
+      stack.boot().await?;
+    }
+    if i == 10 {
+      std::fs::write(home.join("signed-in"), "")?;
+    }
+    if i == 11 {
+      std::fs::remove_file(home.join("signed-in"))?;
+    }
+    let session = manager(&stack, OWN).await?;
+    admit(&stack, &session.id, event_types::USER, "answer").await?;
+    let runs = settle(&stack, &session.id, 1).await?;
+    assert_eq!(backends(&runs), [if i == 10 { OWN } else { DEFAULT }]);
+    let messages = std::fs::read_to_string(home.join("messages"))?;
+    if i == 0 {
+      println!("{messages}");
+    }
+    // The second loss after the recovery at i == 10 sends a second message; the restart at i == 5 sends none.
+    assert_eq!(messages.lines().count(), if i == 11 { 2 } else { 1 });
+    assert_eq!(lines_of(&home.join("attempts"))?, if i == 11 { 2 } else { 1 });
+  }
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn only_total_exhaustion_alerts_with_the_first_reset() -> anyhow::Result<()> {
+  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
+  let home = stack.home.path();
+  std::fs::write(home.join("signed-in"), "")?;
+  put_out(&stack, OWN, RESET)?;
+  let first = manager(&stack, OWN).await?;
+  admit(&stack, &first.id, event_types::USER, "answer").await?;
+  settle(&stack, &first.id, 1).await?;
+  assert!(!home.join("messages").exists());
+  put_out(&stack, DEFAULT, AFTER_RESET)?;
+  for _ in 0..2 {
+    let session = manager(&stack, OWN).await?;
+    admit(&stack, &session.id, event_types::USER, "answer").await?;
+  }
+  let messages = std::fs::read_to_string(home.join("messages"))?;
+  assert_eq!(messages.lines().count(), 1);
+  assert!(messages.contains("2999-01-02 03:00 UTC"), "{messages}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn usage_failure_keeps_provider_details_out_of_the_dm() -> anyhow::Result<()> {
+  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
+  let home = stack.home.path();
+  let session = manager(&stack, OWN).await?;
+  std::fs::write(home.join("unreadable"), "")?;
+  admit(&stack, &session.id, event_types::USER, "answer").await?;
+  let runs = settle(&stack, &session.id, 1).await?;
+  assert_eq!(backends(&runs), [DEFAULT]);
+  let messages = std::fs::read_to_string(home.join("messages"))?;
+  assert_eq!(messages.lines().count(), 1);
+  assert!(messages.contains("login \"own-model\""), "{messages}");
+  assert!(!messages.contains("synthetic-sensitive-content"));
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_workers_healthy_turn_clears_its_lost_login() -> anyhow::Result<()> {
+  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
+  let home = stack.home.path();
+  for (turn, signed_in) in [false, true, false].into_iter().enumerate() {
+    if signed_in {
+      std::fs::write(home.join("signed-in"), "")?;
+    } else if turn > 0 {
+      std::fs::remove_file(home.join("signed-in"))?;
+    }
+    let request = format!("alert-worker-{turn}");
+    let id = stack.node_on(&request, None, TaskProfile::Worker, None, OWN).await?.id;
+    admit(&stack, &id, event_types::USER, "answer").await?;
+    settle(&stack, &id, 1).await?;
+  }
+  let messages = std::fs::read_to_string(home.join("messages"))?;
+  assert_eq!(messages.lines().count(), 2, "{messages}");
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn another_model_can_confirm_a_shared_login_recovered() -> anyhow::Result<()> {
+  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
+  let home = stack.home.path();
+  std::fs::write(home.join("shared"), "")?;
+  for (turn, backend) in [OWN, DEFAULT, OWN].into_iter().enumerate() {
+    if turn == 1 {
+      std::fs::write(home.join("signed-in"), "")?;
+    } else if turn == 2 {
+      std::fs::remove_file(home.join("signed-in"))?;
+    }
+    let session = manager(&stack, backend).await?;
+    admit(&stack, &session.id, event_types::USER, "answer").await?;
+    if turn == 1 {
+      settle(&stack, &session.id, 1).await?;
+    }
+    let messages = std::fs::read_to_string(home.join("messages"))?;
+    assert_eq!(messages.lines().count(), if turn == 2 { 2 } else { 1 }, "{messages}");
+  }
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_owner_dm_is_retried_on_a_later_turn() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  let stack = alert_stack(dir.clone()).await?;
+  std::fs::write(home.join("fail-send"), "")?;
+  let session = manager(&stack, OWN).await?;
+  let mut runs = 0;
+  // The first attempt fails, so the cause stays untold; inside the retry window a later turn does not try again.
+  for (minutes, expected_attempts) in [("00", 1), ("05", 1), ("11", 2)] {
+    if minutes == "11" {
+      std::fs::remove_file(home.join("fail-send"))?;
+    }
+    stack
+      .adapter
+      .set_quota_clock_for_test(UtcDateTime::parse(&format!("2026-12-25T00:{minutes}:00Z"))?);
+    admit(&stack, &session.id, event_types::USER, minutes).await?;
+    runs += 1;
+    settle(&stack, &session.id, runs).await?;
+    assert_eq!(lines_of(&home.join("attempts"))?, expected_attempts, "at 00:{minutes}");
+  }
+  // Past the window, with the sender working, a later turn delivers the message.
+  assert_eq!(lines_of(&home.join("messages"))?, 1);
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failing_owner_dm_gets_one_attempt_per_cause_in_ten_minutes() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  let stack = alert_stack(dir.clone()).await?;
+  std::fs::write(home.join("fail-send"), "")?;
+  let session = manager(&stack, OWN).await?;
+  let mut runs = 0;
+  for (minutes, expected) in [("00", 1), ("05", 1), ("11", 2), ("16", 2), ("22", 3), ("27", 3)] {
+    stack
+      .adapter
+      .set_quota_clock_for_test(UtcDateTime::parse(&format!("2026-12-25T00:{minutes}:00Z"))?);
+    admit(&stack, &session.id, event_types::USER, minutes).await?;
+    runs += 1;
+    settle(&stack, &session.id, runs).await?;
+    assert_eq!(lines_of(&home.join("attempts"))?, expected, "at 00:{minutes}");
+  }
+  assert!(!home.join("messages").exists());
+  Ok(())
+}
+
+/// A pool whose first member is out of quota still runs the turn on its second member, and the owner hears nothing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_quota_move_to_a_pool_member_sends_no_owner_message() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  std::fs::write(home.join("signed-in"), "")?;
+  let stack = alert_stack_with_pool(
+    dir.clone(),
+    PoolConfig {
+      fallback: Vec::new(),
+      id: OWN_POOL.to_string(),
+      label: "Own pool".to_string(),
+      rule: PoolRule::Priority,
+      members: vec![
+        PoolMember { backend: OWN.to_string() },
+        PoolMember { backend: DEFAULT.to_string() },
+      ],
+      visible: true,
+    },
+  )
+  .await?;
+  put_out(&stack, OWN, RESET)?;
+  let session = manager(&stack, OWN_POOL).await?;
+  admit(&stack, &session.id, event_types::USER, "answer").await?;
+  let runs = settle(&stack, &session.id, 1).await?;
+  assert_eq!(backends(&runs), [DEFAULT]);
+  assert!(!home.join("messages").exists());
+  assert!(!home.join("attempts").exists());
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unchecked_fallback_does_not_reset_the_login_alert() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  let stack = alert_stack_with_pool(
+    dir.clone(),
+    PoolConfig {
+      fallback: vec![PoolMember { backend: OWN.to_string() }],
+      id: OWN_POOL.to_string(),
+      label: "Own pool".to_string(),
+      rule: PoolRule::Priority,
+      members: vec![PoolMember { backend: DEFAULT.to_string() }],
+      visible: true,
+    },
+  )
+  .await?;
+  std::fs::write(home.join("fail-send"), "")?;
+  for backend in [OWN, OWN_POOL, OWN] {
+    let session = manager(&stack, backend).await?;
+    admit(&stack, &session.id, event_types::USER, "answer").await?;
+    settle(&stack, &session.id, 1).await?;
+  }
+  assert_eq!(lines_of(&home.join("attempts"))?, 1);
+  Ok(())
+}
+
+/// A refused login's cooldown expiring is no recovery: only a successful run on it lets the next refusal send again.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_login_still_refused_after_its_cooldown_sends_no_second_message() -> anyhow::Result<()> {
+  let dir = Arc::new(tempfile::tempdir()?);
+  let home = dir.path();
+  std::fs::write(home.join("signed-in"), "")?;
+  let event =
+    json!({"type":"result","subtype":"error","is_error":true,"result":"Failed to authenticate"});
+  let works = home.join("works");
+  let own = format!(
+    "if [ -e '{}' ]; then\n{}fi\ncat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n",
+    works.display(),
+    answer("own answered")
+  );
+  let stack = Stack::start_on_home_with_package(
+    dir.clone(),
+    options(&own),
+    vec![DEFAULT.to_string()],
+    0,
+    ("test.login", login_alerts),
+  )
+  .await?;
+  stack.write_access_key()?;
+  // Each turn follows the expiry of the last refusal's cooldown. The third one succeeds, and the fourth fails again.
+  for (turn, expected) in [1, 1, 1, 2].into_iter().enumerate() {
+    if turn == 2 {
+      std::fs::write(&works, "")?;
+    } else if turn == 3 {
+      std::fs::remove_file(&works)?;
+    }
+    stack.pool.ledger().clear(&QuotaBucketKey::Option { option_id: OWN.to_string() })?;
+    let session = manager(&stack, OWN).await?;
+    admit(&stack, &session.id, event_types::USER, "answer").await?;
+    settle(&stack, &session.id, if turn == 2 { 1 } else { 2 }).await?;
+    assert_eq!(lines_of(&home.join("messages"))?, expected, "turn {turn}");
+  }
   Ok(())
 }

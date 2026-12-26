@@ -1,6 +1,7 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
 mod after_run;
+mod backend_text;
 mod blocked_report;
 mod conditions_check_run;
 mod context;
@@ -15,6 +16,7 @@ mod launch_not_found;
 mod launch_types;
 mod manager_continuation;
 mod model;
+mod model_alert;
 mod outside_stop;
 mod process_identity;
 mod prompt_retry;
@@ -239,7 +241,7 @@ impl TaskExecutionAdapter {
     let mut switch_intent: Option<(SessionMetadata, Value)> = None;
     // An Auto set with no selectable member ends the turn here, after the end of this lock. The flag marks a single-model
     // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
-    let mut exhausted_turn: Option<(String, String, bool)> = None;
+    let mut exhausted_turn: Option<(String, model_pool::ExhaustedTurn, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
     // manager's after its handoff is assembled. The turn start loads the log before the lock and waits for no aggregator
     // build, which feeds the whole live log.
@@ -345,7 +347,7 @@ impl TaskExecutionAdapter {
                 .map_err(|error| StoreError::new(format!("{error:#}")))?;
             }
           } else if !recorded.is_empty()
-            && !quota_fallback::is_own(
+            && !backend_text::is_own(
               &cfg,
               &model_pool::session_backend_id_or_default(&cfg, &meta)
                 .map_err(|error| StoreError::invalid(error.to_string()))?,
@@ -411,7 +413,7 @@ impl TaskExecutionAdapter {
           {
             TurnStart::Kept => (None, None),
             TurnStart::Changed(change) => (Some(change), None),
-            TurnStart::Exhausted(message) => (None, Some(message)),
+            TurnStart::Exhausted(exhausted) => (None, Some(exhausted)),
           },
         };
         let (backend, model) = match (&fallback, &exhausted) {
@@ -475,10 +477,10 @@ impl TaskExecutionAdapter {
             );
           }
         }
-        if let Some(message) = exhausted {
+        if let Some(exhausted) = exhausted {
           let single_model_worker =
             meta.profile == TaskProfile::Worker && cfg.backends.pool(&meta.backend).is_none();
-          exhausted_turn = Some((run_id.clone(), message, single_model_worker));
+          exhausted_turn = Some((run_id.clone(), exhausted, single_model_worker));
         }
       }
       if exhausted_turn.is_none() {
@@ -513,6 +515,9 @@ impl TaskExecutionAdapter {
       )
       .await?;
     }
+    if launch_run_id.is_none() && exhausted_turn.is_none() {
+      self.note_worker_start(session_id).await;
+    }
     if let Some(fallback) = &fallback
       && let Some((_, scheduled_run)) = &scheduled
     {
@@ -522,9 +527,10 @@ impl TaskExecutionAdapter {
         .await
         .map_err(|error| StoreError::new(format!("{error:#}")))?;
     }
-    if let Some((run_id, message, single_model_worker)) = exhausted_turn {
+    if let Some((run_id, exhausted, single_model_worker)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member
       // to run on either. The run lands terminal first, so no reader mistakes it for one waiting to launch.
+      let message = exhausted.message.clone();
       let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
       outcome.error = Some(message.clone());
       self.dispatch.finish_run(session_id, &run_id, outcome).await?;
@@ -560,6 +566,8 @@ impl TaskExecutionAdapter {
           .await
           .map_err(|error| StoreError::new(format!("{error:#}")))?;
       }
+      // The lock is released, so a slow owner message delays no other write.
+      model_alert::note_exhausted(&self.features, self.quota_now(), exhausted).await;
       return Ok(Some(run_id));
     }
     if let Some(key) = scheduled {
@@ -880,7 +888,10 @@ impl DispatchExecutor for TaskExecutionAdapter {
     Box::pin(async move { self.call(session_id, pending_inputs, launch_run_id).await })
   }
 
-  fn run_succeeded(&self, session_id: &str) {
+  fn run_succeeded(&self, session_id: &str, backend: Option<&str>) {
+    if let Some(backend) = backend {
+      model_alert::note_answered(&self.features, backend);
+    }
     // The run's end stands whether or not the marker write lands, so a failure is logged and the finish goes on.
     if let Err(error) = self.clear_upstream_refusal(session_id) {
       tracing::error!(target: "charliebot_tasks", session_id, error = %error, "task_upstream_refusal_clear_failed");

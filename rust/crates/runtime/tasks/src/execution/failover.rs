@@ -1,8 +1,9 @@
 //! Quota failover: the quota failure a run records, the retry it registers, and the failover that
 //! re-launches the run on the next pool member.
 
+use super::backend_text;
 use super::model::*;
-use super::quota_fallback::{self, Route};
+use super::quota_fallback::Route;
 use super::support::*;
 use crate::auto_switch::{self, MemberSwitch};
 use crate::completion_evidence::RUN_REF_PREFIX;
@@ -367,7 +368,7 @@ impl TaskExecutionAdapter {
     let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
     // A pool session first moves to the next member of its own pool; a turn already on the default pool does not.
     let on_own_pool = cfg.backends.pool(&own).is_some()
-      && run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
+      && run.backend.as_deref().is_none_or(|backend| backend_text::is_own(&cfg, &own, backend));
     let refused = self.policy_refused_backends(&meta.id, run_id)?;
     if on_own_pool {
       // A member that refused these inputs stays left, also after its cooldown.
@@ -424,7 +425,7 @@ impl TaskExecutionAdapter {
     let route = self.manager_route(&cfg, meta, run.backend.as_deref(), refused).await?;
     let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
     let failed_on_own =
-      run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
+      run.backend.as_deref().is_none_or(|backend| backend_text::is_own(&cfg, &own, backend));
     let backend = match &route {
       Route::Own(None) if failed_on_own => return Ok(false),
       Route::Own(None) => {

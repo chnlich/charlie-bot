@@ -30,7 +30,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::chat_events;
 use http::StatusCode;
 use jiff::Timestamp;
-use memchr::memmem;
+use memchr::memmem::Finder;
 use serde_json::{Value, json};
 
 use crate::artifact_view::artifact_session_id;
@@ -220,7 +220,7 @@ impl PageAnswers {
     };
     let _turn = self.turns.take(end);
     let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
-    let header = memmem::Finder::new(page_answer_message::HEADER_PREFIX);
+    let header = Finder::new(page_answer_message::HEADER_PREFIX);
     let mut messages = Vec::new();
     let Walk { start, end, since, read } = log_back::walk_back(&file, end, changed, |line| {
       messages.extend(message_in(path, &header, line));
@@ -251,7 +251,7 @@ impl PageAnswers {
       File::open(path).with_context(|| format!("could not open {}", path.display()))?;
     file.seek(SeekFrom::Start(consumed))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
-    let header = memmem::Finder::new(page_answer_message::HEADER_PREFIX);
+    let header = Finder::new(page_answer_message::HEADER_PREFIX);
     let mut messages = Vec::new();
     let mut line = Vec::new();
     loop {
@@ -280,7 +280,7 @@ impl PageAnswers {
 }
 
 /// The page answers that the log line holds.
-fn message_in(path: &Path, header: &memmem::Finder<'_>, line: &[u8]) -> Vec<Message> {
+fn message_in(path: &Path, header: &Finder<'_>, line: &[u8]) -> Vec<Message> {
   if header.find(line).is_none() {
     return Vec::new();
   }

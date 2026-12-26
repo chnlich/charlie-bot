@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use charliebot_html::script_policy::AllowedScripts;
 use charliebot_tasks::prompts::EXPLAIN_TEMPLATE;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 /// The math scripts of the explain template, which a page copies with its head. They come from the template itself, so
 /// the two cannot differ.
@@ -29,7 +30,7 @@ static MATH_SOURCES: LazyLock<String> = LazyLock::new(|| {
 
 /// A nonce that no page can predict, one per answer.
 pub(crate) fn new_nonce() -> String {
-  uuid::Uuid::new_v4().simple().to_string()
+  Uuid::new_v4().simple().to_string()
 }
 
 /// The default view's policy, with the `extra` directives of a page kind appended.

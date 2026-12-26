@@ -18,17 +18,17 @@ use std::time::Duration;
 use anyhow::anyhow;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
-use charliebot_agents::slot_selector::{
-  REASON_CREDENTIALS_ABSENT, SelectionContext, format_minutes,
-};
-use charliebot_core::config::{CharlieBotConfig, LabelStyle};
+use charliebot_agents::slot_selector::{REASON_CREDENTIALS_ABSENT, SelectionContext, Skip};
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
 use serde_json::json;
 
+use super::backend_text::{is_own, label, time_text};
 use super::model::TaskExecutionAdapter;
+use super::model_alert;
 use super::support::previous_launched_manager_run;
 use crate::{master_run, spawner_backends};
 
@@ -117,15 +117,6 @@ pub(super) struct FallbackPrompt {
   pub(super) switched: Option<(RunRecord, String)>,
 }
 
-/// Whether `backend_id` is the session's own backend or a member of it.
-pub(super) fn is_own(cfg: &CharlieBotConfig, own: &str, backend_id: &str) -> bool {
-  backend_id == own
-    || cfg
-      .backends
-      .pool(own)
-      .is_some_and(|pool| pool.all_members().any(|member| member.backend == backend_id))
-}
-
 /// The options a backend id names: a pool's members, or the one option.
 fn members(cfg: &CharlieBotConfig, backend_id: &str) -> Vec<String> {
   cfg.backends.pool(backend_id).map_or_else(
@@ -152,13 +143,15 @@ fn all_refused(
       .all(|member| refused.contains(member) || left_out.contains(member))
 }
 
-/// The label of a backend as the page shows it: a pool's label, or one option's.
-fn label(cfg: &CharlieBotConfig, backend_id: &str) -> String {
-  cfg.backends.session_model_label(backend_id, "", LabelStyle::Full)
-}
-
-fn time_text(at: UtcDateTime) -> String {
-  format!("{} UTC", format_minutes(at).replace('T', " ").trim_end_matches("+00:00"))
+/// Why a backend has no selectable member, from the skip that recovers first.
+fn outage_of(skipped: &[Skip]) -> Outage {
+  let first = skipped.iter().min_by_key(|skip| (skip.recovers_at.is_none(), skip.recovers_at));
+  let cause = match first.map(|skip| skip.code) {
+    Some(event_types::QUOTA_REASON_QUOTA_ERROR) => Cause::Quota,
+    Some(event_types::QUOTA_REASON_ACCESS_REFUSED | REASON_CREDENTIALS_ABSENT) => Cause::Access,
+    _ => Cause::Other,
+  };
+  Outage { cause, until: first.and_then(|skip| skip.recovers_at) }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -180,6 +173,21 @@ impl TaskExecutionAdapter {
     UtcDateTime::now()
   }
 
+  /// The selection of `backend_id` at `ctx`: whether it has a selectable member, and every slot it left out.
+  async fn backend_ask(
+    &self,
+    cfg: &CharlieBotConfig,
+    backend_id: &str,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<model_alert::BackendAsk> {
+    let selection = self.pool.selector(cfg).peek(backend_id, ctx)?;
+    Ok(model_alert::BackendAsk {
+      backend: backend_id.to_string(),
+      selected: selection.choice.map(|choice| choice.slot),
+      skipped: selection.skipped,
+    })
+  }
+
   /// Why `backend_id` has no selectable member, or `None` when it has one.
   fn outage(
     &self,
@@ -188,17 +196,13 @@ impl TaskExecutionAdapter {
     ctx: &SelectionContext,
   ) -> anyhow::Result<Option<Outage>> {
     let selection = self.pool.selector(cfg).peek(backend_id, ctx)?;
-    if selection.choice.is_some() {
-      return Ok(None);
-    }
-    let first =
-      selection.skipped.iter().min_by_key(|skip| (skip.recovers_at.is_none(), skip.recovers_at));
-    let cause = match first.map(|skip| skip.code) {
-      Some(event_types::QUOTA_REASON_QUOTA_ERROR) => Cause::Quota,
-      Some(event_types::QUOTA_REASON_ACCESS_REFUSED | REASON_CREDENTIALS_ABSENT) => Cause::Access,
-      _ => Cause::Other,
-    };
-    Ok(Some(Outage { cause, until: first.and_then(|skip| skip.recovers_at) }))
+    Ok(selection.choice.is_none().then(|| outage_of(&selection.skipped)))
+  }
+
+  /// The sessions that wait for a model, this turn's session included.
+  fn waiting_sessions(&self, session_id: &str) -> usize {
+    let waits = self.quota_waits.lock().expect("quota wait map is not poisoned");
+    waits.len() + usize::from(!waits.contains_key(session_id))
   }
 
   /// The backends that refused on policy the inputs of `run_id`: the refusals of that run and of the failed runs whose
@@ -250,6 +254,8 @@ impl TaskExecutionAdapter {
 
   /// Route one manager turn of `meta`. `failed` names a member that just ended on a member failure, which the default
   /// pool does not take again. `refused` are the backends that refused the turn's inputs on policy.
+  ///
+  /// Report missing logins even when the default pool can take the turn.
   pub(super) async fn manager_route(
     &self,
     cfg: &CharlieBotConfig,
@@ -261,21 +267,33 @@ impl TaskExecutionAdapter {
     let now = self.quota_now();
     let mut ctx = model_pool::session_selection(meta, now).excluding(refused);
     let hold_key = charliebot_agents::slot_reservation::session_hold_key(&meta.id);
-    let own_outage = if refused.is_empty() {
-      let Some(outage) = self.outage(cfg, &own, &ctx)? else { return Ok(Route::Own(None)) };
-      outage
+    let own_ask = if refused.is_empty() {
+      self.backend_ask(cfg, &own, &ctx).await?
     } else {
       let mut own_ctx = ctx.clone();
       own_ctx.pending_hold_key = Some(hold_key.clone());
-      if let Some(choice) = self.pool.selector(cfg).select(&own, &own_ctx)?.choice {
+      let selection = self.pool.selector(cfg).select(&own, &own_ctx)?;
+      if let Some(choice) = selection.choice {
         let model =
           choice.option.required_model("manager retry").map_err(|error| anyhow!(error))?;
+        let own_ask = model_alert::BackendAsk {
+          backend: own.clone(),
+          selected: Some(choice.slot),
+          skipped: selection.skipped,
+        };
+        self.note(now, own_ask, None, model_alert::TurnState::Runs).await;
         return Ok(Route::Own(Some(OwnMember { member: choice.option.id, model })));
       }
-      match self.outage(cfg, &own, &ctx)? {
-        Some(outage) if !all_refused(cfg, &own, refused, &[]) => outage,
-        _ => Outage { cause: Cause::Policy, until: None },
-      }
+      model_alert::BackendAsk { backend: own.clone(), selected: None, skipped: selection.skipped }
+    };
+    if own_ask.selected.is_some() {
+      self.note(now, own_ask, None, model_alert::TurnState::Runs).await;
+      return Ok(Route::Own(None));
+    }
+    let own_outage = if refused.is_empty() || !all_refused(cfg, &own, refused, &[]) {
+      outage_of(&own_ask.skipped)
+    } else {
+      Outage { cause: Cause::Policy, until: None }
     };
     let own_label = label(cfg, &own);
     // A skip that states no recovery is read again after the default cooldown.
@@ -284,6 +302,7 @@ impl TaskExecutionAdapter {
     let own_at = (own_outage.cause != Cause::Policy).then(|| own_outage.until.unwrap_or(unstated));
     let Some(default) = default_pool(cfg, &own) else {
       let at = own_at.unwrap_or(unstated);
+      self.note(now, own_ask, None, self.wait_state(meta, at)).await;
       return Ok(Route::Wait(Wait { at, own: (own_label, own_outage), default: None }));
     };
     let excluded = spawner_backends::switch_exclusions(cfg, &self.features.store, meta).await?;
@@ -292,9 +311,16 @@ impl TaskExecutionAdapter {
     let unexcluded = ctx.clone();
     ctx.excluded_options.extend(failed.map(str::to_string));
     ctx.pending_hold_key = Some(hold_key);
-    if let Some(choice) = self.pool.selector(cfg).select(&default, &ctx)?.choice {
+    let selection = self.pool.selector(cfg).select(&default, &ctx)?;
+    if let Some(choice) = selection.choice {
       let model =
         choice.option.required_model("manager fallback").map_err(|error| anyhow!(error))?;
+      let default_ask = model_alert::BackendAsk {
+        backend: default.clone(),
+        selected: Some(choice.slot),
+        skipped: selection.skipped,
+      };
+      self.note(now, own_ask, Some(default_ask), model_alert::TurnState::Runs).await;
       return Ok(Route::Fallback(Fallback {
         answering: label(cfg, &choice.option.id),
         member: choice.option.id,
@@ -303,19 +329,57 @@ impl TaskExecutionAdapter {
         outage: own_outage,
       }));
     }
+    let default_ask = self.backend_ask(cfg, &default, &unexcluded).await?;
     let default_outage = if all_refused(cfg, &default, refused, &excluded) {
       Outage { cause: Cause::Policy, until: None }
     } else {
-      self
-        .outage(cfg, &default, &unexcluded)?
-        .unwrap_or(Outage { cause: Cause::Other, until: None })
+      outage_of(&default_ask.skipped)
     };
     let at = [default_outage.until, own_at].into_iter().flatten().min().unwrap_or(unstated);
+    self.note(now, own_ask, Some(default_ask), self.wait_state(meta, at)).await;
     Ok(Route::Wait(Wait {
       at,
       own: (own_label, own_outage),
       default: Some((label(cfg, &default), default_outage)),
     }))
+  }
+
+  /// What a session that waits at `at` does, with the sessions that wait now.
+  fn wait_state(&self, meta: &SessionMetadata, at: UtcDateTime) -> model_alert::TurnState {
+    model_alert::TurnState::Waits { resume_at: at, waiting: self.waiting_sessions(&meta.id) }
+  }
+
+  /// Note the start of a worker's turn, which takes no manager route: a recorded cause of its backend that recovered
+  /// is dropped here, so the next loss sends again. A manager's route already noted its own.
+  pub(super) async fn note_worker_start(&self, session_id: &str) {
+    let ask = async {
+      let meta = self.features.store.load_task_meta(session_id).await?;
+      if meta.profile == TaskProfile::Manager {
+        return anyhow::Ok(None);
+      }
+      let cfg = self.features.config.get()?;
+      let now = self.quota_now();
+      let ctx = model_pool::session_selection(&meta, now);
+      Ok(Some((now, self.backend_ask(&cfg, &meta.backend, &ctx).await?)))
+    };
+    match ask.await {
+      Ok(Some((now, own))) => self.note(now, own, None, model_alert::TurnState::Runs).await,
+      Ok(None) => {}
+      Err(error) => {
+        tracing::warn!(target: "charliebot_tasks", session_id, error = %format!("{error:#}"), "model_alert_failed");
+      }
+    }
+  }
+
+  /// Note one route's observation to the owner.
+  async fn note(
+    &self,
+    now: UtcDateTime,
+    own: model_alert::BackendAsk,
+    default: Option<model_alert::BackendAsk>,
+    state: model_alert::TurnState,
+  ) {
+    model_alert::note(&self.features, now, model_alert::Ask { own, default, state }).await;
   }
 
   /// The route of the turn a dispatch is about to start, or `None` when the call starts no manager turn.

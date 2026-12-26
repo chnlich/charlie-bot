@@ -22,8 +22,8 @@ use crate::backend_pool::BackendPool;
 use crate::slot_reservation::session_hold_key;
 use crate::slot_scoring::Tier;
 use crate::slot_selector::{
-  self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, UNREADABLE_EVENT, log_switch,
-  selection_pool_for_id,
+  self, Choice, Selection, SelectionContext, Skip, SlotSelector, SwitchMode, UNREADABLE_EVENT,
+  log_switch, selection_pool_for_id,
 };
 
 pub mod unresolved;
@@ -114,8 +114,19 @@ pub enum TurnStart {
   Kept,
   /// The session switched members. The caller appends the change event.
   Changed(MemberChange),
-  /// No member is selectable: the turn ends with this error listing every member.
-  Exhausted(String),
+  /// No member is selectable: the turn ends with the error that lists every member.
+  Exhausted(ExhaustedTurn),
+}
+
+/// A turn start that found no selectable member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExhaustedTurn {
+  /// The error that lists every member and its state.
+  pub message: String,
+  /// The backend id whose members the selection asked.
+  pub backend: String,
+  /// Every slot the selection left out.
+  pub skipped: Vec<Skip>,
 }
 
 /// Register the `pool_member` session slot.
@@ -165,7 +176,7 @@ pub async fn start_turn(
       log_switch(switch.from.as_ref(), &switch.to, SwitchMode::Handoff, reason, &switch.skipped);
       Ok(change.map_or(TurnStart::Kept, TurnStart::Changed))
     }
-    TurnDecision::Exhausted(message) => Ok(TurnStart::Exhausted(message)),
+    TurnDecision::Exhausted(exhausted) => Ok(TurnStart::Exhausted(exhausted)),
   }
 }
 
@@ -243,7 +254,7 @@ enum TurnDecision {
   /// logs none, but its `switch` still lists the members the selection left out.
   Move { member: String, change: Option<MemberChange>, switch: Box<SlotSwitch> },
   /// No member is selectable: the turn ends with this error.
-  Exhausted(String),
+  Exhausted(ExhaustedTurn),
 }
 
 /// The context the look at a session's own member reads: the reservations other runs hold on the member's login do
@@ -344,12 +355,15 @@ fn decide_fresh(
   current_slot: Option<&Slot>,
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
-  let selection =
+  let Selection { choice, skipped } =
     if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
-  let Some(choice) = selection.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
+  let Some(choice) = choice else {
+    return Ok(TurnDecision::Exhausted(ExhaustedTurn {
+      message: selector.exhausted_message(pool_id, ctx)?,
+      backend: pool_id.to_string(),
+      skipped,
+    }));
   };
-  let skipped = selection.skipped;
   // The first assignment is not a change between members, so it leaves no failover event. A current member that cannot
   // run is never selected, so the selection always differs from it.
   let change = match current {
@@ -390,8 +404,13 @@ fn decide_keep_or_switch(
   current_slot: Option<&Slot>,
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
-  let Some(chosen) = selector.peek(pool_id, ctx)?.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
+  let Selection { choice, skipped } = selector.peek(pool_id, ctx)?;
+  let Some(chosen) = choice else {
+    return Ok(TurnDecision::Exhausted(ExhaustedTurn {
+      message: selector.exhausted_message(pool_id, ctx)?,
+      backend: pool_id.to_string(),
+      skipped,
+    }));
   };
   if chosen.option.id == current {
     return Ok(TurnDecision::Keep(current.to_string()));
@@ -410,12 +429,15 @@ fn decide_keep_or_switch(
     return Ok(TurnDecision::Keep(current.to_string()));
   };
   // Another turn can move the rotation between `peek` and `select`, so a move records the choice `select` takes.
-  let selection =
+  let Selection { choice, skipped } =
     if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
-  let Some(moved) = selection.choice else {
-    return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
+  let Some(moved) = choice else {
+    return Ok(TurnDecision::Exhausted(ExhaustedTurn {
+      message: selector.exhausted_message(pool_id, ctx)?,
+      backend: pool_id.to_string(),
+      skipped,
+    }));
   };
-  let skipped = selection.skipped;
   let member = moved.option.id;
   let change =
     MemberChange::at_turn_start(pool_id, current.to_string(), member.clone(), reason, recovers_at);

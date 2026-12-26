@@ -122,8 +122,8 @@ output included, to `IMPROVE_SIDE_OUTPUT`, so no later side overwrites it. The r
 
 ### The View session
 
-A `/?session=<id>` or `/sessions/<id>/events` View line opens on the live server after the release switch, so its
-session must be one the live server knows, unless the line carries the `View (not-found):` marker that
+A `/?session=<id>` or `/sessions/<id>/events` View line must name a session the live server knows,
+unless the line carries the `View (not-found):` marker that
 `charliebot land --help` defines; a marked line's session must be one the live server does not know. The launcher
 reads the live server's task tree at launch and writes the sessions it lists to `live-sessions.tsv` in the launch
 directory; the runner keeps a copy in the round's evidence directory. The record is the launch's snapshot: a session

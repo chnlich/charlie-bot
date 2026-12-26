@@ -52,12 +52,9 @@ A release-run server reads page templates, page packages, static assets, prompt 
 from the release directory beside its binary; a server without a release reads them from the checkout. Agents run the
 `charliebot` CLI in the directory the server was launched from.
 
-After the switch, compare each live screenshot that `switch-server.sh` prints for a commit with the demo before you
-report the change delivered. The release lead sends each `not-visible` change (exit 7) to the session that wrote it.
-That session checks the live page and replies to the lead with what it saw, or replies with the name of the browser
-test that covers the change. In the release report, the lead lists each change still awaiting a reply.
-A `broken` verdict or failed check requires a fix. Exit 8 (`SWITCH COMPLETE, LIVE JUDGE PENDING`): run the pending
-command the log names from a live run, then compare on its verdicts.
+Before reporting SWITCH COMPLETE, the forward switch opens common pages at three window sizes. If a page fails
+twice at the same size, the switch logs the page, size and reason and switches back. Pictures stay under
+CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/.
 
 ### Server-down message
 

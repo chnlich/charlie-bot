@@ -222,5 +222,4 @@ delightful result the goal aims at.
 - When a rewrite scan opened the goal line, the change's pull request body names the demo on a `Demo:` line, the path
   and query, starting with `/`, of the page on the CharlieBot server that opens the changed state on a `View:` line, and
   each screenshot by file name, as `charliebot land --help` requires for a web page change.
-- When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit, so that
-  the release switch can compare each live screenshot of that commit with the demo.
+- When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit.

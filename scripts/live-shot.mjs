@@ -1,6 +1,6 @@
-// The live page capture that `scripts/live-capture.sh` runs for each View line and window size: one page view, one
-// window size, one PNG of the size the release's window-size set names.
+// One page and viewport of the release check in scripts/live-capture.sh, saved as a PNG.
 //
+//   node scripts/live-shot.mjs --preflight  (start Chrome and check its DevTools pipe)
 //   CHARLIEBOT_ACCESS_KEY=<key> node scripts/live-shot.mjs <base url> <view path> <width> <height> <out file>
 //
 // The key travels in the environment: a command line is readable from every process, and the server serves the
@@ -64,19 +64,21 @@ const [baseUrl, view, widthArg, heightArg, outFile] = process.argv.slice(2);
 const width = Number(widthArg);
 const height = Number(heightArg);
 const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
-if (!baseUrl || !view || !Number.isInteger(width) || !Number.isInteger(height) || !outFile) {
-  console.error('usage: live-shot.mjs <base url> <view path> <width> <height> <out file>');
-  process.exit(2);
-}
 const size = { width, height };
-if (!WINDOW_SIZES.some((window) => window.width === width && window.height === height)) {
-  const named = WINDOW_SIZES.map((window) => `${window.width}×${window.height}`).join(', ');
-  console.error(`live-shot: the window size ${width}×${height} is not one of the window sizes ${named}`);
-  process.exit(2);
-}
-if (!key) {
-  console.error('live-shot: CHARLIEBOT_ACCESS_KEY is not set');
-  process.exit(1);
+function validateCapture() {
+  if (!baseUrl || !view || !Number.isInteger(width) || !Number.isInteger(height) || !outFile) {
+    console.error('usage: live-shot.mjs <base url> <view path> <width> <height> <out file>');
+    process.exit(2);
+  }
+  if (!WINDOW_SIZES.some((window) => window.width === width && window.height === height)) {
+    const named = WINDOW_SIZES.map((window) => `${window.width}×${window.height}`).join(', ');
+    console.error(`live-shot: the window size ${width}×${height} is not one of the window sizes ${named}`);
+    process.exit(2);
+  }
+  if (!key) {
+    console.error('live-shot: CHARLIEBOT_ACCESS_KEY is not set');
+    process.exit(1);
+  }
 }
 const loadTimeoutText = process.env.LIVE_SHOT_LOAD_TIMEOUT_MS ?? '60000';
 if (!/^[1-9][0-9]*$/.test(loadTimeoutText)) {
@@ -305,6 +307,13 @@ function pngSize(buffer) {
   return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
+if (baseUrl === '--preflight' && process.argv.length === 3) {
+  const probe = await launch(chromeBinary());
+  await probe.close();
+  process.exit(0);
+}
+
+validateCapture();
 const browser = await launch(chromeBinary());
 try {
   const { png, readings } = await capture(browser, `${baseUrl}${view}`);

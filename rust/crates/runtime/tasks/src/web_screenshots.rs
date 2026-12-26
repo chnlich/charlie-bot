@@ -44,8 +44,7 @@
 //! naming the path and query, starting with `/`, of the page that opens the changed state. The body names the demo and
 //! each screenshot by file name only, and `charliebot land --evidence-dir` names the local directory that holds those
 //! files: a name that carries a directory is refused, and a name the directory lacks is refused by name. A landing
-//! carries each View line into the landed commit as a trailer, which `scripts/live-capture.sh` reads back to capture
-//! the live page after the switch.
+//! carries each View line into the landed commit as a trailer.
 //!
 //! The approved demo is a reference image that its user saw, often rendered at a higher device pixel ratio, so the
 //! directory check exempts each file that a `Demo:` line names from the window-size rule (`demo_names`). Such a file
@@ -54,8 +53,7 @@
 //! A view resolves on the live server when `check_view_resolves` passes it (`views`): a `/?session=<id>` or
 //! `/sessions/<id>/events` view when the server knows the session, or, with the `View (not-found):` marker, when it
 //! does not; any other view on a 2xx answer, or on the 403 of a page that the server keeps for the user. The landing
-//! refuses a session view that does not resolve so. The switch refuses each view that does not resolve, before it
-//! captures that view.
+//! refuses a session view that does not resolve so.
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Display, Formatter};
@@ -142,8 +140,7 @@ pub fn window_sizes_text() -> String {
   window_sizes().iter().map(WindowSize::to_string).collect::<Vec<_>>().join(", ")
 }
 
-/// What a web page change's PR body promises: the approved demos' files, and the View lines to capture after the
-/// release switch (`check_pr_body`). Each demo's path is in the evidence directory.
+/// The approved demos and View lines in a web change's PR body. Demo paths are in the evidence directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyContract {
   pub demos: Vec<PathBuf>,
@@ -693,7 +690,7 @@ mod tests {
   }
 
   #[test]
-  fn a_body_whose_path_view_is_not_probed_before_the_switch() {
+  fn a_body_whose_path_view_is_not_probed_at_landing() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let body = body_with_views(dir.path(), "View: /plans");
     let probe_refused =
@@ -764,8 +761,7 @@ mod tests {
   }
 
   #[test]
-  fn a_commit_message_view_keeps_the_punctuation_its_value_carries_as_the_capture_stage_reads_it() {
-    // The capture stage shoots the value as the commit writes it, so the landing judges that same value.
+  fn a_commit_message_view_keeps_the_punctuation_its_value_carries() {
     let views = view_lines_of_message("Show the plans\n\nView: /plans.\nView: `/plans`\n");
     let raw = |value: &str| ViewLine { value: value.to_string(), not_found: false };
     assert_eq!(views, vec![raw("/plans."), raw("`/plans`")]);

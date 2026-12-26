@@ -1,5 +1,5 @@
 //! The follower's test world: a throwaway runtime clone of a bare origin, a release root, a log root and stubs for gh,
-//! curl, node and the live release's `charliebot`. The commits carry stub release.sh and switch-server.sh, which record
+//! curl and the live release's `charliebot`. The commits carry stub release.sh and switch-server.sh, which record
 //! each call and write the logs the real ones write. Nothing reaches a live server.
 
 use std::fs;
@@ -42,8 +42,7 @@ touch "$CHARLIEBOT_RELEASES_DIR/$1/charliebot-server"
 
 // Arguments are recorded whole, so a test sees any override flag. `$STATE/hold` keeps the switch running while it
 // exists; `$STATE/locked` refuses it with the host release lock's text; `$STATE/server_lines` are appended to the
-// new server's log; `$STATE/capture_lines` are appended to the switch log, as the live capture stage's output is;
-// `$STATE/switch_rc` 7 completes the serving side and then exits 7, and `$STATE/loop_status`/`loop_pid` rewrite the
+// new server's log. `$STATE/loop_status` and `loop_pid` rewrite the
 // improve loops' state files as the new server's takeover would. `$STATE/refusal_log` is a switch that ends before the
 // new server serves: its text is the switch log and it exits 1, after `$STATE/refusal_sleep` seconds.
 // `$STATE/version_delay` arms `$STATE/version_delay_active` on each refusal: the old release's version answer then
@@ -63,10 +62,8 @@ if [ -e "$STATE/refusal_log" ] && cp "$STATE/refusal_log" "$log"; then
 fi
 echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') switch: stopping the old server, pid 1" > "$log"
 echo "SWITCH COMPLETE" >> "$log"
-[ ! -e "$STATE/capture_lines" ] || cat "$STATE/capture_lines" >> "$log"
 rc=$(cat "$STATE/switch_rc" 2> /dev/null || echo 0)
-[ "$rc" != 8 ] || echo "recorded in $CHARLIEBOT_LOG_DIR/x/pending-judge.txt: run it" >> "$log"
-case "$rc" in 0 | 8 | 7) ;; *) echo "switch ended $rc"; exit "$rc" ;; esac
+[ "$rc" = 0 ] || { echo "switch ended $rc"; exit "$rc"; }
 away=$(cat "$STATE/away" 2> /dev/null || echo 1)
 server="$CHARLIEBOT_LOG_DIR/server_$stamp.$RANDOM.log"
 request() {
@@ -259,18 +256,7 @@ esac
 printf 200
 "#,
     );
-    // $STATE/page_error fails the capture only when the caller sets LIVE_SHOT_FAIL_ON_PAGE_ERROR, as the follower
-    // does; other callers of live-shot.mjs keep the plain node_rc answer.
-    sandbox.stub(
-      "node",
-      r#"echo "page $3" >> "$STATE/calls"
-if [ -e "$STATE/page_error" ] && [ "${LIVE_SHOT_FAIL_ON_PAGE_ERROR:-}" = "1" ]; then
-  echo "the page raised an uncaught script error: boom" >&2
-  exit 1
-fi
-exit "$(cat "$STATE/node_rc" 2> /dev/null || echo 0)""#,
-    );
-    // The listener on the server's port: the pid $STATE/listen_pid names, 222 by default.
+    // The listener on the server's port uses $STATE/listen_pid or 222 by default.
     sandbox.stub(
       "ss",
       r#"case "$*" in
@@ -289,7 +275,6 @@ exit 0
     fs::create_dir_all(work.join("dev")).expect("the dev directory");
     harness::write_executable(&work.join("scripts/release.sh"), RELEASE);
     harness::write_executable(&work.join("scripts/switch-server.sh"), SWITCH);
-    fs::write(work.join("scripts/live-shot.mjs"), "").expect("the capture tool");
     fs::write(work.join("dev/required-checks.txt"), REQUIRED_CHECKS).expect("the required checks");
     git(&env, &work, &["add", "-A"]);
     git(&env, &work, &["commit", "-qm", "chore: base"]);

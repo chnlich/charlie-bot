@@ -116,7 +116,8 @@ function serverOrigin(url) {
 // The script that a document runs before its own scripts. It sets the access key in localStorage on the base URL's
 // origin, where the page's own script reads it (ACCESS_KEY_NAME in web/static/js/config.js).
 function seedSource(origin, key) {
-  return `if (location.origin === ${JSON.stringify(origin)}) ` +
+  // A sandboxed file keeps its URL origin but has an opaque document origin and no storage access.
+  return `if (globalThis.origin === ${JSON.stringify(origin)} && location.origin === globalThis.origin) ` +
     `localStorage.setItem('charliebot_access_key', ${JSON.stringify(key)});`;
 }
 

@@ -1547,6 +1547,9 @@ fn test_switch_with_config_keeps_target_config_after_success() {
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   assert_eq!(fs::read_to_string(&config).expect("installed config"), target);
+  let stages = world.root().join("logs/live-screenshots");
+  let stage = fs::read_dir(stages).unwrap().next().unwrap().unwrap().path();
+  assert_eq!(fs::read_dir(stage).unwrap().count(), 24);
   assert!(world.serves_release(&world.new_sha), "{}", world.report(&run));
 }
 

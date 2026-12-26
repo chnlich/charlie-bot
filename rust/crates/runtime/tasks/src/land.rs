@@ -20,8 +20,7 @@
 //! Before any push, a diff that changes a CharlieBot web page refuses the call unless its PR body names the
 //! approved demo, a `View: <path and query>` line naming the path and query, starting with `/`, of the page that opens
 //! the changed state, and a screenshot at each window size (`web_screenshots`). The View lines are written into the
-//! head commit's trailer block before the push, so the commit that reaches the base branch carries them for the release
-//! switch's live capture.
+//! head commit's trailer block before the push.
 //!
 //! Under the gate the call rebases onto `origin/<base>` (a branch that holds a merge and whose base has moved is
 //! squashed onto it instead, see `squash.rs`), pushes the task branch with `--force-with-lease`, keeps one draft PR for
@@ -941,8 +940,7 @@ async fn land_in(
   let approved_sha =
     approval.or_else(|| prev.as_ref().and_then(|record| record.approved_sha.clone()));
   step("checking the review evidence");
-  // The release switch captures each View line that a pushed commit carries, whatever the diff changes, so a session
-  // view the live server cannot resolve is refused here.
+  // Check session views on every commit, including those outside the web page diff.
   let review_base = replay_from.as_deref().unwrap_or(&base_ref);
   let commits = history::commits_for_views(&ctx.worktree, review_base).await?;
   let commit_views: Vec<ViewLine> = commits
@@ -1560,8 +1558,7 @@ async fn report_body(
   })
 }
 
-/// Appends each View line to the head commit's trailer block, before the push, so a later release
-/// switch reads the `View:` trailers back from the commits it moved across.
+/// Appends each View line to the head commit's trailer block, before the push.
 async fn carry_view_trailers(worktree: &Path, views: &[ViewLine]) -> anyhow::Result<()> {
   if views.is_empty() {
     return Ok(());

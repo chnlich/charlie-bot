@@ -20,7 +20,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use charliebot_agents::call_resolve::RESOLVE_PATH;
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
@@ -430,9 +429,6 @@ impl Server {
       return Ok((200, json!({"ok": true})));
     }
     self.log_call(method, path)?;
-    if method == "POST" && path == RESOLVE_PATH {
-      return Ok((200, json!({"option": {"id": "synthetic-option"}})));
-    }
     let delegation_prefixes = [
       task_routes::DELEGATE_PATH.to_string(),
       route::fill(session_routes::SESSION_PATH, &[PARENT_SESSION]),
@@ -440,6 +436,9 @@ impl Server {
     ];
     if delegation_prefixes.iter().any(|prefix| path.starts_with(prefix.as_str())) {
       return self.delegation(method, path, request);
+    }
+    if method == "GET" && path == session_routes::SESSIONS_PATH {
+      return Ok((200, json!([{"id": "open-session"}])));
     }
     if method == "POST" && path == session_routes::SESSIONS_PATH {
       let session =

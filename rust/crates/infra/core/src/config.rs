@@ -681,7 +681,7 @@ pub enum CallClass {
   Compaction,
   /// The web search tool; one option with an endpoint and a credential.
   WebSearch,
-  /// The model or pool that week labelling, week review, and release-switch live screenshot checks run on. A caller
+  /// The model or pool that week labelling and week review run on. A caller
   /// that reads a gateway call, such as `dev/week-review`, needs the resolved option's endpoint and credential.
   Judge,
 }

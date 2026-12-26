@@ -491,3 +491,40 @@ fn the_example_config_names_no_voice_backend() {
   );
   assert_eq!(voice_backend_ids(&with_gemini), ["gemini"], "an instance that lists gemini names it");
 }
+
+#[test]
+#[ignore = "integration"]
+fn switch_opens_common_pages_at_three_sizes() {
+  use charliebot_shell_harness as harness;
+  let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+  let server_bin = root.path().join("charliebot-server");
+  fs::hard_link(env!("CARGO_BIN_EXE_charliebot-server"), &server_bin).unwrap();
+  harness::write_executable(&root.path().join("charliebot"), "#!/bin/sh\nexit 1\n");
+  let home = root.path().join("home");
+  write_session(&home, "sess-fresh");
+  let key = "synthetic-page-key";
+  fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {key}\n")).unwrap();
+  let repo = harness::repo_root();
+  let server =
+    Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo, &[]);
+  let shots = root.path().join("shots");
+  let sandbox = harness::Sandbox::new();
+  let mut command = harness::command(repo.join("scripts/live-capture.sh"), &sandbox.env());
+  command
+    .env("CHARLIEBOT_HOME", &home)
+    .env("CHARLIEBOT_REPO_ROOT", &repo)
+    .env("CHARLIEBOT_ACCESS_KEY", key)
+    .arg(server.port().to_string())
+    .arg(&shots);
+  let start = std::time::Instant::now();
+  let run = harness::run(&mut command);
+  eprintln!("live pages in {:?}: {}", start.elapsed(), run.describe());
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for name in
+    ["index", "session", "token-usage", "voice-recordings", "host-auth", "home", "diff", "explain"]
+  {
+    for size in ["1920x955", "859x826", "411x830"] {
+      assert!(shots.join(format!("{name}-{size}.png")).is_file());
+    }
+  }
+}

@@ -1,6 +1,4 @@
-//! The live capture stage (`scripts/live-capture.sh`) that the switch and a rerun share: the View commits it captures,
-//! how one commit's failure leaves the others in place, the exit it reports, and where the access key goes during one
-//! capture.
+//! The release page check and the read-only browser it uses.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -13,305 +11,11 @@ use std::time::Duration;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
 use crate::drain_line;
-use crate::world::{
-  CHROME_RECORDER_STUB, ENDED_RUN_TOKEN, World, desktop_size, install_release, touch_size,
-};
-
-/// The run of `body` in a shell that has sourced `scripts/live-capture.sh` for its functions, with the world's clone as
-/// the repository the stage reads.
-fn capture_functions(world: &World, body: &str) -> Run {
-  let mut env = world.env.clone();
-  env.insert("CHARLIEBOT_REPO_ROOT".to_string(), world.clone.display().to_string());
-  let script = format!("source \"$1\" && {body}");
-  let mut command = harness::command("bash", &env);
-  command
-    .args(["-c", script.as_str(), "bash"])
-    .arg(harness::repo_root().join("scripts/live-capture.sh"));
-  harness::run(&mut command)
-}
-
-/// The stand-in target switch script of the export test: the one capture call `scripts/switch-server.sh` makes, run
-/// from the exported tree beside it. The release and the old commit come from the environment the test sets, and the
-/// target from the launcher's arguments.
-const STAND_IN_SWITCH: &str = r#"#!/usr/bin/env bash
-set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$SCRIPT_DIR/live-capture.sh" --release "$CAPTURE_RELEASE" --name switch_test "$CAPTURE_OLD" "$2"
-"#;
-
-/// The switch's export carries the files the page capture imports outside scripts/, so the capture run from the
-/// exported tree reaches Chrome. A missing import fails the capture with ERR_MODULE_NOT_FOUND before any Chrome launch.
-#[test]
-#[ignore = "integration"]
-fn test_the_exported_target_tree_carries_the_input_profile_so_its_capture_reaches_chrome() {
-  let world = World::new();
-  let old = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  fs::write(world.clone.join("scripts/switch-server.sh"), STAND_IN_SWITCH)
-    .expect("the stand-in target switch");
-  world.git(&world.clone, &["add", "scripts/switch-server.sh"]);
-  world.git(&world.clone, &["commit", "-q", "-m", "Open the session\n\nView: /?session=5f1c0d2e"]);
-  let target = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let (run, chrome_arguments) = world.export_and_capture(&old, &target, "/?session=5f1c0d2e");
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!run.stdout.contains("ERR_MODULE_NOT_FOUND"), "{}", world.report(&run));
-  assert!(!chrome_arguments.is_empty(), "the capture never reached Chrome: {}", world.report(&run));
-}
+use crate::world::{CHROME_RECORDER_STUB, World, desktop_size, touch_size};
 
 #[test]
 #[ignore = "integration"]
-fn test_commits_with_views_lists_each_commit_that_carries_a_view_oldest_first() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "No page in this change"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the status panel\n\nView: /?session=abc"],
-  );
-  let first = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &[
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "Add the plan tray\n\nView: /?session=abc\nView: /plans",
-    ],
-  );
-  let second = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let run = capture_functions(&world, &format!("commits_with_views {before} HEAD"));
-
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(run.stdout.trim(), format!("{first}\n{second}"), "{}", run.describe());
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_a_view_the_live_server_does_not_resolve_fails_its_capture_before_any_picture() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let (run, captures) = world.live_capture(&before, &head, "/?session=known-session");
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live screenshot: commit {short}: ")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("View line \"View: /?session=5f1c0d2e\""), "{}", world.report(&run));
-  assert!(
-    captures.is_empty(),
-    "a view that does not resolve is not captured: {}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("live capture stage: commit {short} failed: ")),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_a_view_the_live_server_resolves_is_captured_and_judged() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let (run, captures) = world.live_capture(&before, &head, "/?session=5f1c0d2e");
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let (width, height) = desktop_size();
-  assert_eq!(
-    captures,
-    vec![format!("/?session=5f1c0d2e {width}x{height}")],
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("view /?session=5f1c0d2e size {width}×{height}")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short} view /?session=5f1c0d2e shows")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
-}
-
-/// The acceptance case: three View commits whose middle View the live server does not resolve. The first and the third
-/// are captured and judged; the middle one fails alone, and the stage exits 7 naming it with its reason.
-#[test]
-#[ignore = "integration"]
-fn test_an_unresolvable_middle_view_fails_only_its_commit_and_the_others_are_captured_and_judged() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &[
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "Open the first session\n\nView: /?session=first-session",
-    ],
-  );
-  let first = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  world.git(
-    &world.clone,
-    &[
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      "Open the missing session\n\nView: /?session=missing-session",
-    ],
-  );
-  let second = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  world
-    .git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Show the plans\n\nView: /plans"]);
-  let third = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let (width, height) = desktop_size();
-  let (run, captures) = world.live_capture(&before, &head, "/?session=first-session\n/plans");
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert_eq!(
-    captures,
-    vec![format!("/?session=first-session {width}x{height}"), format!("/plans {width}x{height}")],
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("live screenshot: commit {second}: ")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("must name a view on the live server"), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live capture stage: commit {second} failed: ")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run
-      .stdout
-      .contains(&format!("live view check: commit {first} view /?session=first-session shows")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {third} view /plans shows")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    !run.stdout.contains(&format!("live capture stage: commit {first} failed")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    !run.stdout.contains(&format!("live capture stage: commit {third} failed")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("1 of 3 View commit(s) failed"), "{}", world.report(&run));
-}
-
-/// A plain View commit and a `View (not-found):` commit. The plain one is captured and judged as before. The other is
-/// neither captured nor judged: the stage records it `not-visible`, with a reason that names its session, and no
-/// verdict is `broken`.
-#[test]
-#[ignore = "integration"]
-fn test_a_not_found_view_is_recorded_not_visible_and_a_plain_view_keeps_its_judge_verdict() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world
-    .git(&world.clone, &["commit", "-q", "--allow-empty", "-m", "Show the plans\n\nView: /plans"]);
-  let plain = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let session = "/?session=049e4acf-4c5a-450a-88ba-66f5763cfc58";
-  world.git(
-    &world.clone,
-    &[
-      "commit",
-      "-q",
-      "--allow-empty",
-      "-m",
-      &format!("Open the removed session\n\nView (not-found): {session}"),
-    ],
-  );
-  let not_found = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let (width, height) = desktop_size();
-
-  let (run, captures) = world.live_capture(&before, &head, "/plans");
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert_eq!(captures, vec![format!("/plans {width}x{height}")], "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {plain} view /plans shows")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {not_found} view {session} not-visible: the session in"
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!(
-      "live capture stage: commit {not_found} failed: view {session} not-visible: "
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(!run.stdout.contains("broken"), "{}", world.report(&run));
-  assert!(!run.stdout.contains(&format!("commit {plain} failed")), "{}", world.report(&run));
-  assert!(run.stdout.contains("1 of 2 View commit(s) failed"), "{}", world.report(&run));
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_a_stage_with_nothing_to_capture_runs_on_a_release_that_predates_the_access_key_read() {
-  // A switch back runs the stage over the commits from the new release back to the old one. No View line lies in that
-  // range, so the stage captures nothing and reads no access key, and the old release's binary runs it.
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the status panel\n\nView: /?session=abc"],
-  );
-  let after = world.git(&world.clone, &["rev-parse", "HEAD"]);
-
-  let run = world.live_capture_on_release_without_access_key(&after, &before);
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(run.stdout.contains("nothing to capture"), "{}", world.report(&run));
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
+fn a_failed_page_check_switches_back_before_completion() {
   let mut world = World::new();
   world.seed_live_run("run-live", Some("claude-opus"));
   world.record_outcome("run-live", "success");
@@ -319,183 +23,13 @@ fn test_a_failed_live_capture_exits_7_and_keeps_the_new_release_serving() {
 
   let run = world.switch_forward_with(pid, &drain_line("run-live"), ":", "return 1");
 
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(
-    !world.root().join("restored").exists(),
-    "the switch did not switch back: {}",
-    world.report(&run)
-  );
-  let complete =
-    run.stdout.find("SWITCH COMPLETE:").expect("the switch completes before its captures");
-  let failed = run.stdout.find("live capture stage failed").expect("the capture stage fails");
-  assert!(complete < failed, "{}", world.report(&run));
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(world.root().join("restored").exists());
+  assert!(!run.stdout.contains("SWITCH COMPLETE"));
 }
 
-/// The stage's directory of a switch's capture stage, which the tests below read.
-fn capture_stage_dir(world: &World) -> std::path::PathBuf {
-  world.root().join("logs/live-screenshots/switch_test")
-}
-
-/// A switch whose capture stage is pending exits 8, not 7: no commit failed, the new release keeps serving, and nothing
-/// is switched back. The judge waits for a live run.
-#[test]
-#[ignore = "integration"]
-fn test_a_pending_live_judge_exits_8_and_keeps_the_new_release_serving() {
-  let mut world = World::new();
-  world.seed_live_run("run-live", Some("claude-opus"));
-  world.record_outcome("run-live", "success");
-  let pid = world.live[0].id();
-
-  let run = world.switch_forward_with(pid, &drain_line("run-live"), ":", "return 8");
-
-  assert_eq!(run.code, 8, "{}", world.report(&run));
-  assert!(
-    !world.root().join("restored").exists(),
-    "the switch did not switch back: {}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("SWITCH COMPLETE, LIVE JUDGE PENDING"), "{}", world.report(&run));
-}
-
-/// The stage of a run that has ended: the live server refuses the run's token at the judge's `backend resolve`.
-/// The View is still captured, but nothing is judged and no verdict is written. The stage exits 8 and leaves the
-/// pending record.
-#[test]
-#[ignore = "integration"]
-fn test_a_capture_under_an_ended_run_token_writes_captures_and_a_pending_record_and_exits_8() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let (width, height) = desktop_size();
-
-  let (run, captures) =
-    world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(ENDED_RUN_TOKEN));
-
-  assert_eq!(run.code, 8, "{}", world.report(&run));
-  assert_eq!(
-    captures,
-    vec![format!("/?session=5f1c0d2e {width}x{height}")],
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("the judge waits for a live run"), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains("live capture stage: judge pending a live run"),
-    "{}",
-    world.report(&run)
-  );
-  assert!(!run.stdout.contains("every View commit passed"), "{}", world.report(&run));
-  let stage = capture_stage_dir(&world);
-  assert!(
-    !stage.join(&short).join("answer.txt").exists(),
-    "a stage with no active run judges nothing"
-  );
-  assert!(stage.join("pending-judge.txt").is_file(), "{}", world.report(&run));
-}
-
-/// The pending record's command, run from a live run, captures again and judges each commit with the run's own token:
-/// it writes the verdict and removes the record.
-#[test]
-#[ignore = "integration"]
-fn test_the_pending_command_judges_in_a_live_run_and_removes_the_record() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let (ended, _) =
-    world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(ENDED_RUN_TOKEN));
-  assert_eq!(ended.code, 8, "{}", world.report(&ended));
-  let stage = capture_stage_dir(&world);
-  let record = stage.join("pending-judge.txt");
-
-  let run = world.run_pending_judge(&record, LIVE_RUN_TOKEN);
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
-  let answer =
-    fs::read_to_string(stage.join(&short).join("answer.txt")).expect("the judge's answer");
-  assert!(answer.contains("VERDICT /?session=5f1c0d2e shows"), "{answer}");
-  assert!(!record.exists(), "a judged stage removes its pending record: {}", world.report(&run));
-}
-
-/// A switch in a live run judges in line and exits 0 with no pending record. The View is resolved and captured without
-/// the run token, so the token the run holds is not the credential that the View's route sees.
-#[test]
-#[ignore = "integration"]
-fn test_a_capture_under_a_live_run_token_judges_in_line_and_exits_0() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let (width, height) = desktop_size();
-
-  let (run, captures) =
-    world.live_capture_as(&before, &head, "/?session=5f1c0d2e", Some(LIVE_RUN_TOKEN));
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(
-    captures,
-    vec![format!("/?session=5f1c0d2e {width}x{height}")],
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
-  let stage = capture_stage_dir(&world);
-  assert!(stage.join(&short).join("answer.txt").is_file(), "{}", world.report(&run));
-  assert!(!stage.join("pending-judge.txt").exists(), "{}", world.report(&run));
-}
-
-/// The run token of a live run: the stub release CLI accepts it, and the stub page load refuses it.
-const LIVE_RUN_TOKEN: &str = "live-run-token";
 const LIVE_KEY: &str = "live-shot-test-key";
 const VIEW: &str = "/?session=abc";
-
-/// A View route that refuses a run token, as `/slack-auto-reply` does: under a live run the stage resolves that View,
-/// captures it without the token, and the judge runs in line.
-#[test]
-#[ignore = "integration"]
-fn test_a_view_route_that_refuses_a_run_token_is_resolved_and_captured_under_a_live_run() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let view = "/slack-auto-reply?session=41a60284-e69f-5a5c-9567-7b56fc270d59";
-  let message = format!("Open the Slack list\n\nView: {view}");
-  world.git(&world.clone, &["commit", "-q", "--allow-empty", "-m", message.as_str()]);
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let (width, height) = desktop_size();
-
-  let (run, captures) = world.live_capture_as(&before, &head, view, Some(LIVE_RUN_TOKEN));
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(captures, vec![format!("{view} {width}x{height}")], "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short} view {view} shows")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("every View commit passed (1 commit(s))"), "{}", world.report(&run));
-  assert!(!capture_stage_dir(&world).join("pending-judge.txt").exists(), "{}", world.report(&run));
-}
-
-/// The two window sizes the fake `screenshots sizes` reports in the judge test: the desktop size, then the touch size.
-fn desktop_and_touch_sizes() -> String {
-  let (dw, dh) = desktop_size();
-  let (tw, th) = touch_size();
-  format!("{dw}x{dh} {tw}x{th}")
-}
 
 /// One request an origin received: its request target, its raw head, and the status it answered.
 #[derive(Clone, Debug)]
@@ -1022,7 +556,7 @@ fn test_a_capture_accepts_the_charliebot_diff_page() {
   assert!(out.exists(), "the Diff Viewer page was not captured: {}", run.describe());
 }
 
-/// One view form the release switch captures, with the loads its page makes. Each load is the exact target the page
+/// One view form live-shot supports, with the loads its page makes. Each load is the exact target the page
 /// sends, so a request that the guard refuses never reaches the origin.
 struct ViewForm {
   /// Names the form in the failure messages and in its picture's file name.
@@ -1145,11 +679,11 @@ fn view_form_origin(form: &ViewForm) -> Respond {
   })
 }
 
-/// The release switch captures each view form with the guard on. Each form's page loads, each of its loads reaches the
+/// Live-shot captures each view form with the guard on. Each form's page loads, each of its loads reaches the
 /// origin with the key, and no write reaches the origin. Every form runs, so a failure names each form that loses a view.
 #[test]
 #[ignore = "integration"]
-fn test_the_capture_loads_every_view_form_the_release_switch_captures() {
+fn test_the_capture_loads_each_view_form_with_the_guard_on() {
   let sandbox = Sandbox::new();
   let mut failures = Vec::new();
   for form in VIEW_FORMS.iter() {
@@ -1192,7 +726,7 @@ fn test_the_capture_loads_every_view_form_the_release_switch_captures() {
   }
   assert!(
     failures.is_empty(),
-    "the release switch loses views it captures today:\n{}",
+    "the read guard prevented a page from loading:\n{}",
     failures.join("\n")
   );
 }
@@ -1301,565 +835,113 @@ fn test_a_window_size_the_input_profile_does_not_name_stops_before_any_picture()
   assert!(!out.exists(), "a size the profile does not name writes no picture: {}", run.describe());
 }
 
-/// The capture stage against a server that shows the login page: the commit's capture fails at its size with a line
-/// that names the commit, the size and the login page, no picture is kept, and the commit is not judged.
 #[test]
 #[ignore = "integration"]
-fn test_a_login_page_capture_fails_its_commit_and_size_through_the_capture_stage() {
-  let world = World::new();
-  let before = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=abc"],
+fn the_page_check_retries_and_names_http_and_script_failures() {
+  let sandbox = Sandbox::new();
+  let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+  let port = listener.local_addr().unwrap().port();
+  let app = keyed_page(APP_PAGE.to_owned());
+  let seen = stand_in_origin(
+    listener,
+    Arc::new(move |target, head| {
+      if !carries_key(head) {
+        return app(target, head);
+      }
+      match target {
+        "/api/sessions/" => (200, "application/json", r#"[{"id":"new"},{"id":"old"}]"#.to_string()),
+        "/home" => (500, "text/plain", "failed".to_string()),
+        "/diff" => (200, "text/html", format!("{APP_PAGE}<script>throw Error('boom')</script>")),
+        _ => app(target, head),
+      }
+    }),
   );
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  let head = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let listener = world.take_port_listener().expect("the world's held port listener");
-  let _seen = stand_in_origin(listener, login_page_only());
-
-  let (width, height) = desktop_size();
-  let shown = format!("{width}×{height}");
-  let run = world.live_capture_against(world.port, &before, &head, "/?session=abc");
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live screenshot: commit {short} view /?session=abc size {shown}: live-shot: /?session=abc at {shown}: \
-       the page is the access-key login page, not the app"
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!(
-      "live capture stage: commit {short} failed: view /?session=abc size {shown}"
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short} not judged")),
-    "{}",
-    world.report(&run)
-  );
-  let shots = world.root().join("logs/live-screenshots/switch_test").join(&short);
-  let pictures: Vec<String> = fs::read_dir(&shots)
-    .expect("the commit's capture directory")
-    .map(|entry| entry.expect("a directory entry").file_name().to_string_lossy().into_owned())
-    .filter(|name| name.ends_with(".png"))
-    .collect();
-  assert!(pictures.is_empty(), "a login page is never kept as a picture: {pictures:?}");
-}
-
-/// The switch's own capture step, run for real against a target whose View line the live server does not know: the
-/// capture fails before any picture, the log names the commit and the line, and the switch exits 7 on the new release.
-#[test]
-#[ignore = "integration"]
-fn test_a_view_the_live_server_does_not_know_exits_7_through_the_switch_and_stays_switched() {
-  let mut world = World::new();
-  world.seed_live_run("run-live", Some("claude-opus"));
-  world.record_outcome("run-live", "success");
-  let pid = world.live[0].id();
-  world.git(
-    &world.clone,
-    &["commit", "-q", "--allow-empty", "-m", "Open the session\n\nView: /?session=5f1c0d2e"],
-  );
-  let target = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  install_release(&world.releases, &target);
-
-  let run = world.switch_forward_capturing(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/?session=known-session",
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(
-    !world.root().join("restored").exists(),
-    "the switch did not switch back: {}",
-    world.report(&run)
-  );
-  let current = fs::read_link(world.releases.join("current")).expect("current names a release");
-  assert_eq!(current, Path::new(&target), "the new release stays switched: {}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live screenshot: commit {short}: ")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("View line `View: /?session=5f1c0d2e`"), "{}", world.report(&run));
-  assert!(run.stdout.contains("live capture stage failed"), "{}", world.report(&run));
-}
-
-fn commit_with_file_and_views(world: &World, message: &str, views: &[&str]) -> (String, String) {
-  let file = world.clone.join("web_fixture.txt");
-  fs::write(&file, format!("{message}\n")).expect("write fixture");
-  world.git(&world.clone, &["add", "web_fixture.txt"]);
-  let mut full_message = message.to_string();
-  full_message.push_str("\n\n");
-  for view in views {
-    full_message.push_str(&format!("View: {view}\n"));
+  let mut command =
+    harness::command(harness::repo_root().join("scripts/live-capture.sh"), &sandbox.env());
+  command.env("CHARLIEBOT_ACCESS_KEY", LIVE_KEY).arg(port.to_string()).arg(sandbox.dir("shots"));
+  let run = harness::run(&mut command);
+  assert_ne!(run.code, 0, "{}", run.describe());
+  for (page, reason) in [("/home", "500"), ("/diff", "boom")] {
+    for size in ["1920x955", "859x826", "411x830"] {
+      let failed = format!("{page} {size} attempt 2");
+      assert!(
+        run.stderr.lines().any(|line| line.contains(&failed) && line.contains(reason)),
+        "{}",
+        run.describe()
+      );
+    }
   }
-  world.git(&world.clone, &["commit", "-q", "-m", &full_message]);
-  let target = world.git(&world.clone, &["rev-parse", "HEAD"]);
-  let short = world.git(&world.clone, &["rev-parse", "--short", "HEAD"]);
-  install_release(&world.releases, &target);
-  (target, short)
-}
-
-fn setup_judge_world() -> (World, u32) {
-  let mut world = World::new();
-  world.seed_live_run("run-live", Some("claude-opus"));
-  world.record_outcome("run-live", "success");
-  let pid = world.live[0].id();
-  (world, pid)
+  let requests = seen.lock().unwrap();
+  assert_eq!(requests.iter().filter(|r| r.target == "/?session=new" && r.status == 200).count(), 3);
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_judge_not_visible_exits_7_logs_commit_view_reason_and_keeps_new_release() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Wrap diff code on phones", &["/diff"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/diff",
-    &[(
-      "FAKE_JUDGE_STDOUT",
-      "VERDICT /diff not-visible All three screenshots show an empty Diff Viewer form.\n",
-    )],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(
-    !world.root().join("restored").exists(),
-    "the switch did not switch back: {}",
-    world.report(&run)
-  );
-  let current = fs::read_link(world.releases.join("current")).expect("current names a release");
-  assert_eq!(current, Path::new(&target), "the new release stays switched: {}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /diff not-visible: All three screenshots show an empty Diff Viewer form."
-    )),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_all_views_shows_exits_0_and_logs_one_line_per_view() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) =
-    commit_with_file_and_views(&world, "Update status and plans", &["/?session=abc", "/plans"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/?session=abc\n/plans",
-    &[(
-      "FAKE_JUDGE_STDOUT",
-      "VERDICT /?session=abc shows The status panel shows the updated badge.\n\
-       VERDICT /plans shows The plan table renders the new column.\n",
-    )],
-  );
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /?session=abc shows: The status panel shows the updated badge."
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /plans shows: The plan table renders the new column."
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
-}
-
-/// One switch to a commit whose `/diff` View the judge shows, with `extra` added to the switch's environment. The judge
-/// answers only after its option resolves on the server, so a verdict in the log means the call got through.
-fn switch_judge_shows(extra: &[(&str, &str)]) {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Show the diff on phones", &["/diff"]);
-  let mut judge_env = vec![(
-    "FAKE_JUDGE_STDOUT",
-    "VERDICT /diff shows The diff viewer renders the commit's change.\n",
-  )];
-  judge_env.extend_from_slice(extra);
-
-  let run = world.switch_forward_live(&target, pid, &drain_line("run-live"), "/diff", &judge_env);
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /diff shows: The diff viewer renders the commit's change."
-    )),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
-}
-
-/// The switch inherits the token of a run that has ended. The server refuses that token at the judge's
-/// `backend resolve`, so the judge waits for a live run: no judge runs under the access key here, and the switch
-/// exits 8.
-#[test]
-#[ignore = "integration"]
-fn test_a_switch_that_inherits_an_ended_run_token_leaves_its_judge_pending() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Show the diff on phones", &["/diff"]);
-  let judge_env = [
-    ("FAKE_JUDGE_STDOUT", "VERDICT /diff shows The diff viewer renders the commit's change.\n"),
-    ("CHARLIEBOT_RUN_TOKEN", ENDED_RUN_TOKEN),
-  ];
-
-  let run = world.switch_forward_live(&target, pid, &drain_line("run-live"), "/diff", &judge_env);
-
-  assert_eq!(run.code, 8, "{}", world.report(&run));
-  assert!(run.stdout.contains("SWITCH COMPLETE, LIVE JUDGE PENDING"), "{}", world.report(&run));
-  assert!(
-    !run.stdout.contains(&format!("live view check: commit {short} view /diff shows")),
-    "{}",
-    world.report(&run)
-  );
-}
-
-/// A switch from a plain shell carries no run token, and its judge call runs on the access key the same way.
-#[test]
-#[ignore = "integration"]
-fn test_judge_runs_on_the_access_key_from_a_shell_without_a_run_token() {
-  switch_judge_shows(&[]);
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_broken_verdict_exits_7_and_logs_reason() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Render plans page", &["/plans"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/plans",
-    &[("FAKE_JUDGE_STDOUT", "VERDICT /plans broken The page rendered a blank 500 error screen.\n")],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /plans broken: The page rendered a blank 500 error screen."
-    )),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_missing_verdict_exits_7_and_logs_missing() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) =
-    commit_with_file_and_views(&world, "Update two views", &["/?session=abc", "/plans"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/?session=abc\n/plans",
-    &[("FAKE_JUDGE_STDOUT", "VERDICT /?session=abc shows The panel shows the change.\n")],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short} view /plans missing verdict")),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_unrecognized_verdict_exits_7_and_logs_unrecognized() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Update diff header", &["/diff"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/diff",
-    &[("FAKE_JUDGE_STDOUT", "VERDICT /diff maybe Could not tell from screenshot.\n")],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /diff unrecognized verdict 'maybe'"
-    )),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_backend_run_failure_exits_7_and_logs_error() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Update diff header", &["/diff"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/diff",
-    &[("FAKE_JUDGE_EXIT_CODE", "1"), ("FAKE_JUDGE_STDERR", "gateway returned 503 overloaded")],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short}: judge failed:")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("gateway returned 503 overloaded"), "{}", world.report(&run));
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_unset_calls_config_exits_7_and_logs_missing_key() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) = commit_with_file_and_views(&world, "Update diff header", &["/diff"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/diff",
-    &[("FAKE_JUDGE_CHECK_CONFIG", "1")],
-  );
-
-  assert_eq!(run.code, 7, "{}", world.report(&run));
-  assert!(!world.root().join("restored").exists(), "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!("live view check: commit {short}: judge failed:")),
-    "{}",
-    world.report(&run)
-  );
-  assert!(run.stdout.contains("backends.calls.judge"), "{}", world.report(&run));
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_verdict_with_leading_text_on_same_line_is_accepted() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) =
-    commit_with_file_and_views(&world, "Adjust badge color", &["/?session=abc"]);
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/?session=abc",
-    &[(
-      "FAKE_JUDGE_STDOUT",
-      "I need to read the screenshots.VERDICT /?session=abc shows The badge uses the new color.\n",
-    )],
-  );
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert!(
-    run.stdout.contains(&format!(
-      "live view check: commit {short} view /?session=abc shows: The badge uses the new color."
-    )),
-    "{}",
-    world.report(&run)
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_judge_task_file_and_working_dir_include_commit_diff_views_and_pngs() {
-  let (world, pid) = setup_judge_world();
-  let (target, short) =
-    commit_with_file_and_views(&world, "Style the status header", &["/?session=abc", "/plans"]);
-  let record_dir = world.root().join("judge-record");
-  let record_dir_str = record_dir.display().to_string();
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/?session=abc\n/plans",
-    &[
-      ("FAKE_SCREENSHOT_SIZES", desktop_and_touch_sizes().as_str()),
-      ("FAKE_JUDGE_RECORD_DIR", &record_dir_str),
-      (
-        "FAKE_JUDGE_STDOUT",
-        "VERDICT /?session=abc shows Status header matches.\nVERDICT /plans shows Plans view unaffected.\n",
-      ),
-    ],
-  );
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let shot_dir = world.logs.join("live-screenshots/switch_test").join(&short);
-  let recorded_cwd = fs::read_to_string(record_dir.join("cwd.txt")).expect("cwd.txt");
-  assert_eq!(Path::new(recorded_cwd.trim()), shot_dir.as_path());
-
-  let args = fs::read_to_string(record_dir.join("args.txt")).expect("args.txt");
-  let arg_lines: Vec<&str> = args.lines().collect();
-  assert!(arg_lines.windows(2).any(|w| w == ["--call", "judge"]), "{args}");
-  assert!(arg_lines.contains(&"--task-file"), "{args}");
-  assert!(!arg_lines.contains(&"--one-shot"), "never pass --one-shot: {args}");
-
-  assert!(shot_dir.join("task.md").is_file());
-  assert!(shot_dir.join("answer.txt").is_file());
-  assert!(shot_dir.join("events.ndjson").is_file());
-
-  let task_md = fs::read_to_string(record_dir.join("task.md")).expect("task.md");
-  assert!(task_md.contains("# Live view check"), "{task_md}");
-  assert!(task_md.contains("Style the status header"), "{task_md}");
-  assert!(task_md.contains("web_fixture.txt | 1 +"), "{task_md}");
-  assert!(task_md.contains("diff --git a/web_fixture.txt b/web_fixture.txt"), "{task_md}");
-  assert!(task_md.contains("- View: /?session=abc"), "{task_md}");
-  assert!(task_md.contains("- View: /plans"), "{task_md}");
-
-  let cwd_entries =
-    fs::read_to_string(record_dir.join("cwd_entries.txt")).expect("cwd_entries.txt");
-  let pngs: Vec<&str> = cwd_entries.lines().filter(|name| name.ends_with(".png")).collect();
-  assert_eq!(pngs.len(), 4, "expected 2 views x 2 sizes = 4 PNGs: {cwd_entries}");
-  for png in pngs {
-    assert!(task_md.contains(png), "task.md missing PNG {png}: {task_md}");
+fn preflight_refuses_unusable_node_or_missing_chrome_before_stop() {
+  for missing in ["node", "Chrome"] {
+    let mut world = World::new();
+    if missing == "node" {
+      world.sandbox.stub("node", "exit 127");
+    } else {
+      fs::remove_file(world.sandbox.bin().join("node")).unwrap();
+      world
+        .env
+        .insert("LIVE_SHOT_CHROME".to_string(), world.root().join("absent").display().to_string());
+    }
+    let pane = world.start_pane();
+    world.start_server(&pane);
+    let run = world.switch(&["rust", &world.new_sha]);
+    assert_eq!(run.code, 1, "{}", world.report(&run));
+    assert!(world.switch_logs_text().contains(missing), "{}", world.report(&run));
+    world.assert_untouched();
   }
 }
 
-/// The added lines are two bytes per character, so the diff is over the limit in bytes and under it in characters.
 #[test]
 #[ignore = "integration"]
-fn test_judge_reads_a_diff_too_large_for_the_task_file_from_commit_diff() {
-  let (world, pid) = setup_judge_world();
-  fs::write(world.clone.join("large_fixture.txt"), format!("{}\n", "é".repeat(60)).repeat(1_800))
-    .expect("write the large fixture");
-  world.git(&world.clone, &["add", "large_fixture.txt"]);
-  let (target, short) = commit_with_file_and_views(&world, "Reformat the fixtures", &["/plans"]);
-  let record_dir = world.root().join("judge-record");
-  let record_dir_str = record_dir.display().to_string();
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    "/plans",
-    &[
-      ("FAKE_JUDGE_RECORD_DIR", &record_dir_str),
-      ("FAKE_JUDGE_STDOUT", "VERDICT /plans shows Plans view unaffected.\n"),
-    ],
+fn slow_pages_can_take_more_than_one_load_window_and_report_host_load_on_timeout() {
+  let sandbox = Sandbox::new();
+  sandbox.stub("curl", r#"echo '[{"id":"new"}]'"#);
+  // Scale the clock by 30. Each page takes half a second, and six batches need at least three.
+  sandbox.stub(
+    "timeout",
+    r#"
+limit=$3
+shift 3
+exec /usr/bin/timeout "$((limit / 30))" "$@"
+"#,
   );
+  sandbox.stub(
+    "node",
+    r#"
+[ "${LIVE_SHOT_LOAD_TIMEOUT_MS:-60000}" = 60000 ] || exit 1
+sleep 0.5
+touch "$6"
+"#,
+  );
+  let shots = sandbox.dir("shots");
+  let mut command =
+    harness::command(harness::repo_root().join("scripts/live-capture.sh"), &sandbox.env());
+  command.env("CHARLIEBOT_ACCESS_KEY", LIVE_KEY).arg("1").arg(&shots);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(fs::read_dir(shots).unwrap().count(), 24);
 
-  assert_eq!(run.code, 0, "{}", world.report(&run));
+  // A home with no open session passes on the seven other pages.
+  sandbox.stub("curl", "echo '[]'");
+  let empty = sandbox.dir("empty-home-shots");
+  let mut no_session =
+    harness::command(harness::repo_root().join("scripts/live-capture.sh"), &sandbox.env());
+  no_session.env("CHARLIEBOT_ACCESS_KEY", LIVE_KEY).arg("1").arg(&empty);
+  let run = harness::run(&mut no_session);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert_eq!(fs::read_dir(empty).unwrap().count(), 21);
+  sandbox.stub("timeout", "exit 124");
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 124, "{}", run.describe());
   assert!(
-    run.stdout.contains(&format!("live view check: commit {short} view /plans shows")),
+    run.stderr.split_whitespace().filter(|word| word.parse::<f64>().is_ok()).count() >= 3,
     "{}",
-    world.report(&run)
+    run.describe()
   );
-  let shot_dir = world.logs.join("live-screenshots/switch_test").join(&short);
-  let commit_diff = fs::read_to_string(shot_dir.join("commit.diff")).expect("commit.diff");
-  let diff = world.git(&world.clone, &["diff", &format!("{target}~1..{target}")]);
-  assert!(diff.len() > 200_000 && diff.chars().count() < 200_000, "{}", diff.len());
-  assert_eq!(commit_diff.trim_end(), diff.trim_end());
-
-  let task_md = fs::read_to_string(record_dir.join("task.md")).expect("task.md");
-  assert!(task_md.len() < 200_000, "task.md is {} bytes", task_md.len());
-  assert!(task_md.contains("commit.diff"), "{task_md}");
-  assert!(task_md.contains(&commit_diff.len().to_string()), "{task_md}");
-  assert!(!task_md.contains("diff --git"), "{task_md}");
-  assert!(task_md.contains("Reformat the fixtures"), "{task_md}");
-  assert!(task_md.contains("large_fixture.txt |"), "{task_md}");
-  assert!(task_md.contains("- View: /plans"), "{task_md}");
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_two_views_sharing_first_80_chars_produce_distinct_png_filenames() {
-  let (world, pid) = setup_judge_world();
-  let prefix = "/diff?repo=~/workspace/charlie-bot&base=0123456789abcdef0123456789abcdef01234567&";
-  assert!(prefix.len() > 80);
-  let view_a = format!("{prefix}head=aaaaaaa");
-  let view_b = format!("{prefix}head=bbbbbbb");
-  let (target, short) =
-    commit_with_file_and_views(&world, "Two long diff views", &[&view_a, &view_b]);
-  let known = format!("{view_a}\n{view_b}");
-  let stdout =
-    format!("VERDICT {view_a} shows View A rendered.\nVERDICT {view_b} shows View B rendered.\n");
-
-  let run = world.switch_forward_live(
-    &target,
-    pid,
-    &drain_line("run-live"),
-    &known,
-    &[("FAKE_JUDGE_STDOUT", &stdout)],
-  );
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let shot_dir = world.logs.join("live-screenshots/switch_test").join(&short);
-  let pngs: Vec<String> = fs::read_dir(&shot_dir)
-    .expect("shot dir")
-    .filter_map(|entry| {
-      let name = entry.expect("entry").file_name().to_string_lossy().into_owned();
-      name.ends_with(".png").then_some(name)
-    })
-    .collect();
-  assert_eq!(pngs.len(), 2, "two distinct PNGs expected for two long views: {pngs:?}");
-  assert_ne!(pngs[0], pngs[1]);
-}
-
-/// A second switch restarts the server under a running capture stage, which holds nothing against it. A call that the
-/// restart broke runs again against the new server, so the first switch's captures are not failed by the second.
-#[test]
-#[ignore = "integration"]
-fn test_a_capture_call_broken_by_a_server_restart_runs_again() {
-  let world = World::new();
-  let marker = world.root().join("restarted");
-  let body = format!(
-    "SERVER_AT_START=1; server_answers() {{ :; }}; \
-     server_instance() {{ if [ -e '{marker}' ]; then echo new; else echo old; fi; }}; \
-     call() {{ if [ ! -e '{marker}' ]; then touch '{marker}'; return 1; fi; echo second; }}; \
-     across_restarts '{out}' call && cat '{out}'",
-    marker = marker.display(),
-    out = world.root().join("call.out").display(),
-  );
-
-  let run = capture_functions(&world, &body);
-
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(run.stdout.contains("second"), "{}", run.describe());
-}
-
-/// The switch frees the host release lock before its capture stage, so the next release or switch is not refused while
-/// the captures run.
-#[test]
-#[ignore = "integration"]
-fn test_the_release_lock_is_free_once_the_switch_frees_it() {
-  let world = World::new();
-  let body = "release_lock_take switch-server.sh abc && ! flock -n \"$RELEASE_LOCK_FILE\" true \
-              && free_release_lock && flock -n \"$RELEASE_LOCK_FILE\" true && [ ! -e \"$RELEASE_LOCK_RECORD\" ]";
-
-  let run = world.disk_command(body);
-
-  assert_eq!(run.code, 0, "{}", run.describe());
 }

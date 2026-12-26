@@ -28,28 +28,19 @@
 # is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
 # The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
-# reads it back, probes a turn and checks a delegation. A refusal changes nothing and exits 1 with the refusing
-# release's text, except that a missing helper binary exits 2 (below). The switch
+# reads it back, probes a turn, checks a delegation and opens the common pages. A refusal changes nothing
+# and exits 1 with the refusing release's text, except that a missing helper binary exits 2 (below). The switch
 # runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server ends the master turn that
 # started this command, and a kill of that command's process group, process tree or cgroup must not stop the switch.
-# The command prints the log path, waits for the verdict and exits with it, after the live capture stage: 0 when the
-# readback, the probe turn and the delegation check passed, whatever their cleanup left (the final line names each
-# leftover); 2 when a check failed on
+# The command prints the log path and exits 0 when readback, the probe turn, delegation and the live pages
+# pass, whatever cleanup left (the final line names each leftover). It exits 2 when a check failed on
 # the server's side and the switch switched back, so the previous
 # implementation serves again; 3 when the switch back failed too, and the log ends with the state the server is in, and
 # with the old release's refusal text when that is the cause; 4 when the switch completed but a recorded run died
 # during it: the new server keeps serving, nothing is switched back, and the log names the run and its outcome; 5 when
 # the switch back found that the old release refuses the home while the new release serves: the new release keeps
 # serving, and the log names the failed step and the refusal text; 6 when the probe turn or the delegation check failed
-# on the model's side after one retry: the new release keeps serving and the log names the check and the model's error;
-# 7 when a commit the switch moved across fails its live capture stage (`scripts/live-capture.sh`): a View line the live
-# server does not resolve, a capture that is not the app, a `judge` run failure, or a verdict that is not `shows`. The
-# new release keeps serving, nothing is switched back, and the log names each failed commit with its reason. Each other
-# commit keeps its captures and verdicts. Neither is a server fault. 8 when every commit's captures passed but the live
-# judge waits for a live run, because the switch runs under a run that has ended: the live server refuses that run's
-# token. The new release keeps serving, nothing is switched back, and the log names the command the waking run runs
-# (`pending-judge.txt` in the stage directory), and logs a second line that starts `SWITCH COMPLETE, LIVE JUDGE PENDING`.
-# A recorded run that died during the switch exits 4 instead. Codes 4, 7 and 8 all follow a `SWITCH COMPLETE` line.
+# on the model's side after one retry. The new release keeps serving and the log names the check and the error.
 #
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
 # selected or the server stops. Check A (the prior switch accounted for every run) is scripts/switch/prior-check.sh,
@@ -88,20 +79,11 @@
 # cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
 # no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is named in a warning and in the final line.
 #
-# The forward switch reports SWITCH COMPLETE once the readback, the probe turn, the delegation check and the skill
-# sync are done. It then frees the host release lock, so the next release or switch starts at once, and runs the live
-# capture stage, `scripts/live-capture.sh`, over OLD_SHA..TARGET_SHA. A switch that starts during a stage restarts the
-# server under it, and the stage redoes each call that the restart interrupted against the newer release, which holds
-# these commits too (scripts/live-capture.sh, "A restart during the stage"). The stage captures the live page of each `View:` trailer a commit
-# carries at every window size, from the new server on 127.0.0.1, and judges each commit whose captures all pass. A
-# `View (not-found):` trailer is neither captured nor judged: its commit fails `not-visible` when the live server does
-# not know its session. A commit fails on its own: a view the live server does not resolve, a capture that is not the
-# app (the access-key login page, for one), or a verdict other than `shows` fails that commit only, and the other
-# commits keep their captures and verdicts. The stage names each failed commit with its reason. The switch then keeps
-# the new release serving, switches nothing back, and exits 7. The captures stay under
-# CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/<commit>/. A switch under a run that has ended cannot judge
-# (the live server refuses the run's token): the stage keeps the captures, writes the pending record, and the switch
-# exits 8. The record's command finishes the judge from a live run (`scripts/live-capture.sh`, "pending command").
+# Before SWITCH COMPLETE, scripts/live-capture.sh checks common pages at three sizes under the release lock.
+# Preflight starts Chrome through live-shot.mjs to verify Node and the browser before stopping the old server.
+# The check allows 60 s per page load and five minutes for all pages including retries.
+# A second failure of any page at the same size switches back. A back run skips this check.
+# Pictures stay in CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/ until server log retention removes them.
 #
 # A switch that leaves the new release serving (checks passed, or exit 5 or 6) runs the clone's
 # scripts/sync-skills.sh once that server answers, so the agent skill directories match the skills/ of the commit the
@@ -1310,6 +1292,8 @@ preflight() {
   # switch's runs as a prior switch's, which the forward switch's failed readback left unaccounted.
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     check_prior_switch
+    timeout 10 node --version >/dev/null || fail "page check requires a working node executable"
+    timeout 30 node "$SCRIPT_DIR/live-shot.mjs" --preflight || fail "page check cannot start Chrome through node"
   fi
 
   PREV_CURRENT="$(readlink "$CURRENT" 2> /dev/null || true)"
@@ -1417,11 +1401,13 @@ run_check() {
   done
 }
 
-# post_ready_checks: the checks that need a model, after the readback and so after the release path's end. Each failure
-# the server owns switches back here; a model-side failure that survives its retry keeps the new release.
+# The back run must be able to restore the old release even when the browser check fails.
 post_ready_checks() {
   run_check probe_turn || switch_back "the probe turn failed"
   run_check delegation_check || switch_back "the delegation check failed"
+  if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
+    live_capture_stage || switch_back "the live page check failed"
+  fi
 }
 
 # switch_move: the steps from a serving server to the target release at a ready server. The forward switch runs them in

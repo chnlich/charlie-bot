@@ -125,7 +125,6 @@ fn a_newer_red_commit_does_not_hide_an_older_green_one() {
   // The target's own scripts take the commit and no override flag.
   assert_eq!(world.calls("release"), std::slice::from_ref(&green));
   assert_eq!(world.switches(), [format!("rust {green}")]);
-  assert_eq!(world.calls("page"), ["/", "/?session=s1"]);
 }
 
 #[ignore = "integration"]
@@ -264,11 +263,9 @@ fn a_failed_condition_on_the_new_version_exits_4() {
   let remote_error = "[info] diag phase=render_error forwarded_for=10.0.0.9\n";
   for control in [
     ("switch_rc", "4"),
-    ("switch_rc", "7"),
     ("away", "40"),
     ("list_ms", "21000"),
     ("list_failed", ""),
-    ("node_rc", "1"),
     ("server_lines", remote_error),
   ] {
     let (code, last, _) = stops(&[control], &[]);
@@ -320,13 +317,11 @@ fn no_server_before_a_switch_exits_4_and_starts_none() {
 
 #[ignore = "integration"]
 #[test]
-fn a_local_render_error_and_a_pending_judge_complete_the_switch() {
+fn a_local_render_error_allows_the_switch_to_complete() {
   let mut world = World::new();
   world.land_green("fix(x): one", "rust/a.rs");
-  world.set("switch_rc", "8");
   world.set("server_lines", "[info] diag phase=render_error forwarded_for=-\n");
   let follower = world.start("f", &[]);
-  follower.says("pending-judge.txt");
   follower.says(PASSED);
   follower.terminate();
   assert_eq!(follower.end().0, 0);
@@ -629,18 +624,6 @@ fn a_server_down_at_start_exits_4_with_or_without_the_repo_root() {
 
 #[ignore = "integration"]
 #[test]
-fn an_uncaught_script_error_on_the_new_page_exits_4() {
-  let mut world = World::new();
-  let target = world.land_green("fix(x): one", "rust/a.rs");
-  world.set("page_error", "");
-  let (code, last) = world.start("f", &[]).end();
-  assert_eq!(code, 4, "{last}");
-  assert!(last.contains(&target), "{last}");
-  assert_eq!(world.switches().len(), 1);
-}
-
-#[ignore = "integration"]
-#[test]
 fn a_bad_argument_is_a_usage_error() {
   let world = World::new();
   let (code, last) = world.start("f", &["--min-gap", "soon"]).end();
@@ -716,49 +699,6 @@ fn exclude_from_errors() {
   // And the value is a commit-ish.
   let (code, _) = world.start("f", &["--exclude-from", "not-a-sha"]).end();
   assert_eq!(code, 2);
-}
-
-#[ignore = "integration"]
-#[test]
-fn a_switch_exit_7_stops_only_on_a_broken_or_failed_capture() {
-  // A `broken` verdict stops the program.
-  let lines = "live capture stage: commit deadbeef failed: view /x broken: the page is broken\n\
-               live capture stage: commit cafebabe failed: view /y not-visible: not on the live server\n\
-               live capture stage: 2 of 2 View commit(s) failed; the others keep their captures in /x\n";
-  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
-  assert_eq!(code, 4, "{last}");
-  // A failed check — no view verdict — stops it too.
-  let lines = "live capture stage: commit deadbeef failed: capture of /x is 0 bytes\n";
-  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
-  assert_eq!(code, 4, "{last}");
-  // A dead recorded run exits 7 too when a capture also failed; `not-visible` does not excuse it.
-  let lines = "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH: x\n\
-               live capture stage: commit deadbeef failed: view /y not-visible: not on the live server\n";
-  let (code, last, _) = stops(&[("switch_rc", "7"), ("capture_lines", lines)], &[]);
-  assert_eq!(code, 4, "{last}");
-  assert!(last.contains("recorded run died"), "{last}");
-}
-
-#[ignore = "integration"]
-#[test]
-fn not_visible_captures_print_their_record_and_the_program_goes_on() {
-  let mut world = World::new();
-  world.land_green("fix(x): one", "rust/a.rs");
-  world.set("switch_rc", "7");
-  world.set(
-    "capture_lines",
-    "live capture stage: commit deadbeef failed: view /?session=s1 not-visible: the session in /?session=s1 \
-     is not on the live server, so no live capture shows the change; the session that wrote it looks at the live \
-     page or names its browser test\n\
-     live capture stage: 1 of 1 View commit(s) failed; the others keep their captures in /x\n",
-  );
-  let follower = world.start("f", &[]);
-  follower.says("not-visible");
-  follower.says("live-screenshots");
-  follower.says(PASSED);
-  follower.terminate();
-  assert_eq!(follower.end().0, 0);
-  assert_eq!(world.switches().len(), 1);
 }
 
 #[ignore = "integration"]
@@ -939,8 +879,6 @@ fn a_busy_disk_refusal_waits_and_takes_the_newest_commit() {
   follower.terminate();
   assert_eq!(follower.end().0, 0);
   assert_eq!(world.switches().last(), Some(&format!("rust {newer}")));
-  // Only the switch that happened was checked.
-  assert_eq!(world.calls("page"), ["/", "/?session=s1"]);
 }
 
 #[ignore = "integration"]
@@ -1001,8 +939,6 @@ fn an_earlier_disk_gate_refusal_waits_and_takes_the_newest_commit() {
   follower.terminate();
   assert_eq!(follower.end().0, 0);
   assert_eq!(world.switches().last(), Some(&format!("rust {newer}")));
-  // Only the switch that happened was checked.
-  assert_eq!(world.calls("page"), ["/", "/?session=s1"]);
 }
 
 #[ignore = "integration"]

@@ -78,18 +78,13 @@
 #     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
-#     taken over before it exits 0 or 8. Exits 5 and 6 are also 4: the new release serves and a check failed.
-#     scripts/switch-server.sh exit 7 is 4 only when a live capture judged a view `broken`, a check failed or a
-#     recorded run died; captures that are only `not-visible` are printed with their record's path and the program
-#     goes on;
+#     taken over before it exits 0. Exits 5 and 6 are also 4: the new release serves and a check failed.
 #   - exit 4, no server answered: it starts no server that is down — before a switch, and at the start, with or
 #     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: missing times, or the interval from the switch log's `stopping the old server` to
 #     the new log's first `http_request` is over 30 s — over 15 s is printed and the program goes on. The first
 #     `GET /api/sessions/` failed, the longest session list the new log times (check_switch) took over 20 s — over
-#     10 s is printed and the program goes on — no list is timed, or the
-#     session list cannot supply a session to open. The browser check, scripts/live-shot.mjs, on the home page
-#     and one session page, fails to find the app or raises an uncaught script error; or the new log holds a
+#     10 s is printed and the program goes on — no list is timed, the list is empty, or the new log holds a
 #     `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5 minutes.
 #     An improve loop the restart interrupted, or left `running` under another process, is a failed check too.
 #     A failed post-switch check stops the program before any further switch.
@@ -97,10 +92,8 @@
 # first). 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable
 # work/log path; 5 a missing or off-main live release, persistent read failures, a busy host or voice hold of
 # 6 h, or an everything-else wait of 30 min.
-# The switch logs SWITCH COMPLETE before live capture. Wait for its final status. Exit 7 fails the capture,
-# exit 8 prints the pending judge record from the switch log and continues. The follower pauses no scheduled
-# task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock. The last output line says what
-# happened, with the commit and the log path.
+# The follower pauses no scheduled task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock.
+# The last output line says what happened, with the commit and the log path.
 #
 # GitHub requests: one `gh run list` call per pass, at most 60 an hour at the default 60 s poll, plus the reads
 # release_checks makes for a commit whose ci.yml run is green — normally just the newest — and the ones release.sh
@@ -176,7 +169,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for tool in git jq curl flock timeout gh ss node df; do
+for tool in git jq curl flock timeout gh ss df; do
   command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
 done
 git() { timeout -k 5 60 git "$@"; }
@@ -489,35 +482,6 @@ in_checkout() {
 
 lock_held() { grep -q 'host release lock .* is held' "$1"; }
 
-# capture_stage_clear: the switch log's live-capture failure lines decide what exit 7 means. Returns 0 when every
-# failure is `not-visible` — each is printed with its record's path — and 1 when a verdict is `broken`, a check
-# failed, or no failure line is found.
-capture_stage_clear() {
-  local line short reason view verdict stage seen=0 bad=0
-  stage="$LOG_DIR/live-screenshots/$(basename "${SWITCH_LOG%.log}")"
-  while IFS= read -r line; do
-    [[ $line == *"live capture stage: commit "*failed:* ]] || continue
-    seen=$((seen + 1))
-    short=${line#*live capture stage: commit }
-    short=${short%% failed:*}
-    reason=${line#* failed: }
-    if [[ $reason =~ ^view\ ([^ ]+)\ (not-visible|broken):\ (.*)$ ]]; then
-      view=${BASH_REMATCH[1]}
-      verdict=${BASH_REMATCH[2]}
-      if [ "$verdict" = broken ]; then
-        say "live capture of $short judged view $view broken: ${BASH_REMATCH[3]}"
-        bad=1
-      else
-        say "live capture of $short is not-visible on view $view; its record is $stage/$short"
-      fi
-    else
-      say "live capture of $short failed a check: $reason"
-      bad=1
-    fi
-  done < "$SWITCH_LOG"
-  (( seen > 0 )) && [ "$bad" = 0 ]
-}
-
 # install_release TARGET: 0 installed, 1 the host release lock is held.
 install_release() {
   local dir out="$WORK/release.out" rc=0
@@ -556,7 +520,7 @@ host_refusal() {
 
 # switch_to TARGET: 0 switched and POST_TARGET set, 1 the host release lock is held, 2 refused for a busy host, named in REFUSAL.
 switch_to() {
-  local dir out="$WORK/switch.out" rc=0 pending before
+  local dir out="$WORK/switch.out" rc=0 before
   before=$(live_sha)
   dir=$(make_checkout "$1") || finish 3 "cannot build a clean checkout of $1"
   exit_on_term
@@ -565,13 +529,7 @@ switch_to() {
   cat "$out" >> "$FOLLOW_LOG"
   SWITCH_LOG=$(sed -n 's/^switch log: //p' "$out" | head -n 1)
   case "$rc" in
-    0 | 8) ;;
-    7)
-      # switch-server.sh exits 7 ahead of 4, so the dead run shows only in its SWITCH COMPLETE line.
-      ! grep -qs 'SWITCH COMPLETE, BUT A RECORDED RUN DIED' "$SWITCH_LOG" \
-        || finish 4 "a recorded run died during the switch to $1; switch log $SWITCH_LOG"
-      capture_stage_clear \
-        || finish 4 "the live capture stage of the switch to $1 failed a check or judged a view broken; switch log $SWITCH_LOG" ;;
+    0) ;;
     4 | 5 | 6)
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
@@ -587,22 +545,12 @@ switch_to() {
   [ -f "$SWITCH_LOG" ] || finish 4 "the switch to $1 printed no switch log"
   POST_TARGET=$1
   POST_UNTIL=$(($(date +%s) + RENDER_WINDOW_S))
-  if [ "$rc" = 8 ]; then
-    pending=$(grep -o '/[^ ]*pending-judge\.txt' "$SWITCH_LOG" | head -n 1)
-    say "switch to $1 complete; the live judge is pending: $pending"
-  fi
 }
 
 # ---- post-switch checks ---------------------------------------------------------------------------------------------
 
 # millis STAMP [-u]: epoch milliseconds of a log stamp; the switch log is in local time, the server log in UTC.
 millis() { date ${2:-} -d "$1" +%s%3N; }
-
-capture() {
-  CHARLIEBOT_ACCESS_KEY="$(cat "$WORK/key")" LIVE_SHOT_FAIL_ON_PAGE_ERROR=1 \
-    node "$1/scripts/live-shot.mjs" "http://127.0.0.1:$PORT" "$2" 1920 955 \
-    "$WORK/shot.png" > "$WORK/shot.out" 2>&1
-}
 
 # new_server_pids: the pids listening on the server's port, one per line.
 new_server_pids() { ss -Hltnp "sport = :$PORT" 2> /dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u; }
@@ -651,7 +599,7 @@ check_loops() {
 
 # check_switch: the checks that run once, right after the switch.
 check_switch() {
-  local dir="$WORK/checkout-$POST_TARGET" log stop first delta code line took sid
+  local log stop first delta code line took
   log=$(readlink -f "$LOG_DIR/server-latest.log")
   stop=$(grep -a 'stopping the old server' "$SWITCH_LOG" | tail -n 1)
   first=$(grep -a -m 1 ' http_request ' "$log")
@@ -677,13 +625,10 @@ check_switch() {
     || finish 4 "after the switch to $POST_TARGET the session list failed or cannot be timed (HTTP $code, ${took:-?} ms)"
   (( took <= 20000 )) || finish 4 "after the switch to $POST_TARGET the session list took ${took} ms, over 20 s"
   (( took <= 10000 )) || say "after the switch to $POST_TARGET the session list took ${took} ms, over 10 s"
-  sid=$(jq -er '.[0].id // empty' "$WORK/sessions.json") \
+  jq -e '.[0].id // empty' "$WORK/sessions.json" > /dev/null \
     || finish 4 "no session to check after the switch to $POST_TARGET"
-  capture "$dir" / || finish 4 "no home page after the switch to $POST_TARGET: $(one_line "$WORK/shot.out")"
-  capture "$dir" "/?session=$sid" \
-    || finish 4 "the session page check failed after the switch to $POST_TARGET: $(one_line "$WORK/shot.out")"
   check_loops
-  say "switch to $POST_TARGET: away ${delta} ms, session list ${took} ms, pages load"
+  say "switch to $POST_TARGET: away ${delta} ms, session list ${took} ms"
 }
 
 # check_render_errors: exits on a remote browser's render error; 0 once the window has passed, 1 while it runs.

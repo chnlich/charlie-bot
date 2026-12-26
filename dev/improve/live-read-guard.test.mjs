@@ -183,22 +183,25 @@ test('the document script sets the key on the base origin only and drops the Ser
   const { calls, send } = recordingSend();
   await installLiveReadGuard(send, ORIGIN, KEY);
   const source = calls[1].params.source;
-  const runOn = (origin) => {
+  const runOn = (origin, urlOrigin) => {
     const stored = new Map();
     class Navigator {}
     Object.defineProperty(Navigator.prototype, 'serviceWorker', { configurable: true, get: () => ({}) });
     const sandbox = {
-      location: { origin },
+      origin,
+      location: { origin: urlOrigin },
       localStorage: { setItem: (name, value) => stored.set(name, value) },
       Navigator,
     };
     vm.runInContext(source, vm.createContext(sandbox));
     return { stored, hasWorker: 'serviceWorker' in Navigator.prototype };
   };
-  const base = runOn(ORIGIN);
+  const base = runOn(ORIGIN, ORIGIN);
   assert.equal(base.stored.get('charliebot_access_key'), KEY);
   assert.equal(base.hasWorker, false);
-  const other = runOn('http://other.example:9');
+  const file = runOn('null', ORIGIN);
+  assert.equal(file.stored.size, 0);
+  const other = runOn('http://other.example:9', 'http://other.example:9');
   assert.equal(other.stored.has('charliebot_access_key'), false, 'no other origin gets the key');
   assert.equal(other.hasWorker, false);
 });

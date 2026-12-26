@@ -3,7 +3,7 @@
 //! server. A `/?session=<id>` View line or a `/sessions/<id>/events` one opens a session, and that session is read as
 //! the server reads it (`ViewLine::session`). The not-found marker, `View (not-found):`, names a session the server
 //! does not know, for a changed state that appears only for such a session. Every check of a session view goes through
-//! `check_session_view`, so the landing, the release switch's capture stage, the improve round's merge and the record
+//! `check_session_view`, so the landing, the improve round's merge and the record
 //! check give the same answer.
 
 use std::collections::BTreeSet;
@@ -37,7 +37,7 @@ pub struct ViewLine {
 
 impl ViewLine {
   /// The View line that `line` is, or `None` for a line with neither prefix or with no value after it. The value is the
-  /// text after the prefix, as written: a commit's trailer and the capture stage read it the same way.
+  /// text after the prefix, as written in the commit trailer.
   pub fn parse(line: &str) -> Option<Self> {
     let (rest, not_found) = match line.strip_prefix(NOT_FOUND_VIEW_PREFIX) {
       Some(rest) => (rest, true),
@@ -191,8 +191,8 @@ pub fn check_record_sessions(views: &[ViewLine], record: &Path) -> anyhow::Resul
 
 /// Refuses a View line that the live server does not resolve: a session view by its session's known state
 /// (`check_view_sessions`), and any other unmarked view unless its path answers 2xx or 403. The server answers a session
-/// 403 for a page that it keeps for the user, such as `/slack-auto-reply`, so a 403 shows that the page is there. The
-/// capture of the page still needs a 200 (`scripts/live-shot.mjs`). The form is checked before the server is asked.
+/// 403 for a page that it keeps for the user, such as `/slack-auto-reply`, so a 403 shows that the page is there.
+/// The form is checked before the server is asked.
 pub fn check_view_resolves(view: &ViewLine, status_of: &StatusOf) -> anyhow::Result<()> {
   check_view_form(view)?;
   if view.not_found || view.session()?.is_some() {

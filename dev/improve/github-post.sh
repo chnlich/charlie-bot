@@ -577,9 +577,7 @@ case "$subcommand" in
     # pull request. Its pull request body must carry a View line whose value is the path and query, starting with `/`,
     # of a page on the CharlieBot server. The check prints a `web page change:` line exactly when the change alters a
     # web page, so this script keeps no second copy of the rule. The check also reads the review record, which must
-    # show a read of each screenshot the body names. The View lines go into the squash
-    # commit message as trailers, which the release switch reads back to capture
-    # the live page.
+    # show a read of each screenshot the body names. The squash commit preserves the View lines as trailers.
     evidence_dir='' claims_dir='' review_record='' review_backend='' pr_selector='' pr_repo='' merge_hold_dir=''
     set -- "${orig_args[@]}"
     while [[ $# -gt 0 ]]; do
@@ -826,8 +824,7 @@ case "$subcommand" in
           "$pr_selector" >&2
         exit 2
       fi
-      # The View lines move to the message's end, so the squash commit carries each exactly once, as a trailer
-      # block; a duplicate line would capture the live page twice at the release switch.
+      # Move the View lines to the trailer block so the squash commit carries each once.
       {
         sed -E '/^View( \(not-found\))?:/d' "$tmp_dir/pr-body"
         printf '\n'

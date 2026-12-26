@@ -64,7 +64,7 @@ function renderArchivedPills() {
   const pill = (onclickExpr, dataAttr, label, total, isActive) => {
     const cls = Sidebar.filterPillClass(isActive);
     return `<button type="button"${dataAttr} onclick="${onclickExpr}" class="${cls}">${escapeHtml(label)} `
-      + `<span class="text-slate-400">${total}</span></button>`;
+      + `<span class="text-slate-400">${total.toLocaleString('en-US')}</span></button>`;
   };
   const parts = [pill('setArchivedGroupFilter(null)', '', 'All', total, archivedState.group === null)];
   for (const g of archivedState.groups) {

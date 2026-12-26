@@ -15,7 +15,7 @@
 //!
 //! The queued write runs no check again: the patch it writes is the one this run checked.
 
-use std::fmt;
+use std::fmt::{self, Display, Formatter};
 use std::fs::File;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
@@ -172,8 +172,8 @@ impl Times {
   }
 }
 
-impl fmt::Display for Times {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Times {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     if self.lock_wait >= Duration::from_secs(1) {
       write!(f, "checkout lock wait: {} s, ", self.lock_wait.as_secs())?;
     }

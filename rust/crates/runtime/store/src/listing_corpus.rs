@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ use crate::listing_corpus_state::{
 };
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::request_probe::{self, Lap, RequestProbe};
-use crate::{Store, StoreResult};
+use crate::{Store, StoreError, StoreResult};
 
 /// A check that runs at least this long logs its phases at info level.
 const SLOW_CHECK: Duration = Duration::from_secs(1);
@@ -86,7 +86,7 @@ impl Store {
     if state.checking || state.last_attempt.is_some_and(|at| at.elapsed() < CHECK_INTERVAL) {
       return true;
     }
-    let Some(store) = self.self_handle.get().and_then(std::sync::Weak::upgrade) else {
+    let Some(store) = self.self_handle.get().and_then(Weak::upgrade) else {
       return false;
     };
     // The thread takes the flight over and ends it: the guard here borrows this store, which the thread cannot.
@@ -143,7 +143,7 @@ impl Store {
     }
   }
 
-  fn log_listing_check_failure(&self, error: &crate::StoreError) {
+  fn log_listing_check_failure(&self, error: &StoreError) {
     let since = self.listing_corpus.lock().last_success.map(|at| at.elapsed().as_secs());
     tracing::error!(
       target: STORE_LOG_TARGET,

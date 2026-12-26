@@ -1,6 +1,7 @@
 //! The startup move of the ended trigger files that still lie at the top of a session's trigger directory: those a
 //! release without the `ended` directory wrote, and those a killed server saved but did not move.
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -19,7 +20,7 @@ pub(crate) async fn move_after_first_list(features: Arc<FeatureContext>) -> anyh
   tokio::task::spawn_blocking(move || {
     let entries = match std::fs::read_dir(&sessions_dir) {
       Ok(entries) => entries,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
       Err(error) => return Err(error).with_context(|| format!("read {}", sessions_dir.display())),
     };
     let mut moved = 0;

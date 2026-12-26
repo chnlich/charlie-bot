@@ -43,6 +43,7 @@ use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weig
 use crate::slot_skip::left_out;
 
 mod unreadable;
+use unreadable::Unreadable;
 
 pub use crate::slot_skip::{Skip, slot_text};
 pub use unreadable::{REASON_UNREADABLE, UNREADABLE_EVENT, cause_class};
@@ -710,14 +711,13 @@ impl<'a> SlotSelector<'a> {
     option: &BackendOption,
     slot: &Slot,
     now: UtcDateTime,
-  ) -> Result<(Vec<QuotaBucketKey>, Option<AccountUsageReading>), unreadable::Unreadable> {
-    let buckets = self
-      .buckets(slot)
-      .map_err(|error| unreadable::Unreadable::new("quota buckets unreadable", &error))?;
+  ) -> Result<(Vec<QuotaBucketKey>, Option<AccountUsageReading>), Unreadable> {
+    let buckets =
+      self.buckets(slot).map_err(|error| Unreadable::new("quota buckets unreadable", &error))?;
     let reading = match (self.provider_of(option), slot.account_label.as_deref()) {
       (Some(provider), Some(label)) => provider
         .read_usage(self.cfg, option, label, now)
-        .map_err(|error| unreadable::Unreadable::new("usage unreadable", &error))?,
+        .map_err(|error| Unreadable::new("usage unreadable", &error))?,
       _ => None,
     };
     Ok((buckets, reading))

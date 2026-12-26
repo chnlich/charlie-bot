@@ -189,6 +189,25 @@ pub fn may_signal_within(
   site: &'static str,
   window: &ExecWindow,
 ) -> io::Result<bool> {
+  let owner = owner_or_refusal(pid, home, site, window)?;
+  Ok(matches!(owner, Some(HomeOwner::Own | HomeOwner::Zombie)))
+}
+
+/// Whether `pid` is proven to be of the server's `home`: true only when its environment names it. A caller that acts on
+/// more than the pid, such as a sweep that removes the profile a browser names, asks this. A zombie passes
+/// [`may_signal`] because a signal to it reaches nothing, but it shows no home, so it proves nothing about what it
+/// left behind. A refusal is logged as [`may_signal`] logs it.
+pub fn is_proven_own(pid: u32, home: &Path, site: &'static str) -> io::Result<bool> {
+  Ok(owner_or_refusal(pid, home, site, &ExecWindow::open())? == Some(HomeOwner::Own))
+}
+
+/// The home of `pid`, with each refusal logged. `None` when the environment is unreadable.
+fn owner_or_refusal(
+  pid: u32,
+  home: &Path,
+  site: &'static str,
+  window: &ExecWindow,
+) -> io::Result<Option<HomeOwner>> {
   let owner = match home_owner(pid, home, window) {
     Ok(owner) => owner,
     Err(error) if error.kind() == ErrorKind::PermissionDenied => {
@@ -199,17 +218,14 @@ pub fn may_signal_within(
         reason = "its environment is unreadable, so its home is not proven",
         "signal_refused_unproven_home"
       );
-      return Ok(false);
+      return Ok(None);
     }
     Err(error) => return Err(error),
   };
-  match owner.refusal_reason() {
-    None => Ok(matches!(owner, HomeOwner::Own | HomeOwner::Zombie)),
-    Some(reason) => {
-      tracing::warn!(target: AGENTS_LOG_TARGET, pid, site, reason = %reason, "signal_refused_other_home");
-      Ok(false)
-    }
+  if let Some(reason) = owner.refusal_reason() {
+    tracing::warn!(target: AGENTS_LOG_TARGET, pid, site, reason = %reason, "signal_refused_other_home");
   }
+  Ok(Some(owner))
 }
 
 #[cfg(test)]

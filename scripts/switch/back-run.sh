@@ -30,7 +30,11 @@ switch_back_run() {
   env -u CHARLIEBOT_RUN_TOKEN CHARLIEBOT_RELEASE_LOCK="$WORK/switch-back.release.lock" CHARLIEBOT_SWITCH_BACK_RUN=1 \
     bash "$SCRIPT_DIR/switch/target-tree.sh" "$REPO_ROOT" "$prev_sha" "$LOG" rust "$prev_sha" --pane "$PANE"
   rc=$?
-  if [ "$rc" -eq 0 ]; then
+  # A model check (6) or an older release's failed or pending capture (7 or 8) leaves it serving.
+  if [[ $rc == 0 || $rc == 6 || $rc == 7 || $rc == 8 ]]; then
+    if [ "$rc" -ne 0 ]; then
+      log "the previous release's switch exited $rc; see its check results above"
+    fi
     log "switched back: rust $prev_sha serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)"
     exit 2
   fi

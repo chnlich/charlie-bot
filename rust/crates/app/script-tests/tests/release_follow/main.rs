@@ -243,6 +243,10 @@ fn stops(controls: &[(&str, &str)], env: &[(&str, &str)]) -> (i32, String, usize
   let (code, last) = world.start("f", &[]).end();
   // The last line names the commit and the log, for a manager who has read nothing else.
   assert!(last.contains(&target) && last.contains("release-follow-"), "{last}");
+  if controls.contains(&("switch_rc", "2")) {
+    let previous = std::fs::read_link(world.releases.join("current")).expect("restored release");
+    assert!(last.contains(previous.file_name().unwrap().to_str().unwrap()), "{last}");
+  }
   (code, last, world.switches().len())
 }
 

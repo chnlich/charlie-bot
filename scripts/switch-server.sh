@@ -1530,5 +1530,7 @@ TARGET_TREE_LAUNCHER="$(cat "$SCRIPT_DIR/switch/target-tree.sh")" || exit 1
   bash -c "$TARGET_TREE_LAUNCHER" bash "$REPO_ROOT" "$TARGET_SHA" "$LOG" "${ARGS[@]}" \
   >> "$LOG" 2>&1 < /dev/null
 RC=$?
+# Page results can push cleanup instructions out of the last 40 lines.
+head -n -40 "$LOG" | grep -F 'WARNING: check cleanup left over:'
 tail -n 40 "$LOG"
 exit "$RC"

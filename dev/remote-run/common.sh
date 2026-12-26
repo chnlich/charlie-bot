@@ -343,7 +343,7 @@ remote_run_python_preflight() {
 remote_run_collect_ignored_filters() {
   local root=$1 tree_name=$2 rules_file=$3 remote_paths_command remote_paths_b64 filter_args_b64 status base
   base=$(remote_run_base_path)
-  remote_paths_command="set -euo pipefail; tree=\"\$HOME/$REMOTE_RUN_REMOTE_BASE/trees/$tree_name\"; if [[ -d \"\$tree\" ]]; then find \"\$tree\" -mindepth 1 \\( -path \"\$tree/.git\" -o -path \"\$tree/.venv\" -o -path \"\$tree/rust/target\" -o -name __pycache__ \\) -prune -o -printf '%P\\0'; fi | base64 -w0"
+  remote_paths_command="set -euo pipefail; tree=\"\$HOME/$REMOTE_RUN_REMOTE_BASE/trees/$tree_name\"; if [[ -d \"\$tree\" ]]; then find \"\$tree\" -mindepth 1 \\( -path \"\$tree/.git\" -o -path \"\$tree/.venv\" -o -path \"\$tree/rust/target\" -o -name __pycache__ \\) -prune -o -type d -printf '%P/\\0' -o -printf '%P\\0'; if [[ -e \"\$tree/.git\" ]]; then git -C \"\$tree\" ls-files --others --ignored --exclude-per-directory=.gitignore -z -- . ':(exclude).venv' ':(exclude)rust/target' ':(exclude,glob)**/__pycache__/**' | sed -z 's|^|/|'; fi; fi | base64 -w0"
   if remote_run_capture "$remote_paths_command"; then
     remote_paths_b64=$REMOTE_RUN_OUTPUT
   else

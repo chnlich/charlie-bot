@@ -217,8 +217,12 @@ it was called from. In any other directory (`/tmp`, `~/scripts`, a session direc
 the current directory. Changes the command leaves behind are copied back to the original
 directory in both modes.
 
-In a git tree, the ignore filters protect the remote paths the local tree ignores, so a remote
-build output survives the next upload. A directory outside git has no ignore rules: its remote
+In a git tree, git decides what the sync carries: every tracked file is sent, whatever the ignore
+rules say, and so is every untracked file that git does not ignore. An untracked ignored file stays
+out in both directions, and a remote one survives the next upload, so a remote build output is kept.
+A `.gitignore` that only the build host has, such as the one a tool writes into its cache directory,
+holds back the paths it ignores that the local tree lacks.
+A directory outside git has rsync read its `.gitignore` files as filters; without one, its remote
 tree mirrors the directory after every upload, and remote-only files do not survive, so a remote
 install or build that a later run needs is rebuilt.
 
@@ -372,9 +376,8 @@ Before step 1, the module checks run; a run they refuse makes no remote call.
    lock. The claim takes the activity lock without waiting, so a tree that a command holds refuses the claim at once
    with exit 2. A claim whose tree cannot be created removes its record again, so a record and a tree are written
    together and a record outlives an interrupted claim only until the next sweep drops it.
-5. The upload: rsync with the tree's `.gitignore` as filters, excluding `.git`, `.venv`,
-   `__pycache__`, and `rust/target`. A remote path the local tree ignores is protected from the
-   sync's delete. The protection rules go to a rules file that the upload and the copy-back both read, so a build
+5. The upload: rsync with the filters of "Directory modes", excluding `.git`, `.venv`,
+   `__pycache__`, and `rust/target` (a tracked file in the last three is still sent). The filter rules go to a rules file that the upload and the copy-back both read, so a build
    directory with many files does not pass the argument limit; a path with a line break is passed as a `--filter`
    argument instead. After a cargo upload, the local `rust/target` is deleted: the build host owns
    the build outputs. A login link that stops the upload exits 86.

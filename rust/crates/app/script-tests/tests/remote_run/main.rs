@@ -6467,6 +6467,87 @@ fn a_file_deleted_locally_is_deleted_remotely_and_an_ignored_remote_file_survive
   );
 }
 
+/// git decides what the sync carries. A tracked file reaches the build host and comes back changed even when an ignore
+/// pattern, a `!` exception or a standing exclude covers it. An untracked ignored file, in the root repository or a nested
+/// one, crosses in neither direction, and a remote one survives the next sync.
+#[test]
+#[ignore = "integration"]
+fn every_tracked_file_is_synced_and_untracked_ignored_files_are_not() {
+  let sandbox = Sandbox::new();
+  let mut env = sync_env(&sandbox);
+  let project = sandbox.dir("project");
+  let write = |path: &str, content: &str| {
+    let path = project.join(path);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("create the directory");
+    fs::write(path, content).expect("write a project file");
+  };
+  write(".gitignore", "*.png\n!keep/*.png\nout/\n");
+  let tracked = ["keep/a.png", "data/forced.png", "pkg/__pycache__/fixture.bin"];
+  for path in tracked {
+    write(path, "tracked\n");
+  }
+  make_git_repo(&project);
+  git_stdout(&project, &["add", "-f", "data/forced.png", "pkg/__pycache__/fixture.bin"]);
+  write("nested/.gitignore", "secret\n");
+  write("nested/code.txt", "code\n");
+  make_git_repo(&project.join("nested"));
+  let ignored = ["loose.png", "data/loose.png", "pkg/__pycache__/loose.pyc", "nested/secret"];
+  for path in ignored {
+    write(path, "ignored\n");
+  }
+  let tree = build_tree(&sandbox, &project);
+
+  let first = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(first.code, 0, "{}", first.describe());
+  for path in tracked.into_iter().chain(["nested/code.txt"]) {
+    assert!(tree.join(path).exists(), "{path} did not reach the build host: {}", first.describe());
+  }
+  for path in ignored {
+    assert!(!tree.join(path).exists(), "{path} reached the build host: {}", first.describe());
+  }
+
+  fs::create_dir(tree.join("alias")).expect("create a stale remote directory");
+  std::os::unix::fs::symlink("keep", project.join("alias"))
+    .expect("replace the directory with a link");
+  git_stdout(&project, &["add", "alias"]);
+
+  // The fake ssh skips the synthetic commit, so the hook gives the tree the repository that a build host tree has.
+  let hook = sandbox.root().join("command-hook.sh");
+  fs::write(
+    &hook,
+    format!(
+      "cd -- '{}' && git init -q && mkdir -p out cache && touch new.png nested/secret cache/data && echo '*' >cache/.gitignore && echo changed by the command >data/forced.png\n",
+      tree.display()
+    ),
+  )
+  .expect("write the command hook");
+  env.insert("FAKE_COMMAND_HOOK".to_string(), hook.display().to_string());
+
+  let second = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert!(tree.join("alias").is_symlink());
+  let changed = fs::read_to_string(project.join("data/forced.png")).expect("read the tracked file");
+  assert_eq!(changed, "changed by the command\n", "{}", second.describe());
+  assert!(!project.join("new.png").exists(), "{}", second.describe());
+  assert!(!project.join("out").exists(), "{}", second.describe());
+  assert!(!project.join("cache/data").exists(), "{}", second.describe());
+  assert_eq!(fs::read_to_string(project.join("nested/secret")).expect("read"), "ignored\n");
+
+  env.remove("FAKE_COMMAND_HOOK");
+  let third = run_runner(&env, &project, &["echo", "remote"]);
+
+  assert_eq!(third.code, 0, "{}", third.describe());
+  for path in ["new.png", "out", "cache/data", "nested/secret"] {
+    assert!(
+      tree.join(path).exists(),
+      "the sync deleted the ignored remote {path}: {}",
+      third.describe()
+    );
+  }
+}
+
 // Each make-room request of the pick's room check costs a process start per host, so a test that runs one takes over
 // 0.1 s alone. Such tests are integration tests, which dev/integration-paths.toml selects for dev/remote-run changes.
 #[test]

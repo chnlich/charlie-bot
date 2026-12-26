@@ -5,7 +5,7 @@ use std::cell::LazyCell;
 use std::path::Path;
 
 use charliebot_core::config_section::load_section;
-use charliebot_core::home::charliebot_home_dir;
+use charliebot_core::home::{SERVER_LOGS_DIR_NAME, charliebot_home_dir};
 use charliebot_core::paths;
 use charliebot_disk_sweep::config::{self, ClassName, DiskSweepConfig};
 
@@ -69,7 +69,7 @@ impl<'a> Host<'a> {
         if child == "sessions" && session_child(&path[folder.len()..]) {
           return false;
         }
-        child == "logs/server" || !child.contains('/')
+        child == SERVER_LOGS_DIR_NAME || !child.contains('/')
       })
   }
 }

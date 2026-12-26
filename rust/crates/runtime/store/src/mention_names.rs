@@ -7,7 +7,8 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::event_types::{
-  AGENT_MESSAGE, FROM_SESSION_NAME, NUDGE_OF, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE,
+  AGENT_MESSAGE, FROM_SESSION_NAME, NUDGE_OF, SENDER_USER_ID, THREAD_PLATFORM_KEYS,
+  THREAD_REPLY_ROLE,
 };
 use charliebot_core::off_worker::off_worker;
 use serde_json::{Map, Value};
@@ -49,7 +50,7 @@ fn sender_name(event: &ChatEvent, platform: &str, id: &str) -> Option<String> {
   }
   let block = event.get(platform)?;
   if block.get(NUDGE_OF).is_some()
-    || block.get("sender_user_id").and_then(ChatEvent::as_str) != Some(id)
+    || block.get(SENDER_USER_ID).and_then(ChatEvent::as_str) != Some(id)
   {
     return None;
   }

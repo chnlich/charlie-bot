@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::listener::arrival::SENDER_USER_ID;
 use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::thread_entry::{self, Summon, ThreadAdapter, ThreadMessage, ThreadReplyError};
 use anyhow::{Context, Result, bail};
 use charliebot_compat::ws_client::{self, Message, Receiver, Sender, Settings};
+use charliebot_core::event_types::SENDER_USER_ID;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_session_api::Handles;
 use serde_json::{Value, json};

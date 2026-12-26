@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_core::text_repr::one_line_text;
 use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
@@ -471,10 +471,6 @@ fn arrival_kind(target: &Target, mention: bool) -> &'static str {
     ARRIVAL_CHANNEL
   }
 }
-
-/// The key of a platform block that names the platform user id of the message's author. The turn rule reads it: a block
-/// without it, or with another id than the operator's, is not the operator's input.
-pub const SENDER_USER_ID: &str = "sender_user_id";
 
 /// The key of a platform block that names the bot account that wrote the message. The turn rule reads a block with it
 /// as a bot's post, whatever sender it names; a block with neither this key nor an operator's sender is a person's.

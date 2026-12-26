@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
 use charliebot_store::listener_files;
@@ -18,7 +18,7 @@ use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::reply_order;
 use serde_json::{Value, json};
 
-use crate::listener::arrival::{self, SENDER_USER_ID, Target, id_after};
+use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::backfill::takes;
 use crate::listener::listening_start;
 use crate::thread_base::{

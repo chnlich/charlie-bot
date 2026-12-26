@@ -1,12 +1,11 @@
 //! The Discord part of the thread reply contract: the read sentences. The shared contract supplies the platform line
 //! and joins the part with the common docs.
 
-use crate::listener::arrival::SENDER_USER_ID;
 use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::event_types::MENTION_ID;
+use charliebot_core::event_types::{MENTION_ID, SENDER_USER_ID};
 
 use crate::platforms::discord::config::{self, DiscordConfig};
 use crate::platforms::discord::metadata::DISCORD_ORIGIN;

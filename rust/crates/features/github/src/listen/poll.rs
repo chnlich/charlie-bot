@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use charliebot_chat_threads::listener::arrival::{BOT_ID, SENDER_USER_ID};
+use charliebot_chat_threads::listener::arrival::BOT_ID;
 use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_chat_threads::thread_base::{arm_batch_trigger, armed_batch_triggers};
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;

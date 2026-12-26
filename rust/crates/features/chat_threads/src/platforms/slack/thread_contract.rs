@@ -2,8 +2,8 @@
 //! shared contract supplies the platform line and joins the part with the common docs.
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::event_types::SENDER_USER_ID;
 
-use crate::listener::arrival::SENDER_USER_ID;
 use crate::platforms::slack::config::{self, SlackConfig};
 use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};

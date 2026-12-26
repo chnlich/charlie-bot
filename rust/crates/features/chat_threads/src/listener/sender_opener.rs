@@ -2,11 +2,11 @@
 //! form that mentions that person there. A bot's post says that a bot wrote it. The role line that `sender_role` states
 //! follows this line on the same line, so the prompt's first line carries both.
 
-use charliebot_core::event_types;
+use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_core::text_repr::one_line_text;
 use serde_json::Value;
 
-use crate::listener::arrival::{BOT_ID, SENDER_USER_ID};
+use crate::listener::arrival::BOT_ID;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::thread_base::ThreadPlatform;
 

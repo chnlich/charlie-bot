@@ -125,3 +125,43 @@ fn a_command_the_guard_cannot_read_fails_closed() {
   let unclosed = check("git worktree add 'wt", CWD, || Ok(ROOT.to_string()));
   assert!(unclosed.is_err(), "an unclosed quote is not read");
 }
+
+#[test]
+fn quoted_home_literals_do_not_expand_in_assignments() {
+  let root = charliebot_core::paths::expanduser("~/worktrees");
+  for value in ["'~/worktrees/a'", "\"~/worktrees/a\"", "'$HOME/worktrees/a'"] {
+    let command = format!("W={value}; git worktree add $W");
+    assert!(check(&command, CWD, || Ok(root.clone())).unwrap().is_some());
+  }
+}
+
+#[test]
+fn a_target_in_a_variable_set_once_under_the_root_passes() {
+  for command in [
+    "W=/synthetic/worktrees/merge-pr1; git worktree add -q --detach $W main && cd $W",
+    "W=/synthetic/worktrees\ngit worktree add \"$W/wt\" main",
+    "cd /tmp && W='/synthetic/worktrees/wt' && git worktree add ${W}",
+  ] {
+    allowed(command);
+  }
+}
+
+#[test]
+fn a_target_variable_outside_the_root_or_without_one_known_value_is_refused() {
+  for command in [
+    "W=/synthetic/elsewhere/wt; git worktree add $W",
+    "W=/synthetic/worktrees/wt; git worktree add $W/../../elsewhere",
+    "W=/synthetic/worktrees/a; W=/synthetic/worktrees/b; git worktree add $W",
+    "W=/synthetic/worktrees/a; read W; git worktree add $W",
+    "W=/synthetic/worktrees/a; for W in /tmp/x; do git worktree add $W; done",
+    "W=$(mktemp -d); git worktree add $W",
+    "git worktree add $W",
+    "W=/synthetic/worktrees/a; . ./env; git worktree add $W",
+    "(true; W=/synthetic/worktrees/a); git worktree add $W",
+    "echo '; W=/synthetic/worktrees/a'; git worktree add $W",
+    "cat <<EOF\nW=/synthetic/worktrees/a\nEOF\ngit worktree add $W",
+    "W=/synthetic/worktrees/a; sh -c 'git worktree add $W'",
+  ] {
+    refused(command);
+  }
+}

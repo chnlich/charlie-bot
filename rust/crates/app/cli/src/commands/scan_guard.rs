@@ -13,6 +13,7 @@
 //! resolves against the hook's cwd and the latest `cd`. Two bounded lookups stay allowed. One
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
+//! The per-session-process rule also reads each store path that names one session as a path outside the store.
 //!
 //! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
 //! outside the store, a review run's writes outside its worktree and declared outputs, and a verify run's writes
@@ -42,6 +43,7 @@ mod home_output;
 mod local_push;
 mod masked_write;
 mod metadata_write;
+mod named_sessions;
 mod params;
 mod plan_write;
 mod remote_credentials;
@@ -266,15 +268,22 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
 /// The unbounded scan forms one command holds, in refusal order. The rules read the command as written and again with
 /// its relative paths resolved against the hook's cwd, so `cd .. && find .` is the same search as its absolute form.
 fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
-  let shell = shell_text(command);
-  let resolved = if needs_path_resolution(&shell) {
-    resolve_paths(&shell, cwd, store_root_pattern()?)
-  } else {
-    shell.clone()
+  let texts = |command: &str| -> Result<(String, String), String> {
+    let shell = shell_text(command);
+    let resolved = if needs_path_resolution(&shell) {
+      resolve_paths(&shell, cwd, store_root_pattern()?)
+    } else {
+      shell.clone()
+    };
+    Ok((shell, resolved))
   };
-  let mut forms = search_forms(&shell)?;
-  if resolved != shell {
-    for form in search_forms(&resolved)? {
+  let (shell, resolved) = texts(command)?;
+  let (marked, marked_resolved) = texts(&named_sessions::mark_quoted_terminators(command))?;
+  let store = store_token()?;
+  let per_session = |marked: &str| named_sessions::per_session_text(marked, command, &store);
+  let mut forms = search_forms(&shell, &per_session(&marked)?)?;
+  if resolved != shell || marked_resolved != marked {
+    for form in search_forms(&resolved, &per_session(&marked_resolved)?)? {
       if !forms.contains(&form) {
         forms.push(form);
       }
@@ -283,13 +292,13 @@ fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
   Ok(forms)
 }
 
-/// Rule A reads the shell text as written, because its loop check refuses a `<` in a body. The other rules read the
-/// text without its redirections, so a redirection neither cuts a search's arguments nor joins them to the path.
-fn search_forms(shell: &str) -> Result<Vec<ScanForm>, String> {
+/// Rule A reads `per_session` as written, because its loop check refuses a `<` in a body. The other rules read `shell`
+/// without its redirections, so a redirection neither cuts a search's arguments nor joins them to the path.
+fn search_forms(shell: &str, per_session: &str) -> Result<Vec<ScanForm>, String> {
   let mut forms = Vec::new();
-  if ["for", "while", "xargs", "find"].iter().any(|word| shell.contains(word))
-    && per_file_process_pattern()?.is_match(shell)
-    && !bounded_metadata_loops(shell)?
+  if ["for", "while", "xargs", "find"].iter().any(|word| per_session.contains(word))
+    && per_file_process_pattern()?.is_match(per_session)
+    && !bounded_metadata_loops(per_session)?
   {
     forms.push(ScanForm::PerFileProcess);
   }
@@ -630,7 +639,7 @@ fn bounded_metadata_loops(shell: &str) -> Result<bool, String> {
 }
 
 /// (a) One process per session directory at the shell level. The forms are a `for` loop over an enumeration, an
-/// enumeration piped to `while read`, `xargs -n1` after a store path, and `find <store> -exec`.
+/// enumeration piped to `while read`, `xargs -n1` after a store path, and `find <store> -exec` ending in `;`.
 fn per_file_process_pattern() -> Result<&'static Regex, String> {
   static PATTERN: OnceLock<Result<Regex, String>> = OnceLock::new();
   PATTERN
@@ -642,10 +651,11 @@ fn per_file_process_pattern() -> Result<&'static Regex, String> {
           r"\bfor\s+\w+\s+in\s+[^;\n]*?(?:{enumeration})[^;\n]*;\s*do\b",
           r"|(?:{enumeration})[^;\n]*\|\s*while\s+read\b",
           r"|{store}[^|;\n]*\|\s*xargs\s+(?:-\w+\s+)*-n\s*1\b",
-          r"|\bfind\s+{store}\S*\s[^|;\n]*-exec\b[^;\n]*;"
+          r"|\bfind\s+{store}\S*\s[^|;\n]*-exec\b[^;\n]*(?:;|{terminator})"
         ),
         enumeration = enumeration,
-        store = store
+        store = store,
+        terminator = named_sessions::QUOTED_TERMINATOR
       ))
       .map_err(parse_error)
     })

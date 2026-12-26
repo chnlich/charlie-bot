@@ -1,14 +1,22 @@
-//! Release CLI commands used by the switch and server alert tests.
+//! Release CLI commands used by the switch and server alert tests, including `screenshots sizes`, which the capture
+//! stage of an older release's switch scripts reads when a test switches back to that release.
 use std::ffi::OsString;
 use std::process::exit;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_chat_threads::platforms::slack;
+use charliebot_tasks::web_screenshots::window_sizes;
 use serde::Serialize;
 
 fn main() {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
   match args.first().and_then(|argument| argument.to_str()) {
+    Some("screenshots") if args[1..] == ["sizes"] => {
+      let desktop =
+        window_sizes().iter().find(|size| !size.touch).expect("the list names a desktop size");
+      println!("{desktop}");
+      exit(0);
+    }
     Some("config") => config(&args[1..]),
     Some("slack") => slack(&args[1..]),
     Some(sub) if sub == charliebot_cli::commands::switch_helper::SUBCOMMAND => {}

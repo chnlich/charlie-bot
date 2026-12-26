@@ -36,11 +36,12 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/artifacts/src/cli/wrap.rs",   // the page the artifact wrap verb writes
   "rust/crates/features/artifacts/src/draft_card_page.rs", // the card script and policy of an artifact page
   "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
-  "rust/crates/features/diff_view/src/page.rs",      // /diff
-  "rust/crates/features/files/src/document.rs",      // the shell of every /absolute_filepath/ page
-  "rust/crates/features/files/src/error_page.rs",    // the 403 page under /absolute_filepath/
+  "rust/crates/features/artifacts/src/table_scroll.rs", // the scroll box of each table on a wrapped page
+  "rust/crates/features/diff_view/src/page.rs",         // /diff
+  "rust/crates/features/files/src/document.rs", // the shell of every /absolute_filepath/ page
+  "rust/crates/features/files/src/error_page.rs", // the 403 page under /absolute_filepath/
   "rust/crates/features/files/src/internals.rs", // the directory listing under /absolute_filepath/
-  "rust/crates/features/files/src/listing.rs",   // the listing rows under /absolute_filepath/
+  "rust/crates/features/files/src/listing.rs",  // the listing rows under /absolute_filepath/
   "rust/crates/features/host_auth/src/already_signed_in.rs", // the 200 page of a Start on a login that is signed in
   "rust/crates/features/host_auth/src/api.rs", // the routes of /host-auth and its rows, and of their Start
   "rust/crates/features/host_auth/src/concurrent_wait.rs", // the 409 wait page of a login's start

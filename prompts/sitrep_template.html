@@ -114,6 +114,18 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
   .track .arr{display:none}
 }
 @media (max-width:700px){svg.wide{display:none}svg.narrow{display:block}}
+.tscroll{display:contents}
+@media(max-width:858px){
+  .tscroll{display:block;overflow-x:auto;margin:8px 0 12px}
+  .tscroll > table{margin:0}
+  .tscroll [data-w="2"]{min-width:2em}
+  .tscroll [data-w="3"]{min-width:3em}
+  .tscroll [data-w="4"]{min-width:4em}
+  .tscroll [data-w="5"]{min-width:5em}
+  .tscroll [data-w="6"]{min-width:6em}
+  .tscroll [data-w="7"]{min-width:7em}
+  .tscroll [data-w="8"]{min-width:8em}
+}
 </style>
 </head>
 <body>

@@ -1,10 +1,13 @@
-use super::local_copy::{SourceCheckError, git, local_source, output_text};
+use super::local_copy::{
+  SourceCheckError, git, git_objects, git_remote, local_source, output_text,
+};
 use crate::task_spec_headings::is_heading;
 use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
 use charliebot_core::paths;
 use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
+use std::time::Duration;
 
 fn refused(entry: &str) -> SourceCheckError {
   SourceCheckError::Refused(format!("missing or unclear task spec path: {entry}"))
@@ -21,10 +24,21 @@ fn mismatch(entry: &str, base: &str) -> SourceCheckError {
 /// tracking ref of every `<branch>:<path>` entry. The worker refreshes its tracking ref before
 /// checkout, so the cached tracking ref can already be stale when the author delegates; the
 /// fetch brings `refs/remotes/origin/<branch>` to origin's tip before the check reads it.
-#[derive(Default)]
 pub(super) struct Refs {
   base: Option<String>,
   held: HashMap<String, bool>,
+  /// The bound of each remote call the check makes.
+  remote_limit: Duration,
+}
+
+impl Default for Refs {
+  fn default() -> Self {
+    Self {
+      base: None,
+      held: HashMap::new(),
+      remote_limit: crate::git::subprocess_git_remote_attempt_timeout(),
+    }
+  }
 }
 
 impl Refs {
@@ -69,7 +83,7 @@ impl Refs {
     if let Some(&held) = self.held.get(branch) {
       return Ok(held);
     }
-    let held = fetch_branch(repo, branch)?;
+    let held = fetch_branch(repo, branch, self.remote_limit)?;
     self.held.insert(branch.to_owned(), held);
     Ok(held)
   }
@@ -77,11 +91,16 @@ impl Refs {
 
 /// `git ls-remote origin refs/heads/<branch>` then, when origin lists it,
 /// `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`: the tracking ref reads
-/// origin's tip, not a possibly stale cache. `Ok(true)` says origin holds the branch;
+/// origin's tip, not a possibly stale cache. Each remote call ends within `limit`, its process
+/// group killed at the bound. `Ok(true)` says origin holds the branch;
 /// `Ok(false)` says no origin is configured or origin lists no such branch, and the tracking
 /// ref keeps what the repository already had. A git failure is the command's error, never a
 /// refusal of the entry.
-fn fetch_branch(repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
+pub(super) fn fetch_branch(
+  repo: &Path,
+  branch: &str,
+  limit: Duration,
+) -> Result<bool, SourceCheckError> {
   let configured = git(repo, &["config", "--get", &remote_url_key()])?;
   match configured.status.code() {
     Some(0) => {}
@@ -94,7 +113,7 @@ fn fetch_branch(repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
     }
   }
   let head = heads_ref(branch);
-  let listed = git(repo, &["ls-remote", REMOTE_NAME, &head])?;
+  let listed = git_remote(repo, &["ls-remote", REMOTE_NAME, &head], limit)?;
   if !listed.status.success() {
     return Err(SourceCheckError::Failed(output_text(&listed.stderr)?.to_owned()));
   }
@@ -102,7 +121,7 @@ fn fetch_branch(repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
     return Ok(false);
   }
   let refspec = format!("+{head}:{}", crate::git::origin_tracking_ref(branch));
-  let fetched = git(repo, &["fetch", REMOTE_NAME, &refspec])?;
+  let fetched = git_remote(repo, &["fetch", REMOTE_NAME, &refspec], limit)?;
   if !fetched.status.success() {
     return Err(SourceCheckError::Failed(output_text(&fetched.stderr)?.to_owned()));
   }
@@ -147,7 +166,7 @@ pub(super) fn check_relative(
     })
     .collect::<Vec<_>>()
     .join("/");
-  if !git(repo, &["cat-file", "-e", &format!("{reference}:{name}")])?.status.success() {
+  if !git_objects(repo, &["cat-file", "-e", &format!("{reference}:{name}")])?.status.success() {
     return Err(if entry.contains(':') {
       refused(entry)
     } else {
@@ -192,7 +211,7 @@ fn split_entry<'a>(
       Some((branch, _)) if !branch.contains([' ', '(', '（']) => cache.branch(repo, branch)?,
       _ => cache.base(repo, base)?,
     };
-    git(repo, &["ls-tree", "-rtz", "--name-only", &reference])?.stdout
+    git_objects(repo, &["ls-tree", "-rtz", "--name-only", &reference])?.stdout
   } else {
     Vec::new()
   };

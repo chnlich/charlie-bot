@@ -4,6 +4,7 @@
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::Duration;
 
 use charliebot_core::git::{
   GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, remote_url_key,
@@ -33,13 +34,37 @@ pub(super) struct Repository {
   origin: Option<String>,
 }
 
+/// The environment every `git` call of the check carries.
+const GIT_ENV: [(&str, &str); 2] =
+  [("LC_ALL", "C"), (GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)];
+
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<Output, SourceCheckError> {
-  charliebot_core::git::output(
-    dir,
-    args,
-    &[("LC_ALL", "C"), (GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)],
-  )
-  .map_err(|error| SourceCheckError::Failed(format!("run git in {}: {error}", dir.display())))
+  charliebot_core::git::output(dir, args, &GIT_ENV)
+    .map_err(|error| SourceCheckError::Failed(format!("run git in {}: {error}", dir.display())))
+}
+
+/// Partial clones can fetch missing objects while reading trees, blobs or a sparse index.
+pub(super) fn git_objects(dir: &Path, args: &[&str]) -> Result<Output, SourceCheckError> {
+  git_remote(dir, args, crate::git::subprocess_git_remote_attempt_timeout())
+}
+
+/// `git` for a call that reaches the remote, bounded by `limit`: at the limit the call's process
+/// group is killed, so a remote that never answers cannot hold the check. A timeout fails the
+/// check with the call and the limit named; it is never a refusal of the entry.
+pub(super) fn git_remote(
+  dir: &Path,
+  args: &[&str],
+  limit: Duration,
+) -> Result<Output, SourceCheckError> {
+  match charliebot_core::git::output_bounded(dir, args, &GIT_ENV, limit) {
+    Ok(Some(output)) => Ok(output),
+    Ok(None) => Err(SourceCheckError::Failed(format!(
+      "git {} timed out after {:.1}s",
+      args.join(" "),
+      limit.as_secs_f64()
+    ))),
+    Err(error) => Err(SourceCheckError::Failed(format!("run git in {}: {error}", dir.display()))),
+  }
 }
 
 pub(super) fn output_text(output: &[u8]) -> Result<&str, SourceCheckError> {

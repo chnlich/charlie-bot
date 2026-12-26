@@ -1,4 +1,4 @@
-use super::local_copy::{SourceCheckError, git, output_text};
+use super::local_copy::{SourceCheckError, git_objects, output_text};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -22,11 +22,11 @@ pub(super) fn matches_base(
   root: &Path,
   path: &str,
 ) -> Result<bool, SourceCheckError> {
-  let tree = git(repo, &["--literal-pathspecs", "ls-tree", "-rz", reference, "--", path])?;
+  let tree = git_objects(repo, &["--literal-pathspecs", "ls-tree", "-rz", reference, "--", path])?;
   if !tree.status.success() || tree.stdout.is_empty() {
     return Ok(false);
   }
-  let files = git(
+  let files = git_objects(
     root,
     &[
       "--literal-pathspecs",

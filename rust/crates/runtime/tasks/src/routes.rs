@@ -501,19 +501,16 @@ async fn run_delegation(
   ) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
-  // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here.
-  let source_check = delegate_sources::check_source_files(
-    &task_spec.goal,
-    request.repo_path.as_deref().map(std::path::Path::new).zip(request.base_branch.as_deref()),
-    &[cfg.charliebot_home.as_path()],
+  // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here. Both block on
+  // git and filesystem reads, so they run off the async workers.
+  let source_check = delegate_sources::check_off_runtime(
+    task_spec.goal.clone(),
+    request.repo_path.clone().map(std::path::PathBuf::from).zip(request.base_branch.clone()),
+    vec![cfg.charliebot_home.clone()],
+    cfg.paths.workspace_dirs.clone(),
+    request.repo_path.is_none() && request.task_type == TaskType::Implement,
   )
-  .and_then(|()| {
-    if request.repo_path.is_none() && request.task_type == TaskType::Implement {
-      delegate_sources::check_repo_less_implement(&task_spec.goal, &cfg.paths.workspace_dirs)
-    } else {
-      Ok(())
-    }
-  });
+  .await;
   if let Err(error) = source_check {
     return delegate_error_response(DelegateError::Refused(
       StatusCode::BAD_REQUEST,

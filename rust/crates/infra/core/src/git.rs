@@ -1,5 +1,6 @@
 //! Git facts the server shares: the reads it makes in the repository root, the plain run whose exit status and
-//! streams a caller reads, the command for a run that no inherited environment redirects, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
+//! streams a caller reads, the bounded run whose timeout kills the command's process group, the command for a run
+//! that no inherited environment redirects, the timed and untimed runs that an async caller awaits, the ref-name check, the arguments
 //! of the object-existence probe, of the merge-base queries, of the tracked-change diff an archive keeps and of the
 //! worktree add, remove and prune commands, the
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
@@ -9,14 +10,20 @@
 //! with the git URL scheme.
 
 use std::io::{ErrorKind, Read};
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 #[cfg(feature = "test-hooks")]
 use std::sync::Mutex;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
 use tokio::io::AsyncWriteExt;
 use wait_timeout::ChildExt;
+
+use crate::process_signal;
 
 /// The timeout of a best-effort `git rev-parse --short HEAD` read: the server's startup SHA and the CLI's
 /// version-skew hint both accept no SHA past it.
@@ -204,6 +211,76 @@ pub fn output(repo_root: &Path, args: &[&str], env: &[(&str, &str)]) -> std::io:
     .args(args)
     .envs(env.iter().copied())
     .output()
+}
+
+/// The exit status and both captured streams of `git <args>` run in `repo_root`, like [`output`], but bounded by
+/// `timeout`. The command leads a process group of its own, and at the limit the group is killed, so a git that
+/// waits on a silent remote ends with the transport helpers it started. `Ok(None)` says `timeout` passed first; a
+/// spawn failure is the error, and a nonzero exit is not: the caller reads the status.
+pub fn output_bounded(
+  repo_root: &Path,
+  args: &[&str],
+  env: &[(&str, &str)],
+  timeout: Duration,
+) -> std::io::Result<Option<Output>> {
+  let (program, prefix_args) = git_program();
+  let mut command = Command::new(program);
+  command
+    .args(prefix_args)
+    .arg("-C")
+    .arg(repo_root)
+    .args(args)
+    .envs(env.iter().copied())
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .process_group(0);
+  let mut child = command.spawn()?;
+  let stdout = child.stdout.take().expect("git stdout is piped");
+  let stderr = child.stderr.take().expect("git stderr is piped");
+  let stdout_reader = thread::spawn(move || read_stream(stdout));
+  let stderr_reader = thread::spawn(move || read_stream(stderr));
+  let status = match child.wait_timeout(timeout) {
+    Ok(Some(status)) => status,
+    Ok(None) => {
+      end_group(&mut child, stdout_reader, stderr_reader);
+      return Ok(None);
+    }
+    Err(error) => {
+      end_group(&mut child, stdout_reader, stderr_reader);
+      return Err(error);
+    }
+  };
+  Ok(Some(Output { status, stdout: joined(stdout_reader)?, stderr: joined(stderr_reader)? }))
+}
+
+/// `read_to_end` on one of git's pipes, on its own thread so a full pipe never stalls the wait.
+fn read_stream(mut pipe: impl Read + Send + 'static) -> std::io::Result<Vec<u8>> {
+  let mut bytes = Vec::new();
+  pipe.read_to_end(&mut bytes)?;
+  Ok(bytes)
+}
+
+/// The bytes a git output reader collected.
+fn joined(reader: JoinHandle<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u8>> {
+  reader.join().expect("a git output reader does not panic")
+}
+
+/// Ends the process group `child` leads and the child itself, then collects the readers: the group
+/// kill reaches the helpers git started, and the direct kill covers a child that has not made its
+/// group yet.
+fn end_group(
+  child: &mut Child,
+  stdout_reader: JoinHandle<std::io::Result<Vec<u8>>>,
+  stderr_reader: JoinHandle<std::io::Result<Vec<u8>>>,
+) {
+  if let Ok(pid) = i32::try_from(child.id()) {
+    let _ = process_signal::signal_group(Pid::from_raw(pid), Signal::SIGKILL);
+  }
+  let _ = child.kill();
+  let _ = child.wait();
+  let _ = stdout_reader.join();
+  let _ = stderr_reader.join();
 }
 
 /// The output of `git <args>` run in `repo_root`, with `stdin` piped in when it is `Some` and `env` set on the child.

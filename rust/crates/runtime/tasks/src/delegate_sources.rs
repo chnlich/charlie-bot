@@ -3,13 +3,14 @@
 //! A repository task names no local copy of its own repository as a source: the copy's writes would land outside the
 //! task's branch. A repo-less implement names no path in a checkout under the workspace dirs: its work would land in a
 //! repository, and its review run has none to land on. Each check reads the spec's `## Source Files` section or its
-//! whole text, and each refusal names the form the spec should take.
+//! whole text, and each refusal names the form the spec should take. The server's route runs the same checks off its
+//! async workers through [`check_off_runtime`].
 
 mod content;
 mod local_copy;
 mod normalize;
 pub use local_copy::SourceCheckError;
-use local_copy::{git, local_source, output_text};
+use local_copy::{git_objects, local_source, output_text};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,6 +96,28 @@ fn check_with_refs(
   Ok(())
 }
 
+/// The delegate route's two source checks on owned inputs, moved off the async workers: both block
+/// on git and filesystem reads, the remote calls among them bounded by the remote limit.
+/// `repo_less_implement` runs [`check_repo_less_implement`] after [`check_source_files`], as the
+/// route does for a repo-less implement. A panic of the blocking task is a failure of the check.
+pub async fn check_off_runtime(
+  spec: String,
+  repo: Option<(PathBuf, String)>,
+  allowed: Vec<PathBuf>,
+  workspace_dirs: Vec<String>,
+  repo_less_implement: bool,
+) -> Result<(), SourceCheckError> {
+  tokio::task::spawn_blocking(move || {
+    let repo = repo.as_ref().map(|(path, base)| (path.as_path(), base.as_str()));
+    let allowed: Vec<&Path> = allowed.iter().map(PathBuf::as_path).collect();
+    check_source_files(&spec, repo, &allowed).and_then(|()| {
+      if repo_less_implement { check_repo_less_implement(&spec, &workspace_dirs) } else { Ok(()) }
+    })
+  })
+  .await
+  .unwrap_or_else(|error| Err(SourceCheckError::Failed(format!("source check failed: {error}"))))
+}
+
 /// Refuse a repo-less implement spec that names a path in a git checkout under `workspace_dirs`. That work lands in a
 /// repository, and without a repository its review run has none to land on. A checkout is a direct child of a workspace
 /// dir that holds `.git`. The spec names a path as an absolute or `~/` form anywhere in its text, or as a repo-relative
@@ -170,7 +193,7 @@ fn tracked_files(checkouts: &[PathBuf]) -> Result<Vec<Vec<String>>, SourceCheckE
 }
 
 fn list_tracked(root: &Path) -> Result<Vec<String>, SourceCheckError> {
-  let listed = git(root, &["ls-files", "-z"])?;
+  let listed = git_objects(root, &["ls-files", "-z"])?;
   if !listed.status.success() {
     let error = output_text(&listed.stderr)?;
     return Err(SourceCheckError::Failed(format!(
@@ -375,5 +398,174 @@ mod tests {
       };
       assert!(message.contains("tmpfs root outside the allowed directories"), "{message}");
     }
+  }
+
+  /// Serializes the tests that hang a remote: the git program override is process-global.
+  static REMOTE_HANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+  /// The limit of a remote call a test hangs on purpose.
+  const HUNG_REMOTE_LIMIT: std::time::Duration = std::time::Duration::from_millis(300);
+
+  /// Takes the process-global remote-hang lock, ignoring a poison a failed earlier test left.
+  fn remote_hang_lock() -> std::sync::MutexGuard<'static, ()> {
+    REMOTE_HANG_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
+  /// A repository whose `origin` is a local bare repository, plus a fake `git` that hangs the
+  /// remote verb the `hang` file names and records the hung process's pid. Every other call
+  /// delegates to the real git. A test holds [`REMOTE_HANG_LOCK`] for the fixture's whole life.
+  struct HangingRemote {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    hang_file: PathBuf,
+    pid_file: PathBuf,
+  }
+
+  impl HangingRemote {
+    fn new() -> Self {
+      let dir = tempfile::tempdir().expect("a temporary directory");
+      let tmp = dir.path();
+      run_git(tmp, &["init", "-q", "-b", "main", "repo"]);
+      let repo = tmp.join("repo");
+      run_git(&repo, &["config", "user.name", "Test"]);
+      run_git(&repo, &["config", "user.email", "test@example.test"]);
+      std::fs::create_dir(repo.join("src")).expect("create src");
+      std::fs::write(repo.join("src/code.rs"), "code").expect("write the tracked file");
+      run_git(&repo, &["add", "."]);
+      run_git(&repo, &["commit", "-qm", "initial"]);
+      run_git(tmp, &["clone", "--bare", "-q", "repo", "origin.git"]);
+      run_git(&repo, &["remote", "add", "origin", tmp.join("origin.git").to_str().unwrap()]);
+      let hang_file = tmp.join("hang-verb");
+      let pid_file = tmp.join("hung-pid");
+      let script = format!(
+        r#"#!/bin/sh
+# charliebot-tasks test double for git: hangs the remote verb the hang file names in the test
+# repository, delegates every other call to the real git.
+if [ "$1" = "-C" ] && [ "$2" = '{repo}' ]; then
+  case "$3" in
+    ls-remote|fetch|cat-file)
+      hang=$(cat '{hang}' 2>/dev/null)
+      if [ "$hang" = "$3" ]; then
+        echo $$ > '{pid}'
+        exec sleep 30
+      fi
+      ;;
+  esac
+fi
+exec /usr/bin/git "$@"
+"#,
+        repo = repo.display(),
+        hang = hang_file.display(),
+        pid = pid_file.display(),
+      );
+      let script_path = tmp.join("hang-git.sh");
+      std::fs::write(&script_path, script).expect("write the git double");
+      charliebot_core::git::set_git_program_override(
+        "/bin/sh",
+        &[&script_path.display().to_string()],
+      );
+      Self { _dir: dir, repo, hang_file, pid_file }
+    }
+
+    /// Name the remote verb the double hangs: `ls-remote` or `fetch`.
+    fn hang(&self, verb: &str) {
+      std::fs::write(&self.hang_file, verb).expect("name the hung verb");
+    }
+
+    /// The process the hung call recorded is gone: the check's bound killed its whole group.
+    fn assert_hung_process_gone(&self) {
+      let pid: i32 = std::fs::read_to_string(&self.pid_file)
+        .expect("the hung call recorded its pid")
+        .trim()
+        .parse()
+        .expect("the recorded pid is a number");
+      for _ in 0..250 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+          return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+      }
+      panic!("pid {pid} outlived the check");
+    }
+  }
+
+  impl Drop for HangingRemote {
+    fn drop(&mut self) {
+      charliebot_core::git::clear_git_program_override();
+    }
+  }
+
+  /// A remote that never answers fails the check's remote call at its limit, naming the call and
+  /// the bound, and the killed call leaves no process behind.
+  #[test]
+  #[ignore = "integration"]
+  fn a_silent_remote_fails_the_check_at_its_limit() {
+    let _guard = remote_hang_lock();
+    let remote = HangingRemote::new();
+    for verb in ["ls-remote", "fetch"] {
+      remote.hang(verb);
+      let error = normalize::fetch_branch(&remote.repo, "main", HUNG_REMOTE_LIMIT)
+        .expect_err("a silent remote fails the check");
+      let SourceCheckError::Failed(message) = &error else {
+        panic!("expected a failure, got {error}")
+      };
+      assert!(message.contains(verb), "{message}");
+      assert!(message.contains("0.3s"), "{message}");
+      remote.assert_hung_process_gone();
+    }
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_lazy_object_read_has_the_remote_limit() {
+    let _guard = remote_hang_lock();
+    let remote = HangingRemote::new();
+    remote.hang("cat-file");
+    let _limit = crate::git::override_git_remote_attempt_timeouts(&[HUNG_REMOTE_LIMIT]);
+    let result =
+      check_source_files("## Source Files\n- src/code.rs\n", Some((&remote.repo, "main")), &[]);
+    let Err(SourceCheckError::Failed(message)) = result else {
+      panic!("expected a timeout, got {result:?}")
+    };
+    assert!(message.contains("cat-file") && message.contains("0.3s"), "{message}");
+    remote.assert_hung_process_gone();
+  }
+
+  /// On a single-threaded runtime another async task keeps making progress while the route's
+  /// source check waits on a silent remote: the check runs off the async workers.
+  #[test]
+  #[ignore = "integration"]
+  fn the_source_check_of_a_delegate_leaves_the_async_worker_free() {
+    let _guard = remote_hang_lock();
+    let remote = HangingRemote::new();
+    remote.hang("ls-remote");
+    let _limit = crate::git::override_git_remote_attempt_timeouts(&[HUNG_REMOTE_LIMIT]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .expect("a current-thread runtime");
+    runtime.block_on(async {
+      let check = check_off_runtime(
+        "## Source Files\n- src/code.rs\n".to_string(),
+        Some((remote.repo.clone(), "main".to_string())),
+        vec![],
+        vec![],
+        false,
+      );
+      let mut check = std::pin::pin!(check);
+      let mut ticks = 0usize;
+      let result = loop {
+        tokio::select! {
+          result = check.as_mut() => break result,
+          _ = tokio::task::yield_now() => ticks += 1,
+        }
+      };
+      assert!(ticks > 0, "no async task made progress during the check's wait");
+      let Err(SourceCheckError::Failed(message)) = result else {
+        panic!("expected a failed source check, got {result:?}")
+      };
+      assert!(message.contains("timed out"), "{message}");
+    });
+    remote.assert_hung_process_gone();
   }
 }

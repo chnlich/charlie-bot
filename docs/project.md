@@ -194,7 +194,7 @@ Each run writes its managed instructions to `harness_instructions.md` in its run
 - Agent tool output shows `<masked: credentials.yaml section.key>` in place of each value under a key ending in `key`, `token`, `secret` or `password` that has 16 characters or more (`rust/crates/infra/core/src/secret_mask.rs`).
 - `charliebot scan-guard` refuses a write that adds such a mask text to an existing file, so writing a masked read back cannot replace the stored value; agy's writes do not pass the guard (`rust/crates/app/cli/src/commands/scan_guard/masked_write.rs`).
 - `charliebot.access_key` in `credentials.yaml` is the key that the web login asks for. The server also signs run tokens with it (`rust/crates/infra/core/src/run_token.rs`). The example file is `configs/credentials.example.yaml`.
-- The backup section names the restic repository and its password file (`backup.repository`, `backup.password_file`; `rust/crates/features/cron/src/backup/config.rs`).
+- The backup section names the restic repository (`backup.repository`) and either its password file (`backup.password_file`) or, for an empty-password repository, `backup.insecure_no_password: true` (`rust/crates/features/cron/src/backup/config.rs`).
 - The disk sweep names its standing classes under `disk_sweep.classes` (`rust/crates/features/disk_sweep/src/config.rs`).
 
 ## 14. Development

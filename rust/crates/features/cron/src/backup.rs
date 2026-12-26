@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use anyhow::{Context, anyhow, bail};
-use charliebot_core::config::{CREDENTIALS_FILENAME, SESSIONS_DIR_NAME};
+use charliebot_core::config::{CREDENTIALS_DIR_NAME, CREDENTIALS_FILENAME, SESSIONS_DIR_NAME};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::{
   CLAUDE_CONFIG_DIR_NAME, OPENCODE_DIR_NAME, PUBLISH_DIR_NAME, RELEASE_LOCK_FILE_NAME,
@@ -29,7 +29,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::run_records::THREADS_DIR_NAME;
 use serde_json::{Deserializer, Value};
 
-use crate::backup::config::{BackupConfig, ResticSettings};
+use crate::backup::config::{BackupConfig, ResticAuth, ResticSettings};
 
 /// A run that saved its snapshot and then has problems to report, each named. It fails the run.
 #[derive(Debug)]
@@ -53,7 +53,7 @@ pub const RETENTION_ARGS: &[&str] =
 const RETRY_LOCK: &str = "1h";
 
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
-/// secrets file, `.claude`, bytecode and caches are left out wherever they sit. `.git` is left out only below
+/// secrets file and its copies, `.claude`, bytecode and caches are left out wherever they sit. `.git` is left out only below
 /// `sessions/` and `state/`: the memory store's `.git` is the store's only history and rides the snapshot, as does a
 /// worktree's `.git` pointer file. The live usage ledger files are left out for the staged copy `ledger` writes.
 pub fn exclude_patterns(home: &Path) -> Vec<String> {
@@ -66,6 +66,9 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
     CLAUDE_CONFIG_DIR_NAME.to_string(),
     // CREDENTIALS_FILENAME is the profile's secrets file. It must never ride a snapshot.
     CREDENTIALS_FILENAME.to_string(),
+    // Backup and rotated copies of the secrets file, and the per-service secret files, hold secrets too.
+    format!("{CREDENTIALS_FILENAME}.*"),
+    format!("{home_text}/{CREDENTIALS_DIR_NAME}"),
     PYCACHE_DIR_NAME.to_string(),
     "*.pyc".to_string(),
     // Every session's thread directory and everything under it.
@@ -104,8 +107,8 @@ pub struct BackupReport {
 }
 
 impl ResticSettings {
-  /// The restic executable, after a preflight that asserts restic on PATH, a readable password file and a reachable
-  /// repository. Nothing here writes a snapshot.
+  /// The restic executable, after a preflight that asserts restic on PATH, a readable password file where one is
+  /// used and a reachable repository. Nothing here writes a snapshot.
   pub fn preflight(&self) -> anyhow::Result<PathBuf> {
     let program = restic_program()?;
     self.check_password_file()?;
@@ -321,10 +324,14 @@ impl ResticSettings {
     Ok(())
   }
 
-  /// A restic command against the configured repository, authenticated by its password file.
+  /// A restic command against the configured repository, authenticated as [`ResticAuth`] says.
   fn command(&self, program: &Path) -> Command {
     let mut command = Command::new(program);
-    command.arg("--repo").arg(&self.repository).arg("--password-file").arg(&self.password_file);
+    command.arg("--repo").arg(&self.repository);
+    match &self.auth {
+      ResticAuth::PasswordFile(path) => command.arg("--password-file").arg(path),
+      ResticAuth::InsecureNoPassword => command.arg("--insecure-no-password"),
+    };
     command
   }
 }

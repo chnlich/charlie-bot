@@ -30,8 +30,8 @@
 //!
 //! The serve shape also writes one fixture row (`ServeFixture`): a sidebar row that carries six of the row indicators
 //! a ux round captures, with a long display name and a backend whose label is long. Its inputs are store facts of
-//! three sessions: the row's own unread flag, Waiting on you item and pending trigger, its worker child's pending
-//! wake-up trigger, and the decoy root that the chat page opens at `/` so the fixture row keeps its unread dot. The
+//! four sessions: the row's own unread flag, Waiting on you item and pending trigger, its manager child's Waiting on
+//! you item, its worker child's pending wake-up trigger, and the decoy root that the chat page opens at `/` so the fixture row keeps its unread dot. The
 //! row's own spinner stays unlit: the sidebar paints it for a live run or a busy turn, and a home file carries neither.
 //! The loader, which the same row paints for that paused child, holds the spinner's place in the row's lead column.
 
@@ -341,16 +341,17 @@ struct HomePlan {
 /// - the unread dot, from the row's own `has_unread`;
 /// - the pending-trigger bell, from the row's own pending trigger;
 /// - the own waiting box, from the row's own unanswered Waiting on you item;
-/// - the subtree waiting box, from the worker child's Waiting on you item while the row stays folded.
+/// - the subtree waiting box, from the manager child's Waiting on you item while the row stays folded. Before data
+///   version 22 the worker child holds that item (`HomePlan::place_fixture_waiting`).
 struct ServeFixture {
   /// The fixture row: an open manager task at the listing order's second place, with a worker child and a manager
   /// child.
   row: usize,
-  /// The worker child whose pending trigger paints the row's loader, and whose Waiting on you item paints its subtree
-  /// waiting box. The fixture opens it, so it stays in the sidebar's active listing.
+  /// The worker child whose pending trigger paints the row's loader. The fixture opens it, so it stays in the sidebar's
+  /// active listing.
   paused_worker: usize,
-  /// The manager child whose non-worker profile draws the row's child count. The fixture opens it, so it stays in the
-  /// sidebar's active listing.
+  /// The manager child whose non-worker profile draws the row's child count, and whose Waiting on you item paints the
+  /// row's subtree waiting box. The fixture opens it, so it stays in the sidebar's active listing.
   counted: usize,
   /// The decoy root at the listing order's first place. The chat page opened at `/` shows the first row, and an open
   /// session's row renders without its unread mark; the decoy takes that place so the fixture row keeps its dot, and
@@ -515,8 +516,21 @@ impl HomePlan {
     paused_worker.close = None;
     paused_worker.runs.clear();
     paused_worker.log_boundary_only = true;
-    paused_worker.waiting = true;
     paused_worker.pending_triggers += 1;
+  }
+
+  /// Puts the fixture's child Waiting on you item on the session that a home of `data_version` holds it on: the manager
+  /// child from version 22, and the worker child before. A live server takes no such item from a worker, and /home
+  /// offers no place to answer one there. A plan without the fixture takes no item.
+  fn place_fixture_waiting(&mut self, data_version: DataVersion) {
+    if let Some(fixture) = &self.serve_fixture {
+      let holder = if data_version.puts_fixture_waiting_on_manager() {
+        fixture.counted
+      } else {
+        fixture.paused_worker
+      };
+      self.sessions[holder].waiting = true;
+    }
   }
 
   /// Whether each session is the parent of another session.
@@ -1179,7 +1193,8 @@ pub(crate) fn write_home(
   log_scale: f64,
 ) -> Result<u64> {
   let (mut rng, text, sizes) = session::planned_home(sessions, seed, language);
-  let plan = HomePlan::new(&sizes, seed, language, shape)?;
+  let mut plan = HomePlan::new(&sizes, seed, language, shape)?;
+  plan.place_fixture_waiting(data_version);
   if shape == Shape::ServeTaskTree && plan.serve_fixture.is_none() {
     bail!(
       "this {sessions}-session plan holds no open manager task that is a root with both a worker child and a \
@@ -1556,6 +1571,7 @@ pub fn append_growth(home: &Path, bytes: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::DATA_VERSION;
 
   /// The session count of the plan tests. Each builds a full plan, and the unit-test time check
   /// allows 0.15 s per test.
@@ -1621,8 +1637,10 @@ mod tests {
   fn the_serve_shape_marks_one_row_with_every_indicator() {
     let sessions = SCALED_SESSIONS;
     let (_, _, sizes) = session::planned_home(sessions, 1, Language::Mixed);
-    let plan = HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree).expect("the plan");
-    let fixture = plan.serve_fixture.expect("the serve plan holds its fixture row");
+    let mut plan =
+      HomePlan::new(&sizes, 1, Language::Mixed, Shape::ServeTaskTree).expect("the plan");
+    plan.place_fixture_waiting(DATA_VERSION);
+    let fixture = plan.serve_fixture.as_ref().expect("the serve plan holds its fixture row");
     assert_eq!(plan.sessions.len(), sessions, "the fixture adds no session");
     let row = &plan.sessions[fixture.row];
     assert_eq!(row.reason, Some(KeepReason::StateOpen), "an open task keeps its own full pass");
@@ -1648,7 +1666,7 @@ mod tests {
       paused_worker.pending_triggers > 0,
       "the paused worker's pending trigger paints the loader, which stands in for the spinner"
     );
-    assert!(paused_worker.waiting, "the child's Waiting on you item paints the row's subtree box");
+    assert!(!paused_worker.waiting, "a live server takes no Waiting on you item from a worker");
     // The sidebar's derived tree archives every task that is not open, so each child stays an open task.
     assert!(paused_worker.close.is_none(), "an open task stays in the active listing");
     assert!(
@@ -1659,6 +1677,7 @@ mod tests {
     assert_eq!(counted.parent, Some(fixture.row));
     assert_eq!(counted.profile, TaskProfile::Manager);
     assert!(counted.close.is_none(), "an open task stays in the active listing");
+    assert!(counted.waiting, "the child's Waiting on you item paints the row's subtree box");
     assert!(
       !plan.reports[fixture.row].iter().any(|report| report.child_id == paused_worker.id),
       "a child that never ran reports nothing"

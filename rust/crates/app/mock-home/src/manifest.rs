@@ -3,10 +3,12 @@
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::DataVersion;
 use crate::Language;
 use crate::Shape;
 
@@ -101,14 +103,22 @@ impl Manifest {
   }
 
   /// The sessions that `generate` planned: `session_count` less the sessions beyond the plan, which are the fixture
-  /// session from version 18 and the card target from version 20. A home of version 9 or older names no version and holds no fixture.
+  /// session of versions 18 to 21 and the card target of versions 20 and 21. A home of version 9 or older names no version and holds no fixture.
   pub fn planned_count(&self) -> Result<usize> {
     let fixture = match self.data_version.as_deref() {
       Some(version) => {
         let version_number = version
           .parse::<u32>()
           .with_context(|| format!("manifest data version {version:?} is not numeric"))?;
-        usize::from(version_number >= 18) + usize::from(version_number >= 20)
+        // Versions before 14 are not selectable and hold no fixture.
+        if version_number < 14 {
+          0
+        } else {
+          let data_version = DataVersion::from_str(version, false)
+            .map_err(|_| anyhow!("manifest data version {version:?} is unknown"))?;
+          usize::from(data_version.seeds_bubble_and_pending())
+            + usize::from(data_version.seeds_card_target())
+        }
       }
       None => 0,
     };
@@ -135,7 +145,7 @@ mod tests {
   #[ignore = "integration"]
   fn read_takes_the_manifest_of_every_data_version_the_homes_carry() {
     let dir = tempfile::tempdir().unwrap();
-    let versions: [Option<&str>; 13] = [
+    let versions: [Option<&str>; 14] = [
       None,
       Some("7"),
       Some("8"),
@@ -149,6 +159,7 @@ mod tests {
       Some("16"),
       Some("17"),
       Some("18"),
+      Some("22"),
     ];
     for version in versions {
       let key =

@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 /// file of a version 19 home carries the path of the host that generated it. Version 20 adds one serve session whose
 /// chat links a sitrep page and an understanding page (`card_target`); its chat log is the one file of the home that
 /// carries the output path. Version 21 adds chat thread messages with mention markers to some manager sessions
-/// (`thread_replies`).
+/// (`thread_replies`). Version 22 is version 17, without the additions of versions 18 to 21, with the serve fixture's
+/// Waiting on you item moved from its row's worker child to its row's manager child (`task_tree::ServeFixture`): a
+/// worker takes no item on a live server, and /home offers no place to answer one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, ValueEnum)]
 pub enum DataVersion {
   #[value(name = "14")]
@@ -35,6 +37,8 @@ pub enum DataVersion {
   V20,
   #[value(name = "21")]
   V21,
+  #[value(name = "22")]
+  V22,
 }
 
 impl DataVersion {
@@ -49,64 +53,77 @@ impl DataVersion {
       DataVersion::V19 => "19",
       DataVersion::V20 => "20",
       DataVersion::V21 => "21",
+      DataVersion::V22 => "22",
     }
+  }
+
+  /// The version whose additions the home holds. Versions 14 to 21 each add to the one before; version 22 takes
+  /// version 17's set, so that the default home leaves out the opt-in additions of versions 18 to 21.
+  fn additions(self) -> DataVersion {
+    if self == DataVersion::V22 { DataVersion::V17 } else { self }
+  }
+
+  /// Whether the serve fixture's Waiting on you item sits on its row's manager child. Earlier versions put it on the
+  /// worker child.
+  pub(crate) fn puts_fixture_waiting_on_manager(self) -> bool {
+    self == DataVersion::V22
   }
 
   /// Whether the home holds the voice recordings of the serve shape (`voice_recordings`).
   pub(crate) fn seeds_voice_recordings(self) -> bool {
-    self >= DataVersion::V15
+    self.additions() >= DataVersion::V15
   }
 
   /// Whether the home holds the usage ledger (`usage_ledger`).
   pub(crate) fn seeds_usage_ledger(self) -> bool {
-    self >= DataVersion::V16
+    self.additions() >= DataVersion::V16
   }
 
   /// Whether the usage ledger holds the priced calls of the seeded week (`usage_ledger::calls`).
   pub(crate) fn seeds_priced_rows(self) -> bool {
-    self >= DataVersion::V17
+    self.additions() >= DataVersion::V17
   }
 
   /// Whether the serve home holds the artifact-comment bubble and the open sudo request (`bubble_and_pending`).
   pub(crate) fn seeds_bubble_and_pending(self) -> bool {
-    self >= DataVersion::V18
+    self.additions() >= DataVersion::V18
   }
 
   /// Whether the usage ledger holds the calls of the model with no list price (`usage_ledger::UNPRICED_MODEL`). Version
   /// 19 leaves them out. The usage page answers a last week with such a model either way.
   pub(crate) fn keeps_unpriced_calls(self) -> bool {
-    self < DataVersion::V19
+    self.additions() < DataVersion::V19
   }
 
   /// Whether the home holds the synthetic Claude credential at its root (`claude_credential`).
   pub(crate) fn seeds_claude_credential(self) -> bool {
-    self >= DataVersion::V19
+    self.additions() >= DataVersion::V19
   }
 
   /// Whether the fixture session holds the artifact page that its bubble names (`bubble_and_pending`).
   pub(crate) fn seeds_fixture_artifact_page(self) -> bool {
-    self >= DataVersion::V19
+    self.additions() >= DataVersion::V19
   }
 
   /// Whether the serve home holds the session whose links draw as artifact cards (`card_target`).
   pub(crate) fn seeds_card_target(self) -> bool {
-    self >= DataVersion::V20
+    self.additions() >= DataVersion::V20
   }
 
   /// Whether some manager sessions hold chat thread messages whose replies carry mention markers (`thread_replies`).
   pub(crate) fn seeds_thread_replies(self) -> bool {
-    self >= DataVersion::V21
+    self.additions() >= DataVersion::V21
   }
 
   /// Whether the artifact links and run records name the output path, as versions before 19 do. A version 19 home names
   /// `UNHOSTED_HOME_ROOT` instead (`generate`).
   pub(crate) fn names_output_path(self) -> bool {
-    self < DataVersion::V19
+    self.additions() < DataVersion::V19
   }
 
   /// Whether the manifest declares the files beside the sessions and their total byte count (`declared_files`).
   pub(crate) fn declares_files(self) -> bool {
-    self >= DataVersion::V19
+    self.additions() >= DataVersion::V19
   }
 }
 

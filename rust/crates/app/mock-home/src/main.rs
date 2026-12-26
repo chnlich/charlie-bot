@@ -36,7 +36,8 @@ enum Action {
     /// session with an artifact-comment bubble and an open sudo request, and `19` adds the bubble's artifact page and a
     /// synthetic Claude credential, drops the unpriced model's calls, declares its files in the manifest, and names
     /// `/mock-home/19` rather than the output path in its links and run records. `20` adds the card target session, and
-    /// `21` adds chat thread messages with mention markers.
+    /// `21` adds chat thread messages with mention markers. `22` is `17` with
+    /// the serve fixture's Waiting on you item on a manager session.
     #[arg(long, value_enum, default_value_t = DATA_VERSION)]
     data_version: DataVersion,
     /// The number of sessions.

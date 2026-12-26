@@ -21,7 +21,6 @@ mod error_chain;
 mod fire_log;
 mod fire_runs;
 mod fire_timing;
-mod firing;
 #[cfg(test)]
 mod handler_scheduler_tests;
 mod host_gate;

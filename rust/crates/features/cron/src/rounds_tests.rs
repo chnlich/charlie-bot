@@ -23,7 +23,6 @@ use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
 use crate::fire_runs::FireRuns;
-use crate::firing::round_request_id;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
@@ -34,6 +33,7 @@ use crate::test_support::{
   keyed_manager, manager, post_bound_delegation, repo_root, set_host_login, write_prompted_task,
   write_task,
 };
+use charliebot_store::cron_ids::round_request_id;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
 const GATED_ALIAS: &str = "synthetic-login-host";
@@ -266,7 +266,7 @@ async fn queued_round(
     .store
     .create_task(
       CreateTask {
-        request_id: round_request_id(task, FIRING),
+        request_id: round_request_id(&task.name, FIRING),
         task_parent_id: Some(node.id.clone()),
         profile: TaskProfile::Worker,
         task: Some(round_task_spec(task, None)),
@@ -545,7 +545,7 @@ async fn a_round_queued_before_a_restart_skips_the_due_fire_on_a_fresh_scheduler
   let node = manager(&features, "synthetic-restart-node").await.unwrap();
   let task = prompt_task(&features, "synthetic-restart", &node.id, Some("/synthetic/repo"));
   let previous_version_request_id = format!("cron:{}:{FIRING}:leaf", task.name);
-  assert_eq!(round_request_id(&task, FIRING), previous_version_request_id);
+  assert_eq!(round_request_id(&task.name, FIRING), previous_version_request_id);
   let leaf = queued_round(&tasks, &task, &node).await;
 
   // A fresh scheduler holds no state of the first one: the skip reads the persisted round only.

@@ -35,13 +35,13 @@ use serde_json::{Map, Value};
 
 use crate::boundary::BoundaryState;
 use crate::config::{ScheduledTaskConfig, StepConfig};
-use crate::firing::{firing_ref, parse_firing_ref};
 use crate::loader::CronSnapshot;
 use crate::steps::{
   SEQUENCE_KIND, StepMember, distinct_backend_conflict, distinct_exclusion, option_model,
   select_step_member, step_backend_id,
 };
 use crate::{loader, rounds, schedule};
+use charliebot_store::cron_ids::{firing_ref, parse_firing_ref};
 
 /// A set of task configs bound to the same manager node.
 pub struct CronBinding {
@@ -436,7 +436,7 @@ impl SequenceController for CronSequenceController {
 
   fn resumes_reopened_worker(&self, request_id: Option<&str>) -> bool {
     // A scheduled round's worker runs one round and ends it, so a message that reopens it starts no conversation.
-    request_id.and_then(crate::firing::round_request_task).is_none()
+    request_id.and_then(charliebot_store::cron_ids::round_request_task).is_none()
   }
 
   fn listing_fields(
@@ -526,7 +526,7 @@ fn current_step_runs(
   let records = tree.list_run_records_sync(leaf_id)?;
   let superseded =
     records.iter().filter_map(|run| run.retry_of_run_id.clone()).collect::<HashSet<_>>();
-  let owner_ref = firing_ref(task, firing);
+  let owner_ref = firing_ref(&task.name, firing);
   let mut by_position = BTreeMap::new();
   for run in records {
     if superseded.contains(&run.id) {
@@ -552,7 +552,7 @@ fn steps_task_of(
 ) -> anyhow::Result<Option<ScheduledTaskConfig>> {
   let Some(sequence) = run.sequence_ref.as_ref() else { return Ok(None) };
   let Some((task_name, _)) = parse_firing_ref(&sequence.owner_ref) else { return Ok(None) };
-  let Some(task) = load_bound_task(&task_name, tree.config(), repo)? else { return Ok(None) };
+  let Some(task) = load_bound_task(task_name, tree.config(), repo)? else { return Ok(None) };
   Ok(task.steps.as_ref().is_some_and(|steps| !steps.is_empty()).then_some(task))
 }
 
@@ -603,7 +603,7 @@ async fn switch_failed_step(
   .await?
   {
     MemberSwitch::Exhausted(message) => {
-      deliver_boundary_report(tree, leaf_id, parent_id, task, &firing, Failed, &message).await?;
+      deliver_boundary_report(tree, leaf_id, parent_id, task, firing, Failed, &message).await?;
       Ok(Some(BoundaryState::Finished))
     }
     MemberSwitch::Moved { member } => {
@@ -615,7 +615,7 @@ async fn switch_failed_step(
         tree,
         leaf_id,
         task,
-        &firing,
+        firing,
         position,
         &parent.backend,
         &option.id,
@@ -623,7 +623,7 @@ async fn switch_failed_step(
         Some(run),
       )
       .await?;
-      let by_position = current_step_runs(tree, leaf_id, task, &firing)?;
+      let by_position = current_step_runs(tree, leaf_id, task, firing)?;
       let prompt = step_prompt(steps, position, &by_position, tree, task.repo.as_deref())?;
       schedule_settle(tree.executor(), leaf_id.to_string(), retry.id, prompt);
       Ok(Some(BoundaryState::Running))
@@ -653,7 +653,7 @@ async fn redrive_firing(
     tracing::warn!(leaf = leaf_id, owner_ref = %sequence.owner_ref, "cron_firing_ref_unparsable");
     return Ok(BoundaryState::Finished);
   };
-  let Some(task) = load_bound_task(&task_name, tree.config(), &tasks.features.services.repo_root)?
+  let Some(task) = load_bound_task(task_name, tree.config(), &tasks.features.services.repo_root)?
   else {
     tracing::warn!(leaf = leaf_id, task = task_name, "cron_firing_task_missing");
     return Ok(BoundaryState::Finished);
@@ -663,7 +663,7 @@ async fn redrive_firing(
     return Ok(BoundaryState::Finished);
   };
   let Some(parent) = tree.load_meta(parent_id).await? else { return Ok(BoundaryState::Finished) };
-  reconcile_bound_firing(tasks, &task, &parent, tree, &firing, leaf_id).await
+  reconcile_bound_firing(tasks, &task, &parent, tree, firing, leaf_id).await
 }
 
 async fn reconcile_bound_firing(
@@ -870,7 +870,7 @@ async fn finish_successful_chain(
     .values()
     .next_back()
     .ok_or_else(|| anyhow::anyhow!("cron step sequence has no final run"))?;
-  let request_id = format!("auto:{}", firing_ref(task, firing));
+  let request_id = format!("auto:{}", firing_ref(&task.name, firing));
   match tree
     .completion()
     .evaluate_automatic_completion(
@@ -918,7 +918,7 @@ pub(crate) async fn deliver_boundary_report(
         source,
         wire,
         summary,
-        Some(&[firing_ref(task, firing)]),
+        Some(&[firing_ref(&task.name, firing)]),
         Some(recipient),
       )
       .await?;
@@ -968,8 +968,10 @@ async fn register_step_run(
   retry_of: Option<&RunRecord>,
 ) -> StoreResult<RunRecord> {
   let request_id = match retry_of {
-    None => format!("{}:step:{position}", firing_ref(task, firing)),
-    Some(failed) => format!("{}:step:{position}:failover:{}", firing_ref(task, firing), failed.id),
+    None => format!("{}:step:{position}", firing_ref(&task.name, firing)),
+    Some(failed) => {
+      format!("{}:step:{position}:failover:{}", firing_ref(&task.name, firing), failed.id)
+    }
   };
   let run_id = charliebot_store::control_events::stable_run_id(leaf_id, &request_id);
   if let Some(run) = tree.get_run(leaf_id, &run_id).await? {
@@ -1011,7 +1013,7 @@ async fn register_step_run(
     force_push_start_sha: None,
     sequence_ref: Some(SequenceRef {
       kind: SEQUENCE_KIND.to_string(),
-      owner_ref: firing_ref(task, firing),
+      owner_ref: firing_ref(&task.name, firing),
       position: position as i64,
     }),
     raw_log_ref: None,

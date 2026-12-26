@@ -18,6 +18,7 @@ use charliebot_core::log_dir::server_log_stamp;
 use charliebot_core::log_events;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule};
+use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref, round_request_task};
 use charliebot_store::layout::{metadata_path, runs_dir};
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, MetadataReadError, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
@@ -37,10 +38,6 @@ use crate::window::Window;
 
 /// The failure counts at which a streak gives a row.
 pub(crate) const STREAK_MARKS: [usize; 3] = [1, 3, 9];
-
-const FIRE_PREFIX: &str = "cron:";
-const LEAF_SUFFIX: &str = ":leaf";
-const RETRY_SUFFIX: &str = ":retry";
 
 /// One fire's result.
 #[derive(Clone, Debug)]
@@ -113,10 +110,7 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
     return Ok(());
   }
   if kind == event_types::TASK_CREATED {
-    log.round_of = text(event_types::REQUEST_ID)
-      .and_then(|id| id.strip_prefix(FIRE_PREFIX)?.strip_suffix(LEAF_SUFFIX))
-      .and_then(|firing| firing.split_once(':'))
-      .map(|(task, _)| task.to_string());
+    log.round_of = text(event_types::REQUEST_ID).and_then(round_request_task).map(str::to_string);
     return Ok(());
   }
   let Some(at) = text("timestamp") else { return Ok(()) };
@@ -142,7 +136,7 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
     log.handler.push((task.to_string(), Fire { at, error, id: at.to_string() }));
   } else if kind == event_types::SCHEDULED_TRIGGER {
     let Some(id) = text("id") else { return Ok(()) };
-    let Some((task, _)) = id.strip_prefix(FIRE_PREFIX).and_then(|rest| rest.split_once(':')) else {
+    let Some((task, _)) = parse_firing_ref(id) else {
       return Ok(());
     };
     log.triggers.push((task.to_string(), at()?, id.to_string()));

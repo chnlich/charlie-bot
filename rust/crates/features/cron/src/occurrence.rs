@@ -12,8 +12,8 @@ use charliebot_store::run_records::terminal_outcome;
 use charliebot_tasks::dispatch::Dispatcher;
 
 use crate::config::ScheduledTaskConfig;
-use crate::firing::{firing_ref, round_request_id};
 use crate::{rounds, trigger_retry};
+use charliebot_store::cron_ids::{RETRY_SUFFIX, firing_ref, round_request_id};
 
 /// The error text of a step 0 run that never launched before its occurrence was recorded.
 pub(crate) const UNLAUNCHED_STEP_ZERO_ERROR: &str =
@@ -40,11 +40,11 @@ pub(crate) fn admitted_occurrence(
   firing: &str,
 ) -> anyhow::Result<Option<AdmittedOccurrence>> {
   if task.is_prompt() {
-    let input_id = firing_ref(task, firing);
+    let input_id = firing_ref(&task.name, firing);
     if rounds::input_in_flight(features, dispatcher, session_id, |id| id == input_id)?.is_some() {
       return Ok(Some(AdmittedOccurrence::PromptInput));
     }
-    let retry_id = format!("{input_id}{}", trigger_retry::RETRY_SUFFIX);
+    let retry_id = format!("{input_id}{RETRY_SUFFIX}");
     let admitted = features.store.contains_event_id_sync(session_id, &input_id)?;
     let retried = features.store.contains_event_id_sync(session_id, &retry_id)?
       || trigger_retry::pending_retry(features, &task.name, session_id)?.is_some();
@@ -53,8 +53,8 @@ pub(crate) fn admitted_occurrence(
   if task.steps.is_none() {
     return Ok(None);
   }
-  let leaf_id = stable_task_id(Some(session_id), &round_request_id(task, firing));
-  let run_id = stable_run_id(&leaf_id, &format!("{}:step:0", firing_ref(task, firing)));
+  let leaf_id = stable_task_id(Some(session_id), &round_request_id(&task.name, firing));
+  let run_id = stable_run_id(&leaf_id, &format!("{}:step:0", firing_ref(&task.name, firing)));
   let Some(run) = features.store.read_run_sync(&leaf_id, &run_id)? else {
     return Ok(None);
   };

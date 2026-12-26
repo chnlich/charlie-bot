@@ -9,6 +9,7 @@
 
 use super::model::*;
 use super::support::*;
+use crate::land::selected_integration::Target;
 use crate::land::{LandingRecord, STATE_REVIEW_NEEDED, read_landing_record, selected_integration};
 use crate::later_run::{EndSource, success_report_held};
 use crate::review::{self, ReviewScope, ReviewerBackendDecision};
@@ -278,7 +279,7 @@ impl TaskExecutionAdapter {
     };
     let repo = PathBuf::from(repo);
     let home = self.features.config.get()?.charliebot_home.clone();
-    selected_integration::start(selected_integration::Target {
+    selected_integration::start(Target {
       session_dir: store.session_dir(session_id),
       pool_dir: selected_integration::pool_dir(&home, &repo),
       repo,

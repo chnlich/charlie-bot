@@ -5,6 +5,7 @@ use crate::task_spec_headings::is_heading;
 use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
 use charliebot_core::paths;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -225,7 +226,7 @@ fn split_entry<'a>(
     let path = Path::new(strip_current_dir(path));
     listing
       .split(|&b| b == 0)
-      .any(|name| !name.is_empty() && Path::new(std::ffi::OsStr::from_bytes(name)) == path)
+      .any(|name| !name.is_empty() && Path::new(OsStr::from_bytes(name)) == path)
   };
   if exists(entry) {
     return Ok((entry, ""));

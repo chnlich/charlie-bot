@@ -2687,12 +2687,13 @@ async fn a_run_now_refuses_a_prompt_checkout_behind_origin_and_runs_one_at_origi
   assert_eq!(triggers(), admitted, "the refused fire queues no trigger input");
 }
 
-/// A task file that stops loading is told once in the session it names, which turns unread. A file whole again at the
-/// next tick is not told, and a file that names no session is told in the default manager's.
+/// A task file that stops loading is told once in the session it names, which turns unread and wakes. A file whole again
+/// at the next tick is not told, and a file that names no session is told in the default manager's.
 #[tokio::test]
 async fn a_task_file_that_stops_loading_is_told_once_in_the_session_it_names() {
   let (home, tasks) = feature_context();
   let features = Arc::clone(&tasks.features);
+  let turns = crate::test_support::record_turns(&tasks);
   let path = write_task(
     home.path(),
     "breaking",
@@ -2725,6 +2726,12 @@ async fn a_task_file_that_stops_loading_is_told_once_in_the_session_it_names() {
   assert!(errors[0].contains("expected a boolean"), "{errors:?}");
   assert!(!errors[0].contains("synthetic-secret-value"), "{errors:?}");
   assert!(unread().await);
+  let wakes = turns.turns();
+  assert_eq!(wakes.len(), 1, "the break wakes the session it names once");
+  assert_eq!(wakes[0].session_id, session_id);
+  let detected = wakes[0].input_ids[0].strip_prefix("broken-task:breaking:").unwrap();
+  assert!(wakes[0].contents[0].starts_with(&format!("At {detected}, ")));
+  assert_eq!(wakes[0].contents.as_slice(), [errors[0].clone()]);
 
   std::fs::write(&path, &whole).unwrap();
   scheduler.tick().await.unwrap();
@@ -2732,6 +2739,7 @@ async fn a_task_file_that_stops_loading_is_told_once_in_the_session_it_names() {
   scheduler.tick().await.unwrap();
   scheduler.tick().await.unwrap();
   assert_eq!(posted_errors(&features, session_id).len(), 2, "a second break is told again");
+  assert_eq!(turns.turns().len(), 2, "a second break wakes the session again");
 
   assert!(!posted_errors(&features, session_id)[1].contains("87654321"));
   std::fs::write(&path, "cron: [unclosed\n").unwrap();

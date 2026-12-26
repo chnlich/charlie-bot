@@ -43,7 +43,9 @@ use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
 mod admission;
 mod broken_files;
 mod cut_runs;
+mod failure_wake;
 mod handler_run;
+mod wake_input;
 
 /// The scheduler: each tick reads the cron tree and starts each task's tick work as a run of its own. It tracks those
 /// runs and the scheduled handler fires they start; whether a prompt round is in flight is read from persisted runs
@@ -135,7 +137,7 @@ impl CronScheduler {
     for error in &snapshot.errors {
       tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
-    self.broken_files.tell(&self.features, &snapshot.errors).await;
+    self.broken_files.tell(&self.tasks, &snapshot.errors).await;
     if snapshot.tasks.is_empty() {
       if default_manager::tick_needs_reconcile(&self.features, &cfg, &snapshot.tasks).await? {
         self.reconcile_default_manager().await?;
@@ -638,14 +640,15 @@ impl CronScheduler {
       };
       self.record_bound_fire(&session, &task, now, "running").await?;
       let args = task.handler_args.clone().unwrap_or_default();
-      let (status, event) = match run_handler(Arc::clone(&self.features), args).await {
+      let (status, event, failure) = match run_handler(Arc::clone(&self.features), args).await {
         // An empty summary is a fire with nothing to report, so it posts no row to the bound session.
-        Ok(message) if message.is_empty() && late.is_none() => ("success", None),
+        Ok(message) if message.is_empty() && late.is_none() => ("success", None, None),
         Ok(message) => (
           "success",
           Some(
             json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_OK, "message": with_sentence(message, late.as_deref())}),
           ),
+          None,
         ),
         Err(error) => {
           let text = chain_text(&self.features, &error);
@@ -653,14 +656,23 @@ impl CronScheduler {
           (
             "failed",
             Some(
-              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": with_sentence(text, late.as_deref())}),
+              json!({"type": event_types::HANDLER_RESULT, "task": task.name, "status": event_types::HANDLER_STATUS_ERROR, "message": with_sentence(text.clone(), late.as_deref())}),
             ),
+            Some(text),
           )
         }
       };
       self.update_status(&session.id, &task.name, status).await?;
       if let Some(event) = event {
         self.features.store.persist_and_broadcast(&session.id, event).await?;
+      }
+      match failure {
+        Some(error) => {
+          let content = format!("scheduled task '{}' failed at {firing}: {error}", task.name);
+          let input_id = format!("handler-failure:{}:{firing}", task.name);
+          self.wake_once(&session.id, &task.name, &error, &input_id, &content).await?;
+        }
+        None => self.clear_handler_failures(&session.id, &task.name).await?,
       }
       return Ok(TaskRunResult { session_id: session.id, thread_id: None });
     }

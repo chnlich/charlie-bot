@@ -1,14 +1,16 @@
 //! The notice of a task file that stops loading: one error in the session that the file names, else in the default
-//! manager's, and that session marked unread. What was already told lives in this memory alone.
+//! manager's, and that session marked unread and woken. What was already told lives in this memory alone.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::event_types;
-use charliebot_services::FeatureContext;
+use charliebot_store::metadata::UtcDateTime;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use serde_json::{Value, json};
 
+use super::wake_input::{admit_wake, dispatch_wake};
 use crate::config::ScheduledTaskError;
 use crate::default_manager::default_manager_session_id;
 use crate::error_chain::chain_text;
@@ -22,7 +24,7 @@ impl BrokenFiles {
   /// Takes one tick's load errors and posts the notice of each file that was broken at the previous tick too and has
   /// none yet. A file caught in the middle of a write is whole at the next tick and is never told. A notice that
   /// cannot be posted is logged and tried again at the next tick.
-  pub(super) async fn tell(&self, features: &FeatureContext, errors: &[ScheduledTaskError]) {
+  pub(super) async fn tell(&self, tasks: &TaskRuntime, errors: &[ScheduledTaskError]) {
     let due: Vec<&ScheduledTaskError> = {
       let mut seen = self.0.lock().expect("broken files mutex is not poisoned");
       seen.retain(|path, _| errors.iter().any(|error| error.path == *path));
@@ -33,7 +35,7 @@ impl BrokenFiles {
       due
     };
     for error in due {
-      match post(features, error).await {
+      match post(tasks, error).await {
         Ok(true) => {
           let mut seen = self.0.lock().expect("broken files mutex is not poisoned");
           seen.insert(error.path.clone(), true);
@@ -42,7 +44,7 @@ impl BrokenFiles {
           tracing::warn!(task = %error.name, "scheduler_broken_file_no_session");
         }
         Err(failure) => {
-          tracing::error!(task = %error.name, error = %chain_text(features, &failure), "scheduler_broken_file_notice_error");
+          tracing::error!(task = %error.name, error = %chain_text(&tasks.features, &failure), "scheduler_broken_file_notice_error");
         }
       }
     }
@@ -50,7 +52,8 @@ impl BrokenFiles {
 }
 
 /// Posts one file's notice. Returns `false` when neither the named session nor the default manager exists.
-async fn post(features: &FeatureContext, error: &ScheduledTaskError) -> anyhow::Result<bool> {
+async fn post(tasks: &TaskRuntime, error: &ScheduledTaskError) -> anyhow::Result<bool> {
+  let features = &tasks.features;
   let mut session_id = None;
   if let Some(named) = named_session(Path::new(&error.path))
     && features.store.get_session(&named).await?.is_some()
@@ -65,8 +68,9 @@ async fn post(features: &FeatureContext, error: &ScheduledTaskError) -> anyhow::
   }
   let Some(session_id) = session_id else { return Ok(false) };
   // The server-start check refuses every file that does not load, so the restart clause holds for each of them.
+  let detected = UtcDateTime::now().to_isoformat_text();
   let content = format!(
-    "scheduled task '{}' does not run: its task file {} does not load: {}. A restarted server does not start until \
+    "At {detected}, scheduled task '{}' does not run: its task file {} does not load: {}. A restarted server does not start until \
      the file is repaired.",
     error.name,
     error.path,
@@ -80,6 +84,10 @@ async fn post(features: &FeatureContext, error: &ScheduledTaskError) -> anyhow::
     )
     .await?;
   features.store.mark_unread(&session_id).await?;
+  let input_id = format!("broken-task:{}:{detected}", error.name);
+  if admit_wake(tasks, &session_id, &input_id, &content).await? {
+    dispatch_wake(tasks, &session_id).await;
+  }
   Ok(true)
 }
 

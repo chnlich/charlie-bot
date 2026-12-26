@@ -37,7 +37,10 @@ use tokio::sync::Notify;
 
 use crate::config::{ScheduledTaskConfig, TaskMode};
 
+mod failure_wake;
 mod owner_dm;
+
+pub use failure_wake::{SCRIPTED_FAILURE_FILE, record_turns};
 pub(crate) use owner_dm::{OWNER_DM_FAILS_FILE, owner_dms};
 
 static SLOW_HANDLER_STARTED: OnceLock<Notify> = OnceLock::new();
@@ -394,6 +397,7 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("aborted_first_synthetic_handler", aborted_first_synthetic_handler)?;
   registry.scheduled_handler("failing_chain_synthetic_handler", failing_chain_synthetic_handler)?;
   registry.scheduled_handler("held_synthetic_handler", held_synthetic_handler)?;
+  failure_wake::register(registry)?;
   registry.scheduled_handler("disk_sweep", |_features, _args| {
     Box::pin(async { Ok("synthetic disk sweep result".to_string()) })
   })?;

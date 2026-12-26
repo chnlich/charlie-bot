@@ -15,7 +15,7 @@ use crate::fire_runs::FireRunKind;
 use crate::loader;
 
 impl CronScheduler {
-  /// Records each cut handler run as failed, with one error row in the bound session, which turns unread; a cut backup
+  /// Records each cut handler run as failed, with one error row in the bound session, which turns unread and wakes; a cut backup
   /// also sends the host owner a DM. The job is not run again. The server start calls this before the first tick. A task
   /// that cannot be read or written is logged, and the others are still recorded.
   pub(crate) async fn fail_cut_handler_runs(&self) {
@@ -68,9 +68,11 @@ impl CronScheduler {
     // own, so the server start does not wait on the chat platform.
     if task.handler.as_deref() == Some(backup::HANDLER_NAME) {
       let features = Arc::clone(&self.features);
+      let started = started.clone();
       tokio::spawn(async move { backup::notify_cut(&features, &started).await });
     }
     self.features.store.mark_unread(&session.id).await?;
-    Ok(())
+    let input_id = format!("cut-run:{}:{started}", task.name);
+    self.wake_once(&session.id, &task.name, &content, &input_id, &content).await
   }
 }

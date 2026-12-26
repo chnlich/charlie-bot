@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,16 +7,17 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{
   LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata, TASK_SCHEDULE_SLOTS,
 };
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::fire_runs::{FireRunKind, FireRuns};
 use crate::scheduler::{CronScheduler, RunError};
 use crate::test_support::{
-  LOW_DISK_FLOOR_GIB, OWNER_DM_FAILS_FILE, aborted_first_handler_started, feature_context,
+  DiskFloor, LOW_DISK_FLOOR_GIB, OWNER_DM_FAILS_FILE, SCRIPTED_FAILURE_FILE,
+  aborted_first_handler_started, feature_context, feature_context_on_home,
   feature_context_with_disk_floor, feature_context_with_repo_root, gated_handler_started,
-  owner_dms, release_gated_handler, release_slow_handler, write_task,
+  owner_dms, record_turns, release_gated_handler, release_slow_handler, write_task,
 };
 
 fn task_status(meta: &SessionMetadata, task_name: &str) -> Option<Value> {
@@ -513,8 +515,8 @@ async fn a_task_naming_a_removed_handler_loads_and_only_its_own_fires_fail() {
 }
 
 /// A handler slot still `running` at the server start belongs to a run that a crash cut off: it becomes `failed` with
-/// one row and the session unread, and a second start adds none. A cut backup alone also DMs the host owner, once, and a
-/// DM that cannot be sent changes none of the rest.
+/// one row and one wake, and a second start adds none. A cut backup alone also DMs the host owner, once, and a DM that
+/// cannot be sent changes none of the rest.
 #[tokio::test]
 async fn a_run_cut_off_by_a_crash_is_recorded_failed_once() {
   for (handler, sender_fails, dms) in
@@ -522,6 +524,7 @@ async fn a_run_cut_off_by_a_crash_is_recorded_failed_once() {
   {
     let (home, tasks) = feature_context();
     let features = Arc::clone(&tasks.features);
+    let turns = record_turns(&tasks);
     let task_path = write_task(
       home.path(),
       "cut-sweep",
@@ -568,9 +571,212 @@ async fn a_run_cut_off_by_a_crash_is_recorded_failed_once() {
     assert_eq!(rows.len(), 1, "{events:?}");
     let text = rows[0]["content"].as_str().unwrap();
     assert!(text.contains("cut-sweep") && text.contains("2026-01-05T09:17:00+00:00"), "{text}");
+    let wakes = turns.turns();
+    assert_eq!(wakes.len(), 1, "handler = {handler}: one wake for the cut run");
+    assert_eq!(wakes[0].session_id, session_id);
+    assert!(wakes[0].input_ids[0].starts_with("cut-run:cut-sweep:"));
+    assert_eq!(
+      wakes[0].contents.as_slice(),
+      [text],
+      "the wake names the task, the time and the error"
+    );
     assert_eq!(handler_result_count(&features, session_id), 0, "the job is not run again");
     let sent = owner_dms(home.path());
     assert_eq!(sent.len(), dms, "handler = {handler}: {sent:?}");
     assert!(sent.iter().all(|dm| dm.contains("2026-01-05T09:17:00+00:00")), "{sent:?}");
+
+    // A later run that is cut off too, with no success between, has the same cause.
+    features
+      .store
+      .update_slot_entry_fields(
+        session_id,
+        "cron",
+        TASK_SCHEDULE_SLOTS,
+        "cut-sweep",
+        json!({LAST_RUN_STATUS: "running", LAST_SCHEDULED_RUN: "2026-01-05T10:17:00+00:00"})
+          .as_object()
+          .unwrap()
+          .clone(),
+      )
+      .await
+      .unwrap();
+    CronScheduler::new(Arc::clone(&tasks), FireRuns::default()).fail_cut_handler_runs().await;
+    assert_eq!(turns.turns().len(), 1, "handler = {handler}: a repeat cut run starts no turn");
   }
+}
+
+/// The bound session id that a task file names.
+fn bound_session(task_path: &Path) -> String {
+  let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
+  binding["session_id"].as_str().unwrap().to_string()
+}
+
+/// Write the text that `scripted_failure_synthetic_handler` fails with; an empty text makes it succeed.
+fn script_failure(home: &Path, text: &str) {
+  std::fs::write(home.join(SCRIPTED_FAILURE_FILE), text).unwrap();
+}
+
+/// Tick at `at` and wait for the handler fire it starts.
+async fn fire_at(scheduler: &CronScheduler, at: DateTime<Utc>) {
+  scheduler.tick_at(at).await.unwrap();
+  scheduler.wait_for_handlers().await;
+}
+
+/// A failing handler wakes its bound session with one input that names the task, the fire time and the error. A second
+/// fire with the same cause, with only a time and a size changed, posts its row and starts no turn. A different cause
+/// wakes it again, and a cause that already woke in the episode stays quiet when it returns.
+#[tokio::test]
+async fn a_failing_handler_wakes_its_session_once_per_cause() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let turns = record_turns(&tasks);
+  script_failure(home.path(), "the synthetic store failed at 09:17:31: 1234 bytes are left");
+  let task_path = write_task(
+    home.path(),
+    "scripted-sweep",
+    &json!({"cron":"17 * * * *","handler":"scripted_failure_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  let at = |hour| Utc.with_ymd_and_hms(2026, 1, 5, hour, 17, 30).unwrap();
+
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await;
+  fire_at(&scheduler, at(9)).await;
+
+  let session_id = bound_session(&task_path);
+  let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "scripted-sweep"), Some(json!("failed")));
+  let wakes = turns.turns();
+  assert_eq!(wakes.len(), 1, "the first failure starts one turn");
+  assert_eq!(wakes[0].session_id, session_id);
+  assert!(wakes[0].input_ids[0].starts_with("handler-failure:scripted-sweep:"));
+  assert_eq!(wakes[0].contents.len(), 1);
+  let wake = &wakes[0].contents[0];
+  assert!(wake.contains("scripted-sweep"), "{wake}");
+  assert!(wake.contains("2026-01-05T09:17:00+00:00"), "{wake}");
+  assert!(wake.contains("the synthetic store failed"), "{wake}");
+
+  script_failure(home.path(), "the synthetic store failed at 10:17:31: 9876 bytes are left");
+  fire_at(&scheduler, at(10)).await;
+  assert_eq!(turns.turns().len(), 1, "the same cause starts no second turn");
+  assert_eq!(
+    handler_result_count(&features, &session_id),
+    2,
+    "the repeat failure still posts its row"
+  );
+
+  script_failure(home.path(), "the synthetic repository refused the key");
+  fire_at(&scheduler, at(11)).await;
+  assert_eq!(turns.turns().len(), 2, "a different cause wakes the session again");
+
+  script_failure(home.path(), "the synthetic store failed at 12:17:31: 42 bytes are left");
+  fire_at(&scheduler, at(12)).await;
+  assert_eq!(turns.turns().len(), 2, "a cause that already woke stays quiet in this episode");
+}
+
+/// A successful run ends the failure episode: the same cause after it wakes the session again.
+#[tokio::test]
+async fn a_success_ends_the_failure_episode() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let turns = record_turns(&tasks);
+  let failure = "the synthetic store failed at 09:17:31: 1234 bytes are left";
+  script_failure(home.path(), failure);
+  let task_path = write_task(
+    home.path(),
+    "scripted-sweep",
+    &json!({"cron":"17 * * * *","handler":"scripted_failure_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  let at = |hour| Utc.with_ymd_and_hms(2026, 1, 5, hour, 17, 30).unwrap();
+
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await;
+  fire_at(&scheduler, at(9)).await;
+  assert_eq!(turns.turns().len(), 1);
+
+  script_failure(home.path(), "");
+  fire_at(&scheduler, at(10)).await;
+  let session_id = bound_session(&task_path);
+  let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "scripted-sweep"), Some(json!("success")));
+  assert_eq!(turns.turns().len(), 1, "a successful run starts no turn");
+
+  script_failure(home.path(), failure);
+  fire_at(&scheduler, at(11)).await;
+  assert_eq!(turns.turns().len(), 2, "the same cause after a success wakes the session again");
+}
+
+/// The rule holds across a server restart: a second failure with the same cause after a restart starts no turn.
+#[tokio::test]
+async fn a_restart_between_two_failures_starts_no_second_turn() {
+  let (home, session_id) = {
+    let (home, tasks) = feature_context();
+    let turns = record_turns(&tasks);
+    script_failure(home.path(), "the synthetic store failed at 09:17:31: 1234 bytes are left");
+    let task_path = write_task(
+      home.path(),
+      "scripted-sweep",
+      &json!({"cron":"17 * * * *","handler":"scripted_failure_synthetic_handler","enabled":true,"timezone":"UTC"}),
+    );
+    let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+    fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await;
+    fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await;
+    assert_eq!(turns.turns().len(), 1);
+    (home, bound_session(&task_path))
+  };
+
+  let (home, tasks) = feature_context_on_home(home, &DiskFloor::default());
+  let features = Arc::clone(&tasks.features);
+  let turns = record_turns(&tasks);
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  script_failure(home.path(), "the synthetic store failed at 10:17:31: 9876 bytes are left");
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 10, 17, 30).unwrap()).await;
+
+  assert_eq!(turns.turns().len(), 0, "the cause already woke before the restart");
+  let meta = features.store.get_session(&session_id).await.unwrap().unwrap();
+  assert_eq!(task_status(&meta, "scripted-sweep"), Some(json!("failed")));
+  assert_eq!(
+    handler_result_count(&features, &session_id),
+    2,
+    "the failure after the restart still posts its row"
+  );
+}
+
+/// The wake through the real execution adapter: the failing handler's input launches a stub backend process in the bound
+/// session, and the turn ends successfully. A repeat of the failure launches no second turn.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_failing_handler_runs_one_turn_on_a_stub_backend() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  script_failure(home.path(), "the synthetic store refused the key");
+  let task_path = write_task(
+    home.path(),
+    "scripted-sweep",
+    &json!({"cron":"17 * * * *","handler":"scripted_failure_synthetic_handler","enabled":true,"timezone":"UTC"}),
+  );
+  let scheduler = CronScheduler::new(Arc::clone(&tasks), FireRuns::default());
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 10, 0).unwrap()).await;
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 9, 17, 30).unwrap()).await;
+  let session_id = bound_session(&task_path);
+
+  let outcome = tokio::time::timeout(Duration::from_secs(30), async {
+    loop {
+      if let Some(run) = features.store.list_run_records_sync(&session_id).unwrap().first() {
+        let facts = features.store.node_state(&session_id).unwrap();
+        if let Some(outcome) = facts.runs.terminal_outcome(&run.id).unwrap() {
+          return format!("{outcome:?}");
+        }
+      }
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the stub turn ends");
+  assert!(outcome.to_lowercase().contains("success"), "{outcome}");
+
+  fire_at(&scheduler, Utc.with_ymd_and_hms(2026, 1, 5, 10, 17, 30).unwrap()).await;
+  let runs = features.store.list_run_records_sync(&session_id).unwrap();
+  assert_eq!(runs.len(), 1, "the same cause launches no second turn");
+  assert_eq!(runs[0].input_event_ids.len(), 1);
+  assert!(runs[0].input_event_ids[0].starts_with("handler-failure:scripted-sweep:"));
 }

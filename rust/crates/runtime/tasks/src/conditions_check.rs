@@ -8,11 +8,11 @@
 use charliebot_store::metadata::{TaskSpec, TaskType};
 use charliebot_store::test_conditions;
 
-/// The first line of a conclusion that every listed condition matches.
+/// The first line of a conclusion that reports neither a mismatch nor an unlisted condition.
 pub const ALL_MATCH: &str = "CONDITIONS: all match";
-/// The first line of a conclusion whose scripts differ from a listed condition, or whose source does not support one.
+/// The first line of a conclusion whose scripts differ from a listed condition.
 pub const MISMATCH: &str = "CONDITIONS: mismatch";
-/// The first line of a conclusion whose listed conditions all match and whose scripts hold an unlisted condition.
+/// The first line of a conclusion whose scripts differ from no listed condition and hold an unlisted one.
 pub const UNLISTED_ONLY: &str = "CONDITIONS: unlisted only";
 /// The first line of a summary whose check gave no verdict.
 pub const NOT_CHECKED: &str = "CONDITIONS: not checked";

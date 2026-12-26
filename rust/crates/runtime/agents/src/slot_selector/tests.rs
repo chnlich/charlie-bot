@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CallTarget, CharlieBotConfig};
 use charliebot_core::slot::{QuotaBucketKey, Slot};
+use charliebot_core::test_support::LogCapture;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
@@ -62,12 +63,47 @@ fn reading(
   }
 }
 
+/// The failure an account-state read raises: a provider's own words, or a typed cause the safe class names.
+#[derive(Clone)]
+enum Injected {
+  /// `anyhow::bail!` words, as a provider's own message.
+  Words(String),
+  /// An I/O error of `kind`, its text a stand-in for a path or value the class must not print.
+  Io(std::io::ErrorKind, &'static str),
+  /// The `serde_json` error of parsing `input` as JSON under `context`, a syntax error.
+  JsonSyntax { input: &'static str, context: &'static str },
+  /// The `serde_json` error of parsing `input` as `u64` under `context`, a type error whose text quotes the value.
+  JsonData { input: &'static str, context: &'static str },
+}
+
+impl Injected {
+  /// The error the read raises.
+  fn raise(&self) -> anyhow::Error {
+    match self {
+      Self::Words(message) => anyhow::anyhow!("{message}"),
+      Self::Io(kind, text) => std::io::Error::new(*kind, *text).into(),
+      Self::JsonSyntax { input, context } => {
+        anyhow::Error::new(serde_json::from_str::<Value>(input).unwrap_err()).context(*context)
+      }
+      Self::JsonData { input, context } => {
+        anyhow::Error::new(serde_json::from_str::<u64>(input).unwrap_err()).context(*context)
+      }
+    }
+  }
+}
+
 /// The fake provider's state for the running test. A test runs on its own thread, so this is its own.
 #[derive(Default)]
 struct FakeState {
   logins: HashMap<String, Vec<String>>,
   readings: HashMap<(String, String), AccountUsageReading>,
   reserves: bool,
+  /// The error each login-list read returns, by option id.
+  login_errors: HashMap<String, Injected>,
+  /// The error each quota-bucket read returns, by `(option id, login label)`.
+  bucket_errors: HashMap<(String, String), Injected>,
+  /// The error each usage read returns, by `(option id, login label)`.
+  usage_errors: HashMap<(String, String), Injected>,
 }
 
 thread_local! {
@@ -95,6 +131,9 @@ impl AccountProvider for FakeLogins {
     _cfg: &CharlieBotConfig,
     option: &BackendOption,
   ) -> anyhow::Result<Vec<ProviderAccount>> {
+    if let Some(failure) = with_state(|state| state.login_errors.get(&option.id).cloned()) {
+      return Err(failure.raise());
+    }
     Ok(with_state(|state| {
       state
         .logins
@@ -115,6 +154,10 @@ impl AccountProvider for FakeLogins {
     option: &BackendOption,
     label: Option<&str>,
   ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+    let key = (option.id.clone(), label.unwrap_or_default().to_string());
+    if let Some(failure) = with_state(|state| state.bucket_errors.get(&key).cloned()) {
+      return Err(failure.raise());
+    }
     Ok(match label {
       Some(label) => vec![
         QuotaBucketKey::Account {
@@ -139,6 +182,10 @@ impl AccountProvider for FakeLogins {
     label: &str,
     _now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>> {
+    let key = (option.id.clone(), label.to_string());
+    if let Some(failure) = with_state(|state| state.usage_errors.get(&key).cloned()) {
+      return Err(failure.raise());
+    }
     Ok(with_state(|state| state.readings.get(&(option.id.clone(), label.to_string())).cloned()))
   }
 
@@ -386,6 +433,34 @@ fn set_reading(option: &str, label: &str, value: AccountUsageReading) {
 
 fn set_reservations(enabled: bool) {
   with_state(|state| state.reserves = enabled);
+}
+
+/// The login-list read of `option` fails with `message`.
+fn fail_logins(option: &str, message: &str) {
+  with_state(|state| {
+    state.login_errors.insert(option.to_string(), Injected::Words(message.to_string()));
+  });
+}
+
+/// The quota-bucket read of `option`'s login `label` fails with `message`.
+fn fail_buckets(option: &str, label: &str, message: &str) {
+  with_state(|state| {
+    state
+      .bucket_errors
+      .insert((option.to_string(), label.to_string()), Injected::Words(message.to_string()));
+  });
+}
+
+/// The usage read of `option`'s login `label` fails with `message`.
+fn fail_usage(option: &str, label: &str, message: &str) {
+  fail_usage_with(option, label, Injected::Words(message.to_string()));
+}
+
+/// The usage read of `option`'s login `label` raises `failure`.
+fn fail_usage_with(option: &str, label: &str, failure: Injected) {
+  with_state(|state| {
+    state.usage_errors.insert((option.to_string(), label.to_string()), failure);
+  });
 }
 
 #[test]
@@ -1495,6 +1570,188 @@ fn a_corrupt_ledger_fails_the_selection_instead_of_reading_as_empty() {
   std::fs::write(state_dir.join("quota_ledger.json"), "{ not json").unwrap();
   let error = fixture.selector().select("auto", &fixture.ctx()).unwrap_err();
   assert!(format!("{error:#}").contains("quota_ledger.json"), "{error:#}");
+}
+
+#[test]
+fn a_member_whose_usage_cannot_be_read_is_left_out_for_the_next_member() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  fail_usage("haiku", "main", "the stored reading is not JSON");
+  let selector = fixture.selector();
+
+  let selection = selector.select("duo", &fixture.ctx()).unwrap();
+
+  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")));
+  let skip = selection
+    .skipped
+    .iter()
+    .find(|skip| skip.slot == sub_slot("haiku", "main"))
+    .expect("the unreadable login is named");
+  assert_eq!(skip.code, REASON_UNREADABLE);
+  assert!(skip.reason.contains("usage unreadable"), "{}", skip.reason);
+  assert_eq!(skip.recovers_at, None, "an unreadable member names no recovery");
+}
+
+#[test]
+fn a_member_whose_login_list_cannot_be_read_is_left_out_for_the_next_member() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("codex-a", &["main"]);
+  fail_logins("haiku", "accounts.claude is not readable");
+  let selector = fixture.selector();
+
+  let selection = selector.select("duo", &fixture.ctx()).unwrap();
+
+  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")));
+  let skip = selection
+    .skipped
+    .iter()
+    .find(|skip| skip.slot.option_id == "haiku")
+    .expect("the member whose logins cannot be read is named");
+  assert_eq!(skip.slot.account_label, None, "no login list, no login label");
+  assert_eq!(skip.code, REASON_UNREADABLE);
+  assert!(skip.reason.contains("login list unreadable"), "{}", skip.reason);
+}
+
+#[test]
+fn a_member_whose_quota_buckets_cannot_be_read_is_left_out_for_the_next_member() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  fail_buckets("haiku", "main", "the bucket file is not JSON");
+  let selector = fixture.selector();
+
+  let selection = selector.select("duo", &fixture.ctx()).unwrap();
+
+  assert_eq!(chosen(&selection), Some(sub_slot("codex-a", "main")));
+  let skip = selection
+    .skipped
+    .iter()
+    .find(|skip| skip.slot == sub_slot("haiku", "main"))
+    .expect("the login whose buckets cannot be read is named");
+  assert_eq!(skip.code, REASON_UNREADABLE);
+  assert!(skip.reason.contains("quota buckets unreadable"), "{}", skip.reason);
+}
+
+#[test]
+fn a_pool_with_every_member_unreadable_ends_with_the_no_selectable_member_message() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  fail_usage("haiku", "main", "mock-secret-a");
+  fail_usage("codex-a", "main", "mock-secret-b");
+  let selector = fixture.selector();
+  let ctx = fixture.ctx();
+
+  let selection = selector.select("duo", &ctx).unwrap();
+  assert_eq!(chosen(&selection), None);
+  assert!(selector.peek("duo", &ctx).unwrap().choice.is_none());
+  assert!(selector.ordered(&["duo".to_string()], &ctx).unwrap().is_none());
+
+  let message = selector.exhausted_message("duo", &ctx).unwrap();
+  assert!(message.contains("no selectable member"), "{message}");
+  for member in ["haiku", "codex-a"] {
+    assert!(message.contains(member), "{message}");
+  }
+  assert_eq!(message.matches("usage unreadable").count(), 2);
+  assert!(!message.contains("mock-secret"));
+  assert_eq!(
+    selector.member_reason_code("haiku", &ctx).unwrap(),
+    Some(REASON_UNREADABLE),
+    "the member's skip names the unreadable cause"
+  );
+  assert!(selector.cooling_until("duo", &ctx).unwrap().is_none());
+}
+
+#[test]
+fn the_cause_class_names_the_safe_shape_of_each_error() {
+  let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "mock-secret-path");
+  assert_eq!(cause_class(&anyhow::Error::new(missing())), "io:NotFound");
+  assert_eq!(
+    cause_class(&anyhow::Error::new(missing()).context("reading mock-secret-path")),
+    "io:NotFound"
+  );
+
+  let syntax = serde_json::from_str::<Value>("{]").unwrap_err();
+  let class = cause_class(&anyhow::Error::new(syntax).context("reading /synthetic/usage.json"));
+  assert_eq!(class, "serde:Syntax@1:2", "{class}");
+
+  let data = serde_json::from_str::<u64>("\"mock-secret-value\"").unwrap_err();
+  let class = cause_class(&anyhow::Error::new(data).context("reading /synthetic/usage.json"));
+  assert_eq!(class, "serde:Data@1:19", "{class}");
+  assert!(!class.contains("mock-secret-value") && !class.contains("/synthetic"), "{class}");
+
+  struct FailingReader;
+  impl std::io::Read for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+      Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mock-secret"))
+    }
+  }
+  let json_io = serde_json::from_reader::<_, Value>(FailingReader).unwrap_err();
+  assert_eq!(cause_class(&anyhow::Error::new(json_io)), "io:PermissionDenied");
+
+  assert_eq!(cause_class(&anyhow::anyhow!("mock-secret-value")), "unclassified");
+}
+
+/// The safe class of an unreadable usage read reaches the skip text and the `account_state_unreadable` log, and the
+/// error's own text — a path or a quoted value — reaches neither.
+#[test]
+fn an_unreadable_usage_read_reports_the_safe_class_of_its_cause() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  logins("haiku", &["main"]);
+  logins("codex-a", &["main"]);
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let secret = "mock-secret-9f2c";
+
+  for (failure, class) in [
+    (Injected::Io(std::io::ErrorKind::NotFound, secret), "io:NotFound"),
+    (Injected::JsonSyntax { input: "{]", context: "reading the stored usage" }, "serde:Syntax@1:2"),
+    (
+      Injected::JsonData {
+        input: "\"mock-secret-9f2c\"",
+        context: "reading /synthetic/usage.json",
+      },
+      "serde:Data@",
+    ),
+  ] {
+    fail_usage_with("haiku", "main", failure);
+    let selection = fixture.selector().select("duo", &fixture.ctx()).unwrap();
+    let skip = selection
+      .skipped
+      .iter()
+      .find(|skip| skip.slot == sub_slot("haiku", "main"))
+      .expect("the unreadable login is named");
+    assert!(skip.reason.contains("usage unreadable"), "{}", skip.reason);
+    assert!(skip.reason.contains(class), "{}", skip.reason);
+    assert!(!skip.reason.contains(secret), "{}", skip.reason);
+  }
+
+  let text = log.text();
+  assert_eq!(text.matches(UNREADABLE_EVENT).count(), 3, "{text}");
+  for class in ["io:NotFound", "serde:Syntax@1:2", "serde:Data@"] {
+    assert!(text.contains(class), "{text}");
+  }
+  assert!(!text.contains(secret) && !text.contains("/synthetic/usage.json"), "{text}");
+}
+
+#[test]
+fn a_session_member_whose_login_list_cannot_be_read_keeps_its_recorded_login() {
+  let fixture = Fixture::new(HAIKU_AND_PAYG);
+  fail_logins("haiku", "accounts.claude is not readable");
+  let mut session = SessionMetadata::new("session", "Session", TaskProfile::Manager);
+  session.backend = "haiku".to_string();
+  session.set_extra("claude_account", json!("main"));
+
+  let slot = crate::model_pool::slot_for_session_member(
+    &fixture.selector(),
+    &fixture.cfg,
+    &session,
+    "haiku",
+  )
+  .unwrap();
+
+  assert_eq!(slot.account_label.as_deref(), Some("main"));
 }
 
 #[test]

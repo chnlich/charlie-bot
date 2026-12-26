@@ -22,7 +22,8 @@ use crate::backend_pool::BackendPool;
 use crate::slot_reservation::session_hold_key;
 use crate::slot_scoring::Tier;
 use crate::slot_selector::{
-  self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, log_switch, selection_pool_for_id,
+  self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, UNREADABLE_EVENT, log_switch,
+  selection_pool_for_id,
 };
 
 pub mod unresolved;
@@ -192,8 +193,10 @@ pub async fn refresh_before_move(
   let Some(provider) = selector.provider_of(option) else { return Ok(()) };
   let slot = slot_for_session_member(&selector, cfg, meta, member)?;
   let Some(label) = slot.account_label.clone() else { return Ok(()) };
-  let sampled_at =
-    provider.read_usage(cfg, option, &label, now)?.and_then(|reading| reading.sampled_at);
+  let sampled_at = provider
+    .read_usage(cfg, option, &label, now)
+    .map_err(|error| anyhow::anyhow!("usage unreadable ({})", slot_selector::cause_class(&error)))?
+    .and_then(|reading| reading.sampled_at);
   if !sampled_at
     .is_some_and(|sampled_at| now.into_inner() - sampled_at.into_inner() > STALE_READING)
   {
@@ -204,7 +207,11 @@ pub async fn refresh_before_move(
     TurnDecision::Move { change: Some(change), .. }
       if change.reason == event_types::QUOTA_REASON_NEAR_EXHAUSTION
   );
-  if !leaves_near_exhaustion && !selector.reading_alone_spent(&slot, now)? {
+  if !leaves_near_exhaustion
+    && !selector.reading_alone_spent(&slot, now).map_err(|error| {
+      anyhow::anyhow!("account state unreadable ({})", slot_selector::cause_class(&error))
+    })?
+  {
     return Ok(());
   }
   let Some(read) = provider.refresh_usage(cfg, &label) else { return Ok(()) };
@@ -292,7 +299,8 @@ fn decide_turn(
   decide_fresh(selector, &ctx, &meta.backend, current.as_deref(), current_slot.as_ref(), advance)
 }
 
-/// The current slot recorded for a member, when its account provider can identify it from session metadata.
+/// The current slot recorded for a member, when its account provider can identify it from session metadata. A login
+/// list that cannot be read leaves the label the session recorded as the answer.
 pub fn slot_for_session_member(
   selector: &SlotSelector<'_>,
   cfg: &CharlieBotConfig,
@@ -304,13 +312,24 @@ pub fn slot_for_session_member(
     .ok_or_else(|| anyhow::anyhow!("backend '{option_id}' names no backends.options entry"))?;
   let account_label = match selector.provider_of(option) {
     None => None,
-    Some(provider) => {
-      let accounts = provider.accounts_for_option(cfg, option)?;
-      let remembered = provider
-        .recorded_label(meta)
-        .filter(|label| accounts.iter().any(|account| account.label == *label));
-      remembered.or_else(|| (accounts.len() == 1).then(|| accounts[0].label.clone()))
-    }
+    Some(provider) => match provider.accounts_for_option(cfg, option) {
+      Ok(accounts) => {
+        let remembered = provider
+          .recorded_label(meta)
+          .filter(|label| accounts.iter().any(|account| account.label == *label));
+        remembered.or_else(|| (accounts.len() == 1).then(|| accounts[0].label.clone()))
+      }
+      Err(error) => {
+        tracing::error!(
+          target: AGENTS_LOG_TARGET,
+          option = %option_id,
+          error = "login list unreadable",
+          cause = %slot_selector::cause_class(&error),
+          "{UNREADABLE_EVENT}"
+        );
+        provider.recorded_label(meta)
+      }
+    },
   };
   Ok(Slot { option_id: option_id.to_string(), account_label })
 }

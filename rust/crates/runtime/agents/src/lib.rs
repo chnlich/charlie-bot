@@ -31,6 +31,7 @@ pub mod slot_failure;
 pub mod slot_reservation;
 pub mod slot_scoring;
 pub mod slot_selector;
+mod slot_skip;
 pub mod ssh_guard;
 pub mod start_gate;
 mod stdin_write_error;

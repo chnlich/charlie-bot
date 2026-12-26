@@ -2483,13 +2483,25 @@ fn gap_git(real: &Path) -> String {
   )
 }
 
-/// The git this host runs, found on the PATH the tests inherit.
+/// The git this host runs, found on the PATH the tests inherit. A git that is a script - the worker runtime's stash
+/// guard among them - does not count: a shim that execs it would have the script find the shim again on PATH and
+/// bounce between the two forever.
 fn real_git() -> PathBuf {
   let path = std::env::var_os("PATH").expect("PATH is set");
   std::env::split_paths(&path)
     .map(|dir| dir.join("git"))
-    .find(|git| git.is_file())
+    .find(|git| git.is_file() && is_elf_binary(git))
     .expect("git on PATH")
+}
+
+/// Whether `path` is an ELF binary rather than a script.
+fn is_elf_binary(path: &Path) -> bool {
+  let mut file = match fs::File::open(path) {
+    Ok(file) => file,
+    Err(_) => return false,
+  };
+  let mut magic = [0; 4];
+  file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
 }
 
 /// One file of the repository copied into the test's tree, keeping its mode.

@@ -404,10 +404,12 @@ function treeChevron(sessionId, expanded, title) {
 // The count includes direct children whose profile is not 'worker'. Worker
 // leaves stay nested but do not add to it. All and Threads hold every
 // unarchived child, so the count reflects active non-worker child sessions.
+// A click on the count toggles the children as the chevron beside it does.
 function renderTreeChildCount(sessionId, nonWorkerChildCount) {
   const title = `${nonWorkerChildCount} active child session${nonWorkerChildCount === 1 ? '' : 's'}`;
   return `<span data-tree-child-count="${sessionId}"
-         class="text-[10px] leading-none text-slate-400 tabular-nums flex-shrink-0"
+         class="text-[10px] leading-none text-slate-400 tabular-nums flex-shrink-0 cursor-pointer"
+         onclick="event.preventDefault(); event.stopPropagation(); toggleTreeNode(this.dataset.treeChildCount)"
          title="${title}">${nonWorkerChildCount}</span>`;
 }
 

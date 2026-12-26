@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
 
 use charliebot_tasks::commit_tests::FailedTest;
@@ -46,7 +46,7 @@ impl GithubWatches {
     self.lock().retain(|(id, _), _| id != trigger_id);
   }
 
-  pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), LastRead>> {
+  pub(super) fn lock(&self) -> MutexGuard<'_, HashMap<(String, String), LastRead>> {
     self.last.lock().expect("the GitHub watch map is not poisoned")
   }
 }

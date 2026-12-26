@@ -22,7 +22,7 @@ pub use crate::expected_outputs_section::{HEADING, NONE_SECTION};
 /// The forms one `## Expected Outputs` line may take. Dispatch refusals and `charliebot delegate --help` state these
 /// forms from this constant, so the forms are named in one place.
 pub const ACCEPTED_FORMS: &str = concat!(
-  "absolute path or non-recursive glob of files outside the worktree directory, no space; ",
+  "absolute path or non-recursive glob of files outside the worktree directory; ",
   "ref:refs/heads/<branch> on origin, no space; or only - (none)"
 );
 
@@ -95,7 +95,7 @@ pub fn with_output(spec: &str, output: &str) -> anyhow::Result<String> {
 }
 
 /// Parse one bullet into an absolute path or glob, a git reference, or `(none)`. The bullet is the whole entry: a
-/// space, a `$`, a `host:` prefix, a recursive glob, or a relative form is refused, so the close matches exactly what
+/// `$`, a `host:` prefix, a recursive glob, or a relative form is refused, so the close matches exactly what
 /// the author wrote.
 fn parse_item(item: &str) -> anyhow::Result<String> {
   if item == "(none)" {
@@ -120,14 +120,14 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
     }
     return Ok(item.to_string());
   }
-  if item.chars().any(|character| matches!(character, '（' | '）')) {
+  if item.contains(['（', '）']) && !Path::new(item).is_file() {
     bail!(refused_line(
       item,
       "it contains a full-width parenthesis; write only the plain path without inline parenthetical notes"
     ));
   }
-  if item.chars().any(char::is_whitespace) {
-    bail!(refused_line(item, "it has a space, so it holds a note, prose, or a path with a space"));
+  if item.chars().any(char::is_whitespace) && !Path::new(item).is_file() {
+    bail!(refused_line(item, "it has a space and does not name an existing file"));
   }
   if item.contains('$') {
     bail!(refused_line(item, "it has an unexpanded $VAR; write the expanded absolute path"));

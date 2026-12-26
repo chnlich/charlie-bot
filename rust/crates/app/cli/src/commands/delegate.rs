@@ -46,24 +46,23 @@ use crate::commands::{delegate_page_pictures, delegate_test_conditions};
 /// and the refusal name the same forms.
 fn delegate_epilog() -> String {
   format!(
-    r#"Task spec (--task-spec-file), seven sections (and `## Test Conditions` for a script-run, see below):
+    r#"Task spec (--task-spec-file) (and `## Test Conditions` for a script-run, see below):
 
   ## Goal - the aligned goal verbatim (`Intent First`); optional understanding-page path outside `## Source Files`.
-  ## Source Files - absolute paths, or `- (none)`; verify requires a listed path.
-  List only active input files outside repo copies; name repo files by relative path, or <branch>:<path> for pushed
-  branches (`git show origin/<branch>:<path>`).
+  ## Source Files - optional (defaults to `- (none)`), verify requires files.
+  Use absolute paths, repo-relative paths (local copies become relative), or <branch>:<path> on origin.
   ## Required Behavior - the target outcomes, permission or safety boundaries, and external contracts.
   An implement with --repo whose path sections (Source Files, Required Behavior, Acceptance Tests, Reviewer
   Checklist) name a web change path names its demo: {demo_forms}. A web change path is a `web/` path outside
   `web/tests/`, a web page path, or a path that the protected list marks as a web change; a test file names none.
   ## Expected Outputs - one bullet per output, each one of: {accepted_forms}.
-  Relative paths, paths with a space, and notes after a path are refused. Refs take no commit id (`= <sha>`,
-  `@<sha>`); `host:path` is refused.
+  Both path lists accept backticks, ~/ and notes after a space or in () or （）. Existing names keep spaces.
+  Refs take no commit id; `host:path` is refused.
   Refs are checked after fetching origin. A ref whose branch origin lacks is refused at dispatch unless it is an
   implement task's landing target or the --force-push-branch branch.
   ## Acceptance Tests - the observable results that show each target outcome holds.
-  ## Reviewer Checklist - concrete checks beyond "tests passed".
-  ## Out of Scope - things the worker must not change.
+  ## Reviewer Checklist - required for implement.
+  ## Out of Scope - optional.
   ## Delivery - optional; implement with --repo. `- branch`: review publishes the task branch; the
   base follows specified repository landing steps or stays unchanged.
   With `github.direct_land_repos` set, only a repository whose origin it lists takes a direct landing. For any
@@ -77,8 +76,7 @@ fn delegate_epilog() -> String {
   A base branch that `github.retired_branches` lists for the repository is refused, --bound-task rounds too; the
   refusal names the replacement.
   A base branch that the work run could not start from or land on is refused, and no task is created.
-  --keep-worktree: required for ordinary dispatch (repo-less and verify too), refused with --bound-task. 1 keeps the
-  worktree as WorkDir for long-running processes; branch released at task end; 0 cleans up.
+  --keep-worktree: 0/false (default) cleans up; 1/true keeps the worktree. Refused with --bound-task.
   --request-id: replay id; the same id, spec and backend return the open child. Default: derived from the request
   content. A finished child, or a reused id with another spec or backend, answers 409 and starts nothing: pass a new
   id. The `cron:` prefix belongs to scheduled rounds and is refused.
@@ -171,14 +169,8 @@ const LONG_OPTIONS: [&str; 12] = [
   "force-push-branch",
 ];
 
-const TASK_SPEC_REQUIRED_HEADINGS: [&str; 6] = [
-  "Goal",
-  "Source Files",
-  "Required Behavior",
-  "Acceptance Tests",
-  "Reviewer Checklist",
-  "Out of Scope",
-];
+const TASK_SPEC_REQUIRED_HEADINGS: [&str; 5] =
+  ["Goal", "Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist"];
 
 #[derive(Parser)]
 #[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = delegate_epilog())]
@@ -218,12 +210,12 @@ struct DelegateCli {
   needs_images: bool,
   #[arg(
     long,
-    required_unless_present = task_routes::DELEGATE_BOUND_TASK_FIELD,
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD,
-    value_parser = clap::value_parser!(i32).range(0..=1),
-    help = "0 or 1 (rule in the epilog)"
+    action = clap::ArgAction::Set,
+    value_parser = parse_keep_worktree,
+    help = "Keep the worktree (default 0)"
   )]
-  keep_worktree: Option<i32>,
+  keep_worktree: Option<bool>,
   #[arg(
     long,
     help = "Replay id (v2 task-tree sessions; rule in the epilog)",
@@ -317,6 +309,9 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   check_task_spec_file_path(Path::new(task_spec_file), &home)?;
   let mut task_spec = files::read_required_text_file("--task-spec-file", task_spec_file)?;
+  task_spec =
+    delegate_sources::normalize(&task_spec, cli.repo.as_deref().map(Path::new), &[home.as_path()])
+      .map_err(source_check_exit)?;
   validate_task_spec_markdown(&task_spec, task_type)?;
   let profile = profile_config(&home)?;
   retired_branches::check_blocking(
@@ -405,8 +400,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     },
   )?;
 
-  let keep_worktree =
-    cli.keep_worktree.expect("clap requires --keep-worktree without --bound-task") == 1;
+  let keep_worktree = cli.keep_worktree.unwrap_or(false);
   let request = SpawnRequest {
     session_id: &session_id,
     description: &task_spec,
@@ -581,11 +575,22 @@ fn validate_repo_and_branch(
   Ok(())
 }
 
+fn parse_keep_worktree(value: &str) -> Result<bool, String> {
+  match value {
+    "1" | "true" => Ok(true),
+    "0" | "false" => Ok(false),
+    _ => Err("expected 0, 1, false or true".into()),
+  }
+}
+
 fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), CliExit> {
   let lines: Vec<&str> = content.lines().collect();
   let missing_headings: Vec<&str> = TASK_SPEC_REQUIRED_HEADINGS
     .iter()
     .copied()
+    .filter(|heading| {
+      *heading != "Reviewer Checklist" || task_type == StoreTaskType::Implement.as_str()
+    })
     .filter(|heading| !lines.iter().any(|line| is_heading(line, heading)))
     .collect();
   if !missing_headings.is_empty() {
@@ -608,24 +613,11 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
       continue;
     }
     saw_source_entry = true;
-    if stripped == test_conditions::NONE_LINE {
-      if task_type == StoreTaskType::Verify.as_str() {
-        return Err(CliExit::usage(
-          "task spec Source Files section must name the lineage's first version for --task-type verify; - (none) is refused",
-        ));
-      }
-      continue;
+    if stripped == test_conditions::NONE_LINE && task_type == StoreTaskType::Verify.as_str() {
+      return Err(CliExit::usage(
+        "task spec Source Files section must name the lineage's first version for --task-type verify; - (none) is refused",
+      ));
     }
-    if stripped.starts_with("- /") {
-      let source_path = stripped[2..].trim();
-      if !Path::new(source_path).exists() {
-        return Err(CliExit::usage(format!("task spec source file not found: {source_path}")));
-      }
-      continue;
-    }
-    return Err(CliExit::usage(format!(
-      "task spec source file entries must be absolute paths or - (none): {stripped}"
-    )));
   }
   if !saw_source_entry {
     return Err(CliExit::usage(
@@ -825,6 +817,10 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
 mod code_tests;
 
 #[cfg(test)]
+#[path = "delegate_path_tests.rs"]
+mod path_tests;
+
+#[cfg(test)]
 mod tests {
   use charliebot_core::config;
   use charliebot_store::layout;
@@ -1004,7 +1000,7 @@ mod tests {
     }
   }
 
-  const SOURCE_FILES_SPEC: &str = "## Goal\n\nCheck the plan.\n\n## Source Files\n\n## Required Behavior\n\n## Acceptance Tests\n\n## Reviewer Checklist\n\n## Out of Scope\n";
+  pub(super) const SOURCE_FILES_SPEC: &str = "## Goal\n\nCheck the plan.\n\n## Source Files\n\n## Required Behavior\n\n## Acceptance Tests\n\n## Reviewer Checklist\n\n## Out of Scope\n";
 
   #[test]
   fn verify_refuses_an_empty_source_files_section() {
@@ -1101,89 +1097,6 @@ mod tests {
     let spec = coded_spec("```x` is not a fence.\n\nAn unmatched ` span follows.");
     let error = validate_task_spec_markdown(&spec, StoreTaskType::Implement.as_str()).unwrap_err();
     assert!(error.body["error"].as_str().unwrap().contains("inline code span"), "{error:?}");
-  }
-
-  #[test]
-  #[ignore = "integration"]
-  fn source_files_reject_local_repository_copies_only() {
-    use std::fs;
-    use std::os::unix::fs::symlink;
-    use std::process::Command;
-
-    fn git(dir: &Path, args: &[&str]) {
-      let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-      assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-    }
-    fn spec(source: &Path) -> String {
-      SOURCE_FILES_SPEC
-        .replace("## Source Files\n", &format!("## Source Files\n- {}\n", source.display()))
-    }
-
-    let tmp = tempfile::tempdir().unwrap();
-    let repo = tmp.path().join("repo");
-    fs::create_dir(&repo).unwrap();
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["config", "user.name", "Test"]);
-    git(&repo, &["config", "user.email", "test@example.test"]);
-    fs::create_dir(repo.join("src")).unwrap();
-    fs::write(repo.join("src/code.rs"), "code").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-qm", "initial"]);
-    let clone = tmp.path().join("clone");
-    git(tmp.path(), &["clone", "-q", repo.to_str().unwrap(), clone.to_str().unwrap()]);
-    git(&repo, &["remote", "add", "origin", "git@example.test:owner/repo.git"]);
-    git(&clone, &["remote", "set-url", "origin", "https://example.test/owner/repo"]);
-    let worktree = tmp.path().join("worktree");
-    git(&repo, &["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
-    let link = tmp.path().join("linked-clone");
-    symlink(&clone, &link).unwrap();
-    let worktree_link = tmp.path().join("linked-worktree");
-    symlink(&worktree, &worktree_link).unwrap();
-
-    for (path, copy) in [
-      (&repo, &repo),
-      (&worktree, &worktree),
-      (&clone, &clone),
-      (&link, &clone),
-      (&worktree_link, &worktree),
-    ] {
-      let source = path.join("src/code.rs");
-      let task = spec(&source);
-      validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-      let message = delegate_sources::check_source_files(&task, Some(&repo), &[tmp.path()])
-        .unwrap_err()
-        .to_string();
-      assert!(message.contains(copy.to_str().unwrap()), "{message}");
-      assert!(message.contains("src/code.rs"), "{message}");
-    }
-    let host_file = tmp.path().join("LESSONS.md");
-    fs::write(&host_file, "reference").unwrap();
-    delegate_sources::check_source_files(&spec(&host_file), Some(&repo), &[tmp.path()]).unwrap();
-    let body_path =
-      SOURCE_FILES_SPEC.replace("## Source Files\n", "## Source Files\n- (none)\n").replace(
-        "## Required Behavior\n",
-        &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()),
-      );
-    delegate_sources::check_source_files(&body_path, Some(&repo), &[tmp.path()]).unwrap();
-    validate_task_spec_markdown(
-      &spec(&clone.join("src/code.rs")),
-      StoreTaskType::Implement.as_str(),
-    )
-    .unwrap();
-    git(&clone, &["remote", "remove", "origin"]);
-    delegate_sources::check_source_files(
-      &spec(&clone.join("src/code.rs")),
-      Some(&repo),
-      &[tmp.path()],
-    )
-    .unwrap();
   }
 
   #[test]

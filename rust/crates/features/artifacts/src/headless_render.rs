@@ -631,7 +631,8 @@ fn log_permission_refusals(scan: &ProcessScan) {
 }
 
 /// Ends the orphaned renderer profiles that `home` started. A profile is one launch's, so its browser's home holds for
-/// all of its processes: a profile whose browser another home started is skipped whole, and its directory stays.
+/// all of its processes: a profile is skipped whole, and its directory stays, unless its browser is proven to be of
+/// `home`. A browser that exited after the scan proves nothing, like one that exited before it.
 fn end_orphaned_renderers_from(scan: &ProcessScan, home: &Path) -> anyhow::Result<usize> {
   let mut profiles = BTreeSet::new();
   let renderer_browsers = scan
@@ -640,7 +641,7 @@ fn end_orphaned_renderers_from(scan: &ProcessScan, home: &Path) -> anyhow::Resul
     .filter_map(|process| Some((process.pid, renderer_browser_profile(process)?)));
   for (pid, profile) in renderer_browsers {
     if profile_owner_is_gone(Path::new(profile))?
-      && process_home::may_signal(pid, home, "headless_renderer_orphan")?
+      && process_home::is_proven_own(pid, home, "headless_renderer_orphan")?
     {
       profiles.insert(PathBuf::from(profile));
     }

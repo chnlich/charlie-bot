@@ -8,16 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use charliebot_core::event_types;
-use charliebot_core::fsutil::{self, FileBytes};
+#[cfg(test)]
+use charliebot_core::fsutil;
 use serde_json::Value;
 
 #[cfg(test)]
 use crate::chat_events::append_event;
 use crate::chat_events::is_chat_events_archive;
 use crate::compact::CompactValue;
-use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 pub(crate) use crate::event_types::FileIdentity;
 pub use crate::event_types::{ChatEvent, SharedChatEvent};
+use crate::file_scan::{TYPE_HEAD_PROOF_BYTES, open_fact_file, type_head_verdict};
 use crate::layout;
 use crate::lock::lock;
 #[cfg(test)]
@@ -844,14 +845,6 @@ pub(crate) fn visit_file_facts_between<T>(
   )
 }
 
-pub(crate) fn open_fact_file(path: &Path) -> StoreResult<Option<FileBytes>> {
-  match fsutil::read_or_map_file(path) {
-    Ok(map) => Ok(map),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(crate::path_error(path, error)),
-  }
-}
-
 pub(crate) struct ReverseFactLines<'a> {
   bytes: &'a [u8],
   pos: usize,
@@ -968,54 +961,6 @@ fn mapped_span(file_len: usize, lowest: usize, scan_end: usize) -> usize {
   let page_start = (lowest / page_bytes) * page_bytes;
   let page_end = (((scan_end - 1) / page_bytes) + 1) * page_bytes;
   page_end.min(file_len) - page_start
-}
-
-/// `Some(false)` when the `type` string that the head's first bytes serialize is not one of `types`. `None` when the
-/// head cannot prove it (a string that runs past the head, or an escape).
-pub(crate) fn type_head_verdict(head: &[u8], types: &[&str]) -> Option<bool> {
-  let (event_type, _) = if head.starts_with(b"{\"type\"") {
-    string_value_after_key(head, b"{\"type\"".len())?
-  } else if head.starts_with(b"{\"id\"") {
-    let (_, after_id) = string_value_after_key(head, b"{\"id\"".len())?;
-    if head.get(after_id) != Some(&b',') {
-      return None;
-    }
-    let mut type_key = after_id + 1;
-    while head.get(type_key).is_some_and(u8::is_ascii_whitespace) {
-      type_key += 1;
-    }
-    if !head[type_key..].starts_with(b"\"type\"") {
-      return None;
-    }
-    string_value_after_key(head, type_key + b"\"type\"".len())?
-  } else {
-    return None;
-  };
-  Some(types.iter().any(|candidate| candidate.as_bytes() == event_type))
-}
-
-fn string_value_after_key(head: &[u8], mut cursor: usize) -> Option<(&[u8], usize)> {
-  while head.get(cursor).is_some_and(|byte| matches!(byte, b' ' | b'\t')) {
-    cursor += 1;
-  }
-  if head.get(cursor) != Some(&b':') {
-    return None;
-  }
-  cursor += 1;
-  while head.get(cursor).is_some_and(|byte| matches!(byte, b' ' | b'\t')) {
-    cursor += 1;
-  }
-  if head.get(cursor) != Some(&b'"') {
-    return None;
-  }
-  let start = cursor + 1;
-  let tail = head.get(start..)?;
-  let end = tail.iter().position(|byte| *byte == b'"')?;
-  let value = &tail[..end];
-  if value.contains(&b'\\') {
-    return None;
-  }
-  Some((value, start + end + 1))
 }
 
 /// Take the physical-line slots `[start, end)` of `lines`, dropping the slots that parsed to nothing and stamping

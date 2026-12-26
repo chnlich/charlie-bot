@@ -8,7 +8,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::control_events;
 use charliebot_store::history_lookup::{ChatHistoryVersion, HistoryChangeCheck, SuffixEvent};
 use charliebot_store::reply_order::{self, RunningReceiptHistory};
-use charliebot_store::{ChatEvent, CompactValue, RunRecord, Store, StoreError};
+use charliebot_store::{ChatEvent, CompactValue, FactFilter, RunRecord, Store, StoreError};
 use serde_json::Value;
 
 use crate::history_relevance;
@@ -177,12 +177,22 @@ pub(super) async fn facts_of_types(
   session_id: &str,
   types: &[&str],
 ) -> anyhow::Result<Vec<ChatEvent>> {
+  facts_matching(features, session_id, types, |_| true).await
+}
+
+/// [`facts_of_types`], less the events that `filter` rejects.
+pub(super) async fn facts_matching(
+  features: &FeatureContext,
+  session_id: &str,
+  types: &[&str],
+  filter: FactFilter,
+) -> anyhow::Result<Vec<ChatEvent>> {
   let store = Arc::clone(&features.store);
   let session_id = session_id.to_string();
   let types = types.iter().map(|event_type| event_type.to_string()).collect::<Vec<_>>();
   tokio::task::spawn_blocking(move || {
     let types = types.iter().map(String::as_str).collect::<Vec<_>>();
-    store.chat_facts_of_types_sync(&session_id, &types)
+    store.chat_facts_matching_sync(&session_id, &types, filter)
   })
   .await
   .map_err(|error| anyhow::anyhow!("the filtered history read stopped: {error}"))?

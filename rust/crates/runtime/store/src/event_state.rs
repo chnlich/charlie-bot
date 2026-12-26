@@ -65,8 +65,6 @@ impl LineIndex {
     self.count += 1;
   }
 }
-// The head a type walk reads before it parses a line: a type string within it is proven without the rest of the line.
-pub(crate) const TYPE_HEAD_PROOF_BYTES: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct LiveRangeMemo {

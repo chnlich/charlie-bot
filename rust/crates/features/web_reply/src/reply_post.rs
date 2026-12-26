@@ -157,6 +157,7 @@ async fn post_phases(
       tracing::warn!(session = %session_id, error = %error, "web_reply_reach_check_failed");
       false
     });
+  timing.lap("reach");
   let mut event = reply_locked::reply_event(
     session_id,
     text,

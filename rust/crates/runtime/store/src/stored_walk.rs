@@ -12,7 +12,8 @@ use std::sync::atomic::Ordering;
 
 use memchr::memmem;
 
-use crate::events::{ChatEvent, FileIdentity, ReverseFactLines, open_fact_file};
+use crate::events::{ChatEvent, FileIdentity, ReverseFactLines};
+use crate::file_scan::open_fact_file;
 use crate::lock::lock;
 use crate::{Store, StoreResult, ndjson};
 

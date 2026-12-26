@@ -49,6 +49,7 @@ pub mod fact_prewarm;
 #[cfg(test)]
 mod fact_prewarm_tests;
 mod fact_scan;
+mod file_scan;
 mod first_finish;
 pub mod for_you;
 mod foreign_runs;
@@ -85,6 +86,7 @@ mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
 mod page_links;
+mod parallel_scan;
 pub mod pending_trigger_sessions;
 pub mod project_brief;
 pub mod projection;
@@ -108,6 +110,7 @@ mod run_turn_facts;
 mod scan_flight;
 #[cfg(test)]
 mod scan_flight_tests;
+mod scan_memo;
 mod scanned_facts;
 mod session_events;
 pub mod session_fork;
@@ -190,6 +193,7 @@ pub use run_records::{
   RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome,
   RunOutcomeKind, RunPage, RunRecord, SequenceRef, StopRequest, StopResult,
 };
+pub use scan_memo::FactFilter;
 pub use scanned_facts::ScannedLiveFacts;
 pub use store::{
   AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook,

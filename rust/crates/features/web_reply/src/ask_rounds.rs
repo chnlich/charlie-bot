@@ -82,9 +82,13 @@ pub(crate) async fn log(
   features: &FeatureContext,
   session_id: &str,
 ) -> Result<AskLog, WebReplyError> {
-  let events =
-    reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK, USER, WEB_STATUS])
-      .await?;
+  // The user type also carries tool output, which `log_of` reads nothing from.
+  let types = [COLD_READ_CHECK, USER, WEB_STATUS];
+  let events = reply_history::facts_matching(features, session_id, &types, |event| {
+    event.get("type").and_then(CompactValue::as_str) != Some(USER)
+      || event_types::is_real_user_message(event)
+  })
+  .await?;
   Ok(log_of(&events))
 }
 

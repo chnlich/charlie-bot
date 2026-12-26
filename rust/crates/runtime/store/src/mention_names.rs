@@ -13,7 +13,8 @@ use charliebot_core::event_types::{
 use charliebot_core::off_worker::off_worker;
 use serde_json::{Map, Value};
 
-use crate::events::{ChatEvent, FileIdentity, open_fact_file};
+use crate::events::{ChatEvent, FileIdentity};
+use crate::file_scan::open_fact_file;
 use crate::for_you::{SYSTEM_ROLE, legacy_thread_reply, platform_label};
 use crate::lock::lock;
 use crate::mention_names_memo::LiveLookup;

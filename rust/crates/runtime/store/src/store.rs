@@ -448,6 +448,8 @@ pub struct Store {
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) mention_names_memo: StdMutex<MentionNamesMemo>,
+  /// The kept typed history scans ([`crate::scan_memo`]).
+  pub(crate) scan_memo: crate::scan_memo::ScanMemo,
   pub(crate) events_cache: StdMutex<HashMap<String, Arc<StdMutex<Option<CachedChatEvents>>>>>,
   /// The sessions whose parsed logs `events_cache` holds, for the bound's least-recently-used eviction.
   pub(crate) event_cache_ledger: Arc<StdMutex<EventCacheLedger>>,
@@ -618,6 +620,7 @@ impl Store {
       metadata_locks: StdMutex::new(HashMap::new()),
       mention_names_memo: StdMutex::default(),
       events_cache: StdMutex::new(HashMap::new()),
+      scan_memo: Default::default(),
       event_cache_ledger: Arc::new(StdMutex::new(EventCacheLedger::default())),
       #[cfg(test)]
       event_cache_test_bound: std::sync::atomic::AtomicUsize::new(0),

@@ -13,25 +13,18 @@ use std::time::Instant;
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
-use memchr::memmem;
 
-use crate::event_state::TYPE_HEAD_PROOF_BYTES;
 use crate::event_types::{ChatEvent, FileIdentity};
-use crate::events::{open_fact_file, type_head_verdict, visit_file_facts_between};
+use crate::events::visit_file_facts_between;
+use crate::file_scan::{FileMatches, open_fact_file, scan_bytes};
 pub use crate::history_change::HistoryChangeCheck;
 use crate::history_change::{LiveChange, live_change};
 use crate::history_version::ArchiveIdentity;
 pub use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
-use crate::ndjson;
 use crate::request_probe;
+use crate::scan_memo::FactFilter;
 use crate::{Store, StoreError, StoreResult};
-
-/// One archive scan's physical event count and matching events, each named by its zero-based line position.
-struct FileMatches {
-  event_lines: usize,
-  matches: Vec<(usize, ChatEvent)>,
-}
 
 /// What a read of one event in the history since a version found.
 pub enum SuffixEvent {
@@ -263,6 +256,17 @@ impl Store {
     session_id: &str,
     types: &[&str],
   ) -> StoreResult<Vec<ChatEvent>> {
+    self.chat_facts_matching_sync(session_id, types, |_| true)
+  }
+
+  /// [`Store::chat_facts_of_types_sync`], less the events that `filter` rejects. A caller that reads few events of a
+  /// type that holds large lines names its condition here, so the kept scan stays small.
+  pub fn chat_facts_matching_sync(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    filter: FactFilter,
+  ) -> StoreResult<Vec<ChatEvent>> {
     if types.is_empty() {
       return Err(StoreError::new("a history fact lookup needs at least one event type"));
     }
@@ -275,15 +279,13 @@ impl Store {
       if archived_lines >= archive_offset {
         break;
       }
-      let scan =
-        scan_file_prefix(path, archive_offset - archived_lines, Some(types), None, |_| true)?;
+      let scan = self.scan_memo.scan(path, types, filter)?;
       archived_lines += scan.event_lines;
       scans.push(scan);
     }
     let mut events = Vec::new();
     visit_archive_prefix(archive_offset, scans, |event| events.push(event));
-    let live =
-      scan_file(&self.chat_events_path(session_id), 0, u64::MAX, Some(types), None, |_| true)?;
+    let live = self.scan_memo.scan(&self.chat_events_path(session_id), types, filter)?;
     events.extend(chronological(live).into_iter().map(|(_, event)| event));
     self.log_slow_typed_read(session_id, types, started)?;
     Ok(events)
@@ -415,10 +417,10 @@ fn scan_file(
   end: u64,
   types: Option<&[&str]>,
   id_hints: Option<&[&str]>,
-  matches: impl FnMut(&ChatEvent) -> bool,
+  matches: impl Fn(&ChatEvent) -> bool + Sync,
 ) -> StoreResult<FileMatches> {
   let Some(map) = open_fact_file(path)? else {
-    return Ok(FileMatches { event_lines: 0, matches: Vec::new() });
+    return Ok(FileMatches::default());
   };
   scan_bytes(&map, floor, end, None, types, id_hints, matches)
 }
@@ -429,59 +431,12 @@ fn scan_file_prefix(
   event_limit: usize,
   types: Option<&[&str]>,
   id_hints: Option<&[&str]>,
-  matches: impl FnMut(&ChatEvent) -> bool,
+  matches: impl Fn(&ChatEvent) -> bool + Sync,
 ) -> StoreResult<FileMatches> {
   let Some(map) = open_fact_file(path)? else {
-    return Ok(FileMatches { event_lines: 0, matches: Vec::new() });
+    return Ok(FileMatches::default());
   };
   scan_bytes(&map, 0, map.len() as u64, Some(event_limit), types, id_hints, matches)
-}
-
-fn scan_bytes(
-  bytes: &[u8],
-  floor: u64,
-  end: u64,
-  event_limit: Option<usize>,
-  types: Option<&[&str]>,
-  id_hints: Option<&[&str]>,
-  mut matches: impl FnMut(&ChatEvent) -> bool,
-) -> StoreResult<FileMatches> {
-  let floor =
-    usize::try_from(floor.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
-  let end =
-    usize::try_from(end.min(bytes.len() as u64)).expect("a mapped file offset fits in usize");
-  let id_hints = id_hints.map(IdHints::new);
-  let mut event_lines = 0;
-  let mut found = Vec::new();
-  let mut start = floor;
-  while start < end && event_limit.is_none_or(|limit| event_lines < limit) {
-    let line_end = memchr::memchr(b'\n', &bytes[start..end]).map_or(end, |offset| start + offset);
-    let line = &bytes[start..line_end];
-    start = line_end.saturating_add(1);
-    if line.iter().all(u8::is_ascii_whitespace) {
-      continue;
-    }
-    let line_index = event_lines;
-    event_lines += 1;
-    if types.is_some_and(|types| {
-      type_head_verdict(&line[..line.len().min(TYPE_HEAD_PROOF_BYTES)], types) == Some(false)
-    }) {
-      continue;
-    }
-    if id_hints.as_ref().is_some_and(|hints| !hints.may_be_in(line)) {
-      continue;
-    }
-    let Some(event) = ndjson::parse_line_compact(line) else { continue };
-    if types.is_some_and(|types| {
-      !types.contains(&event.get("type").and_then(ChatEvent::as_str).unwrap_or(""))
-    }) {
-      continue;
-    }
-    if matches(&event) {
-      found.push((line_index, event));
-    }
-  }
-  Ok(FileMatches { event_lines, matches: found })
 }
 
 /// A raw substring can reject only printable ASCII ids that JSON writes without escapes.
@@ -490,70 +445,6 @@ fn raw_id_hints<'a>(ids: &HashSet<&'a str>) -> Option<Vec<&'a str>> {
     .iter()
     .all(|id| id.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\')))
     .then(|| ids.iter().copied().collect())
-}
-
-/// The raw-text test that skips the parse of a line holding none of the wanted ids. A scan reads logs of hundreds of
-/// megabytes, so the usual answer comes from one substring search per id. Only a line with an escape that can spell an
-/// id byte pays for the byte-by-byte decode.
-struct IdHints<'a> {
-  ids: Vec<(&'a str, memmem::Finder<'a>)>,
-}
-
-impl<'a> IdHints<'a> {
-  fn new(ids: &[&'a str]) -> Self {
-    Self { ids: ids.iter().map(|id| (*id, memmem::Finder::new(id.as_bytes()))).collect() }
-  }
-
-  fn may_be_in(&self, line: &[u8]) -> bool {
-    if self.ids.iter().any(|(_, finder)| finder.find(line).is_some()) {
-      return true;
-    }
-    // `\u0020` to `\u007e` spell printable ASCII, and `\/` spells a slash. No other JSON escape spells an id byte.
-    let escaped = memmem::find_iter(line, b"\\u00")
-      .any(|at| matches!(line.get(at + 4), Some(b'2'..=b'7')))
-      || (self.ids.iter().any(|(id, _)| id.contains('/')) && memmem::find(line, b"\\/").is_some());
-    escaped && self.ids.iter().any(|(id, _)| line_contains(line, id.as_bytes()))
-  }
-}
-
-fn line_contains(line: &[u8], needle: &[u8]) -> bool {
-  needle.is_empty()
-    || (0..line.len()).any(|start| {
-      let mut offset = start;
-      for expected in needle {
-        let Some((actual, next)) = json_ascii_byte(line, offset) else { return false };
-        if actual != *expected {
-          return false;
-        }
-        offset = next;
-      }
-      true
-    })
-}
-
-/// Decode one raw or JSON-escaped printable ASCII byte from a line.
-fn json_ascii_byte(line: &[u8], offset: usize) -> Option<(u8, usize)> {
-  match *line.get(offset)? {
-    b'\\' => match *line.get(offset + 1)? {
-      b'/' => Some((b'/', offset + 2)),
-      b'u' => {
-        let digits = line.get(offset + 2..offset + 6)?;
-        let value = digits.iter().try_fold(0_u16, |value, digit| {
-          let digit = match digit {
-            b'0'..=b'9' => u16::from(digit - b'0'),
-            b'a'..=b'f' => u16::from(digit - b'a' + 10),
-            b'A'..=b'F' => u16::from(digit - b'A' + 10),
-            _ => return None,
-          };
-          Some((value << 4) | digit)
-        })?;
-        u8::try_from(value).ok().map(|byte| (byte, offset + 6))
-      }
-      _ => None,
-    },
-    byte if byte.is_ascii() => Some((byte, offset + 1)),
-    _ => None,
-  }
 }
 
 /// The archive facts inside `archive_offset`, in history order. The offset counts nonblank archived events.
@@ -607,12 +498,6 @@ mod tests {
   use crate::event_types::stored_form;
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{create_node, make_store};
-
-  #[test]
-  fn raw_id_hint_matches_json_escaped_ascii() {
-    assert!(line_contains(br#"{"id":"abc\/def\u0031"}"#, b"abc/def1"));
-    assert!(!line_contains(br#"{"id":"abc\/def\u0031"}"#, b"abc/def2"));
-  }
 
   #[tokio::test]
   async fn history_lookups_match_the_archive_prefix_and_live_log() {

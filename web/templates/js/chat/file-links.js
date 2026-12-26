@@ -19,7 +19,9 @@
 
   function load() {
     if (loading === null) {
-      loading = loadPageScripts('chat-file-links', [SOURCE]).then(() => {
+      // A package's family scripts load before any root is marked, so no link of a family is probed as a plain file.
+      const scripts = [SOURCE, ...(globalThis.fileLinkFamilyScripts || [])];
+      loading = loadPageScripts('chat-file-links', scripts).then(() => {
         const roots = pending;
         pending = [];
         roots.forEach((root) => Chat.markFileLinks(root));

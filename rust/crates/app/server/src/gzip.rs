@@ -124,7 +124,8 @@ async fn apply(
     return not_modified(&coded, &parts.headers);
   }
   let first = match body.frame().await {
-    None => return Response::from_parts(parts, Body::empty()),
+    // The spent body keeps its unknown size: an empty one would declare `Content-Length: 0` on a HEAD answer.
+    None => return Response::from_parts(parts, body),
     Some(Err(error)) => {
       return Response::from_parts(
         parts,

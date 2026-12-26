@@ -108,6 +108,14 @@ test('a message whose text names this page\'s file server by its full URL starts
   assert.equal(rig.downloadCalls.length, 1, 'the scanner resolves the full URL to this page\'s origin');
 });
 
+test('a package family script loads with the module, before any root is marked', () => {
+  const rig = loadPage();
+  rig.context.fileLinkFamilyScripts = ['/static/features/x/family.js'];
+  rig.context.Chat.markFileLinks(messageRoot([prose({text: '/absolute_filepath/home/x/a.txt'})]));
+  assert.deepEqual(Array.from(rig.downloadCalls[0].paths),
+    ['/static/js/chat/file-links.js', '/static/features/x/family.js']);
+});
+
 test('the streaming bubble asks for nothing', () => {
   const rig = loadPage();
   rig.context.Chat.markFileLinks(messageRoot([

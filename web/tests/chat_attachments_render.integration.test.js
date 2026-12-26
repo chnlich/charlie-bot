@@ -64,6 +64,7 @@ function loadChatScript() {
   runStaticModules(context, chatModules());
   // The page's inline seed: no bootstrap registry, so these renders take the panel's path.
   context.bootstrapPlanRegistry = () => null;
+  vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-link-family.js'), context, {filename: 'artifact-link-family.js'});
   vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-cards.js'), context, {filename: 'artifact-cards.js'});
   return context;
 }

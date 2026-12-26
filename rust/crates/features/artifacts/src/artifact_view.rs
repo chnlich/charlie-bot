@@ -2,13 +2,20 @@
 //!
 //! The default view runs the server's scripts only, each tagged with the answer's nonce. `?scripts=isolated` runs the
 //! page's own scripts with no origin and adds none of the server's.
+//!
+//! HEAD answers GET's status, type and cache policy without building the page. It sends no policy, because the default
+//! view's carries a one-time nonce and depends on the parsed page, and no length, because only the build knows it.
 
+use std::convert::Infallible;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use axum::body::Body;
 use axum::http::request::Parts;
 use axum::response::Response;
+use charliebot_compat::mimetypes;
+use charliebot_compat::mimetypes_table::TEXT_HTML;
 use charliebot_compat::responses;
 use charliebot_compat::urlquote::query_value;
 use charliebot_core::paths;
@@ -20,7 +27,7 @@ use charliebot_services::pages::STATIC_URL_PREFIX;
 use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use futures_util::future::BoxFuture;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, header};
 
 use crate::{draft_card_page, plan_diff, view_policy};
 
@@ -72,21 +79,27 @@ async fn serve(
     return Ok(None);
   };
 
-  let html = if let Some(diff_param) = diff_param {
+  // HEAD reads the same files as GET, so a missing diff base or an unreadable page keeps its status.
+  let base_text = if let Some(base_param) = diff_param {
     let base_sessions_dir = config.sessions_dir();
     let base_session = session_id.clone();
-    let base_param = diff_param.clone();
     let base_text = tokio::task::spawn_blocking(move || {
       read_diff_base(&base_sessions_dir, &base_session, &base_param)
     })
     .await
     .map_err(|error| internal_error("RuntimeError", error.to_string()))??;
-
-    let page_text = read_target_text(target_path.clone()).await?;
-    plan_diff::annotate(&base_text, &page_text)
-      .map_err(|error| internal_error("ValueError", error))?
+    Some(base_text)
   } else {
-    read_target_text(target_path).await?
+    None
+  };
+  let page_text = read_target_text(target_path).await?;
+  if request.method == Method::HEAD {
+    return Ok(Some(head_response()));
+  }
+  let html = match base_text {
+    Some(base_text) => plan_diff::annotate(&base_text, &page_text)
+      .map_err(|error| internal_error("ValueError", error))?,
+    None => page_text,
   };
   if request.uri.query().and_then(|query| query_value(query, "scripts")).as_deref()
     == Some("isolated")
@@ -317,12 +330,28 @@ fn http_error(status: StatusCode, detail: String) -> ViewError {
 }
 
 fn html_response(body: String, policy: &str) -> Response {
-  let mut response = responses::html(body);
-  response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+  let mut response = no_store(responses::html(body));
   response.headers_mut().insert(
     header::CONTENT_SECURITY_POLICY,
     HeaderValue::from_str(policy).expect("a script policy is ASCII"),
   );
+  response
+}
+
+/// The body is an empty stream of unknown size, so no layer above declares `Content-Length: 0` for the page.
+fn head_response() -> Response {
+  let body = Body::from_stream(futures_util::stream::empty::<Result<Vec<u8>, Infallible>>());
+  let mut response = Response::new(body);
+  let content_type = mimetypes::with_utf8_charset(TEXT_HTML);
+  response.headers_mut().insert(
+    header::CONTENT_TYPE,
+    HeaderValue::from_str(&content_type).expect("a media type is ASCII"),
+  );
+  no_store(response)
+}
+
+fn no_store(mut response: Response) -> Response {
+  response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
   response
 }
 
@@ -501,6 +530,39 @@ mod tests {
     let response =
       invoke(&features, &route_path(&plain), "/").await.expect("the view answers").unwrap();
     assert!(!policy_of(&response).contains("frame-src"));
+  }
+
+  #[tokio::test]
+  async fn head_answers_the_status_type_and_cache_policy_of_get_with_no_length() {
+    let (home, features) = features();
+    let page = home.path().join("sessions/S/artifacts/plan.html");
+    write_page(&page, "<body>Plan</body>");
+    let binary = home.path().join("sessions/S/artifacts/binary.html");
+    fs::write(&binary, [0xff]).expect("the page writes");
+    let missing_base = "/?diff=artifacts%2Fmissing.html";
+    for (path, uri) in [(&page, "/"), (&page, missing_base), (&binary, "/")] {
+      let path = route_path(path);
+      let mut parts = request(uri);
+      let mut answers = Vec::new();
+      for method in [Method::GET, Method::HEAD] {
+        parts.method = method;
+        let response = match ArtifactView.view(&features, &parts, &path).await {
+          Ok(response) => response.expect("the artifact page is handled"),
+          Err(response) => response,
+        };
+        answers.push(response);
+      }
+      let [get, head] = <[Response; 2]>::try_from(answers).expect("two answers");
+      assert_eq!(head.status(), get.status(), "{uri}");
+      for name in [header::CONTENT_TYPE, header::CACHE_CONTROL] {
+        assert_eq!(head.headers().get(&name), get.headers().get(&name), "{uri} {name}");
+      }
+      if head.status() == StatusCode::OK {
+        assert!(!head.headers().contains_key(header::CONTENT_LENGTH));
+        assert_eq!(axum::body::HttpBody::size_hint(head.body()).exact(), None);
+        assert_eq!(response_body(head).await, "");
+      }
+    }
   }
 
   #[tokio::test]

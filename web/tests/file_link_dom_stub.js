@@ -17,6 +17,7 @@ const { escapeHtml } = require('./lib/sandbox_globals');
 
 const { SESSIONS_ROOT, SESSION_ID, SESSION_DIR } = require('./lib/sandbox_globals');
 
+const ARTIFACT_LINK_FAMILY_JS = readPackageStatic('features', 'artifacts', 'artifact-link-family.js');
 const ARTIFACT_CARDS_JS = readPackageStatic('features', 'artifacts', 'artifact-cards.js');
 
 const PAGE_URL = 'https://charliebot.example/';
@@ -297,6 +298,7 @@ function loadArtifactsScript(opts) {
   vm.createContext(context);
   runIconModule(context);
   loadScripts(context, ['utils.js', 'highlight-lazy.js', 'chat/namespace.js', 'chat/file-links.js']);
+  vm.runInContext(ARTIFACT_LINK_FAMILY_JS, context, {filename: 'artifact-link-family.js'});
   vm.runInContext(ARTIFACT_CARDS_JS, context, {filename: 'artifact-cards.js'});
   return {context, requests};
 }

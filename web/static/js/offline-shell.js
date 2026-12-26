@@ -209,6 +209,7 @@ const ON_DEMAND_FILES = Object.freeze([
   '/static/js/chat/worker-summary.js',
   '/static/css/worker-summary.css',
   '/static/js/chat/file-links.js',
+  '/static/features/artifacts/artifact-link-family.js',
   '/static/features/drafts/draft-card.js',
   '/static/features/drafts/draft-cards.js',
   '/static/features/artifacts/artifact-cards.js',

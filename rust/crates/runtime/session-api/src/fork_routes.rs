@@ -189,8 +189,10 @@ async fn elone_session(
       );
       let waits = if waits_note.is_empty() { String::new() } else { format!("{waits_note} ") };
       let directive = format!(
-        "Understand what the user wanted and where it went wrong, then give your read and a better approach. \
-         Confirm with the user before acting. {}{}",
+        "Understand what the user wanted and where it went wrong. \
+         Do at once what the user already stated clearly or approved, the way the user stated it. \
+         When you recommend another way, give your read and the better approach, and ask the user before \
+         you take it. A high-consequence step without the user's take off still waits for it. {}{}",
         waits,
         successor_tree_note(&meta.id)
       );
@@ -486,6 +488,39 @@ mod tests {
     assert!(prompt.contains("\"re-measure the run\" — a delay"), "{prompt}");
     assert!(prompt.contains("\"read the job result\""), "{prompt}");
     assert!(!prompt.contains("already fired"), "{prompt}");
+  }
+
+  /// The successor's first prompt tells it to do what the user already stated or approved, and keeps the
+  /// high-consequence waits; the old blanket confirmation is gone.
+  #[tokio::test]
+  async fn elone_directive_does_what_the_user_stated_and_keeps_high_consequence_waits() {
+    let (_home, handles, executor) = recording_features();
+    let features = Arc::clone(&handles.features);
+    let parent = seed_parent(&features.store, "synthetic-b").await;
+
+    let (status, _) =
+      answer(post_route("elone", &handles, &parent.id, json!({"event_index": 1})).await).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let launches = executor.launches.lock().expect("launch log");
+    let prompt = &launches[0].1[0];
+    assert!(prompt.starts_with(ELONE_BOOTSTRAP_OPENER), "{prompt}");
+    assert!(
+      prompt.contains(
+        "Do at once what the user already stated clearly or approved, the way the user stated it."
+      ),
+      "{prompt}"
+    );
+    assert!(
+      prompt.contains("When you recommend another way, give your read and the better approach"),
+      "{prompt}"
+    );
+    assert!(prompt.contains("ask the user before you take it"), "{prompt}");
+    assert!(
+      prompt.contains("A high-consequence step without the user's take off still waits for it."),
+      "{prompt}"
+    );
+    assert!(!prompt.contains("Confirm with the user before acting"), "{prompt}");
   }
 
   #[tokio::test]

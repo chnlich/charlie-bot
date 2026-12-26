@@ -899,6 +899,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::metadata::LAST_SEEN_SEQ`.",
   },
   OwnerRow {
+    name: "sender_user_id",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::SENDER_USER_ID`.",
+  },
+  OwnerRow {
     name: "received_index",
     owner: "runtime/store",
     hint: "Use `charliebot_store::RECEIVED_INDEX`.",

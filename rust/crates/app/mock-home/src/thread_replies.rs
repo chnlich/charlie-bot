@@ -15,12 +15,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use charliebot_chat_threads::listener::arrival::{
-  ARRIVAL_THREAD, LISTENER_ARRIVAL, REPLY_PLACE, SENDER_USER_ID, reply_place,
+  ARRIVAL_THREAD, LISTENER_ARRIVAL, REPLY_PLACE, reply_place,
 };
 use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_core::event_types::{
   AGENT_MESSAGE, FROM_SESSION_NAME, INPUT_IDS, LISTENER_PLACE, MASTER_DONE, REQUEST_ID,
-  SLACK_REPLY, TASK_INPUT_ACKNOWLEDGED,
+  SENDER_USER_ID, SLACK_REPLY, TASK_INPUT_ACKNOWLEDGED,
 };
 use charliebot_store::control_events::{
   ACTOR_AGENT, ACTOR_USER, build_control_event, stable_input_ack_event_id, stable_request_event_id,

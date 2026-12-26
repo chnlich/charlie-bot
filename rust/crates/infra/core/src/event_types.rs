@@ -125,6 +125,9 @@ pub const NUDGE_OF: &str = "nudge_of";
 pub const MENTION_ID: &str = "mention_id";
 /// The key of a message's platform block that names the sender's role as the server decided it.
 pub const SENDER_ROLE: &str = "sender_role";
+/// The key of a platform block that names the platform user id of the message's author. The turn rule reads it: a block
+/// without it, or with another id than the operator's, is not the operator's input.
+pub const SENDER_USER_ID: &str = "sender_user_id";
 /// The `sender_role` of the operator's own message.
 pub const OPERATOR_SENDER_ROLE: &str = "operator";
 pub const WEB_REPLY: &str = "web_reply";

@@ -9,13 +9,14 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use charliebot_core::event_types::SENDER_USER_ID;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::ColleagueGate;
 use charliebot_services::listener::ListenerPlatform;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::listener::arrival::{BOT_ID, SENDER_USER_ID};
+use crate::listener::arrival::BOT_ID;
 use crate::thread_event::ThreadEventData;
 
 /// Whether the chat message `block` stores on `platform` is a person's message: neither a bot's nor the operator's. A

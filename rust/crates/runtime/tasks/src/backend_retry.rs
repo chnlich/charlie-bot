@@ -77,7 +77,7 @@ pub(crate) fn is_synthetic_api_error(event: &Value) -> bool {
 /// Synthetic API errors, thinking, system and status events are not output.
 pub(crate) fn is_output_event(event: &Value) -> bool {
   if is_synthetic_api_error(event)
-    || event.pointer("/message/model").and_then(Value::as_str) == Some(SYNTHETIC_MODEL)
+    || event.pointer(ET::MESSAGE_MODEL_POINTER).and_then(Value::as_str) == Some(SYNTHETIC_MODEL)
   {
     return false;
   }

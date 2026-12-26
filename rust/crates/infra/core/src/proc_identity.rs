@@ -11,7 +11,7 @@ use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use procfs::process::Process;
@@ -100,9 +100,25 @@ pub fn list_process_dirs(
 /// The argument bytes of a process, read from the `CMDLINE_FIELD` file in its `/proc/<pid>` directory. A process that
 /// has ended has no file, so the read fails with `NotFound`, or with `ESRCH` when the file goes away during the read;
 /// each caller decides what that absence means.
+///
+/// The bytes come from one `read` call, because the kernel looks up the process's memory again on each call. With two
+/// calls, an `exec` between them joins the start of the old arguments to the rest of the new ones, or to nothing.
 pub fn read_cmdline(process_dir: &Path) -> io::Result<Vec<u8>> {
-  fs::read(process_dir.join(CMDLINE_FIELD))
+  let file = File::open(process_dir.join(CMDLINE_FIELD))?;
+  let mut bytes = vec![0; CMDLINE_BUFFER_BYTES];
+  loop {
+    let length = file.read_at(&mut bytes, 0)?;
+    if length < bytes.len() {
+      bytes.truncate(length);
+      return Ok(bytes);
+    }
+    // The arguments may go on past a full buffer, so a larger one reads them again from the start.
+    bytes.resize(bytes.len() * 2, 0);
+  }
 }
+
+/// The first buffer of [`read_cmdline`]: one page, which holds the arguments of most processes.
+const CMDLINE_BUFFER_BYTES: usize = 4096;
 
 /// The environment block of a process, from `/proc/<pid>/environ`: its `NAME=value` entries, each ended by a NUL byte.
 /// A process that has ended has no entry, so the read fails with `NotFound`; each caller decides what that absence
@@ -396,6 +412,17 @@ mod tests {
       list_process_dirs(root.path()).unwrap().map(|entry| entry.unwrap().0).collect();
     pids.sort_unstable();
     assert_eq!(pids, [1, 42]);
+  }
+
+  #[test]
+  fn a_command_line_of_any_length_reads_whole() {
+    let process = tempfile::TempDir::new().unwrap();
+    let page = CMDLINE_BUFFER_BYTES;
+    for length in [0, 1, page - 1, page, page + 1, 2 * page, 5 * page + 7] {
+      let written: Vec<u8> = (0..=u8::MAX).cycle().take(length).collect();
+      fs::write(process.path().join(CMDLINE_FIELD), &written).unwrap();
+      assert!(read_cmdline(process.path()).unwrap() == written, "{length} bytes");
+    }
   }
 
   #[test]

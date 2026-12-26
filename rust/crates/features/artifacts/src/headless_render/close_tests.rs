@@ -2,8 +2,7 @@
 //! the kill of their matches.
 
 use std::fmt::Debug;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -44,20 +43,23 @@ fn wait_until_argv_names(child: &mut Child, profile: &Path) {
   }
 }
 
-/// Records whether the close logged that it left `pid` alone because its argv no longer names the profile. The close
-/// writes that record only for a process that its scan matched.
-struct SkipLog {
+/// The record the close writes when it leaves a matched process alone because its argv no longer names the profile.
+const PROFILE_UNNAMED: &str = "headless_renderer_kill_skipped_profile_unnamed";
+
+/// Collects the message of each record the close logs with `pid`, in order. They name the path the close took for that
+/// process.
+struct CloseLog {
   pid: u32,
-  seen: Arc<AtomicBool>,
+  messages: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Default)]
-struct SkipFields {
+struct LogFields {
   pid: Option<u64>,
-  skipped: bool,
+  message: String,
 }
 
-impl Visit for SkipFields {
+impl Visit for LogFields {
   fn record_u64(&mut self, field: &Field, value: u64) {
     if field.name() == "pid" {
       self.pid = Some(value);
@@ -66,12 +68,12 @@ impl Visit for SkipFields {
 
   fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     if field.name() == "message" {
-      self.skipped = format!("{value:?}") == "headless_renderer_kill_skipped_profile_unnamed";
+      self.message = format!("{value:?}");
     }
   }
 }
 
-impl Subscriber for SkipLog {
+impl Subscriber for CloseLog {
   fn enabled(&self, _: &Metadata<'_>) -> bool {
     true
   }
@@ -85,10 +87,10 @@ impl Subscriber for SkipLog {
   fn record_follows_from(&self, _: &Id, _: &Id) {}
 
   fn event(&self, event: &Event<'_>) {
-    let mut fields = SkipFields::default();
+    let mut fields = LogFields::default();
     event.record(&mut fields);
-    if fields.skipped && fields.pid == Some(u64::from(self.pid)) {
-      self.seen.store(true, Ordering::SeqCst);
+    if fields.pid == Some(u64::from(self.pid)) {
+      self.messages.lock().expect("the close log is not poisoned").push(fields.message);
     }
   }
 
@@ -110,10 +112,10 @@ fn close_leaves_a_process_that_no_longer_names_the_profile_alone() {
   let shell_profile = profile_path.clone();
   // The close scans the profile's processes first. Once that scan has matched the shell, the shell execs `sleep`,
   // so the kill reads an argv that no longer names the profile under the same pid and start tick.
-  let hook_ran = Arc::new(AtomicBool::new(false));
-  let hook_flag = Arc::clone(&hook_ran);
-  set_test_after_scan(&profile_path, move || {
-    hook_flag.store(true, Ordering::SeqCst);
+  let matched = Arc::new(Mutex::new(None));
+  let hook_matched = Arc::clone(&matched);
+  set_test_after_scan(&profile_path, move |pids| {
+    *hook_matched.lock().expect("the matched pids are not poisoned") = Some(pids);
     stdin.write_all(b"\n").expect("the shell reads its line");
     let deadline = Instant::now() + Duration::from_secs(5);
     // The command line reads empty during the exec, so wait for the record that shows the new argv.
@@ -127,16 +129,32 @@ fn close_leaves_a_process_that_no_longer_names_the_profile_alone() {
   let mut renderer = WarmRenderer::new(PathBuf::from("unused-chrome"));
   renderer.user_data_dir = Some(profile);
 
-  let left_alone = Arc::new(AtomicBool::new(false));
-  let log = SkipLog { pid, seen: Arc::clone(&left_alone) };
+  let messages = Arc::new(Mutex::new(Vec::new()));
+  let log = CloseLog { pid, messages: Arc::clone(&messages) };
   let closed = tracing::subscriber::with_default(log, || renderer.close());
-  let still_running = child.try_wait().expect("the process status reads").is_none();
+  let ended = child.try_wait().expect("the process status reads");
   child.kill().expect("the test stops the process it left alone");
   child.wait().expect("the test reaps the process");
   closed.expect("the close leaves a process that no longer names the profile alone");
-  assert!(hook_ran.load(Ordering::SeqCst), "the close never ran the after-scan hook");
-  assert!(left_alone.load(Ordering::SeqCst), "the close's scan did not match the shell");
-  assert!(still_running, "the close signaled a process that no longer names the profile");
+  let matched = matched
+    .lock()
+    .expect("the matched pids are not poisoned")
+    .take()
+    .expect("the close runs the after-scan hook");
+  let messages = messages.lock().expect("the close log is not poisoned");
+  assert!(
+    matched.contains(&pid),
+    "the close's scan did not match the shell {pid}: it matched {matched:?} and logged {messages:?} for the shell"
+  );
+  assert!(
+    ended.is_none(),
+    "the process that no longer names the profile ended during the close ({ended:?}), which logged {messages:?} for it"
+  );
+  assert!(
+    messages.iter().any(|message| message == PROFILE_UNNAMED),
+    "the close's scan matched the shell and the close left it running, but not because its argv no longer names the \
+     profile: it logged {messages:?} for it"
+  );
 }
 
 #[test]

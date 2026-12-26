@@ -705,7 +705,7 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
       .filter(|process| process_uses_renderer_profile(process, profile))
       .collect();
     #[cfg(test)]
-    run_test_after_scan(profile);
+    run_test_after_scan(profile, matching.iter().map(|process| process.pid).collect());
     for process in &matching {
       for cpid in crashpad_handler_pids(&process.argv) {
         if !crashpad_pids.contains_key(&cpid)
@@ -745,15 +745,18 @@ fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
   }
 }
 
-/// Reads a process again before its kill. A process whose fields refuse permission now cannot be verified, so it is
-/// left alone and named.
+/// Reads a process again before its kill. A process that is gone needs no signal. One whose fields refuse permission now
+/// cannot be verified, so it is left alone. Each skip is logged with the pid.
 fn reread_before_kill(
   process: &ProcessRecord,
   profile: &Path,
 ) -> anyhow::Result<Option<ProcessRecord>> {
   match read_process_record(process.pid)? {
     ProcessRead::Record(current) => Ok(Some(current)),
-    ProcessRead::Gone => Ok(None),
+    ProcessRead::Gone => {
+      tracing::debug!(pid = process.pid, path = %profile.display(), "headless_renderer_kill_skipped_gone");
+      Ok(None)
+    }
     ProcessRead::Refused => {
       tracing::info!(pid = process.pid, path = %profile.display(), "headless_renderer_kill_skipped_unreadable");
       Ok(None)

@@ -99,19 +99,9 @@ pub fn server_logs_dir(home: &Path) -> PathBuf {
   home.join(SERVER_LOGS_DIR_NAME)
 }
 
-/// The host release lock under the profile home.
-pub fn release_lock_file(home: &Path) -> PathBuf {
-  home.join(RUN_STATE_DIR_NAME).join(RELEASE_LOCK_FILE_NAME)
-}
-
 /// The published files under the profile home.
 pub fn publish_dir(home: &Path) -> PathBuf {
   home.join(PUBLISH_DIR_NAME)
-}
-
-/// The run records created on this host under the profile home.
-pub fn remote_runs_dir(home: &Path) -> PathBuf {
-  home.join(REMOTE_RUNS_DIR_NAME)
 }
 
 /// The directory under the profile home that holds the immutable rule bodies, one `<sha256>.md` per body.
@@ -353,9 +343,7 @@ mod tests {
       Path::new("/synthetic/user/tools/charliebot-releases")
     );
     assert_eq!(release_logs_dir(profile), Path::new("/synthetic/profile/logs/release"));
-    assert_eq!(release_lock_file(profile), Path::new("/synthetic/profile/run/release.lock"));
     assert_eq!(publish_dir(profile), Path::new("/synthetic/profile/publish"));
-    assert_eq!(remote_runs_dir(profile), Path::new("/synthetic/profile/remote-runs"));
   }
 
   #[test]

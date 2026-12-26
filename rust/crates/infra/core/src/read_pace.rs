@@ -14,7 +14,8 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -188,8 +189,8 @@ pub fn run_until<T: Send + 'static>(
   });
   match result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
     Ok(value) => Some(value),
-    Err(mpsc::RecvTimeoutError::Timeout) => None,
-    Err(mpsc::RecvTimeoutError::Disconnected) => {
+    Err(RecvTimeoutError::Timeout) => None,
+    Err(RecvTimeoutError::Disconnected) => {
       std::panic::resume_unwind(worker.join().expect_err("a worker that sent nothing panicked"))
     }
   }

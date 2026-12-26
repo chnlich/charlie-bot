@@ -248,6 +248,7 @@ impl World {
       &scripts.join("switch/delegation-removal.sh"),
     );
     copy_repo_file("scripts/switch/skill-sync.sh", &scripts.join("switch/skill-sync.sh"));
+    copy_repo_file("scripts/switch/ready-check.sh", &scripts.join("switch/ready-check.sh"));
     // The launcher's preflight reads its expected limits from this directory.
     let systemd = scripts.join("systemd");
     fs::create_dir_all(&systemd).expect("the systemd directory");
@@ -450,6 +451,14 @@ exit 0
     env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "5".to_string());
     env.remove("TMUX");
     env.remove("SYSTEMD_RUN_REFUSE_ALL");
+    // The ready actions are a stand-in that passes unless a test points the switch at the real file: the probe and
+    // delegation tests read the stand-in server's behavior, and the actions have their own tests.
+    let stub_actions = sandbox.dir("stub-actions");
+    write_executable(&stub_actions.join("ready-actions.sh"), "#!/usr/bin/env bash\nexit 0\n");
+    env.insert(
+      "CHARLIEBOT_SWITCH_READY_ACTIONS".to_string(),
+      stub_actions.join("ready-actions.sh").display().to_string(),
+    );
 
     let world = World {
       sandbox,
@@ -649,7 +658,7 @@ exit 0
     delegation: &str,
     live: &str,
   ) -> Run {
-    self.forward_to(&self.rust_sha, run_pid, launch_output, delegation, live, &[])
+    self.forward_to(&self.rust_sha, run_pid, launch_output, delegation, live, &[], false)
   }
 
   /// The forward path from the scan to the exit with the old server's real stop, so the switch's second read runs
@@ -717,6 +726,8 @@ exit 0
     env.insert("WANT".to_string(), format!("rust {}", self.rust_sha));
     env.insert("OLD_SHA".to_string(), self.old_sha.clone());
     env.insert("PORT".to_string(), self.port.to_string());
+    // The preflight reads the access key from the home's credentials; this path starts below it, as forward_to does.
+    env.insert("KEY".to_string(), ACCESS_KEY.to_string());
     env.insert("LOG".to_string(), self.logs.join("switch_test.log").display().to_string());
     env.insert("RUNS_FILE".to_string(), self.logs.join("switch_test.runs").display().to_string());
     env.insert("GAP_DIR".to_string(), gap_dir.display().to_string());
@@ -780,7 +791,22 @@ switch_forward
     self.port_listener.lock().expect("the fake release server listener lock is not poisoned").take()
   }
 
+  /// The forward path to `new_sha` with the real ready actions: the probe turn and the delegation check are stubs, and
+  /// the five actions run against the release's stand-in server with `node` stubbed by the caller.
+  pub fn switch_forward_with_ready_actions(
+    &self,
+    run_pid: u32,
+    launch_output: &str,
+    extra_env: &[(&str, &str)],
+  ) -> Run {
+    self.forward_to(&self.new_sha, run_pid, launch_output, ":", ":", extra_env, true)
+  }
+
   /// The forward path to `target` with the live capture step `capture` names.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one fact of the switch path's call"
+  )]
   fn forward_to(
     &self,
     target: &str,
@@ -789,6 +815,7 @@ switch_forward
     delegation: &str,
     capture: &str,
     extra_env: &[(&str, &str)],
+    real_actions: bool,
   ) -> Run {
     let (launch_log, work) = self.launch_files(launch_output);
     let mut env = self.env.clone();
@@ -813,6 +840,9 @@ switch_forward
       env.insert((*key).to_string(), (*value).to_string());
     }
     env.insert("LIVE_SHOTS".to_string(), capture.to_string());
+    // The real actions need the check backend the preflight reads in a real switch; this path starts below it.
+    let ready_actions_stub =
+      if real_actions { "CHECK_BACKEND=\"claude-opus\"" } else { "ready_actions() { :; }" };
     let script = r#"
 source "$1" rust "$2"
 REPO_ROOT="$CLONE"
@@ -830,12 +860,14 @@ wait_ready() { :; }
 serving() { :; }
 probe_turn() { :; }
 delegation_check() { $DELEGATION; }
+READY_ACTIONS_STUB
 sync_skills() { :; }
 live_capture_stage() { $LIVE_SHOTS; }
 DISK_STUB
 switch_back() { log "switch back: $*"; touch "$RESTORED"; exit 2; }
 switch_forward
 "#
+    .replace("READY_ACTIONS_STUB", ready_actions_stub)
     .replace("DISK_STUB", &self.disk_stub);
     let mut command = harness::command("bash", &env);
     command
@@ -1707,6 +1739,7 @@ preflight
       ":",
       ":",
       &[("ENDED_RECORD", staged.as_str()), ("RUN_RECORD", record.as_str())],
+      false,
     )
   }
 
@@ -2012,6 +2045,9 @@ fn behavior_defaults() -> Map<String, Value> {
     "unanswered_count": 0,
     "caller_run_kind": "",
     "version_route": "answers",
+    "voice_backend": "",
+    "cron_fire": "fires",
+    "wake_fire": "fires",
   }) else {
     unreachable!("an object literal");
   };
@@ -2192,13 +2228,25 @@ fn gap_git(real: &Path) -> String {
   )
 }
 
-/// The git this host runs, found on the PATH the tests inherit.
+/// The git this host runs, found on the PATH the tests inherit. A git that is a script - the worker runtime's stash
+/// guard among them - does not count: a shim that execs it would have the script find the shim again on PATH and
+/// bounce between the two forever.
 fn real_git() -> PathBuf {
   let path = std::env::var_os("PATH").expect("PATH is set");
   std::env::split_paths(&path)
     .map(|dir| dir.join("git"))
-    .find(|git| git.is_file())
+    .find(|git| git.is_file() && is_elf_binary(git))
     .expect("git on PATH")
+}
+
+/// Whether `path` is an ELF binary rather than a script.
+fn is_elf_binary(path: &Path) -> bool {
+  let mut file = match fs::File::open(path) {
+    Ok(file) => file,
+    Err(_) => return false,
+  };
+  let mut magic = [0; 4];
+  file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
 }
 
 /// One file of the repository copied into the test's tree, keeping its mode.

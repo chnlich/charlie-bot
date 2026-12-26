@@ -455,6 +455,7 @@ fn test_a_page_that_never_loads_fails_at_the_load_limit_and_names_the_wait_and_t
     run.describe()
   );
   assert!(run.stderr.contains("still open"), "{}", run.describe());
+  assert!(run.stderr.contains("(loadavg "), "{}", run.describe());
 }
 
 #[test]

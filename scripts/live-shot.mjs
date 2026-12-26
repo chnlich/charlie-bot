@@ -42,8 +42,8 @@
 //
 // Failure: the message goes to stderr and the process exits 1, so the capture stage reports the failure. A refused
 // input profile names its error class, InputProfileRefused, with the size and both readings. A page whose load event
-// does not come in time names how long the capture waited and how many requests were still open. A passing capture
-// prints the page's hover and pointer answers on stdout, one line per capture.
+// does not come in time names how long the capture waited, how many requests were still open and the host's load
+// average. A passing capture prints the page's hover and pointer answers on stdout, one line per capture.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -163,6 +163,16 @@ class Cdp {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The host's load average, which a timeout's message names, as scripts/switch/ready-actions.sh's timeout_words
+// prints it.
+function loadAverage() {
+  try {
+    return fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/).slice(0, 3).join(' ');
+  } catch {
+    return 'unavailable';
+  }
+}
+
 async function drainPausedRequests(pending) {
   let timeout;
   try {
@@ -172,7 +182,9 @@ async function drainPausedRequests(pending) {
         timeout = setTimeout(() => resolve(false), 5000);
       }),
     ]);
-    if (!drained) throw new Error('a paused request did not continue before the page closed');
+    if (!drained) {
+      throw new Error(`a paused request did not continue before the page closed (loadavg ${loadAverage()})`);
+    }
   } finally {
     clearTimeout(timeout);
   }
@@ -272,7 +284,10 @@ async function capture(browser, url) {
         const waited = ((Date.now() - started) / 1000).toFixed(1);
         const open = openRequests.size;
         const noun = open === 1 ? 'request' : 'requests';
-        throw new Error(`the page never finished loading: waited ${waited} s, with ${open} ${noun} still open`);
+        throw new Error(
+          `the page never finished loading: waited ${waited} s, with ${open} ${noun} still open`
+            + ` (loadavg ${loadAverage()})`,
+        );
       }
       await sleep(50);
     }

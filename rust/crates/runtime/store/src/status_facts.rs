@@ -31,6 +31,19 @@ impl Store {
     Ok(self.status_facts(session_id)?.task()?.task_state.clone())
   }
 
+  /// [`Self::status_task_state`] for an async caller. The read runs on the blocking pool, so a scan of a cold history
+  /// stalls no async worker.
+  pub async fn status_task_state_off_worker(
+    self: &Arc<Self>,
+    session_id: &str,
+  ) -> StoreResult<String> {
+    let store = Arc::clone(self);
+    let session_id = session_id.to_owned();
+    tokio::task::spawn_blocking(move || store.status_task_state(&session_id))
+      .await
+      .map_err(|error| StoreError::new(format!("the task state read did not finish: {error}")))?
+  }
+
   /// The newest close fact's time and actor, from the same facts as [`Self::status_task_state`].
   pub fn status_latest_close(&self, session_id: &str) -> StoreResult<LatestClose> {
     Ok(self.status_facts(session_id)?.task()?.latest_close())

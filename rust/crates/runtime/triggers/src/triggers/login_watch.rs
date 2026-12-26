@@ -271,13 +271,6 @@ struct SessionInfo {
   open: bool,
 }
 
-/// The lifecycle state of `session_id`, read on the blocking pool so a cold history scan stalls no async worker.
-async fn status_state(features: &FeatureContext, session_id: &str) -> anyhow::Result<String> {
-  let store = Arc::clone(&features.store);
-  let session_id = session_id.to_string();
-  Ok(tokio::task::spawn_blocking(move || store.status_task_state(&session_id)).await??)
-}
-
 /// The session's name and whether it is open, or `None` when it has no session record.
 async fn session_info(
   features: &FeatureContext,
@@ -288,7 +281,7 @@ async fn session_info(
   };
   Ok(Some(SessionInfo {
     name: meta.name,
-    open: status_state(features, session_id).await? == "open",
+    open: features.store.status_task_state_off_worker(session_id).await? == "open",
   }))
 }
 

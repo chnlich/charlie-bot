@@ -1563,6 +1563,7 @@ fn an_earlier_span_with_no_output_gives_no_change() {
     "2026-11-04T18:00:00Z",
   );
   assert_eq!(first["change"], Value::Null);
+  assert_eq!(first["captured"], json!(true), "the empty span, not a missing capture, is the cause");
 }
 
 #[test]

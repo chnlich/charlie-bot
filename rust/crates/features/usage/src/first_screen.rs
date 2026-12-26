@@ -16,12 +16,14 @@ const TOP_MODELS: usize = 5;
 
 /// What the first screen shows. `weeks` are the outputs of the calendar weeks, oldest first, the last one the week of
 /// `monday` so far. `total` is that week's total tokens, `change` its output's percent change from the same span of the
-/// week before (null when that span has none), and `models` its merged rows in output order.
+/// week before (null when that span has none), and `models` its merged rows in output order. `captured` is false until the
+/// ledger holds a capture from that week.
 pub(crate) struct FirstScreen<'a> {
   pub monday: Date,
   pub weeks: Vec<Count>,
   pub total: Count,
   pub change: Value,
+  pub captured: bool,
   pub models: &'a [PageRow],
 }
 
@@ -33,6 +35,7 @@ pub(crate) fn context(screen: FirstScreen) -> anyhow::Result<Value> {
   Ok(json!({
     "output": compact(output),
     "change": screen.change,
+    "captured": screen.captured,
     "total": compact(screen.total),
     "usd": compact_usd(usd),
     "trend": trend(screen.monday, &screen.weeks)?,

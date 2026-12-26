@@ -298,6 +298,7 @@ fn first_screen_context(
     weeks: read.earlier_outputs.iter().copied().chain(recent).collect(),
     total: tot.total,
     change: change(tot.output, read.same_span_output),
+    captured: read.to_date.end != read.to_date.start,
     models,
   })
 }

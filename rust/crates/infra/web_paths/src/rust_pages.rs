@@ -21,6 +21,7 @@ use crate::test_lines::test_gated_lines;
 /// The Rust sources and HTML assets that build a page or a page fragment a browser receives, and the Rust sources whose
 /// output a page renders, by path from the repository root.
 pub const PAGE_SOURCES: &[&str] = &[
+  "rust/crates/app/script-tests/src/bin/fake_release_server/ready_actions.rs", // the fake server's page with the voice menu
   "rust/crates/app/server/src/auth.rs", // the login page of a refused browser GET
   "rust/crates/app/server/src/login_page.html", // the login page that auth.rs sends
   "rust/crates/app/server/src/routes/pages.rs", // /, /home, /sessions/{session_id}/events

@@ -4,6 +4,7 @@
 //! output lines and the exit code. The main module holds the preflight, readback and pane tests, `probe` the
 //! probe-turn tests, and `delegation` the delegation-check tests and the switch back they drive.
 
+mod actions;
 mod binaries;
 mod cleanup;
 mod cross_version;
@@ -1511,6 +1512,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/talk-open.sh",
     "switch/missing-settings.sh",
     "switch/skill-sync.sh",
+    "switch/ready-check.sh",
     "switch/target-tree.sh",
   ] {
     let dest = scripts.join(path);

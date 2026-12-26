@@ -20,6 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::shared::{Behavior, PARENT_SESSION, PROBE_SESSION, RunRecord, Server, State};
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
@@ -47,7 +48,6 @@ use charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT;
 use charliebot_tasks::routes as task_routes;
 use http::StatusCode;
 use regex::Regex;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 // This process binds the switch's port only; the test side reserves it.
@@ -55,10 +55,13 @@ use serde_json::{Value, json};
 #[path = "../port_reservation.rs"]
 mod port_reservation;
 
-const PROBE_SESSION: &str = "probe-session";
+#[path = "fake_release_server/ready_actions.rs"]
+mod ready_actions;
+#[path = "fake_release_server/shared.rs"]
+mod shared;
+
 const LISTENER_HANDOFF_SOCKET_ENV: &str = "CHARLIEBOT_TEST_LISTENER_HANDOFF_SOCKET";
-/// The delegation check's parent session, the child session its task runs in, and the task's run.
-const PARENT_SESSION: &str = "delegation-session";
+/// The delegation check's child session and the task's run.
 const CHILD_SESSION: &str = "delegation-child";
 const TASK_RUN: &str = "task-run";
 const FAILOVER_RUN: &str = "failover-run";
@@ -75,122 +78,6 @@ static RUNS_LISTING: LazyLock<Regex> =
 static PROBE_CANCEL: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"^/api/sessions/probe-session/runs/([^/]+)/cancel$").expect("regex")
 });
-
-/// What one test sets for this server. Every field is required: the test writes the full set.
-#[derive(Deserialize)]
-struct Behavior {
-  check_config: String,
-  /// A file under CHARLIEBOT_REPO_ROOT that `--check-config` requires, as the agent gh wrapper is. Empty requires none.
-  check_config_requires: String,
-  adopt: bool,
-  run_state: String,
-  output: String,
-  output_after_polls: u64,
-  cancel: String,
-  followup: String,
-  message_status: u16,
-  archive_runs_delay: f64,
-  archive_runs_delay_after: u64,
-  /// Seconds the probe session's archive waits before it answers, as an archive does on a loaded server. Zero answers at
-  /// once.
-  archive_delay: f64,
-  ignore_sigterm: bool,
-  delegate: String,
-  task_state: String,
-  worktree: String,
-  task_error: String,
-  /// The first tool result written to the delegated run's event log.
-  /// Its value is `none`, `ok` (a shell command that did not error and printed output), `ok-no-output` (a shell
-  /// command that did not error and printed nothing), `failed` (a shell command that errored) or `not-command`
-  /// (another tool).
-  first_command: String,
-  /// The event-log dialect the delegated run's rows are written in: `claude` (Claude Code's init event and
-  /// assistant/user blocks), `devin-export` (Devin's print/export flat rows, whose exec input names `workdir`) or
-  /// `devin-acp` (the ACP flat rows, whose input names no workdir).
-  first_command_shape: String,
-  /// A top-level key appended to config.yaml when the server starts, as an edit another session makes during a switch.
-  /// Empty appends nothing.
-  adds_config_key: String,
-  /// Whether the server gets to `server_ready`. `false` exits before it listens.
-  reaches_ready: bool,
-  /// A top-level key that `--check-config` refuses when config.yaml names it. Empty refuses nothing.
-  refuses_config_key: String,
-  /// A top-level key required when the server starts. Empty requires none.
-  start_requires_config_key: String,
-  /// The probe run's error event, written to its event log as the server writes a launch failure. Empty writes none.
-  probe_error: String,
-  /// The probe session's assistant_error chat event, written to the session's chat events as the dispatch layer
-  /// writes a turn-level failure the run never launched for. Empty writes none.
-  probe_chat_error: String,
-  /// What the delegated session does after the check's clear pass, its first listing of the session's runs that is
-  /// not newest first. `none` changes nothing. `running` starts a failover run of the task in the task's worktree, as
-  /// the server does when a quota failure moves a run to another backend. `unreadable` answers every later listing
-  /// of the session with a server error, and `garbled` with a 200 body that is not a runs page.
-  failover_after_clear: String,
-  /// Whether the probe run ends success once its answer is out, as a chat turn ends after its reply. `false` leaves
-  /// the run open until the probe's wait or a stop ends it.
-  probe_run_settles: bool,
-  /// Seconds from the probe's message until the probe run ends success, as a turn ends once its reply and its follow-up
-  /// work are done. Zero ends the run as `probe_run_settles` says.
-  probe_run_ends_after_s: f64,
-  /// Whether the delegated task ends success once its first command passed, as a script-run ends after its answer.
-  /// `false` leaves the task open until a stop ends it.
-  task_settles: bool,
-  /// How many newest-first listings of the delegated session answer the task still running before it settles. The
-  /// listing after that one answers success.
-  task_settles_after_reads: u64,
-  /// How many assistant messages the delegated session's bootstrap holds, as the task's run leaves them in the
-  /// session's transcript. A healthy run leaves one.
-  task_assistant_messages: u64,
-  /// The route whose requests this server leaves unanswered: `none`, or one of `create`, `message`, `runs`,
-  /// `delegated_runs`, `bootstrap`, `delegate` and `archive`. `delegated_runs` is the runs listing of the delegated
-  /// session alone. The server reads each such request and drops the connection with no response, which curl reports
-  /// as HTTP 000, as a server busy after boot does.
-  unanswered_route: String,
-  /// How many requests to `unanswered_route` go unanswered. Requests after that count are answered as the behavior says.
-  unanswered_count: u64,
-  /// The kind of the run that the caller session's runs listing answers, which a run token names. The switch's caller
-  /// check reads it. Empty leaves the caller session unknown, so the listing answers no run.
-  caller_run_kind: String,
-  /// What the server does with the version route. `answers` answers it. `silent` reads the request and holds its
-  /// connection with no answer. `stops` stops this process (SIGSTOP) after `server_ready`, before it accepts any
-  /// connection, so a request waits unread in the kernel. `boot_stops` stops before readiness.
-  version_route: String,
-}
-
-/// One run of the probe session, in the order the server created it.
-struct RunRecord {
-  id: String,
-  state: String,
-}
-
-/// What the server has done so far: the probe session's runs, the read counts, and the delegated task with its
-/// failover run, and the answer that every later listing of the delegated session gets once the behavior breaks it.
-#[derive(Default)]
-struct State {
-  runs: Vec<RunRecord>,
-  bootstrap_reads: u64,
-  run_listings: u64,
-  /// The newest-first listings of the delegated session, which the task's settle counts.
-  task_reads: u64,
-  /// Whether the probe's bootstrap has shown its answer. The probe run settles on the first listing after this.
-  probe_answered: bool,
-  /// When the probe's message was accepted, which a timed probe run ends from.
-  probe_sent_at: Option<Instant>,
-  task: Option<Value>,
-  failover: Option<Value>,
-  child_broken_answer: Option<(u16, Value)>,
-  /// The requests to the unanswered route that this server has left unanswered so far.
-  unanswered: u64,
-}
-
-struct Server {
-  dir: PathBuf,
-  home: PathBuf,
-  key: String,
-  behavior: Behavior,
-  state: Mutex<State>,
-}
 
 fn main() {
   if let Err(error) = serve() {
@@ -399,11 +286,7 @@ impl Server {
     };
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
-    let request: Value = if body.is_empty() {
-      json!({})
-    } else {
-      serde_json::from_slice(&body).map_err(io::Error::other)?
-    };
+    let request = ready_actions::request_json(&headers, &body)?;
     if self.leaves_unanswered(&method, &path) {
       self.log_call(&method, &path)?;
       return Ok(());
@@ -411,7 +294,12 @@ impl Server {
     // The access key opens the routes. Any other bearer is a run token, which this stand-in refuses with the detail the
     // server gives a token whose run is not active: the tests send a token of a finished run.
     let (status, reply) = match headers.get(&AUTHORIZATION.to_ascii_lowercase()) {
-      Some(value) if *value == bearer_value(&self.key) => self.route(&method, &path, &request)?,
+      Some(value) if *value == bearer_value(&self.key) => {
+        if method == "GET" && path == "/" {
+          return self.serve_index(&mut stream);
+        }
+        self.route(&method, &path, &request)?
+      }
       Some(_) if self.answers_caller_runs(&path) => self.run_listing(&path),
       Some(_) => (401, json!({"detail": RUN_IDENTITY_UNKNOWN_DETAIL})),
       None => (401, json!({"detail": "unauthorized"})),
@@ -441,8 +329,7 @@ impl Server {
       return Ok((200, json!([{"id": "open-session"}])));
     }
     if method == "POST" && path == session_routes::SESSIONS_PATH {
-      let session =
-        if request["name"] == "switch delegation" { PARENT_SESSION } else { PROBE_SESSION };
+      let session = ready_actions::created_session(request["name"].as_str());
       self.log_body_field("create", request)?;
       return Ok((200, json!({"id": session})));
     }
@@ -481,6 +368,9 @@ impl Server {
     if method == "POST" && path == route::fill(task_routes::SESSION_ARCHIVE_PATH, &[PROBE_SESSION])
     {
       return Ok(self.archive_probe_session(request));
+    }
+    if let Some((status, reply)) = self.action_route(method, path, request)? {
+      return Ok((status, reply));
     }
     Ok((404, json!({"detail": "not found"})))
   }
@@ -569,6 +459,9 @@ impl Server {
   /// The probe session's runs. The archive step's listing stalls once `archive_runs_delay_after` listings have been
   /// answered fast. The stall happens outside the lock, so the other requests still answer.
   fn run_listing(&self, path: &str) -> (u16, Value) {
+    if let Some(answer) = self.action_runs_answer(path) {
+      return answer;
+    }
     if self.answers_caller_runs(path) {
       let run =
         json!({"id": CALLER_RUN_ID, "kind": self.behavior.caller_run_kind, "state": "running"});

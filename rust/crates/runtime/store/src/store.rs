@@ -553,6 +553,8 @@ pub struct Store {
   pub(crate) checkpoint_writes_stopped: AtomicBool,
   /// Whether a by-type history read takes its events from the fact checkpoint ([`crate::checkpoint_typed`]).
   pub(crate) use_checkpoint_typed_reads: bool,
+  /// Whether a long run listing reads its records on several threads ([`crate::parallel_run_scan`]).
+  pub(crate) use_parallel_run_scan: bool,
   /// Whether an append whose event no one reads skips the log's line count ([`crate::unindexed_append`]).
   pub(crate) use_unindexed_appends: bool,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
@@ -692,6 +694,7 @@ impl Store {
       unbuilt_checkpoints: UnbuiltCheckpointLog::default(),
       checkpoint_writes_stopped: AtomicBool::new(false),
       use_checkpoint_typed_reads: true,
+      use_parallel_run_scan: true,
       use_unindexed_appends: true,
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]

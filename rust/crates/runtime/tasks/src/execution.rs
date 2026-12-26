@@ -234,6 +234,7 @@ impl TaskExecutionAdapter {
       }
       None => None,
     };
+    lap("route");
     let mut scheduled = None;
     let mut member_event: Option<ChatEvent> = None;
     // A manager's turn-start switch persists its intent under the control lock and records its event after the lock,
@@ -416,6 +417,7 @@ impl TaskExecutionAdapter {
             TurnStart::Exhausted(exhausted) => (None, Some(exhausted)),
           },
         };
+        lap("member");
         let (backend, model) = match (&fallback, &exhausted) {
           (Some(fallback), _) => (fallback.member.clone(), Some(fallback.model.clone())),
           (None, Some(_)) => (String::new(), None),
@@ -495,6 +497,7 @@ impl TaskExecutionAdapter {
       }
       guard.release().await?;
     }
+    lap("reserve");
     if let Some((meta, intent)) = switch_intent {
       match self.record_turn_start_switch(&meta, &run_id, &intent).await {
         Ok((_, event)) => member_event = Some(event),
@@ -518,6 +521,7 @@ impl TaskExecutionAdapter {
     if launch_run_id.is_none() && exhausted_turn.is_none() {
       self.note_worker_start(session_id).await;
     }
+    lap("record");
     if let Some(fallback) = &fallback
       && let Some((_, scheduled_run)) = &scheduled
     {

@@ -93,6 +93,7 @@ mod model_switch_events;
 mod ndjson;
 mod non_finite_constants;
 mod page_links;
+mod parallel_run_scan;
 mod parallel_scan;
 pub mod pending_trigger_sessions;
 pub mod project_brief;

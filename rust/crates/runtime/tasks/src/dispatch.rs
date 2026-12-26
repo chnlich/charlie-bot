@@ -537,6 +537,7 @@ impl Dispatcher {
     let _run_lists = self.store.hold_session_run_lists(session_id);
     let meta = self.store.load_task_meta(session_id).await?;
     let pending = self.pending_inputs(session_id)?;
+    lap("pending");
     let mut decision = Map::from_iter([
       ("session_id".to_string(), Value::String(session_id.to_string())),
       ("pending".to_string(), json!(pending.len())),

@@ -445,7 +445,7 @@ fn the_run_token_reaches_every_release_and_switch_for_the_programs_life() {
   world.set("run_kind", "manager_turn");
   // The switch logs the settings the host lacks twice; the follower repeats each line once.
   let listed = "2026-01-01 00:00:00.000 switch: missing settings: a.b: new\n";
-  world.set("capture_lines", &listed.repeat(2));
+  world.set("settings_lines", &listed.repeat(2));
   let follower = world.start("manager", &[]);
   until("the first switch", || world.switches().len() == 1);
   follower.says("release-follow: missing settings: a.b: new");

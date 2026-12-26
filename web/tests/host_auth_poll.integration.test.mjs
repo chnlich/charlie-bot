@@ -226,12 +226,25 @@ const LINK_ROWS = [
   loginRow(LINK_TARGET, {label: 'Idle login 11', position: 11}),
 ];
 
+const SUDO_PENDING = {
+  id: 'sudo-1',
+  status: 'pending',
+  host: 'gpu-login-node-03',
+  command: 'journalctl -u review-queue',
+  timeout_sec: 300,
+  reason: 'Read the log.',
+  rollback: 'Read only.',
+  created_at: '2026-11-21T10:00:00Z',
+  session_id: 'synthetic-session',
+  sha256: 'abc',
+};
+
 // ---------------------------------------------------------------------------
 // The stub server: the page, and the row routes. A check holds its row busy for `state.checkMs`, as the server does.
 // `close` releases the server on every path: the check timers still pending, the responses still open and the
 // listening socket.
 // ---------------------------------------------------------------------------
-function startServer(rows, checkMs, {dropChecks = false, refusals = {}} = {}) {
+function startServer(rows, checkMs, {dropChecks = false, refusals = {}, sudo = []} = {}) {
   const state = {
     rows: new Map(rows.map((row) => [row.id, row])),
     checking: new Set(),
@@ -239,6 +252,7 @@ function startServer(rows, checkMs, {dropChecks = false, refusals = {}} = {}) {
     dropped: 0,
     polls: 0,
     checkMs,
+    sudo,
   };
   const timers = new Set();
   const pageHtml = renderPage({
@@ -294,7 +308,13 @@ function startServer(rows, checkMs, {dropChecks = false, refusals = {}} = {}) {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/host-auth/sudo-requests') {
-      reply(res, 200, 'application/json', JSON.stringify({requests: []}));
+      reply(res, 200, 'application/json', JSON.stringify({requests: state.sudo}));
+      return;
+    }
+    // An approved command that has ended, and failed, by the time the page reads the list again.
+    if (req.method === 'POST' && url.pathname === `/api/host-auth/sudo-requests/${SUDO_PENDING.id}/approve`) {
+      state.sudo = [{...SUDO_PENDING, status: 'failed', exit_code: 1, output_summary: 'wrong password'}];
+      reply(res, 202, 'application/json', JSON.stringify({...SUDO_PENDING, status: 'running'}));
       return;
     }
     const row = url.pathname.match(/^\/api\/host-auth\/rows\/([^/]+)$/);
@@ -332,9 +352,9 @@ async function awaitLoadCheck(page, state, after) {
 // failed assertion and a passing run alike. A server or a profile directory that was made is always released.
 async function withChrome(
   body,
-  {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN], dropChecks = false, refusals = {}} = {},
+  {checkMs = 50, rows = [ACTIVE_LOGIN, IDLE_LOGIN], dropChecks = false, refusals = {}, sudo = []} = {},
 ) {
-  const fixture = await startServer(rows, checkMs, {dropChecks, refusals});
+  const fixture = await startServer(rows, checkMs, {dropChecks, refusals, sudo});
   let profileDir = null;
   let chrome = null;
   try {
@@ -801,4 +821,19 @@ test('a load-time check that the network drops shows its fetch error in the erro
     );
     assert.match(await page.evaluate(`document.getElementById('page-error').textContent`), /Failed to fetch/);
   }, {dropChecks: true});
+});
+
+// The finished card moves into the history disclosure, so a closed one would hide how the approved command ended.
+test('an approved sudo request that ends shows its result', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await until(async () => page.evaluate(`Boolean(document.querySelector('#sudo-list input'))`), 'the request');
+    await page.evaluate(`(() => {
+      const form = document.querySelector('#sudo-list form');
+      form.elements.password.value = 'secret';
+      form.querySelector('button[type="submit"]').click();
+    })()`);
+    await until(async () => page.evaluate(`!document.querySelector('#sudo-list > *')`), 'the finished request');
+    assert.equal(await page.evaluate(`document.querySelector('#sudo-history-list pre').checkVisibility()`), true);
+  }, {sudo: [SUDO_PENDING]});
 });

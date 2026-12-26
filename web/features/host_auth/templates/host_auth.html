@@ -446,11 +446,7 @@
         headers: { "content-type": "application/json" },
         body: "{}",
       })
-        .then(() => {
-          // A rejected card moves into the history disclosure, which starts closed. Opening it shows the rejection.
-          document.getElementById("sudo-history").open = true;
-          return loadSudo();
-        })
+        .then(() => loadSudo())
         .catch((failure) => {
           error.textContent = failure.message;
         });
@@ -502,6 +498,12 @@
     const active = records.filter((record) => record.status === "pending" || record.status === "running");
     const finished = records.filter((record) => record.status !== "pending" && record.status !== "running");
     sudoPending = active.filter((record) => record.status === "pending").length;
+    // A card that leaves the active list moves into the history disclosure, which starts closed. Opening it shows how
+    // the request ended.
+    const shown = [...document.getElementById("sudo-list").children].map((card) => card.dataset.id);
+    if (finished.some((record) => shown.includes(record.id))) {
+      document.getElementById("sudo-history").open = true;
+    }
     syncCards(document.getElementById("sudo-list"), active, sudoCard);
     syncCards(document.getElementById("sudo-history-list"), finished, historyCard);
     document.getElementById("sudo-empty").hidden = active.length > 0;

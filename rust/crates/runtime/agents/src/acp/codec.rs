@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use crate::acp::recovery::Recovery;
 use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
-  is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
+  is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models, session_update,
 };
 use crate::event_builders::{
   make_error_event, make_result_event, make_system_message_event, make_text_event,
@@ -202,9 +202,11 @@ impl AcpCodec {
   fn process(&mut self, raw: &Value, emit: bool) -> Observed {
     let mut events = Vec::new();
     let mut signals = Vec::new();
-    if let Some(method) = raw.get("method").and_then(Value::as_str) {
-      if method == "session/update" && !self.replay_open {
-        let update_events = self.update(raw);
+    if raw.get("method").and_then(Value::as_str).is_some() {
+      if !self.replay_open
+        && let Some(update) = session_update(raw)
+      {
+        let update_events = self.update(update);
         if emit {
           events.extend(update_events);
         }
@@ -379,10 +381,7 @@ impl AcpCodec {
 
   /// The events of one `session/update` notification, and the agent text it carries. A dialect that claims the
   /// update kind reads it itself and its usage delta joins the turn's.
-  fn update(&mut self, raw: &Value) -> Vec<Value> {
-    let Some(update) = raw.pointer("/params/update") else {
-      return Vec::new();
-    };
+  fn update(&mut self, update: &Value) -> Vec<Value> {
     // A tool call ends the text before it: the result carries only the answer after the turn's last tool call, as a
     // cc-* result does. The check runs before a dialect that claims the update reads it.
     if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")

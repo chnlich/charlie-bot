@@ -27,7 +27,7 @@ and the schema that would add it back: in a plan's Schema section, beside a page
 report for a choice made without asking the user. Bring a feature back when that fact stops holding or the user asks.
 Keep the options of an established external interface, and keep a safety check at a trust boundary in its smallest form
 (one flag or field the caller sets, and the boundary refuses a call that lacks it; a confirmation before an agent acts
-outside its own scope is one). Mechanism complexity (fallbacks, retries, layered checks) is outside this rule.
+outside its own scope is one). Mechanism complexity (fallbacks and retries) is outside this rule.
 
 <!-- section: shared_rules -->
 ## What CharlieBot Is For

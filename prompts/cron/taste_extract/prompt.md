@@ -94,7 +94,7 @@ Its task file is the output of `charliebot taste repeat-input --since <window-st
 
 > # Request
 >
-> A wish that the user states a second time becomes a rule that day. A wish says how work is to be done beyond the case at hand: a preference, a requirement, a way of working, the language, length, sources or model for a kind of work, or a correction or refusal whose reason holds for the next case. It counts in any form, also inside an order; "again", "before" or "I said" marks one even in a question or a defect report. Approvals, choices among offered options, questions for information, new orders and edits of one text are no wishes.
+> A wish that the user states a second time updates or adds a rule. A wish says how work is to be done beyond the case at hand: a preference, a requirement, a way of working, the language, length, sources or model for a kind of work, or a correction or refusal whose reason holds for the next case. It counts in any form, also inside an order; "again", "before" or "I said" marks one even in a question or a defect report. Approvals, choices among offered options, questions for information, new orders and edits of one text are no wishes.
 >
 > Go through the messages of the day one by one. Name each wish that an earlier text already states, with its candidate ids, one general sentence and verbatim quotes from every such text. Two texts state the same wish when an agent that had followed the earlier one would have met the later one. The first statement in the window is an earlier text for a later one. When the user says that they said it before, name the wish even when you find no earlier text, with an empty `earlier` list.
 > Answer in JSON only: {"repeats": [{"messages": ["<id>"], "quote": "<verbatim>", "wish": "<one general sentence>", "earlier": [{"id": "<id>", "quote": "<verbatim, at most 150 characters>"}], "sure": "high" or "low"}]}
@@ -103,7 +103,7 @@ The completion report lists every repeat, `high` and `low`, with its verbatim qu
 
 The bound manager routes each repeat marked `high` by where the wish already stands, and decides that day on each repeat marked `low`:
 - the earlier texts are only rows or past messages, so a rule is missing: route it as a Monday pattern;
-- an earlier text is a rule or a memory entry, so the rule was not followed: add a check or a guard that stops the next miss, the same day.
+- an earlier text is a rule or a memory entry, so the wish already has an owner: revise or merge the owning rule in place so it stays clear and minimal, place deterministic enforcement in code where a deterministic check covers the fault class, and list every other place still stating the old rule with its edit or notice.
 
 ## Rules that contradict the user
 

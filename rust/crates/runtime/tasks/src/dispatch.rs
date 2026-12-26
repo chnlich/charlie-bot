@@ -23,7 +23,7 @@ use charliebot_store::{
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::Sender;
 
 use crate::midturn_delivery::ClaimEchoedInputs;
 use crate::running_changed::broadcast_running_changed;
@@ -79,7 +79,7 @@ pub trait RunFinishedCompletion: Send + Sync {
 
 /// The armed child-report holds, one pending timer per parent session (`report_hold`). A clone of
 /// the dispatcher shares the map, and a successful dispatch retires its timer.
-type ReportHolds = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
+type ReportHolds = Arc<Mutex<HashMap<String, Sender<()>>>>;
 
 /// The task input, run claim, and child report owner over the shared store.
 #[derive(Clone)]

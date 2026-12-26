@@ -2,7 +2,7 @@
 // home page inlines it alone.
 
 // The fragment of a stamped artifact link is `cbsession=<session>`, then `&section=<name>` when the link named a
-// section. The comment layer (artifact-comments-install.js) scrolls to it, because the browser finds no element for
+// section. The comment layer (artifact-linked-section.js) scrolls to it, because the browser finds no element for
 // this fragment. stamp_pages in chat_threads' file_links.rs writes the same form.
 function stampViewingSessionFragment(href, sessionId = typeof SESSION_ID === 'undefined' ? null : SESSION_ID) {
   if (!sessionId) return href;

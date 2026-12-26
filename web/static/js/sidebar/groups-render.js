@@ -277,7 +277,7 @@ function renderGroupedSessionList(sessions, filter, options = {}) {
            data-sgroup-toggle-key="${safeKey}"
            onclick="toggleSessionGroup(this.dataset.sgroupToggleKey)">
         ${expandChevron(!isCollapsed, SESSION_GROUP_CHEVRON_CLASS)}
-        <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">${escapeHtml(label)}</span>
+        <span class="min-w-0 break-words text-xs font-semibold text-slate-400 uppercase tracking-wider">${escapeHtml(label)}</span>
         ${groupActions}
         <span class="text-xs text-slate-400 ml-auto">${groupCount.toLocaleString('en-US')}</span>
       </div>

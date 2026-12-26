@@ -201,7 +201,7 @@ function expandChevron(expanded, cls, attrs = '') {
   return cbIcon('disclosure', 12, expanded ? `${cls} rotate-90` : cls, attrs);
 }
 
-const SESSION_GROUP_CHEVRON_CLASS = 'text-slate-500 transition-transform session-group-chevron';
+const SESSION_GROUP_CHEVRON_CLASS = 'text-slate-500 transition-transform flex-shrink-0 session-group-chevron';
 
 // Single source for both pill strips: through the namespace, the sidebar
 // filter strip (filters.js) and the archived view's group strip (archived.js).

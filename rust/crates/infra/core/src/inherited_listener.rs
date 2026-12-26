@@ -9,12 +9,13 @@
 
 use std::io::{self, ErrorKind, IoSlice, IoSliceMut};
 use std::net::{IpAddr, SocketAddr, TcpListener, ToSocketAddrs};
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 use nix::sys::socket::{
   AddressFamily, Backlog, ControlMessage, ControlMessageOwned, MsgFlags, SockFlag, SockType,
-  SockaddrIn, SockaddrIn6, bind, listen, recvmsg, sendmsg, setsockopt, socket, sockopt,
+  SockaddrIn, SockaddrIn6, bind, listen, recvmsg, sendmsg, setsockopt, socket,
+  sockopt::{ReuseAddr, ReusePort},
 };
 
 /// The environment variable that makes the process serve the listening socket on its stdin. Its value `1` turns the
@@ -56,9 +57,9 @@ pub fn listen_shared(address: SocketAddr, backlog: i32) -> io::Result<TcpListene
 fn bound_socket(address: SocketAddr, share: bool) -> io::Result<OwnedFd> {
   let family = if address.is_ipv4() { AddressFamily::Inet } else { AddressFamily::Inet6 };
   let fd = socket(family, SockType::Stream, SockFlag::SOCK_CLOEXEC, None)?;
-  setsockopt(&fd, sockopt::ReuseAddr, &true)?;
+  setsockopt(&fd, ReuseAddr, &true)?;
   if share {
-    setsockopt(&fd, sockopt::ReusePort, &true)?;
+    setsockopt(&fd, ReusePort, &true)?;
   }
   match address {
     SocketAddr::V4(v4) => bind(fd.as_raw_fd(), &SockaddrIn::from(v4))?,
@@ -87,7 +88,7 @@ pub fn send_descriptor(stream: &UnixStream, descriptor: BorrowedFd<'_>) -> io::R
 pub fn receive_descriptor(stream: &UnixStream) -> io::Result<OwnedFd> {
   let mut payload = [0_u8; 1];
   let mut vector = [IoSliceMut::new(&mut payload)];
-  let mut control = nix::cmsg_space!([std::os::fd::RawFd; 1]);
+  let mut control = nix::cmsg_space!([RawFd; 1]);
   let message =
     recvmsg::<()>(stream.as_raw_fd(), &mut vector, Some(&mut control), MsgFlags::MSG_CMSG_CLOEXEC)?;
   let descriptor = message.cmsgs()?.find_map(|control| match control {

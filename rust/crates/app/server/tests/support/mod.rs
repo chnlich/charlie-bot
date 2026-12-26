@@ -31,8 +31,8 @@ fn config_text(port: u16, backends: &str) -> String {
   )
 }
 
-/// A server process on its own home. It is killed when the test ends. When the test fails, the end of the server's log
-/// goes to stderr first: the log lies in the test's directory, which is removed with the test.
+/// A server process on its own home. It is killed when the test ends. When the test fails, a failed start included, the
+/// end of the server's log goes to stderr: the log lies in the test's directory, which is removed with the test.
 pub struct Server {
   child: Child,
   port: u16,
@@ -123,11 +123,11 @@ impl Server {
         return;
       }
       if let Some(status) = self.child.try_wait().expect("the server status can be read") {
-        panic!("the server exited before it was ready: {status}\n{text}");
+        panic!("the server exited before it was ready: {status}");
       }
       assert!(
         Instant::now() < deadline,
-        "the server logged no server_ready within {SERVER_TIMEOUT:?}: {text}"
+        "the server logged no server_ready within {SERVER_TIMEOUT:?}"
       );
       thread::sleep(Duration::from_millis(50));
     }

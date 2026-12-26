@@ -57,7 +57,8 @@ paths = [
 rust = "binary_id(charliebot-server::page_cold_read_rounds)"
 
 # The switch's ready-actions check runs scripts/switch/ready-actions.sh, its chat page check, the usage capture and
-# the voice fixture against a real server, so a change to those files selects it.
+# the voice fixture against a real server, so a change to those files selects it. The voice action and the voice
+# offer read the served page's VOICE_BACKENDS menu, which the voice page head template prints.
 [[entry]]
 paths = [
   "rust/crates/app/server/tests/switch_actions.rs",
@@ -67,6 +68,7 @@ paths = [
   "scripts/switch/fixtures/**",
   "scripts/live-shot.mjs",
   "dev/window-sizes.json",
+  "web/features/voice/templates/voice/page_head.html",
 ]
 rust = "binary_id(charliebot-server::switch_actions)"
 

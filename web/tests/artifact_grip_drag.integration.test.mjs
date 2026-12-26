@@ -110,6 +110,7 @@ function pageHtml() {
 <script>${iconTableScript()}</script>
 <script src="/static/js/icons.js"></script>
 ${scripts.map((p) => `<script src="/static/js/${p}"></script>`).join('\n')}
+<script src="/features/artifacts/static/artifact-link-family.js"></script>
 <script src="/features/artifacts/static/artifact-cards.js"></script>
 <script>${PROBE_JS}</script>
 </body></html>`;

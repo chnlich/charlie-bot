@@ -14,6 +14,8 @@
 //
 // The stylesheet that paints the card travels with the module for the same reason: only a message that names an
 // artifact page draws one. The Plans panel draws from the same sheet, so its loader calls this one first.
+(globalThis.fileLinkFamilyScripts ||= []).push('/static/features/artifacts/artifact-link-family.js');
+
 globalThis.loadArtifactStyles = function() {
   return loadPageStyles('artifacts', ['/static/features/artifacts/artifacts.css'])
     // A stylesheet that fails leaves the card readable and the module worth loading.

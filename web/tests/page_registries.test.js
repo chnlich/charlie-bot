@@ -328,6 +328,7 @@ test('the artifacts package registers its cards and its file link family', () =>
     Chat: {registerMessagePostProcessor: (processor) => processors.push(processor)},
   };
   createVmContext(context, ['chat/namespace.js', 'chat/file-links.js']);
+  vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-link-family.js'), context, {filename: 'artifact-link-family.js'});
   vm.runInContext(readPackageStatic('features', 'artifacts', 'artifact-cards.js'), context, {filename: 'artifact-cards.js'});
   const family = {name: 'artifact-pages', textSource: 'x', answersFor: () => false, recognizes: () => false};
 

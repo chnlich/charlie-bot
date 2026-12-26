@@ -9,7 +9,8 @@
 //! A page marks its own body `no-store`, because a page must never come out of a cache: it names the static asset
 //! version it was built against, and an older body runs an older script. The layer replaces that marker with
 //! `no-cache` and the body's tag, so every navigation still reaches the server — a back/forward-cache restore reloads
-//! from the page prologue — and a body the browser already holds unchanged costs a `304` instead of a transfer.
+//! from the page prologue — and a body the browser already holds unchanged costs a `304` instead of a transfer. A HEAD
+//! of a page takes the same `no-cache` and no tag, which only a built body has.
 //!
 //! A handler that answers its own `ETag` has named the body's version, so the layer keeps that tag and skips the hash.
 //! The tag makes the same promise either way: two bodies share it only when they are the same body.
@@ -35,9 +36,14 @@ const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// The middleware as an axum layer.
 pub async fn layer(request: Request, next: Next) -> Response {
   let get = request.method() == Method::GET;
+  let head = request.method() == Method::HEAD;
   let api = request.uri().path().starts_with("/api/");
   let if_none_match = header_text(request.headers(), &header::IF_NONE_MATCH);
-  let response = next.run(request).await;
+  let mut response = next.run(request).await;
+  if head && response.status() == StatusCode::OK && is_page(response.headers()) {
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    return response;
+  }
   let taggable = (api && is_json(response.headers())) || is_page(response.headers());
   if !get || response.status() != StatusCode::OK || !taggable {
     return response;
@@ -299,6 +305,9 @@ mod tests {
     );
     let tag = headers[header::ETAG].to_str().unwrap().to_string();
     assert_eq!(tag, entity_tag(&body));
+    let head = HttpRequest::builder().method(Method::HEAD).uri("/no-store-page");
+    let head = app.clone().oneshot(head.body(Body::empty()).unwrap()).await.expect("answers");
+    assert_eq!(head.headers()[header::CACHE_CONTROL], "no-cache");
 
     let (status, headers, body) = get_with(&app, "/no-store-page", Some(&tag)).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);

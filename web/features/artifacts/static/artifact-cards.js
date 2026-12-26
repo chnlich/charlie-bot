@@ -21,7 +21,6 @@
 // while the user has the card expanded. Both the fetch cache and the number of
 // simultaneously expanded frames are bounded.
 // ---------------------------------------------------------------------------
-var HTML_ARTIFACT_LINK_RE = /(^|\/)artifacts\/[^/]+\.html$/;
 var HTML_ARTIFACT_CACHE_MAX = 8;
 var MAX_EXPANDED_ARTIFACTS = 3;
 var htmlArtifactFetchCache = new Map();
@@ -854,17 +853,6 @@ function installHtmlArtifactListener() {
 }
 installHtmlArtifactListener();
 
-// Artifact pages are a family of file links. A served artifacts/*.html link is answered by the
-// fetch that builds its card. Every artifact-page link keeps its /artifacts/<file> tail however
-// its prefix was composed. A same-host URL carrying an /artifacts/ segment that the file-server
-// prefix does not resolve is probed all the same. Same-host application routes (/diff,
-// /perfetto) carry no such segment.
-Chat.registerFileLinkFamily({
-  name: 'artifact-pages',
-  textSource: 'https?:\\/\\/[^\\s]+?\\/artifacts\\/' + Chat.FILE_LINK_TAIL_SOURCE,
-  answersFor: function(pathname) { return HTML_ARTIFACT_LINK_RE.test(pathname); },
-  recognizes: function(url) { return (url.pathname || '').indexOf('/artifacts/') !== -1; },
-});
 Chat.registerMessagePostProcessor(embedLinkedHtmlArtifacts);
 
 const GLOBALS = {

@@ -14,8 +14,10 @@
 #
 # Target, each pass: the newest commit on origin/main, newer than the live release and not excluded, whose check
 # runs pass the rule scripts/release.sh applies, read without its waits (release_checks below). A commit with red
-# or unfinished checks is passed over, never a stop. Some commit of type fix, feat or perf between the live release
-# and the target must change a file a release ships: rust/ (the CI build), scripts/systemd/ (the units
+# or unfinished checks is passed over, never a stop. Some commit between the live release and the target must bring a
+# change somebody can notice: it changes a file a release ships, whatever its title. A refactor, style, test, chore,
+# ci, build or docs title without the breaking mark `!` counts only for a change of text under prompts/, skills/ or
+# the markdown of SERVED_PROMPT_DIRS. A release ships rust/ (the CI build), scripts/systemd/ (the units
 # scripts/release.sh installs), the SERVED_TREES and SERVED_PROMPT_DIRS markdown that scripts/release.sh lists,
 # and the EMBEDDED files below that no served tree covers — every file the release build embeds from outside
 # rust/, which the release_follow script test keeps this list complete against.
@@ -211,9 +213,12 @@ read -ra PROMPT_DIRS <<< "$(served_list SERVED_PROMPT_DIRS)"
 # include_str!/include_bytes! calls and build.rs reads. The release_follow script test
 # every_embedded_file_is_shipped keeps this list complete.
 EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_kinds.txt dev/window-sizes.json)
-SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_DIRS[@]/#/:(glob)}" "${EMBEDDED[@]}")
-SHIPPED=("${SHIPPED[@]/%dev\/improve/dev\/improve/**/*.md}")
-SHIPPED=("${SHIPPED[@]/%dev\/cron/dev\/cron/**/*.md}")
+PROMPT_MD=("${PROMPT_DIRS[@]/#/:(glob)}")
+PROMPT_MD=("${PROMPT_MD[@]/%//**/*.md}")
+SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_MD[@]}" "${EMBEDDED[@]}")
+# The text that agents read: all that a commit of a QUIET_TITLE can change for somebody to notice.
+AGENT_TEXT=(prompts/ skills/ "${PROMPT_MD[@]}")
+QUIET_TITLE='^(refactor|style|test|chore|ci|build|docs)(\([^)]*\))?:'
 
 FOLLOW_LOG=""
 if [ "$DRY_RUN" = 0 ]; then
@@ -356,6 +361,7 @@ select_target() {
   TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
   ROLLBACK=""
   local live green sha commits changes paths subject commit messages excluded
+  local -a noticed
   local -A EXCLUDED=()
   if [ "$DRY_RUN" = 0 ]; then
     git -C "$RUNTIME" fetch --quiet origin || { read_failed "git fetch origin"; return; }
@@ -379,7 +385,7 @@ select_target() {
     done <<< "$excluded"
     EXCLUDED[$EXCLUDE_SHA]=1
   fi
-  WHY="no commit newer than $live passes the release checks and ships a fix, feat or perf change"
+  WHY="no commit newer than $live passes the release checks and ships a change somebody can notice"
   while read -r sha; do
     [ -n "$sha" ] && [ -z "${EXCLUDED[$sha]:-}" ] || continue
     grep -qx "$sha" <<< "$green" || continue
@@ -391,8 +397,9 @@ select_target() {
     esac
     changes=$(git -C "$RUNTIME" log --format='%H%x09%s' "$live..$sha") || { read_failed "git log"; return; }
     while IFS=$'\t' read -r commit subject; do
-      [[ $subject =~ ^(fix|feat|perf)(\(|:|!) ]] || continue
-      paths=$(git -C "$RUNTIME" diff --name-only --no-renames "$commit^" "$commit" -- "${SHIPPED[@]}") \
+      noticed=("${SHIPPED[@]}")
+      [[ ! $subject =~ $QUIET_TITLE ]] || noticed=("${AGENT_TEXT[@]}")
+      paths=$(git -C "$RUNTIME" diff --name-only --no-renames "$commit^" "$commit" -- "${noticed[@]}") \
         || { read_failed "git diff $commit"; return; }
       [ -n "$paths" ] || continue
       # The whole body, not git's trailers: a squash merge puts more paragraphs after the step.
@@ -407,7 +414,7 @@ select_target() {
       TARGET=$sha
       return
     done <<< "$changes"
-    WHY="newest passing $sha brings no fix, feat or perf change a release ships"
+    WHY="newest passing $sha brings no change somebody can notice"
     return
   done <<< "$commits"
 }

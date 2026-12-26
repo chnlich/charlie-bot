@@ -32,6 +32,7 @@ const BREADCRUMB_REASON = 'the › between a comment heading and its question: t
 const REACTION_REASON = 'a chat platform\'s reaction emoji or its test fixture: the platform\'s own reaction';
 const TEST_DATA_REASON = 'test data for text escaping: the character under test, not an icon';
 const PROSE_REASON = 'an ellipsis or arrow inside a sentence or a label: text, not an icon';
+const HEADING_FIXTURE_REASON = 'page heading test data: an SVG title the heading code must skip, not an icon';
 const SENTENCE_END_REASON = 'an ellipsis the talk\'s sentence-end rule matches in a transcript: text, not an icon';
 const TELEGRAM_ALERT_REASON = 'a cron load-failure alert sent to Telegram: notification text, not drawn as an icon';
 
@@ -296,6 +297,13 @@ const EXCEPTIONS = [
     ['" back\\\\ nl\\newline\\r tab\\t del\\u{7f} \\u{e9} \\u{2014} \\u{1f600}"', TEST_DATA_REASON],
     ['on!("raw \\u{e9} \\u{2014} \\u{1f600} \\u{1} \\u{b} del\\u{7f}"), &STARL', TEST_DATA_REASON],
     ['"\\"raw \\u{e9} \\u{2014} \\u{1f600} \\\\u0001 \\\\u000b del\\u{7f}\\""', TEST_DATA_REASON],
+  ]),
+  ...byFile('rust/crates/infra/html/src/heading.rs', [
+    ['heading_text("<svg><title>Flow</title></svg>', HEADING_FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/infra/html/src/page_assembly.rs', [
+    ['let page = page("<svg><title>Flow</title></svg>', HEADING_FIXTURE_REASON],
+    ['assert!(page.contains("<svg><title>Flow</title></svg>")', HEADING_FIXTURE_REASON],
   ]),
   ...byFile('rust/crates/infra/html/src/entities.rs', [
     ['0x85 => "\\u{2026}".to_owned(),', TEST_DATA_REASON],

@@ -196,7 +196,7 @@ test('a Workspace row shows its nested child count after the chevron, before the
   const row = rowHtml(nav.innerHTML, 'r1');
   assert.match(row, /<span[^>]*data-tree-child-count="r1"[^>]*>2<\/span>/);
   assert.match(row, /title="2 active child sessions"/);
-  assert.match(row, /class="text-\[10px\] leading-none text-slate-400 tabular-nums flex-shrink-0"/);
+  assert.match(row, /class="text-\[10px\] leading-none text-slate-400 tabular-nums flex-shrink-0 cursor-pointer"/);
   const chevronAt = row.indexOf('data-tree-toggle="r1"');
   const countAt = row.indexOf('data-tree-child-count="r1"');
   const indicatorsAt = row.indexOf('id="spinner-r1"');

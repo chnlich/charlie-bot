@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use charliebot_core::config::ServerConfig;
+use charliebot_core::config::{CharlieBotConfig, ServerConfig};
 use charliebot_core::git::{GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths::VIRTUAL_ENV_ENV;
@@ -28,6 +28,15 @@ const ACTIVATION_VARIABLES: [&str; 2] = [VIRTUAL_ENV_ENV, "UV_RUN_RECURSION_DEPT
 /// non-agent children keep both.
 const GITHUB_ENVIRONMENT_VARIABLES: [&str; 3] =
   ["GH_TOKEN", "GITHUB_TOKEN", gh_wrapper::TOKEN_COMMAND_VAR];
+
+/// Set git's discovery ceiling in an agent's environment to the profile home, so git run in a directory under the home
+/// finds no repository above the home.
+pub fn confine_git_to_home(env: &mut Env, cfg: &CharlieBotConfig) {
+  env.insert(
+    "GIT_CEILING_DIRECTORIES".to_string(),
+    cfg.charliebot_home.to_string_lossy().into_owned(),
+  );
+}
 
 /// Rewrite a supplied server environment with the agent `gh` wrapper, the agent `ssh` guard and the running server's
 /// directory first on agent PATH, in that order.

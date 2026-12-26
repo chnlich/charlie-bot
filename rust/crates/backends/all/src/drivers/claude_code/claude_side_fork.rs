@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, bail};
+use charliebot_agents::agent_environment;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types::IS_ERROR;
@@ -57,9 +58,11 @@ impl SideFork for ClaudeSideFork {
     };
     // The variables a manager turn's environment carries that the launch builder does not add.
     let mut base_env = request.base_env.clone();
-    let home = request.cfg.charliebot_home.to_string_lossy().into_owned();
-    base_env.insert("GIT_CEILING_DIRECTORIES".to_string(), home.clone());
-    base_env.insert(CHARLIEBOT_HOME_ENV.to_string(), home);
+    agent_environment::confine_git_to_home(&mut base_env, request.cfg);
+    base_env.insert(
+      CHARLIEBOT_HOME_ENV.to_string(),
+      request.cfg.charliebot_home.to_string_lossy().into_owned(),
+    );
     let (mut argv, mut env) = claude_idle_run::build_idle_process(
       request.registry,
       request.cfg,

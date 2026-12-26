@@ -770,10 +770,7 @@ pub(crate) fn idle_base_env(
   cfg: &CharlieBotConfig,
 ) -> anyhow::Result<Env> {
   let mut base_env = agent_environment::spawn_base_environment(features)?.values;
-  base_env.insert(
-    "GIT_CEILING_DIRECTORIES".to_string(),
-    cfg.charliebot_home.to_string_lossy().into_owned(),
-  );
+  agent_environment::confine_git_to_home(&mut base_env, cfg);
   Ok(base_env)
 }
 

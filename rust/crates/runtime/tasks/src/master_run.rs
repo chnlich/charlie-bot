@@ -310,10 +310,8 @@ fn build_extra_flags(
 }
 
 fn build_master_env(item: &WorkItem) -> Env {
-  let mut env = Env::from([(
-    "GIT_CEILING_DIRECTORIES".to_string(),
-    item.cfg.charliebot_home.to_string_lossy().into_owned(),
-  )]);
+  let mut env = Env::new();
+  agent_environment::confine_git_to_home(&mut env, &item.cfg);
   if let Some(extra) = &item.extra_env {
     env.extend(extra.iter().map(|(key, value)| (key.clone(), value.clone())));
   }

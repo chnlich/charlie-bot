@@ -62,6 +62,13 @@ function sessionRowFullName(sessionId) {
   return nameEl.title;
 }
 
+// The task profile the row's Settings button carries (groups.js). Only a
+// manager stores a status, so only its archive asks the status read.
+function sessionRowProfile(sessionId) {
+  return document.getElementById('session-' + sessionId)
+    ?.querySelector('[data-profile]')?.dataset.profile || '';
+}
+
 // Every archive control calls this: the row's Archive button (groups.js) and the touch row
 // menu's Archive item (session-menus.js). It opens the confirmation, and only the
 // confirmation's Archive answer sends the POST. Enter answers the confirmation too.
@@ -73,7 +80,107 @@ function archiveSession(id) {
     confirmClass: 'bg-blue-600 hover:bg-blue-500',
     confirmOnEnter: true,
     onConfirm: () => sendArchive(id),
+    check: sessionRowProfile(id) === 'manager' ? archiveUnfinishedCheck(id) : null,
   });
+}
+
+// The archive confirmation's unfinished-items check: the status read the
+// Status view uses. The dialog opens at once with the read pending; Archive
+// and Enter wait for its answer, a failed or over-time read frees them, and
+// Cancel and Escape work the whole time.
+function archiveUnfinishedCheck(id) {
+  return {
+    pendingText: 'Checking for unfinished items...',
+    failureText: 'Could not read the unfinished items.',
+    timeoutMs: 3000,
+    load: () => archiveUnfinishedHtml(id),
+  };
+}
+
+async function archiveUnfinishedHtml(sessionId) {
+  const response = await fetch('/api/internal/web/status?session_id=' + encodeURIComponent(sessionId));
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return unfinishedItemsHtml(await response.json(), sessionId);
+}
+
+// Whether the Status view's done box for one stored item reads checked: the
+// server marked it answered, or a done click of this page still holds it. The
+// Status panel module exports the rule once it has loaded; before that only
+// the server's answered mark counts.
+function statusDoneChecked(sessionId, itemId, answered) {
+  const checked = globalThis.Chat?.statusItemChecked;
+  return checked ? checked(sessionId, itemId, answered) : answered === true;
+}
+
+// The names the list gives a descendant's items: the status read's rows
+// first, then the sidebar row's title, then the short id.
+function subtreeNameLookup(body) {
+  const names = new Map();
+  for (const row of [...(body.descendants || []), ...(body.children || [])]) {
+    if (row.session_id && row.name && !names.has(row.session_id)) names.set(row.session_id, row.name);
+  }
+  return (sessionId) => names.get(sessionId)
+    || document.getElementById('session-' + sessionId)?.querySelector('.session-name')?.title
+    || sessionId.slice(0, 8);
+}
+
+function unfinishedGroupHtml(label, items, headingClass) {
+  let html = `<h3 class="mb-1 mt-2.5 text-xs font-semibold ${headingClass}">${label} (${items.length})</h3>`
+    + '<ul class="list-disc space-y-1 pl-4 text-slate-200">';
+  for (const item of items) {
+    const owner = item.owner
+      ? ` <span class="text-slate-400">· child session: ${escapeHtml(item.owner)}</span>` : '';
+    html += `<li>${escapeHtml(item.text ?? '')}${owner}</li>`;
+  }
+  return html + '</ul>';
+}
+
+// The archive list's HTML for one status read: the unanswered waiting items,
+// then the open Remaining milestones, of the session and of the open
+// descendants this archive also closes. An item a descendant holds names that
+// session. '' when nothing is unfinished, so the dialog stays as it is.
+function unfinishedItemsHtml(body, sessionId) {
+  const derivedByHolder = new Map();
+  for (const item of body.derived_waiting || []) {
+    if (!item.session_id) continue;
+    const held = derivedByHolder.get(item.session_id) || [];
+    held.push(item);
+    derivedByHolder.set(item.session_id, held);
+  }
+  const nameOf = subtreeNameLookup(body);
+  const waiting = [];
+  const remaining = [];
+  const own = body.web_status;
+  if (own) {
+    for (const item of own.waiting || []) {
+      if (!statusDoneChecked(sessionId, item.item_id, item.answered)) waiting.push({text: item.text});
+    }
+    for (const text of own.remaining || []) remaining.push({text});
+  }
+  for (const item of derivedByHolder.get(sessionId) || []) waiting.push({text: item.text});
+  const covered = new Set();
+  for (const child of body.descendants || []) {
+    covered.add(child.session_id);
+    const owner = child.name || child.session_id.slice(0, 8);
+    for (const item of child.waiting || []) {
+      if (!statusDoneChecked(child.session_id, item.item_id, item.answered)) {
+        waiting.push({text: item.text, owner});
+      }
+    }
+    for (const item of derivedByHolder.get(child.session_id) || []) waiting.push({text: item.text, owner});
+    for (const text of child.remaining || []) remaining.push({text, owner});
+  }
+  // A derived item can be held by an open descendant that stores no status of
+  // its own; the read lists it and the archive closes its holder all the same.
+  for (const [holder, items] of derivedByHolder) {
+    if (holder === sessionId || covered.has(holder)) continue;
+    for (const item of items) waiting.push({text: item.text, owner: nameOf(holder)});
+  }
+  if (!waiting.length && !remaining.length) return '';
+  let html = '';
+  if (waiting.length) html += unfinishedGroupHtml('Waiting on you', waiting, 'text-amber-200');
+  if (remaining.length) html += unfinishedGroupHtml('Remaining', remaining, 'text-slate-300');
+  return html;
 }
 
 async function sendArchive(id) {
@@ -128,6 +235,9 @@ async function unarchiveSession(id) {
 // close it and run nothing. Enter runs the confirm only where confirmOnEnter is set. The detail caps its own height
 // and scrolls. A session's name can run past a thousand characters, and the dialog would otherwise stand taller than
 // the window, taking its heading and both buttons off screen.
+// A caller that passes check gets the box under the detail: it says the check runs until the read answers, then
+// takes the caller's list HTML or the failure line, and the confirm button and Enter wait for that answer. '' from
+// the load leaves no list, and the dialog looks as it does without a check.
 const CONFIRM_OVERLAY_ID = 'confirm-overlay';
 let confirmDialogKeyHandler = null;
 
@@ -139,8 +249,40 @@ function closeConfirmDialog() {
   }
 }
 
+// The confirmation's pre-check. The first settle wins: an answer that arrives after the dialog closed, or after it
+// reopened for another action, changes nothing.
+function runConfirmCheck(overlay, check, release) {
+  const box = overlay.querySelector('#confirm-check');
+  const dialog = overlay.querySelector('#confirm-dialog');
+  const okBtn = overlay.querySelector('#confirm-ok-btn');
+  okBtn.disabled = true;
+  box.innerHTML = `<p class="text-slate-400">${escapeHtml(check.pendingText)}</p>`;
+  let settled = false;
+  let timer = null;
+  const settle = (html) => {
+    clearTimeout(timer);
+    if (settled || document.getElementById(CONFIRM_OVERLAY_ID) !== overlay) return;
+    settled = true;
+    okBtn.disabled = false;
+    release();
+    if (html === null) {
+      box.innerHTML = `<p class="text-slate-400">${escapeHtml(check.failureText)}</p>`;
+    } else if (html) {
+      box.innerHTML = html;
+      dialog.classList.add('confirm-dialog-wide');
+    } else {
+      box.remove();
+    }
+  };
+  timer = setTimeout(() => settle(null), check.timeoutMs);
+  Promise.resolve().then(check.load).then(
+    (html) => settle(typeof html === 'string' ? html : null),
+    () => settle(null),
+  );
+}
+
 function openConfirmDialog({iconKey = '', iconClass = '', heading, detail, confirmLabel, confirmClass,
-    confirmOnEnter = false, onConfirm}) {
+    confirmOnEnter = false, onConfirm, check = null}) {
   closeConfirmDialog();
 
   const overlay = document.createElement('div');
@@ -149,20 +291,24 @@ function openConfirmDialog({iconKey = '', iconClass = '', heading, detail, confi
   const icon = iconKey ? cbIcon(iconKey, 32, `${iconClass} mx-auto mb-3`) : '';
   // The buttons carry the sheet's dialog-action-btn class, which gives a phone's box 44 px
   // (sidebar-interactions.css).
-  const okClass = `dialog-action-btn px-3 py-1.5 text-xs rounded-lg ${confirmClass} text-white transition-colors`;
+  const okClass = `dialog-action-btn px-3 py-1.5 text-xs rounded-lg ${confirmClass} text-white transition-colors`
+    + ' disabled:opacity-50 disabled:cursor-not-allowed';
   overlay.innerHTML = `
-    <div class="${MODAL_DIALOG_CLASS} text-center"
+    <div id="confirm-dialog" class="${MODAL_DIALOG_CLASS} text-center"
          onclick="event.stopPropagation()">
       ${icon}
       <p class="text-sm font-semibold text-slate-200 mb-1">${escapeHtml(heading)}</p>
       <p class="text-xs text-slate-400 mb-4 break-words max-h-[70vh] overflow-y-auto">${escapeHtml(detail)}</p>
+      ${check ? '<div id="confirm-check" class="mb-4 max-h-[50vh] overflow-y-auto text-left text-xs"></div>' : ''}
       <div class="flex gap-2 justify-center">
         <button id="confirm-cancel-btn" class="dialog-action-btn px-3 py-1.5 text-xs rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-300 transition-colors">Cancel</button>
         <button id="confirm-ok-btn" class="${okClass}">${escapeHtml(confirmLabel)}</button>
       </div>
     </div>`;
 
+  let confirmReady = !check;
   const confirm = () => {
+    if (!confirmReady) return;
     closeConfirmDialog();
     onConfirm();
   };
@@ -182,6 +328,7 @@ function openConfirmDialog({iconKey = '', iconClass = '', heading, detail, confi
   document.addEventListener('keydown', confirmDialogKeyHandler);
 
   document.body.appendChild(overlay);
+  if (check) runConfirmCheck(overlay, check, () => { confirmReady = true; });
 }
 
 function confirmDeletePermanently(sessionId) {

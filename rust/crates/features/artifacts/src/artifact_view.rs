@@ -294,6 +294,7 @@ fn inject_artifact_ui(
     "copy-control",
     "artifact-comments",
     "artifact-comments-blocks",
+    "artifact-linked-section",
     "artifact-comments-tray",
     "artifact-comments-install",
   ] {

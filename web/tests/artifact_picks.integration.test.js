@@ -192,8 +192,10 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
   });
 }
 
-// Opens `url` and waits until the expression `ready` is true in the page.
-async function openPage(cdp, url, viewport, ready) {
+// Opens `url` and waits until the expression `ready` is true in the page. With `inBackground` the page loads in a tab
+// behind another one, as a link opened in a new background tab does: `load` fires, and the page gets no animation frame
+// until the tab is shown. The tab is shown once `load` has fired.
+async function openPage(cdp, url, viewport, ready, inBackground) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -205,8 +207,14 @@ async function openPage(cdp, url, viewport, ready) {
       {width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.scale || 1, mobile: false});
     if (viewport.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 1});
   }
+  if (inBackground) await cdp.send('Target.createTarget', {url: 'about:blank'});
   await page.send('Page.navigate', {url});
   await until(() => page.evaluate(ready), 'the tray');
+  if (inBackground) {
+    await until(() => page.evaluate('document.readyState === "complete"'), 'the load event');
+    assert.equal(await page.evaluate('document.visibilityState'), 'hidden', 'the page loaded behind the other tab');
+    await page.send('Page.bringToFront');
+  }
   return page;
 }
 
@@ -229,7 +237,8 @@ function inPanelFrame(page) {
 // another file, and the browser opens `url`: by default the plan page opened from the viewing session. `inFrame` gives
 // the check the plan page inside the plan panel. A viewport, when given, is set before the page loads. `pagePath`
 // moves the address the page is served at, and `sessionDetail` the body each session fetch is answered with.
-// `postControl` answers the message posts as `serve` describes. The check gets the browser's CDP client third, for
+// `postControl` answers the message posts as `serve` describes, and `inBackground` opens the page as `openPage`
+// describes. The check gets the browser's CDP client third, for
 // the tests that close the page's tab.
 async function withPlanPage(check, {
   viewport,
@@ -243,6 +252,7 @@ async function withPlanPage(check, {
   postControl,
   stored,
   holdAnswers,
+  inBackground = false,
 } = {}) {
   const sent = [];
   const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl, stored,
@@ -253,7 +263,7 @@ async function withPlanPage(check, {
     // The desktop input profile: the page reads a hovering pointer, as a desktop window does at every width here.
     const {INPUT_BROWSER_ARGS} = await import('../../dev/improve/ux-input-profile.mjs');
     chrome = await launchChrome(profileDir, null, INPUT_BROWSER_ARGS);
-    const page = await openPage(chrome.cdp, `${base}${url}`, viewport, ready);
+    const page = await openPage(chrome.cdp, `${base}${url}`, viewport, ready, inBackground);
     await check(inFrame ? inPanelFrame(page) : page, sent, chrome.cdp, chatStore);
   } finally {
     if (chrome) stopChrome(chrome);
@@ -293,18 +303,75 @@ test('the browser parser reads the shared fixture and offers a button per option
   });
 });
 
-test('a stamped link that names a section opens at it and answers to the stamped session', async () => {
-  const url = vm.runInNewContext(`${readStatic('artifact-link.js')}\nstampViewingSessionFragment(href, session)`,
-    {href: `${PAGE_PATH}#fork-2`, session: VIEWER, Intl});
-  await withPlanPage(async (page) => {
-    await sleep(FRAME_WAIT_MS);
+// The page address of a link to fork-2, as the app stamps it with the viewing session. fork-2 stands near the page's end,
+// so how high it can stand depends on the room that the bottom strip has taken from the page.
+const LINKED_SECTION_URL = vm.runInNewContext(
+  `${readStatic('artifact-link.js')}\nstampViewingSessionFragment(href, session)`,
+  {href: `${PAGE_PATH}#fork-2`, session: VIEWER, Intl});
+const PHONE = {width: 411, height: 830, touch: true};
+const SECTION_WAIT_MS = 5000;
+
+// Waits until the page has loaded, the bottom strip has its room and fork-2 stands in the upper half of the window. The
+// failure names the last place read.
+async function waitForLinkedSection(page) {
+  let at = null;
+  try {
+    await until(async () => {
+      at = await page.evaluate(`(() => {
+        const strip = document.querySelector('.__cbc-dock-bottom');
+        return {
+          top: document.getElementById('fork-2').getBoundingClientRect().top,
+          height: innerHeight,
+          laidOut: document.readyState === 'complete' && strip !== null &&
+            Math.abs(document.body.getBoundingClientRect().bottom - strip.getBoundingClientRect().top) < 1,
+        };
+      })()`);
+      return at.laidOut && at.top >= 0 && at.top < at.height / 2;
+    }, 'the linked section', SECTION_WAIT_MS);
+  } catch (error) {
     await saveProofScreenshot(page);
-    const at = await page.evaluate('(() => ({top: document.getElementById("fork-2").getBoundingClientRect().top,' +
-      ' height: innerHeight, session: window.__cbcResolveSessionId(location.hash)}))()');
-    assert.ok(at.top >= 0 && at.top < at.height / 2, `fork-2 stands at ${at.top} of ${at.height}`);
-    assert.equal(at.session, VIEWER);
-  }, {url, viewport: {width: 411, height: 830, touch: true}});
+    assert.fail(`${error.message}; last read: ${JSON.stringify(at)}`);
+  }
+  await saveProofScreenshot(page);
+}
+
+test('a stamped link that names a section opens at it and answers to the stamped session', async () => {
+  await withPlanPage(async (page) => {
+    await waitForLinkedSection(page);
+    assert.equal(await page.evaluate('window.__cbcResolveSessionId(location.hash)'), VIEWER);
+  }, {url: LINKED_SECTION_URL, viewport: PHONE});
 });
+
+test('a stamped link opened in a background tab stands at its section once the tab is shown', async () => {
+  await withPlanPage(waitForLinkedSection, {url: LINKED_SECTION_URL, viewport: PHONE, inBackground: true});
+});
+
+// A wheel turn is an input event; a scroll from find in page or a phone's status bar is only a scroll event.
+const SCROLLS_TO_TOP = {
+  'by the wheel': (page) => page.send('Input.dispatchMouseEvent',
+    {type: 'mouseWheel', x: 200, y: 200, deltaX: 0, deltaY: -10000}),
+  'with no input event': (page) => page.evaluate('document.body.scrollTop = 0'),
+};
+for (const [how, scrollToTop] of Object.entries(SCROLLS_TO_TOP)) {
+  test(`a reader who left the linked section ${how} stays there when the strip changes`, async () => {
+    const fork = forkFixture();
+    const held = [];
+    const stripHeight = 'document.querySelector(".__cbc-dock-bottom").getBoundingClientRect().height';
+    await withPlanPage(async (page) => {
+      await waitForLinkedSection(page);
+      await until(async () => (await page.evaluate(TRAY_LINE))?.[0] === LOOKUP_LINE[0], 'the lookup line');
+      await scrollToTop(page);
+      await until(() => page.evaluate('document.body.scrollTop === 0'), 'the top of the page');
+      const before = await page.evaluate(stripHeight);
+      held[0](200);
+      await until(async () => (await page.evaluate(stripHeight)) < before, 'the strip without its question line');
+      assert.equal(await page.evaluate('document.body.scrollTop'), 0);
+    }, {
+      url: LINKED_SECTION_URL, viewport: PHONE, holdAnswers: held,
+      stored: {[`Q${fork.n}`]: fork.options[0].text},
+    });
+  });
+}
 
 // The diff view opens every fold that holds a change and marks the changed leaves. A fold is an item's explainer, and
 // its derivation lines can read like option lines. The fixture is the annotator's own output (plan_diff::annotate) for

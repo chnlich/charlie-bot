@@ -7,7 +7,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       closePopover, setPopoverError, ENTRY_KIND, cleanText, contextFor, targetSessionSuffix, trayStatusOf,
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
-      pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers
+      pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
+      keepLinkedSection
     } = window.__cbcArtifactParts;
     // The questions with neither a pending pick nor an answer that landed.
     function unpickedRecords() {
@@ -427,6 +428,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (side) presentGutter();
       else presentList();
       setRailHeight(side);
+      keepLinkedSection();
       // The trigger keeps its block's place once the rail has moved the page's edge.
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
     }
@@ -440,6 +442,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         setGutterBottom();
         layoutGutter();
       }
+      keepLinkedSection();
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
     }
     // The bottom strip holds every pending entry in the tray's own list: it has no column for anchored cards.

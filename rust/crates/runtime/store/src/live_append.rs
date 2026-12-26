@@ -82,9 +82,11 @@ where
 /// [`Store::live_aggregator_epoch`] gave before the append.
 ///
 /// With a live aggregator, the aggregator feeds the event. Without one, the caller does not wait for a cold build,
-/// which reads the whole live log: the event's own frames go to the session's subscribers, and a build starts in the
-/// background. The build reads the event from the log, so a subscriber can receive its message twice, and the page
-/// keeps the first one of each message id.
+/// which reads the whole live log: the event's own frames go to the session's subscribers. A build starts in the
+/// background only over a warm event cache. A build over a cold cache holds the cache lock for its whole log read, and
+/// the turn start's appends take that lock under the control lock; the next caller that primes the aggregator builds it.
+/// The build reads the event from the log, so a subscriber can receive its message twice, and the page keeps the first
+/// one of each message id.
 pub async fn announce_without_cold_build(
   store: &Arc<Store>,
   session_id: &str,
@@ -106,26 +108,10 @@ pub async fn announce_without_cold_build(
     event[event_types::EVENT_INDEX].as_u64().expect("the event is stamped with its index") as usize;
   let deltas = store.new_message_aggregator(0, true).feed_at_absolute(&event, index)?;
   store.broadcast_deltas(session_id, &event.to_value(), index, deltas).await?;
-  if store.live_aggregator(session_id).is_none() {
+  if store.live_aggregator(session_id).is_none() && store.holds_cached_history(session_id) {
     start_aggregator_build(store, session_id);
   }
   Ok(())
-}
-
-/// [`Store::prime_aggregator`] for a caller that does not wait for a cold build. It loads the session's live events
-/// into the event cache, which the caller's reads under the control lock need, and starts the build of a missing
-/// aggregator in the background; the build publishes every event appended while it runs. Returns
-/// [`Store::live_aggregator_epoch`] for [`announce_without_cold_build`]. A task that holds builds loads nothing.
-pub async fn prime_without_cold_build(
-  store: &Arc<Store>,
-  session_id: &str,
-) -> StoreResult<Option<u64>> {
-  let live_epoch = store.live_aggregator_epoch(session_id);
-  if live_epoch.is_none() && !aggregator_hold::builds_held() {
-    store.prime_event_cache(session_id).await?;
-    start_aggregator_build(store, session_id);
-  }
-  Ok(live_epoch)
 }
 
 /// Build the session's aggregator in the background, unless the running task holds builds. The build is not awaited.
@@ -358,6 +344,7 @@ mod tests {
       .await
       .unwrap();
 
+    store.load_chat_events_shared_sync("cold").unwrap();
     announce_without_cold_build(store, "cold", &event, None).await.unwrap();
     gated
       .reached

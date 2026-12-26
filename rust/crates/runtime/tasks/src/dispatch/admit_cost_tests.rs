@@ -15,7 +15,8 @@ fn request(request_id: &str) -> Value {
 }
 
 /// A receiver's archives can hold a gigabyte, so a send must not load the history to learn whether an earlier try
-/// stored its request. A new request and a retry of an archived one both load none, and the retry stores nothing.
+/// stored its request. A new request and a retry of an archived one both load none, and the retry stores nothing. A
+/// receiver with a cold event cache has its live log folded and never loaded.
 #[tokio::test]
 async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   let home = tempfile::tempdir().unwrap();
@@ -46,8 +47,12 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
     .unwrap()
     .expect("the history moves to an archive");
 
+  features.store.evict_recovery_history(&target);
   let before = features.store.history_work().event_history_views;
+  let reads = features.store.history_work().file_reads;
   let (sent, laps) = time_steps(send("new-request")).await;
+  // The send's append moved the log, so the node state folds again. A send does this before it takes the control lock.
+  features.store.warm_node_state(&target).unwrap();
   let parses = features.store.history_work().checkpoint_parses;
   assert_eq!(
     send("archived-request").await,
@@ -60,9 +65,14 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
     "no send loads the history"
   );
   assert_eq!(
+    features.store.history_work().file_reads,
+    reads,
+    "a send to a cold receiver loads no live log"
+  );
+  assert_eq!(
     features.store.history_work().checkpoint_parses,
     parses,
-    "the retry after the first send parses no checkpoint"
+    "a retry on a folded state parses no checkpoint"
   );
 
   let history = features.store.load_all_facts_view_sync(&target).unwrap();

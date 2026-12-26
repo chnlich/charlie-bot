@@ -6,7 +6,7 @@
 #           requires a 200 with a non-empty transcript. It leaves no entry in the user's recordings list.
 #   usage   opens /token-usage in headless Chrome through scripts/live-shot.mjs with LIVE_SHOT_FAIL_ON_PAGE_ERROR=1.
 #   chat    types a message in the composer of a check session's page in headless Chrome, sends it, and reads the
-#           assistant's answer from the page (scripts/switch/chat-check.mjs).
+#           session's web reply from the page's default view (scripts/switch/chat-check.mjs).
 #   cron    creates a temporary prompt task for the first UTC minute at least 15 seconds away, lets it fire, and
 #           requires its run to end success with an assistant message. The task, its prompt file and its session are
 #           removed afterwards. A refused fire answers without a run, so the check judges the run, not the HTTP status.
@@ -270,6 +270,17 @@ wait_run_success() {
   done
 }
 
+# wait_turn_end: waits, until END at the latest, for the session's newest run to end. It judges nothing: cleanup stops
+# a run that is still open, and a stopped turn marks its session unread.
+wait_turn_end() {
+  while [ "$(now_us)" -lt "$END" ]; do
+    read_newest_run || return 0
+    [ -n "$RUN_ID" ] || return 0
+    ! run_terminal "$RUN_STATE" || return 0
+    sleep 0.5
+  done
+}
+
 # cancel_runs END: stops each run of SESSION that has not ended, and returns once none is left or END passes.
 cancel_runs() {
   local end=$1 run_id state
@@ -485,9 +496,10 @@ action_usage() {
   log "the usage page rendered at ${width}x${height}: $(tail -n 1 "$ACT_WORK/out")"
 }
 
-# action_chat: type in the composer of a check session's page and read the assistant's answer from the page.
+# action_chat: type in the composer of a check session's page and read the session's web reply from the page.
 action_chat() {
-  local session rc timeout_s timed message="Reply with the single word HELLO. This checks the chat page."
+  local session rc timeout_s timed message="Post the single word HELLO as your web reply (charliebot web reply), then end your turn."\
+" This checks the chat page."
   END=$(( $(now_us) + ACTION_BOUND_S * 1000000 ))
   create_session "switch chat" || return 1
   session=$SESSION
@@ -505,12 +517,14 @@ action_chat() {
   if [ "$rc" != 0 ]; then
     timed=
     [ "$rc" = 124 ] && timed="; the bound passed, $(timeout_words)"
-    log "session=$session the chat page did not show the assistant's answer (exit $rc)$timed:" \
+    log "session=$session the chat page did not show the web reply (exit $rc)$timed:" \
       "$(tail -n 3 "$ACT_WORK/out" | tr '\n' ' ')"
     cleanup_session "$session"
     return 1
   fi
   log "session=$session $(tail -n 1 "$ACT_WORK/out")"
+  # The reply shows while the turn still runs.
+  wait_turn_end
   cleanup_session "$session"
   return 0
 }

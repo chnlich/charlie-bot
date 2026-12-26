@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 
-use charliebot_core::event_types::WEB_REPLY;
+use charliebot_core::event_types::{self, WEB_REPLY};
 use charliebot_core::reply::{OVER_BUDGET_FIELD, is_over_budget};
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
+use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Value, json};
 
 use crate::post_timing::PostTiming;
 use crate::reach::{self, DIGEST_FIELD};
 use crate::reply::{
-  file_link_scan_context, language_check_holds, record_reply_check, refuse_dead_links,
+  file_link_scan_context, language_check_holds, load_events, record_reply_check, refuse_dead_links,
   reply_sha256, require_manager_session, visible_reply_chars,
 };
 use crate::reply_bound::run_bounded;
@@ -100,7 +101,7 @@ async fn post_phases(
   timing: &mut PostTiming,
 ) -> Result<Value, WebReplyError> {
   let Caller { keep_language, request_id, run_id, for_digest } = caller;
-  require_manager_session(features, session_id).await?;
+  let meta = require_manager_session(features, session_id).await?;
   if str_methods::strip(text).is_empty() {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
   }
@@ -170,9 +171,7 @@ async fn post_phases(
       timing.replayed();
       Ok(web_reply_receipt(&existing))
     }
-    LockedOutcome::Posted => {
-      posted(features, session_id, chars, &findings, for_digest, timing).await
-    }
+    LockedOutcome::Posted => posted(features, &meta, chars, &findings, for_digest, timing).await,
     LockedOutcome::Unreadable => {
       let existing =
         reply_locked::unreadable_replay(features, session_id, text, request_id).await?;
@@ -182,17 +181,32 @@ async fn post_phases(
   }
 }
 
+/// Whether the reply answers the switch's chat check: the session has its status checks off and holds a message whose
+/// `request_id` is the check's prefix and this session's own id. Nobody is to read that reply.
+async fn answers_switch_chat_check(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+) -> anyhow::Result<bool> {
+  if meta.extra.get(event_types::STATUS_CHECKS) != Some(&json!(false)) {
+    return Ok(false);
+  }
+  let marker = format!("{}{}", event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX, meta.id);
+  let events = load_events(features, &meta.id).await?;
+  Ok(events.iter().any(|event| event.to_value()[event_types::REQUEST_ID] == marker.as_str()))
+}
+
 /// The receipt of a reply that the locked check appended: the session is marked unread unless the
-/// reply is stored for the digest, and the caller gets the count.
+/// reply is stored for the digest or answers the switch's chat check, and the caller gets the count.
 async fn posted(
   features: &FeatureContext,
-  session_id: &str,
+  meta: &SessionMetadata,
   chars: usize,
   findings: &[String],
   for_digest: bool,
   timing: &mut PostTiming,
 ) -> Result<Value, WebReplyError> {
-  if !for_digest {
+  let session_id = meta.id.as_str();
+  if !for_digest && !answers_switch_chat_check(features, meta).await? {
     features.store.mark_unread(session_id).await?;
     timing.lap("mark_unread");
   }

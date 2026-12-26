@@ -637,6 +637,9 @@ fn starts_with_slack_sender_label(line: &str) -> bool {
 /// The `request_id` prefix `scripts/switch-server.sh` puts, with the session's id, on the message of its probe turn.
 pub const SWITCH_PROBE_REQUEST_PREFIX: &str = "switch-server-probe:";
 
+/// The `request_id` prefix `scripts/switch/chat-check.mjs` puts, with the session's id, on the message it sends.
+pub const SWITCH_CHAT_CHECK_REQUEST_PREFIX: &str = "switch-chat-check:";
+
 /// The operator's own text for taste and memory extraction. The server's switch probe is not the operator's. A summon whose text after the backlog still has a Slack
 /// sender label line yields `None`: stored events with unindented backlogs can leave a colleague's lines there.
 pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {

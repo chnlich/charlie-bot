@@ -3,7 +3,7 @@
 #
 # scripts/switch/ready-actions.sh runs the actions side by side against the new server. Each does what a person does
 # and reads what that person sees: voice uploads a spoken sample and requires a transcript; the usage page opens in
-# headless Chrome; chat types in a session's composer and reads the assistant's answer from the page; a scheduled task
+# headless Chrome; chat types in a session's composer and reads the session's web reply from the page; a scheduled task
 # fires on the next minute and its run ends success with an assistant message; a trigger wakes an idle session and its
 # run ends success with an assistant message. The file retries each action once and names a failure with the server's
 # own words. It runs alone against a server and a home, so an action can be tried without a switch.

@@ -15,7 +15,7 @@ use super::world::{ACCESS_KEY, World, repo_switch, step_target_sha, write_behavi
 const NODE_PASSES: &str = r#"#!/usr/bin/env bash
 case "$*" in
   *live-shot.mjs*) echo "live-shot: /token-usage at 1920x955: the input profile passed" ;;
-  *chat-check.mjs*) echo "chat-check: the page shows the assistant answer: HELLO" ;;
+  *chat-check.mjs*) echo "chat-check: the page shows the web reply: HELLO" ;;
 esac
 exit 0
 "#;
@@ -33,7 +33,7 @@ case "$*" in
       *) echo "live-shot: capture passed" ;;
     esac
     ;;
-  *chat-check.mjs*) echo "chat-check: the page shows the assistant answer: HELLO" ;;
+  *chat-check.mjs*) echo "chat-check: the page shows the web reply: HELLO" ;;
 esac
 exit 0
 "#;
@@ -43,7 +43,7 @@ const NODE_FAILS_CHAT: &str = r#"#!/usr/bin/env bash
 case "$*" in
   *live-shot.mjs*) echo "live-shot: /token-usage at 1920x955: the input profile passed" ;;
   *chat-check.mjs*)
-    echo "chat-check: the page showed no assistant answer within 20000 ms" >&2
+    echo "chat-check: the page showed no web reply holding HELLO within 20000 ms" >&2
     exit 1
     ;;
 esac
@@ -307,11 +307,7 @@ fn test_a_chat_page_that_refuses_the_message_switches_back() {
 
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stdout.contains("action=chat verdict=fail"), "{}", run.describe());
-  assert!(
-    run.stdout.contains("the chat page did not show the assistant's answer"),
-    "{}",
-    run.describe()
-  );
+  assert!(run.stdout.contains("the chat page did not show the web reply"), "{}", run.describe());
   assert!(run.stdout.contains("switch back: the ready actions failed"), "{}", run.describe());
 }
 

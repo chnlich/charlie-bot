@@ -353,8 +353,8 @@ telegram:
 # logs and seven days of history unless release_logs is configured explicitly.
 # protected names the paths no class may select, and run_deadline_seconds
 # bounds one run. A reference_command, a shell command that prints a JSON array
-# of active records, keeps every candidate path that any string value in a
-# record names; a failing command or non-array output fails the whole sweep
+# of active records, keeps every task_worktrees and publish path that any string
+# value in a record names; a failing command or non-array output fails the whole sweep
 # before it removes anything.
 disk_sweep:
   run_deadline_seconds: 2400

@@ -13,7 +13,8 @@
 //! holder; its delete takes the lock without waiting. The two transcript classes also take a Devin CLI directory as a
 //! root (see `devin`): its units are conversations in one database, deleted by the CLI's own command, and a database
 //! they cannot read skips that root alone. The scratch classes also keep what the memo or a script of an open session
-//! names (see `session_files`).
+//! names (see `session_files`). `publish`
+//! never selects or removes the index page at its roots (see `publish`).
 
 mod age;
 mod apply;
@@ -31,6 +32,7 @@ pub(crate) mod observed;
 mod pkg_caches;
 mod priority;
 mod process_snapshot;
+mod publish;
 mod rebuildable;
 mod rebuildable_files;
 pub mod records;
@@ -49,7 +51,6 @@ mod transcripts;
 mod types;
 mod uv_lock;
 
-use std::fs::Metadata;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -68,7 +69,7 @@ use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use deadline::Deadline;
 use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
-use roots::{Vanished, children_of, expanded};
+use roots::{Child, Vanished, children_of, expanded};
 use session_files::SessionFiles;
 pub use session_files::SessionFilesReport;
 use types::ClassScan;
@@ -155,7 +156,15 @@ pub fn select(config: &DiskSweepConfig, inputs: Inputs, deadline: &Deadline) -> 
       expired = true;
       break;
     }
-    let scan = select_class(class, settings, &protected, &inputs, deadline, &records)?;
+    let scan = select_class(
+      class,
+      settings,
+      &protected,
+      &inputs,
+      deadline,
+      &records,
+      config.reference_command.as_deref(),
+    )?;
     // A candidate that a record names is kept, and the record is reported. A transcript unit is judged whole by its
     // class before this point, so its members are never split here.
     let mut candidates = Vec::new();
@@ -301,18 +310,29 @@ fn select_class(
   inputs: &Inputs,
   deadline: &Deadline,
   records: &GuardRecords,
+  reference_command: Option<&str>,
 ) -> Result<ClassScan> {
   match class {
-    ClassName::Tmp => {
-      children_candidates(class, settings, protected, inputs, deadline, |metadata| {
-        tmp::admits(metadata, inputs.uid)
+    ClassName::Tmp => children_candidates(class, settings, protected, inputs, deadline, |child| {
+      tmp::admits(&child.metadata, inputs.uid)
+    }),
+    ClassName::ScriptsDirs => {
+      children_candidates(class, settings, protected, inputs, deadline, |child| {
+        scripts_dirs::admits(&child.metadata)
       })
     }
-    ClassName::ScriptsDirs => {
-      children_candidates(class, settings, protected, inputs, deadline, scripts_dirs::admits)
-    }
     ClassName::ImproveEvidence => {
-      children_candidates(class, settings, protected, inputs, deadline, evidence::admits)
+      children_candidates(class, settings, protected, inputs, deadline, |child| {
+        evidence::admits(&child.metadata)
+      })
+    }
+    ClassName::Publish => {
+      let mut scan =
+        children_candidates(class, settings, protected, inputs, deadline, publish::admits)?;
+      if let Some(command) = reference_command {
+        publish::keep_externally_named(command, &mut scan)?;
+      }
+      Ok(scan)
     }
     ClassName::ScriptsRebuildable => rebuildable::select(settings, protected, inputs, deadline),
     ClassName::PkgCaches => pkg_caches::select(settings, protected, deadline),
@@ -337,9 +357,9 @@ fn children_candidates(
   protected: &[PathBuf],
   inputs: &Inputs,
   deadline: &Deadline,
-  admits: impl Fn(&Metadata) -> bool,
+  admits: impl Fn(&Child) -> bool,
 ) -> Result<ClassScan> {
-  let unchanged_hours = keys::unchanged_hours(class, settings)?;
+  let idle_hours = keys::idle_hours(class, settings)?;
   let mut candidates = Vec::new();
   for root in keys::roots(class, settings)? {
     let root = expanded(root);
@@ -351,15 +371,18 @@ fn children_candidates(
       if deadline.expired() {
         return Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: true });
       }
-      if !admits(&child.metadata) {
+      if !admits(&child) {
         continue;
       }
-      let own = guards::check_entry(&real_root, &child.path, protected, None)?;
+      let own = match class {
+        ClassName::Publish => publish::check_entry(&real_root, &child.path, protected, None)?,
+        _ => guards::check_entry(&real_root, &child.path, protected, None)?,
+      };
       let Some(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_ipc_entry()
-        || !age::unchanged_longer_than(inputs.now, unchanged_hours, scan.newest_nanos)
+        || !age::unchanged_longer_than(inputs.now, idle_hours, scan.newest_nanos)
       {
         continue;
       }

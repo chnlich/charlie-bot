@@ -26,6 +26,7 @@ use super::deadline::Deadline;
 use super::devin::{self, Owners};
 use super::priority::{self, Planned};
 use super::process_snapshot::ProcessSnapshot;
+use super::publish;
 use super::records::{PathOutcome, PathResult};
 use super::release_logs;
 use super::run_files;
@@ -207,8 +208,8 @@ fn remove_devin(
   devin::remove(&item.candidate.root, id, &removal, owners)
 }
 
-/// The entry check of a selected path, by the class that selected it: a `run_files` entry and a release log have their
-/// own guards, and every other entry the two-way protected check.
+/// The entry check of a selected path, by the class that selected it: a `run_files` entry, a release log and a `publish`
+/// entry have their own guards, and every other entry the two-way protected check.
 fn check_candidate(
   item: &Planned<'_>,
   ctx: &ApplyContext<'_>,
@@ -221,6 +222,7 @@ fn check_candidate(
     ClassName::ReleaseLogs => {
       release_logs::check_entry(root, path, ctx.protected, ctx.home, parents)
     }
+    ClassName::Publish => publish::check_entry(root, path, ctx.protected, parents),
     _ => guards::check_entry(root, path, ctx.protected, parents),
   }
 }

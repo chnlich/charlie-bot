@@ -346,6 +346,10 @@ fn test_a_key_a_class_reads_must_be_set_and_a_key_it_does_not_read_is_refused() 
     ),
     (json!({"run_files": {"roots": []}}), "run_files.roots is set, but the class does not read it"),
     (
+      json!({"publish": {"roots": [], "unchanged_hours": 24}}),
+      "publish.unchanged_hours is set, but the class does not read it",
+    ),
+    (
       json!({"closed_transcripts": {"roots": [], "unchanged_hours": 24}}),
       "closed_transcripts.unchanged_hours is set, but the class does not read it",
     ),
@@ -3123,4 +3127,100 @@ fn test_the_memo_and_scripts_of_an_open_recent_session_keep_the_scratch_entries_
   let report = selection.session_files.unwrap();
   assert_eq!(report.kept, 4);
   assert_eq!(report.unread.keys().collect::<Vec<_>>(), [&home.join("sessions/unreadable")]);
+}
+
+/// A `publish` section over `root`, with `extra` keys merged into the class entry.
+fn publish_section(root: &Path, extra: Value) -> DiskSweepConfig {
+  let mut class = json!({"roots": [root.to_str().unwrap()]});
+  class.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+  section(json!({ "publish": class }))
+}
+
+/// A publish root holding its index page, one stale page directory with a nested index page, one stale file, one fresh
+/// directory and one directory exactly at the 60-day line.
+fn publish_root(root: &Path) -> (PathBuf, PathBuf) {
+  let index = root.join("index.html");
+  fs::write(&index, b"index").unwrap();
+  set_mtime(&index, days_before_now(90));
+  let stale = root.join("stale-token");
+  fs::create_dir_all(&stale).unwrap();
+  fs::write(stale.join("page.html"), b"page").unwrap();
+  fs::write(stale.join("index.html"), b"nested").unwrap();
+  set_tree_mtime(&stale, days_before_now(61));
+  let stale_file = root.join("stale.html");
+  fs::write(&stale_file, b"old").unwrap();
+  set_mtime(&stale_file, days_before_now(61));
+  set_tree_mtime(&make_tree(&root.join("fresh-token")), days_before_now(1));
+  set_tree_mtime(&make_tree(&root.join("boundary-token")), days_before_now(60));
+  (stale, stale_file)
+}
+
+#[test]
+fn test_publish_selects_stale_entries_and_never_the_root_index_page() {
+  let (_base, root) = temp_root();
+  let (stale, stale_file) = publish_root(&root);
+  let socket = root.join("socket-token");
+  fs::create_dir_all(&socket).unwrap();
+  drop(UnixListener::bind(socket.join("sock")).unwrap());
+  set_tree_mtime(&socket, days_before_now(90));
+  let pipe = root.join("pipe");
+  make_fifo(&pipe);
+  set_mtime(&pipe, days_before_now(90));
+
+  let selections = select(&publish_section(&root, json!({})), fixed_inputs()).unwrap();
+  assert_eq!(selections[0].age, AgeLine::Unchanged { hours: 1440 });
+  assert_eq!(
+    candidate_paths(&selections, ClassName::Publish),
+    vec![stale.clone(), stale_file.clone()]
+  );
+
+  // A link named as the index page is refused like the file.
+  fs::remove_file(root.join("index.html")).unwrap();
+  symlink(&stale_file, root.join("index.html")).unwrap();
+  set_mtime(&root.join("index.html"), days_before_now(90));
+  let selections = select(&publish_section(&root, json!({})), fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Publish), vec![stale, stale_file]);
+
+  let selections = select(&publish_section(&root, json!({"days": 30})), fixed_inputs()).unwrap();
+  assert_eq!(selections[0].age, AgeLine::Unchanged { hours: 720 });
+  assert!(candidate_paths(&selections, ClassName::Publish).contains(&root.join("boundary-token")));
+}
+
+#[test]
+fn test_publish_keeps_a_referenced_entry_and_fails_on_a_protected_overlap() {
+  let (_base, root) = temp_root();
+  let (stale, stale_file) = publish_root(&root);
+  let mut config = publish_section(&root, json!({}));
+  config.reference_command = Some(format!("echo '[{{\"path\": \"{}\"}}]'", stale.display()));
+
+  let selections = select(&config, fixed_inputs()).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::Publish), vec![stale_file]);
+  assert_eq!(kept_rows(&selections, ClassName::Publish)[0].0, stale);
+
+  config.protected = Some(vec![stale.join("page.html")]);
+  let error = select(&config, fixed_inputs()).unwrap_err();
+  assert!(format!("{error:#}").contains("overlaps the protected path"), "{error:#}");
+}
+
+#[test]
+fn test_publish_apply_keeps_the_root_index_page_even_when_a_candidate_names_it() {
+  let (base, root) = temp_root();
+  let (stale, stale_file) = publish_root(&root);
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&publish_section(&root, json!({})), fixed_inputs()).unwrap();
+
+  let mut forged = selections.clone();
+  let named_index = Candidate { path: root.join("index.html"), ..forged[0].candidates[0].clone() };
+  forged[0].candidates.push(named_index);
+  let outcome = apply(&forged, &context(&[], &proc_root, &deadline));
+  assert!(outcome.stopped.unwrap().contains("index page"));
+  assert!(outcome.outcomes.iter().all(|outcome| outcome.result == PathResult::NotRun));
+  assert!(stale.is_dir() && stale_file.exists() && root.join("index.html").exists());
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+  assert_eq!(outcome.stopped, None);
+  assert!(!stale.exists() && !stale_file.exists());
+  assert!(root.join("index.html").exists() && root.join("fresh-token").is_dir());
 }

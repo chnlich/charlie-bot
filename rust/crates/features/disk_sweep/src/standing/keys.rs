@@ -43,7 +43,7 @@ impl Reads {
       ClassName::ReleaseLogs => Self { roots: true, unchanged_hours: true, release: true, ..none },
       ClassName::TaskWorktrees => none,
       ClassName::RunFiles => Self { days: true, ..none },
-      ClassName::ClosedTranscripts => Self { roots: true, days: true, ..none },
+      ClassName::ClosedTranscripts | ClassName::Publish => Self { roots: true, days: true, ..none },
       ClassName::Rebuildable => Self { roots: true, days: true, caches: true, ..none },
     }
   }
@@ -108,7 +108,7 @@ pub(super) fn unchanged_hours(class: ClassName, settings: &ClassConfig) -> Resul
 /// by `days`, its days in hours.
 pub(super) fn idle_hours(class: ClassName, settings: &ClassConfig) -> Result<u64> {
   match class {
-    ClassName::ClosedTranscripts | ClassName::Rebuildable => {
+    ClassName::ClosedTranscripts | ClassName::Rebuildable | ClassName::Publish => {
       let days = days(class, settings)?;
       days
         .checked_mul(24)

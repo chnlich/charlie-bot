@@ -17,9 +17,9 @@ pub const NAME: &str = "disk_sweep";
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskSweepConfig {
-  /// A shell command whose stdout is a JSON array of records. A candidate path that appears in any string value of
-  /// any record is kept. A non-zero exit or output that is not a JSON array fails the whole sweep before it removes
-  /// anything.
+  /// A shell command whose stdout is a JSON array of records. A `task_worktrees` or `publish` path that appears in any
+  /// string value of any record is kept. A non-zero exit or output that is not a JSON array fails the whole sweep
+  /// before it removes anything.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reference_command: Option<String>,
   /// The classes, keyed by class name. Only release_logs has an implicit entry.
@@ -110,6 +110,9 @@ pub enum ClassName {
   ClosedTranscripts,
   /// The rebuildable files of workspace repos, the uv cache and the headless Chrome cache, aged by their idle time.
   Rebuildable,
+  /// The entries of the public publish roots, aged by `days`. The index page at a root is never selected (see
+  /// `standing::publish`).
+  Publish,
 }
 
 impl ClassName {
@@ -127,6 +130,7 @@ impl ClassName {
       Self::RunFiles => "run_files",
       Self::ClosedTranscripts => "closed_transcripts",
       Self::Rebuildable => "rebuildable",
+      Self::Publish => "publish",
     }
   }
 
@@ -136,6 +140,7 @@ impl ClassName {
       Self::RunFiles => Some(30),
       Self::ClosedTranscripts => Some(14),
       Self::Rebuildable => Some(7),
+      Self::Publish => Some(60),
       _ => None,
     }
   }
@@ -160,10 +165,11 @@ pub struct ClassConfig {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub roots: Option<Vec<PathBuf>>,
   /// A child is selected once no entry in its tree has changed for longer than this many hours. Every class but
-  /// `pkg_caches`, `task_worktrees` and the three aged by `days` reads it; the aged classes have no `unchanged_hours`.
+  /// `pkg_caches`, `task_worktrees` and those aged by `days` reads it; the aged classes have no `unchanged_hours`.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub unchanged_hours: Option<u64>,
-  /// The age in days: `run_files` counts it from the close, `closed_transcripts` and `rebuildable` from the last change.
+  /// The age in days: `run_files` counts it from the close, `closed_transcripts`, `rebuildable` and
+  /// `publish` from the last change.
   /// Unset, the class's default applies (see [`ClassName::default_days`]).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub days: Option<u64>,

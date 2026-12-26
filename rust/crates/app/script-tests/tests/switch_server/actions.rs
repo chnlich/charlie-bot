@@ -12,7 +12,7 @@ use super::drain_line;
 use super::world::{ACCESS_KEY, World, repo_switch, step_target_sha, write_behavior};
 
 /// The node stub that passes both page actions: the usage capture and the chat page.
-const NODE_PASSES: &str = r#"#!/usr/bin/env bash
+pub(super) const NODE_PASSES: &str = r#"#!/usr/bin/env bash
 case "$*" in
   *live-shot.mjs*) echo "live-shot: /token-usage at 1920x955: the input profile passed" ;;
   *chat-check.mjs*) echo "chat-check: the page shows the web reply: HELLO" ;;
@@ -51,7 +51,7 @@ exit 0
 "#;
 
 /// The action bounds a test runs under: short enough to keep a failing action's retry inside the test's time.
-const BOUNDS: [(&str, &str); 6] = [
+pub(super) const BOUNDS: [(&str, &str); 6] = [
   ("CHARLIEBOT_SWITCH_VOICE_WAIT_S", "10"),
   ("CHARLIEBOT_SWITCH_USAGE_WAIT_S", "10"),
   ("CHARLIEBOT_SWITCH_CHAT_WAIT_S", "10"),
@@ -61,7 +61,7 @@ const BOUNDS: [(&str, &str); 6] = [
 ];
 
 /// The real actions file, which the switch runs instead of the world's stand-in.
-fn real_actions() -> String {
+pub(super) fn real_actions() -> String {
   harness::repo_root().join("scripts/switch/ready-actions.sh").display().to_string()
 }
 

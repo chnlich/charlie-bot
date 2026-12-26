@@ -67,17 +67,18 @@ const FAILED_CONTINUATION_STATUS_NOTICE: &str = concat!(
 );
 
 /// Whether this is a turn of the switch's own checks, the probe turn or the chat check's turn: the session has its
-/// status checks off, and the turn received a message whose `request_id` is that check's prefix and this session's own
-/// id. A session with status checks on is never a check, whatever `request_id` a caller sends it.
+/// status checks off, and the turn received a message whose `request_id` is that check's for this session. A session with status checks on is never a check, whatever `request_id` a caller sends it.
 fn switch_check_turn(input: &TurnInput) -> bool {
-  let markers =
-    [event_types::SWITCH_PROBE_REQUEST_PREFIX, event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX]
-      .map(|prefix| format!("{prefix}{}", input.session_id));
+  let prefixes =
+    [event_types::SWITCH_PROBE_REQUEST_PREFIX, event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX];
   !input.status_checks
-    && input
-      .turn
-      .iter()
-      .any(|event| markers.iter().any(|marker| event[event_types::REQUEST_ID] == marker.as_str()))
+    && input.turn.iter().any(|event| {
+      event[event_types::REQUEST_ID].as_str().is_some_and(|id| {
+        prefixes
+          .iter()
+          .any(|prefix| event_types::is_switch_check_request(id, prefix, &input.session_id))
+      })
+    })
 }
 
 /// Whether the web checks judge this turn: the turn exited cleanly or as a failed continuation, it left no close

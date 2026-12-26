@@ -28,6 +28,7 @@ use charliebot_store::run_records::{
 };
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::common::{USAGE, exact, exit_with, failed, metadata_read_failure};
 use crate::commands::helper_shared::read_json;
@@ -122,21 +123,36 @@ fn matches(path: &Path, event: &str, wanted: &BTreeMap<String, String>) -> anyho
   Ok(false)
 }
 
-/// `assistant-messages BODY`: how many assistant messages the bootstrap holds, the open draft included. A tool call is
-/// part of its turn's assistant message, so a tool call counts here too.
+/// `assistant-messages BODY [MARK]`: how many assistant messages the bootstrap holds, the open draft included. A tool
+/// call is part of its turn's assistant message, so a tool call counts here too. With MARK, only the messages after the
+/// first one that holds it count, and none when no message holds it.
 pub fn assistant_messages(args: &[OsString]) -> Result<(), CliExit> {
-  let [body] = exact::<1>(args)?;
-  let document = read_json(Path::new(&body)).map_err(failed)?;
-  println!("{}", assistant_count(&document)?);
+  let (body, mark) = match args {
+    [body] => (body, None),
+    [body, mark] => (body, Some(mark.to_str().ok_or_else(|| CliExit::usage(USAGE))?)),
+    _ => return Err(CliExit::usage(USAGE)),
+  };
+  let document = read_json(Path::new(body)).map_err(failed)?;
+  println!("{}", assistant_count(&document, mark)?);
   Ok(())
 }
 
-/// The bootstrap's assistant messages, with the open draft when it is an assistant message.
-fn assistant_count(bootstrap: &Value) -> Result<usize, CliExit> {
+/// The bootstrap's assistant messages after `mark`, with the open draft when it is an assistant message.
+fn assistant_count(bootstrap: &Value, mark: Option<&str>) -> Result<usize, CliExit> {
   let messages = bootstrap
     .get("messages")
     .and_then(Value::as_array)
     .ok_or_else(|| CliExit::error("the bootstrap has no messages list"))?;
+  let messages = match mark {
+    Some(mark) => {
+      let holds = |message: &Value| {
+        message.get("content").and_then(Value::as_str).is_some_and(|text| text.contains(mark))
+      };
+      let Some(at) = messages.iter().position(holds) else { return Ok(0) };
+      &messages[at + 1..]
+    }
+    None => &messages[..],
+  };
   let count = messages.iter().try_fold(0usize, |count, message| {
     let role = message
       .get("role")
@@ -208,7 +224,8 @@ fn delegation_request(session: &str, repo: &str, goal: &str) -> String {
     (BASE_BRANCH_FIELD): "main",
     (TASK_TYPE_FIELD): TaskType::ScriptRun.as_str(),
     (KEEP_WORKTREE_FIELD): true,
-    (event_types::REQUEST_ID): format!("switch-delegation:{session}"),
+    // New on each call: the check's session outlives the switch, and a repeated id replays its old task.
+    (event_types::REQUEST_ID): format!("switch-delegation:{session}:{}", Uuid::new_v4()),
   });
   text_repr::json_dumps(&body, &text_repr::DEFAULT_JSON)
 }

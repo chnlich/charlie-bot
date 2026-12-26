@@ -16,6 +16,7 @@ mod prewarm;
 mod probe;
 #[path = "../common/release_lock.rs"]
 mod release_lock;
+mod reuse;
 mod server_state;
 #[path = "../common/world.rs"]
 mod shared_world;

@@ -1,19 +1,21 @@
 // The chat action of the switch's ready checks: one message typed in the page's composer and the session's web reply
 // read back from the page, in headless Chrome over the DevTools pipe.
 //
-//   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <out file>
+//   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <mark> <out file>
 //
 // The page is the one a person uses. The browser is signed in the way the user's browser is: a bearer request earns
 // the server's own login cookie, which Chrome keeps for the origin, and the access key is put in the page origin's
 // localStorage before any page script runs, so the page's own same-origin requests carry it. The check then types
-// into #msg-input, clicks #send-btn, and waits in the page's default view until it shows a web reply bubble
-// (`charliebot web reply`) whose text holds HELLO, compared without case. No other row counts: not the turn's output,
+// into #msg-input, clicks #send-btn, and waits in the page's default view until it shows, below the sent message
+// that holds <mark>, a web reply bubble (`charliebot web reply`) whose text holds HELLO, compared without case. No other row counts: not the turn's output,
 // its thinking, an error row or the sent message. It writes {"answer": "<text>"} to the out file and prints the
 // answer's first line. A page that raises an uncaught script error, shows the access-key login page, or shows no such
 // reply within the timeout fails with a reason on stderr and exits 1. The timeout's reason names the host's load
 // average, what the page held, and the output of a refused `web reply` command when the session recorded one.
 //
-// The message's request id is `switch-chat-check:<session id>`. With it, on a session whose status checks are off, the
+// An earlier switch's reply in a reopened session sits above that message, so it does not count.
+//
+// The message's request id is `switch-chat-check:<session id>:<mark>`. With it, on a session whose status checks are off, the
 // server sends the turn no web follow-up prompt and leaves the reply without an unread mark.
 //
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright, then
@@ -25,10 +27,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const [baseUrl, sessionId, message, outFile] = process.argv.slice(2);
+const [baseUrl, sessionId, message, mark, outFile] = process.argv.slice(2);
 const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
-if (!baseUrl || !sessionId || !message || !outFile) {
-  console.error('usage: chat-check.mjs <base url> <session id> <message> <out file>');
+if (!baseUrl || !sessionId || !message || !mark || !outFile) {
+  console.error('usage: chat-check.mjs <base url> <session id> <message> <mark> <out file>');
   process.exit(2);
 }
 if (!key) {
@@ -184,7 +186,12 @@ async function readPage(cdp, cdpSessionId) {
   const evaluated = await cdp.send('Runtime.evaluate', {
     expression: `(() => {
       const input = document.getElementById('msg-input');
-      const replies = [...document.querySelectorAll('#messages [data-message-role="web_reply"] .prose-msg')]
+      const rows = [...document.querySelectorAll('#messages [data-message-role]')];
+      const sentAt = rows.findIndex((row) => row.dataset.messageRole === 'user'
+        && row.textContent.includes(${JSON.stringify(mark)}));
+      const replies = (sentAt < 0 ? [] : rows.slice(sentAt + 1))
+        .filter((row) => row.dataset.messageRole === 'web_reply')
+        .flatMap((row) => [...row.querySelectorAll('.prose-msg')])
         .filter((body) => body.getClientRects().length > 0)
         .map((body) => body.innerText.trim());
       return {
@@ -291,7 +298,7 @@ async function main() {
             input.dispatchEvent(new Event('input', { bubbles: true }));
             // The send takes its request id from crypto.randomUUID during the click; this one marks the check.
             const randomUUID = crypto.randomUUID;
-            crypto.randomUUID = () => ${JSON.stringify(`switch-chat-check:${sessionId}`)};
+            crypto.randomUUID = () => ${JSON.stringify(`switch-chat-check:${sessionId}:${mark}`)};
             try {
               document.getElementById('send-btn').click();
             } finally {

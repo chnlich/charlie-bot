@@ -112,21 +112,26 @@
 # (TARGET_TREE_FILES in scripts/switch/target-tree.sh), and runs its switch script with the runtime clone as its root.
 # The caller run-kind gate reads its run from `/runs` through `scripts/release/executor.sh` with the run token.
 #
-# The probe turn runs after the readback, in a session of its own. That session and every session the delegation check
+# Each check that needs a session has one lasting session on the host, which a switch reopens and archives again
+# (scripts/switch/check-session.sh), so a switch adds no check session to the store. The delegated task's own session
+# is new each time, because a new delegation is what that check proves.
+#
+# The probe turn runs after the readback, in its session. That session and every session the delegation check
 # opens name the backend `backends.calls.probe` of the home's config, so none falls back to the `new_session` backend
 # the server would otherwise give them; the preflight refuses a config that names no such backend before it stops
 # anything. The probe session is created with `status_checks` false, so its turn owes no status command. Its message
-# carries the request id `switch-server-probe:<session>`, and with both the server sends the turn no web follow-up
+# carries the request id `switch-server-probe:<session>:<mark>`, and with both the server sends the turn no web follow-up
 # prompt, so the run ends after the model's answer. The probe passes once its run ends success with an assistant
 # message, within PROBE_WAIT_S of the turn's start. A run that records its answer and then ends success closes by
 # itself, so the probe does not stop it. A run that ends otherwise, that ends success with no assistant message, or
 # that does not end within the wait, fails the probe. The archive then stops every run of the session that has not
 # ended, and repeats the stop and the archive while the server answers 409: a follow-up run can start after the turn.
-# It reads run states and message roles only, so the model's text cannot fail a healthy server.
+# It reads run states, message roles and the mark in its own message, so the model's text cannot fail a healthy
+# server. A reopened session's earlier runs and answers do not count.
 #
 # The delegation check runs after the probe turn. The probe proves that the server answers. The check proves that the
 # server creates a worktree on a repository and that the worker's shell runs there and returns output, which the probe
-# does not exercise. The check opens a session of its own, then delegates one script-run task on the runtime clone, with
+# does not exercise. The check opens its session, then delegates one script-run task on the runtime clone, with
 # base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for its run to end. The
 # run's event log gives the first tool result, and the check passes only when the run ends success with an assistant
 # message, that first command was a shell command that did not error, printed output and ran in a worktree of the
@@ -222,6 +227,8 @@ fi
 # verdicts: each step is retried, and a leftover is named for the final line.
 . "$SCRIPT_DIR/switch/check-request.sh"
 . "$SCRIPT_DIR/switch/cleanup.sh"
+# The lasting sessions the checks reopen.
+. "$SCRIPT_DIR/switch/check-session.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
 # The tmux pane that runs the server.
@@ -300,6 +307,9 @@ CONFIG_INSTALLED=0
 CONFIG_BACKUP=""
 DETACHED_LOG=""
 CHECK_BACKEND="" # the backend every check session the switch creates names, read by the preflight and the checks
+CHECK_MARK=""    # the mark of this use of a check's session, when an answer in it can be an earlier switch's
+CHECK_PRIOR_RUN="" # the newest run a reopened check session already held
+CHECK_USE=""     # names this use of a check's session in its archive request
 APPROVE_UNACCOUNTED_RUNS=0 # 1 when the user approved a restart over runs that check A cannot account for
 DIED_RUNS=0   # no switch back can recover an ended run, so keep count until the switch exits 4
 OLD_STOPPED=0 # the server that served the port before the switch has stopped
@@ -664,6 +674,11 @@ check_read_run() {
   local fields
   fields="$(newest_run_fields id state)" || return 1
   IFS=$'\x1f' read -r CHECK_RUN CHECK_STATE <<<"$fields"
+  # A reopened session's newest run can be an earlier switch's: until this use's run exists, there is none.
+  if [ -n "$CHECK_PRIOR_RUN" ] && [ "$CHECK_RUN" = "$CHECK_PRIOR_RUN" ]; then
+    CHECK_RUN=""
+    CHECK_STATE=""
+  fi
 }
 
 # run_ended STATE: the run has ended. A stopped run never launched, so it never will.
@@ -675,9 +690,10 @@ run_ended() {
 }
 
 # assistant_messages: how many assistant messages the bootstrap in $WORK/body holds, the open draft included. A tool
-# call is part of its turn's assistant message, so a tool call counts here too.
+# call is part of its turn's assistant message, so a tool call counts here too. With CHECK_MARK set, only those after
+# the message that holds the mark count, so a reopened session's older answers do not.
 assistant_messages() {
-  helper assistant-messages "$WORK/body"
+  helper assistant-messages "$WORK/body" ${CHECK_MARK:+"$CHECK_MARK"}
 }
 
 # check_read_outputs: sets CHECK_OUTPUTS to the assistant messages the check's session holds, from its bootstrap. It
@@ -751,9 +767,9 @@ probe_wait_output() {
 
 # probe_run_stages: sends the message and waits for the run to end success. check_archive stops the run if it is open.
 probe_run_stages() {
-  local message="Reply with the single word HELLO. This turn ends after that one reply."
+  local message="Reply with the single word HELLO. This turn ends after that one reply. (switch check $CHECK_MARK)"
   check_api "$CHECK_END" POST "/api/chat/$CHECK_SESSION/message" \
-    "{\"content\":\"$message\",\"request_id\":\"switch-server-probe:$CHECK_SESSION\"}"
+    "{\"content\":\"$message\",\"request_id\":\"switch-server-probe:$CHECK_SESSION:$CHECK_MARK\"}"
   [ "$API_STATUS" = 202 ] || {
     log "probe: the message answered $API_STATUS"
     return 1
@@ -845,7 +861,7 @@ check_archive() {
   while :; do
     check_clear_runs "$end" || return 1
     check_api "$end" POST "/api/sessions/$CHECK_SESSION/archive" \
-      "{\"request_id\":\"switch-archive:$CHECK_SESSION\"}"
+      "{\"request_id\":\"switch-archive:$CHECK_SESSION:$CHECK_USE\"}"
     if [ "$API_STATUS" = 200 ]; then
       check_log "archived"
       return 0
@@ -880,7 +896,32 @@ require_probe_backend() {
   CHECK_BACKEND="$backend"
 }
 
-# probe_turn: runs the stages in a session of its own and archives that session whatever the stages found, so the live
+# check_reopen KIND: reopens the kept session of KIND into CHECK_SESSION, with its newest run in CHECK_PRIOR_RUN.
+# It returns 1 when none is kept, or when the server does not reopen it (it is missing, refused, or already open) or
+# does not list its runs: the caller then creates a session.
+check_reopen() {
+  CHECK_USE="$(check_mark)"
+  CHECK_PRIOR_RUN=""
+  check_session_take "$HOME_DIR" "$1" "$CHECK_BACKEND"
+  [ -n "$TAKEN_SESSION" ] || return 1
+  check_api "$CHECK_END" POST "/api/sessions/$TAKEN_SESSION/unarchive" ""
+  if [ "$API_STATUS" != 200 ] || ! grep -Fq "\"$TAKEN_SESSION\"" "$WORK/body"; then
+    log "$CHECK_LABEL: the kept session $TAKEN_SESSION did not reopen (answer $API_STATUS); creating a new one"
+    return 1
+  fi
+  CHECK_SESSION=$TAKEN_SESSION
+  check_read_run || {
+    log "$CHECK_LABEL: the kept session $TAKEN_SESSION did not list its runs; creating a new one"
+    CHECK_SESSION=""
+    return 1
+  }
+  CHECK_PRIOR_RUN=$CHECK_RUN
+  CHECK_RUN=""
+  CHECK_STATE=""
+  check_log "reopened"
+}
+
+# probe_turn: runs the stages in the probe's lasting session and archives it whatever the stages found, so the live
 # home keeps no open probe session.
 probe_turn() {
   local verdict=0
@@ -891,7 +932,21 @@ probe_turn() {
   CHECK_RUN=""
   CHECK_STATE=""
   CHECK_OUTPUTS=0 # assistant messages at the last answered bootstrap read; a wait can end before any read
+  CHECK_MARK="$(check_mark)"
   require_probe_backend || return 1
+  if ! check_reopen probe; then
+    TAKEN_USES=0
+    probe_create || return 1
+  fi
+  probe_run_stages || verdict=1
+  if cleanup_step archive "$CHECK_SESSION" check_archive && [ "$verdict" = 0 ]; then
+    check_session_keep "$HOME_DIR" probe "$CHECK_BACKEND" "$CHECK_SESSION" "$TAKEN_USES"
+  fi
+  return "$verdict"
+}
+
+# probe_create: creates the probe's session into CHECK_SESSION.
+probe_create() {
   # The probe session turns its status checks off: the switch archives it after its one reply. The server's web
   # follow-ups stand down for it on that setting and the message's request id (probe_run_stages).
   check_api "$CHECK_END" POST /api/sessions/ \
@@ -902,9 +957,6 @@ probe_turn() {
   }
   CHECK_SESSION="$(json_field id)" || return 1
   check_log "created"
-  probe_run_stages || verdict=1
-  cleanup_step archive "$CHECK_SESSION" check_archive
-  return "$verdict"
 }
 
 # The goal of the check's task. The worker reads it, so each sentence states one instruction or the purpose of one.
@@ -1038,8 +1090,13 @@ delegation_no_pass() {
   fi
 }
 
-# delegation_open: creates the session that holds the task. The archive closes the session.
+# delegation_open: reopens or creates the session that holds the task. The archive closes it and the task's session.
 delegation_open() {
+  if check_reopen delegation; then
+    DELEG_PARENT=$CHECK_SESSION
+    DELEG_USES=$TAKEN_USES
+    return 0
+  fi
   check_api "$CHECK_END" POST /api/sessions/ \
     "{\"name\":\"switch delegation\",\"backend\":$(json_quote "$CHECK_BACKEND")}"
   [ "$API_STATUS" = 200 ] || {
@@ -1067,6 +1124,7 @@ delegation_run() {
     return 1
   }
   DELEG_CHILD="$(json_field session_id)" || return 1
+  CHECK_PRIOR_RUN=""
   CHECK_RUN="$(json_field run_id)" || return 1
   DELEG_RUN=$CHECK_RUN
   CHECK_SESSION=$DELEG_CHILD
@@ -1122,11 +1180,13 @@ delegation_run() {
   check_log "passed: run $CHECK_RUN ended success; worktree $worktree exists"
 }
 
-# delegation_cleanup: the check's cleanup after its verdict. It stops the task's run, removes its worktree and branch
+# delegation_cleanup VERDICT: the check's cleanup after its verdict (0 is a pass). It stops the task's run, removes its worktree and branch
 # unless a live run keeps them (delegation_clear_and_remove), and archives the check's session. Each step runs whatever
 # the verdict was, and a step that fails is retried, then left over (cleanup_step); it never changes the verdict. A kept
 # worktree is not a leftover: its live run owns it, and the kept line names both.
 delegation_cleanup() {
+  # The task session's runs are all this check's own.
+  CHECK_PRIOR_RUN=""
   if [ -n "$DELEG_CHILD" ]; then
     CHECK_SESSION=$DELEG_CHILD
     cleanup_step "stop and worktree removal" "$DELEG_CHILD" delegation_clear_and_remove
@@ -1134,11 +1194,13 @@ delegation_cleanup() {
   if [ -n "$DELEG_PARENT" ]; then
     CHECK_SESSION=$DELEG_PARENT
     CHECK_RUN=""
-    cleanup_step archive "$DELEG_PARENT" check_archive
+    if cleanup_step archive "$DELEG_PARENT" check_archive && [ "$1" = 0 ]; then
+      check_session_keep "$HOME_DIR" delegation "$CHECK_BACKEND" "$DELEG_PARENT" "$DELEG_USES"
+    fi
   fi
 }
 
-# delegation_check: delegates one script-run task on the runtime clone, from a session of its own, and judges the task
+# delegation_check: delegates one script-run task on the runtime clone, from the check's lasting session, and judges the task
 # by its run's event log and record. The check passes when the run ends success with an assistant message, its first
 # command succeeded in a worktree of the clone, and its record names the runtime clone and the worktree it names exists.
 # keep_worktree keeps that directory past the run, so its presence afterwards shows that it existed during the run. A
@@ -1154,7 +1216,10 @@ delegation_check() {
   CHECK_RUN=""
   CHECK_STATE=""
   CHECK_OUTPUTS=0 # assistant messages at the last answered bootstrap read; a wait can end before any read
+  CHECK_MARK="" # the task's session is new, so every answer in it is this check's
+  CHECK_PRIOR_RUN=""
   DELEG_PARENT=""
+  DELEG_USES=0
   DELEG_CHILD=""
   DELEG_RUN=""
   FIRST_CWD=""
@@ -1162,7 +1227,7 @@ delegation_check() {
   RUN_BACKEND=""
   require_probe_backend || return 1
   delegation_open && delegation_run || verdict=1
-  delegation_cleanup
+  delegation_cleanup "$verdict"
   return "$verdict"
 }
 

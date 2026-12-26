@@ -586,12 +586,9 @@ fn test_probe_message_carries_the_marker_its_turn_checks_read() {
   let (run, _) = world.probe_turn(&[("run_state", json!("success")), ("output", json!("message"))]);
 
   assert_eq!(run.code, 0, "{}", run.describe());
-  assert_eq!(
-    world.fake_server_request_ids(),
-    vec!["switch-server-probe:probe-session".to_string()],
-    "{}",
-    run.describe()
-  );
+  let ids = world.fake_server_request_ids();
+  assert_eq!(ids.len(), 1, "{ids:?}");
+  assert!(ids[0].starts_with("switch-server-probe:probe-session:"), "{ids:?}");
 }
 
 #[test]

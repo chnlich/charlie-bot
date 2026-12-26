@@ -22,7 +22,8 @@ use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::{RuntimeHooks, StartupStop};
 use charliebot_tasks::cold_read_draft::draft_prompt_pair;
 use charliebot_tasks::cold_read_probe::text_probe_prompt;
-use serde_json::{Value, json};
+use serde_json::{Deserializer, Value, json};
+use tempfile::TempDir;
 
 use super::*;
 use crate::platforms::slack::cli;
@@ -95,7 +96,7 @@ struct Ran {
   routes: Vec<String>,
   slack: LoopbackServer,
   prompt: String,
-  home: tempfile::TempDir,
+  home: TempDir,
 }
 
 /// Runs `draft <target>` over `BODY` with the Slack answers `slack` and the reader's `answer`. The server answers the
@@ -244,8 +245,8 @@ fn a_third_submission_of_an_auto_reply_registers_a_card_and_sends_nothing() {
   assert_eq!(ran.code, 0, "{}", ran.stderr);
   assert_eq!(ran.routes.last().map(String::as_str), Some(REGISTER));
   // The test harness writes around the command's output, so the readback is the first JSON value from its brace.
-  let mut values = serde_json::Deserializer::from_str(&ran.stdout[ran.stdout.find('{').unwrap()..])
-    .into_iter::<Value>();
+  let mut values =
+    Deserializer::from_str(&ran.stdout[ran.stdout.find('{').unwrap()..]).into_iter::<Value>();
   let readback = values.next().unwrap().unwrap();
   assert_eq!(readback["outcome"], "held");
   assert_eq!(readback["card"], "synthetic-card");

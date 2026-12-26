@@ -1,5 +1,7 @@
 //! The host-owner DM sender of the fixture: it records each text under the context's home and sends nothing.
 
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use charliebot_services::hooks::FeatureContext;
@@ -18,8 +20,8 @@ fn record_owner_dm<'a>(
   Box::pin(async move {
     let home = features.config.get()?.charliebot_home.clone();
     let mut record =
-      std::fs::OpenOptions::new().create(true).append(true).open(home.join(OWNER_DMS_FILE))?;
-    std::io::Write::write_all(&mut record, format!("{text}\n").as_bytes())?;
+      OpenOptions::new().create(true).append(true).open(home.join(OWNER_DMS_FILE))?;
+    Write::write_all(&mut record, format!("{text}\n").as_bytes())?;
     anyhow::ensure!(!home.join(OWNER_DM_FAILS_FILE).exists(), "synthetic chat platform failure");
     Ok("synthetic-ts".to_string())
   })
@@ -29,7 +31,7 @@ fn record_owner_dm<'a>(
 pub(crate) fn owner_dms(home: &Path) -> Vec<String> {
   match std::fs::read_to_string(home.join(OWNER_DMS_FILE)) {
     Ok(text) => text.lines().map(str::to_string).collect(),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
     Err(error) => panic!("the DM record is unreadable: {error}"),
   }
 }

@@ -18,6 +18,7 @@ use charliebot_services::usage::{RecordKind, UsageRecord};
 use charliebot_usage_page::ledger::UsageLedger;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
+use rusqlite::Connection;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -728,7 +729,7 @@ fn the_usage_ledger_rides_the_snapshot_as_one_consistent_copy() {
   let writer_stop = Arc::clone(&stop);
   let writer = thread::spawn(move || {
     let mut ledger = ledger;
-    let checkpoint = rusqlite::Connection::open(&ledger_path).unwrap();
+    let checkpoint = Connection::open(&ledger_path).unwrap();
     checkpoint.busy_timeout(Duration::from_secs(5)).unwrap();
     let mut index = 1000usize;
     let mut commits = 0usize;
@@ -770,7 +771,7 @@ fn the_usage_ledger_rides_the_snapshot_as_one_consistent_copy() {
     assert!(!usage_dir.join(live).exists(), "the live {live} is not in the snapshot");
   }
 
-  let conn = rusqlite::Connection::open(usage_dir.join("ledger.sqlite3")).unwrap();
+  let conn = Connection::open(usage_dir.join("ledger.sqlite3")).unwrap();
   let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
   assert_eq!(integrity, "ok");
   // Every committed file added one usage row and one captured_files row in the same transaction, so the two
@@ -816,7 +817,7 @@ fn a_stale_ledger_copy_is_replaced_before_the_snapshot() {
   fs::create_dir(&target).unwrap();
   fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
 
-  let conn = rusqlite::Connection::open(target.join("usage").join("ledger.sqlite3")).unwrap();
+  let conn = Connection::open(target.join("usage").join("ledger.sqlite3")).unwrap();
   let stale_rows: i64 = conn
     .query_row("SELECT COUNT(*) FROM usage WHERE record_id = 'stale-0'", [], |row| row.get(0))
     .unwrap();

@@ -28,19 +28,18 @@
 # is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
 # The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
-# reads it back, probes a turn, checks a delegation and opens the common pages. A refusal changes nothing
-# and exits 1 with the refusing release's text, except that a missing helper binary exits 2 (below). The switch
-# runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server ends the master turn that
-# started this command, and a kill of that command's process group, process tree or cgroup must not stop the switch.
-# The command prints the log path and exits 0 when readback, the probe turn, delegation and the live pages
-# pass, whatever cleanup left (the final line names each leftover). It exits 2 when a check failed on
-# the server's side and the switch switched back, so the previous
-# implementation serves again; 3 when the switch back failed too, and the log ends with the state the server is in, and
-# with the old release's refusal text when that is the cause; 4 when the switch completed but a recorded run died
-# during it: the new server keeps serving, nothing is switched back, and the log names the run and its outcome; 5 when
-# the switch back found that the old release refuses the home while the new release serves: the new release keeps
-# serving, and the log names the failed step and the refusal text; 6 when the probe turn or the delegation check failed
-# on the model's side after one retry. The new release keeps serving and the log names the check and the error.
+# reads it back, probes a turn, checks a delegation, opens the common pages and performs five ready actions. A
+# refusal changes nothing and exits 1 with the refusing release's text, except that a missing helper binary exits 2
+# (below). The switch runs in a transient user unit (`systemd-run --user --wait`), because stopping the old server
+# ends the master turn that started this command, and a kill of that command's process group, process tree or cgroup
+# must not stop the switch. The command prints the log path and exits 0 when readback, the probe turn, delegation,
+# the live pages and the five ready actions pass, whatever cleanup left (the final line names each leftover). It
+# exits 2 when a check failed and the switch switched back, so the previous implementation serves again; 3 when the
+# switch back failed too, and the log ends with the state the server is in, and with the old release's refusal text
+# when that is the cause; 4 when the switch completed but a recorded run died during it: the new server keeps
+# serving, nothing is switched back, and the log names the run and its outcome; 5 when the switch back found that the
+# old release refuses the home while the new release serves: the new release keeps serving, and the log names the
+# failed step and the refusal text.
 #
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
 # selected or the server stops. Check A (the prior switch accounted for every run) is scripts/switch/prior-check.sh,
@@ -68,16 +67,22 @@
 # waits for the new server. CHARLIEBOT_SWITCH_HOLDER_WAIT_S replaces the holder's 90 s bound.
 #
 # The checks that need a model run after the readback, on the new server and the production home, so the release path
-# ends at server_ready: the probe turn and the delegation check. Each wait is bounded from the measured times (see
-# PROBE_WAIT_S and DELEGATION_WAIT_S below). A check that fails because the model service or the gateway failed —
-# their error text names a 5xx, a rate limit, exhausted usage quota, an exhausted pool or an overloaded service — is a
-# model-side failure. It is retried once, and a second such failure keeps the new release serving and exits 6, which
-# leaves the decision to the release's operator. A check that fails any other way is a server-side failure, and the
-# switch switches back. A check that hangs fails the same way, on its wait's bound. An unanswered request (HTTP 000) is
+# ends at server_ready: the probe turn, the delegation check and the five ready actions. Each probe wait is bounded from
+# the measured times (see PROBE_WAIT_S and DELEGATION_WAIT_S below). A check that fails because the model service or
+# the gateway failed — their error text names a 5xx, a rate limit, exhausted usage quota, an exhausted pool or an
+# overloaded service — is a model-side failure. It is retried once, and a second such failure switches back as any
+# other failed check does: a release goes live only when every check passes. A check that fails any other way is a
+# server-side failure, and the switch switches back on its first attempt. A check that hangs fails the same way, on its
+# wait's bound. An unanswered request (HTTP 000) is
 # retried until the check's own limit (PROBE_WAIT_S from the probe turn's start, DELEGATION_WAIT_S from the delegation
 # check's start) before it counts as a failure; the bootstrap read after a success has OUTPUTS_READ_S of its own. A
 # cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
 # no answer is retried within PROBE_CANCEL_WAIT_S, and a leftover is named in a warning and in the final line.
+#
+# The five ready actions run after the delegation check through scripts/switch/ready-check.sh: voice, the usage
+# page, chat, a scheduled task and a wake. Each is retried once and a failure switches back; a back run runs none of
+# them, because the release it restores already serves. That file's header holds the actions, the voice record and
+# the cleanup.
 #
 # Before SWITCH COMPLETE, scripts/live-capture.sh checks common pages at three sizes under the release lock.
 # Preflight starts Chrome through live-shot.mjs to verify Node and the browser before stopping the old server.
@@ -85,7 +90,7 @@
 # A second failure of any page at the same size switches back. A back run skips this check.
 # Pictures stay in CHARLIEBOT_LOG_DIR/live-screenshots/<switch log name>/ until server log retention removes them.
 #
-# A switch that leaves the new release serving (checks passed, or exit 5 or 6) runs the clone's
+# A switch that leaves the new release serving (checks passed, or exit 5) runs the clone's
 # scripts/sync-skills.sh once that server answers, so the agent skill directories match the skills/ of the commit the
 # clone then holds. The call goes through the clone, not the exported scripts
 # tree, because the export holds scripts/ alone and only the clone sees that commit's skills/. A switch back runs
@@ -138,8 +143,10 @@
 # CHARLIEBOT_SWITCH_READY_WAIT_S replace the 60 s, 60 s and 15 min waits. CHARLIEBOT_SWITCH_PROBE_WAIT_S and
 # CHARLIEBOT_SWITCH_PROBE_CANCEL_WAIT_S replace the 90 s and 60 s probe waits. CHARLIEBOT_SWITCH_PREWARM_WAIT_S
 # replaces the 600 s prewarm bound.
-# CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The tests shorten the stop, ready, probe and
-# delegation waits. CHARLIEBOT_SWITCH_OUTCOME_WAIT_S replaces the 180 s readback wait for a run's outcome.
+# CHARLIEBOT_SWITCH_DELEGATION_WAIT_S replaces the 150 s delegation wait. The ready actions read their own bounds from
+# CHARLIEBOT_SWITCH_VOICE_WAIT_S, _USAGE_WAIT_S, _CHAT_WAIT_S, _CRON_WAIT_S, _WAKE_WAIT_S and
+# _ACTIONS_CLEANUP_WAIT_S (scripts/switch/ready-actions.sh). The tests shorten the stop, ready, probe, delegation and
+# action waits. CHARLIEBOT_SWITCH_OUTCOME_WAIT_S replaces the 180 s readback wait for a run's outcome.
 # CHARLIEBOT_SWITCH_DISK_QUIET_MB, CHARLIEBOT_SWITCH_DISK_WAIT_S and
 # CHARLIEBOT_SWITCH_DISK_SAMPLE_S replace the disk preflight's 40 MB/s threshold, 15 min bound and 10 s sample window;
 # CHARLIEBOT_SWITCH_DISKSTATS, CHARLIEBOT_SWITCH_MOUNTINFO, CHARLIEBOT_SWITCH_CGROUP_ROOT and CHARLIEBOT_SWITCH_PROC
@@ -226,6 +233,8 @@ fi
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
+# The five ready actions, the voice backend record and the key file they read.
+. "$SCRIPT_DIR/switch/ready-check.sh" || exit 1
 # The target scripts tree remains outside the checkout while the clone moves.
 SLICE_INSTALL="$SCRIPT_DIR/install-slice-units.sh"
 SYSTEMD_USER="$SCRIPT_DIR/systemd-user.sh"
@@ -1368,19 +1377,11 @@ new_serving() {
   listener_is "$WANT" && version_ok
 }
 
-# keep_new CHECK: the model side failed the check on both attempts. The new release keeps serving and the switch exits
-# 6: only the release's operator can tell a bad release from a bad gateway, and a switch back on a false alarm costs a
-# second restart of every live session.
-keep_new() {
-  sync_skills
-  log "SWITCH KEPT, MODEL CHECK FAILED: $1 failed on both attempts (${CHECK_ERROR:-no error text});" \
-    "$WANT serves port $PORT; clone at $(git -C "$REPO_ROOT" rev-parse --short HEAD)$(skill_sync_summary)"
-  exit 6
-}
-
 # run_check CHECK: one post-ready check, retried once when its failure is a model-side error. It returns 0 on a pass,
-# and 1 when the check failed on the server's side, which the caller answers with a switch back. A model-side failure
-# gets one retry: the check runs again, and when the retry fails the same way the new release keeps serving (exit 6).
+# and 1 when the check failed and the caller must switch back: a server-side failure fails on the first attempt, and a
+# model-side failure that survives its retry switches back too, so a release goes live only when every check passes. A
+# back run logs a model-side failure that survives its retry and keeps the old release serving, because that release
+# already serves.
 run_check() {
   local check=$1 attempt=1
   while :; do
@@ -1394,19 +1395,29 @@ run_check() {
       return 1
     fi
     if [ "$attempt" -ge 2 ]; then
-      keep_new "$check"
+      if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" = 1 ]; then
+        log "$check: model-side error on both attempts (${CHECK_ERROR:-no error text});" \
+          "the back run keeps the old release serving"
+        return 0
+      fi
+      log "$check: model-side error on both attempts (${CHECK_ERROR:-no error text}); the switch switches back"
+      return 1
     fi
     log "$check: model-side error on attempt $attempt: ${CHECK_ERROR:-no error text}; retrying it once"
     attempt=$((attempt + 1))
   done
 }
 
-# The back run must be able to restore the old release even when the browser check fails.
+# post_ready_checks: the checks that need the new server after the readback and so after the release path's end. A
+# failed check switches back here. A back run runs only the probe turn and the delegation check: the release it
+# restores already serves, so the page check and the ready actions have nothing to prove, and a model-side failure
+# that survives its retry is logged and does not fail the back run.
 post_ready_checks() {
   run_check probe_turn || switch_back "the probe turn failed"
   run_check delegation_check || switch_back "the delegation check failed"
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     live_capture_stage || switch_back "the live page check failed"
+    ready_actions || switch_back "the ready actions failed"
   fi
 }
 
@@ -1472,6 +1483,10 @@ switch_forward() {
   scan_home || die "cannot read the run records in $HOME_DIR"
   [ -z "$BLOCKERS" ] || die "live work appeared after the preflight: ${BLOCKERS//$'\n'/; }"
   log "recorded $(wc -l < "$RUNS_FILE") live run(s) in $RUNS_FILE"
+  if ! record_voice_offer; then
+    log "refusing the switch: cannot read the old server's voice menu; nothing stopped"
+    exit 1
+  fi
   prewarm_checkpoints
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     wait_for_quiet_disk before-stop || fail "disk check failed before the stop"
@@ -1488,7 +1503,7 @@ run_detached() {
   LOG=$DETACHED_LOG
   RUNS_FILE="${LOG%.log}.runs"
   WORK="$(mktemp -d)"
-  trap 'holder_end; stop_background; rm -rf "$WORK"; release_lock_release' EXIT
+  trap 'holder_end; stop_background; rm -rf "$WORK" ${ACTIONS_KEY_DIR:+"$ACTIONS_KEY_DIR"}; release_lock_release' EXIT
   release_lock_take switch-server.sh "$TARGET_SHA" || exit 1
   RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"
   lab_mark switch_start

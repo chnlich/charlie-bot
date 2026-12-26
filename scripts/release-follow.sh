@@ -78,7 +78,8 @@
 #     step);
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
-#     taken over before it exits 0. Exits 5 and 6 are also 4: the new release serves and a check failed.
+#     taken over before it exits 0. Exit 5 is also 4: the new release serves and a check failed. A switch of an
+#     older release can still exit 6, 7 or 8 with its target serving, which the serving check reports as exit 4.
 #   - exit 4, no server answered: it starts no server that is down — before a switch, and at the start, with or
 #     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: missing times, or the interval from the switch log's `stopping the old server` to
@@ -530,7 +531,7 @@ switch_to() {
   SWITCH_LOG=$(sed -n 's/^switch log: //p' "$out" | head -n 1)
   case "$rc" in
     0) ;;
-    4 | 5 | 6)
+    4 | 5)
       finish 4 "the switch to $1 exited $rc: the new release serves and a check failed; switch log $SWITCH_LOG" ;;
     *)
       [ "$rc" = 1 ] && lock_held "$out" && return 1

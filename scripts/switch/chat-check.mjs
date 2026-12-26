@@ -1,0 +1,324 @@
+// The chat action of the switch's ready checks: one message typed in the page's composer and the assistant's answer
+// read back from the page, in headless Chrome over the DevTools pipe.
+//
+//   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <out file>
+//
+// The page is the one a person uses. The browser is signed in the way the user's browser is: a bearer request earns
+// the server's own login cookie, which Chrome keeps for the origin, and the access key is put in the page origin's
+// localStorage before any page script runs, so the page's own same-origin requests carry it. The check then types
+// into #msg-input, clicks #send-btn, and waits until an assistant bubble under #messages holds text. It writes
+// {"answer": "<text>"} to the out file and prints the answer's first line. A page that raises an uncaught script
+// error, shows the access-key login page, or shows no answer within the timeout fails with a reason on stderr and
+// exits 1.
+//
+// Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright, then
+// `chromium`, `chromium-browser` and `google-chrome`. CHAT_CHECK_TIMEOUT_MS sets the wait for the answer, 90000 by
+// default. The key travels in the environment, as it does for scripts/live-shot.mjs.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const [baseUrl, sessionId, message, outFile] = process.argv.slice(2);
+const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
+if (!baseUrl || !sessionId || !message || !outFile) {
+  console.error('usage: chat-check.mjs <base url> <session id> <message> <out file>');
+  process.exit(2);
+}
+if (!key) {
+  console.error('chat-check: CHARLIEBOT_ACCESS_KEY is not set');
+  process.exit(1);
+}
+const timeoutText = process.env.CHAT_CHECK_TIMEOUT_MS ?? '90000';
+if (!/^[1-9][0-9]*$/.test(timeoutText)) {
+  console.error(`chat-check: CHAT_CHECK_TIMEOUT_MS is '${timeoutText}', not a whole number of milliseconds`);
+  process.exit(2);
+}
+const TIMEOUT_MS = Number(timeoutText);
+
+function chromeBinary() {
+  const candidates = [];
+  if (process.env.LIVE_SHOT_CHROME) {
+    candidates.push(process.env.LIVE_SHOT_CHROME);
+  } else {
+    for (const name of ['google-chrome', 'chromium-browser', 'chromium']) {
+      const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' });
+      if (found.status === 0 && found.stdout.trim()) candidates.push(found.stdout.trim());
+    }
+    const cache = path.join(os.homedir(), '.cache', 'ms-playwright');
+    if (fs.existsSync(cache)) {
+      for (const entry of fs.readdirSync(cache).filter((name) => name.startsWith('chromium-')).sort()) {
+        for (const layout of ['chrome-linux', 'chrome-linux64']) {
+          candidates.push(path.join(cache, entry, layout, 'chrome'));
+        }
+      }
+    }
+  }
+  for (const candidate of candidates.reverse()) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
+      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
+      if (version.status === 0) return candidate;
+    }
+  }
+  throw new Error('no Chrome binary: set LIVE_SHOT_CHROME to one');
+}
+
+class Cdp {
+  constructor(writable, readable) {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.buffer = '';
+    this.writable = writable;
+    readable.setEncoding('utf8');
+    readable.on('data', (chunk) => {
+      this.buffer += chunk;
+      for (;;) {
+        const end = this.buffer.indexOf('\0');
+        if (end < 0) return;
+        const message = JSON.parse(this.buffer.slice(0, end));
+        this.buffer = this.buffer.slice(end + 1);
+        if (message.id === undefined) {
+          this.listeners.get(message.method)?.(message);
+          continue;
+        }
+        const waiter = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
+        else waiter.resolve(message.result ?? {});
+      }
+    });
+  }
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.nextId++;
+    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, method });
+      this.writable.write(`${JSON.stringify(message)}\0`);
+    });
+  }
+  on(method, listener) {
+    this.listeners.set(method, listener);
+  }
+  close() {
+    for (const waiter of this.pending.values()) waiter.reject(new Error(`${waiter.method}: the browser closed`));
+    this.pending.clear();
+    this.writable.destroy();
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function launch(binary) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-check-'));
+  const child = spawn(binary, [
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
+    '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
+    `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
+  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  child.stdio[3].on('error', () => {});
+  child.stdio[4].on('error', () => {});
+  const exited = new Promise((resolve) => {
+    child.once('exit', resolve);
+    child.once('error', resolve);
+  });
+  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
+  const failed = new Promise((_, reject) => {
+    child.once('exit', (code, signal) => reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`)));
+  });
+  failed.catch(() => {});
+  await Promise.race([cdp.send('Browser.getVersion'), failed]);
+  return {
+    cdp,
+    async close() {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+      await exited;
+      cdp.close();
+      fs.rmSync(profile, { recursive: true, force: true });
+    },
+  };
+}
+
+async function readPage(cdp, cdpSessionId) {
+  const evaluated = await cdp.send('Runtime.evaluate', {
+    expression: `(() => {
+      const input = document.getElementById('msg-input');
+      const answers = [...document.querySelectorAll('#messages .bg-slate-700')]
+        .filter((bubble) => !bubble.closest('#streaming-msg'))
+        .filter((bubble) => bubble.getClientRects().length > 0)
+        .map((bubble) => bubble.innerText.trim())
+        .filter((text) => text.length > 0);
+      return {
+        hasComposer: !!input,
+        answers,
+        url: location.href,
+        // The server's login page names its key field k; the app's own page keeps a hidden auth-key-input in its
+        // auth overlay, which auth-overlay's computed display tells apart.
+        login: !!document.getElementById('k'),
+        overlay: (() => {
+          const el = document.getElementById('auth-overlay');
+          return !!el && getComputedStyle(el).display !== 'none';
+        })(),
+        messages: (document.getElementById('messages')?.innerText || '').replace(/\s+/g, ' ').slice(0, 200),
+        streaming: (document.getElementById('streaming-content')?.innerText || '').trim().slice(0, 80),
+      };
+    })()`,
+    returnByValue: true,
+  }, cdpSessionId);
+  if (evaluated.exceptionDetails) {
+    throw new Error(`reading the page threw: ${evaluated.exceptionDetails.text}`);
+  }
+  return evaluated.result.value;
+}
+
+async function main() {
+  const browser = await launch(chromeBinary());
+  const pageErrors = [];
+  try {
+    const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank' });
+    const attached = await browser.cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    const cdpSessionId = attached.sessionId;
+    const page = { send: (method, params = {}) => browser.cdp.send(method, params, cdpSessionId) };
+    for (const method of ['Page.enable', 'Runtime.enable', 'Network.enable', 'Log.enable']) {
+      await page.send(method);
+    }
+    const navigations = [];
+    browser.cdp.on('Page.frameNavigated', (event) => {
+      if (event.sessionId === cdpSessionId && event.params.frame.parentId === undefined) {
+        navigations.push(event.params.frame.url);
+      }
+    });
+    browser.cdp.on('Runtime.exceptionThrown', (event) => {
+      if (event.sessionId === cdpSessionId) pageErrors.push(event.params.exceptionDetails);
+    });
+    const origin = new URL(baseUrl).origin;
+    // Sign in the way the user's browser is signed in: a static file gives the page an origin on the server, a bearer
+    // request earns the server's own login cookie for it, and the access key waits in localStorage for the page's own
+    // requests. The cookie the server sets (login_cookie.rs) is HttpOnly, so only the browser's cookie store holds it.
+    await page.send('Page.navigate', { url: `${baseUrl}/static/css/styles.css` });
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      try {
+        await page.send('Runtime.evaluate', { expression: '1', returnByValue: true });
+        break;
+      } catch {
+        await sleep(250);
+      }
+    }
+    const signedIn = await page.send('Runtime.evaluate', {
+      expression: `fetch('/api/auth/status', {headers: {Authorization: 'Bearer ' + ${JSON.stringify(key)}}})
+        .then((response) => response.status)`,
+      awaitPromise: true,
+    });
+    if (signedIn.result?.value !== 200) {
+      throw new Error(`the sign-in request answered ${JSON.stringify(signedIn.result?.value ?? signedIn)}`);
+    }
+    // The cookie the status answer set opens the page's own requests: a fetch with no header of its own must pass.
+    const probe = await page.send('Runtime.evaluate', {
+      expression: `fetch('/api/sessions/').then((response) => response.status)`,
+      awaitPromise: true,
+    });
+    if (probe.result?.value !== 200) {
+      throw new Error(`the sign-in did not take: a bare request answered ${JSON.stringify(probe.result?.value ?? probe)}`);
+    }
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `if (location.origin === ${JSON.stringify(origin)}) {
+        localStorage.setItem('charliebot_access_key', ${JSON.stringify(key)});
+      }`,
+    });
+    await page.send('Page.navigate', { url: `${baseUrl}/?session=${encodeURIComponent(sessionId)}` });
+    const started = Date.now();
+    const deadline = started + TIMEOUT_MS;
+    let sent = false;
+    let viewSwitched = false;
+    let lastSend = '';
+    let lastView = '';
+    let lastPoll = '';
+    let answer = '';
+    while (Date.now() <= deadline) {
+      const pageState = await readPage(browser.cdp, cdpSessionId);
+      if (pageState.login) {
+        throw new Error('the page shows the access-key login page');
+      }
+      if (pageState.overlay) {
+        throw new Error('the page shows its access-key overlay');
+      }
+      if (!viewSwitched && pageState.hasComposer) {
+        // A manager session opens in the For you view, which shows no assistant bubble; the Everything view shows
+        // every message, so the check reads the reply where a person looking for it finds it.
+        const viewResult = await page.send('Runtime.evaluate', {
+          expression: `(() => {
+            const option = document.querySelector('[data-chat-view-option="everything"]');
+            if (!option) return 'no-option';
+            option.click();
+            return 'clicked';
+          })()`,
+          returnByValue: true,
+        });
+        if (viewResult.exceptionDetails) {
+          throw new Error(`switching the view threw: ${viewResult.exceptionDetails.text}`);
+        }
+        lastView = String(viewResult.result?.value ?? '');
+        viewSwitched = lastView === 'clicked';
+      }
+      if (!sent && pageState.hasComposer) {
+        // The page's scripts and socket open after the load event; a send before they exist is lost, so the click
+        // repeats until the composer clears, which sendMessage does only once it took the message.
+        const typedResult = await page.send('Runtime.evaluate', {
+          expression: `(() => {
+            if (typeof sendMessage !== 'function') return 'no-send-fn';
+            const input = document.getElementById('msg-input');
+            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+            setter.call(input, ${JSON.stringify(message)});
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            document.getElementById('send-btn').click();
+            return input.value === '' ? 'sent' : 'kept';
+          })()`,
+          returnByValue: true,
+        });
+        if (typedResult.exceptionDetails) {
+          throw new Error(`typing the message threw: ${typedResult.exceptionDetails.text}`);
+        }
+        lastSend = String(typedResult.result?.value ?? '');
+        if (lastSend === 'sent') sent = true;
+      }
+      if (sent && pageState.answers.length > 0) {
+        answer = pageState.answers[pageState.answers.length - 1];
+        break;
+      }
+      lastPoll = JSON.stringify({
+        hasComposer: pageState.hasComposer, answers: pageState.answers.length, lastSend, view: lastView,
+        url: pageState.url, messages: pageState.messages, streaming: pageState.streaming,
+      });
+      await sleep(500);
+    }
+    if (!answer) {
+      throw new Error(
+        `the page showed no assistant answer within ${TIMEOUT_MS} ms (${lastPoll || 'no page state'})`
+          + ` navigations=${JSON.stringify(navigations.slice(-4))}`,
+      );
+    }
+    if (pageErrors.length > 0) {
+      const first = pageErrors[0];
+      const detail = first?.exception?.description ?? first?.text ?? 'unknown error';
+      throw new Error(`the page raised an uncaught script error: ${String(detail).split('\n')[0]}`);
+    }
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, JSON.stringify({ answer }));
+    console.log(`chat-check: the page shows the assistant answer: ${answer.split('\n')[0].slice(0, 80)}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(`chat-check: ${error.message}`);
+  process.exitCode = 1;
+}

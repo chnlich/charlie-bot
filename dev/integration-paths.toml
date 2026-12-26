@@ -56,6 +56,20 @@ paths = [
 ]
 rust = "binary_id(charliebot-server::page_cold_read_rounds)"
 
+# The switch's ready-actions check runs scripts/switch/ready-actions.sh, its chat page check, the usage capture and
+# the voice fixture against a real server, so a change to those files selects it.
+[[entry]]
+paths = [
+  "rust/crates/app/server/tests/switch_actions.rs",
+  "rust/crates/app/server/tests/support/**",
+  "scripts/switch/ready-actions.sh",
+  "scripts/switch/chat-check.mjs",
+  "scripts/switch/fixtures/**",
+  "scripts/live-shot.mjs",
+  "dev/window-sizes.json",
+]
+rust = "binary_id(charliebot-server::switch_actions)"
+
 # The third-submission large-log tests live in the web_reply crate's library binary. A change to the crate's sources
 # selects that binary, and the page cold read's round test beside it.
 [[entry]]

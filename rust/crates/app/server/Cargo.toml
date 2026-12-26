@@ -84,6 +84,8 @@ charliebot-tasks.workspace = true
 serde_yaml.workspace = true
 # The gzip tests decode the server's gzip answers; no server module outside `#[cfg(test)]` names flate2.
 flate2.workspace = true
+# The switch-actions check stands in for the voice provider with a WebSocket server.
+tungstenite.workspace = true
 tempfile.workspace = true
 # The page-encoding test decodes the zstd form the page memo serves.
 zstd.workspace = true

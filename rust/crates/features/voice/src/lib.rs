@@ -22,6 +22,7 @@ mod turn;
 mod upload_limit;
 mod wav;
 
+pub use api::UPLOAD_PATH;
 pub use device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
 pub use entry::register;
 pub use file::transcribe_file;

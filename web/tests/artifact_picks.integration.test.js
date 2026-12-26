@@ -45,7 +45,7 @@ const {until} = require('./session_page_fixture');
 const {
   acceptChatPost, answerChatRequest, chatPageState, createChatStore, openChatPage, waitForComposer, waitForHistory,
 } = require('./chat_page.fixture');
-const {RECORD_POST_KEEPALIVE, readPendingSendRecord} = require('./lib/comment_post_probe');
+const {RECORD_POST_KEEPALIVE, readPendingSendRecord, waitForPendingSendRecord} = require('./lib/comment_post_probe');
 const {
   EXPANDED_SHEET,
   assertControlsReceivePointer,
@@ -1349,7 +1349,7 @@ test('a Send the server does not take is kept under the viewer session when the 
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     const origin = await page.evaluate('location.origin');
     await cdp.send('Target.closeTarget', {targetId: page.targetId});
-    const sends = await readPendingSendRecord(cdp, origin, VIEWER);
+    const sends = await waitForPendingSendRecord(cdp, origin, VIEWER);
     assert.ok(sends, 'the unanswered message is in the store');
     assert.equal(sends.length, 1, 'one record for the one message');
     assert.ok(sends[0].content.includes(PLAN_COMMENT), 'the record carries the comment');
@@ -1377,6 +1377,8 @@ test('a Send the server does not take is in the viewer session\'s chat composer 
     await until(() => postControl.attempts >= 2, 'the POST to be tried, and its plain resend');
     const origin = await page.evaluate('location.origin');
     await cdp.send('Target.closeTarget', {targetId: page.targetId});
+    // The chat page reads the store when it renders, so it opens once the record is there.
+    await waitForPendingSendRecord(cdp, origin, VIEWER);
 
     const chat = await openChatPage(cdp, origin, VIEWER);
     try {

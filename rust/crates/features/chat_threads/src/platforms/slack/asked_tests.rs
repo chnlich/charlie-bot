@@ -17,6 +17,7 @@ use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
@@ -27,7 +28,7 @@ const KEY: &str = "synthetic-access-key";
 const BODY: &str = "[AI auto reply] Please grant access to the synthetic room.";
 
 struct Harness {
-  _home: tempfile::TempDir,
+  _home: TempDir,
   features: Arc<FeatureContext>,
   tasks: Arc<TaskRuntime>,
   /// The bodies of the `chat.postMessage` calls.

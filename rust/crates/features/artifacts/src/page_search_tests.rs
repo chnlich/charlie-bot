@@ -7,6 +7,7 @@ use charliebot_compat::file_urls::mount_url;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use serde_json::json;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use super::*;
 use crate::test_support::features;
@@ -236,7 +237,7 @@ fn a_page_deleted_from_disk_leaves_the_answer() {
 async fn a_deleted_session_leaves_the_search_index() {
   let home = Home::new();
   let store = &home.features.store;
-  let id = uuid::Uuid::new_v4().to_string();
+  let id = Uuid::new_v4().to_string();
   home.session_dir(&id);
   assert_eq!(store.artifact_page_sessions().unwrap().len(), 1);
   assert!(store.delete_session_permanently(&id).await.unwrap());

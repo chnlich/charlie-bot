@@ -3,8 +3,8 @@
 //! Closing a listener resets the connections in its accept queue, and axum's graceful shutdown drops an accepted
 //! connection whose first request it has not read. So [`DrainingListener`] holds the graceful shutdown back after the
 //! stop request. It first steers new connections to the other socket on the port (a switch's holder), and then accepts
-//! until the handshakes under way had their time, no queued connection is left and each new connection has sent its
-//! first bytes. A quiet port passes that within milliseconds.
+//! until the handshakes under way had their time, no queued connection is left and the first bytes of each new connection
+//! are read. A quiet port passes that within milliseconds.
 //!
 //! The steering is a SO_REUSEPORT program that names the socket at index 1. The kernel numbers the sockets of a port in
 //! the order they started to listen, so the server is at 0 and a holder beside it at 1. With no second socket the index
@@ -13,10 +13,9 @@
 
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -28,7 +27,7 @@ use tokio::sync::oneshot::{self, Receiver, Sender};
 use tokio::time::{Instant, sleep, timeout};
 
 /// How long after its accept a connection that sent nothing still holds the shutdown back. An older silent connection
-/// is closed at once, as an idle one is.
+/// is closed at once, as an idle one is. Bytes that arrived and that the server has not read yet are not silence.
 const FIRST_BYTES_WAIT: Duration = Duration::from_millis(100);
 /// How long the drain lasts at least, for a handshake whose SYN reached this socket before the steering. A peer on
 /// this host ends one at once. A peer with a longer round trip can still be reset: the kernel does not say how many
@@ -46,8 +45,25 @@ pub struct DrainingListener {
   stop: Receiver<()>,
   drained: Option<Sender<()>>,
   stopping_since: Option<Instant>,
-  /// The connections that sent nothing yet, with their accept time.
-  silent: Vec<(Instant, Arc<AtomicBool>)>,
+  /// The connections whose first bytes are not read yet, with their accept time.
+  unread: Vec<(Instant, Unread)>,
+}
+
+/// The socket of a connection until its first read or its drop, and `None` after. The socket is open while the lock
+/// holds a value.
+type Unread = Arc<Mutex<Option<RawFd>>>;
+
+fn lock(unread: &Unread) -> MutexGuard<'_, Option<RawFd>> {
+  unread.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a connection accepted at `accepted` holds the shutdown back: it is new, or bytes wait in its socket, which a
+/// server that stalled can find on a connection of any age.
+fn holds_drain(accepted: Instant, unread: &Unread) -> bool {
+  lock(unread).is_some_and(|socket| {
+    // SAFETY: the connection clears the value under this lock before it closes the socket.
+    accepted.elapsed() < FIRST_BYTES_WAIT || readable(unsafe { BorrowedFd::borrow_raw(socket) })
+  })
 }
 
 impl DrainingListener {
@@ -59,25 +75,21 @@ impl DrainingListener {
   ) -> (Self, impl Future<Output = ()> + Send + 'static) {
     let (drained, done) = oneshot::channel::<()>();
     let this =
-      Self { listener, stop, drained: Some(drained), stopping_since: None, silent: Vec::new() };
+      Self { listener, stop, drained: Some(drained), stopping_since: None, unread: Vec::new() };
     (this, async move {
       let _ = done.await;
     })
   }
 
   fn track(&mut self, stream: TcpStream) -> Connection {
-    let heard = Arc::new(AtomicBool::new(false));
-    self.silent.retain(|(accepted, heard)| {
-      !heard.load(Ordering::Acquire) && accepted.elapsed() < FIRST_BYTES_WAIT
-    });
-    self.silent.push((Instant::now(), Arc::clone(&heard)));
-    Connection { stream, heard }
+    let unread: Unread = Arc::new(Mutex::new(Some(stream.as_raw_fd())));
+    self.unread.retain(|(accepted, unread)| holds_drain(*accepted, unread));
+    self.unread.push((Instant::now(), Arc::clone(&unread)));
+    Connection { stream, unread: Some(unread) }
   }
 
   fn awaits_first_bytes(&self) -> bool {
-    self.silent.iter().any(|(accepted, heard)| {
-      !heard.load(Ordering::Acquire) && accepted.elapsed() < FIRST_BYTES_WAIT
-    })
+    self.unread.iter().any(|(accepted, unread)| holds_drain(*accepted, unread))
   }
 }
 
@@ -101,7 +113,7 @@ impl Listener for DrainingListener {
     while since.elapsed() < DRAIN_BOUND {
       // Read before the queue: a handshake that ends in between is then in the queue.
       let handshakes = since.elapsed() < HANDSHAKE_WAIT;
-      if queued(self.listener.as_fd()) {
+      if readable(self.listener.as_fd()) {
         // A peer may abort a queued connection, so the wait is bounded.
         if let Ok((stream, peer)) = timeout(TICK, Listener::accept(&mut self.listener)).await {
           return (self.track(stream), peer);
@@ -160,27 +172,35 @@ fn set_socket_option<T>(socket: BorrowedFd<'_>, option: i32, value: &T) -> io::R
   if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Whether the accept queue holds a connection.
-fn queued(listener: BorrowedFd<'_>) -> bool {
-  let mut fds = [PollFd::new(listener, PollFlags::POLLIN)];
+/// Whether a read of `socket` would not wait: a listener holds a queued connection, or a connection holds bytes or
+/// its end.
+fn readable(socket: BorrowedFd<'_>) -> bool {
+  let mut fds = [PollFd::new(socket, PollFlags::POLLIN)];
   poll(&mut fds, PollTimeout::ZERO).is_ok_and(|ready| ready > 0)
 }
 
-/// An accepted connection that notes when its peer first sends bytes or ends.
+/// An accepted connection that notes when its peer's first bytes or end are read.
 pub struct Connection {
   stream: TcpStream,
-  heard: Arc<AtomicBool>,
+  /// Taken at the first read.
+  unread: Option<Unread>,
 }
 
 impl Connection {
   pub fn local_addr(&self) -> io::Result<SocketAddr> {
     self.stream.local_addr()
   }
+
+  fn mark_read(&mut self) {
+    if let Some(unread) = self.unread.take() {
+      *lock(&unread) = None;
+    }
+  }
 }
 
 impl Drop for Connection {
   fn drop(&mut self) {
-    self.heard.store(true, Ordering::Release);
+    self.mark_read();
   }
 }
 
@@ -192,7 +212,7 @@ impl AsyncRead for Connection {
   ) -> Poll<io::Result<()>> {
     let read = Pin::new(&mut self.stream).poll_read(cx, buffer);
     if read.is_ready() {
-      self.heard.store(true, Ordering::Release);
+      self.mark_read();
     }
     read
   }

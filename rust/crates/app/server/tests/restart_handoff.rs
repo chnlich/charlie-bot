@@ -21,6 +21,15 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
 const WAIT: Duration = Duration::from_secs(60);
+/// The time from its accept in which a stopping server promises to answer a connection that sends its request:
+/// `FIRST_BYTES_WAIT` of `connection_drain`.
+const PROMISED: Duration = Duration::from_millis(100);
+/// The time a loaded machine gets to deliver a stop request. A server that waits for no first bytes has ended its
+/// accepting by then.
+const SEEN_STOP: Duration = Duration::from_millis(25);
+/// The connections a test holds accepted and silent at the stop, about half of them on the old server. The drain lasts
+/// `DRAIN_BOUND` of `connection_drain` at most, and a loaded machine reads no more than a few hundred requests in that.
+const HELD: usize = 200;
 
 struct Server(Child);
 
@@ -108,33 +117,56 @@ enum AtStop {
   Queued,
   /// Accepted, their requests not yet sent.
   Unread,
+  /// Accepted, their requests sent while the stopping server is suspended, which lasts until they are older than the
+  /// promised time.
+  Stalled,
 }
 
 /// Replaces a server beside a shared socket with `count` connections in the window, and returns the requests that
-/// failed. The new server then stops too, and its successor serves the socket it leaves.
+/// failed, of those the server promised to answer. The new server then stops too, and its successor serves the socket
+/// it leaves.
 fn replace_under_connections(at_stop: AtStop, count: usize) -> Vec<String> {
   let (root, address) = home_with_port();
   let log = root.path().join("server.log");
   let mut old = start(root.path(), &log, None);
   let socket = listen_shared(address, 4096).expect("the holder's socket");
-  let connect = || TcpStream::connect(address).expect("a connection");
-  // A failed write shows in the answer.
-  let send = |stream: &mut TcpStream| drop(stream.write_all(REQUEST));
+  // Each connection with a time from before its accept.
+  let connect = || (Instant::now(), TcpStream::connect(address).expect("a connection"));
+  let connect_all = || (0..count).map(|_| connect()).collect::<Vec<_>>();
+  // A failed write shows in the answer. A request that left later than the promised time has no promise: a slow machine
+  // takes that long for the first connections.
+  let send = |(before_accept, mut stream): (Instant, TcpStream)| {
+    let _ = stream.write_all(REQUEST);
+    (before_accept.elapsed() < PROMISED).then_some(stream)
+  };
   let streams: Vec<TcpStream> = match at_stop {
     AtStop::Queued => {
       signal(&old, Signal::SIGSTOP);
-      let mut streams: Vec<TcpStream> = (0..count).map(|_| connect()).collect();
-      streams.iter_mut().for_each(send);
+      // Nothing is accepted before the server runs again, so every request is in time.
+      let mut streams: Vec<TcpStream> =
+        connect_all().into_iter().map(|(_, stream)| stream).collect();
+      streams.iter_mut().for_each(|stream| drop(stream.write_all(REQUEST)));
       signal(&old, Signal::SIGTERM);
       signal(&old, Signal::SIGCONT);
       streams
     }
     AtStop::Unread => {
-      let mut streams: Vec<TcpStream> = (0..count).map(|_| connect()).collect();
+      let streams = connect_all();
       thread::sleep(Duration::from_millis(10));
       signal(&old, Signal::SIGTERM);
-      thread::sleep(Duration::from_millis(5));
-      streams.iter_mut().for_each(send);
+      thread::sleep(SEEN_STOP);
+      streams.into_iter().filter_map(send).collect()
+    }
+    AtStop::Stalled => {
+      let streams = connect_all();
+      let connected = Instant::now();
+      thread::sleep(Duration::from_millis(10));
+      signal(&old, Signal::SIGTERM);
+      thread::sleep(SEEN_STOP);
+      signal(&old, Signal::SIGSTOP);
+      let streams = streams.into_iter().filter_map(send).collect();
+      thread::sleep((PROMISED + Duration::from_millis(5)).saturating_sub(connected.elapsed()));
+      signal(&old, Signal::SIGCONT);
       streams
     }
   };
@@ -158,7 +190,17 @@ fn a_stopping_server_answers_the_connections_in_its_queue() {
 #[test]
 #[ignore = "integration"]
 fn a_stopping_server_answers_the_connections_it_has_not_read() {
-  assert_eq!(replace_under_connections(AtStop::Unread, 500), Vec::<String>::new());
+  assert_eq!(replace_under_connections(AtStop::Unread, HELD), Vec::<String>::new());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_stalled_stopping_server_answers_the_requests_that_arrived_in_time() {
+  // What the server runs first after its suspension is the scheduler's choice, so one replacement can miss a server
+  // that resets: repeat it.
+  for _ in 0..10 {
+    assert_eq!(replace_under_connections(AtStop::Stalled, HELD), Vec::<String>::new());
+  }
 }
 
 /// Replaces a server `replacements` times, each beside a new shared socket, while four clients open connections as fast

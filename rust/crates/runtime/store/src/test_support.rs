@@ -158,6 +158,7 @@ pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfi
       option("nomodel", "No model", ""),
     ],
     pools: vec![PoolConfig {
+      fallback: Vec::new(),
       id: "mixed".to_string(),
       label: "Mixed".to_string(),
       rule: PoolRule::Rotate,

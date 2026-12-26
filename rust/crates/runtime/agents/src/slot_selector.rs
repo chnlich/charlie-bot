@@ -175,12 +175,18 @@ pub struct ModelPool {
   pub id: String,
   pub rule: PoolRule,
   pub members: Vec<PoolMember>,
+  primary_count: usize,
 }
 
 impl ModelPool {
   /// The pool a `backends.pools` entry configures.
   pub fn from_config(pool: &PoolConfig) -> Self {
-    Self { id: pool.id.clone(), rule: pool.rule, members: pool.members.clone() }
+    Self {
+      id: pool.id.clone(),
+      rule: pool.rule,
+      members: pool.all_members().cloned().collect(),
+      primary_count: pool.members.len(),
+    }
   }
 
   /// The member that names the option `backend_id`, when the pool lists it.
@@ -201,6 +207,7 @@ pub fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result
   Ok(ModelPool {
     id: id.to_string(),
     rule: PoolRule::Rotate,
+    primary_count: 1,
     members: vec![PoolMember { backend: option.id.clone() }],
   })
 }
@@ -636,6 +643,9 @@ impl<'a> SlotSelector<'a> {
     let mut skipped = Vec::new();
     let indexed_members = pool.members.iter().enumerate();
     for (member, pool_member) in indexed_members {
+      if member == pool.primary_count && !candidates.is_empty() {
+        break;
+      }
       let option = self.option(&pool_member.backend)?;
       if ctx.same_option.as_ref().is_some_and(|same| same != &option.id) {
         continue;
@@ -795,7 +805,11 @@ fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>)
   match plan.pool.rule {
     PoolRule::Priority | PoolRule::Ordered => (choose_by_tier(plan, ctx), None),
     PoolRule::Rotate => {
-      let count = plan.pool.members.len();
+      let count = plan.pool.primary_count;
+      if plan.candidates.first().is_some_and(|candidate| candidate.member >= count) {
+        let picked = choose_rotate(&plan.candidates, plan.pool.members.len(), count, ctx);
+        return (picked.map(|(index, _)| index), None);
+      }
       match choose_rotate(&plan.candidates, count, plan.start, ctx) {
         Some((index, member)) => (Some(index), Some((member + 1) % count)),
         None => (None, None),

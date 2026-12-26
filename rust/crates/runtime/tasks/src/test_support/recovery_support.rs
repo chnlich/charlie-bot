@@ -505,6 +505,7 @@ pub fn rotation_pools(members: Vec<String>) -> (Vec<PoolConfig>, CallsConfig) {
   // A new session takes the first member, which `backends.calls.new_session` names here.
   let first = members[0].clone();
   let pools = vec![PoolConfig {
+    fallback: Vec::new(),
     id: ROTATION_POOL_ID.to_string(),
     label: "Pool".to_string(),
     rule: PoolRule::Rotate,

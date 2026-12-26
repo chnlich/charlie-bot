@@ -123,14 +123,14 @@ pub(super) fn is_own(cfg: &CharlieBotConfig, own: &str, backend_id: &str) -> boo
     || cfg
       .backends
       .pool(own)
-      .is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend_id))
+      .is_some_and(|pool| pool.all_members().any(|member| member.backend == backend_id))
 }
 
 /// The options a backend id names: a pool's members, or the one option.
 fn members(cfg: &CharlieBotConfig, backend_id: &str) -> Vec<String> {
   cfg.backends.pool(backend_id).map_or_else(
     || vec![backend_id.to_string()],
-    |pool| pool.members.iter().map(|member| member.backend.clone()).collect(),
+    |pool| pool.all_members().map(|member| member.backend.clone()).collect(),
   )
 }
 

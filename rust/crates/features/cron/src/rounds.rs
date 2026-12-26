@@ -99,7 +99,7 @@ fn keyed_members_refusal(
   backend: &str,
 ) -> anyhow::Result<Option<String>> {
   let members: Vec<&str> = match cfg.backends.pool(backend) {
-    Some(pool) => pool.members.iter().map(|member| member.backend.as_str()).collect(),
+    Some(pool) => pool.all_members().map(|member| member.backend.as_str()).collect(),
     None => vec![backend],
   };
   let mut unsupported = Vec::new();

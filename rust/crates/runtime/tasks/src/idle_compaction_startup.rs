@@ -168,7 +168,7 @@ fn startup_member(
   let Some(pool) = cfg.backends.pool(&backend) else {
     return Ok((backend, false));
   };
-  let lists = |option_id: &str| pool.members.iter().any(|member| member.backend == option_id);
+  let lists = |option_id: &str| pool.all_members().any(|member| member.backend == option_id);
   let recorded =
     meta.extra(model_pool::POOL_MEMBER_FIELD).and_then(Value::as_str).filter(|id| !id.is_empty());
   if let Some(member) = recorded.filter(|id| lists(id)) {

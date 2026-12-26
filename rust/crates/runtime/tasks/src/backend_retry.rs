@@ -104,9 +104,11 @@ pub(crate) fn has_other_failover_member(
   let Some(pool_id) = spawner_backends::failover_pool_id(cfg, meta, review, failed_backend)? else {
     return Ok(false);
   };
-  Ok(cfg.backends.pool(&pool_id).is_some_and(|pool| {
-    pool.members.iter().any(|member| member.backend.as_str() != failed_backend)
-  }))
+  Ok(
+    cfg.backends.pool(&pool_id).is_some_and(|pool| {
+      pool.all_members().any(|member| member.backend.as_str() != failed_backend)
+    }),
+  )
 }
 
 /// Whether a turn's error text and launch verdict mark a spent quota. A refused launch carries its own verdict; any

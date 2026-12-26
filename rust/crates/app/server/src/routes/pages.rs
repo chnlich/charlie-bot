@@ -1020,6 +1020,7 @@ mod tests {
           visible: true,
         }],
         pools: vec![PoolConfig {
+          fallback: Vec::new(),
           id: "auto".to_string(),
           label: "Auto".to_string(),
           rule: PoolRule::Priority,

@@ -605,6 +605,7 @@ impl Home {
       visible: true,
     });
     loaded.backends.pools.push(PoolConfig {
+      fallback: Vec::new(),
       id: "pool".to_string(),
       label: "Pool".to_string(),
       rule: PoolRule::Rotate,
@@ -630,6 +631,7 @@ impl Home {
     }
     if auto {
       loaded.backends.pools.push(PoolConfig {
+        fallback: Vec::new(),
         id: "auto".to_string(),
         label: "Auto".to_string(),
         rule: PoolRule::Priority,

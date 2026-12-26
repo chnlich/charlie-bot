@@ -624,6 +624,7 @@ mod tests {
       },
       backends: BackendsConfig {
         pools: vec![PoolConfig {
+          fallback: Vec::new(),
           id: "light".to_string(),
           label: "Light".to_string(),
           rule: PoolRule::Rotate,

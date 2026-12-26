@@ -137,7 +137,7 @@ fn run_option(
   let last_round = session
     .native_backend
     .as_deref()
-    .filter(|id| pool.members.iter().any(|member| member.backend == *id))
+    .filter(|id| pool.all_members().any(|member| member.backend == *id))
     .with_context(|| {
       format!("session {} last ran on no member that pool {backend} lists", session.id)
     })?;

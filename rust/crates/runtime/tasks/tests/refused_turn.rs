@@ -365,6 +365,7 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_waits_and_notifies_no_one
 /// The Auto pool of the pool tests: both members run `script`.
 async fn pool_stack(script: &str) -> anyhow::Result<Stack> {
   let auto = PoolConfig {
+    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
     rule: PoolRule::Priority,

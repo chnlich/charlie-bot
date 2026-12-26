@@ -214,7 +214,13 @@ fn other_model_reviewer(
   let mut used_models =
     earlier_review_models.iter().filter_map(|model| model_key(model)).collect::<HashSet<_>>();
   used_models.insert(author_model);
+  // Model diversity is a preference. Only the usual selection can exhaust the primary members.
   let mut excluded = tried_backends.to_vec();
+  for id in target.ids() {
+    if let Some(pool) = cfg.backends.pool(id) {
+      excluded.extend(pool.fallback.iter().map(|member| member.backend.clone()));
+    }
+  }
   excluded.extend(target.members(cfg).into_iter().filter(|member| {
     cfg
       .get_backend_option(member)
@@ -265,7 +271,7 @@ enum ReviewTarget<'a> {
   Route(&'a [String]),
 }
 
-impl ReviewTarget<'_> {
+impl<'a> ReviewTarget<'a> {
   fn select(
     self,
     selector: &SlotSelector<'_>,
@@ -280,16 +286,19 @@ impl ReviewTarget<'_> {
     }
   }
 
-  fn members(self, cfg: &CharlieBotConfig) -> Vec<String> {
-    let targets = match self {
+  fn ids(self) -> Vec<&'a str> {
+    match self {
       Self::Backend(backend) => vec![backend],
       Self::Route(backends) => backends.iter().map(String::as_str).collect(),
-    };
+    }
+  }
+
+  fn members(self, cfg: &CharlieBotConfig) -> Vec<String> {
     let mut members = Vec::new();
     let mut seen = HashSet::new();
-    for target in targets {
+    for target in self.ids() {
       if let Some(pool) = cfg.backends.pool(target) {
-        for member in &pool.members {
+        for member in pool.all_members() {
           if seen.insert(member.backend.as_str()) {
             members.push(member.backend.clone());
           }
@@ -536,6 +545,19 @@ mod tests {
       option("b", "m-b", b_billing),
       option("c", "m-c", c_billing),
     );
+    let decision = review_decision::<FILL>(config, "a1", tried, earlier)?;
+    let ReviewerBackendDecision::Selected((backend, _, _)) = decision else {
+      anyhow::bail!("no reviewer: {decision:?}")
+    };
+    Ok(backend)
+  }
+
+  fn review_decision<const FILL: u8>(
+    config: String,
+    writer: &str,
+    tried: &[&str],
+    earlier: &[&str],
+  ) -> anyhow::Result<ReviewerBackendDecision> {
     let home = tempfile::tempdir()?;
     std::fs::write(home.path().join("config.yaml"), config)?;
     std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n")?;
@@ -552,23 +574,53 @@ mod tests {
     let tried = tried.iter().map(ToString::to_string).collect::<Vec<_>>();
     let earlier = earlier.iter().map(ToString::to_string).collect::<Vec<_>>();
     let mut used = tried.iter().cloned().collect::<HashSet<_>>();
-    used.insert("a1".to_string());
-    let decision = select_reviewer_backend(
+    used.insert(writer.to_string());
+    select_reviewer_backend(
       &cfg,
       &pool.selector(&cfg),
       ReviewScope {
         route: None,
-        worker_backend: "a1",
-        worker_model: Some("m-a"),
+        worker_backend: writer,
+        worker_model: cfg.get_backend_option(writer).map(|option| option.model.as_str()),
         tried_backends: &tried,
         used_backends: &used,
         earlier_review_models: &earlier,
       },
-    )?;
-    let ReviewerBackendDecision::Selected((backend, _, _)) = decision else {
-      anyhow::bail!("no reviewer: {decision:?}")
+    )
+  }
+
+  #[test]
+  fn review_exhausts_primary_options_before_fallback() -> anyhow::Result<()> {
+    let config = "backends:
+  options:
+    - {id: a, label: A, type: fake, model: m-a}
+    - {id: b, label: B, type: fake, model: m-b, billing: subscription}
+    - {id: c, label: C, type: fake, model: m-c, billing: subscription}
+    - {id: x, label: X, type: fake, model: m-x}
+  pools:
+    - {id: p, label: P, rule: rotate, members: [a, b], fallback: [c]}
+  calls:
+    review: p
+";
+    for (writer, tried, expected) in
+      [("x", vec![], "a"), ("a", vec![], "b"), ("a", vec!["b"], "c"), ("x", vec!["a", "b"], "c")]
+    {
+      let decision = review_decision::<0>(config.into(), writer, &tried, &[])?;
+      assert!(matches!(decision, ReviewerBackendDecision::Selected((id, _, _)) if id == expected));
+    }
+    let repeat = review_decision::<0>(config.into(), "a", &[], &["m-b"])?;
+    assert!(matches!(repeat, ReviewerBackendDecision::Selected((id, _, _)) if id == "b"));
+    let depleted = review_decision::<100>(config.into(), "a", &[], &[])?;
+    assert!(matches!(depleted, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
+    let ReviewerBackendDecision::Unavailable { reason } =
+      review_decision::<0>(config.into(), "a", &["a", "b", "c"], &[])?
+    else {
+      anyhow::bail!("unexpected reviewer")
     };
-    Ok(backend)
+    for id in ["a", "b", "c"] {
+      assert!(reason.contains(&format!("- {id}:")));
+    }
+    Ok(())
   }
 
   #[test]

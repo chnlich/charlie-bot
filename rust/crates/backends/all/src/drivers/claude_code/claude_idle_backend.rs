@@ -61,6 +61,7 @@ mod tests {
 
   fn pool(id: &str, members: &[&str]) -> PoolConfig {
     PoolConfig {
+      fallback: Vec::new(),
       id: id.to_string(),
       label: id.to_string(),
       rule: PoolRule::Rotate,

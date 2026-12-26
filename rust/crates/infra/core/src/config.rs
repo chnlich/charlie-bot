@@ -540,29 +540,8 @@ pub struct RoutingConfig {
 /// `backends.options` and `backends.pools`, so neither may use it as an id.
 pub const SESSION_CALL_TARGET: &str = "session";
 
-/// Selection rules for `backends.pools[]`: `priority`, `ordered` and `rotate`.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum PoolRule {
-  /// Rank logins across all members of the best subscription tier by weekly score.
-  /// Healthy and near-full tiers precede pay-as-you-go in list order, then overflow comes last.
-  Priority,
-  /// Use priority tiers. Rank logins of the first member in the best tier by weekly score.
-  Ordered,
-  /// The first selectable member after the pool's rotation position, which then moves past the chosen member.
-  Rotate,
-}
-
-impl PoolRule {
-  /// The value the config writes for this rule.
-  pub const fn key(self) -> &'static str {
-    match self {
-      PoolRule::Priority => "priority",
-      PoolRule::Ordered => "ordered",
-      PoolRule::Rotate => "rotate",
-    }
-  }
-}
+mod pool;
+pub use pool::{PoolConfig, PoolMember, PoolRule};
 
 /// How a `backends.options` entry is paid for: `billing: subscription | payg`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -604,31 +583,6 @@ fn short_label(label: &str, compact: bool) -> String {
   }
 }
 
-/// One member of a pool: the `backends.options` id it names. A pool's rule does not change the member's shape; its
-/// billing is the option's ([`BackendOption::billing`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PoolMember {
-  /// The `backends.options` id that this member runs. A session that ran through the pool shows this id as the member
-  /// it ran on.
-  pub backend: String,
-}
-
-/// One `backends.pools[]` entry: a named set of members and the rule that picks one of them for a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PoolConfig {
-  /// The name that a `backends.calls` target and a session's backend use for this pool. Options and pools share one id
-  /// space.
-  pub id: String,
-  /// The name that the web pickers show for this pool.
-  pub label: String,
-  /// The selection rule for each call. See [`PoolRule`].
-  pub rule: PoolRule,
-  /// The members in config order. A rotate pool may name one option twice; the repeat takes a larger share of calls.
-  pub members: Vec<PoolMember>,
-  /// Whether the web pickers list the pool (`visible: true`, the default). See [`BackendOption::visible`].
-  pub visible: bool,
-}
-
 impl PoolConfig {
   /// Renders the pool summary printed by `charliebot config get backends`.
   pub fn dump_json(&self) -> serde_json::Value {
@@ -640,6 +594,12 @@ impl PoolConfig {
     object
       .insert(POOL_RULE_KEY.to_string(), serde_json::Value::String(self.rule.key().to_string()));
     object.insert(POOL_MEMBERS_KEY.to_string(), serde_json::Value::Array(members));
+    if !self.fallback.is_empty() {
+      object.insert(
+        "fallback".into(),
+        serde_json::json!(self.fallback.iter().map(|m| &m.backend).collect::<Vec<_>>()),
+      );
+    }
     serde_json::Value::Object(object)
   }
 }
@@ -792,7 +752,7 @@ impl BackendsConfig {
   /// the pool name alone. No error.
   pub fn display_pool_member<'a>(&self, session_backend: &str, member: &'a str) -> Option<&'a str> {
     let pool = self.pool(session_backend)?;
-    pool.members.iter().any(|candidate| candidate.backend == member).then_some(member)
+    pool.all_members().any(|candidate| candidate.backend == member).then_some(member)
   }
 
   /// The label a session's model renders with, in the one form every surface writes. A session on pool
@@ -832,7 +792,7 @@ impl BackendsConfig {
     let mut labels = BTreeMap::new();
     for pool in &self.pools {
       let mut members = BTreeMap::from([(String::new(), pair(&pool.id, ""))]);
-      for member in &pool.members {
+      for member in pool.all_members() {
         members.insert(member.backend.clone(), pair(&pool.id, &member.backend));
       }
       labels.insert(pool.id.clone(), members);
@@ -1559,28 +1519,36 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
     label: String,
     rule: PoolRule,
     members: Vec<Value>,
+    #[serde(default)]
+    fallback: Vec<Value>,
     /// Left out: the pool lists in the web pickers. A non-boolean refuses through serde's type check.
     #[serde(default)]
     visible: Option<bool>,
   }
 
   let location = format!("backends.pools[{index}]");
-  let PoolEntry { id, label, rule, members, visible } =
+  let PoolEntry { id, label, rule, members, fallback, visible } =
     deserialize_at(config_path, &location, entry.clone())?;
   let visible = visible.unwrap_or(true);
-  let members = members
-    .iter()
-    .enumerate()
-    .map(|(member_index, member)| match member.as_str() {
-      Some(backend) => Ok(PoolMember { backend: backend.to_string() }),
-      None => Err(ConfigError(format!(
-        "{config_path}: invalid config key {location}.members[{member_index}]: a pool member is a backends.options id, \
-         got {}",
-        yaml_value_kind(member)
-      ))),
-    })
-    .collect::<Result<Vec<_>, _>>()?;
-  Ok(PoolConfig { id, label, rule, members, visible })
+  let parse = |field: &str, members: &[Value]| {
+    members
+      .iter()
+      .enumerate()
+      .map(|(index, member)| {
+        let backend = member.as_str().ok_or_else(|| {
+          ConfigError(format!(
+            "{config_path}: invalid config key {location}.{field}[{index}]: \
+         a pool member is a backends.options id, got {}",
+            yaml_value_kind(member)
+          ))
+        })?;
+        Ok(PoolMember { backend: backend.to_string() })
+      })
+      .collect::<Result<Vec<_>, ConfigError>>()
+  };
+  let members = parse("members", &members)?;
+  let fallback = parse("fallback", &fallback)?;
+  Ok(PoolConfig { id, label, rule, members, fallback, visible })
 }
 
 /// Check the shared namespace of options, pools and `session`, then validate each member
@@ -1626,9 +1594,14 @@ fn check_pools(
       return Err(ConfigError(format!("{location}.members lists no member")));
     }
     let mut seen = HashSet::new();
-    let indexed_members = pool.members.iter().enumerate();
+    let indexed_members = pool.all_members().enumerate();
     for (member_index, member) in indexed_members {
-      let member_location = format!("{location}.members[{member_index}]");
+      let fallback = member_index >= pool.members.len();
+      let member_location = if fallback {
+        format!("{location}.fallback[{}]", member_index - pool.members.len())
+      } else {
+        format!("{location}.members[{member_index}]")
+      };
       if pools.iter().any(|other| other.id == member.backend) {
         return Err(ConfigError(format!(
           "{member_location}: '{}' is a pool; a pool member must be a backends.options id",
@@ -1641,19 +1614,19 @@ fn check_pools(
           member.backend
         )));
       };
-      match pool.rule {
-        PoolRule::Rotate => continue,
-        PoolRule::Priority | PoolRule::Ordered => {}
-      }
+      let billed = match pool.rule {
+        PoolRule::Rotate => false,
+        PoolRule::Priority | PoolRule::Ordered => true,
+      };
       let rule = pool.rule.key();
-      if option.billing.is_none() {
+      if billed && option.billing.is_none() {
         return Err(ConfigError(format!(
           "{member_location}: backend '{}' has no billing; {rule} pool '{}' needs billing: subscription or payg on \
            its backends.options entry",
           member.backend, pool.id
         )));
       }
-      if !seen.insert(member.backend.as_str()) {
+      if !seen.insert(member.backend.as_str()) && (fallback || billed) {
         return Err(ConfigError(format!(
           "{member_location}: backend '{}' appears twice in {rule} pool '{}'",
           member.backend, pool.id
@@ -2292,6 +2265,33 @@ voice: {}
     "    - {id: a, label: A, type: codex, model: m}\n",
     "    - {id: b, label: B, type: codex, model: m}\n",
   );
+
+  #[test]
+  fn fallback_only_accepts_distinct_options() {
+    let config = |extra: &str| {
+      load(&home_with(&format!(
+        "{TWO_OPTIONS}  pools:\n    - {{id: p, label: P, rule: rotate, members: [a]{extra}}}\n"
+      )))
+    };
+    let plain = config("").unwrap();
+    for rule in ["priority", "ordered"] {
+      let options = TWO_BILLED_OPTIONS.replace(", billing: payg", "");
+      let home = home_with(&format!(
+        "{options}  pools:\n    - {{id: p, label: P, rule: {rule}, members: [a], fallback: [b]}}\n"
+      ));
+      let error = load(&home).unwrap_err().to_string();
+      assert!(error.contains("fallback[0]") && error.contains("no billing"), "{error}");
+    }
+    assert!(plain.backends.pools[0].fallback.is_empty());
+    assert!(plain.backends.pools[0].dump_json().get("fallback").is_none());
+    let cfg = config(", fallback: [b]").unwrap();
+    assert_eq!(cfg.backends.pools[0].dump_json()["fallback"], serde_json::json!(["b"]));
+    for invalid in ["missing", "p", "a", "b, b"] {
+      assert!(
+        config(&format!(", fallback: [{invalid}]")).unwrap_err().to_string().contains("fallback")
+      );
+    }
+  }
 
   const TWO_BILLED_OPTIONS: &str = concat!(
     "backends:\n  options:\n",

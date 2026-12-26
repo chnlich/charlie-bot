@@ -1613,3 +1613,38 @@ fn ordered_uses_member_order_within_the_best_tier_then_falls_back_to_payg() {
   usage("haiku", 0.96);
   assert_eq!(pick(), Some(payg_slot("payg-1")));
 }
+
+#[test]
+fn ordered_uses_a_primary_payg_before_a_fallback_subscription() {
+  let fixture = Fixture::new(&HAIKU_AND_PAYG.replace(
+    "rule: rotate\n      members: [haiku, payg-1, payg-2]",
+    "rule: ordered\n      members: [payg-1]\n      fallback: [haiku, payg-2]",
+  ));
+  logins("haiku", &["main"]);
+  let pick = |ctx: &SelectionContext| chosen(&fixture.selector().select("spin", ctx).unwrap());
+  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-1")));
+  assert_eq!(pick(&fixture.ctx().excluding(&["payg-1".into()])), Some(sub_slot("haiku", "main")));
+}
+
+#[test]
+fn fallback_preserves_rotation_and_reports_recovery() {
+  let fixture = Fixture::new(&HAIKU_AND_PAYG.replace(
+    "members: [haiku, payg-1, payg-2]",
+    "members: [payg-1, payg-2]\n      fallback: [haiku]",
+  ));
+  logins("haiku", &["main"]);
+  let selector = fixture.selector();
+  let pick = |ctx: &SelectionContext| chosen(&selector.select("spin", ctx).unwrap());
+  for id in ["payg-1", "payg-2", "payg-1", "payg-2"] {
+    assert_eq!(pick(&fixture.ctx()), Some(payg_slot(id)));
+  }
+  assert_eq!(pick(&fixture.ctx().excluding(&["payg-1".into()])), Some(payg_slot("payg-2")));
+  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-1")));
+  let excluded = fixture.ctx().excluding(&["payg-1".into(), "payg-2".into()]);
+  assert_eq!(pick(&excluded), Some(sub_slot("haiku", "main")));
+  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-2")));
+  let reset = "2026-12-04T06:00:00Z";
+  fixture.record_out("main", "*", CooldownReason::QuotaError, Some(reset));
+  assert_eq!(selector.cooling_until("spin", &excluded).unwrap(), Some(at(reset)));
+  assert!(selector.exhausted_message("spin", &excluded).unwrap().contains("haiku"));
+}

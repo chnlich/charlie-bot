@@ -6,16 +6,8 @@
 //! `approved-not-landed` with the pushed commit in the session's `landing.json`. Only the task's review run reaches
 //! this call (`landing_caller`), so the record is the review's approval of exactly that commit.
 //!
-//! `approved_branch` is the completion side. A branch delivery completes its task only while all of these hold: the
-//! record's state is `approved-not-landed`, the task branch still points at the recorded commit, the branch delivers a
-//! commit (one the run made, or an inherited commit of the task branch it started from that the base does not hold),
-//! and the recorded commit is published (`approved_published`): on origin's task branch after a fetch, or on
-//! the base once a pull request merged it and GitHub deleted the task branch. The base holds it when the commit is an
-//! ancestor of the base, or a patch-equivalent of the commit or of the branch's whole change: a squash merge writes
-//! that whole change as one commit. So a completed repo implement task has either a landing verified on its base, or
-//! an approved commit published on its task branch or on its base. The completion evidence says which (an `approved:`
-//! ref in place of a `landed:` one), and so does the report the delegator receives (`expected_outputs::assess`). Every
-//! read is of git and of the record, so a server restart that replays the review run's end reaches the same answer.
+//! Completion verifies the approved tip on the published branch or its base. Without an approval
+//! record, the base must hold every commit the work branch added. Replay checks the same Git refs.
 
 use std::path::Path;
 
@@ -131,7 +123,7 @@ pub(crate) async fn publish(
   Ok(record)
 }
 
-/// The approved commit a branch delivery completes with, as `(published task branch, commit, repo path)`, or the
+/// The approved commit a branch delivery completes with, as `(published branch or base, commit, repo path)`, or the
 /// reason it completes with none.
 pub(crate) async fn approved_branch(
   work_run: &RunRecord,
@@ -162,25 +154,31 @@ pub(crate) async fn approved_branch(
       ));
     }
   };
-  // A run that made no commit is no approval gap: its own reason is the fact to report, so it is judged first. The base
-  // does not move in a branch delivery, so the inherited commits a task branch started from still count here.
   let target = review_text::review_landing_target(base_branch);
-  match work_branch::delivered_commit_count(repo, branch_name, &target).await {
-    Ok(0) => {
-      let reason =
-        work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation)
-          .await?;
-      return refuse(reason);
-    }
-    Ok(_) => {}
-    Err(error) => {
-      return refuse(format!("counting the commits of branch {branch_name} failed: {error:#}"));
-    }
+  let own = git::git_rev_list_count_checked(repo, &format!("{creation}..{tip}")).await?;
+  let no_commit =
+    || work_branch::no_commit_reason(Path::new(worktree_path), branch_name, &tip, &creation);
+  if own == 0 && !work_branch::created_from_task_branch(repo, branch_name).await? {
+    return refuse(no_commit().await?);
   }
   let record = match land::read_landing_record(session_dir)? {
     Some(record) if record.state == land::STATE_APPROVED_NOT_LANDED => record,
     Some(record) => return refuse(format!("the landing record holds state {}", record.state)),
     None => {
+      // A fast-forward onto base commits raises `own` without a commit of the run's own.
+      if work_branch::delivered_commit_count(repo, branch_name, &target).await? == 0 {
+        return refuse(no_commit().await?);
+      }
+      if own > 0 {
+        land::fetch_base(repo, review_text::review_published_branch(base_branch)).await?;
+        if let Ok(base_commit) =
+          git::git_verify_branch_landed(repo, &target, branch_name, &tip, &creation).await
+        {
+          let reason =
+            format!("the reviewed branch's commits are already on {target} as {base_commit}");
+          return Ok((Some((target, base_commit, repo_path.to_string())), reason));
+        }
+      }
       return refuse(
         "the task holds no approval record: the review run did not run `charliebot land`"
           .to_string(),
@@ -196,6 +194,12 @@ pub(crate) async fn approved_branch(
   let target = remote_ref(branch_name);
   let base = review_text::review_landing_target(&record.base);
   match approved_published(repo, &target, &record.sha, &base).await {
+    Ok(_)
+      if work_branch::delivered_commit_count(repo, branch_name, &base).await? == 0
+        && (own > 0 || !git::git_verify_commit_landed(repo, &base, &record.sha).await.0) =>
+    {
+      refuse(no_commit().await?)
+    }
     Ok(None) => Ok((Some((target, record.sha, repo_path.to_string())), String::new())),
     Ok(Some(base_commit)) => Ok((
       Some((target, record.sha.clone(), repo_path.to_string())),
@@ -260,16 +264,22 @@ pub(crate) async fn review_approval(
 /// base (`git_verify_commit_landed`), and an approved commit of a branch delivery is on its task branch or its base.
 pub(crate) async fn claim_published(
   meta: &SessionMetadata,
+  runs: &[RunRecord],
   record: Option<&LandingRecord>,
   repo: &Path,
   branch: &str,
   commit: &str,
 ) -> (bool, String) {
+  if let Some(reason) =
+    crate::completion_landing::record_mismatch(meta, runs, record, branch, commit)
+  {
+    return (false, reason);
+  }
   match delivery_mode::of_task(meta.task.as_ref()) {
     Delivery::Land => git::git_verify_commit_landed(repo, branch, commit).await,
     Delivery::Branch => {
       let Some(record) = record else {
-        return (false, "the task has no landing record".to_string());
+        return git::git_verify_commit_landed(repo, branch, commit).await;
       };
       match approved_published(
         repo,

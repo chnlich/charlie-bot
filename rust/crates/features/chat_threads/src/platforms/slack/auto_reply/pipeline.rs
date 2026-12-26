@@ -20,6 +20,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::Env;
 use charliebot_tasks::land::write_credential::host_token;
 use serde_json::Value;
+use tokio::sync::Notify;
 
 use super::audience::{self, Audience};
 use super::burst_read::{self, Burst};
@@ -216,7 +217,7 @@ impl<'a> Pipeline<'a> {
     as_of: SlackTs,
     timing: Timing,
     direct: bool,
-    reply_due: Option<&tokio::sync::Notify>,
+    reply_due: Option<&Notify>,
   ) -> Result<Option<Decided>> {
     let started = Instant::now();
     let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
@@ -234,7 +235,7 @@ impl<'a> Pipeline<'a> {
     as_of: SlackTs,
     timing: Timing,
     started: Instant,
-    reply_due: Option<&tokio::sync::Notify>,
+    reply_due: Option<&Notify>,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
     match self.audience(&burst.asker, &channel).await? {

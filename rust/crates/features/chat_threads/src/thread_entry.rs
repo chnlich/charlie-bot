@@ -116,6 +116,7 @@ mod quiet_round;
 pub(crate) mod reply_check;
 mod session_root;
 pub(crate) mod step_times;
+use step_times::StepTimes;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
@@ -609,7 +610,7 @@ async fn send_reply(
   lock_ms: u128,
 ) -> Result<Value, ThreadReplyError> {
   let locked = Instant::now();
-  let mut steps = step_times::StepTimes::start();
+  let mut steps = StepTimes::start();
   let features = &handles.features;
   let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
   if let Some(reason) = cold_read_advice::refusal_of(&findings) {

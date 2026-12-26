@@ -1098,7 +1098,7 @@ fn derived_payload(item: &OpenWaitingItem) -> Value {
 }
 
 /// The session's status, waiting items of open descendants and Now items of open children, newest
-/// first. A descendant needs waiting items; a child needs a Now value. The derived items the session holds ride
+/// first. A descendant needs a waiting or Remaining item; a child needs a Now value. The derived items the session holds ride
 /// beside the stored ones, under `derived_waiting`. The session's own task state rides under `own_task_state`, and an
 /// archived session's answer also carries [`archived::ARCHIVED_FIELD`].
 pub async fn read_status(
@@ -1133,7 +1133,7 @@ pub async fn read_status(
   let derived = derived_items(features, session_id, Some(&holders), Some(&mut timing)).await?;
   let mut rows: Vec<(UtcDateTime, Value)> = Vec::new();
   for descendant in &tree.statuses {
-    if descendant.status.waiting.is_empty() {
+    if descendant.status.waiting.is_empty() && descendant.status.remaining.is_empty() {
       continue;
     }
     let mut payload = status_payload_with_clicked(&descendant.status, &descendant.clicked);
@@ -1143,6 +1143,7 @@ pub async fn read_status(
       "name": descendant.metadata.name,
       (UPDATED_AT_FIELD): descendant.status.updated_at.to_str(),
       (WAITING_FIELD): payload[WAITING_FIELD],
+      (REMAINING_FIELD): payload[REMAINING_FIELD],
     });
     if let Some(label) = &descendant.backend_label {
       row[BACKEND_LABEL] = json!(label);

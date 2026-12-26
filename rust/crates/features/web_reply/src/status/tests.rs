@@ -859,6 +859,53 @@ async fn the_status_read_omits_empty_waiting_closed_and_archived_descendants() {
 }
 
 #[tokio::test]
+async fn the_status_read_carries_a_descendant_s_remaining_and_lists_a_remaining_only_one() {
+  let home = Home::status_only();
+  let root = home.manager("root", None).await;
+  let both = home.child(&root, "both").await;
+  let milestones_only = home.child(&root, "milestones").await;
+  write_stored_status(
+    &home,
+    &both,
+    json!({
+      "goal": null,
+      "now": null,
+      "waiting": [{
+        "text": "child decision",
+        "context": "The decision is active now. Options are continue or stop; continue is recommended.",
+        "link": home.decision_link(),
+      }],
+      "remaining": ["child milestone"],
+      "updated_at": UtcDateTime::now().to_str(),
+    }),
+  )
+  .await;
+  write_stored_status(
+    &home,
+    &milestones_only,
+    json!({
+      "goal": null,
+      "now": null,
+      "waiting": [],
+      "remaining": ["only a milestone"],
+      "updated_at": UtcDateTime::now().to_str(),
+    }),
+  )
+  .await;
+
+  let body = read_status(&home.features, &root).await.expect("the read answers");
+
+  let rows = body["descendants"].as_array().expect("a list");
+  assert_eq!(rows.len(), 2);
+  let by_id: HashMap<&str, &Value> =
+    rows.iter().map(|row| (row["session_id"].as_str().unwrap(), row)).collect();
+  assert_eq!(by_id[both.as_str()]["remaining"], json!(["child milestone"]));
+  assert_eq!(by_id[both.as_str()]["waiting"].as_array().unwrap().len(), 1);
+  assert_eq!(by_id[milestones_only.as_str()]["remaining"], json!(["only a milestone"]));
+  assert_eq!(by_id[milestones_only.as_str()]["waiting"], json!([]));
+}
+
+#[tokio::test]
 async fn the_status_read_names_the_session_s_own_task_state() {
   let home = Home::status_only();
   let root = home.manager("root", None).await;

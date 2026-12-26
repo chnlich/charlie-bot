@@ -38,6 +38,16 @@
   -webkit-line-clamp: 2; line-clamp: 2;
   white-space: normal; overflow: hidden;
 }
+/* The archive confirmation's unfinished-items list (session-actions.js) takes
+   the wider box: the stored item text needs the room the plain confirmation's
+   288 px does not give it. */
+#confirm-dialog.confirm-dialog-wide { width: min(384px, calc(100vw - 32px)); }
+/* A long session name and a long list each scroll, and together they can pass
+   the window's height: the column shrinks both so the buttons stay on screen. */
+#confirm-dialog:has(> #confirm-check) {
+  display: flex; flex-direction: column;
+  max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+}
 /* Sidebar row settings popover (sidebar/row-menu.js): the one shared menu,
    appended to document.body and fixed-positioned under its anchor. */
 .row-menu {

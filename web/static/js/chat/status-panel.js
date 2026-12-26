@@ -700,7 +700,8 @@
       el.appendChild(nowRow(panelStatus));
       el.appendChild(waitingRow(panelStatus.waiting, derivedFor(panelSessionId), panelLogins));
     }
-    if (panelDescendants.length) el.appendChild(childrenRow());
+    if (panelDescendants.some((child) => plainItems(child.waiting).length
+      || derivedFor(child.session_id).length)) el.appendChild(childrenRow());
     if (panelChildren.length) el.appendChild(childrenNowRow());
   }
 
@@ -905,6 +906,7 @@
     clearSessionStatusPanel,
     observeWebStatusMessages,
     refreshSessionStatusPanel,
+    statusItemChecked: itemChecked,
   });
 
 })();

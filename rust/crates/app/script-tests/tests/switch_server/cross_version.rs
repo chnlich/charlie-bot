@@ -181,6 +181,10 @@ fn detached_entry_refuses_the_runtime_scripts() {
 /// Its switch script is the one that ran the 2026-12-05 release, read from this repository's history.
 const E2FE661EA: &str = "e2fe661ea19a625aaaa9fda57e02e9a89acb3ed0";
 
+/// The tree `e2fe661ea:scripts`. A build host's synced tree has no history, and `dev/remote-run/base-commit.sh` ships
+/// this tree to it in place of the commit.
+const E2FE661EA_SCRIPTS_TREE: &str = "e1a7311b070773ef74a40a1d060256fe1e410e73";
+
 /// The `charliebot` of a release that predates 1340c6a2a: `home-helper config` prints the port and then the access key,
 /// two lines. Every other subcommand is the fake the switch tests use for the release's helper.
 const TWO_LINE_HELPER: &str = r#"real="$(dirname "$0")/charliebot-real"
@@ -199,13 +203,16 @@ exec "$real" "$@"
 /// when `rev` is E2FE661EA. Returns the commit, which the clone and `current` now name.
 fn adopt_real_scripts(world: &mut World, rev: &str) -> String {
   let archive = world.sandbox.root().join("real-scripts.tar");
+  let mut probe = harness::command("git", &world.env);
+  probe.current_dir(harness::repo_root()).args(["cat-file", "-e", &format!("{rev}^{{tree}}")]);
+  let has_rev = harness::run(&mut probe).code == 0;
   let mut export = harness::command("git", &world.env);
-  export
-    .current_dir(harness::repo_root())
-    .args(["archive", "--format=tar", "-o"])
-    .arg(&archive)
-    .arg(rev)
-    .arg("scripts");
+  export.current_dir(harness::repo_root()).args(["archive", "--format=tar", "-o"]).arg(&archive);
+  if !has_rev && rev == E2FE661EA {
+    export.args(["--prefix=scripts/", E2FE661EA_SCRIPTS_TREE]);
+  } else {
+    export.args([rev, "scripts"]);
+  }
   let export = harness::run(&mut export);
   assert_eq!(export.code, 0, "{}", export.describe());
   fs::remove_dir_all(world.clone.join("scripts")).unwrap();

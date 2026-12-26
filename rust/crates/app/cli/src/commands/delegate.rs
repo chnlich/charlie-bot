@@ -27,7 +27,7 @@ use charliebot_tasks::retired_branches;
 use charliebot_tasks::routes as task_routes;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::{ArgAction, Command, CommandFactory, FromArgMatches, Parser};
 use serde_json::{Map, Value, json};
 
 #[path = "delegate_delivery.rs"]
@@ -211,7 +211,7 @@ struct DelegateCli {
   #[arg(
     long,
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD,
-    action = clap::ArgAction::Set,
+    action = ArgAction::Set,
     value_parser = parse_keep_worktree,
     help = "Keep the worktree (default 0)"
   )]
@@ -550,7 +550,7 @@ fn is_known_long_option(argument: &str) -> bool {
   LONG_OPTIONS.iter().filter(|known| known.starts_with(option)).count() == 1
 }
 
-fn parser_error(command: &mut clap::Command, kind: ErrorKind, message: impl Display) -> ! {
+fn parser_error(command: &mut Command, kind: ErrorKind, message: impl Display) -> ! {
   command.error(kind, message).exit()
 }
 

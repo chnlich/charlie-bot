@@ -103,7 +103,7 @@ The completion report lists every repeat, `high` and `low`, with its verbatim qu
 
 The bound manager routes each repeat marked `high` by where the wish already stands, and decides that day on each repeat marked `low`:
 - the earlier texts are only rows or past messages, so a rule is missing: route it as a Monday pattern;
-- an earlier text is a rule or a memory entry, so the rule was not followed: add a check or a guard that stops the next miss, the same day.
+- an earlier text is a rule or a memory entry, so the wish already has an owner: revise or merge the owning rule in place so it stays clear and minimal, place deterministic enforcement in code where a deterministic check covers the fault class, and list every other place still stating the old rule with its edit or notice.
 
 ## Rules that contradict the user
 

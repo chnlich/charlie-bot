@@ -16,4 +16,5 @@
       {% endfor %}
     ];
     const VOICE_DEFAULT_BACKEND = {{ voice_default_backend()|tojson }};
+    const VOICE_CONFIG_FILE = {{ voice_config_file_name()|tojson }};
   </script>

@@ -207,6 +207,11 @@ pub(crate) fn voice_default_backend(features: &FeatureContext) -> Result<Value, 
   Ok(Value::from_serialize(&cfg.section::<VoiceSettings>(VOICE_SECTION_KEY).default_backend))
 }
 
+pub(crate) fn voice_config_file_name(features: &FeatureContext) -> Result<Value, String> {
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  Ok(Value::from(cfg.config_file_name()))
+}
+
 #[cfg(test)]
 mod tests {
   use charliebot_services::RuntimeHooks;

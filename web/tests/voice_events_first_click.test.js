@@ -43,6 +43,7 @@ function buildHarness() {
     SESSION_ID: 'synthetic-session',
     VOICE_BACKENDS: [{id: 'batch', label: 'Batch backend', livePartials: false, unavailableReason: null}],
     VOICE_DEFAULT_BACKEND: 'batch',
+    VOICE_CONFIG_FILE: 'config.yaml',
     Chat: {registerInputMode() {}},
     // The page defines cbIcon (chat_scripts.html's icons.js) before the package scripts slot this file loads in;
     // the badge registration calls it at load time.
@@ -121,6 +122,16 @@ test('first click with no default backend opens no microphone and shows one erro
   assert.deepEqual(calls, []);
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].isError, true);
+});
+
+test('both missing-backend reasons name the configuration file the page was served with', () => {
+  for (const defaultBackend of [null, 'openai_realtime']) {
+    const {sandbox, toasts} = buildHarness();
+    sandbox.VOICE_CONFIG_FILE = 'config.star';
+    sandbox.VOICE_DEFAULT_BACKEND = defaultBackend;
+    sandbox.openVoiceInput();
+    assert.ok(toasts[0].message.endsWith(' in config.star'), toasts[0].message);
+  }
 });
 
 test('first click with a default backend this host did not configure opens no microphone and shows one error', () => {

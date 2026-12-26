@@ -15,7 +15,7 @@ const VOICE_OVERFLOW_MENU_ID = 'overflow-menu';
 const VOICE_OVERFLOW_ENTRY_ID = 'voice-backend-menu-entry';
 
 // The choices ride the page as VOICE_BACKENDS (id, label, livePartials,
-// unavailableReason) with the server's VOICE_DEFAULT_BACKEND. VOICE_BACKENDS
+// unavailableReason) with the server's VOICE_DEFAULT_BACKEND and VOICE_CONFIG_FILE, the configuration file in use. VOICE_BACKENDS
 // lists only the backends this host configured. The user's pick lives in
 // localStorage.
 
@@ -31,7 +31,7 @@ function voiceBackendChoice() {
     if (!storedEntry) return {entry: null, error: missingVoiceBackendEntryReason(stored)};
     if (!storedEntry.unavailableReason) return {entry: storedEntry, error: null};
   }
-  if (!VOICE_DEFAULT_BACKEND) return {entry: null, error: 'voice.default_backend is not set in config.yaml'};
+  if (!VOICE_DEFAULT_BACKEND) return {entry: null, error: 'voice.default_backend is not set in ' + VOICE_CONFIG_FILE};
   const defaultEntry = VOICE_BACKENDS.find((entry) => entry.id === VOICE_DEFAULT_BACKEND);
   if (!defaultEntry) return {entry: null, error: missingVoiceBackendEntryReason(VOICE_DEFAULT_BACKEND)};
   return {entry: defaultEntry, error: null};
@@ -39,7 +39,7 @@ function voiceBackendChoice() {
 
 // The same reason the server gives for an id with no `voice.backends` entry (VoiceSettings::backend).
 function missingVoiceBackendEntryReason(id) {
-  return 'voice.backends.' + id + ' is not configured in config.yaml';
+  return 'voice.backends.' + id + ' is not configured in ' + VOICE_CONFIG_FILE;
 }
 
 function selectedVoiceBackend() {

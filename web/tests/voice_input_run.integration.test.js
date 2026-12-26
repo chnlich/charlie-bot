@@ -304,6 +304,7 @@ function buildHarness({sessionId = 'session-a', micError = null} = {}) {
       {id: 'muse', label: 'Muse Voice Transcribe', livePartials: true, unavailableReason: 'needs meta.model_api_key'},
     ],
     VOICE_DEFAULT_BACKEND: 'batch',
+    VOICE_CONFIG_FILE: 'config.yaml',
     navigator: {
       userAgent: 'TestAgent/1.0',
       permissions: {

@@ -21,6 +21,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.turn_contribution("voice", Arc::new(VoiceTurnContribution))?;
   registry.template_global_stable("voice_backends", config::voice_backends)?;
   registry.template_global_stable("voice_default_backend", config::voice_default_backend)?;
+  registry.template_global_stable("voice_config_file_name", config::voice_config_file_name)?;
   registry.config_section(config::section())?;
   registry.startup_check("voice_talk", talk::check_talk_credential)?;
   registry.template_global_stable("talk_table", talk::talk_table_global)?;
@@ -93,6 +94,33 @@ mod tests {
     );
     let plain = render("");
     assert!(!plain.contains("btn-talk"), "a host without the talk block shows no tab: {plain:?}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn the_chat_page_hands_the_voice_script_the_configuration_file_in_use() {
+    use std::path::Path;
+
+    use axum::http::Request;
+    use charliebot_services::child_env::Env;
+    use charliebot_services::test_home;
+    use serde_json::json;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    for (file, text) in [("config.yaml", ""), ("config.star", "{}\n")] {
+      let home = tempfile::tempdir().expect("a temporary home");
+      std::fs::write(home.path().join(file), text).expect("write the config");
+      let mut hooks = RuntimeHooks::new();
+      hooks.install_package("features.voice", register_alone).expect("register voice");
+      let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
+      let (request, ()) = Request::new(()).into_parts();
+      let head = features
+        .services
+        .templating
+        .render_page_html(&features, "voice/page_head.html", &json!({}), &request, &[])
+        .expect("the voice head part renders");
+      assert!(head.contains(&format!("VOICE_CONFIG_FILE = \"{file}\"")), "{head}");
+    }
   }
 
   #[tokio::test]

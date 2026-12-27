@@ -114,12 +114,18 @@ footer{margin-top:18px;color:#5b6774;font-size:13px;padding:0 6px}
   .track .arr{display:none}
 }
 @media (max-width:700px){svg.wide{display:none}svg.narrow{display:block}}
-.tscroll{display:contents}
-@media(max-width:858px){
-  .tscroll{display:block;overflow-x:auto;margin:8px 0 12px}
+.tscroll{overflow-x:auto}
+/* Only table.t becomes cards. A box around cards adds the last card's margin to the table's. */
+@media (858px < width <= 1024px){
+  .tscroll:has(> table.t){display:contents}
+}
+@media(max-width:858px),(width > 1024px){
+  .tscroll:has(> table.t){margin:8px 0 12px}
   .tscroll > table{margin:0}
-  .tscroll [data-w="2"]{min-width:2em}
-  .tscroll [data-w="3"]{min-width:3em}
+}
+/* Room for two CJK characters beside the padding and border: it widens only a column that would hold fewer. */
+.tscroll [data-w]{min-width:calc(2em + 21px)}
+@media(max-width:858px){
   .tscroll [data-w="4"]{min-width:4em}
   .tscroll [data-w="5"]{min-width:5em}
   .tscroll [data-w="6"]{min-width:6em}

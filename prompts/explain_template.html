@@ -100,12 +100,11 @@
   .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
   .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
   .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
-  .tscroll{display:contents}
+  .tscroll{overflow-x:auto;margin:6px 0 0}
+  .tscroll > table{margin:0}
+  /* Room for two CJK characters beside the padding and border: it widens only a column that would hold fewer. */
+  .tscroll [data-w]{min-width:calc(2em + 21px)}
   @media(max-width:858px){
-    .tscroll{display:block;overflow-x:auto;margin:6px 0 0}
-    .tscroll > table{margin:0}
-    .tscroll [data-w="2"]{min-width:2em}
-    .tscroll [data-w="3"]{min-width:3em}
     .tscroll [data-w="4"]{min-width:4em}
     .tscroll [data-w="5"]{min-width:5em}
     .tscroll [data-w="6"]{min-width:6em}

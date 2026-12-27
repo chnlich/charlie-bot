@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use charliebot_core::config::{CREDENTIALS_FILENAME, gate};
 use charliebot_core::event_types;
 use charliebot_core::home::cron_handlers_seen_path;
+use charliebot_core::paths;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_cron::default_manager_session_id;
 use charliebot_services::FeatureContext;
@@ -189,7 +190,21 @@ async fn a_version_that_fails_a_startup_check_leaves_every_reader_and_the_time_z
 
   let notices = home.look(11);
 
-  assert!(notices[0].0.contains("backends.calls.new_session"), "{}", notices[0].0);
+  // The whole refusal names the file once, in the notice and in the check of a start and of `--check-config`.
+  let refusal = format!(
+    "{}: backends.calls.new_session is unset; name a backends.options id there for new sessions",
+    paths::display(&star_path(home.dir.path()))
+  );
+  assert_eq!(
+    notices[0].0,
+    format!(
+      "config.star is not in effect: the server keeps the previous configuration.\n{refusal}"
+    )
+  );
+  let mut cfg = (*home.features.config.get().unwrap()).clone();
+  cfg.backends.calls = Default::default();
+  let checkout = crate::startup_listener_tests::checkout_root();
+  assert_eq!(checks_at_start(&home.features.hooks, &checkout, &cfg), Err(refusal));
   assert_eq!(home.features.config.get().unwrap().timezone, "Asia/Tokyo");
   assert_eq!(home.features.hooks.load_config(home.dir.path()).unwrap().timezone, "Asia/Tokyo");
   // The zone is process-wide and other tests install theirs, so only the refused zone is told apart.

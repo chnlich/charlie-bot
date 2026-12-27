@@ -42,8 +42,12 @@ pub fn checks_at_start(
   repo_root: &Path,
   cfg: &CharlieBotConfig,
 ) -> Result<(), String> {
-  startup_checks(registry, repo_root, cfg)?;
-  if !is_star(&cfg.config_file()) {
+  let path = cfg.config_file();
+  startup_checks(registry, repo_root, cfg).map_err(|message| match message.split_once(": ") {
+    Some((CONFIG_STAR_FILENAME | config::CONFIG_FILENAME, _)) => name_config_file(message, &path),
+    _ => message,
+  })?;
+  if !is_star(&path) {
     for (_, check) in registry.credential_checks() {
       check(registry, cfg)?;
     }

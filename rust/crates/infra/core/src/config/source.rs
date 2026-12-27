@@ -61,13 +61,14 @@ pub fn name_config_file(message: String, config_path: &Path) -> String {
   if !is_star(config_path) {
     return message;
   }
-  // A leading `config.yaml: ` gives way to the path below.
+  let message = message.replace(CONFIG_FILENAME, CONFIG_STAR_FILENAME);
+  // A leading file name gives way to the path below.
   let message = message
-    .strip_prefix("config.yaml: ")
-    .unwrap_or(&message)
-    .replace(CONFIG_FILENAME, CONFIG_STAR_FILENAME);
+    .strip_prefix(CONFIG_STAR_FILENAME)
+    .and_then(|rest| rest.strip_prefix(": "))
+    .unwrap_or(&message);
   let path_text = paths::display(config_path);
-  if message.contains(&path_text) { message } else { format!("{path_text}: {message}") }
+  if message.contains(&path_text) { message.to_string() } else { format!("{path_text}: {message}") }
 }
 
 /// The home whose `config.star` `path` names, when this process holds it.

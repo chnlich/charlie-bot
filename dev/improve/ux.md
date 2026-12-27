@@ -208,11 +208,16 @@ these routes count as pages: `/`, `/home`, `/sessions/<id>/events`, `/diff`, `/t
 A rewrite goal is a page that people use in production, that works but reads plain, and that a redesign makes
 delightful.
 The scan ranks the candidates by the Metric part.
-A candidate record names the page, its production use and the window that it covers, what reads plain, and the
-delightful result the goal aims at.
+A candidate record names the page, its production use and the window that it covers, what reads plain, the
+delightful result the goal aims at, and the page's main job with the source of that statement. The main job is what the
+user opens the page for. A source is the user's own words, a recorded choice of the user, or the links and controls of
+the page that the request log shows in use. When there is no source, the record says so.
 
 ### UX goals
 
+- When a rewrite scan opened the goal line, the redesign keeps the content that serves the page's main job, as the scan
+  record names it, first on the page. It removes, folds or moves down content that the page shows today only when the
+  user's words name that content. When the main job has no source, the content that comes first today stays first.
 - When a rewrite scan opened the goal line and the goal's change shows a look that the user has not seen, the goal line
   lands the change after its review. Its report carries the demo, a sample of the changed page, beside today's page, and
   states how to undo the change. The coordinating session of the improve lines passes that report to the user as a
@@ -222,4 +227,5 @@ delightful result the goal aims at.
 - When a rewrite scan opened the goal line, the change's pull request body names the demo on a `Demo:` line, the path
   and query, starting with `/`, of the page on the CharlieBot server that opens the changed state on a `View:` line, and
   each screenshot by file name, as `charliebot land --help` requires for a web page change.
-- When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit.
+- When a rewrite scan opened the goal line, its report names the demo, each screenshot and the landed commit, and lists
+  each piece of content that the redesign removed, folded or moved down, with the user's words that name it.

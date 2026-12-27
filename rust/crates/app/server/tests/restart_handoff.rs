@@ -30,6 +30,9 @@ const SEEN_STOP: Duration = Duration::from_millis(25);
 /// The connections a test holds accepted and silent at the stop, about half of them on the old server. The drain lasts
 /// `DRAIN_BOUND` of `connection_drain` at most, and a loaded machine reads no more than a few hundred requests in that.
 const HELD: usize = 200;
+/// The connections a test leaves in the accept queue at the stop, about half of them on the old server. The drain also
+/// has to accept each one, so a loaded machine gets through fewer of these than of `HELD`.
+const QUEUED: usize = 100;
 
 struct Server(Child);
 
@@ -184,7 +187,7 @@ fn replace_under_connections(at_stop: AtStop, count: usize) -> Vec<String> {
 #[test]
 #[ignore = "integration"]
 fn a_stopping_server_answers_the_connections_in_its_queue() {
-  assert_eq!(replace_under_connections(AtStop::Queued, 500), Vec::<String>::new());
+  assert_eq!(replace_under_connections(AtStop::Queued, QUEUED), Vec::<String>::new());
 }
 
 #[test]

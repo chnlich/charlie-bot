@@ -18,6 +18,7 @@ use charliebot_mock_home::{
   DATA_VERSION, DEFAULT_SEED, DataVersion, Language, Shape, generate::generate,
 };
 use support::Server;
+use tempfile::Builder;
 
 const SESSIONS: usize = 3;
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -42,7 +43,7 @@ fn the_token_usage_page_lists_a_last_week_model_with_no_list_price_as_not_counte
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("token-usage-ledger-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -88,7 +89,7 @@ fn the_token_usage_page_answers_a_version_19_serve_home_and_the_check_reads_it_b
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("token-usage-v19-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");

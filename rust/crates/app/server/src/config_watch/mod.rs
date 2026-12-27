@@ -21,6 +21,7 @@ use charliebot_core::paths;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::hooks::OwnerDmFn;
 use charliebot_services::{FeatureContext, RuntimeHooks};
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::state::AppState;
@@ -318,10 +319,7 @@ impl Outbox {
       if let Err(error) = sent {
         tracing::warn!(error = %error, "config_notice_dm_failed");
       }
-      let input_id = format!(
-        "config-notice:{}",
-        charliebot_store::metadata::UtcDateTime::now().to_isoformat_text()
-      );
+      let input_id = format!("config-notice:{}", UtcDateTime::now().to_isoformat_text());
       self.unposted.push((input_id, notice));
     }
     let new = !self.unposted.is_empty();

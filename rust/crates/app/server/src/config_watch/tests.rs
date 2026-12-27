@@ -1,6 +1,6 @@
 //! The running server's hold on `config.star`, over a synthetic home with the real package registry.
 
-use std::fs;
+use std::fs::{self, File};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,6 +14,7 @@ use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
 use serde_json::Map;
+use tempfile::TempDir;
 
 use super::*;
 use crate::startup_listener_tests::{CONFIG, features_over, start_ready, wired_over};
@@ -52,7 +53,7 @@ const WITH_CREDENTIAL: &str = r#"}, {"id": "claude-upstream", "label": "Upstream
   "model": "synthetic-model", "api_base": "http://localhost:1/api", "context_window": 100000, "credential": "upstream""#;
 
 struct Home {
-  dir: tempfile::TempDir,
+  dir: TempDir,
   features: Arc<FeatureContext>,
   watcher: Watcher,
   outbox: Outbox,
@@ -273,7 +274,7 @@ async fn a_minute_check_reads_an_edit_that_preserved_the_stamp() {
   let modified = fs::metadata(&path).unwrap().modified().unwrap();
   assert!(home.look(0).is_empty());
   home.write(&star("", "").replace("Synthetic", "Corrected"));
-  fs::File::open(&path).unwrap().set_modified(modified).unwrap();
+  File::open(&path).unwrap().set_modified(modified).unwrap();
   assert_eq!(stamp(&path).unwrap().0, home.watcher.seen.0.unwrap());
   assert!(home.look(60).is_empty());
   assert!(home.watcher.taken.as_ref().unwrap().contains("Corrected"));

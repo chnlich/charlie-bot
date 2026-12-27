@@ -1,6 +1,6 @@
 //! The `web reply` command's configured text-basis preflight.
 
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_core::home;
 
 use crate::basis_reply;
@@ -17,5 +17,5 @@ pub(crate) fn check(text: &str) -> Result<(), CliExit> {
     println!("FAIL: {finding}");
   }
   println!("Basis hold: nothing was posted.");
-  std::process::exit(3);
+  std::process::exit(HELD_EXIT_CODE);
 }

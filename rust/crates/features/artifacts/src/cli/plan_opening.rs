@@ -3,7 +3,7 @@
 //! frozen at the words this check passed.
 
 use charliebot_agents::cli_host::LazyHost;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_cli_common::files;
 use charliebot_core::posix_path;
 use charliebot_tasks::cold_read_opening;
@@ -32,7 +32,7 @@ pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), Cl
     println!("{line}");
   }
   println!("Nothing was registered.");
-  std::process::exit(3);
+  std::process::exit(HELD_EXIT_CODE);
 }
 
 fn anyhow_exit(error: anyhow::Error) -> CliExit {

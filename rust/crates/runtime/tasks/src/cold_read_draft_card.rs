@@ -17,7 +17,7 @@
 
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::draft::{self as draft_register, ASKED_PATH, AutoReply};
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::{client, resolve};
 use charliebot_core::config::CallClass;
@@ -28,8 +28,6 @@ use crate::cold_read_draft::{self, DRAFT_UNREAD_PATH, DraftAnswer, Recipient};
 use crate::cold_read_probe::{read_probe, text_probe_prompt};
 use crate::page_read::COLD_READ_CHECK_PATH;
 
-/// The exit code of a held draft: the code a held web reply exits with.
-const HELD_EXIT_CODE: i32 = 3;
 /// The error that a held draft's exit carries, after its findings print.
 const HELD_MESSAGE: &str = concat!(
   "Nothing was registered: the cold read holds the draft. ",

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::route;
@@ -256,7 +256,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
               "the plan stays open: its close read holds it; ",
               "revise the delivery or the plan and run the command again"
             )}),
-            3,
+            HELD_EXIT_CODE,
           ));
         }
         Gate::Unanswered { reason } => {

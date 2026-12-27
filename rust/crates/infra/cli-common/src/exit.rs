@@ -16,6 +16,10 @@ pub fn ended_run_hint(detail: &str) -> Option<&'static str> {
   (detail == RUN_IDENTITY_UNKNOWN_DETAIL).then_some(ENDED_RUN_HINT)
 }
 
+/// The exit code of a held submission: a cold read or a gate refused what the caller submitted, printed why, and
+/// stored, posted or started nothing. The caller revises and submits again.
+pub const HELD_EXIT_CODE: i32 = 3;
+
 /// One CLI failure: the JSON object for stderr and the process exit code.
 ///
 /// A verb returns this instead of exiting, so library tests can assert on the object and code.

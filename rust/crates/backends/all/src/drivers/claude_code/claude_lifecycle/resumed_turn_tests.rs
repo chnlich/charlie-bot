@@ -1,6 +1,7 @@
 // A resumed manager turn runs on its option's login. Its survivor transcript is copied there when the survivor ran under
 // a different login.
 
+use charliebot_agents::slot_reservation::ReservationHandle;
 use time::Duration;
 
 use super::*;
@@ -20,7 +21,7 @@ fn holds_transcript(directory: &Path, session_id: &str) -> bool {
 
 /// The option names `fresh`; `survivor` holds the transcript and is in overflow with one other run's reservation.
 /// Returns the fixture, both config directories and the reservation that keeps `survivor` in overflow.
-fn survivor_fixture(root: &Path) -> (PoolFixture, PathBuf, PathBuf, Arc<charliebot_agents::slot_reservation::ReservationHandle>) {
+fn survivor_fixture(root: &Path) -> (PoolFixture, PathBuf, PathBuf, Arc<ReservationHandle>) {
   let survivor = root.join("survivor");
   let fresh = root.join("fresh");
   account_credentials(&survivor);

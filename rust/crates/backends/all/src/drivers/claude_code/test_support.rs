@@ -17,6 +17,7 @@ use charliebot_core::home::CLAUDE_CONFIG_DIR_NAME;
 use charliebot_core::paths::{HOME_ENV, PROBE_FILE_NAME};
 use charliebot_services::backend::{Env, LaunchArgs};
 use charliebot_services::{HookError, RuntimeHooks};
+use reqwest::Client;
 
 use crate::drivers::claude_code::ClaudeCodeBackend;
 use crate::drivers::claude_code::claude_accounts::ClaudeAccountState;
@@ -47,7 +48,7 @@ pub fn default_backend(launch: LaunchArgs) -> ClaudeCodeBackend {
 
 /// A cached HTTP client for quota tests that do not send requests through its production endpoints.
 pub fn quota_http() -> QuotaHttp {
-  static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+  static CLIENT: OnceLock<Client> = OnceLock::new();
   let client = CLIENT
     .get_or_init(|| http_client::client(&Settings::default()).expect("the test HTTP client builds"))
     .clone();

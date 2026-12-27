@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::drivers::codex::usage_quota;
+use std::collections::BTreeMap;
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -29,8 +31,9 @@ use charliebot_services::usage::UsageOps;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 fn synthetic_home() -> &'static Path {
@@ -185,10 +188,10 @@ impl TwoLogins {
 
 /// Write one rollout of a new thread under `home` whose `token_count` event carries `rate_limits`, and return the
 /// thread id.
-fn write_plan_rollout(home: &Path, rate_limits: serde_json::Value) -> String {
+fn write_plan_rollout(home: &Path, rate_limits: Value) -> String {
   let thread_id = Uuid::new_v4().to_string();
   let now = UtcDateTime::now();
-  let stamp = now.into_inner().format(&time::format_description::well_known::Rfc3339).unwrap();
+  let stamp = now.into_inner().format(&Rfc3339).unwrap();
   let directory = home.join("sessions/2026/10/18");
   std::fs::create_dir_all(&directory).unwrap();
   let usage = json!({"input_tokens": 1000, "cached_input_tokens": 0, "output_tokens": 100});
@@ -204,7 +207,7 @@ fn write_plan_rollout(home: &Path, rate_limits: serde_json::Value) -> String {
   thread_id
 }
 
-fn windows(weekly_used: f64) -> serde_json::Value {
+fn windows(weekly_used: f64) -> Value {
   let reset = UtcDateTime::now().into_inner().unix_timestamp() + 3600;
   json!({"limit_id": "codex",
     "primary": {"used_percent": 10.0, "window_minutes": 300, "resets_at": reset},
@@ -220,7 +223,7 @@ async fn each_login_reads_its_own_windows_credits_records_and_threads() {
   let second_thread = write_plan_rollout(&host.second_home(), credits);
 
   let accounts = host.registry.quota_accounts(&host.cfg).unwrap();
-  let mut panel = std::collections::BTreeMap::new();
+  let mut panel = BTreeMap::new();
   for account in &accounts {
     let key = format!("{}:{}", account.provider(), account.label());
     let entry = account.fetch().await.unwrap();
@@ -336,7 +339,7 @@ async fn a_run_starts_codex_under_the_home_of_its_options_login() {
     seen.display()
   );
   std::fs::write(bin.join("codex"), script).unwrap();
-  std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+  std::fs::set_permissions(bin.join("codex"), Permissions::from_mode(0o755)).unwrap();
 
   for (option, expected) in
     [("sub", host.second_home().display().to_string()), ("plain", "unset".to_string())]

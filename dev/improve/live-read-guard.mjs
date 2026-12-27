@@ -11,7 +11,7 @@
 // so a round can show that the guard was active on the page's socket. `passed` holds counts only, never frame content.
 //
 // The HTTP layer pauses each request of the page through the Fetch domain. Under installLiveReadGuard, a GET or HEAD
-// whose path the read allow table below names continues. Under installCaptureGuard, which the release switch's capture
+// permitted by the read allow table below continues. Under installCaptureGuard, which the release switch's capture
 // uses, a GET or HEAD of any path continues, and so does a CORS preflight: the browser sends one before a cross-origin
 // request with an Authorization header. The base URL's origin gets the access key in Authorization, no other origin
 // does, and the page's own Authorization header is dropped from every request. Any other request is counted in
@@ -54,6 +54,7 @@ export async function installWriteGuard(send) {
 // The read allow table. Each row is the path of one GET that the page makes, and a row holds the path only. `{id}` is a
 // session id, which is lowercase hex and dashes, so a fixed collection word such as `status` or `tree` is no session id
 // and its GET is refused. `{file}` and `{path}` take the rest of the path. The query string is not part of the match.
+const GET_ONLY_PATHS = new Set(['/api/artifacts/page-answers']);
 const READ_PATH_TEMPLATES = [
   '/',
   '/sessions/{id}/events',
@@ -69,7 +70,6 @@ const READ_PATH_TEMPLATES = [
   '/api/sessions/{id}/pending-triggers',
   '/api/sessions/{id}/plans',
   '/api/concurrency/now',
-  '/api/artifacts/page-answers',
 ];
 
 const TEMPLATE_PARAMETERS = { id: '[0-9a-f-]+', file: '.+', path: '.+' };
@@ -98,10 +98,11 @@ function isPreflight({ method, headers }) {
     Object.keys(headers).some((name) => name.toLowerCase() === 'access-control-request-method');
 }
 
-// Whether the page may make a paused request under the read table: a GET or HEAD whose path the table names.
+// Whether the page may make a paused request under the read table: GET on either list, HEAD on shared paths only.
 function readAllowed({ method, url }) {
   if (!READ_METHODS.has(method)) return false;
   const { pathname } = new URL(url);
+  if (GET_ONLY_PATHS.has(pathname)) return method === 'GET';
   return READ_PATHS.some((pattern) => pattern.test(pathname));
 }
 

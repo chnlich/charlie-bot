@@ -285,14 +285,15 @@ test('a write to the events page document is refused', async () => {
   assert.equal(guard.refused, 4);
 });
 
-test("an artifact page's sent answers are read with GET, and no write reaches that path", async () => {
+test("an artifact page's sent answers are read with GET, and other methods are refused", async () => {
   const url = `${ORIGIN}/api/artifacts/page-answers?page=%2Fsrv%2Fartifacts%2Fpage.html`;
-  const { guard, answered } = await answerAll(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].map((m) => paused(m, url)));
+  const methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH'];
+  const { guard, answered } = await answerAll(methods.map((m) => paused(m, url)));
   assert.deepEqual(answered.map((call) => call.method), [
     'Fetch.continueRequest',
-    ...Array(4).fill('Fetch.failRequest'),
+    ...Array(5).fill('Fetch.failRequest'),
   ]);
-  assert.equal(guard.refused, 4);
+  assert.equal(guard.refused, 5);
 });
 
 test('the query string does not change whether a path matches the table', async () => {

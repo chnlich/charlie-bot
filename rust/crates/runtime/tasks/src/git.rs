@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1109,27 +1111,22 @@ pub fn repo_from_remote_url(url: &str) -> Option<String> {
 
 /// Runs a `git` binary against *repo* and returns its output, for the fixtures of this module's tests.
 #[cfg(test)]
-pub(crate) fn run_git(repo: &Path, args: &[&str]) -> std::process::Output {
-  std::process::Command::new("git")
-    .arg("-C")
-    .arg(repo)
-    .args(args)
-    .output()
-    .expect("git is installed")
+pub(crate) fn run_git(repo: &Path, args: &[&str]) -> Output {
+  Command::new("git").arg("-C").arg(repo).args(args).output().expect("git is installed")
 }
 
 #[cfg(test)]
 mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
-  use std::process::Command;
+  use std::process::{Command, Output};
 
   use super::{
     collect_local_worktree_artifacts, contains_git_marker, git_branch_creation_point,
     git_rev_list_count_checked, git_verify_commit_landed, run_git,
   };
 
-  fn git(repo: &Path, args: &[&str]) -> std::process::Output {
+  fn git(repo: &Path, args: &[&str]) -> Output {
     run_git(repo, args)
   }
 

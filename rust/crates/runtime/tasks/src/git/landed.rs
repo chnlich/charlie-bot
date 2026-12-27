@@ -276,11 +276,12 @@ pub(crate) async fn origin_repo_info(repo_path: &Path) -> anyhow::Result<(String
 mod tests {
   use std::fs;
   use std::path::Path;
+  use std::process::Output;
 
   use super::{git_verify_branch_landed, remote_url_is_github};
   use crate::git::run_git;
 
-  fn git(repo: &Path, args: &[&str]) -> std::process::Output {
+  fn git(repo: &Path, args: &[&str]) -> Output {
     run_git(repo, args)
   }
 

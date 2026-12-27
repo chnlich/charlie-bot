@@ -14,9 +14,11 @@ recommendation.
   Beside each proposed point, put what the user has already said about it.
 - In a review of a person, a self-review included, each point states a general pattern in how the person works across
   the period, and an event appears, as an example under its point, only where the form asks for one. Write the person's
-  name in place of "he", "she", "his" or "her".
+  name in place of "he", "she", "his" or "her". An example gives the name of each system, project or place it is about,
+  and says so when the person took the work on without an assignment.
 - Keep improvement feedback brief and constructive: state general ways to make future work and collaboration better,
-  without statistics.
+  without statistics. An improvement point concerns something the person can change, which a decision the team made
+  together is not. When the form requires no improvement point, the review may have none.
 - When several numbers state the same result, write only the larger equivalent one: "512 GPUs", without the node count.
 - Write a form that is presented as anonymous as an anonymous text, also when the reader could guess the author. Leave
   out what only the user could have written, such as the user's own actions, two-person calls, and "our" before the

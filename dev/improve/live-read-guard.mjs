@@ -69,6 +69,7 @@ const READ_PATH_TEMPLATES = [
   '/api/sessions/{id}/pending-triggers',
   '/api/sessions/{id}/plans',
   '/api/concurrency/now',
+  '/api/artifacts/page-answers',
 ];
 
 const TEMPLATE_PARAMETERS = { id: '[0-9a-f-]+', file: '.+', path: '.+' };

@@ -6,12 +6,12 @@
 //! The ssh, scp, rsync, df, hostname and charliebot calls are stand-ins: each stand-in host has a
 //! home directory of its own, and the ssh stand-in runs each remote command in that home.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use charliebot_shell_harness::{self as harness, Env, Sandbox};
+use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 
 /// The page of the scratch inputs, and the sha256 of its bytes: the pinned copy must match the checksum.
 const PAGE: &str = "<a href=\"?session=0123\">the page</a>\n";
@@ -172,7 +172,7 @@ fn fixture() -> Fixture {
     for dir in ["trees", "tree-owners", "tree-last-use"] {
       fs::create_dir_all(base.join(dir)).expect("create the build host's state");
     }
-    fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).expect("the private state base");
+    fs::set_permissions(&base, Permissions::from_mode(0o700)).expect("the private state base");
     install_claude(&homes.join(host));
     // 100,000 MiB, above the runner's memory floor.
     fs::write(homes.join(host).join("meminfo"), "MemAvailable: 102400000 kB\n")
@@ -197,7 +197,7 @@ fn run_env(fx: &Fixture, listed: &str, unanswered: &str) -> Env {
   env
 }
 
-fn run_script(fx: &Fixture, env: &Env, subcommand: &str) -> harness::Run {
+fn run_script(fx: &Fixture, env: &Env, subcommand: &str) -> Run {
   let mut command = harness::command("bash", env);
   command.arg(fx.repo.join("dev/opening-coldread/run.sh")).arg(subcommand).current_dir(&fx.repo);
   harness::run(&mut command)

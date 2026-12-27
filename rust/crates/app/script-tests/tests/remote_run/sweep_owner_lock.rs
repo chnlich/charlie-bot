@@ -5,8 +5,8 @@
 use super::*;
 
 /// Holds `tree-owners.lock` in `base` from this process until the returned file is dropped.
-fn hold_tree_owners_lock(base: &Path) -> fs::File {
-  let lock = fs::OpenOptions::new()
+fn hold_tree_owners_lock(base: &Path) -> File {
+  let lock = OpenOptions::new()
     .read(true)
     .write(true)
     .create(true)

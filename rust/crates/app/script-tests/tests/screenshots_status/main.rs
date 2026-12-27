@@ -7,16 +7,17 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use serde_yaml::Value;
 
 const REPO: &str = "owner/repo";
 const PROTECTED: &str = "rust/crates/runtime/tasks/src/land.rs";
 
 /// The steps of the workflow's job.
-fn steps() -> Vec<serde_yaml::Value> {
+fn steps() -> Vec<Value> {
   let path = harness::repo_root().join(".github/workflows/screenshots-status.yml");
   let text = std::fs::read_to_string(&path)
     .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-  let workflow: serde_yaml::Value = serde_yaml::from_str(&text).expect("the workflow parses");
+  let workflow: Value = serde_yaml::from_str(&text).expect("the workflow parses");
   workflow["jobs"]["screenshots-status"]["steps"]
     .as_sequence()
     .expect("the job lists steps")

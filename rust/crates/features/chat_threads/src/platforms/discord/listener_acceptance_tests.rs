@@ -113,7 +113,8 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
   assert_eq!(channel_segments.len(), 2);
   assert!(channel_segments[0].text.contains(&format!("channel `{PARENT}`")));
   assert!(channel_segments[0].text.contains("--thread <MESSAGE_ID>"));
-  assert!(channel_segments[0].text.contains(&format!("操作者的提及形式是 `<@{ALLOWED_USER}>`")));
+  assert!(channel_segments[0].text.contains("回复里按名字称呼人，不写 `<@id>`。"));
+  assert!(!channel_segments[0].text.contains("操作者的提及形式"));
   assert!(
     channel_segments[0]
       .sources
@@ -132,7 +133,8 @@ async fn channel_and_manual_thread_listeners_get_the_full_reply_contract() {
     .instruction_segments(&thread, "manager_turn", &config, &repo)
     .expect("the manual thread listener contract builds");
   assert_eq!(thread_segments.len(), 2);
-  assert!(thread_segments[0].text.contains(&format!("操作者的提及形式是 `<@{ALLOWED_USER}>`")));
+  assert!(thread_segments[0].text.contains("回复里按名字称呼人，不写 `<@id>`。"));
+  assert!(!thread_segments[0].text.contains("操作者的提及形式"));
   assert!(
     thread_segments[0]
       .sources

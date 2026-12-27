@@ -27,7 +27,7 @@ use crate::platforms::discord::listener_platform;
 use crate::platforms::discord::metadata::discord_origin;
 use crate::platforms::discord::operator_dm::DM_GUILD;
 use crate::platforms::discord::thread_contract::{
-  DISCORD, channel_contract_part, operator_mention, several_contract_part, thread_contract_part,
+  DISCORD, channel_contract_part, several_contract_part, thread_contract_part,
 };
 use crate::thread_base::{ThreadAdapter, ThreadPlatform};
 use crate::thread_contract::{Listening, listening};
@@ -61,15 +61,13 @@ impl ChannelDriver for DiscordDriver {
     meta: &SessionMetadata,
     cfg: &CharlieBotConfig,
   ) -> anyhow::Result<Option<String>> {
-    let mention = operator_mention(cfg);
-    let mention = mention.as_deref();
     // The origin parses first, so a stored origin that misses a field fails the build.
     let stored = discord_origin(meta)?.and_then(|_| meta.extra(DISCORD.origin_field).cloned());
     Ok(match listening(&DISCORD, stored, &cfg.charliebot_home, &meta.id)? {
       Listening::Nothing => None,
-      Listening::Thread(_) => Some(thread_contract_part(mention)),
-      Listening::Channel(id) => Some(channel_contract_part(&id, mention)),
-      Listening::Several(places) => Some(several_contract_part(&places, mention)),
+      Listening::Thread(_) => Some(thread_contract_part()),
+      Listening::Channel(id) => Some(channel_contract_part(&id)),
+      Listening::Several(places) => Some(several_contract_part(&places)),
     })
   }
 

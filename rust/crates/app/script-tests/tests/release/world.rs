@@ -5,7 +5,7 @@
 //! downloading a real binary.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File, FileTimes, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -200,8 +200,7 @@ impl World {
     install_artifacts(&artifact);
     let gh = sandbox.bin().join("gh");
     harness::copy_file(&stub_file("gh"), &gh);
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755))
-      .expect("make the gh stub executable");
+    fs::set_permissions(&gh, Permissions::from_mode(0o755)).expect("make the gh stub executable");
     fs::create_dir(releases.join("prior")).expect("the prior release");
     symlink("prior", releases.join("current")).expect("the current link");
 
@@ -379,8 +378,8 @@ impl World {
     symlink("charliebot-server", dir.join("charliebot-prod")).expect("the prod link");
     let time = UNIX_EPOCH + Duration::from_secs(installed_at);
     for path in [dir.join("release.log"), dir.clone()] {
-      fs::File::open(path)
-        .and_then(|handle| handle.set_times(fs::FileTimes::new().set_modified(time)))
+      File::open(path)
+        .and_then(|handle| handle.set_times(FileTimes::new().set_modified(time)))
         .expect("the version directory's install time");
     }
     dir

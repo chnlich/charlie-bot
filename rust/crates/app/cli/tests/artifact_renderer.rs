@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, File};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -14,6 +14,7 @@ use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
+use tokio::runtime::Builder;
 use tokio_tungstenite::accept_async;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
@@ -97,8 +98,8 @@ fn run_check(page_source: &str, remove_probe_on_measurement: bool) -> CheckRun {
     .env("HOME", temporary.path().join("user-home"))
     .env("PATH", std::env::var_os("PATH").unwrap_or_default())
     .stdin(Stdio::null())
-    .stdout(Stdio::from(fs::File::create(&stdout_path).unwrap()))
-    .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()))
+    .stdout(Stdio::from(File::create(&stdout_path).unwrap()))
+    .stderr(Stdio::from(File::create(&stderr_path).unwrap()))
     .spawn()
     .unwrap();
 
@@ -191,7 +192,7 @@ fn start_cdp_server(
   let measurements = Arc::new(AtomicUsize::new(0));
   let server_measurements = Arc::clone(&measurements);
   let handle = thread::spawn(move || {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async move {
       let listener = tokio::net::TcpListener::from_std(listener).unwrap();
       let (stream, _) =

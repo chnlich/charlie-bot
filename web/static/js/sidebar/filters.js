@@ -481,7 +481,7 @@ function handleSidebarSearch(query, fromBroadcast = false) {
     return;
   }
   clearTimeout(searchDebounceTimer);
-  const pills = document.querySelector('.filter-pill')?.parentElement;
+  const tabRow = document.getElementById('sidebar-tab-row');
   ++searchGeneration;
   searchAbort.abort();
   searchAbort = new AbortController();
@@ -489,8 +489,8 @@ function handleSidebarSearch(query, fromBroadcast = false) {
   searchRefreshPending = false;
   searchQueryText = text;
   if (text) {
-    // Hide filter pills while searching
-    if (pills) pills.style.display = 'none';
+    // The whole row hides while searching: hiding only its pills would keep the row's margins.
+    if (tabRow) tabRow.style.display = 'none';
     const newText = text !== shownSearchQuery;
     if (newText) {
       shownSearchQuery = '';
@@ -520,7 +520,7 @@ function handleSidebarSearch(query, fromBroadcast = false) {
     searchBodyPending = false;
     searchPending = false;
     // Restore filter pills and current filter
-    if (pills) pills.style.display = '';
+    if (tabRow) tabRow.style.display = '';
     leaveSearch();
   }
 }

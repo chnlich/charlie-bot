@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use super::options::CodexOptions;
 use super::project_doc;
+use super::read_ahead;
 use super::text::is_truthy;
 use super::translate::{CodexTranslator, FILE_WRITE};
 use crate::shared::cli_driver::{CliBackend, CliDriver};
@@ -195,7 +196,8 @@ impl CodexBackend {
   /// stay in its record; the v2 feature override must also be off for `agents.enabled` to override model presets.
   /// The project-instruction budget lets Codex read a manager turn's whole AGENTS.md. Codex's
   /// `omit_skill_descriptions` feature is on by default and leaves the model only skill names and paths, so it is
-  /// off.
+  /// off. ChatGPT plugins are off: they make every start load a catalog of over 200 MB, more than a second before the
+  /// request leaves, and take with them only plugin skills and app tools. CharlieBot's skills are not plugins.
   fn exec_args(&self) -> Vec<String> {
     let mut args: Vec<String> = [
       "--json",
@@ -207,6 +209,8 @@ impl CodexBackend {
       "multi_agent_v2",
       "--disable",
       "omit_skill_descriptions",
+      "--disable",
+      "plugins",
       "--model",
     ]
     .iter()
@@ -318,6 +322,7 @@ impl CodexBackend {
     // user's `~/.local/bin` first, where the personal gh lives.
     let mut env = self.prepare_env(base_env.clone())?;
     gh_wrapper::require_gh_wrapper(&mut env)?;
+    codex_home(&env).ok().map(|home| read_ahead::start(&home));
     // The one-shot starts in an empty directory, so codex reads no AGENTS.md of the caller's directory.
     let work_dir = one_shot_dir()?;
     let spec = SpawnSpec::new(
@@ -401,6 +406,7 @@ impl CliDriver for CodexBackend {
   fn child_env(&self, env: Env) -> anyhow::Result<Env> {
     let env = CodexBackend::prepare_env(self, env)?;
     self.prepare_instructions_profile(&env)?;
+    codex_home(&env).ok().map(|home| read_ahead::start(&home));
     Ok(env)
   }
 
@@ -658,6 +664,7 @@ mod tests {
       command.windows(2).any(|args| args == ["--disable", "omit_skill_descriptions"]),
       "{command:?}"
     );
+    assert!(command.windows(2).any(|args| args == ["--disable", "plugins"]), "{command:?}");
   }
 
   /// A manager turn's context names the session memo after a compaction. A worker run carries no memo and no hook.

@@ -562,7 +562,7 @@ fn check_argv(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut Vec<
       command.windows(2).any(|args| args == ["--config", "agents.enabled=false"]),
       "{command:?}"
     );
-    for feature in ["multi_agent_v2", "omit_skill_descriptions"] {
+    for feature in ["multi_agent_v2", "omit_skill_descriptions", "plugins"] {
       assert!(command.windows(2).any(|args| args == ["--disable", feature]), "{command:?}");
     }
     let mut rust = json!({

@@ -777,10 +777,12 @@ const FAKE_TIP: &str = "1111111111111111111111111111111111111111";
 /// call.
 pub static GIT_PROGRAM_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A `git` stand-in for the repo-backed cron tests. A `/bin/sh` script records each call's argv. It answers the
-/// calls `prepare_worktree` makes for origin's `main`, plus the delivery cleanup that archives the worktree's files
-/// (no untracked file and no tracked change) and removes the worktree. Every other call fails, so the test reports it. The core git module's `test-hooks` program override routes its git
-/// spawns through the script.
+/// A `git` stand-in for the repo-backed cron tests. A `/bin/sh` script records the calls' argv. It answers the
+/// calls `prepare_worktree` makes for origin's `main` and a new local branch, plus the delivery cleanup that archives
+/// the worktree's files (no untracked file and no tracked change) and removes the worktree. Every other call fails, so
+/// the test reports it. The reads that a worktree add makes first (is the branch there, which commit is the start point)
+/// are answered without a record. The core git module's `test-hooks` program override routes its git spawns through
+/// the script.
 pub struct FakeGit {
   dir: TempDir,
 }
@@ -800,7 +802,7 @@ impl FakeGit {
     Self { dir }
   }
 
-  /// The argv of each intercepted call, space-joined, in call order.
+  /// The argv of each recorded call, space-joined, in call order.
   pub fn calls(&self) -> Vec<String> {
     let log = std::fs::read_to_string(self.dir.path().join("calls"))
       .expect("fake git call log is readable");
@@ -817,6 +819,14 @@ impl Drop for FakeGit {
 fn fake_git_script(calls: &Path) -> String {
   format!(
     r#"#!/bin/sh
+# The reads before a worktree add stay out of the call log.
+case "$*" in
+  "show-ref --verify --quiet refs/heads/"*)
+    exit 1 ;;
+  "rev-parse --verify origin/main^{{commit}}")
+    echo '{tip}'
+    exit 0 ;;
+esac
 echo "$*" >> '{calls}'
 case "$*" in
   "-c protocol.version=0 ls-remote --symref origin")

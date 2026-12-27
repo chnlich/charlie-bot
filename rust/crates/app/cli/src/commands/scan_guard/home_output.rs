@@ -1,14 +1,24 @@
-//! Refuses new non-hidden home-directory entries named by guarded tool calls.
+//! Refuses new non-hidden home-directory entries named by guarded tool calls. A shell command passes an entry that it
+//! names only as an argument of a program that reads.
 
 use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::event_types;
 use charliebot_core::paths;
+use charliebot_core::ssh::SSH_PROGRAM;
 use regex::Regex;
 use serde_json::Value;
 
+use super::command::{self, base_name, ssh_call};
 use crate::commands::hook_io;
+use crate::commands::shell_lexer;
+
+/// The programs that only read their arguments. `is_reader` drops the calls whose options write or run a program.
+const READERS: &[&str] = &[
+  "ls", "cat", "head", "tail", "stat", "file", "wc", "du", "readlink", "realpath", "rg", "grep",
+  "egrep", "fgrep", "sort", "test", "[", "[[",
+];
 
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
@@ -127,16 +137,132 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
     }
     let first_word = if quoted { path.split_whitespace().next().unwrap_or(&path) } else { &path };
     let reason = check_path(first_word, home, dynamic_segment)?;
-    let reason = if reason.is_some() && quoted && !dynamic_segment {
-      check_path(&path, home, false)?
+    let (judged, reason) = if reason.is_some() && quoted && !dynamic_segment {
+      (path.as_str(), check_path(&path, home, false)?)
     } else {
-      reason
+      (first_word, reason)
     };
-    if let Some(reason) = reason {
+    if let Some(reason) = reason
+      && !only_read(input, home, judged)
+    {
       return Ok(Some(reason));
     }
   }
   Ok(None)
+}
+
+/// The spellings of the home directory that start a path below it.
+fn home_prefixes(home: &str) -> [String; 4] {
+  let absolute = format!("{}/", home.trim_end_matches('/'));
+  ["~/".to_string(), "$HOME/".to_string(), "${HOME}/".to_string(), absolute]
+}
+
+/// The name of the top-level home entry that `path` lies in.
+fn top_entry<'a>(path: &'a str, home: &str) -> Option<&'a str> {
+  let rest = home_prefixes(home).iter().find_map(|prefix| path.strip_prefix(prefix.as_str()))?;
+  Some(rest.split_once('/').map_or(rest, |(first, _)| first))
+}
+
+/// Whether `text` names the entry of `path` in arguments of readers and nowhere else. `$_` hands a reader's argument to
+/// the next command, so a text that holds it does not pass.
+fn only_read(text: &str, home: &str, path: &str) -> bool {
+  let Some(name) = top_entry(path, home) else {
+    return false;
+  };
+  let entry = Entry { paths: home_prefixes(home).map(|prefix| prefix + name), name };
+  let mut read = false;
+  !text.contains("$_") && !text.contains("${_") && entry.has_no_other_use(text, &mut read) && read
+}
+
+struct Entry<'a> {
+  /// The entry under each spelling of the home directory.
+  paths: [String; 4],
+  name: &'a str,
+}
+
+impl Entry<'_> {
+  /// Whether `word` holds a path to the entry, or is a relative path that starts at it, as after `cd ~`.
+  fn named_by(&self, word: &str) -> bool {
+    let ends_name =
+      |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+    let relative = word.trim_start_matches("./").strip_prefix(self.name);
+    relative.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+      || self
+        .paths
+        .iter()
+        .any(|path| word.match_indices(path).any(|(at, _)| ends_name(&word[at + path.len()..])))
+  }
+
+  /// Whether every command of `text` that names the entry is a reader, with `read` set when one does. A shell's or
+  /// `ssh`'s command text is read the same way. A command in a subshell or substitution, or one with a later pipe into
+  /// another program, can hand its output to a writer, so none of its words count as read. A text that does not parse
+  /// is another use.
+  fn has_no_other_use(&self, text: &str, read: &mut bool) -> bool {
+    let Ok(commands) = shell_lexer::commands(text) else {
+      return false;
+    };
+    let invocations: Result<Vec<_>, _> =
+      commands.iter().map(|one| command::unwrap(&one.words)).collect();
+    let Ok(invocations) = invocations else {
+      return false;
+    };
+    commands.iter().zip(&invocations).enumerate().all(|(at, (one, invocation))| {
+      if one.redirects.iter().any(|redirect| self.named_by(&redirect.target))
+        || one.stdin.as_deref().is_some_and(|stdin| self.named_by(stdin))
+      {
+        return false;
+      }
+      let argv = invocation.argv.as_slice();
+      let flows = !one.scope.is_empty()
+        || commands
+          .iter()
+          .zip(&invocations)
+          .skip(at + 1)
+          .any(|(later, next)| later.piped && !is_reader(&next.argv));
+      let mut others: Vec<&String> = one.words.iter().collect();
+      if !flows && one.words.ends_with(argv) {
+        if is_reader(argv) {
+          *read |= argv.iter().any(|word| self.named_by(word));
+          others.truncate(one.words.len() - argv.len());
+        } else if argv.first().is_some_and(|name| base_name(name) == SSH_PROGRAM) {
+          if let Ok(Some((_, remote))) = ssh_call(&argv[1..]) {
+            if !self.has_no_other_use(&remote.join(" "), read) {
+              return false;
+            }
+            others.retain(|word| !remote.contains(word));
+          }
+        } else if let Some(script) = command::nested_text(argv) {
+          if !self.has_no_other_use(&script, read) {
+            return false;
+          }
+          others.retain(|word| **word != script);
+        }
+      }
+      !others.into_iter().any(|word| self.named_by(word))
+    })
+  }
+}
+
+/// Whether the words call a reader without an option that writes a file or runs a program.
+fn is_reader(argv: &[String]) -> bool {
+  let Some(name) = argv.first().map(|word| base_name(word)) else {
+    return false;
+  };
+  let has_flag = |short: char, long: &[&str]| {
+    argv[1..].iter().any(|arg| match arg.strip_prefix("--") {
+      Some(option) => long.iter().any(|prefix| option.starts_with(prefix)),
+      None => arg.starts_with('-') && arg.contains(short),
+    })
+  };
+  let writes = match name {
+    "file" => has_flag('C', &["comp"]),
+    "sort" => has_flag('o', &["o", "compress"]),
+    "rg" => argv
+      .iter()
+      .any(|arg| arg == "--pre" || arg.starts_with("--pre=") || arg.starts_with("--hostname-bin")),
+    _ => false,
+  };
+  READERS.contains(&name) && !writes
 }
 
 fn is_shell_expansion_start(character: char) -> bool {
@@ -144,14 +270,9 @@ fn is_shell_expansion_start(character: char) -> bool {
 }
 
 fn check_path(path: &str, home: &str, dynamic_segment: bool) -> Result<Option<String>, String> {
-  let absolute = format!("{}/", home.trim_end_matches('/'));
-  let Some(rest) = ["~/", "$HOME/", "${HOME}/", absolute.as_str()]
-    .into_iter()
-    .find_map(|prefix| path.strip_prefix(prefix))
-  else {
+  let Some(first) = top_entry(path, home) else {
     return Ok(None);
   };
-  let first = rest.split_once('/').map_or(rest, |(first, _)| first);
   if first.is_empty() || first.starts_with('.') || dynamic_segment {
     return Ok(None);
   }
@@ -275,6 +396,61 @@ mod tests {
   }
 
   #[test]
+  fn a_home_path_that_a_command_only_reads_passes() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().to_str().unwrap();
+    for command in [
+      "ssh host4 'ls ~/workspace ~/code | head -30; ls -t ~/scratch'",
+      "ls -d ~/demo-research ~/*/demo-research 2>/dev/null",
+      "rg -n \"pixi\" ~/demo-envelope/docs/guide.md",
+      "ssh host2a 'tail -n 30 ~/charliebot_runs/20261226T212856-0ae200/log'",
+      "timeout 60 ssh -o BatchMode=yes h \"bash -lc 'du -sh $HOME/new | sort -h'\"",
+      "if [ -d ~/new ]; then stat ~/new/a && wc -l ~/new/a; fi",
+    ] {
+      assert!(check(command, home, true).unwrap().is_none(), "{command}");
+    }
+  }
+
+  #[test]
+  fn a_home_path_that_a_command_can_write_stays_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().to_str().unwrap();
+    let mut commands: Vec<String> = [
+      "mkdir ~/new",
+      "cp /tmp/a ~/new",
+      "git clone url ~/new",
+      "touch ~/new",
+      "echo x | tee ~/new",
+    ]
+    .into_iter()
+    .flat_map(|write| [write.to_string(), format!("ssh h '{write}'")])
+    .collect();
+    commands.extend(
+      [
+        "ls x > ~/new",
+        "wc -l < ~/new",
+        "ls ~/new; mkdir ~/new",
+        "ls ~/new; ssh h 'mkdir \"$HOME\"/new'",
+        "[ -d ~/new ] || mkdir \"$HOME\"/new",
+        "[ -d ~/new ] || (cd ~ && mkdir new)",
+        "test -d ~/new || mkdir $_",
+        "mkdir \"$(realpath ~/new)\"",
+        "realpath ~/new | xargs mkdir",
+        "ssh h 'ls -d ~/new' | xargs mkdir",
+        "file -C -m ~/new",
+        "sort /tmp/a -o ~/new",
+        "rg --pre mkdir x ~/new",
+        "cat <<'EOF'\n~/new\nEOF",
+        "ls ~/new 'unclosed",
+      ]
+      .map(String::from),
+    );
+    for command in commands {
+      assert!(check(&command, home, true).unwrap().is_some(), "{command}");
+    }
+  }
+
+  #[test]
   fn shell_paths_end_at_fullwidth_punctuation_and_whitespace() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().to_str().unwrap();
@@ -293,7 +469,7 @@ mod tests {
         assert!(check(&command, home, true).unwrap().is_some(), "{command}");
       }
     }
-    for command in ["ls ~/new-entry next", "ls \"~/new-entry next\"", "ls ~/new-entry\u{3000}next"]
+    for command in ["cd ~/new-entry next", "cd \"~/new-entry next\"", "cd ~/new-entry\u{3000}next"]
     {
       assert!(check(command, home, true).unwrap().is_some(), "{command}");
     }
@@ -319,11 +495,11 @@ mod tests {
       assert!(check(command, home, true).unwrap().is_none(), "{command}");
     }
     for command in [
-      "du -sh ~/new-entry",
-      "ls ~/new-entry ~/$p",
-      "ls \"~/new-entry \\$p\"",
-      "ls '~/$p'",
-      "ls '~/[abc]'",
+      "cd ~/new-entry",
+      "cd ~/new-entry ~/$p",
+      "cd \"~/new-entry \\$p\"",
+      "cd '~/$p'",
+      "cd '~/[abc]'",
     ] {
       assert!(check(command, home, true).unwrap().is_some(), "{command}");
     }

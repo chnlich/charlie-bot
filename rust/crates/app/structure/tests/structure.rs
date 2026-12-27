@@ -2860,6 +2860,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::GIT_PROGRAM`, or `GIT_SCHEME` for the git URL scheme.",
   },
   OwnerRow {
+    name: "--git-dir",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_DIR_OPTION`, or `GLOBAL_VALUE_OPTIONS` to skip git's global options.",
+  },
+  OwnerRow {
+    name: "--work-tree",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::WORK_TREE_OPTION`, or `GLOBAL_VALUE_OPTIONS` to skip git's global options.",
+  },
+  OwnerRow {
     name: "gh",
     owner: "infra/core",
     hint: "Use `charliebot_core::gh::GH_PROGRAM`, the GitHub CLI's executable name.",

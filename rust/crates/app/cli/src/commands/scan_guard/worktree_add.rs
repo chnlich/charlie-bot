@@ -17,7 +17,7 @@ use std::slice::Iter;
 
 use charliebot_core::config::{ConfigSection, PathsConfig};
 use charliebot_core::config_section::load_section;
-use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::git::{GIT_PROGRAM, GLOBAL_VALUE_OPTIONS};
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::paths;
 
@@ -47,11 +47,6 @@ const GIT_FLAG_OPTIONS: &[&str] = &[
   "--icase-pathspecs",
   "--no-optional-locks",
 ];
-
-/// The global options of `git` that take the next word as their value. `-C` is read apart from these, since it moves
-/// the directory.
-const GIT_VALUE_OPTIONS: &[&str] =
-  &["-c", "--config-env", "--git-dir", "--namespace", "--work-tree"];
 
 /// The `git worktree add` options that take no value, as short letters that may be bundled (`-fq`) and as long names.
 const ADD_FLAG_LETTERS: &str = "fdq";
@@ -246,7 +241,7 @@ fn git_worktree_add(argv: &[String], text: &str, dir: &str) -> Result<Option<Tar
       };
       dir = cd_target(Some(target), &dir);
       2
-    } else if GIT_VALUE_OPTIONS.contains(&word.as_str()) {
+    } else if GLOBAL_VALUE_OPTIONS.contains(&word.as_str()) {
       2
     } else if GIT_FLAG_OPTIONS.contains(&word.as_str())
       || (word.starts_with("--") && word.contains('='))

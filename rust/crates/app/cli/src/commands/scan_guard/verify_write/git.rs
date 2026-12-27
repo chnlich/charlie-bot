@@ -2,11 +2,7 @@
 //! after `git` and names the invocation when it changes the repository or writes a file. Each subcommand that is not
 //! listed as read-only counts as writing, so a new or unlisted subcommand is refused rather than passed.
 
-use charliebot_core::git::READ_ONLY_SUBCOMMANDS;
-
-/// The Git options that take a separate value before the subcommand. Each one consumes the next word.
-const GLOBAL_VALUE_OPTIONS: &[&str] =
-  &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"];
+use charliebot_core::git::{GLOBAL_VALUE_OPTIONS, READ_ONLY_SUBCOMMANDS};
 
 /// The options of `git branch` that change a branch, each one named by its exact spelling or short letter.
 const BRANCH_WRITE_OPTIONS: &[&str] = &[

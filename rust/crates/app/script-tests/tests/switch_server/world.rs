@@ -1786,7 +1786,7 @@ preflight
   }
 
   /// Gives the seeded record of `run_id` its run kind and the `error` text of its failed end.
-  pub fn set_run_error(&self, run_id: &str, kind: &str, error: &str) {
+  pub fn set_run_error(&self, run_id: &str, kind: &str, error: Option<&str>) {
     let path =
       self.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("metadata.json");
     let text = fs::read_to_string(&path).expect("the run record");

@@ -11,8 +11,8 @@
 # worker_spawned record for its thread (the run id) in its log. Or it must end with outcome success: the switch's own
 # log says so (`readback: run <id> ended during the switch: outcome success`), or the run's own record holds success,
 # because the prior readback may have logged the run died before the new server recorded its outcome. Or it must end
-# failed on its own quota end, with a retry the server started in its session or as a conditions check, which has none:
-# `own_failure` reads that rule from the run's records, and the readback applies the same rule. Or its end was recorded before the prior
+# failed on its provider's refusal, with a retry the server started in its session or as a conditions check, which has
+# none: `own_failure` reads that rule from the run's records, and the readback applies the same rule. Or its end was recorded before the prior
 # switch's last `stopping the old server` line, whatever its outcome: the stop cannot lose a run that had ended.
 # `ended-before-stop` reads that rule, which the readback applies too. Or its own record ends interrupted after that
 # stop, its recorded process has ended, and the run its session continued in started after that end:

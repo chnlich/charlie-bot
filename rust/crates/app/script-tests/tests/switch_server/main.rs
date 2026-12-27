@@ -967,41 +967,66 @@ fn test_prior_switch_accepts_a_run_that_failed_over_on_its_quota_end() {
 }
 
 const SPENT_QUOTA: &str = "Your workspace is out of credits. Add credits to continue.";
+const REFUSED_LOGIN: &str = "Failed to authenticate. API Error: 401 Unauthorized";
+const POLICY_REFUSED: &str =
+  "Policy refusal: the model route rejected this request under its terms of use and policies.";
+
+/// A failed run's kind, stored error, whether the server started a retry, and the `own-failure` kind and successor that
+/// account for it. The record's error is the only refusal: no case has a rate-limit record.
+type RefusalCase = (&'static str, Option<&'static str>, bool, Option<(&'static str, &'static str)>);
+
+const REFUSAL_CASES: &[RefusalCase] = &[
+  ("conditions_check", Some(SPENT_QUOTA), false, Some(("quota", "none"))),
+  ("work", Some(SPENT_QUOTA), true, Some(("quota", "run-retry"))),
+  ("work", Some(REFUSED_LOGIN), true, Some(("access_refused", "run-retry"))),
+  ("work", Some(POLICY_REFUSED), true, Some(("policy_refused", "run-retry"))),
+  ("conditions_check", Some("APIConnectionError: Connection error."), false, None),
+  (
+    "conditions_check",
+    Some("Failed to authenticate. API Error: 503 Service Unavailable"),
+    false,
+    None,
+  ),
+  ("conditions_check", Some(""), false, None),
+  ("conditions_check", None, false, None),
+  ("work", Some(SPENT_QUOTA), false, None),
+  ("review", Some(REFUSED_LOGIN), false, None),
+  ("manager_turn", Some(POLICY_REFUSED), false, None),
+];
+
+/// Seeds `run-ended` as the failed run of `case`.
+fn seed_refusal_case(world: &World, case: &RefusalCase) {
+  let (kind, error, retried, _) = *case;
+  world.seed_failed_run("run-ended");
+  world.set_run_error("run-ended", kind, error);
+  if retried {
+    world.seed_retry("run-ended", "run-retry");
+  }
+}
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_judges_a_run_by_the_quota_end_its_record_states() {
-  // No rate-limit record here: the quota end is only the record's error text. Each case is a run's kind, error, whether
-  // the server started a retry, and the successor that accounts for it.
-  for (kind, error, retried, successor) in [
-    ("conditions_check", SPENT_QUOTA, false, Some("none")),
-    ("work", SPENT_QUOTA, true, Some("run-retry")),
-    ("work", SPENT_QUOTA, false, None),
-    ("conditions_check", "Error code: 400 - invalid request", false, None),
-  ] {
+fn test_prior_switch_judges_a_run_by_the_refusal_its_record_states() {
+  for case in REFUSAL_CASES {
     let world = World::new();
-    world.seed_failed_run("run-ended");
-    world.set_run_error("run-ended", kind, error);
-    if retried {
-      world.seed_retry("run-ended", "run-retry");
-    }
+    seed_refusal_case(&world, case);
     world.seed_prior_switch(&[], &["run-ended"]);
     world.seed_new_server_log(&[]);
     let running = format!("rust {}", world.old_sha);
 
     let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
 
-    let (code, verdict) = match successor {
-      Some(successor) => (
+    let (code, verdict) = match case.3 {
+      Some((kind, successor)) => (
         0,
         format!(
-          "check A: run run-ended ended on its own failure, failure kind quota, successor run {successor}"
+          "check A: run run-ended ended on its own failure, failure kind {kind}, successor run {successor}"
         ),
       ),
       None => (1, "unaccounted: run-ended;".to_string()),
     };
-    assert_eq!(run.code, code, "{kind} {error} {retried}: {}", world.report(&run));
-    assert!(run.stdout.contains(&verdict), "{kind} {error} {retried}: {}", world.report(&run));
+    assert_eq!(run.code, code, "{case:?}: {}", world.report(&run));
+    assert!(run.stdout.contains(&verdict), "{case:?}: {}", world.report(&run));
   }
 }
 
@@ -2502,22 +2527,25 @@ fn test_adoption_names_a_run_that_failed_over_on_its_quota_end_and_does_not_coun
 
 #[test]
 #[ignore = "integration"]
-fn test_adoption_accounts_for_a_conditions_check_that_ended_on_quota_after_the_stop() {
-  let mut world = World::new();
-  world.seed_live_run("run-check", Some("claude-opus"));
-  let runs_file = world.scanned_runs_file();
-  world.live[0].kill().expect("kill the run's process");
-  world.live[0].wait().expect("reap the run's process");
-  world.seed_switch_stop("2026-11-26 17:27:00.000");
-  world.seed_failed_run("run-check");
-  world.set_run_error("run-check", "conditions_check", SPENT_QUOTA);
+fn test_adoption_judges_a_run_that_ended_after_the_stop_by_the_refusal_its_record_states() {
+  for case in REFUSAL_CASES {
+    let mut world = World::new();
+    world.seed_live_run("run-ended", Some("claude-opus"));
+    let runs_file = world.scanned_runs_file();
+    world.live[0].kill().expect("kill the run's process");
+    world.live[0].wait().expect("reap the run's process");
+    world.seed_switch_stop("2026-11-26 17:27:00.000");
+    seed_refusal_case(&world, case);
 
-  let run = world.adopted(&runs_file, "");
+    let run = world.adopted(&runs_file, "");
 
-  assert_eq!(run.code, 0, "{}", run.describe());
-  let named = "failure kind quota, successor run none";
-  assert!(run.stdout.contains(named), "{}", run.describe());
-  assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
+    assert_eq!(run.code, 0, "{case:?}: {}", run.describe());
+    let verdict = match case.3 {
+      Some((kind, successor)) => format!("failure kind {kind}, successor run {successor}"),
+      None => "readback: run run-ended died during the switch: outcome failed".to_string(),
+    };
+    assert!(run.stdout.contains(&verdict), "{case:?}: {}", run.describe());
+  }
 }
 
 // ---- the readback's wait for the outcome of a run that ended during the switch ------------------------------------

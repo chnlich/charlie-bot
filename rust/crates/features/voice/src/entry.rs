@@ -8,10 +8,11 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::talk;
 use crate::turn::VoiceTurnContribution;
-use crate::{api, config, relay};
+use crate::{api, config, recordings_warmup, relay};
 
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
+  registry.service(Arc::new(recordings_warmup::ListWarmup))?;
   let tasks = tasks.clone();
   registry
     .router(move |features| talk::look::routes(features, tasks.clone()), talk::look::matches)?;

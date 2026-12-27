@@ -2181,3 +2181,18 @@ async fn a_rate_limit_on_marking_a_pr_ready_lets_the_landing_go_on_and_other_fai
     assert_eq!(shared::mark_ready(&run, "acme/widgets", 7).await.is_ok(), goes_on, "{stderr}");
   }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_rate_limit_on_the_draft_read_before_the_write_neither_waits_nor_marks() {
+  let calls = std::cell::Cell::new(0);
+  let run = |_args: Vec<String>| {
+    calls.set(calls.get() + 1);
+    let stdout = "HTTP/2.0 403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 4000000000\r\n\r\n{}";
+    let output = GhOutput { success: false, stdout: stdout.into(), stderr: String::new() };
+    std::future::ready(Ok(output))
+  };
+  let started = tokio::time::Instant::now();
+  shared::ready_if_draft(&run, "acme/widgets", 7).await.expect("the landing goes on");
+  assert_eq!(calls.get(), 1, "only the draft read ran");
+  assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+}

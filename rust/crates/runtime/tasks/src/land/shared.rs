@@ -21,6 +21,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::failure_key::JobFailures;
+use super::watch_clock::RateLimited;
 use crate::git;
 use crate::github_api::{GhOutput, run_gh};
 use crate::land_queue::merge::QueueWait;
@@ -379,11 +380,26 @@ pub(super) fn parse_pr_url(url: &str) -> anyhow::Result<(String, u64)> {
 /// records a ready review state.
 pub(super) async fn ready_pr_before_write(ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
   let pr = parse_pr_url(pr_url)?.1;
-  if land_queue::pr_is_draft(&ctx.worktree, &ctx.repo, pr).await? {
-    let run = |args: Vec<String>| async move { run_gh(&ctx.worktree, &args).await };
-    mark_ready(&run, &ctx.repo, pr).await?;
+  let run = |args: Vec<String>| async move { run_gh(&ctx.worktree, &args).await };
+  ready_if_draft(&run, &ctx.repo, pr).await
+}
+
+/// Marks PR `pr` ready when it is a draft. The write holds the landing turn here, so a rate limit on the draft read
+/// warns and the landing goes on, as `mark_ready` does.
+pub(super) async fn ready_if_draft<Run, Fut>(run: &Run, repo: &str, pr: u64) -> anyhow::Result<()>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  match land_queue::pr_is_draft_once(run, repo, pr).await {
+    Ok(true) => mark_ready(run, repo, pr).await,
+    Ok(false) => Ok(()),
+    Err(error) => {
+      let limited = error.downcast::<RateLimited>()?;
+      eprintln!("PR {pr} of {repo} was not marked ready, and the landing goes on: {limited}");
+      Ok(())
+    }
   }
-  Ok(())
 }
 
 /// Marks PR `pr` of `repo` ready. The mark only sets the review state of the PR that the write merges, and `gh pr

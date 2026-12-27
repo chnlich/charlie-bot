@@ -6389,6 +6389,94 @@ async fn a_queued_merge_whose_queue_read_fails_while_it_waits_removes_its_entry(
   holder.release().await.expect("the holder releases the turn");
 }
 
+/// Answers the first draft read with a rate limit that lifts after `secs`, and each later read with "not a draft".
+struct LimitedDraftState {
+  secs: i64,
+  reads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl land_queue::merge::DraftState for LimitedDraftState {
+  async fn is_draft(&self, _worktree: &Path, _repo: &str, _pr: u64) -> anyhow::Result<bool> {
+    if self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+      return Ok(false);
+    }
+    let reset = time::OffsetDateTime::now_utc().unix_timestamp() + self.secs;
+    Err(super::watch_clock::RateLimited::new("the draft state".to_string(), reset)?.into())
+  }
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_queued_merge_gives_up_the_turn_for_a_long_rate_limit_and_merges_after_the_reset() {
+  // A running blocking task stops the paused clock from advancing by itself, so git's timeouts never fire and the
+  // test alone moves time.
+  let (unblock, blocked) = std::sync::mpsc::channel::<()>();
+  let clock_hold = tokio::task::spawn_blocking(move || blocked.recv());
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  gated_repo(root.path(), "main");
+  let work = task_clone(root.path(), "task");
+  let site = land_queue::Site::new(work.clone());
+  let head = head(&work);
+  let mut holder = land_queue::Claim::direct(&site, 616, &head);
+  assert_eq!(holder.take_turn().await.expect("the holder takes the turn"), land_queue::Take::Taken);
+  let (owner, _log) = stub_owner(root.path(), &work, SESSION_QUEUED);
+  assert_eq!(
+    land_queue::merge::pr_merge_gate(
+      &site,
+      Some(&owner),
+      617,
+      "synthetic/synthetic",
+      false,
+      &head,
+      Some("true"),
+      None,
+      CADENCE,
+      land_queue::QueueOrder::Timed(5),
+    )
+    .await
+    .expect("the merge queues"),
+    land_queue::merge::MergeGate::Queued
+  );
+  holder.release().await.expect("the holder releases the turn");
+
+  let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let draft_state = LimitedDraftState { secs: 600, reads: reads.clone() };
+  let mut run = Box::pin(land_queue::merge::run_pr_merge_queued(
+    &site,
+    &owner,
+    "synthetic/synthetic",
+    617,
+    "true",
+    draft_state,
+    CADENCE,
+    Duration::from_secs(3600),
+  ));
+  // Another writer takes the turn while the merge waits for the reset.
+  let other = async {
+    loop {
+      if reads.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+        let view = site.read().await.expect("the queue reads");
+        if view.turn.is_none() && view.entries.is_empty() {
+          break;
+        }
+      }
+      tokio::task::yield_now().await;
+    }
+    let mut other = land_queue::Claim::direct(&site, 618, &head);
+    assert_eq!(other.take_turn().await.expect("another takes the turn"), land_queue::Take::Taken);
+    other.release().await.expect("the other writer releases the turn");
+  };
+  tokio::select! {
+    result = run.as_mut() => panic!("the merge ended before the reset: {result:?}"),
+    () = other => {}
+  }
+  tokio::time::advance(Duration::from_secs(601)).await;
+  assert_eq!(run.await.expect("the merge runs after the reset"), 0);
+  assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+  drop(unblock);
+  clock_hold.await.expect("the clock hold ends").expect_err("the sender was dropped");
+}
+
 /// A queued merge whose first queue read fails is not lost: the read is tried again at the next poll, and the merge
 /// runs from the turn.
 #[tokio::test]

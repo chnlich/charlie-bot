@@ -15,10 +15,12 @@ use tokio::process::Command;
 use super::read::TransientRead;
 use super::reexec::ReleaseReplaced;
 use super::{
-  Cadence, Change, Claim, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder, Renewal, Site, Step,
-  TURN_ENV, Take, WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake, pr_merge_wake_cmd,
-  reexec, turn_belongs_to, turn_step,
+  Cadence, Change, Claim, DEAD_AFTER_SECS, EntryName, GIT_TIMEOUT, Owner, Pushed, QueueOrder,
+  Renewal, Site, Step, TURN_ENV, Take, WAKE_MAX_WAIT_SECS, keeps_owner, may_take, pr_merge_wake,
+  pr_merge_wake_cmd, reexec, turn_belongs_to, turn_step,
 };
+use crate::github_api::run_gh;
+use crate::land::watch_clock::{RateLimited, time_to, until, wait_notice};
 
 /// The bounds of a queued landing's wait for the turn: the wait's total time, and the limit of each read of the queue
 /// remote. A wake runs its wait at `WAKE`, whose total time is `WAKE_MAX_WAIT_SECS`, the turn's bound. A landing wake's
@@ -47,7 +49,12 @@ pub enum MergeGate {
   Queued,
 }
 
-/// Reads the PR state that the queued wake must verify after it takes the turn.
+/// The longest rate-limit wait that a queued merge makes while it holds the turn: a third of `DEAD_AFTER_SECS`. A
+/// longer wait gives up the turn and the entry, so the landings behind it go on.
+const MAX_HELD_WAIT: Duration = Duration::from_secs(DEAD_AFTER_SECS.unsigned_abs() / 3);
+
+/// Reads the PR state that the queued wake must verify after it takes the turn. A read that GitHub's rate limit refuses
+/// returns the `RateLimited` error without waiting.
 pub trait DraftState {
   fn is_draft(
     &self,
@@ -62,7 +69,8 @@ pub struct GitHubDraftState;
 
 impl DraftState for GitHubDraftState {
   async fn is_draft(&self, worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<bool> {
-    super::pr_is_draft(worktree, repo, pr).await
+    let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
+    super::pr_is_draft_once(&run, repo, pr).await
   }
 }
 
@@ -171,20 +179,71 @@ pub async fn run_pr_merge_queued<R: DraftState>(
     claim_of_entry(site, &token, pr).await.map(Some)
   })
   .await?;
-  match wait_for_turn(&mut claim, cadence, started, bound).await {
-    Ok(()) => {
-      let result = async {
-        let is_draft = draft_state.is_draft(&site.worktree, repo, pr).await?;
-        refuse_draft(pr, is_draft)?;
-        merge_while_held(&mut claim, merge_cmd, cadence).await
+  let end = async {
+    wait_for_turn(&mut claim, cadence, started, bound).await?;
+    loop {
+      let limited = match draft_state.is_draft(&site.worktree, repo, pr).await {
+        Ok(is_draft) => {
+          refuse_draft(pr, is_draft)?;
+          return merge_while_held(&mut claim, merge_cmd, cadence).await;
+        }
+        Err(error) => error.downcast::<RateLimited>()?,
+      };
+      let wait = time_to(limited.reset);
+      if wait > bound.saturating_sub(started.elapsed()) {
+        anyhow::bail!("{limited}, past the {bound:?} bound of the wait; nothing was merged");
       }
-      .await;
-      claim.release_on_end(result).await
+      eprintln!("{}", wait_notice(&format!("PR {pr}'s draft state"), wait, &until(limited.reset)?));
+      if wait <= MAX_HELD_WAIT {
+        hold_turn_for(&mut claim, wait, cadence).await?;
+        continue;
+      }
+      eprintln!(
+        "{} leaves the queue for this wait and re-enters at its original key",
+        claim.holder
+      );
+      claim.release().await?;
+      tokio::time::sleep(wait).await;
+      claim = poll_within(started, bound, cadence, async || {
+        reenter(site, &token, pr, &claim).await.map(Some)
+      })
+      .await?;
+      wait_for_turn(&mut claim, cadence, started, bound).await?;
     }
+  }
+  .await;
+  match end {
     // The entry keeps its place for the command that re-executes on the release that `current` names.
     Err(error) if error.is::<ReleaseReplaced>() => Err(error),
-    Err(error) => claim.release_on_end(Err(error)).await,
+    end => claim.release_on_end(end).await,
   }
+}
+
+/// Waits `wait` under the turn, keeping its heartbeat.
+async fn hold_turn_for(claim: &mut Claim, wait: Duration, cadence: Cadence) -> anyhow::Result<()> {
+  let started = tokio::time::Instant::now();
+  loop {
+    if let Renewal::Removed(err) = claim.renew_if_due(cadence).await? {
+      anyhow::bail!("the turn of {} was lost in a rate-limit wait: {err}", claim.holder);
+    }
+    let remaining = wait.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+      return Ok(());
+    }
+    tokio::time::sleep(remaining.min(cadence.poll)).await;
+  }
+}
+
+/// Enters the queue again after `released` gave up its refs for a long wait: at its original key, or at the entry that
+/// another call for the same head made meanwhile. An entry at another head supersedes this merge.
+async fn reenter(site: &Site, owner: &str, pr: u64, released: &Claim) -> anyhow::Result<Claim> {
+  let view = site.read_keeping(keeps_owner(owner)).await?;
+  let name = match view.entry_of(pr, owner) {
+    Some((name, beat)) if beat.parent == released.parent => name.clone(),
+    Some(_) => anyhow::bail!("a newer head of PR {pr} entered the queue; nothing was merged"),
+    None => EntryName::parse(&released.holder)?,
+  };
+  Claim::enter_or_resume(site, &name, &released.parent).await
 }
 
 /// Polls `step` until it yields a value, within `bound` of `started`. `step` returns `None` to be polled again. A failed

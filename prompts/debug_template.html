@@ -95,6 +95,16 @@
     .tscroll [data-w="7"]{min-width:7em}
     .tscroll [data-w="8"]{min-width:8em}
   }
+  /* A drawn figure without a narrow version: wrap sets --fw, the width that keeps its smallest text readable. */
+  .fscroll{display:contents}
+  details.details-layer > .fscroll > svg{margin:10px 15px 13px}
+  @media(max-width:858px){
+    /* A flex or grid item around the box must shrink, else the figure widens the page. */
+    body :has(.fscroll){min-width:0}
+    .fscroll{display:block;overflow-x:auto}
+    .fscroll > svg{min-width:var(--fw)!important;height:auto!important}
+    .fscroll > svg.wide{display:block}
+  }
 </style>
 </head>
 <body>

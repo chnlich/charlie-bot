@@ -34,6 +34,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/artifacts/src/chart_html.rs", // the figure fragment the artifact chart verb writes
   "rust/crates/features/artifacts/src/cli/wrap.rs",   // the page the artifact wrap verb writes
   "rust/crates/features/artifacts/src/draft_card_page.rs", // the card script and policy of an artifact page
+  "rust/crates/features/artifacts/src/figure_scroll.rs", // the scroll box of each drawn figure on a wrapped page
   "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
   "rust/crates/features/artifacts/src/table_scroll.rs", // the scroll box of each table on a wrapped page
   "rust/crates/features/diff_view/src/page.rs",         // /diff

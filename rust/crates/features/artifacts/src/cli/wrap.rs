@@ -12,7 +12,7 @@ use charliebot_tasks::prompts::prompt_doc_path;
 use clap::{ArgAction, Args};
 
 use crate::artifact_check::genre_value_parser;
-use crate::{fork_ids, table_scroll};
+use crate::{figure_scroll, fork_ids, table_scroll};
 
 const KATEX_CDN_URL: &str = "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js";
 
@@ -98,6 +98,12 @@ fn wrap_fragment(
   };
   let body = fork_ids::with_fork_ids(&body)?;
   let body = table_scroll::with_table_scroll(&body)?;
+  let body = match genre {
+    Genre::Explain | Genre::Debug | Genre::Plan | Genre::Sitrep => {
+      figure_scroll::with_figure_scroll(&body)?
+    }
+    Genre::Understanding | Genre::Waiting => body,
+  };
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
   std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;

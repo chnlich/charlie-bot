@@ -16,6 +16,7 @@ pub mod cli;
 mod draft_card_check;
 mod draft_card_page;
 mod entry;
+mod figure_scroll;
 mod fork_ids;
 mod fork_kind;
 mod fork_question;

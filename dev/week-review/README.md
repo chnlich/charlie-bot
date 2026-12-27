@@ -80,7 +80,7 @@ Recovered as written: the selection rule, the file-merge states and cap, the pac
 Changed, with the reason:
 
 - The judge is the backend that `backends.calls.judge` selects, called through its gateway, not the `claude` CLI with a
-  model named in the tool. The model and the endpoint live in `config.yaml`, so the tool names neither, and a judgment
+  model named in the tool. The model and the endpoint live in the host configuration, so the tool names neither, and a judgment
   records the option id it came from.
 - The recovered path pattern named the author's home directory as a literal. The tool takes the running user's home
   directory, so the same paths match on any host and no host path lives in the repository.

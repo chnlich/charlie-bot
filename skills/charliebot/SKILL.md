@@ -1,6 +1,6 @@
 ---
 name: charliebot
-description: CharlieBot repo structure, architecture, and development conventions. Use when modifying charlie-bot code. Also use when operating CharlieBot, for delegation and running-worker amendments, run records and usage audits, the Claude account pool, and CLC (charlie-code) runs. Also use for cron tasks and scheduled prompts (cron task files, the cron HTTP API, fire, skip and run-now rules, a bound session's backend and group).
+description: CharlieBot repo structure, architecture, and development conventions. Use when modifying charlie-bot code. Also use when operating CharlieBot, for delegation and running-worker amendments, run records and usage audits, the Claude account pool, CLC (charlie-code) runs, and the host configuration (config.star or config.yaml). Also use for cron tasks and scheduled prompts (cron task files, the cron HTTP API, fire, skip and run-now rules, a bound session's backend and group).
 version: 1.0.0
 ---
 
@@ -183,6 +183,36 @@ is handed over.
 
 ---
 
+## Host configuration
+
+`$CHARLIEBOT_HOME/config.star` holds it when the file exists, else `config.yaml`. `credentials.yaml` and `config.d/`
+stay YAML.
+
+- `config.star` is Starlark without `load()`, files, environment or clock. The value of its last expression is the
+  configuration. Write repeated entries once through a function or a loop, so a new account or model is one change.
+- `rust/crates/infra/config-star/proto/config.proto` defines every field and its allowed values. A new key goes there in
+  the same change as its Rust section.
+- Run this right after each edit. Agents inherit `CHARLIEBOT_REPO_ROOT`. In a shell, export it with the path to the
+  server checkout. The command prints `config ok` on success or reports the error and exits nonzero.
+
+  ```bash
+  ~/tools/charliebot-releases/current/charliebot-server --check-config
+  ```
+
+  Beyond an ordinary configuration read, this runs the startup checks and checks required schedules in the cron
+  directory. For `config.star` it also checks that named credentials and programs exist. No check tests that a model
+  name exists.
+- The running server checks a changed `config.star` the same way except that it skips the cron directory and uses
+  its own `PATH` for programs. If it rejects the edit, it keeps the last good content, posts
+  the error to the `CharlieBot Manager` session and sends the operator a direct message. A file that does not evaluate,
+  match `config.proto` or parse also fails the `charliebot` commands that load it; one that only lacks a credential or
+  program, or fails a startup check, does not. A bad `config.yaml` edit sends no notice: the server logs it and keeps the
+  last good content. `scripts/start-server.sh` starts on neither file while the check fails.
+- A program outside the repository reads a value with `charliebot config get <key>` and never parses the file.
+- To go back, write the same content to `config.yaml`, then delete `config.star`.
+
+---
+
 ## Claude Code Backend Context Window
 
 The declared window is 433000 (compaction point 400000) for every run kind. An option's `context_window` key (integer
@@ -205,7 +235,7 @@ are in `rust/crates/backends/all/src/drivers/claude_code/README.md`. Cold-cache 
 Each `cc-claude` option runs on the one login its `account` names, and a run never moves to another login; a pool of
 options chooses between logins (`rust/crates/runtime/agents/src/slot_selector.rs`).
 
-- `accounts.claude` in `$CHARLIEBOT_HOME/config.yaml` lists `label` and `config_dir` pairs, one `CLAUDE_CONFIG_DIR`
+- `accounts.claude` in the host configuration lists `label` and `config_dir` pairs, one `CLAUDE_CONFIG_DIR`
   login each.
 - `ENABLE_HERD_RESERVATION=0` turns off the headroom that live and launching runs reserve.
 - Login loss shows `re-login needed: <config_dir>` on the usage panel: log in on the host with
@@ -302,8 +332,8 @@ since other sessions change it.
   An error answer names its reason.
 - A new task first fires on its next occurrence after one full tick. From that tick on, an occurrence that passes while
   the server is away runs once at the next start, as does one that passes while the task is switched off, when it is
-  switched on again. Default tasks follow `timezone` in
-  `config.yaml` (the host zone if unset). For example, `project-wake` runs daily at 09:00 in the instance zone.
+  switched on again. Default tasks follow the host configuration's
+  `timezone` (the host zone if unset). For example, `project-wake` runs daily at 09:00 in the instance zone.
   A task file with `timezone: local` always follows the host zone.
 - A fire is skipped while earlier work of the task runs, while the host awaits login approval, or while the bound
   session is archived; the record gives the reason. Before each fire the server runs the backend check over the
@@ -323,7 +353,7 @@ since other sessions change it.
   `distinct_backend_from` pair name one. Set the session's with `POST /api/sessions/{id}/backend`.
 - Slack auto-reply: `handler: slack_auto_reply`, `cron: "* * * * *"`, a bound `session_id`, no `mode`. `enabled` is its
   master switch. Turn the feature on by setting `enabled: true` in the task file the host keeps, after the operator has
-  approved it. `slack.auto_send_places` in `config.yaml` (default `[public_channel]`) names the places where a reply
+  approved it. `slack.auto_send_places` (default `[public_channel]`) names the places where a reply
   goes out without the user's click.
 
 ## Improve Loop Control

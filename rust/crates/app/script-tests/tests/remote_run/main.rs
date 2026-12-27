@@ -5355,7 +5355,6 @@ fn capture_refusal_names_the_config_key_while_the_host_is_unset() {
   let run = run_capture(&env);
   assert_eq!(run.code, 2, "{}", run.describe());
   assert!(run.stderr.contains("remote_run.hosts"), "{}", run.describe());
-  assert!(run.stderr.contains("config.yaml"), "{}", run.describe());
 }
 
 #[test]

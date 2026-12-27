@@ -53,10 +53,10 @@ failure. Any other argument prints the usage line and exits 2.
   running binary when that directory holds the directory, as a release directory does, and from the checkout otherwise.
   The binary exits 1 when the variable is unset or the `web/` tree it reads holds no `web/templates`.
 - `CHARLIEBOT_HOME` selects the profile home: unset or blank is `~/.charliebot`, otherwise an absolute or `~` path.
-- `config.yaml` in the home sets `server.host` and `server.port`. `credentials.yaml` sets
+- The home's `config.star`, else its `config.yaml`, sets `server.host` and `server.port`. `credentials.yaml` sets
   `charliebot.access_key`; an empty or absent key turns access-key auth off.
 
-Startup loads `config.yaml` and checks it, then requires a backend option and loads `credentials.yaml`.
+Startup loads that file and checks it, then requires a backend option and loads `credentials.yaml`.
 Any error exits 1 with a message naming the key. Startup then takes the home writer fence. When
 another process holds the fence, the binary logs `server_startup_refused_home_writer_fence` and exits 3.
 Next it initializes the home, binds, and logs `server_ready`. SIGTERM and SIGINT take one stop deadline, 9 s

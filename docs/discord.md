@@ -43,7 +43,7 @@ The checklist below is the whole Discord-side setup; run it once per application
    | `READ_MESSAGE_HISTORY` | Read a thread's past messages: the server-side read, the round's readback, and the reply's freshness gate all page through history. |
    | `ADD_REACTIONS` | Light and clear the 👀 reaction on the mention message. |
 
-5. **Map each allowed account to its person.** Under `discord.allowed_users` in `config.yaml`, list one entry per Discord user id allowed to summon the bot, mapped to the person that account belongs to:
+5. **Map each allowed account to its person.** Under `discord.allowed_users` in the host configuration, list one entry per Discord user id allowed to summon the bot, mapped to the person that account belongs to:
 
    ```yaml
    discord:

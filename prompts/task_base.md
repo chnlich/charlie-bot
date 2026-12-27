@@ -44,7 +44,7 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 - Small disposable files (scratch files, logs, test temporary directories) go in `/tmp`.
 - Virtual environments and package or tool caches go in the scratch directory that the instance's rules name (else the session directory) or the tool's default cache, outside `/tmp` and other tmpfs paths.
 - Files kept for a few days go in that scratch directory; files kept long term go in the session directory.
-- Leave the home directory's top level as it is. Put each `git worktree add` target under `paths.worktree_dir` of `$CHARLIEBOT_HOME/config.yaml`.
+- Leave the home directory's top level as it is. Put each `git worktree add` target under `paths.worktree_dir` of the host configuration.
 
 ## Skills and Purpose
 - Before you act, read the skills that match the repository or the task (`~/.claude/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md`).

@@ -55,12 +55,12 @@ async function switchBackend(backendId) {
         detail = body.detail || '';
       } catch (_err) { detail = ''; }
       rollbackBackendSelect(previousBadge);
-      if (detail) showToast(detail, true);
+      showToast(detail || `Backend switch failed: HTTP ${res.status}`, true, {aboveComposer: true});
       console.error('switchBackend failed:', res.status, detail || res.statusText);
     }
   } catch (err) {
     rollbackBackendSelect(previousBadge);
-    showToast('Backend switch failed: network error. Please try again.', true);
+    showToast('Backend switch failed: network error. Please try again.', true, {aboveComposer: true});
     console.error('switchBackend failed:', err);
   }
 }

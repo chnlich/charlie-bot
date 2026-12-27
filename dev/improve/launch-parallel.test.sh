@@ -8,7 +8,8 @@
 # be read when the run prints it stops the run with its message.
 #
 # The failure cases hold the items that share a slot with the failing one until the run has reaped it (wait_for_reap),
-# so the order of the run's steps is forced and the case is not timing-dependent.
+# so the order of the run's steps is forced and the case is not timing-dependent. A case that needs a later item to run
+# also holds the failing item until that item has started (FAIL_AFTER).
 #
 #   dev/improve/launch-parallel.test.sh
 set -euo pipefail
@@ -56,15 +57,24 @@ clear_markers() {
 
 # The job of the order and failure cases: each item leaves a marker that it ran, prints its name on stdout and on
 # stderr, and exits 3 for the item named by FAIL_ITEM. When FAIL_ITEM is set, every other item waits for the reap of
-# FAIL_ITEM's subshell before it ends, so no slot frees before the run has seen the failure. Each item ends with its
-# ended marker.
+# FAIL_ITEM's subshell before it ends, so no slot frees before the run has seen the failure. When FAIL_AFTER is set,
+# FAIL_ITEM fails only after item FAIL_AFTER has started, and exits 1 if that takes more than about 2 s. Each item that
+# does not fail ends with its ended marker.
 mark_job() {
+  local n=0
   job_pid
   printf '%s\n' "$job_pid" >"$TMP_ROOT/pid-$1"
   : >"$TMP_ROOT/ran-$1"
   printf 'out%s\n' "$1"
   printf 'err%s\n' "$1" >&2
   if [[ $1 == "${FAIL_ITEM-}" ]]; then
+    if [[ -n ${FAIL_AFTER-} ]]; then
+      while [[ ! -e $TMP_ROOT/ran-$FAIL_AFTER ]] && (( n < 400 )); do
+        sleep 0.005
+        n=$((n + 1))
+      done
+      [[ -e $TMP_ROOT/ran-$FAIL_AFTER ]] || exit 1
+    fi
     exit 3
   fi
   if [[ -n ${FAIL_ITEM-} ]]; then
@@ -262,13 +272,13 @@ out=$(FAIL_ITEM=2 run_each_in_order mark_job 1 2 3 4 2>"$TMP_ROOT/err") || statu
 [[ ! -e $TMP_ROOT/ran-3 ]] || fail "an item after the failure started"
 printf 'ok %s\n' "$CASE"
 
-# Item x fails on a slot of two. Its sibling y waits for the reap, then runs to its end and prints nothing, and z does
-# not start.
+# Item x fails on a slot of two, after its sibling y has started. y waits for the reap of x, then runs to its end and
+# prints nothing, and z does not start.
 CASE=failing-sibling-runs-to-its-end
 clear_markers
 PARALLEL_JOB_LIMIT=2
 status=0
-out=$(FAIL_ITEM=x run_each_in_order mark_job x y z 2>"$TMP_ROOT/err") || status=$?
+out=$(FAIL_ITEM=x FAIL_AFTER=y run_each_in_order mark_job x y z 2>"$TMP_ROOT/err") || status=$?
 (( status == 3 )) || fail "the run returned $status, want 3"
 [[ $out == outx ]] || fail "the output is not the failing item's: $out"
 [[ $(cat -- "$TMP_ROOT/err") == errx ]] || fail "the stderr is not the failing item's"

@@ -189,3 +189,96 @@ async fn recovery_stops_at_the_manager_that_already_handled_the_wake() {
   restart_and_finish(&home, &leaf, check, RunOutcomeKind::Success).await;
   assert_eq!(inputs(&home, &root), 0);
 }
+
+/// Arms the check of `id` and returns it.
+async fn arm(home: &Home, id: &str) -> PendingTrigger {
+  home.features.hooks.arm_idle().unwrap()(id.to_owned()).await.unwrap();
+  trigger_files::read_trigger(&check_path(home, id)).unwrap()
+}
+
+fn minutes(check: &PendingTrigger) -> i64 {
+  (check.fire_at.into_inner() - check.created_at.into_inner()).whole_minutes()
+}
+
+/// A turn of `id` that starts now with the inputs `inputs`.
+fn start_turn(home: &Home, id: &str, run: &str, inputs: &[&str]) {
+  home.launch_run(id, run, inputs, &UtcDateTime::now().to_str());
+}
+
+async fn record(home: &Home, id: &str, event: serde_json::Value) {
+  home.features.store.persist_and_broadcast(id, event).await.unwrap();
+}
+
+/// Arms three checks of `id` over idle wakes alone and returns the last, 40 minutes long.
+async fn long_interval(home: &Home, id: &str) -> PendingTrigger {
+  let mut check = arm(home, id).await;
+  for run in ["idle-1", "idle-2"] {
+    start_turn(home, id, run, &[&check.id]);
+    check = arm(home, id).await;
+  }
+  assert_eq!(minutes(&check), 40);
+  check
+}
+
+#[tokio::test]
+async fn empty_idle_wakes_double_the_interval_up_to_a_day() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let mut check = arm(&home, &root).await;
+  let mut intervals = vec![minutes(&check)];
+  for turn in 1..10 {
+    // A wake of the session's own check and one from below take turns.
+    let input = if turn % 2 == 0 { format!("{}-above", check.id) } else { check.id.clone() };
+    start_turn(&home, &root, &format!("run-{turn}"), &[&input]);
+    check = arm(&home, &root).await;
+    intervals.push(minutes(&check));
+  }
+  assert_eq!(intervals, [10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440]);
+}
+
+#[tokio::test]
+async fn a_real_input_or_a_status_change_brings_the_interval_back() {
+  for case in ["user-message", "child-report", "trigger-1", "joined-midway", "status"] {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    let check = long_interval(&home, &root).await;
+    match case {
+      "joined-midway" => {
+        start_turn(&home, &root, "last", &[&check.id]);
+        let event =
+          json!({"type": "input_delivered", "run_id": "last", "input_event_id": "message"});
+        record(&home, &root, event).await;
+      }
+      "status" => {
+        start_turn(&home, &root, "last", &[&check.id]);
+        record(&home, &root, json!({"type": WEB_STATUS, "web_status": {}})).await;
+      }
+      input => start_turn(&home, &root, "last", &[input]),
+    }
+    assert_eq!(minutes(&arm(&home, &root).await), 10, "{case}");
+  }
+}
+
+#[tokio::test]
+async fn a_real_input_in_a_turn_that_armed_no_check_brings_the_interval_back() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let check = long_interval(&home, &root).await;
+  start_turn(&home, &root, "real", &["user-message"]);
+  start_turn(&home, &root, "above", &[&format!("{}-above", check.id)]);
+  assert_eq!(minutes(&arm(&home, &root).await), 10);
+}
+
+#[tokio::test]
+async fn a_recovered_check_keeps_its_time_and_the_sequence() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let check = long_interval(&home, &root).await;
+  let dispatch = &home.handles.tasks.dispatch;
+  let rebuilt = Arc::new(TriggerManager::new(home.features.clone(), dispatch.clone()));
+  rebuilt.recover_pending().await.unwrap();
+  let recovered = trigger_files::read_trigger(&check_path(&home, &root)).unwrap();
+  assert_eq!((recovered.id, recovered.fire_at), (check.id.clone(), check.fire_at));
+  start_turn(&home, &root, "after-restart", &[&check.id]);
+  assert_eq!(minutes(&arm(&home, &root).await), 80);
+}

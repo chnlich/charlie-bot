@@ -1,6 +1,6 @@
 //! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
-//! the outcome a run recorded, the quota end that accounts for a run which failed over, the cancel that closed a
-//! run before the old server stopped, and the interruption after that stop whose session a later run carried on.
+//! the outcome a run recorded, the quota end that accounts for a run which failed over, the end recorded before the
+//! old server stopped, and the interruption after that stop whose session a later run carried on.
 //! The live-run scan lives in `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
@@ -47,7 +47,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     Some("alive") => alive(rest),
     Some("outcome") => outcome(rest),
     Some("own-failure") => own_failure(rest),
-    Some("cancelled-before-stop") => cancelled_before_stop(rest),
+    Some("ended-before-stop") => ended_before_stop(rest),
     Some("interrupted-after-stop") => interrupted_after_stop(rest),
     _ => Err(CliExit::usage(USAGE)),
   }
@@ -114,7 +114,7 @@ pub(crate) fn reattach(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 /// `outcome HOME SESSION RUN`: the outcome the run recorded, as [`run_outcome`] reads it. The line is empty when no
-/// fact names the run, or when the run has no record, as `own-failure` and `cancelled-before-stop` read such a run.
+/// fact names the run, or when the run has no record, as `own-failure` and `ended-before-stop` read such a run.
 fn outcome(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
@@ -127,7 +127,7 @@ fn outcome(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 /// Whether the session holds a record for the run. The helpers that read a run's facts check it first, because a run
-/// with no record has no outcome, no failure and no cancel.
+/// with no record has no outcome, no failure and no end.
 fn run_recorded(session: &Path, run_id: &str) -> bool {
   layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME).is_file()
 }
@@ -176,7 +176,7 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
 /// `own-failure HOME SESSION RUN`: `quota SUCCESSOR` when the run ended failed on its own quota end and its session
 /// continued in the run the server started for it. The line is empty otherwise.
 ///
-/// The readback and check A of the switch both apply this rule to a run that ended before the stop. It reads only the
+/// The readback and check A of the switch both apply this rule to a run that ended during the switch. It reads only the
 /// run's recorded facts. The outcome must be `failed`. The quota end is the run's last rate-limit record, when that
 /// record is a rejection. The successor is the one run of the session that names the run as its retry and has started.
 /// A run with no successor, or with no rejection of its own, is empty, and the switch counts it as died. A run with no
@@ -198,38 +198,39 @@ fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// `cancelled-before-stop HOME SESSION RUN LOG`: `cancelled` when a cancel closed the run before the old server
-/// stopped, and empty otherwise. The run's records must name a cancel request and show the run interrupted, and the run
-/// must have ended earlier than the last `stopping the old server` line of LOG. A run with no record is empty, as in
-/// `own-failure`. The check A and the readback both apply this rule, so a run that a signal ended with no cancel request
-/// is not cancelled.
-fn cancelled_before_stop(args: &[OsString]) -> Result<(), CliExit> {
+/// `ended-before-stop HOME SESSION RUN LOG`: `ended` when the run's end was recorded before the last
+/// `stopping the old server` line of LOG, and empty otherwise. A run that had already ended cannot be lost by that
+/// stop, whatever its outcome.
+///
+/// The proof is the `timestamp` of the run's first `run_finished` fact, which the server stamps as it appends the fact,
+/// so a stamp before the stop is the old server's own write. The record's `ended_at` proves nothing here: a later
+/// server that drains a run which the stop killed takes it from the last write of the run's raw log, which can lie
+/// before the stop. A run with no record, or no stamped fact, is empty. The readback and check A both apply this rule.
+fn ended_before_stop(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id, log] = exact::<4>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  if run_recorded(&session, &run_id) && closed_before_stop(&session, &run_id, Path::new(&log))? {
-    println!("cancelled");
+  if run_recorded(&session, &run_id)
+    && end_recorded_before_stop(&session, &run_id, Path::new(&log))?
+  {
+    println!("ended");
   } else {
     println!();
   }
   Ok(())
 }
 
-/// Whether a cancel closed the recorded run before the stop that LOG holds. See `cancelled_before_stop`.
-fn closed_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, CliExit> {
-  let facts = run_facts(session, run_id)?;
-  let interrupted = facts.outcome.text() == RunOutcomeKind::Interrupted.as_str();
-  if !(facts.outcome.stop_requested && interrupted) {
-    return Ok(false);
-  }
-  let Some(ended_at) = facts.metadata.get(ENDED_AT_FIELD).and_then(Value::as_str) else {
+/// Whether the recorded run's end was recorded before the stop that LOG holds. See `ended_before_stop`.
+fn end_recorded_before_stop(session: &Path, run_id: &str, log: &Path) -> Result<bool, CliExit> {
+  let Some(finished_at) = run_facts(session, run_id)?.outcome.finished_at else {
     return Ok(false);
   };
   let Some(stop_micros) = prior_record::old_server_stop_micros(log).map_err(failed)? else {
     return Ok(false);
   };
-  let ended = UtcDateTime::parse(ended_at)
-    .map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
-  Ok(ended.into_inner().unix_timestamp_nanos() / 1000 < i128::from(stop_micros))
+  let finished = UtcDateTime::parse(&finished_at).map_err(|error| {
+    failed(format!("run_finished timestamp {finished_at} of run {run_id}: {error}"))
+  })?;
+  Ok(finished.into_inner().unix_timestamp_nanos() / 1000 < i128::from(stop_micros))
 }
 
 /// `interrupted-after-stop HOME SESSION RUN LOG`: the id of the run that carried the session on when the run's own
@@ -404,13 +405,13 @@ fn wait_for_outcome(
   Ok(())
 }
 
-/// The facts one run's `run_finished` and `run_stop_requested` lines carry: the last outcome, whether any fact named
-/// the run, and whether a cancel asked for the run to stop.
+/// The facts one run's `run_finished` lines carry: the last outcome, whether any fact named the run, and the first
+/// fact's timestamp.
 #[derive(Default)]
 struct Outcome {
   value: Option<Value>,
   recorded: bool,
-  stop_requested: bool,
+  finished_at: Option<String>,
 }
 
 impl Outcome {
@@ -425,8 +426,9 @@ impl Outcome {
         if kind == Some(event_types::RUN_FINISHED) {
           self.recorded = true;
           self.value = event.get("outcome").cloned();
-        } else if kind == Some(event_types::RUN_STOP_REQUESTED) {
-          self.stop_requested = true;
+          if self.finished_at.is_none() {
+            self.finished_at = event.get("timestamp").and_then(Value::as_str).map(str::to_string);
+          }
         }
       }
       Err(_) => eprintln!("skipped line {number} of {}: not JSON", path.display()),

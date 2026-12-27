@@ -1004,63 +1004,37 @@ fn test_prior_switch_refuses_a_failed_run_whose_retry_has_no_quota_end_of_its_ow
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_accepts_a_run_cancelled_before_the_old_server_stopped() {
-  // A cancel closed the run before the prior switch stopped the old server. The prior switch's readback logged it as
-  // died, so only the run's own cancel record and its end, earlier than the stop, account for it.
-  let world = World::new();
-  world.seed_cancelled_run("run-cancelled", "2025-01-01T00:00:00.500000Z");
-  world.seed_prior_switch(
-    &["readback: run run-cancelled died during the switch: outcome interrupted"],
-    &["run-cancelled"],
-  );
-  world.seed_new_server_log(&[]);
-  let running = format!("rust {}", world.old_sha);
-
-  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
-
-  assert_eq!(run.code, 0, "{}", world.report(&run));
-  let accounted =
-    "check A: run run-cancelled was cancelled before the prior switch's last server stop";
-  assert!(run.stdout.contains(accounted), "{}", world.report(&run));
-  assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
+fn test_prior_switch_accepts_a_run_that_failed_before_the_old_server_stopped() {
+  check_a_by_the_recorded_end("2025-01-01T00:00:00.500000Z", 0);
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_prior_switch_refuses_a_run_cancelled_after_the_old_server_stopped() {
-  // The cancel's end is after the prior switch's stop, so the run was still running when the old server stopped.
-  let world = World::new();
-  world.seed_cancelled_run("run-late", "2025-01-01T00:00:02.000000Z");
-  world.seed_prior_switch(
-    &["readback: run run-late died during the switch: outcome interrupted"],
-    &["run-late"],
-  );
-  world.seed_new_server_log(&[]);
-  let running = format!("rust {}", world.old_sha);
-
-  let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
-
-  assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("unaccounted: run-late;"), "{}", world.report(&run));
+fn test_prior_switch_refuses_a_run_the_stop_killed_whose_ended_at_lies_before_the_stop() {
+  check_a_by_the_recorded_end("2025-01-01T00:00:02.000000Z", 1);
 }
 
-#[test]
-#[ignore = "integration"]
-fn test_prior_switch_refuses_a_run_killed_before_the_old_server_stopped_with_no_cancel_record() {
-  // The run ended interrupted before the stop, but no cancel asked for it: a signal ended it, so it is not accounted.
+/// Check A over a failed run whose `ended_at` lies before the prior switch's stop and whose end was recorded at
+/// `recorded_at`. A later server's drain records such an end after the stop, so only the recorded time decides.
+fn check_a_by_the_recorded_end(recorded_at: &str, code: i32) {
   let world = World::new();
-  world.seed_signalled_run("run-killed", "2025-01-01T00:00:00.500000Z");
+  world.seed_failed_run_recorded_at("run-failed", "2025-01-01T00:00:00.500000Z", recorded_at);
   world.seed_prior_switch(
-    &["readback: run run-killed died during the switch: outcome interrupted"],
-    &["run-killed"],
+    &["readback: run run-failed died during the switch: outcome failed"],
+    &["run-failed"],
   );
   world.seed_new_server_log(&[]);
   let running = format!("rust {}", world.old_sha);
 
   let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
 
-  assert_eq!(run.code, 1, "{}", world.report(&run));
-  assert!(run.stdout.contains("unaccounted: run-killed;"), "{}", world.report(&run));
+  assert_eq!(run.code, code, "{}", world.report(&run));
+  let verdict = if code == 0 {
+    "check A: run run-failed ended before the prior switch's last server stop: outcome failed"
+  } else {
+    "unaccounted: run-failed;"
+  };
+  assert!(run.stdout.contains(verdict), "{}", world.report(&run));
 }
 
 #[test]
@@ -1103,7 +1077,11 @@ fn test_prior_switch_accepts_runs_interrupted_after_the_rollback_with_successors
     world.seed_retry_started_at(run, successor, started);
   }
   world.seed_succeeded_run("run-success");
-  world.seed_cancelled_run("run-cancelled", "2025-01-01T00:00:00.500000Z");
+  world.seed_failed_run_recorded_at(
+    "run-early",
+    "2025-01-01T00:00:00.500000Z",
+    "2025-01-01T00:00:00.500000Z",
+  );
   world.seed_failed_run("run-quota");
   world.seed_quota_rejection("run-quota");
   world.seed_retry("run-quota", "run-quota-retry");
@@ -1113,7 +1091,7 @@ fn test_prior_switch_accepts_runs_interrupted_after_the_rollback_with_successors
     &[
       "run-resumed",
       "run-success",
-      "run-cancelled",
+      "run-early",
       "run-quota",
       "run-lost-1",
       "run-lost-2",
@@ -2633,47 +2611,46 @@ fn switch_exits_by_the_recorded_outcome_of_a_run_the_stop_ended(outcome: Option<
 
 #[test]
 #[ignore = "integration"]
-fn test_readback_accepts_a_run_a_cancel_closed_before_the_old_server_stopped() {
-  switch_readback_by_a_cancel_against_the_stop("2025-01-01T00:00:00.500000Z", 0);
+fn test_readback_accepts_a_run_that_failed_before_the_old_server_stopped() {
+  switch_readback_by_the_recorded_end("2025-01-01T00:00:00.500000Z", 0);
 }
 
 #[test]
 #[ignore = "integration"]
-fn test_readback_refuses_a_run_a_cancel_closed_after_the_old_server_stopped() {
-  switch_readback_by_a_cancel_against_the_stop("2025-01-01T00:00:02.000000Z", 4);
+fn test_readback_refuses_a_run_the_stop_killed_whose_ended_at_lies_before_the_stop() {
+  switch_readback_by_the_recorded_end("2025-01-01T00:00:02.000000Z", 4);
 }
 
-/// The readback of a live run that a cancel closed at `ended_at`, against the switch's stop at 00:00:01. The run is
-/// accounted for only when it ended before that stop, so the switch exits `code`.
-fn switch_readback_by_a_cancel_against_the_stop(ended_at: &str, code: i32) {
+/// The readback of a live run that failed, with an `ended_at` before the switch's stop at 00:00:01 and its end recorded
+/// at `recorded_at`. The run is accounted for only when the end was recorded before that stop.
+fn switch_readback_by_the_recorded_end(recorded_at: &str, code: i32) {
   let mut world = World::new();
-  world.seed_live_run("run-cancelled", Some("claude-opus"));
-  world.record_stop_request("run-cancelled");
-  world.record_outcome("run-cancelled", "interrupted");
+  world.seed_live_run("run-failed", Some("claude-opus"));
+  world.record_outcome_at("run-failed", "failed", recorded_at);
   world.seed_switch_stop("2025-01-01 00:00:01.000");
   let pid = world.live[0].id();
 
   let run = world.switch_forward_ending_run_at_stop(
-    "run-cancelled",
+    "run-failed",
     pid,
-    &drain_line("run-cancelled"),
-    ended_at,
+    &drain_line("run-failed"),
+    "2025-01-01T00:00:00.500000Z",
   );
 
   assert_eq!(run.code, code, "{}", world.report(&run));
-  if code == 0 {
-    let accounted = "readback: run run-cancelled was cancelled before the old server stopped: outcome interrupted";
-    assert!(run.stdout.contains(accounted), "{}", world.report(&run));
-    assert!(run.stdout.contains("SWITCH COMPLETE:"), "{}", world.report(&run));
+  let (verdict, end) = if code == 0 {
+    (
+      "readback: run run-failed ended before the old server stopped: outcome failed",
+      "SWITCH COMPLETE:",
+    )
   } else {
-    let died = "readback: run run-cancelled died during the switch: outcome interrupted";
-    assert!(run.stdout.contains(died), "{}", world.report(&run));
-    assert!(
-      run.stdout.contains("SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH"),
-      "{}",
-      world.report(&run)
-    );
-  }
+    (
+      "readback: run run-failed died during the switch: outcome failed",
+      "SWITCH COMPLETE, BUT A RECORDED RUN DIED DURING THE SWITCH",
+    )
+  };
+  assert!(run.stdout.contains(verdict), "{}", world.report(&run));
+  assert!(run.stdout.contains(end), "{}", world.report(&run));
 }
 
 #[test]

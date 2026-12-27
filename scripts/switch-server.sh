@@ -359,7 +359,7 @@ supports_switch_helper() {
   local home="$1.probe-home" key="$1.probe-key"
   probe_verb "$1" run-first-command "$home" probe probe || return 1
   probe_verb "$1" home-helper own-failure "$home" probe probe || return 1
-  probe_verb "$1" home-helper cancelled-before-stop "$home" probe probe probe || return 1
+  probe_verb "$1" home-helper ended-before-stop "$home" probe probe probe || return 1
   probe_verb "$1" home-helper interrupted-after-stop "$home" probe probe probe || return 1
   probe_verb "$1" home-helper access-key "$home" "$key" || return 1
   probe_verb "$1" runs-missing "$home" || return 1
@@ -397,7 +397,7 @@ helper() {
 # `access-key FILE` writes the access key to FILE, created mode 0600, and prints nothing, so no output of the helper
 # carries the key. `scan` takes the running implementation (`rust <sha>`) and prints one line per live Run (live) and
 # one per refusal (block); `alive` prints alive or ended for a recorded (pid, pid start); `outcome` reads the terminal
-# fact so readback can distinguish a completed run from one the stop killed; `own-failure`, `cancelled-before-stop` and
+# fact so readback can distinguish a completed run from one the stop killed; `own-failure`, `ended-before-stop` and
 # `interrupted-after-stop` read the rules of adopted and of check A.
 home_helper() {
   local mode=$1
@@ -409,7 +409,7 @@ home_helper() {
     alive) helper home-helper alive "$1" "$2" ;;
     outcome) helper home-helper outcome "$HOME_DIR" "$1" "$2" ;;
     own-failure) helper home-helper own-failure "$HOME_DIR" "$1" "$2" ;;
-    cancelled-before-stop) helper home-helper cancelled-before-stop "$HOME_DIR" "$1" "$2" "$3" ;;
+    ended-before-stop) helper home-helper ended-before-stop "$HOME_DIR" "$1" "$2" "$3" ;;
     interrupted-after-stop) helper home-helper interrupted-after-stop "$HOME_DIR" "$1" "$2" "$3" ;;
     *)
       log "unknown home helper mode $mode"

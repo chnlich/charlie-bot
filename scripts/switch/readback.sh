@@ -46,22 +46,23 @@ adopted() {
 }
 
 # ended_run_verdict SESSION RUN OUTCOME: the verdict on a run whose process ended, from its outcome (empty when none is
-# recorded). A success completes it. A cancel that closed the run before the stop, or a quota end that its session
-# continued in a retry, accounts for it. Any other run died during the switch: the death is logged and counted.
+# recorded). A success completes it. An end that the old server recorded before the stop (`ended-before-stop`), whatever
+# the outcome, or a quota end that its session continued in a retry, accounts for it. Any other run died during the
+# switch: the death is logged and counted.
 ended_run_verdict() {
-  local session_id=$1 run_id=$2 outcome=$3 cancelled facts kind successor
+  local session_id=$1 run_id=$2 outcome=$3 ended facts kind successor
   if [ "$outcome" = success ]; then
     log "readback: run $run_id ended during the switch: outcome success"
     return 0
   fi
-  # A cancel shows the run interrupted and a quota end shows it failed, so neither can account for a run with no outcome.
+  # A recorded end carries an outcome and a quota end shows it failed, so neither can account for a run with none.
   if [ -n "$outcome" ]; then
-    cancelled="$(home_helper cancelled-before-stop "$session_id" "$run_id" "$LOG")" || {
+    ended="$(home_helper ended-before-stop "$session_id" "$run_id" "$LOG")" || {
       log "readback: cannot read the records of run $run_id"
       return 1
     }
-    if [ "$cancelled" = cancelled ]; then
-      log "readback: run $run_id was cancelled before the old server stopped: outcome $outcome"
+    if [ "$ended" = ended ]; then
+      log "readback: run $run_id ended before the old server stopped: outcome $outcome"
       return 0
     fi
     facts="$(own_failure "$session_id" "$run_id")" || {

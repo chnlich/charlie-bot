@@ -9,6 +9,7 @@
 mod hold;
 
 use std::fs;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use charliebot_shell_harness::Sandbox;
 
 use crate::Pane;
 use crate::world::World;
+use hold::HeldTest;
 
 /// How long a held test waits to be killed. The check kills it long before this.
 const HOLD_WAIT: Duration = Duration::from_secs(60);
@@ -26,7 +28,7 @@ const HOLD_WAIT: Duration = Duration::from_secs(60);
 #[ignore = "integration"]
 fn a_panicking_version_wait_stops_the_stand_in_server() {
   let world = World::new();
-  let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+  let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
     world.start_fake_server_when(&[], |_| false);
   }));
 
@@ -43,7 +45,7 @@ fn a_panicking_version_wait_stops_the_stand_in_server() {
 #[test]
 #[ignore = "integration"]
 fn the_stand_in_server_ends_with_a_killed_test_process() {
-  let mut held_test = hold::HeldTest::start("cleanup::hold_a_stand_in_server_subprocess_entry");
+  let mut held_test = HeldTest::start("cleanup::hold_a_stand_in_server_subprocess_entry");
   let held = Held::read(&held_test.recorded());
   assert!(
     held.pids.iter().all(|pid| !hold::has_ended(*pid)),
@@ -70,7 +72,7 @@ fn the_stand_in_server_ends_with_a_killed_test_process() {
 #[test]
 #[ignore = "integration"]
 fn the_pane_server_ends_with_a_killed_test_process() {
-  let mut held_test = hold::HeldTest::start("cleanup::hold_a_pane_subprocess_entry");
+  let mut held_test = HeldTest::start("cleanup::hold_a_pane_subprocess_entry");
   let held = Held::read(&held_test.recorded());
   assert!(
     held.pids.iter().all(|pid| !hold::has_ended(*pid)),

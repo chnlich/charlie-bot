@@ -1658,7 +1658,7 @@ fn test_an_interrupted_reduction_leaves_no_release_and_a_later_release_finishes_
   // The binaries go, and the removal of web/ fails on a directory the prune cannot write.
   let dir = world.releases.join(fixture_commit(10));
   let locked = dir.join("web/static");
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).expect("a locked directory");
+  fs::set_permissions(&locked, Permissions::from_mode(0o500)).expect("a locked directory");
 
   let run = world.release(&world.on_main);
 
@@ -1666,7 +1666,7 @@ fn test_an_interrupted_reduction_leaves_no_release_and_a_later_release_finishes_
   assert!(!dir.join("charliebot-server").exists(), "{}", run.describe());
   assert!(dir.join("web").is_dir() && dir.join("prompts").is_dir(), "{}", run.describe());
 
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("the directory unlocked");
+  fs::set_permissions(&locked, Permissions::from_mode(0o700)).expect("the directory unlocked");
   let next =
     git(&world.env, &world.repo, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "next"]);
   git(&world.env, &world.repo, &["reset", "--hard", "-q", &next]);
@@ -1696,10 +1696,10 @@ fn test_a_version_that_a_running_process_executes_from_stays_whole() {
   // A shell under the oldest version's server name, waiting on its input.
   let server = world.releases.join(fixture_commit(10)).join("charliebot-server");
   harness::copy_file(Path::new("/bin/bash"), &server);
-  fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).expect("an executable server");
-  let mut process = std::process::Command::new(&server)
+  fs::set_permissions(&server, Permissions::from_mode(0o755)).expect("an executable server");
+  let mut process = Command::new(&server)
     .args(["-c", "read -r line"])
-    .stdin(std::process::Stdio::piped())
+    .stdin(Stdio::piped())
     .spawn()
     .expect("the running process");
 

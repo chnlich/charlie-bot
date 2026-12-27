@@ -216,12 +216,14 @@ mod tests {
   use super::*;
 
   use charliebot_cli_common::test_support::LoopbackServer;
+  use charliebot_core::test_support::HeldPort;
+  use tempfile::TempDir;
 
   const API_KEY: &str = "synthetic-linear-key";
   const REQUEST_BODY: &[u8] =
     br#"{"query":"query { viewer { id } }","variables":{"id":"synthetic-id"}}"#;
 
-  fn credentials_home(key: Option<&str>) -> tempfile::TempDir {
+  fn credentials_home(key: Option<&str>) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     if let Some(key) = key {
       std::fs::write(
@@ -234,7 +236,7 @@ mod tests {
   }
 
   /// A home whose host config sets `linear.write_language: en`, with the credentials that `key` names.
-  fn english_host_home(key: Option<&str>) -> tempfile::TempDir {
+  fn english_host_home(key: Option<&str>) -> TempDir {
     let home = credentials_home(key);
     std::fs::write(home.path().join(config::CONFIG_FILENAME), "linear:\n  write_language: en\n")
       .unwrap();
@@ -345,7 +347,7 @@ mod tests {
   fn graphql_network_and_credential_failures_do_not_include_the_key() {
     let home = credentials_home(Some(API_KEY));
     // A port nothing listens on, held so a parallel test cannot take it.
-    let held = charliebot_core::test_support::HeldPort::bind();
+    let held = HeldPort::bind();
     let error = execute_graphql(
       REQUEST_BODY,
       &format!("http://127.0.0.1:{}/graphql", held.port()),

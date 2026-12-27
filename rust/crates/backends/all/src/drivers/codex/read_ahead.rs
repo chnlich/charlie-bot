@@ -7,7 +7,7 @@
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::thread::{self, JoinHandle};
+use std::thread::{Builder, JoinHandle};
 
 const CHUNK_BYTES: usize = 1024 * 1024;
 
@@ -15,7 +15,7 @@ const CHUNK_BYTES: usize = 1024 * 1024;
 /// detached; the handle returns the bytes read. `None` when the host refuses the thread.
 pub(super) fn start(home: &Path) -> Option<JoinHandle<u64>> {
   let home = home.to_path_buf();
-  thread::Builder::new()
+  Builder::new()
     .name("codex-read-ahead".to_string())
     .spawn(move || read_state_databases(&home))
     .ok()

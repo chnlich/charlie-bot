@@ -34,6 +34,7 @@ use charliebot_services::usage::{QuotaAccount, UsageSourceImpl};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use time::Duration;
 use tokio::runtime::Builder;
 
 const FRESH: &str = r#"{"claudeAiOauth":{"accessToken":"tok-fresh","refreshToken":"ref-fresh","expiresAt":4102444800000}}"#;
@@ -548,7 +549,7 @@ fn a_reading_newer_than_a_quota_hold_takes_the_hold_off_the_panel() {
   let fixture = Fixture::new(FRESH, vec![], StubCli::Refuses);
   let account = fixture.account("invite-1");
   let now = UtcDateTime::now();
-  let ago = |minutes| UtcDateTime::from(now.into_inner() - time::Duration::minutes(minutes));
+  let ago = |minutes| UtcDateTime::from(now.into_inner() - Duration::minutes(minutes));
   let hold = QuotaBucketKey::Account {
     provider: "claude".into(),
     account: "invite-1".into(),

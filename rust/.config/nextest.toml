@@ -49,16 +49,47 @@ inherits = "ci"
 [profile.integration.junit]
 path = "junit.xml"
 
-# The tests that run for a minute or more start first, so none of them starts late and runs on alone at the end of a
-# shard.
+# On aarch64 each improve_remote test runs alone, before every other test. A test that needs every slot and waits behind
+# a long test stops every later test from starting until the long one ends.
+[[profile.integration.overrides]]
+platform = { host = 'aarch64-unknown-linux-gnu' }
+filter = 'binary_id(=charliebot-script-tests::improve_remote)'
+priority = 100
+threads-required = "num-test-threads"
+
+# A shard ends late when a long test starts late and runs on alone. So the tests whose late start makes a shard longer
+# start first, the longer ones at a higher priority: 95 for the test of about two minutes, 90 for the tests of about 40
+# seconds or more, and 80 for shorter tests that ran on after the rest of their shard. The times are from CI's shard logs.
+[[profile.integration.overrides]]
+filter = 'test(=the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers)'
+priority = 95
+
 [[profile.integration.overrides]]
 filter = '''
 package(=charliebot-web-reply) or
 test(=a_guarded_call_runs_in_the_round_cgroup_inside_the_real_boundary_and_the_round_end_removes_what_it_left) or
 test(=delegation::test_delegation_listing_that_never_answers_reports_the_wait_end) or
-test(=sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound)
+test(=sigterm_with_a_live_run_and_a_running_sweep_stops_within_the_bound) or
+test(=a_refused_reply_command_fails_the_chat_action) or
+test(=an_answer_in_the_turn_output_alone_fails_the_chat_action) or
+test(=thinking_alone_fails_the_chat_action) or
+test(=planned_waits_count_toward_no_wait_budget) or
+test(=a_version_answer_past_the_budget_ends_the_follower_as_today) or
+test(=test_adoption_judges_a_run_that_ended_after_the_stop_by_the_refusal_its_record_states) or
+test(=test_prior_switch_judges_a_run_by_the_refusal_its_record_states) or
+test(=live::the_page_check_retries_and_names_http_and_script_failures) or
+test(=live::test_a_capture_waits_for_a_load_event_that_comes_after_20_seconds) or
+test(=the_minified_inline_scripts_render_each_page_as_the_source_scripts_do) or
+test(=switch_opens_common_pages_at_three_sizes)
 '''
 priority = 90
+
+[[profile.integration.overrides]]
+filter = '''
+test(=the_start_call_over_32_000_sessions) or
+test(=the_index_build_runs_beside_the_port_open_and_the_first_request_joins_it)
+'''
+priority = 80
 
 # These tests run first and alone, so that no long test shares the runner with them. The improve test gives its round 10
 # seconds to start, and runs for about a second. The dialog walk gives its CLI process 20 seconds and takes about 9 of
@@ -69,11 +100,6 @@ test(=a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_l
 test(=session::test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_five_requests)
 '''
 priority = 100
-threads-required = "num-test-threads"
-
-[[profile.integration.overrides]]
-platform = { host = 'aarch64-unknown-linux-gnu' }
-filter = 'binary_id(=charliebot-script-tests::improve_remote)'
 threads-required = "num-test-threads"
 
 # The profile the unit-test time check uses for each isolated round. One test thread keeps selected tests serial;

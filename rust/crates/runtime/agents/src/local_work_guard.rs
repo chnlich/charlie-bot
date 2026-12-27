@@ -39,6 +39,15 @@ pub fn configure(
     .map_err(|_| "the local work guard is configured twice in one process".to_string())
 }
 
+/// Whether [`configure`] would take `server` and `remote_run`; configures nothing.
+pub fn check(
+  repo_root: &Path,
+  server: &ServerConfig,
+  remote_run: &RemoteRunConfig,
+) -> Result<(), String> {
+  LocalWorkGuard::from_server(repo_root, server, remote_run).map(drop)
+}
+
 /// The registry's child-environment edit: adds the guard's variables to an agent child's environment when the guard is
 /// on. The server configures the guard before it runs any agent.
 pub fn child_env(env: &mut Env) {

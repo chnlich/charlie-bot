@@ -5,7 +5,8 @@
 //! fence (another holder exits 3 after logging `server_startup_refused_home_writer_fence`), capture
 //! the build identity, initialize the home, log `charliebot_home_ready`, run the lifespan's startup
 //! steps, bind the configured host and port (port 0 lets the kernel choose one), then log
-//! `server_ready`. SIGINT and SIGTERM are installed before startup. A boot stop waits for the
+//! `server_ready`; from then on `config_watch` takes a changed `config.star` once it passes that check.
+//! SIGINT and SIGTERM are installed before startup. A boot stop waits for the
 //! current safe point, stops started services, closes shared clients, releases the fence and logs
 //! `charliebot_shutdown` with `boot=true`. After `server_ready`, a stop signal takes a 9 second
 //! deadline (`stop_budget`): it closes the WebSockets, drains requests for up to 2 seconds, stops
@@ -27,6 +28,7 @@ mod app;
 mod auth;
 mod buildinfo;
 mod composition;
+mod config_watch;
 mod connection;
 mod connection_drain;
 mod cookies;
@@ -68,7 +70,7 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
 use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
 use charliebot_core::timefmt::duration_millis;
-use charliebot_core::{config, event_types, home, logging, paths};
+use charliebot_core::{event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::lifespan::{
   CloseTimings, Lifespan, STOP_BUDGET, StartupOutcome, StepTiming,
@@ -80,7 +82,6 @@ use charliebot_services::service_names::{
 use charliebot_services::startup_timing::StartupClock;
 use charliebot_services::templating::Templating;
 use charliebot_services::{FeatureContext, RuntimeHooks, RuntimeServices, StartupStop};
-use charliebot_store::v1_sessions;
 use nix::sys::signal::{SigHandler, Signal};
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
@@ -192,8 +193,9 @@ fn check_config() -> ExitCode {
   };
   let checked = load_inputs(&registry, &repo_root, &web_root).and_then(|parts| {
     let cfg = parts.config.get().map_err(|error| error.to_string())?;
-    charliebot_cron::must_schedule::check(&registry, &cfg)
+    config_watch::preflight_checks(&registry, &cfg)
   });
+  let checked = checked.map_err(config_watch::mask_for_star_home);
   match checked {
     Ok(()) => {
       println!("config ok");
@@ -296,8 +298,9 @@ async fn run(
     return finish_boot_stop(None, None, signal_receiver).await;
   }
   let registry = Arc::clone(&wired.hooks);
-  let state_parts = match load_inputs(&registry, &repo_root, &web_root) {
-    Ok(parts) => parts,
+  let loaded = config_watch::load_held(|| load_inputs(&registry, &repo_root, &web_root));
+  let (state_parts, taken_config) = match loaded {
+    Ok(loaded) => loaded,
     Err(message) => {
       tracing::error!(error = %message, "load_inputs_failed");
       return ExitCode::from(EXIT_CONFIG);
@@ -499,6 +502,7 @@ async fn run(
     }
     None => tracing::info!(ready_in_ms, "{}", event_types::SERVER_READY_EVENT),
   }
+  config_watch::start(&cfg, &repo_root, &state, taken_config);
   // The loop's first reading is the ready reading. The loop starts after the bind, so a failed bind
   // logs no reading.
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
@@ -743,12 +747,8 @@ fn load_inputs(
     credentials: state::credentials_cache(&home),
   };
   let cfg = parts.config.get().map_err(|error| error.to_string())?;
-  config::require_backends(&cfg).map_err(|error| error.to_string())?;
+  config_watch::checks_at_start(registry, repo_root.path(), &cfg)?;
   local_work_guard::configure(repo_root.path(), &cfg.server, &cfg.remote_run)?;
-  v1_sessions::require_no_v1_sessions(&cfg)?;
-  for (_, check) in registry.startup_checks() {
-    check(registry, &cfg)?;
-  }
   parts.credentials.get().map_err(|error| error.to_string())?;
   Ok(parts)
 }

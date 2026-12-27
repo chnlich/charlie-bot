@@ -5,12 +5,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use charliebot_core::event_types;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::task_runtime::TaskRuntime;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::wake_input::{admit_wake, dispatch_wake};
+use super::session_notice::post_error;
 use crate::config::ScheduledTaskError;
 use crate::default_manager::default_manager_session_id;
 use crate::error_chain::chain_text;
@@ -76,18 +75,8 @@ async fn post(tasks: &TaskRuntime, error: &ScheduledTaskError) -> anyhow::Result
     error.path,
     notice_reason(&error.error)
   );
-  features
-    .store
-    .persist_and_broadcast(
-      &session_id,
-      json!({"type": event_types::ASSISTANT_ERROR, "content": content}),
-    )
-    .await?;
-  features.store.mark_unread(&session_id).await?;
   let input_id = format!("broken-task:{}:{detected}", error.name);
-  if admit_wake(tasks, &session_id, &input_id, &content).await? {
-    dispatch_wake(tasks, &session_id).await;
-  }
+  post_error(tasks, &session_id, &input_id, &content).await?;
   Ok(true)
 }
 

@@ -139,6 +139,9 @@ pub struct RuntimeHooks {
   pub(crate) services: HookTable<Arc<dyn Service>>,
   pub(crate) file_views: HookTable<Arc<dyn FileView>>,
   pub(crate) startup_checks: HookTable<StartupCheckFn>,
+  /// The startup checks that only test credentials. On a `config.star` home the server's own credential check covers
+  /// them, and a missing credential does not stop the start.
+  pub(crate) credential_checks: HookTable<StartupCheckFn>,
   pub(crate) config_checks: HookTable<CheckFn>,
   pub(crate) config_sections: HookTable<ConfigSection>,
   /// Every retired top-level key that packages registered, keyed by the retired name: the keys of
@@ -315,7 +318,16 @@ impl RuntimeHooks {
   /// each config check on it. A failure fails the load, so a hot reload keeps the previous config.
   pub fn load_config(&self, home: &Path) -> Result<CharlieBotConfig, ConfigError> {
     let cfg = charliebot_core::config::load_config(home, &self.config_schema())?;
-    let config_file = paths::display(&cfg.config_file());
+    let config_file = cfg.config_file();
+    self.check_loaded(cfg, &config_file)
+  }
+
+  pub(super) fn check_loaded(
+    &self,
+    cfg: CharlieBotConfig,
+    config_path: &Path,
+  ) -> Result<CharlieBotConfig, ConfigError> {
+    let config_file = paths::display(config_path);
     for option in &cfg.backends.options {
       let registration = self
         .backend_types
@@ -326,7 +338,7 @@ impl RuntimeHooks {
       })?;
     }
     for (_, check) in self.config_checks.pairs() {
-      check(&cfg).map_err(|message| ConfigError(name_config_file(message, &cfg.config_file())))?;
+      check(&cfg).map_err(|message| ConfigError(name_config_file(message, config_path)))?;
     }
     Ok(cfg)
   }

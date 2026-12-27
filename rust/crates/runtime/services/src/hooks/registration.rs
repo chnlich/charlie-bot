@@ -560,6 +560,16 @@ impl RuntimeHooks {
     self.startup_checks.insert(name, check)
   }
 
+  /// The registration of a startup check that only tests credentials. A `config.yaml` home runs it at start; on a
+  /// `config.star` home the server's credential check reads the same fields.
+  pub fn credential_check(
+    &mut self,
+    name: &'static str,
+    check: StartupCheckFn,
+  ) -> Result<(), HookError> {
+    self.credential_checks.insert(name, check)
+  }
+
   /// The registration of a config check (`config_registry.register_config_check`).
   pub fn config_check(&mut self, name: &'static str, check: CheckFn) -> Result<(), HookError> {
     self.config_checks.insert(name, check)
@@ -603,6 +613,11 @@ impl RuntimeHooks {
   /// The startup checks in registration order.
   pub fn startup_checks(&self) -> impl Iterator<Item = (&'static str, StartupCheckFn)> + '_ {
     self.startup_checks.pairs().map(|(name, check)| (name, *check))
+  }
+
+  /// The credential checks in registration order.
+  pub fn credential_checks(&self) -> impl Iterator<Item = (&'static str, StartupCheckFn)> + '_ {
+    self.credential_checks.pairs().map(|(name, check)| (name, *check))
   }
 
   /// The diff roots in registration order.

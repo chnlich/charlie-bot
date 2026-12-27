@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::config::source::{config_path, evaluate_config_text, is_star};
+use charliebot_core::config::source::{config_path, is_star, read_config_document};
 use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::paths;
 use charliebot_triggers::pending_scan::pending_in_sessions;
@@ -186,14 +186,14 @@ fn read_yaml(path: &Path) -> Result<Value> {
 /// The host config's evaluated value, or `None` when the config file is absent: a path that `config.star` builds from
 /// parts is named as it evaluates. A config that cannot be read or evaluated is an error.
 fn read_host_config(path: &Path) -> Result<Option<Value>> {
+  if is_star(path) {
+    let document = read_config_document(path)?;
+    return Ok(if document.is_null() { None } else { Some(serde_json::to_value(document)?) });
+  }
   let Some(text) = read_optional_text(path)? else {
     return Ok(None);
   };
-  if is_star(path) {
-    Ok(Some(serde_json::to_value(evaluate_config_text(path, text)?)?))
-  } else {
-    yaml_value(path, &text).map(Some)
-  }
+  yaml_value(path, &text).map(Some)
 }
 
 /// The text of the file at `path`. A file that cannot be read, or is not UTF-8, is an error.

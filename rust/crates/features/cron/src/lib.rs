@@ -37,6 +37,7 @@ mod rounds_tests;
 mod run_log_compaction;
 mod schedule;
 mod scheduler;
+pub use scheduler::post_to_default_manager;
 mod scheduler_service;
 pub mod seed;
 mod sequence_controller;

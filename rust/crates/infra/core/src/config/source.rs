@@ -8,6 +8,7 @@ use std::sync::Once;
 use serde_yaml::Value;
 
 use super::error::ConfigError;
+use super::gate;
 use crate::paths;
 
 /// The YAML form of the host configuration.
@@ -22,7 +23,12 @@ pub fn config_path(home: &Path) -> PathBuf {
   static UNUSED_YAML: Once = Once::new();
   let star = home.join(CONFIG_STAR_FILENAME);
   let yaml = home.join(CONFIG_FILENAME);
-  if matches!(star.try_exists(), Ok(false)) {
+  if let Some(view) = gate::view(home) {
+    // A held home moves between the two files only through the gate.
+    if view.accepted.is_none() && (yaml.exists() || matches!(star.try_exists(), Ok(false))) {
+      return yaml;
+    }
+  } else if matches!(star.try_exists(), Ok(false)) {
     return yaml;
   }
   if yaml.exists() {
@@ -58,7 +64,16 @@ pub fn name_config_file(message: String, config_path: &Path) -> String {
   if message.contains(&path_text) { message } else { format!("{path_text}: {message}") }
 }
 
-/// Whether `path` is a Starlark configuration file, which [`evaluate_config_text`] reads.
+/// The home whose `config.star` `path` names, when this process holds it.
+pub(crate) fn held_view(path: &Path) -> Option<gate::View> {
+  if path.file_name().is_some_and(|name| name == CONFIG_STAR_FILENAME) {
+    gate::view(path.parent()?)
+  } else {
+    None
+  }
+}
+
+/// Whether `path` is a Starlark configuration file.
 pub fn is_star(path: &Path) -> bool {
   path.extension().is_some_and(|extension| extension == "star")
 }
@@ -69,6 +84,11 @@ pub fn read_config_document(path: &Path) -> Result<Value, ConfigError> {
   if !is_star(path) {
     return read_yaml_document(path);
   }
+  if let Some(view) = held_view(path) {
+    return view.accepted.map(|document| (*document).clone()).ok_or_else(|| {
+      ConfigError(format!("{}: has not passed the startup check", paths::display(path)))
+    });
+  }
   match std::fs::read_to_string(path) {
     Ok(text) => evaluate_config_text(path, text),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(Value::Null),
@@ -76,7 +96,7 @@ pub fn read_config_document(path: &Path) -> Result<Value, ConfigError> {
   }
 }
 
-/// The value of the `config.star` text `text`, read from `path`, for a reader that reads the file itself.
+/// The value of the `config.star` text `text`, read from `path`.
 pub fn evaluate_config_text(path: &Path, text: String) -> Result<Value, ConfigError> {
   let path_text = paths::display(path);
   let value = charliebot_config_star::evaluate(&path_text, text).map_err(ConfigError)?;

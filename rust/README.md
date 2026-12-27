@@ -245,7 +245,7 @@ rust/
 
 - `cli-common` — the shared subcommand plumbing: argument parsing, session resolution, the internal-API client and the exit codes
 - `compat` — the request and response pieces every crate shares: JSON bodies, validation errors, routing, static files and the chat page's session links
-- `config-star` — `config.star`, the host configuration in Starlark: its evaluation and `proto/config.proto`, which checks its value; `core` reads it in place of `config.yaml` when the profile home has one
+- `config-star` — `config.star`, the host configuration in Starlark: its evaluation and `proto/config.proto`, which checks its value; `core` reads it in place of `config.yaml` when the profile home has one. The running server takes a changed file only after its whole startup check passes, and tells the owner when it refuses one (`app/server/src/config_watch`)
 - [`core`](crates/infra/core/README.md) — the foundation: profile home, configuration, credentials, log lines and run tokens
 - [`html`](crates/infra/html/README.md) — the HTML tokenizer, character references and page-open fold primitives
 - `improve-sandbox` — the sandbox that runs one improve round's command under a Landlock boundary that limits writes and signals

@@ -45,7 +45,10 @@ mod broken_files;
 mod cut_runs;
 mod failure_wake;
 mod handler_run;
+mod session_notice;
 mod wake_input;
+
+pub use session_notice::post_to_default_manager;
 
 /// The scheduler: each tick reads the cron tree and starts each task's tick work as a run of its own. It tracks those
 /// runs and the scheduled handler fires they start; whether a prompt round is in flight is read from persisted runs

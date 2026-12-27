@@ -23,7 +23,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.template_global_stable("voice_default_backend", config::voice_default_backend)?;
   registry.template_global_stable("voice_config_file_name", config::voice_config_file_name)?;
   registry.config_section(config::section())?;
-  registry.startup_check("voice_talk", talk::check_talk_credential)?;
+  registry.credential_check("voice_talk", talk::check_talk_credential)?;
   registry.template_global_stable("talk_table", talk::talk_table_global)?;
   registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
   registry.template_global_stable("talk_session", talk::talk_session_global)?;

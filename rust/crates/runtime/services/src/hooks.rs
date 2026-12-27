@@ -2,6 +2,7 @@
 
 mod auto_reply_status;
 mod bound_tasks;
+mod config_document;
 mod contracts;
 mod draft_ops;
 mod handler_sessions;

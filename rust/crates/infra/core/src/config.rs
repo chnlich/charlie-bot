@@ -21,6 +21,7 @@ use serde_yaml::{Mapping, Value};
 
 mod direct_land_repos;
 mod error;
+pub mod gate;
 mod retired_branches;
 mod section_error;
 mod server_port;
@@ -1189,13 +1190,26 @@ pub fn load_config_file(
   config_path: &Path,
   schema: &ConfigSchema,
 ) -> Result<CharlieBotConfig, ConfigError> {
-  load_document(home, config_path, schema)
+  load_document(home, config_path, || read_config_mapping(config_path), schema)
     .map_err(|error| ConfigError(name_config_file(error.0, config_path)))
+}
+
+/// Load `document`, the value of a `config.star` that is not in use, as the config of the profile home `home`, with
+/// the checks of [`load_config`].
+pub fn load_config_document(
+  home: &Path,
+  document: &Value,
+  schema: &ConfigSchema,
+) -> Result<CharlieBotConfig, ConfigError> {
+  let config_path = home.join(source::CONFIG_STAR_FILENAME);
+  load_document(home, &config_path, || mapping_of(&config_path, document.clone()), schema)
+    .map_err(|error| ConfigError(name_config_file(error.0, &config_path)))
 }
 
 fn load_document(
   home: &Path,
   config_path: &Path,
+  read: impl FnOnce() -> Result<Mapping, ConfigError>,
   schema: &ConfigSchema,
 ) -> Result<CharlieBotConfig, ConfigError> {
   let config_path_text = paths::display(config_path);
@@ -1221,7 +1235,7 @@ fn load_document(
     }
   }
 
-  let data = read_config_mapping(config_path)?;
+  let data = read()?;
 
   let legacy_hits: Vec<(String, String)> = data
     .keys()
@@ -1390,7 +1404,11 @@ pub fn require_backends(cfg: &CharlieBotConfig) -> Result<(), ConfigError> {
 }
 
 pub(crate) fn read_config_mapping(path: &Path) -> Result<Mapping, ConfigError> {
-  match read_config_document(path)? {
+  mapping_of(path, read_config_document(path)?)
+}
+
+fn mapping_of(path: &Path, document: Value) -> Result<Mapping, ConfigError> {
+  match document {
     Value::Null => Ok(Mapping::new()),
     Value::Mapping(mapping) => Ok(mapping),
     other => Err(ConfigError(format!(

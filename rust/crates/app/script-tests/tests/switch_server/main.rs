@@ -578,6 +578,8 @@ fn test_a_switch_reaches_its_end_after_a_kill_of_its_caller_process_group() {
   world.start_server(&pane);
   world.seed_live_run("run-live", Some("claude-opus"));
   let target = world.no_owner_sha.clone();
+  // The kill leaves the switch process without a parent. It comes to this test, which reads how it ended.
+  adopt_orphans();
   let mut caller = world.spawn_switch(&["rust", &target]);
 
   // The caller's group dies while the switch waits on the stop of the old server.
@@ -595,10 +597,17 @@ fn test_a_switch_reaches_its_end_after_a_kill_of_its_caller_process_group() {
     "the target release does not serve: {}",
     world.switch_logs_text()
   );
-  // The switch process exits after its last line. Its exit is reaped by the test's runner, which counts a child that
-  // outlives the test as a leak, so the test waits for the process to be gone.
-  let unit = world.switch_unit_pid();
-  wait_until(|| !Path::new(&format!("/proc/{unit}")).exists(), Duration::from_secs(30));
+  // The switch process exits after its last line. Reaping it leaves no process of it behind.
+  let unit = Pid::from_raw(world.switch_unit_pid() as i32);
+  let mut end = WaitStatus::StillAlive;
+  wait_until(
+    || {
+      end = waitpid(unit, Some(WaitPidFlag::WNOHANG)).expect("wait for the switch process");
+      end != WaitStatus::StillAlive
+    },
+    Duration::from_secs(30),
+  );
+  assert_eq!(end, WaitStatus::Exited(unit, 0), "{}", world.switch_logs_text());
 }
 
 // ---- the foreground launch: the target-tree launcher reaches the detached run unchanged ----------------------------
@@ -3002,7 +3011,9 @@ fn test_preflight_exits_2_when_the_target_has_no_switch_helper() {
 // ---- the pane lookup: a server whose parent is not the launcher ----------------------------------------------------
 
 /// Makes this test process the subreaper of everything it starts, so a server that loses its parent comes here and
-/// not to the host's user manager. Call it before the tmux server starts.
+/// not to the host's user manager. Call it before the process that will lose its parent starts. The flag covers the
+/// whole process, so under `cargo test` it stays set for the other tests: an orphan of theirs stays in /proc as a zombie
+/// until it is reaped, and a test that waits for an orphan to end reaps it itself.
 fn adopt_orphans() {
   // SAFETY: PR_SET_CHILD_SUBREAPER takes an integer and touches no memory.
   assert_eq!(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) }, 0, "become a subreaper");

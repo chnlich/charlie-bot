@@ -26,8 +26,10 @@
 # remaining checks: check A, the
 # fetch, the cron prompt check, the backend check, the live-run scan, the launcher and weight controller checks, and
 # the two config checks, which run side by side. The gate's verdict ends the preflight. The switch
-# waits for the prewarm and takes the last disk sample before it stops anything; a timeout or failure of the prewarm
-# is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
+# waits for the prewarm and takes the last disk sample before it stops anything. A prewarm that reports a cut read
+# group runs again while the old server serves, for up to 300 s of repeated passes; a group still cut then refuses the
+# switch with `disk check failed before the stop` (a back run never repeats). Any other timeout or failure of the
+# prewarm is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
 # The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
 # reads it back, probes a turn, checks a delegation, opens the common pages and performs five ready actions. A
@@ -48,9 +50,9 @@
 # which holds its rule.
 # The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
 # before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
-# The last check before the old server stops reads its log for an open voice call, which the stop would cut: the switch
-# then refuses with exit 1 and nothing stopped, without waiting. A switch back and the stop of an unready replacement
-# skip the check.
+# The last checks before the old server stops look for a live backup of the home, in its `backup` or its `forget --prune`
+# step (scripts/switch/backup-alive.sh), and read the server's log for an open voice call, both of which the stop would
+# cut: the switch then refuses with exit 1 and nothing stopped, without waiting. A switch back and the stop of an unready replacement skip both checks.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
@@ -241,6 +243,8 @@ fi
 . "$SCRIPT_DIR/switch/missing-settings.sh" || exit 1
 # The open-voice-call read that refuses a stop.
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
+# The live-backup read that refuses a stop.
+. "$SCRIPT_DIR/switch/backup-alive.sh" || exit 1
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
 # The five ready actions, the voice backend record and the key file they read.
@@ -1199,6 +1203,10 @@ stop_old() {
     [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || break
     wait_again_before_stop || break
   done
+  # A restart cuts a running backup, and the next start runs it again beside the first one's restic.
+  if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] && backup_alive "$HOME_DIR"; then
+    fail "$BACKUP_REFUSAL"
+  fi
   # A restart cuts a voice call. This read stays the last check before the stop, so put nothing slow after it.
   if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] \
     && talk_call_open "$LOG_DIR/server-latest.log"; then

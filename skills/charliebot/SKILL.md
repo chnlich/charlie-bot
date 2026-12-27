@@ -142,6 +142,7 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
   non-deterministic. This is a recurring bug.
 - A package registers its `metadata.json` keys as a `MetadataSlot` (`rust/crates/infra/core/src/metadata_slot.rs`); the
   store writes them and keeps unregistered keys.
+- Find a session by its name, goal or chat text with `charliebot session find <text>`.
 - A closed session keeps `active` as its stored `status` in `metadata.json`. To tell whether a session is open, run
   `charliebot web status show --session <id>` for a manager (a closed one's first line starts with `Archived`); for a
   worker, which that command refuses, read `archived` in its row of

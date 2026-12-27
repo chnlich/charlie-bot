@@ -850,3 +850,38 @@ async fn test_dialog_whole_history_prints_the_same_text_at_either_page_size() {
     "the 4000 output is not the whole fold's order"
   );
 }
+
+#[test]
+#[ignore = "integration"]
+fn test_session_find_prints_names_and_leaves_out_a_slow_chat_search() {
+  let sandbox = Sandbox::new();
+  let row = json!({"id": "sess-1", "name": "Ship it", "state": "idle", "updated_at": "2026-01-02T03:04:05Z", "text": "g"});
+  let stub = start_stub(&[
+    json!({"body": {"matches": [row], "total": 3, "more": false}}),
+    json!({"delay_ms": 8000, "body": {"matches": [], "total": 0, "more": false}}),
+  ]);
+  sandbox.configure(stub.port, "");
+
+  let finished = run(&mut sandbox.charliebot(&["session", "find", "ship"]));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert!(finished.stdout.contains("sess-1"), "{}", finished.stdout);
+  assert!(finished.stdout.contains("2 further matches left out"), "{}", finished.stdout);
+  assert!(finished.stdout.contains("Chat text was left out"), "{}", finished.stdout);
+  assert!(stub.sent()[0].query.contains("phase=titles"));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_session_find_says_when_nothing_matches() {
+  let sandbox = Sandbox::new();
+  let none = json!({"body": {"matches": [], "total": 0, "more": false}});
+  let stub = start_stub(&[none.clone(), none]);
+  sandbox.configure(stub.port, "");
+
+  let finished = run(&mut sandbox.charliebot(&["session", "find", &"\"".repeat(6000)]));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert!(finished.stdout.contains("No session matches"), "{}", finished.stdout);
+  assert!(finished.stdout.chars().count() < 12_000);
+}

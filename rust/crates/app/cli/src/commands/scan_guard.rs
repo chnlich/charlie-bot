@@ -161,12 +161,12 @@ const LIST_READS_BELOW: &str = concat!(
   r"|\bls\b[^|;&\n]*\s-[a-zA-Z]*R",
 );
 
-const PER_FILE_PROCESS_REASON: &str = "This command starts one process per session directory. Use `charliebot session tree --root <id> --include-archived --limit 500` for a session's children, or read all the files in one process.";
+const PER_FILE_PROCESS_REASON: &str = "This command starts one process per session directory. Use `charliebot session tree --root <id> --include-archived --limit 500` for a session's children, or read all the files in one process. To find a session by name, goal or chat text, run `charliebot session find <text>`.";
 const ROOTED_SEARCH_REASON: &str = "This search runs from `/`, `/home` or the home directory with no depth limit. Search the directories that can hold the answer, add `-maxdepth`, or prune the session store.";
-const RUN_LOG_SEARCH_REASON: &str = "This recursive search reaches the session store's run logs. Filter with `-g 'chat_events*.jsonl'`, `-g metadata.json` or `-g '*.md'`, or search a more specific directory.";
-const FIND_WALK_REASON: &str = "This find walks the session store or a parent of it with no depth limit. Add `-maxdepth`, prune the session store with `-path ... -prune`, or search one session's directory.";
-const FIND_READ_REASON: &str = "This find runs a command on every file under the session store or a parent of it. Use `charliebot session tree --root <id> --include-archived --limit 500` for a session's children, or name one session's directory.";
-const RUN_LOG_GLOB_REASON: &str = "This command reads every session's run logs through a glob. Name one session's run directory, such as `~/.charliebot/sessions/<id>/data/runs/<run>/events.jsonl`, or read `metadata.json`.";
+const RUN_LOG_SEARCH_REASON: &str = "This recursive search reaches the session store's run logs. Filter with `-g 'chat_events*.jsonl'`, `-g metadata.json` or `-g '*.md'`, or search a more specific directory. To find a session by name, goal or chat text, run `charliebot session find <text>`.";
+const FIND_WALK_REASON: &str = "This find walks the session store or a parent of it with no depth limit. Add `-maxdepth`, prune the session store with `-path ... -prune`, or search one session's directory. To find a session by name, goal or chat text, run `charliebot session find <text>`.";
+const FIND_READ_REASON: &str = "This find runs a command on every file under the session store or a parent of it. Use `charliebot session tree --root <id> --include-archived --limit 500` for a session's children, or name one session's directory. To find a session by name, goal or chat text, run `charliebot session find <text>`.";
+const RUN_LOG_GLOB_REASON: &str = "This command reads every session's run logs through a glob. Name one session's run directory, such as `~/.charliebot/sessions/<id>/data/runs/<run>/events.jsonl`, or read `metadata.json`. To find a session by name, goal or chat text, run `charliebot session find <text>`.";
 
 /// The unbounded scan form a Bash command holds; each refusal names the form's bounded replacement.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,5 +1,5 @@
 //! The `session` verbs: create, tree, retry, archive, acknowledge,
-//! cancel, reparent, send, dialog, trigger.
+//! cancel, reparent, send, dialog, find, trigger.
 //!
 //! `create` builds session metadata only (no first message); with `--parent` it becomes the v2
 //! task create whose (parent, request_id) binds one stable node. `archive` and `cancel` keep the
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::commands::session_brief::{self, SetBriefArgs};
 use crate::commands::session_conclusion_backfill;
 use crate::commands::session_dialog;
+use crate::commands::session_find;
 use crate::commands::session_pending_triggers::{self, PendingTriggersArgs};
 use crate::commands::session_readback::{find_local_task_close, find_local_task_reparent};
 use crate::commands::session_requests::{
@@ -106,6 +107,11 @@ enum SessionCommand {
   /// the message runs once in it. A session that the user archived stays closed to agents: the user's Unarchive click
   /// reopens it. An ended worker stays ended: dispatch a new task for its work. A message with --no-wake reopens nothing.
   Send(SendArgs),
+  /// Find a session by its name, goal or chat text, best match first
+  ///
+  /// Name and goal matches cover archived sessions and print first. Chat text covers open sessions and is left out when
+  /// its search takes over 5 s.
+  Find(FindArgs),
   /// Print one session's chat messages as plain text, oldest first (for rg)
   Dialog(DialogArgs),
   /// Print a child session's conclusion text
@@ -257,6 +263,12 @@ struct SendArgs {
 }
 
 #[derive(Args)]
+struct FindArgs {
+  /// The text to look for, as one argument; case is ignored
+  text: String,
+}
+
+#[derive(Args)]
 struct DialogArgs {
   /// Session ID to read (optional; without it, the session of CHARLIEBOT_SESSION_ID or of the session directory the
   /// command runs in). A read names any session; the server still checks that the caller may read it.
@@ -308,6 +320,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     SessionCommand::SetApprover(args) => set_approver(&args),
     SessionCommand::SetBrief(args) => session_brief::set_brief(&args),
     SessionCommand::Send(args) => send(&args),
+    SessionCommand::Find(args) => session_find::run(&args.text),
     SessionCommand::Dialog(args) => dialog(&args),
     SessionCommand::Conclusion(args) => conclusion(&args),
     SessionCommand::ConclusionBackfill => session_conclusion_backfill::run(),

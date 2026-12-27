@@ -8,6 +8,7 @@ mod backend_routes;
 mod concurrency;
 pub mod detail;
 mod entry;
+mod find;
 mod fork_routes;
 mod handles;
 #[cfg(test)]

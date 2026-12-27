@@ -1183,3 +1183,44 @@ async fn a_status_poll_behind_the_config_gets_the_current_model_tables() {
   assert_eq!(behind["config"]["fingerprint"], current.fingerprint.as_str());
   assert_eq!(behind["config"]["tables"], current.tables);
 }
+
+/// `find=true` matches names and goals over archived sessions too, leaves those out of its chat-text answer, and gives
+/// one line per row.
+#[tokio::test]
+async fn find_matches_names_goals_and_chat_text_with_archived_sessions() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let create = async |name: &str, profile| {
+    crate::test_support::create_node(&features.store, name, None, profile).await
+  };
+  let named = create("zqx-named", TaskProfile::Manager).await;
+  // A worker's task goal is its creation name, so the rename leaves the word in the goal alone.
+  let goal = create("zqx-goal", TaskProfile::Worker).await;
+  features.store.rename_session(&goal.id, "plain").await.unwrap();
+  features.store.archive_session(&named.id).await.unwrap();
+  let chat = create("talker", TaskProfile::Manager).await;
+  let message = json!({"type": "user", "content": "please look at the ZQX-said thing"});
+  features.store.append_chat_event(&chat.id, message).await.unwrap();
+
+  let titles = search_answer(&features, "/api/sessions/search?q=zqx&find=true&phase=titles").await;
+  let found: Vec<(&str, &str)> = titles["matches"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|row| (row["id"].as_str().unwrap(), row["state"].as_str().unwrap()))
+    .collect();
+  assert_eq!(found, [(named.id.as_str(), "archived"), (goal.id.as_str(), "idle")]);
+  assert_eq!(titles["matches"][1]["text"], json!("zqx-goal"));
+  assert_eq!(titles["total"], json!(2));
+
+  let said = search_answer(&features, "/api/sessions/search?q=zqx-said&find=true").await;
+  assert_eq!(said["total"], json!(1));
+  assert_eq!(said["matches"][0]["id"], json!(chat.id));
+  assert_eq!(said["matches"][0]["text"], json!("please look at the ZQX-said thing"));
+
+  for uri in ["&phase=titles", ""] {
+    let none =
+      search_answer(&features, &format!("/api/sessions/search?q=absent&find=true{uri}")).await;
+    assert_eq!(none["total"], json!(0), "{uri}");
+  }
+}

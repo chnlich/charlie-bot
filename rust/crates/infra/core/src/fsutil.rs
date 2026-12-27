@@ -367,6 +367,11 @@ pub fn read_or_map_file(path: &Path) -> io::Result<Option<FileBytes>> {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeSet;
+  use std::process::{Child, Command, Stdio};
+
+  use serde_json::Value;
+
   use super::*;
 
   #[test]
@@ -443,9 +448,8 @@ mod tests {
 
   /// This test binary, run again for the test `name` alone. A file-size limit is set inside the child, because
   /// `RLIMIT_FSIZE` applies to the whole process and must not reach the other tests of this binary.
-  fn child_command(name: &str) -> std::process::Command {
-    let mut command =
-      std::process::Command::new(std::env::current_exe().expect("the test binary path is known"));
+  fn child_command(name: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().expect("the test binary path is known"));
     command.args(["--exact", &format!("fsutil::tests::{name}"), "--nocapture"]);
     command
   }
@@ -508,8 +512,7 @@ mod tests {
     let ids: Vec<String> = text
       .lines()
       .map(|line| {
-        let event: serde_json::Value =
-          serde_json::from_str(line).expect("every line is a JSON record");
+        let event: Value = serde_json::from_str(line).expect("every line is a JSON record");
         event["id"].as_str().expect("every record has an id").to_string()
       })
       .collect();
@@ -547,7 +550,7 @@ mod tests {
     }
     let directory = tempfile::tempdir().expect("the test directory is created");
     let path = directory.path().join("chat_events.jsonl");
-    let children: Vec<std::process::Child> = (0..WRITERS)
+    let children: Vec<Child> = (0..WRITERS)
       .map(|index| {
         // Writer 0 runs under a file-size limit that its own records exceed, so some of its appends fail.
         let limit = if index == 0 { 4096 } else { 0 };
@@ -555,13 +558,13 @@ mod tests {
           .env(PATH_ENV, &path)
           .env(INDEX_ENV, index.to_string())
           .env(LIMIT_ENV, limit.to_string())
-          .stdout(std::process::Stdio::piped())
+          .stdout(Stdio::piped())
           .spawn()
           .expect("the writer runs")
       })
       .collect();
-    let mut acked = std::collections::BTreeSet::new();
-    let mut failed = std::collections::BTreeSet::new();
+    let mut acked = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     for child in children {
       let output = child.wait_with_output().expect("the writer finishes");
       assert!(output.status.success(), "a writer failed: {}", output.status);
@@ -577,10 +580,9 @@ mod tests {
     assert_eq!(acked.len() + failed.len(), WRITERS * RECORDS, "every append reports one outcome");
 
     let text = std::fs::read_to_string(&path).expect("the log reads back");
-    let mut written = std::collections::BTreeSet::new();
+    let mut written = BTreeSet::new();
     for line in text.lines() {
-      let event: serde_json::Value =
-        serde_json::from_str(line).expect("every line is one whole JSON record");
+      let event: Value = serde_json::from_str(line).expect("every line is one whole JSON record");
       let id = event["id"].as_str().expect("every record has an id").to_string();
       assert!(written.insert(id.clone()), "a record was written twice: {id}");
     }

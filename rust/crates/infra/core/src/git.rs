@@ -481,9 +481,13 @@ pub const TRACKED_PATCH_NAME: &str = "tracked.patch";
 
 #[cfg(test)]
 mod tests {
+  use std::fs::Permissions;
   use std::net::TcpListener;
   use std::os::unix::fs::PermissionsExt as _;
   use std::process::Command;
+
+  use tempfile::TempDir;
+  use tokio::runtime::Builder;
 
   use super::*;
 
@@ -511,7 +515,7 @@ mod tests {
   }
 
   /// A repository with one empty commit, made by the git CLI that the server runs.
-  fn repo_with_one_commit() -> tempfile::TempDir {
+  fn repo_with_one_commit() -> TempDir {
     let repo = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
       let status = Command::new("git").args(args).current_dir(repo.path()).status().unwrap();
@@ -567,7 +571,7 @@ mod tests {
   #[test]
   fn output_within_is_none_when_git_outlives_the_timeout() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let outcome = runtime.block_on(output_within(
       dir.path(),
       &["-c", "alias.nap=!sleep 5", "nap"],
@@ -597,12 +601,12 @@ mod tests {
     );
     let hook = dir.path().join("pre-push");
     std::fs::write(&hook, "#!/bin/sh\ncut -d' ' -f5 /proc/$$/stat >\"$GROUP_FILE\"\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&hook, Permissions::from_mode(0o755)).unwrap();
     let group_file = dir.path().join("group");
     let hooks = format!("core.hooksPath={}", dir.path().display());
     let args = ["-c", hooks.as_str(), "push", origin.to_str().unwrap(), "HEAD:refs/heads/main"];
     let env = [("GROUP_FILE", group_file.to_str().unwrap())];
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let output = runtime
       .block_on(output_within(repo.path(), &args, None, &env, Duration::from_secs(30)))
       .unwrap()
@@ -624,7 +628,7 @@ mod tests {
     let repo = repo_with_one_commit();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/stalled.git", listener.local_addr().unwrap());
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let args = ["push", url.as_str(), "HEAD:refs/heads/main"];
     let env = [("no_proxy", "127.0.0.1")];
     let limit = Duration::from_secs(2);

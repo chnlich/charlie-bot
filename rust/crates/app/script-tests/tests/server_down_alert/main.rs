@@ -2,7 +2,7 @@
 //! The script reads the home's writer lock and the host release lock through /proc/locks, so the tests hold
 //! them with real flock holders; it never starts, stops or signals a server, tmux or systemd.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
@@ -115,7 +115,7 @@ impl World {
   /// A server log whose last write is `written`: the instant a stop's time names.
   fn server_log_at(&self, name: &str, tail: &str, written: SystemTime) {
     self.server_log(name, tail);
-    fs::File::options()
+    File::options()
       .write(true)
       .open(self.logs.join(name))
       .expect("the server log")

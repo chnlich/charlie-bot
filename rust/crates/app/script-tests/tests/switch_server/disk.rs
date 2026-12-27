@@ -5,7 +5,7 @@
 //! accounting from the world's fake cgroup and proc roots, so no test depends on the live disk.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::backup::FakeBackup;
 use super::world::{self, World};
@@ -420,7 +420,7 @@ fn test_pressure_that_stays_high_after_the_second_read_refuses_at_the_shared_bou
 }
 
 /// What the follower's own `host_refusal` reads in the switch log at `log`.
-pub(super) fn follower_reads(world: &World, log: &std::path::Path) -> String {
+pub(super) fn follower_reads(world: &World, log: &Path) -> String {
   let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts");
   let read = world.disk_command(&format!(
     ". {} && . {} && eval \"$(sed -n '/^host_refusal()/,/^}}/p' {})\" && SWITCH_LOG={} host_refusal",
@@ -497,7 +497,7 @@ fn test_a_forget_without_charliebot_home_holds_only_the_default_home() {
   // A restore of the other home's snapshot, run by its server, holds nothing there.
   let _restore = FakeBackup::restore(&other_home);
   let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts");
-  let alive = |home: &std::path::Path| {
+  let alive = |home: &Path| {
     let run = world.disk_command(&format!(
       ". {} && backup_alive {}",
       world::quote(&scripts.join("switch/backup-alive.sh")),
@@ -548,7 +548,7 @@ fn test_a_switch_back_does_not_wait_for_high_pressure_an_open_call_or_a_backup()
   let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
   write_io_pressure(&world, 90);
   write_server_log(&world, "x talk_relay_opened\n");
-  let _backup = FakeBackup::start(std::path::Path::new(&world.env["CHARLIEBOT_HOME"]));
+  let _backup = FakeBackup::start(Path::new(&world.env["CHARLIEBOT_HOME"]));
   world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
   let launch = format!("{}\n", resume_line("run-first"));
 

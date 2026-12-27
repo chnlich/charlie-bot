@@ -13,8 +13,8 @@ use charliebot_store::request_probe::RequestProbe;
 /// The lap times, byte counts, memo states and the negotiated encoding of one chat-page build.
 ///
 /// Times are whole milliseconds; counts and byte lengths are exact. The event carries no session text, row
-/// names, keys, cookies, query strings or page content — only the numbers and states below, and the id of the
-/// slowest probed session.
+/// names, keys, cookies, query strings or page content — only the numbers and states below, and the ids of the opened
+/// session and the slowest probed session.
 #[derive(Default)]
 pub struct PagePhases {
   /// From `spawn_blocking` submit to the blocking closure's first instruction.
@@ -26,10 +26,18 @@ pub struct PagePhases {
 
   /// The first sidebar row id lookup, when the request names no session.
   pub first_row_ms: Option<u64>,
+  /// The session the page opens, when it opens one.
+  pub session_id: Option<String>,
   /// The session metadata read for the named session.
   pub session_meta_ms: Option<u64>,
   /// The live-state fold over that session.
   pub live_state_ms: Option<u64>,
+  // The parts of the live state, as `RequestProbe` records them.
+  pub live_transcript_ms: Option<u64>,
+  pub live_usage_fold_ms: Option<u64>,
+  pub live_usage_resolver_ms: Option<u64>,
+  pub live_usage_window_ms: Option<u64>,
+  pub live_triggers_ms: Option<u64>,
   /// The bootstrap inputs evaluation before its memo is consulted.
   pub bootstrap_inputs_ms: Option<u64>,
   /// The bootstrap memo mutex wait.

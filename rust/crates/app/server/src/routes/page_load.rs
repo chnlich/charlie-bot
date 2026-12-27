@@ -2,8 +2,8 @@
 //!
 //! A slow first home load cannot be split among queueing, the data reads, the memos, the render and the
 //! compression from the request log alone, so every `GET /` build leaves this event whether it was fast or
-//! slow. The event is counts, byte lengths, memo states, timings and the slowest probed session's id only: it
-//! names no session text, row name, key, cookie, query string, credential or page content.
+//! slow. The event is counts, byte lengths, memo states, timings and the opened and slowest probed sessions' ids
+//! only: it names no session text, row name, key, cookie, query string, credential or page content.
 
 use charliebot_session_api::page_phases::PagePhases;
 use tracing::Level;
@@ -15,12 +15,18 @@ use tracing::Level;
 pub fn emit(phases: &PagePhases) {
   charliebot_session_api::event_with_sidebar_probe!(
     {Level::INFO,
+    session_id = ?phases.session_id,
     spawn_queue_ms = ?phases.spawn_queue_ms,
     blocking_return_ms = ?phases.blocking_return_ms,
     total_blocking_ms = ?phases.total_blocking_ms,
     first_row_ms = ?phases.first_row_ms,
     session_meta_ms = ?phases.session_meta_ms,
     live_state_ms = ?phases.live_state_ms,
+    live_transcript_ms = ?phases.live_transcript_ms,
+    live_usage_fold_ms = ?phases.live_usage_fold_ms,
+    live_usage_resolver_ms = ?phases.live_usage_resolver_ms,
+    live_usage_window_ms = ?phases.live_usage_window_ms,
+    live_triggers_ms = ?phases.live_triggers_ms,
     bootstrap_inputs_ms = ?phases.bootstrap_inputs_ms,
     bootstrap_memo_wait_ms = ?phases.bootstrap_memo_wait_ms,
     bootstrap_memo_hit = ?phases.bootstrap_memo_hit,
@@ -75,12 +81,18 @@ mod tests {
 
   /// The event's field names: the counts, byte lengths, memo states, timings, encoding and error the spec names.
   const EVENT_FIELDS: &[&str] = &[
+    "session_id",
     "spawn_queue_ms",
     "blocking_return_ms",
     "total_blocking_ms",
     "first_row_ms",
     "session_meta_ms",
     "live_state_ms",
+    "live_transcript_ms",
+    "live_usage_fold_ms",
+    "live_usage_resolver_ms",
+    "live_usage_window_ms",
+    "live_triggers_ms",
     "bootstrap_inputs_ms",
     "bootstrap_memo_wait_ms",
     "bootstrap_memo_hit",
@@ -129,12 +141,18 @@ mod tests {
     let _capture = install_events(Arc::new(recorded.clone()));
 
     let phases = PagePhases {
+      session_id: Some("synthetic".to_string()),
       spawn_queue_ms: Some(1),
       blocking_return_ms: Some(2),
       total_blocking_ms: Some(30_649),
       first_row_ms: Some(3),
       session_meta_ms: Some(4),
       live_state_ms: Some(5),
+      live_transcript_ms: Some(1),
+      live_usage_fold_ms: Some(1),
+      live_usage_resolver_ms: Some(1),
+      live_usage_window_ms: Some(1),
+      live_triggers_ms: Some(1),
       bootstrap_inputs_ms: Some(6),
       bootstrap_memo_wait_ms: Some(7),
       bootstrap_memo_hit: Some(false),

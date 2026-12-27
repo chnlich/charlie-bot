@@ -74,7 +74,7 @@ use bootstrap_payload::{
 use bootstrap_payload::{EventLogIdentity, active_backend_payload, live_event_log_identity};
 use events_range::events_range_messages;
 use events_read::store_error;
-pub use live_state::{LiveState, live_state};
+pub use live_state::{LiveState, live_state, live_state_timed};
 pub use page_bootstrap::{PageBootstrap, PageBootstrapMemo, page_bootstrap, page_bootstrap_timed};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
@@ -183,9 +183,7 @@ async fn session_bootstrap(
       spawn_queue_ms: Some(duration_millis(blocking_started.duration_since(submitted))),
       ..Default::default()
     };
-    let live_started = Instant::now();
-    let live = live_state(&usage_owner, &features, &meta);
-    PagePhases::record(&mut phases.live_state_ms, live_started);
+    let live = live_state_timed(&usage_owner, &features, &meta, &mut phases);
     let result = live.and_then(|live| {
       cached_bootstrap_body(&store, &hooks, &cfg, &meta, encoding, &live, Some(&mut phases))
     });
@@ -896,6 +894,11 @@ fn emit_bootstrap_phases(session_id: &str, phases: &PagePhases) {
     blocking_return_ms = ?phases.blocking_return_ms,
     total_blocking_ms = ?phases.total_blocking_ms,
     live_state_ms = ?phases.live_state_ms,
+    live_transcript_ms = ?phases.live_transcript_ms,
+    live_usage_fold_ms = ?phases.live_usage_fold_ms,
+    live_usage_resolver_ms = ?phases.live_usage_resolver_ms,
+    live_usage_window_ms = ?phases.live_usage_window_ms,
+    live_triggers_ms = ?phases.live_triggers_ms,
     bootstrap_inputs_ms = ?phases.bootstrap_inputs_ms,
     bootstrap_memo_wait_ms = ?phases.bootstrap_memo_wait_ms,
     bootstrap_memo_hit = ?phases.bootstrap_memo_hit,

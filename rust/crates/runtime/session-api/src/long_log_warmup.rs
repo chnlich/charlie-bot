@@ -19,9 +19,9 @@ use tokio::task::JoinHandle;
 
 use crate::Handles;
 
-/// The smallest log read at start. A smaller one reads in about half a second from the slowest disk the server runs on
-/// (125 MB/s), which leaves the request within a second.
-const LONG_LOG_BYTES: u64 = 64 * 1024 * 1024;
+/// The smallest log read at start. A first read on the running server takes about a second for a 60 MiB log, so a
+/// smaller one stays within a second on the request.
+const LONG_LOG_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct LongLogWarmupService {
   handles: Late<Handles>,

@@ -46,7 +46,6 @@ pub(crate) fn usage_option(
   if let Some(option) = config.get_backend_option(&meta.backend) {
     return Ok(Some(option.clone()));
   }
-  let latest_member =
-    store.list_run_records_sync(&meta.id)?.into_iter().rev().find_map(|run| run.backend);
+  let latest_member = store.latest_run_backend(&meta.id)?;
   Ok(latest_member.and_then(|member| config.get_backend_option(&member).cloned()))
 }

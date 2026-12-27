@@ -310,9 +310,8 @@ fn chat_page(
     match row {
       Ok(Some(row)) => {
         let usage_owner = Arc::clone(&state.handles.get().usage);
-        let live_started = Instant::now();
-        let live = detail::live_state(&usage_owner, &state.features, &row);
-        PagePhases::record(&mut phases.live_state_ms, live_started);
+        phases.session_id = Some(row.id.to_string());
+        let live = detail::live_state_timed(&usage_owner, &state.features, &row, phases);
         let loaded = live.and_then(|live| {
           detail::page_bootstrap_timed(
             &PAGE_BOOTSTRAP_MEMO,
@@ -1627,6 +1626,7 @@ mod tests {
 
   /// Every field name the event carries, whether the build reached its phase or not.
   const PAGE_LOAD_PHASE_FIELDS: &[&str] = &[
+    "session_id",
     "spawn_queue_ms",
     "blocking_return_ms",
     "total_blocking_ms",
@@ -1708,6 +1708,7 @@ mod tests {
       format!("/?session={session_id}"),
       format!("/?session={session_id}"),
       "/".to_string(),
+      "/?session=private-query-value".to_string(),
     ] {
       let response = app.clone().oneshot(request(&path)).await.expect("the chat page answers");
       let status = response.status();
@@ -1722,7 +1723,7 @@ mod tests {
         event.get("message").is_some_and(|message| message.contains("page_load_phases"))
       })
       .collect();
-    assert_eq!(phases.len(), 5, "each build leaves one event: {events:?}");
+    assert_eq!(phases.len(), 6, "each build leaves one event: {events:?}");
     for event in &phases {
       for name in PAGE_LOAD_PHASE_FIELDS {
         assert!(event.contains_key(*name), "the event has no {name} field: {event:?}");
@@ -1731,6 +1732,8 @@ mod tests {
 
     // The first build: every phase ran, every memo missed, and the deflate is timed at its own site.
     let first = phases[0];
+    assert_eq!(phase(first, "session_id"), format!("Some({session_id:?})"));
+    assert_eq!(phase(phases[5], "session_id"), "None");
     for name in [
       "spawn_queue_ms",
       "blocking_return_ms",
@@ -1854,8 +1857,9 @@ mod tests {
           "session=",
           "charliebot-initial-sessions",
         ] {
-          // The probe field names its row by id, which no other field does.
-          let row_id = name == "sidebar_probe_session" && secret == session_id;
+          // The opened session and the probe's row are named by id, which no other field does.
+          let row_id = ["session_id", "sidebar_probe_session"].contains(&name.as_str())
+            && secret == session_id;
           assert!(
             row_id || !value.contains(secret),
             "the {name} field carries {secret:?}: {event:?}"

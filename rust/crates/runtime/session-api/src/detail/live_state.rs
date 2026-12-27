@@ -6,16 +6,20 @@
 //! value: a memo serves its body only while the state it was built with still holds.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use charliebot_agents::usage::SessionUsage;
+use charliebot_core::timefmt::duration_millis;
 use charliebot_services::FeatureContext;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+use charliebot_store::request_probe;
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{StoreError, StoreResult};
 use charliebot_triggers::triggers::list_session_triggers_sync;
 use serde_json::{Map, Value};
 
+use crate::page_phases::PagePhases;
 use crate::worker_transcript;
 
 /// The payload key holding the session's usage: the `usage` field of `GET /api/sessions/{id}/usage`.
@@ -54,12 +58,33 @@ pub fn live_state(
   meta: &SessionMetadata,
 ) -> StoreResult<LiveState> {
   let (usage, _active_run_id) = session_usage(usage_owner, &features.store, meta)?;
-  let triggers = list_session_triggers_sync(features, &meta.id)
-    .map_err(|error| StoreError::new(format!("{error:#}")))?;
+  let triggers = request_probe::timed(
+    |p| &mut p.live_triggers,
+    || list_session_triggers_sync(features, &meta.id),
+  )
+  .map_err(|error| StoreError::new(format!("{error:#}")))?;
   Ok(LiveState {
     usage,
     pending_triggers: pending_triggers_value(pending_sorted(triggers)).map_err(json_error)?,
   })
+}
+
+/// [`live_state`] with its lap and the laps of its parts recorded in `phases`.
+pub fn live_state_timed(
+  usage_owner: &SessionUsage,
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  phases: &mut PagePhases,
+) -> StoreResult<LiveState> {
+  let started = Instant::now();
+  let (live, probe) = request_probe::collect(|| live_state(usage_owner, features, meta));
+  PagePhases::record(&mut phases.live_state_ms, started);
+  phases.live_transcript_ms = probe.live_transcript.map(duration_millis);
+  phases.live_usage_fold_ms = probe.live_usage_fold.map(duration_millis);
+  phases.live_usage_resolver_ms = probe.live_usage_resolver.map(duration_millis);
+  phases.live_usage_window_ms = probe.live_usage_window.map(duration_millis);
+  phases.live_triggers_ms = probe.live_triggers.map(duration_millis);
+  live
 }
 
 /// The session's usage, and the active run a worker's transcript names (`None` for every other session). The body of
@@ -70,7 +95,10 @@ pub fn session_usage(
   meta: &SessionMetadata,
 ) -> StoreResult<(Value, Option<String>)> {
   if meta.profile == TaskProfile::Worker {
-    let transcript = worker_transcript::load_worker_transcript(store, &meta.id)?;
+    let transcript = request_probe::timed(
+      |p| &mut p.live_transcript,
+      || worker_transcript::load_worker_transcript(store, &meta.id),
+    )?;
     let events = transcript.events.iter().map(Arc::as_ref).collect::<Vec<_>>();
     let usage = owner.resolve_events_usage(&meta.id, meta, &events)?;
     return Ok((usage, transcript.active_run_id.clone()));

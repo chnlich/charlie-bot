@@ -35,6 +35,7 @@ use charliebot_services::usage::{
   SNAPSHOT_READING_KIND, SNAPSHOT_REASONING_TOKENS, SNAPSHOT_TOKENS,
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::request_probe::{self, Lap};
 use charliebot_store::run_records::RunKind;
 use charliebot_store::{
   ChatEvent, LiveLogMark, Store, StoreError, StoreResult, UnnamedPass, is_untyped_session_marker,
@@ -649,9 +650,10 @@ impl SessionUsage {
     session_id: &str,
     meta: &SessionMetadata,
   ) -> StoreResult<(Value, UsageFold)> {
-    let fold = self.fold_cached(session_id)?;
+    let fold = request_probe::timed(|p| &mut p.live_usage_fold, || self.fold_cached(session_id))?;
     self.log_cost_error_once(session_id, &fold);
     if let Some(resolver) = self.usage_resolver(&meta.backend)? {
+      let _lap = Lap::start(|p| &mut p.live_usage_resolver);
       let events = self.store.load_chat_events_shared_sync(session_id)?;
       if let Some(mut usage) = resolver
         .resolve(session_id, meta, events.as_slice())
@@ -662,7 +664,8 @@ impl SessionUsage {
         return Ok((Value::Object(usage), fold));
       }
     }
-    let window_option = self.window_option(meta)?;
+    let window_option =
+      request_probe::timed(|p| &mut p.live_usage_window, || self.window_option(meta))?;
     let usage = fold.resolve(&self.registry, usage_run_kind(meta), window_option.as_ref())?;
     Ok((Value::Object(usage), fold))
   }

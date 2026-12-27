@@ -1924,11 +1924,18 @@ async fn relaunched_run(
   })
 }
 
-/// The pid the relaunched process wrote to `started`, once it has begun.
-async fn relaunched_pid(started: &Path) -> anyhow::Result<u32> {
+/// The pid the relaunched process wrote to `started`, once it has begun and the run record holds that pid.
+async fn relaunched_pid(run: &RelaunchedRun) -> anyhow::Result<u32> {
+  let started = &run.started;
   settle_until(|| Ok(std::fs::read_to_string(started).is_ok_and(|pid| pid.parse::<u32>().is_ok())))
     .await?;
-  Ok(std::fs::read_to_string(started)?.parse()?)
+  let replacement = std::fs::read_to_string(started)?.parse()?;
+  settle_until(|| {
+    let record = run.stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?;
+    Ok(record.and_then(|record| record.pid) == Some(replacement))
+  })
+  .await?;
+  Ok(replacement)
 }
 
 /// The running-descendant count of a root session's row in the task tree.
@@ -1940,6 +1947,13 @@ fn running_descendants(stack: &Stack, session_id: &str) -> anyhow::Result<usize>
     .find(|row| row.session_id == session_id)
     .context("the session has a task-tree row")?;
   Ok(row.running_descendant_count)
+}
+
+/// The runtime of a server that a restart stops while it follows a relaunched process. It is single-threaded, so no
+/// task is in a poll while `restart_server` drops it. A multi-threaded drop can stop the process watcher under a follow
+/// that another worker thread still polls, and that follow then ends the replacement as a failed run.
+fn followed_server_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+  Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
 }
 
 /// Stop the server the way a restart does: the let-go step, then the runtime's drop.
@@ -1973,17 +1987,10 @@ fn a_relaunched_worker_run_records_its_replacement_and_a_restart_follows_it() ->
   let home = Arc::new(tempfile::tempdir()?);
   let output = home.path().join("artifacts").join("report.md");
   let tail = relaunch_success_tail(&output)?;
-  let runtime = server_runtime()?;
+  let runtime = followed_server_runtime()?;
   let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
-  let replacement = runtime.block_on(relaunched_pid(&run.started))?;
+  let replacement = runtime.block_on(relaunched_pid(&run))?;
   let stack = &run.stack;
-  runtime.block_on(settle_until(|| {
-    Ok(
-      stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.and_then(|run| run.pid)
-        == Some(replacement),
-    )
-  }))?;
-
   let record =
     stack.store().read_run_sync(&run.worker_id, RELAUNCH_RUN)?.context("the run is recorded")?;
   assert_ne!(record.pid, Some(run.first_pid), "the relaunch replaces the first process's identity");
@@ -2025,9 +2032,9 @@ fn a_relaunched_worker_run_finishes_once_and_reports_once() -> anyhow::Result<()
   let home = Arc::new(tempfile::tempdir()?);
   let output = home.path().join("artifacts").join("report.md");
   let tail = relaunch_success_tail(&output)?;
-  let runtime = server_runtime()?;
+  let runtime = followed_server_runtime()?;
   let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
-  runtime.block_on(relaunched_pid(&run.started))?;
+  runtime.block_on(relaunched_pid(&run))?;
   restart_server(runtime, &run.stack)?;
 
   let runtime = server_runtime()?;
@@ -2065,7 +2072,7 @@ fn an_error_after_a_relaunch_ends_the_replacement_process() -> anyhow::Result<()
   let tail = format!("printf '%s\\n' '{}'\nwhile :; do sleep 0.05; done", result_429());
   let runtime = server_runtime()?;
   let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
-  let replacement = runtime.block_on(relaunched_pid(&run.started))?;
+  let replacement = runtime.block_on(relaunched_pid(&run))?;
   std::fs::write(&run.release, "")?;
   let stack = &run.stack;
   runtime.block_on(settle_until(|| {
@@ -2178,7 +2185,7 @@ fn a_relaunched_worker_run_gets_its_sessions_run_environment() -> anyhow::Result
   let tail = format!("{env_line} > '{}'\n{}", env_file.display(), relaunch_success_tail(&output)?);
   let runtime = server_runtime()?;
   let run = runtime.block_on(relaunched_run(dir.path(), Arc::clone(&home), &output, &tail))?;
-  runtime.block_on(relaunched_pid(&run.started))?;
+  runtime.block_on(relaunched_pid(&run))?;
   std::fs::write(&run.release, "")?;
   let stack = &run.stack;
   runtime.block_on(settle_until(|| Ok(!stack.child_reports(&run.manager_id)?.is_empty())))?;

@@ -4821,6 +4821,81 @@ async fn a_check_on_the_work_run_backend_says_so_beside_the_work_run_report() ->
   Ok(())
 }
 
+/// Completes a checked script run whose work run has a real worktree. Returns the repository, which owns the worktree,
+/// the stack, the worktree path and the worker ID.
+async fn checked_script_run_with_worktree(
+  keep_worktree: bool,
+) -> anyhow::Result<(SyntheticRepo, Stack, PathBuf, String)> {
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("scripts ran")),
+      script_option("fake2", &result_script(MATCHING)),
+    ],
+    vec!["fake2".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run = TaskSpec {
+    task_type: Some(TaskType::ScriptRun),
+    keep_worktree,
+    ..implement_task(LISTED_SPEC, Some(&repo.repo))
+  };
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  let branch = "task/checked-script-run";
+  // The removal guard accepts a directory named after its branch.
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(branch.replace('/', "-"));
+  repo.add_worktree(&worktree, branch)?;
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.to_string()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  Ok((repo, stack, worktree, worker.id))
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
+  let (repo, stack, worktree, worker) = checked_script_run_with_worktree(false).await?;
+  wait_for_worktree_removed(&worktree).await?;
+  // A restart between the completion and the removal leaves the directory: the boot pass removes it.
+  git(&repo.repo, &["worktree", "add", &worktree.to_string_lossy(), "task/checked-script-run"])?;
+  stack
+    .register(RunRecord {
+      worktree_path: Some(worktree.to_string_lossy().into_owned()),
+      ..synthetic_run(&worker, "other", RunKind::Work)
+    })
+    .await?;
+  charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert!(worktree.is_dir(), "another run still owns the checkout");
+  {
+    let guard = stack.store().control_lock().await;
+    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    stack.store().record_finish_locked(&guard, &worker, "other", outcome).await?;
+  }
+  charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  wait_for_worktree_removed(&worktree).await
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_checked_script_run_keeps_a_kept_worktree() -> anyhow::Result<()> {
+  let (_repo, _stack, worktree, _) = checked_script_run_with_worktree(true).await?;
+  wait_for_detached_head(&worktree).await?;
+  assert!(worktree.is_dir(), "a kept worktree stays in place");
+  Ok(())
+}
+
 /// A manager and its script-run worker, whose spec lists one test condition. The worker's runs use `fake` with
 /// `work_script`, and the conditions check uses `fake2` with `check_script`.
 async fn listed_script_run(

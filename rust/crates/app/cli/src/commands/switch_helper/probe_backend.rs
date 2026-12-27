@@ -1,4 +1,4 @@
-//! The backend every check session of the switch names: `backends.calls.probe` of the home's `config.yaml`. A probe
+//! The backend every check session of the switch names: `backends.calls.probe` of the home's configuration. A probe
 //! turn that named no backend would fall back to the server's `new_session` backend, whose pool can sit exhausted while
 //! the probe's own backend would answer, so the switch refuses before it stops anything.
 

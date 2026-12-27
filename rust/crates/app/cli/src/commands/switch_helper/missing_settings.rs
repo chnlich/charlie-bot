@@ -1,5 +1,5 @@
 //! The release report of the settings this host lacks: `missing-settings HOME CLONE OLD TARGET` compares
-//! `configs/config.example.yaml` at OLD and at TARGET with `HOME/config.yaml`. It prints one line for each key the home
+//! `configs/config.example.yaml` at OLD and at TARGET with HOME's configuration. It prints one line for each key the home
 //! does not set and that TARGET's example has and OLD's lacks, or whose example default changed or went away. With no
 //! such key it prints one line that says nothing is missing.
 //!

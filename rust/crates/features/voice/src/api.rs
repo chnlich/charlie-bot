@@ -24,6 +24,7 @@ use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::source::name_config_file;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
@@ -510,6 +511,7 @@ async fn upload_recording(
   {
     Ok(transcript) => transcript,
     Err(RecordingError::BackendSelection(message)) => {
+      let message = name_config_file(message, &cfg.config_file());
       return error_response(VoiceRequestError::bad_request(message));
     }
     Err(RecordingError::TranscriptionFailed(message)) => {

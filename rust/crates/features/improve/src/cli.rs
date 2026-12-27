@@ -78,7 +78,10 @@ struct StartArgs {
   plan_file: Option<String>,
   #[arg(long, required = true, help = "Base branch for iteration worktrees")]
   base_branch: String,
-  #[arg(long, help = "Configured backend option id from $CHARLIEBOT_HOME/config.yaml")]
+  #[arg(
+    long,
+    help = "Configured backend option id from the host configuration in $CHARLIEBOT_HOME"
+  )]
   backend: Option<String>,
   #[arg(
     long,

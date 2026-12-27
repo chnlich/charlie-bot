@@ -84,6 +84,7 @@ case "$*" in
   "config get remote_run.hosts") for host in ${FAKE_LISTED_HOSTS:?}; do printf '%s\n' "$host"; done ;;
   "config get remote_run.min_free_gib") echo 120 ;;
   "config get remote_run.remote_base") echo scripts/remote-run ;;
+  "release-helper config-render "*) cat "$3.rendered" ;;
   "config get backends")
     echo '{"options": [{"id": "a", "credential": "probe_gateway.api_key"},
       {"id": "b", "credential": "second_gateway.api_key"}, {"id": "c", "credential": "aigw.api_key"}],
@@ -453,6 +454,22 @@ fn a_completed_stage_keeps_the_gateway_key_and_copies_no_claude_login() {
     let text = fs::read_to_string(&file).unwrap_or_default();
     assert!(!text.contains("accessToken"), "a Claude login was copied to {}", file.display());
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn stage_copies_the_evaluated_config_of_a_config_star_home() {
+  let fx = fixture();
+  let yaml = fx.charliebot_home.join("config.yaml");
+  fs::rename(&yaml, fx.charliebot_home.join("config.star.rendered")).expect("the rendered config");
+  fs::write(fx.charliebot_home.join("config.star"), "{}\n").expect("write config.star");
+  let mut env = run_env(&fx, "build-a build-b", "");
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-b".to_string());
+  give_login(&fx, "build-b");
+  let run = run_script(&fx, &env, "stage");
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let staged = fs::read_to_string(scratch_of(&fx, "build-b").join("config.yaml")).expect("staged");
+  assert_eq!(staged, format!("ui:\n  user_name: {READER}\n  theme: light\n"));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The config files a switch moves: the target's `--check-config` against an export of its commit, the backup of the
-//! home's `config.yaml`, the staged replacement of that file, and the home view a `--config FILE` check reads. Every
-//! replacement is a rename inside the home directory, so a reader sees the old file or the new one, never a part.
+//! home's configuration file, the staged replacement of that file, and the home view a `--config FILE` check reads.
+//! Each works on the file in use, `config.star` or `config.yaml`, so a switch adds and removes no configuration file.
+//! Every replacement is a rename inside the home directory, so a reader sees the old file or the new one, never a part.
 
 use std::ffi::OsString;
 use std::fs;
@@ -10,7 +11,7 @@ use std::process::{Command, Stdio, exit};
 
 use anyhow::{Context as _, Result, bail};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::config::source::config_file_name;
 use charliebot_core::fsutil;
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
@@ -80,7 +81,7 @@ fn run_check_config(binary: &str, home: &Path, tree: &Path) -> Result<(), String
   Err(text.trim_end_matches('\n').to_string())
 }
 
-/// `config-backup HOME`: copies HOME's `config.yaml` to a new file in HOME, created exclusively, and prints the copy's
+/// `config-backup HOME`: copies HOME's configuration file to a new file in HOME, created exclusively, and prints the copy's
 /// path. The copy takes the config's permissions.
 pub fn backup(args: &[OsString]) -> Result<(), CliExit> {
   let [home] = exact::<1>(args)?;
@@ -90,12 +91,13 @@ pub fn backup(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn backup_config(home: &Path) -> Result<PathBuf> {
-  let path = new_file_in(home, ".config.yaml.switch-backup.")?;
-  fs::copy(home.join(CONFIG_FILENAME), &path).context("copy config.yaml to the backup")?;
+  let name = config_file_name(home);
+  let path = new_file_in(home, &format!(".{name}.switch-backup."))?;
+  fs::copy(home.join(name), &path).with_context(|| format!("copy {name} to the backup"))?;
   Ok(path)
 }
 
-/// `config-replace SOURCE HOME`: replaces HOME's `config.yaml` with a copy of SOURCE, staged in HOME and renamed over
+/// `config-replace SOURCE HOME`: replaces HOME's configuration file with a copy of SOURCE, staged in HOME and renamed over
 /// it.
 pub fn replace(args: &[OsString]) -> Result<(), CliExit> {
   let [source, home] = exact::<2>(args)?;
@@ -104,14 +106,15 @@ pub fn replace(args: &[OsString]) -> Result<(), CliExit> {
 
 fn replace_config(source: &Path, home: &Path) -> Result<()> {
   // The sibling starts owner-only; the copy then sets the source's bits, which the replaced file keeps.
-  fsutil::atomic_build_mode(&home.join(CONFIG_FILENAME), 0o600, |staged| {
-    fs::copy(source, staged).map(drop).context("copy the new config.yaml")
+  let name = config_file_name(home);
+  fsutil::atomic_build_mode(&home.join(name), 0o600, |staged| {
+    fs::copy(source, staged).map(drop).with_context(|| format!("copy the new {name}"))
   })
 }
 
-/// `config-view CONFIG_FILE HOME WORK`: the home a `--config` check reads. WORK/target-config.yaml is a copy of
-/// CONFIG_FILE, WORK/target-home links each entry of HOME except `config.yaml`, and its `config.yaml` links the copy.
-/// Prints the view's path.
+/// `config-view CONFIG_FILE HOME WORK`: the home a `--config` check reads. CONFIG_FILE must be of the format HOME uses
+/// (`.star` or `.yaml`). WORK/target-<name> is a copy of it, where <name> is HOME's configuration file, WORK/target-home
+/// links each other entry of HOME, and its <name> links the copy. Prints the view's path.
 pub fn view(args: &[OsString]) -> Result<(), CliExit> {
   let [config, home, work] = exact::<3>(args)?;
   let target =
@@ -122,18 +125,28 @@ pub fn view(args: &[OsString]) -> Result<(), CliExit> {
 
 fn target_home(config: &Path, home: &Path, work: &Path) -> Result<PathBuf> {
   let home = fs::canonicalize(home).with_context(|| format!("resolve {}", home.display()))?;
-  let copy = work.join("target-config.yaml");
+  let name = config_file_name(&home);
+  let format = Path::new(name).extension();
+  if config.extension() != format {
+    bail!(
+      "--config {}: the home {} uses {name}, so pass a .{} file",
+      config.display(),
+      home.display(),
+      format.unwrap_or_default().to_string_lossy()
+    );
+  }
+  let copy = work.join(format!("target-{name}"));
   fs::copy(config, &copy).with_context(|| format!("copy {}", config.display()))?;
   let target = work.join("target-home");
   fs::create_dir(&target).with_context(|| format!("create {}", target.display()))?;
   for entry in fs::read_dir(&home).with_context(|| format!("read {}", home.display()))? {
     let entry = entry?;
-    if entry.file_name() == CONFIG_FILENAME {
+    if entry.file_name() == name {
       continue;
     }
     symlink(entry.path(), target.join(entry.file_name())).context("link a home entry")?;
   }
-  symlink(&copy, target.join(CONFIG_FILENAME)).context("link the target config")?;
+  symlink(&copy, target.join(name)).context("link the target config")?;
   Ok(target)
 }
 
@@ -153,6 +166,8 @@ fn new_file_in(dir: &Path, prefix: &str) -> Result<PathBuf> {
 mod tests {
   use std::fs::{self, Permissions};
   use std::os::unix::fs::PermissionsExt as _;
+
+  use charliebot_core::config::CONFIG_FILENAME;
 
   use super::*;
 

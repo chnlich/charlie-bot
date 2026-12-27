@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::config::source::host_config_file_name;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::backend::WorkerIdleArmContext;
@@ -112,7 +113,10 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
     } = ctx;
     let idle = IdleCompaction::shared();
     idle.disarm(session_id);
-    let cfg = features.config.get().context("loading config.yaml for worker idle compaction")?;
+    let cfg = features
+      .config
+      .get()
+      .with_context(|| format!("loading {} for worker idle compaction", host_config_file_name()))?;
     let default_dir = login_dirs::claude_config_dir()?;
     let read_cfg = Arc::clone(&cfg);
     let read_option = option.clone();
@@ -144,10 +148,9 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
     let reservation_slot: ReservationSlot = Arc::new(Mutex::new(None));
     let slot_for_inspect = Arc::clone(&reservation_slot);
     let inspect = Arc::new(move |_now| {
-      let cfg = features_for_inspect
-        .config
-        .get()
-        .context("loading config.yaml for worker idle compaction")?;
+      let cfg = features_for_inspect.config.get().with_context(|| {
+        format!("loading {} for worker idle compaction", host_config_file_name())
+      })?;
       let default_dir = login_dirs::claude_config_dir()?;
       let Some((account, transcript)) =
         locate(&cfg, &option_for_inspect, &resume_id_for_inspect, &default_dir)?

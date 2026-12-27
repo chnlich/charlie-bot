@@ -1,5 +1,6 @@
 //! Timed, same-model compaction for idle Claude master sessions.
 
+use charliebot_core::config::source::host_config_file_name;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::path::Path;
@@ -401,8 +402,9 @@ pub fn arm_for_round(ctx: IdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()
       let Some(metadata) = inspect_features.store.read_metadata_fresh(&inspect_session_id)? else {
         return Ok(None);
       };
-      let current_cfg =
-        inspect_features.config.get().context("loading config.yaml for idle Claude compaction")?;
+      let current_cfg = inspect_features.config.get().with_context(|| {
+        format!("loading {} for idle Claude compaction", host_config_file_name())
+      })?;
       let (context_tokens, last_request_at) = inspect_context_state(&metadata)?;
       let compacted_after_request = match last_request_at {
         Some(at) => compacted_after(&inspect_features.store, &inspect_session_id, at)?,

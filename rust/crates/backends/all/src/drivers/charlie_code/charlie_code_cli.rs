@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_core::config::source::host_config_file_name;
 use charliebot_core::paths;
 use charliebot_core::session_memo::SESSION_MEMO_NOTE;
 use charliebot_core::text_repr::float_repr;
@@ -61,10 +62,12 @@ impl CharlieCodeBackend {
     api_key: Option<String>,
     launch: LaunchArgs,
   ) -> anyhow::Result<Self> {
-    let api_base = option
-      .api_base
-      .filter(|base| !base.is_empty())
-      .context("charlie-code backend requires api_base (set api_base on its backends.options entry in config.yaml)")?;
+    let api_base = option.api_base.filter(|base| !base.is_empty()).with_context(|| {
+      format!(
+        "charlie-code backend requires api_base (set api_base on its backends.options entry in {})",
+        host_config_file_name()
+      )
+    })?;
     let bin = resolve_binary(host, BINARY_NAME)?;
     let manager_turn = launch.manager_turn;
     Ok(Self {

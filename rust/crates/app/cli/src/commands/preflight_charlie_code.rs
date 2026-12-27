@@ -74,7 +74,7 @@ fn preflight(backend_id: &str) -> Result<(), String> {
   let registry = charliebot_wiring::hooks().map_err(|error| error.to_string())?;
   let home_dir = home::charliebot_home_dir().map_err(|error| error.to_string())?;
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;
-  let config_file = home::display_path(charliebot_core::config::CONFIG_FILENAME);
+  let config_file = home::display_path(cfg.config_file_name());
 
   // Mechanism 1: the config entry exists and is a charlie-code backend.
   let kind = backend_types::CHARLIE_CODE;

@@ -69,6 +69,15 @@ REMOTE_SCRATCH=${OPENING_COLDREAD_REMOTE_SCRATCH:-scripts/20261209_opening_coldr
 # The probe's error texts for a run that no backend answered: an infra error, counted apart from verdict misses.
 INFRA_RE='no light backend answered|no answer from the build host'
 
+# This host's configuration as YAML: config.yaml as it is, or the evaluated config.star when the home has one.
+config_yaml() {
+  if [ -e "$CH/config.star" ]; then
+    charliebot release-helper config-render "$CH/config.star"
+  else
+    cat "$CH/config.yaml"
+  fi
+}
+
 # The build host's home, its scratch home (the config copy and the sessions) and its pages.
 remote_home() { ssh "$HOST" 'printf %s "$HOME"'; }
 
@@ -171,7 +180,7 @@ preflight() {
       echo "page ok: $label (pinned; the live artifact has changed since the pin)"
     fi
   done < <(jq -r '.pages[] | [.label, .session, .file, .sha256] | @tsv' "$INPUTS")
-  [ "$(grep -c '^ui:$' "$CH/config.yaml")" = 1 ] \
+  [ "$(config_yaml | grep -c '^ui:$')" = 1 ] \
     || { echo "preflight: the host config has no single ui: section" >&2; exit 1; }
   ssh "$HOST" 'test -x ~/.local/bin/claude' \
     || { echo "preflight: $HOST lacks the claude binary" >&2; exit 1; }
@@ -199,10 +208,10 @@ stage() {
   # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load. The superseded
   # `remote_run.host` key goes too: the build reads `remote_run.hosts` only, and the host's own config keeps the key.
   # A `ui.user_name` already in the host config goes too, so the reader's name set below is the copy's only one.
-  awk '/^  browser_logins:/ {skip = 1; next}
+  config_yaml | awk '/^  browser_logins:/ {skip = 1; next}
        skip && /^  [A-Za-z_]+:/ {skip = 0}
        skip && /^[^ #]/ {skip = 0}
-       !skip' "$CH/config.yaml" \
+       !skip' \
     | awk '/^remote_run:/ {run = 1; print; next} /^[^ #]/ {run = 0} run && /^  host:/ {next} 1' \
     | awk '/^ui:/ {ui = 1; print; next} /^[^ #]/ {ui = 0} ui && /^  user_name:/ {next} 1' \
     | sed "/^ui:\$/a\\  user_name: $READER" | ssh "$HOST" "cat > '$REMOTE_SCRATCH/home/config.yaml'"

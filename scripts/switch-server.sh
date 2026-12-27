@@ -14,9 +14,11 @@
 # improve loop. If it refuses, it names the loop. A loop marked stopped can still be finishing an iteration.
 # The preflight runs each release's --check-config on an export of the commit that release starts on: the target's
 # own commit, and the old release on OLD_SHA, the clone's commit, since the clone holds the old commit until the move.
-# With --config FILE the target checks a home view with FILE as config.yaml, while the old release checks the
-# unchanged home. After the stop the switch backs up config.yaml, logs the backup path and installs FILE; a switch
-# back restores that backup before checking the old release.
+# The home's configuration file is config.star when the home has one, else config.yaml. --config FILE takes that format
+# only (a .star or a .yaml file); the preflight refuses the other one, naming the format the home uses. With --config
+# FILE the target checks a home view with FILE as that file, while the old release checks the unchanged home. After the
+# stop the switch backs the file up, logs the backup path and installs FILE; a switch back restores that backup before
+# checking the old release.
 # The preflight's order: the clone checks, the release checksums and the helper binary come first. Then the target's
 # `switch-helper prewarm-checkpoints`, which builds the live home's missing fact checkpoints and then reads into the
 # page cache what the new server reads before its first session list (a back run skips these reads, since the page may
@@ -235,7 +237,7 @@ fi
 . "$SCRIPT_DIR/switch/finish.sh" || exit 1
 # The holder that keeps the port open between the two servers.
 . "$SCRIPT_DIR/switch/holder.sh" || exit 1
-# The settings the target's example config names and this host's config.yaml lacks, for the release report.
+# The settings the target's example config names and this host's configuration lacks, for the release report.
 . "$SCRIPT_DIR/switch/missing-settings.sh" || exit 1
 # The open-voice-call read that refuses a stop.
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
@@ -1333,7 +1335,7 @@ preflight() {
   cron_missing="$(helper cron-prompts "$HOME_DIR/config.d/cron.d" "$REPO_ROOT" "$TARGET_SHA")" \
     || fail "cron task files name prompt files that $TARGET_SHA lacks: ${cron_missing//$'\n'/; }"
   log "cron prompt check: every prompt file the cron tasks name is in $TARGET_SHA"
-  PORT="$(home_helper config)" || fail "cannot read $HOME_DIR/config.yaml"
+  PORT="$(home_helper config)" || fail "cannot read $(home_config_file "$HOME_DIR")"
   # The access key reaches this shell through a file in a private directory: the helper writes it, the read takes it,
   # and the directory is removed before anything else runs.
   KEY_DIR="$(mktemp -d)" || fail "cannot make a temporary directory for the access key"
@@ -1454,7 +1456,7 @@ switch_move() {
   stop_serving
   lab_mark stop_end
   if [ "$BACK" = 0 ] && [ -n "$CONFIG_FILE" ]; then
-    config_install || die "could not back up and install config.yaml"
+    config_install || die "could not back up and install $(home_config_file "$HOME_DIR")"
   fi
   git -C "$REPO_ROOT" reset --keep -q "$TARGET_SHA" || die "git reset --keep $TARGET_SHA failed"
   set_current "$TARGET_RELEASE" || die "could not point current at $TARGET_RELEASE"
@@ -1499,8 +1501,8 @@ switch_back() {
     log "switch back: nothing changed; $OLD_IMPL still serves port $PORT"
     exit 2
   fi
-  [ -n "$PREV_CURRENT" ] || back_failed "no release current named before the switch, so there is no release to switch back to"
   config_restore || back_failed "could not restore the config backup $CONFIG_BACKUP"
+  [ -n "$PREV_CURRENT" ] || back_failed "no release current named before the switch, so there is no release to switch back to"
   switch_back_run "$OLD_SHA"
 }
 

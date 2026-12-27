@@ -5,12 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {execFile} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CONFIG = path.join(process.env.CHARLIEBOT_HOME || path.join(os.homedir(), '.charliebot'), 'config.yaml');
+const CONFIG_HOME = process.env.CHARLIEBOT_HOME || path.join(os.homedir(), '.charliebot');
 // The page's own frames, so the set hands the front a result in the form the page sends.
 const talkTrialFrames = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
   'static', 'talk-trial-frames.js'), 'utf8')}\ntalkTrialFrames`);
@@ -19,8 +19,8 @@ const talkTrialFrames = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '.
 const talkTrialEndVerdict = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
   'static', 'talk-trial-drop.js'), 'utf8')}\ntalkTrialEndVerdict`);
 
-// The smallest YAML reader the score set needs: nested `key:` maps down to a scalar, for the dotted paths of
-// config.yaml. Lists and comments are not walked.
+// The smallest YAML reader the score set needs: nested `key:` maps down to a scalar, for the dotted paths of the
+// host configuration. Lists and comments are not walked.
 function yamlGet(text, dotted) {
   const root = {};
   const stack = [{indent: -1, node: root}];
@@ -36,7 +36,7 @@ function yamlGet(text, dotted) {
       parent[key] = {};
       stack.push({indent, node: parent[key]});
     } else {
-      parent[key] = value;
+      parent[key] = value.trim().replace(/^(['"])(.*)\1$/, '$2');
     }
   }
   let node = root;
@@ -47,20 +47,25 @@ function yamlGet(text, dotted) {
   return typeof node === 'string' ? node : null;
 }
 
-const configText = () => fs.readFileSync(CONFIG, 'utf8');
+// The host configuration as YAML: config.yaml as it is, or the evaluated config.star when the home has one.
+function configText() {
+  const star = path.join(CONFIG_HOME, 'config.star');
+  if (fs.existsSync(star)) return execFileSync('charliebot', ['release-helper', 'config-render', star], {encoding: 'utf8'});
+  return fs.readFileSync(path.join(CONFIG_HOME, 'config.yaml'), 'utf8');
+}
 
-// The trial front's voice service, from `voice.talk.trial` of config.yaml: its model, its websocket endpoint and
+// The trial front's voice service, from `voice.talk.trial` of the host configuration: its model, its websocket endpoint and
 // the credential reference (`section.field` of credentials.yaml) its key sits under.
 export function frontConfig() {
   const text = configText();
   const model = yamlGet(text, 'voice.talk.trial.model');
   const endpoint = yamlGet(text, 'voice.talk.trial.endpoint');
   const credentialRef = yamlGet(text, 'voice.talk.trial.credential');
-  if (!model || !endpoint || !credentialRef) throw new Error('config.yaml voice.talk.trial lacks model, endpoint or credential');
+  if (!model || !endpoint || !credentialRef) throw new Error("the host configuration's voice.talk.trial lacks model, endpoint or credential");
   return {model, endpoint, credentialRef};
 }
 
-// The `voice.vocabulary` list of config.yaml, written as a block or inline.
+// The `voice.vocabulary` list of the host configuration, written as a block or inline.
 export function vocabulary() {
   const block = configText().match(/^voice:\n(?:(?:[ \t].*)?\n)*?  vocabulary:(.*)\n((?:  +- .*\n)*)/m);
   if (!block) return [];
@@ -75,7 +80,7 @@ export function speechConfig() {
   const model = yamlGet(text, 'voice.talk.speech_model');
   const endpoint = yamlGet(text, 'voice.talk.endpoint');
   const credentialRef = yamlGet(text, 'voice.talk.credential');
-  if (!model || !endpoint || !credentialRef) throw new Error('config.yaml voice.talk lacks speech_model, endpoint or credential');
+  if (!model || !endpoint || !credentialRef) throw new Error("the host configuration's voice.talk lacks speech_model, endpoint or credential");
   return {model, endpoint, credentialRef};
 }
 

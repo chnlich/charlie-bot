@@ -9,6 +9,7 @@ use serde_yaml::Value;
 
 use super::error::ConfigError;
 use super::gate;
+use crate::home::charliebot_home_dir;
 use crate::paths;
 
 /// The YAML form of the host configuration.
@@ -46,6 +47,11 @@ pub fn config_path(home: &Path) -> PathBuf {
 /// The name of the file in use by `home`, for a message that tells a person which file to edit.
 pub fn config_file_name(home: &Path) -> &'static str {
   if is_star(&config_path(home)) { CONFIG_STAR_FILENAME } else { CONFIG_FILENAME }
+}
+
+/// [`config_file_name`] of this process's profile home, for an error raised where no home is at hand.
+pub fn host_config_file_name() -> &'static str {
+  charliebot_home_dir().map_or(CONFIG_FILENAME, |home| config_file_name(&home))
 }
 
 /// A load error's `message` as a `config.star` home reads it: it states the file, and a text written for

@@ -7,7 +7,15 @@
 # work and pending watches that name the path, and records counts and file snapshots under
 # $CHARLIEBOT_HOME/run/migrate-home-paths/<component>. Every rewrite is computed before the first move, so a refused
 # rewrite moves nothing. After each move the old path is a link to the new one, so a live process that still uses the
-# old path keeps working. When the new home is already a directory, its old entries move one by one into it and the old
+# old path keeps working.
+#
+# A home with config.star: the script edits no configuration, because a Starlark file can build a path from parts and no
+# text rewrite of it is safe. While the group's section of the evaluated file (`charliebot release-helper
+# config-render`) still names the path that is about to move, it stops before any change and names the section and the
+# new path to write by hand; publish also needs its section to name the new path. A rollback asks for the old path the
+# same way. The unit file is rewritten on both kinds of home.
+#
+# When the new home is already a directory, its old entries move one by one into it and the old
 # directory becomes a link to it. A failed step stops in place; it never retries or deletes its evidence. Production
 # moves require --confirm on every call.
 set -uo pipefail
@@ -71,6 +79,46 @@ case "$GROUP" in
     EDIT_FILES=() EDIT_SECTIONS=() EDIT_OPTIONAL=() ;;
   *) usage ;;
 esac
+
+STAR_CONFIG=
+STAR_SECTION=
+STAR_REQUIRED=0
+if [ "${#EDIT_FILES[@]}" -gt 0 ] && [[ $(home_config_file "$CHARLIEBOT_PROFILE_HOME") == *.star ]]; then
+  STAR_CONFIG="$CHARLIEBOT_PROFILE_HOME/config.star"
+  STAR_SECTION=${EDIT_SECTIONS[0]}
+  STAR_REQUIRED=$((1 - EDIT_OPTIONAL[0]))
+  EDIT_FILES=("${EDIT_FILES[@]:1}")
+  EDIT_SECTIONS=("${EDIT_SECTIONS[@]:1}")
+  EDIT_OPTIONAL=("${EDIT_OPTIONAL[@]:1}")
+fi
+
+# names_path TEXT PATH: TEXT names PATH or something under it, written absolute or from the home directory.
+names_path() {
+  local text=$1 path=$2 form pattern forms=("$2")
+  if [[ $path == "$HOME"/* ]]; then
+    form=${path#"$HOME"/}
+    forms+=("~/$form" "\$HOME/$form" "\${HOME}/$form")
+  fi
+  for form in "${forms[@]}"; do
+    pattern=$(printf '%s' "$form" | sed 's/[][\.*^$()+?{}|]/\\&/g')
+    grep -qE -- "$pattern(\$|[/[:space:]\"'?#}])" <<< "$text" && return 0
+  done
+  return 1
+}
+
+# check_star_config FROM TO: on a config.star home, refuse while the group's section still names FROM, and, for a
+# required section, while it does not name TO.
+check_star_config() {
+  local from=$1 to=$2 rendered section
+  [ -n "$STAR_CONFIG" ] || return 0
+  rendered=$(charliebot release-helper config-render "$STAR_CONFIG") \
+    || die "refused: cannot evaluate $STAR_CONFIG"
+  section=$(awk -v head="$STAR_SECTION:" '/^[^ #-]/ { inside = index($0, head) == 1 } inside' <<< "$rendered")
+  ! names_path "$section" "$from" \
+    || die "refused: the $STAR_SECTION section of $STAR_CONFIG names $from and this script does not edit config.star; change it to $to by hand, then run again"
+  [ "$STAR_REQUIRED" -eq 0 ] || names_path "$section" "$to" \
+    || die "refused: the $STAR_SECTION section of $STAR_CONFIG does not name $to; write it there by hand, then run again"
+}
 
 # A profile home without a .git entry has no exclude file to write, so its moves run without the exclusion.
 exclude_applies() {
@@ -501,6 +549,7 @@ forward_run() {
   if exclude_applies; then
     validate_profile_repository
   fi
+  check_star_config "$OLD" "$NEW"
   in_flight_checks "${BASE_MOVED[@]}"
   mkdir -p "$STATE" || die "cannot create $STATE"
   if [ "$MERGED" -eq 1 ]; then
@@ -596,6 +645,7 @@ rollback_run() {
     done < "$STATE/merged-names"
   fi
   set_pairs
+  check_star_config "$NEW" "$OLD"
   in_flight_checks "${BASE_MOVED_NEW[@]}"
   if [ -e "$STATE/edits.tsv" ]; then
     while IFS=$'\t' read -r file snapshot before after; do

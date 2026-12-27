@@ -1,6 +1,7 @@
 //! The release scripts' helper verbs: `charliebot release-helper <name>`.
 //!
-//! `scripts/release/trial.sh` calls these verbs from the `charliebot` binary.
+//! `scripts/release/trial.sh` calls these verbs from the `charliebot` binary. `config-render` also serves the scripts
+//! that need a `config.star` as YAML.
 //! Each verb keeps its arguments and its exit code and its output format.
 //! The script runs the `charliebot` of the release under test, so a release's checks and the server they check come
 //! from one commit.
@@ -21,7 +22,7 @@ use charliebot_core::cgroup::{
 };
 use charliebot_core::config;
 use charliebot_core::config::CallClass;
-use charliebot_core::config::source::read_config_document;
+use charliebot_core::config::source::{evaluate_config_text, read_config_document};
 use charliebot_core::credentials::{self, CredentialValue};
 use charliebot_core::event_types;
 use charliebot_core::git::GIT_PROGRAM;
@@ -42,6 +43,7 @@ mod xattr;
 
 /// The verbs and the number of arguments each takes; `--help` prints the list.
 const VERBS: &[(&str, &str)] = &[
+  ("config-render", "FILE"),
   ("created-cgroups", "SERVER_LOG"),
   ("credential-key", "CREDENTIALS_PATH SECTION"),
   ("disable-cron-tasks", "HOME REPO_ROOT"),
@@ -93,6 +95,7 @@ fn print_usage() {
 
 fn dispatch(name: &str, args: &[String]) -> Result<i32, String> {
   match name {
+    "config-render" => config_render(args),
     "created-cgroups" => created_cgroups(args),
     "credential-key" => credential_key(args),
     "disable-cron-tasks" => disable_cron_tasks(args),
@@ -350,6 +353,16 @@ fn sweep_check(args: &[String]) -> Result<i32, String> {
 fn yaml_document_json(path: &str) -> Result<Value, String> {
   let document = read_config_document(Path::new(path)).map_err(|error| error.to_string())?;
   config::yaml_to_json(&document)
+}
+
+/// Evaluates and checks the Starlark configuration FILE and prints its whole value as YAML, mappings and lists in the
+/// file's order. It is how a home goes back to `config.yaml` and how two configurations are compared.
+fn config_render(args: &[String]) -> Result<i32, String> {
+  let [path] = arguments::<1>(args, "config-render")?;
+  let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+  let document = evaluate_config_text(Path::new(path), text).map_err(|error| error.to_string())?;
+  print!("{}", serde_yaml::to_string(&document).map_err(|error| format!("{path}: {error}"))?);
+  Ok(0)
 }
 
 /// The cpu and io session-weight switches of a live config, as the server reads them: an absent switch takes its

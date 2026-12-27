@@ -26,6 +26,7 @@ use crate::shared::{
 };
 use charliebot_cli_common::route;
 use charliebot_cli_common::skew;
+use charliebot_core::config::source::config_path;
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME, sessions_dir_in};
 use charliebot_core::event_types::{self, SHELL_TOOL};
 use charliebot_core::git::GIT_PROGRAM;
@@ -142,8 +143,9 @@ fn serve() -> io::Result<()> {
   {
     return Err(io::Error::other("required start config key is missing"));
   }
-  let config = fs::read_to_string(home.join(CONFIG_FILENAME))?;
-  let port: u16 = capture(r"(?m)^\s*port:\s*(\d+)", &config)?.parse().map_err(io::Error::other)?;
+  let config = fs::read_to_string(config_path(&home))?;
+  let port: u16 =
+    capture(r#"(?m)^\s*"?port"?:\s*(\d+)"#, &config)?.parse().map_err(io::Error::other)?;
   let key = capture(r"access_key:\s*(\S+)", &fs::read_to_string(home.join(CREDENTIALS_FILENAME))?)?;
   if !behavior.adds_config_key.is_empty() {
     append_config_key(&home, &behavior.adds_config_key)?;

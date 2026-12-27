@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::source::host_config_file_name;
 use charliebot_core::event_types;
 use charliebot_core::event_types::EventFields;
 use charliebot_core::hot_reload::HotReload;
@@ -51,7 +52,9 @@ impl UsageHost {
 
 impl CodexSessionHost for UsageHost {
   fn auto_compact_limit(&self, backend_id: &str) -> anyhow::Result<Option<i64>> {
-    let config = self.config.get().context("loading config.yaml for the codex compaction limit")?;
+    let config = self.config.get().with_context(|| {
+      format!("loading {} for the codex compaction limit", host_config_file_name())
+    })?;
     match config.get_backend_option(backend_id) {
       None => Ok(None),
       Some(option) => {
@@ -66,7 +69,10 @@ impl CodexSessionHost for UsageHost {
   }
 
   fn extra_codex_homes(&self) -> anyhow::Result<Vec<PathBuf>> {
-    let config = self.config.get().context("loading config.yaml for the codex logins")?;
+    let config = self
+      .config
+      .get()
+      .with_context(|| format!("loading {} for the codex logins", host_config_file_name()))?;
     Ok(config.accounts.codex.iter().map(|account| PathBuf::from(&account.config_dir)).collect())
   }
 }

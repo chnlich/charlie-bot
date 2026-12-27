@@ -197,7 +197,7 @@ struct DelegateCli {
   base_branch: Option<String>,
   #[arg(
     long,
-    help = "Backend option id from $CHARLIEBOT_HOME/config.yaml (rules in the epilog)",
+    help = "Backend option id from the host configuration in $CHARLIEBOT_HOME (rules in the epilog)",
     conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD
   )]
   backend: Option<String>,

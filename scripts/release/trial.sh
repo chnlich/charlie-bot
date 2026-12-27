@@ -370,7 +370,7 @@ TRIAL_CREDENTIAL=$(jq -r '.option.credential // empty' <<<"$PROBE_ANSWER")
 
 # The two session-weight switches come from the live config, so the trial's server starts with the switches the live
 # server runs with. An absent switch comes back at its default.
-SESSION_WEIGHTS="$("$HELPER_CLI" release-helper session-weights "$LIVE_HOME/config.yaml")" \
+SESSION_WEIGHTS="$("$HELPER_CLI" release-helper session-weights "$(home_config_file "$LIVE_HOME")")" \
   || preflight_fail "the live config's session-weight switches read through the trial CLI"
 CPU_WEIGHT_SWITCH="$(sed -n 1p <<<"$SESSION_WEIGHTS")"
 IO_WEIGHT_SWITCH="$(sed -n 2p <<<"$SESSION_WEIGHTS")"

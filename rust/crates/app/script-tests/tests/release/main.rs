@@ -9,6 +9,8 @@ mod release_lock;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod shipped_prompts;
+#[path = "../common/star.rs"]
+mod star;
 mod world;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -2132,6 +2134,11 @@ struct ServeWorld {
 
 impl ServeWorld {
   fn new() -> Self {
+    Self::with_live_config(false)
+  }
+
+  /// The world whose live home holds `config.star` when `use_star` is set, else `config.yaml`.
+  fn with_live_config(use_star: bool) -> Self {
     let sandbox = Sandbox::new();
     // The trial's free-space floor reads the free space through this df stub; a test sets df.free-kib beside it.
     let df = sandbox.bin().join("df");
@@ -2206,27 +2213,26 @@ impl ServeWorld {
     // The live server serves this listener, so its port is held from the pick until the server takes it.
     let live_listener = TcpListener::bind("127.0.0.1:0").expect("a port for the live server");
     let live_port = live_listener.local_addr().expect("the live server's address").port();
-    fs::write(
-      live_home.join("config.yaml"),
-      format!(
-        concat!(
-          "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  min_free_disk_gib: 0\n",
-          "  enable_local_work_guard: false\n",
-          "backends:\n  options:\n",
-          "    - id: charlie-code-serve-test\n      label: Serve test\n      type: charlie-code\n",
-          "      model: openai/test-model\n      api_base: http://127.0.0.1:9/v1\n      credential: serve-test\n",
-          // The default memory-curator seed names claude-opus and claude-fable; without them the seed skips that entry,
-          // and this test reads its file.
-          "    - id: claude-opus\n      label: Opus\n      type: cc-claude\n      model: claude-opus-5-5\n",
-          "      effort: xhigh\n",
-          "    - id: claude-fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n",
-          "      effort: xhigh\n",
-          "  calls:\n    new_session: charlie-code-serve-test\n    probe: charlie-code-serve-test\n",
-        ),
-        port = live_port,
+    let config = format!(
+      concat!(
+        "server:\n  host: 127.0.0.1\n  port: {port}\n  session_memory_max_mb: 0\n  min_free_disk_gib: 0\n",
+        "  enable_local_work_guard: false\n",
+        "backends:\n  options:\n",
+        "    - id: charlie-code-serve-test\n      label: Serve test\n      type: charlie-code\n",
+        "      model: openai/test-model\n      api_base: http://127.0.0.1:9/v1\n      credential: serve-test\n",
+        // The default memory-curator seed names claude-opus and claude-fable; without them the seed skips that entry,
+        // and this test reads its file.
+        "    - id: claude-opus\n      label: Opus\n      type: cc-claude\n      model: claude-opus-5-5\n",
+        "      effort: xhigh\n",
+        "    - id: claude-fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n",
+        "      effort: xhigh\n",
+        "  calls:\n    new_session: charlie-code-serve-test\n    probe: charlie-code-serve-test\n",
       ),
-    )
-    .expect("the live config");
+      port = live_port,
+    );
+    let (name, config) =
+      if use_star { ("config.star", star::star_config(&config)) } else { ("config.yaml", config) };
+    fs::write(live_home.join(name), config).expect("the live config");
     fs::write(
       live_home.join("credentials.yaml"),
       format!(
@@ -2943,6 +2949,18 @@ fn mock_home() -> PathBuf {
 /// The command that reads a seeded home back: `mock-home check` against the server that the trial started.
 const CHECK_SERVED_HOME: &[&str] =
   &["sh", "-c", "\"$MOCK_HOME_TOOL\" check \"$MOCK_HOME_SEED\" \"$CHARLIEBOT_SERVE_URL\""];
+
+#[test]
+#[ignore = "integration"]
+fn test_trial_starts_from_a_live_home_with_only_config_star() {
+  let world = ServeWorld::with_live_config(true);
+  // The live config switches the guard off and leaves both session-weight switches at their default.
+  let run = world.serve_default_tree(&["sh", "-c", r#"cat "$CHARLIEBOT_HOME/config.yaml""#]);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  for line in ["enable_session_cpu_weight: true", "enable_local_work_guard: false"] {
+    assert!(run.stdout.contains(line), "{}", run.describe());
+  }
+}
 
 #[test]
 #[ignore = "integration"]

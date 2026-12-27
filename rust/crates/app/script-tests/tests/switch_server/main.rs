@@ -21,6 +21,8 @@ mod server_state;
 #[path = "../common/world.rs"]
 mod shared_world;
 mod skills;
+#[path = "../common/star.rs"]
+mod star;
 mod world;
 
 use std::fs::{self, OpenOptions};
@@ -1477,6 +1479,85 @@ fn test_switch_with_config_refuses_target_config_without_changes() {
   assert_eq!(fs::read(&config).expect("unchanged config"), old);
   world.assert_untouched();
   assert!(!world.report(&run).contains("config backup:"));
+}
+
+/// The world's home rewritten to hold `config.star` alone. Returns that file and its content.
+fn use_config_star(world: &World) -> (PathBuf, String) {
+  let yaml = world.home.join("config.yaml");
+  let text = star::star_config(&fs::read_to_string(&yaml).expect("config"));
+  let path = world.home.join("config.star");
+  fs::write(&path, &text).expect("config.star");
+  fs::remove_file(&yaml).expect("remove config.yaml");
+  (path, text)
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_on_a_star_home_restores_the_config_after_a_failed_start() {
+  let world = World::new();
+  let (config, old) = use_config_star(&world);
+  let input = world.root().join("target.star");
+  fs::write(&input, format!("# target\n{old}")).expect("target config");
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  write_behavior(&world.releases.join(&world.new_sha), &[("reaches_ready", json!(false))]);
+
+  let run =
+    world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+
+  assert_eq!(run.code, 2, "{}", world.report(&run));
+  assert!(world.serves_release(&world.old_sha), "{}", world.report(&run));
+  assert_eq!(fs::read_to_string(&config).expect("restored config"), old);
+  assert!(!world.home.join("config.yaml").exists());
+  assert!(world.report(&run).contains("restored config backup:"), "{}", world.report(&run));
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_on_a_star_home_keeps_the_target_config_after_success() {
+  let world = World::new();
+  let (config, old) = use_config_star(&world);
+  let target = format!("# target\n{old}");
+  let input = world.root().join("target.star");
+  fs::write(&input, &target).expect("target config");
+  let pane = world.start_pane();
+  world.start_server(&pane);
+
+  let run = switch_from_export(&world, &input);
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(fs::read_to_string(&config).expect("installed config"), target);
+  assert!(!world.home.join("config.yaml").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_switch_with_config_refuses_the_format_the_home_does_not_use() {
+  for (star_home, input_name, used) in
+    [(true, "target.yaml", "config.star"), (false, "target.star", "config.yaml")]
+  {
+    let world = World::new();
+    if star_home {
+      use_config_star(&world);
+    }
+    let config = world.home.join(used);
+    let old = fs::read(&config).expect("old config");
+    let input = world.root().join(input_name);
+    fs::write(&input, &old).expect("target config");
+    let pane = world.start_pane();
+    world.start_server(&pane);
+
+    let run =
+      world.switch(&["rust", &world.new_sha, "--config", input.to_str().expect("input path")]);
+
+    let report = world.report(&run);
+    assert_eq!(run.code, 1, "{report}");
+    assert!(report.contains(&format!("uses {used}")), "{report}");
+    assert_eq!(fs::read(&config).expect("unchanged config"), old);
+    assert_eq!(world.home.join("config.yaml").exists(), !star_home);
+    assert_eq!(world.home.join("config.star").exists(), star_home);
+    world.assert_untouched();
+  }
 }
 
 fn switch_from_export(world: &World, input: &Path) -> Run {

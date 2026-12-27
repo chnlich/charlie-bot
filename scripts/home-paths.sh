@@ -18,3 +18,13 @@ CHARLIEBOT_SERVER_LOG_HOME="$CHARLIEBOT_PROFILE_HOME/logs/server"
 CHARLIEBOT_RELEASE_LOCK_HOME="$CHARLIEBOT_PROFILE_HOME/run/release.lock"
 CHARLIEBOT_PUBLISH_HOME="$CHARLIEBOT_PROFILE_HOME/publish"
 CHARLIEBOT_REMOTE_RUNS_HOME="$CHARLIEBOT_PROFILE_HOME/remote-runs"
+
+# home_config_file HOME: the host configuration file of the profile home HOME, config.star when the home has one, else
+# config.yaml, as rust/crates/infra/core/src/config/source.rs selects it.
+home_config_file() {
+  if [ -e "$1/config.star" ]; then
+    printf '%s\n' "$1/config.star"
+  else
+    printf '%s\n' "$1/config.yaml"
+  fi
+}

@@ -67,7 +67,7 @@ enum ScreenshotsCommand {
     #[arg(long, value_name = "FILE", conflicts_with = "landing")]
     review_record: Option<PathBuf>,
     /// The review run's backend: a registered backend type name (such as `codex` or `cc-anthropic-compatible`), or an
-    /// option id configured in `config.yaml`. Its type declares how the review reads images, which names the record
+    /// option id of the host configuration. Its type declares how the review reads images, which names the record
     /// format the reads are read from, so a Codex review's reads come from its rollout.
     #[arg(long, value_name = "ID", requires = "review_record", conflicts_with = "landing")]
     review_backend: Option<String>,

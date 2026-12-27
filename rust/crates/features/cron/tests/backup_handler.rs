@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::CONFIG_FILENAME;
+use charliebot_core::config::source::CONFIG_STAR_FILENAME;
 use charliebot_cron::backup::config::{ResticAuth, ResticSettings};
 use charliebot_services::test_home;
 use charliebot_services::{FeatureContext, RuntimeHooks};
@@ -87,6 +88,30 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
     DMS.lock().expect("the synthetic DM record is never poisoned").is_empty(),
     "a successful run sends no DM"
   );
+
+  // The snapshot holds config.star as it holds config.yaml.
+  fs::write(
+    home.join(CONFIG_STAR_FILENAME),
+    format!(
+      "{{\"backup\": {{\"repository\": \"{}\", \"password_file\": \"{}\"}}}}\n",
+      settings.repository,
+      key.display()
+    ),
+  )
+  .unwrap();
+  let star_features = features_over(&home);
+  Runtime::new()
+    .unwrap()
+    .block_on(handler(Arc::clone(&star_features), Map::new()))
+    .expect("the config.star run succeeds");
+  let mut list = Command::new(charliebot_cron::backup::restic_program().unwrap());
+  list.arg("--repo").arg(&settings.repository).arg("--password-file").arg(&key);
+  let listing = list.args(["ls", "latest"]).output().unwrap();
+  let listing = String::from_utf8_lossy(&listing.stdout);
+  for name in [CONFIG_FILENAME, CONFIG_STAR_FILENAME] {
+    assert!(listing.lines().any(|line| line.ends_with(&format!("/{name}"))), "{listing}");
+  }
+  fs::remove_file(home.join(CONFIG_STAR_FILENAME)).unwrap();
 
   // So does a run against an empty-password repository.
   let open_repository = root.path().join("open-repo").display().to_string();

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use charliebot_core::config::source::host_config_file_name;
 use charliebot_core::home::quota_readings_path;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
@@ -37,7 +38,11 @@ impl Service for ExtUsagePoller {
 
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let cfg = ctx.features.config.get().context("loading config.yaml for the quota panel")?;
+      let cfg = ctx
+        .features
+        .config
+        .get()
+        .with_context(|| format!("loading {} for the quota panel", host_config_file_name()))?;
       let readings_path = quota_readings_path(&cfg.charliebot_home);
       let host = Arc::new(ServerHost { features: ctx.features, readings_path });
       // The stored readings are in the panel before this returns, and so before the port opens. A file that cannot be
@@ -80,7 +85,11 @@ struct ServerHost {
 
 impl PollHost for ServerHost {
   fn quota_accounts(&self) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    let cfg = self.features.config.get().context("loading config.yaml for the quota panel")?;
+    let cfg = self
+      .features
+      .config
+      .get()
+      .with_context(|| format!("loading {} for the quota panel", host_config_file_name()))?;
     self.features.hooks.quota_accounts(&cfg)
   }
 

@@ -79,6 +79,7 @@ impl Fixture {
       "charliebot",
       r#"if [ -n "${EXPECTED_CHARLIEBOT_CWD:-}" ] && [ "$PWD" != "$EXPECTED_CHARLIEBOT_CWD" ]; then echo "unexpected cwd: $PWD" >&2; exit 1; fi
 if [ "$1 $2 $3" = "land queue list" ]; then echo 'the landing queue is empty'; exit 0; fi
+if [ "$1 $2" = "release-helper config-render" ]; then cat "$3"; exit 0; fi
 exit 1
 "#,
     );
@@ -768,4 +769,30 @@ fn a_long_string_in_a_pending_trigger_does_not_block_the_migration() {
   let run = fixture.migrate("remote-runs", "forward", true);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(fixture.profile.join("remote-runs/job-1/log").is_file());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_config_star_home_moves_only_after_its_paths_are_edited_by_hand() {
+  let fixture = Fixture::new();
+  let star = fixture.profile.join("config.star");
+  // The stub renders the file as it is, so its text is the evaluated YAML.
+  fs::write(&star, CONFIG_BEFORE).unwrap();
+
+  let refused = fixture.migrate("publish", "forward", true);
+
+  assert_eq!(refused.code, 1, "{}", refused.describe());
+  assert!(refused.stderr.contains("does not edit config.star"), "{}", refused.describe());
+  assert_eq!(fs::read_to_string(&star).unwrap(), CONFIG_BEFORE);
+  assert!(!fixture.profile.join("publish").exists());
+  assert!(!fixture.profile.join("run/migrate-home-paths/publish").exists());
+
+  let edited = CONFIG_BEFORE
+    .replace("~/charliebot-publish", &fixture.profile.join("publish").display().to_string());
+  fs::write(&star, &edited).unwrap();
+  let run = fixture.migrate("publish", "forward", true);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(fixture.profile.join("publish/index.html").is_file());
+  assert_eq!(fs::read_to_string(&star).unwrap(), edited);
 }

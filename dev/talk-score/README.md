@@ -23,7 +23,7 @@ none of them.
   the server uses for its own voice (`voice.talk.speech_model` at `voice.talk.endpoint`, the
   `streamGenerateContent` path `speak.rs` calls; the key is read from credentials.yaml and never printed). Each
   clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to remake it.
-- `lib.mjs` — the shared pieces: credential and `config.yaml` parsing (Node, no interpreter), the voice service's
+- `lib.mjs` — the shared pieces: credential and host-configuration (`config.yaml` or `config.star`) parsing (Node, no interpreter), the voice service's
   websocket with the page's own speech-hold rule (`TALK_TRIAL_FIRST_MSG_MS` = 1000 ms: after an end mark, frames
   wait for the service's first message about the ended speech), the setup frame as `trial.rs` builds it, `say()`
   which sends a clip at real speed then the ~450 ms of quiet the page's detector sends before its end mark, a

@@ -59,8 +59,16 @@ fn a_failed_state_write_keeps_the_previous_state() {
       Ok(())
     });
   }
-  let status = command.status().unwrap();
-  assert!(status.success(), "child failed: {status}");
+  // `output` gives the child pipes. An inherited stdout can be a regular file, where the limit fails the child's first
+  // write.
+  let child = command.output().unwrap();
+  assert!(
+    child.status.success(),
+    "child failed: {}\nstdout:\n{}\nstderr:\n{}",
+    child.status,
+    String::from_utf8_lossy(&child.stdout),
+    String::from_utf8_lossy(&child.stderr)
+  );
   assert_eq!(std::fs::read(&state_path).unwrap(), before);
   let temporary_prefix = format!(".{STATE_FILE_NAME}.");
   for entry in std::fs::read_dir(&home.run_dir).unwrap() {

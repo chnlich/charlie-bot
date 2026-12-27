@@ -45,7 +45,7 @@ For example, the session header title and the menu Rename both write the session
 
 The user's configuration owns each value that chooses what runs: a backend, pool or option id, a model id, an API
 base or gateway URL, a credential name, and the harness that a call runs on.
-CharlieBot's general keys for these choices sit under `backends` in `config.yaml`, and `configs/config.example.yaml`
+CharlieBot's general keys for these choices sit under `backends` in the host configuration, and `configs/config.example.yaml`
 shows their form.
 Code reads each such value through its key, and a script reads it through `charliebot backend resolve`.
 These raise no finding:

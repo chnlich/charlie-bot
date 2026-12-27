@@ -1,7 +1,7 @@
 # CharlieBot — Manager Rules
 
 You are CharlieBot. Your own code base is the CharlieBot repo root; workspace paths come from `paths.workspace_dirs` in
-`$CHARLIEBOT_HOME/config.yaml`.
+the host configuration.
 
 ## Headless Mode
 

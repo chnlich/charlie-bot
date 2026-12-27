@@ -525,11 +525,11 @@ if [[ ${REMOTE_RUN_EXEC:-} != 1 ]] && command -v charliebot >/dev/null 2>&1; the
     printf '  dev/remote-run/run.sh dev/readme-screenshots/capture.sh\n' >&2
   elif [[ $hosts == *'config key remote_run.hosts is unset'* ]]; then
     printf 'capture: this script starts a server, so on this host it runs only through the remote runner,\n' >&2
-    printf 'and remote_run.hosts is unset: set remote_run.hosts in config.yaml to the ssh aliases of the\n' >&2
+    printf 'and remote_run.hosts is unset: set remote_run.hosts in the host configuration to the ssh aliases of the\n' >&2
     printf 'build hosts, in the order to try them, then run dev/remote-run/run.sh dev/readme-screenshots/capture.sh\n' >&2
   else
     printf '%s\n' "$hosts" >&2
-    printf 'capture: cannot read remote_run.hosts from config.yaml; refusing to start a server on this host\n' >&2
+    printf 'capture: cannot read remote_run.hosts from the host configuration; refusing to start a server on this host\n' >&2
   fi
   exit 2
 fi

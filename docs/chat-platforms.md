@@ -156,7 +156,7 @@ Then set up CharlieBot:
 
 1. Put the app's values in `credentials.yaml` under `feishu:` as `app_id` and `app_secret`.
 2. Add the bot to a group (the group's settings, then 群机器人, then 添加机器人).
-3. List each person allowed to summon the bot in `config.yaml` under `feishu.allowed_users`, mapping their Feishu open_id (the `ou_` id) to the person's name. Only a listed sender can open or re-enter a summon session; an `@` from anyone else in a place no listener holds is dropped. A listened group or topic still takes every sender's messages under the listener rules. The reply side still reads the group's member list and refuses a reply when no listed person is among the members. An empty map leaves the Feishu feature unconfigured. The first entry is the operator: a session's direct message goes to that person, and only their direct messages reach a session.
+3. List each person allowed to summon the bot in the host configuration under `feishu.allowed_users`, mapping their Feishu open_id (the `ou_` id) to the person's name. Only a listed sender can open or re-enter a summon session; an `@` from anyone else in a place no listener holds is dropped. A listened group or topic still takes every sender's messages under the listener rules. The reply side still reads the group's member list and refuses a reply when no listed person is among the members. An empty map leaves the Feishu feature unconfigured. The first entry is the operator: a session's direct message goes to that person, and only their direct messages reach a session.
 4. Run `charliebot feishu check`. It exits 1 until every check passes.
 
 ## Discord app setup

@@ -16,18 +16,18 @@ This file describes how the parts fit together. Each detail is owned by the file
 - **Server and CLI**: Rust in `rust/crates/`, built on axum and tokio. The server is `charliebot-server` (`rust/crates/app/server/src/main.rs`). The CLI is the `charliebot` binary (`rust/crates/app/cli/src/main.rs`).
 - **Agent backends**: one driver per backend type under `rust/crates/backends/all/src/drivers/` (section 9).
 - **Frontend**: vanilla JavaScript, served by the server's static mounts (`rust/crates/infra/compat/src/static_files.rs`). Tailwind CSS is built at build time only (`dev/build-css.sh`).
-- **Storage**: JSON for state and run data. YAML for configuration (`config.yaml`) and secrets (`credentials.yaml`). The memory store is a local git repository.
+- **Storage**: JSON for state and run data. Starlark (`config.star`) or YAML (`config.yaml`) for configuration, YAML for secrets (`credentials.yaml`). The memory store is a local git repository.
 - **Chat platforms**: Slack, Discord and Feishu. See [docs/chat-platforms.md](chat-platforms.md).
 
 ## 3. Home Directory and Repository Layout
 
 ### 3.1 Profile Home
 
-`$CHARLIEBOT_HOME` holds one profile's config, credentials, memory and sessions. Unset, it is `~/.charliebot`. A set value must be an absolute path or start with `~`; a relative path is rejected. The path is resolved once, in `rust/crates/infra/core/src/home.rs`. The first run seeds a new profile through `rust/crates/infra/core/src/home_init.rs`. Several profiles can run side by side on one host, each with its own `server.port` in its own `config.yaml` (`configs/config.example.yaml`).
+`$CHARLIEBOT_HOME` holds one profile's config, credentials, memory and sessions. Unset, it is `~/.charliebot`. A set value must be an absolute path or start with `~`; a relative path is rejected. The path is resolved once, in `rust/crates/infra/core/src/home.rs`. The first run seeds a new profile through `rust/crates/infra/core/src/home_init.rs`. Several profiles can run side by side on one host, each with its own `server.port` in its own host configuration (`configs/config.example.yaml`).
 
 ```text
 $CHARLIEBOT_HOME/
-├── config.yaml            # Settings in sections (server, paths, backends, ...)
+├── config.star            # Host configuration (or config.yaml): server, paths, backends, ...
 ├── credentials.yaml       # Secrets, as section -> key
 ├── memory/                # Memory store, a local git repository
 │   ├── entries/<topic>/<slug>.md   # Admitted entries, one fact per file
@@ -81,7 +81,7 @@ The root of this repository holds these main entries. [README.md](../README.md) 
 
 A session is a node in the task tree. A session can be the root of a goal, a child that a lead delegated, or a scheduled task's session. Each task has runs. The run kinds are `manager_turn`, `work`, `review`, `iteration` and `scheduled_step` (`rust/crates/infra/core/src/run_kind.rs`). `charliebot session tree` prints the tree.
 
-A project is a session that holds a project brief, and its tree; skill `project` states how it runs. Default tasks follow the instance time zone set in `config.yaml`, which defaults to the host zone. At 09:00 each day, `project-wake` tells each project lead what stood still in its project.
+A project is a session that holds a project brief, and its tree; skill `project` states how it runs. Default tasks follow the instance time zone set in the host configuration, which defaults to the host zone. At 09:00 each day, `project-wake` tells each project lead what stood still in its project.
 
 The older `ThreadMetadata` in `rust/crates/runtime/store/src/metadata.rs` is legacy. Worker state lives in the task tree.
 
@@ -149,9 +149,9 @@ When a session nears its context window, the runtime auto-compacts it. The `comp
 
 ### 9.1 Backends
 
-`backends.options` in `config.yaml` lists the options. Each option's `type` is one of these names: `cc-claude`, `cc-anthropic-compatible`, `cc-openai-compatible`, `charlie-code`, `codex`, `devin`, `gemini`, `opencode` and `antigravity`. Each name belongs to a driver under `rust/crates/backends/all/src/drivers/`. The names that more than one crate spells are in `rust/crates/infra/core/src/backend_types.rs`. The `AgentBackend` trait (`translate` and its other methods) is in `rust/crates/runtime/services/src/hooks/contracts.rs`.
+`backends.options` in the host configuration lists the options. Each option's `type` is one of these names: `cc-claude`, `cc-anthropic-compatible`, `cc-openai-compatible`, `charlie-code`, `codex`, `devin`, `gemini`, `opencode` and `antigravity`. Each name belongs to a driver under `rust/crates/backends/all/src/drivers/`. The names that more than one crate spells are in `rust/crates/infra/core/src/backend_types.rs`. The `AgentBackend` trait (`translate` and its other methods) is in `rust/crates/runtime/services/src/hooks/contracts.rs`.
 
-The current option list is in `configs/config.example.yaml` and in each deployment's own `config.yaml`. Read those files for the list, not this document.
+The current option list is in `configs/config.example.yaml` and in each deployment's own host configuration. Read those files for the list, not this document.
 
 ### 9.2 Pools and Call Classes
 
@@ -189,7 +189,7 @@ Each run writes its managed instructions to `harness_instructions.md` in its run
 
 ## 13. Configuration and Secrets
 
-- `config.yaml` holds the settings in sections. `configs/config.example.yaml` is the example file for those sections.
+- The host configuration (`config.star`, else `config.yaml`; "Host configuration" in `skills/charliebot/SKILL.md`) holds the settings in sections. `configs/config.example.yaml` is the example file for those sections.
 - `credentials.yaml` holds the secrets as section -> key, such as the API keys.
 - Agent tool output shows `<masked: credentials.yaml section.key>` in place of each value under a key ending in `key`, `token`, `secret` or `password` that has 16 characters or more (`rust/crates/infra/core/src/secret_mask.rs`).
 - `charliebot scan-guard` refuses a write that adds such a mask text to an existing file, so writing a masked read back cannot replace the stored value; agy's writes do not pass the guard (`rust/crates/app/cli/src/commands/scan_guard/masked_write.rs`).

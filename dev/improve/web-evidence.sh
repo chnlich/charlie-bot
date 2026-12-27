@@ -186,7 +186,7 @@ web_evidence_refuse_pre_review() {
 
 # web_evidence_review_backend <facts dir>: print the registered backend type of the review that wrote --review-record,
 # from <facts dir>/review/option.json (the launch directory inside a round, or the evidence directory outside one).
-# The improve host holds no config.yaml, so the screenshot check reads the record in that backend type's format.
+# The improve host holds no host configuration, so the screenshot check reads the record in that backend type's format.
 web_evidence_review_backend() {
   local option="$1/review/option.json"
   [[ -r $option ]] || {

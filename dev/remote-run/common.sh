@@ -2,7 +2,7 @@
 # The remote runner's shared functions: configuration, preflight, ssh, and sync.
 #
 # Sourced by run.sh and setup.sh, which run from the directory to work in. Host-specific values
-# come from config.yaml, except the connectivity check's time limit; see README.md for each one.
+# come from the host configuration, except the connectivity check's time limit; see README.md for each one.
 
 REMOTE_RUN_SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REMOTE_RUN_TAILSCALE_STATUS=86
@@ -42,7 +42,7 @@ remote_run_fail() {
   exit 2
 }
 
-# Reads one key of config.yaml through the CharlieBot CLI into REMOTE_RUN_CONFIG_VALUE. A failed
+# Reads one key of the host configuration through the CharlieBot CLI into REMOTE_RUN_CONFIG_VALUE. A failed
 # read prints the CLI's message and returns its status.
 remote_run_config_get() {
   local output status
@@ -61,7 +61,7 @@ remote_run_config_get() {
 # alias.
 remote_run_read_config() {
   if ! remote_run_config_get remote_run.hosts || [[ -z "$REMOTE_RUN_CONFIG_VALUE" ]]; then
-    remote_run_fail 'set remote_run.hosts in config.yaml to the ssh aliases of the build hosts, in the order to try them'
+    remote_run_fail 'set remote_run.hosts in the host configuration to the ssh aliases of the build hosts, in the order to try them'
   fi
   mapfile -t REMOTE_RUN_HOSTS <<< "$REMOTE_RUN_CONFIG_VALUE"
   REMOTE_RUN_FIRST_HOST=${REMOTE_RUN_HOSTS[0]}
@@ -71,11 +71,11 @@ remote_run_read_config() {
     REMOTE_RUN_FIRST_HOST=$REMOTE_RUN_BUILD_HOST
   fi
   if ! remote_run_config_get remote_run.min_free_gib; then
-    remote_run_fail 'cannot read remote_run.min_free_gib from config.yaml'
+    remote_run_fail 'cannot read remote_run.min_free_gib from the host configuration'
   fi
   REMOTE_RUN_MIN_FREE_GIB=$REMOTE_RUN_CONFIG_VALUE
   if ! remote_run_config_get remote_run.remote_base; then
-    remote_run_fail 'cannot read remote_run.remote_base from config.yaml'
+    remote_run_fail 'cannot read remote_run.remote_base from the host configuration'
   fi
   REMOTE_RUN_REMOTE_BASE=$REMOTE_RUN_CONFIG_VALUE
 }

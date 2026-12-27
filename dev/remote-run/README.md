@@ -127,7 +127,7 @@ retry the command.`; the 86 stop also prints the `/host-auth` page. A pinned run
 exits 87 without this stop text.
 
 `remote_run.min_free_gib` is an integer in GiB. The repository default is 100; each host sets its own value in its
-`config.yaml`. `0` turns the disk steps off: no cleaning and no room check. A command without cargo then takes the first
+host configuration. `0` turns the disk steps off: no cleaning and no room check. A command without cargo then takes the first
 host that answers, and a command with cargo takes the first host that has the memory, else the first that answers. With `ENABLE_BUILD_HOST_FAILOVER=0`, the run stays on the first listed host, or on the host that
 `REMOTE_RUN_BUILD_HOST` names, whatever its free space. The other listed hosts are checked only to name a rerun when that
 run is refused, and a bench run names none (see "Build hosts" and "Benches").
@@ -229,23 +229,23 @@ install or build that a later run needs is rebuilt.
 ## Configuration
 
 Every host-specific value comes from the host, so no tracked file carries an address or a path
-that belongs to one machine. The runner reads the CharlieBot `config.yaml` on each run, through
+that belongs to one machine. The runner reads the CharlieBot host configuration on each run, through
 `charliebot config get`, so an edit to the file applies to the next run with no server restart.
 
 | Value | Where it comes from | Meaning |
 |---|---|---|
-| `remote_run.hosts` | the CharlieBot `config.yaml`; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
+| `remote_run.hosts` | the host configuration; no default | The ssh aliases of the build hosts, as `~/.ssh/config` names them, in the order a run tries them. `charliebot config get remote_run.hosts` prints one per line. Until the list names a host, the runner stops with exit 2 and names the key. |
 | `ENABLE_BUILD_HOST_FAILOVER` | the environment; default `1` | `1` or `true` lets a run move on to the next listed host when one does not answer or is below the free-space floor. `0` or `false` keeps every run on its pinned host: a pin needs it (see "Build hosts"), and the perf benches need it with `REMOTE_RUN_BUILD_HOST` (see "Benches"). Any other value stops every run with exit 2. |
 | `REMOTE_RUN_BUILD_HOST` | the environment; default unset | A listed host that the run's first step uses in place of the first listed host. With `ENABLE_BUILD_HOST_FAILOVER=0` as well, it is the host the run goes to (the pin, see "Build hosts"); alone it does not pin. A name that `remote_run.hosts` does not list stops every run with exit 2. `dev/opening-coldread/run.sh` takes the host of its runs from `run.sh --pick-host ~/.local/bin/claude`, which prints this name when it is set, and otherwise the first listed host that answers, has that claude file and has the floor free (see "Build hosts"); the gate then exports this name for its later steps. |
-| `remote_run.remote_base` | the CharlieBot `config.yaml`; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
-| `remote_run.min_free_gib` | the CharlieBot `config.yaml`; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there, on top of the 120 GiB for running builds. A tried host removes build directories to reach that level (see "Cleaning"). `0` turns the disk steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
+| `remote_run.remote_base` | the host configuration; default `scripts/remote-run` | The runner's state directory on each build host, relative to its `$HOME`. A host with runner state installed elsewhere sets this. |
+| `remote_run.min_free_gib` | the host configuration; default `100` (the repository default) | The GiB of free space the filesystem holding `remote_run.remote_base` needs on a build host before a command that needs room runs there, on top of the 120 GiB for running builds. A tried host removes build directories to reach that level (see "Cleaning"). `0` turns the disk steps off (see "Build hosts"). Read with `charliebot config get remote_run.min_free_gib`. |
 | `REMOTE_RUN_CONNECT_TIMEOUT` | the environment; default `60` | The connectivity check's time limit in seconds, for tests. |
 | `IMPROVE_BROWSER` | the environment; no default | The Chrome that the Node browser tests start, as a path on the build host. A run passes it to the build host when the caller sets it; unset, the build host gets none. |
 | `POOR_NETWORK_CHROME` | the environment; no default | The Chrome that the poor-network bench drives, as a path on the build host (a wrapper that adds Chrome flags is one such path). A run passes it to the build host when the caller sets it, even when empty, which the bench refuses; unset, the build host's own discovery applies. |
 | `CHARLIEBOT_TEST_CHROME_BIN` | the environment, else the build host; no default | The headless Chrome that the web browser tests (`web/tests`) and the Rust integration tests start, as a path on the build host. A run passes a value the caller sets to the build host by value, even when empty, which the tests refuse. Unset, the build host resolves its own: the newest executable `~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome`, the layout Playwright installs. A host with no such build gets no value, and its browser tests stop at their first launch and name the variable. |
 | `REMOTE_RUN_TREE_RETENTION_DAYS` | the environment; default `3` | The number of days since the runner last synced or ran in a tree, after which the sweep removes the tree. The tree must pass the sweep's checks (see step 3). A closed task's tree does not wait for this age. A positive whole number; the dry run uses the same setting. |
 | `ENABLE_HOURLY_TREE_SWEEP` | the environment; default `1` | `1` or `true` leaves the sweep out of each command's call: the hourly `remote_tree_sweep` handler runs `--sweep` instead (see "The hourly sweep"). `0` or `false` sweeps before each command, as the runner did before the hourly handler; that sweep cleans only for a command that needs room. Any other value stops every run with exit 2. |
-| `server.public_url` | the CharlieBot `config.yaml`, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
+| `server.public_url` | the host configuration, read with `charliebot config get server.public_url` | The address a person reaches the CharlieBot server at. Exit 86 links its `/host-auth` page. It has no default; the host sets it. |
 
 The web browser tests need a headless Chrome on the build host, and `setup.sh` does not install one. A host that holds a
 Playwright Chromium under its home (`npx playwright install chromium`, run as the build host's user) needs nothing more:

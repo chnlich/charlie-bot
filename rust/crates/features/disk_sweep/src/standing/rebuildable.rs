@@ -12,7 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -180,7 +180,7 @@ fn remote_branches(repo: &Path) -> Result<HashMap<String, String>> {
 /// The arguments of a git command in a clone, with the clone's own `.git` named. Git then fails when `.git` is gone,
 /// instead of reading an enclosing repository.
 fn pinned<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
-  std::iter::once("--git-dir=.git").chain(arguments.iter().copied()).collect()
+  [GIT_DIR_OPTION, GIT_DIR_NAME].into_iter().chain(arguments.iter().copied()).collect()
 }
 
 /// The standard output of a git command that must succeed in `repo`.

@@ -125,8 +125,9 @@ pub const GIT_DIR_OPTION: &str = "--git-dir";
 /// The global option that names a repository's work tree, as in `git --work-tree <path> status`.
 pub const WORK_TREE_OPTION: &str = "--work-tree";
 /// The global options that take the next word as their value, so a parser that looks for the subcommand skips both
-/// words. Every Rust parser of a git command line takes this list. The shell wrapper
-/// `runtime/tasks/git_stash_guard/git` parses the options itself, so a new option goes into both.
+/// words. A Rust parser that skips options by name takes this list; the command pattern of `features/usage`'s run-log
+/// scan skips any option and needs no list. The shell wrapper `runtime/tasks/git_stash_guard/git` parses the options
+/// itself, so a new option goes into both.
 pub const GLOBAL_VALUE_OPTIONS: &[&str] = &[
   "-C",
   "-c",

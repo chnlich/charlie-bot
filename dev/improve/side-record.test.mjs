@@ -81,9 +81,10 @@ const STUB_KIT_SIDE = kitWithTrial(STUB_TRIAL);
 fs.writeFileSync(MEASURE, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$1" >"$IMPROVE_SIDE_OUTPUT/raw.txt"\nexit "$2"\n', {
   mode: 0o755,
 });
-// The stub gh logs each call. It answers the draft-state and body reads of pr-merge from STUB_BODY_FILE, and it answers
-// the head and the verdict reads from HEAD_FILE, which names the scratch clone's main tip, so a merge reaches the side
-// record check. Its files read prints no path.
+// The stub gh logs each call. It answers pr create and pr-merge's REST reads, applying each call's own --jq filter to the
+// pull request of STUB_BODY_FILE and HEAD_FILE; the head is the scratch clone's main tip, so a merge reaches the side
+// record check. The files read lists no file. It refuses every other call, the GraphQL reads pr view and pr list
+// included: a call that no case expects fails the case instead of getting a default answer.
 fs.mkdirSync(STUB_BIN);
 fs.mkdirSync(SKILLS);
 // A round's pr-merge runs its holder job in place: this test host's user has no round cgroup for the job to move into,
@@ -97,15 +98,28 @@ fs.writeFileSync(
   [
     '#!/usr/bin/env bash',
     'printf \'%s\\n\' "$*" >>"$GH_LOG"',
-    'if [[ "$*" == *"--json isDraft"* ]]; then',
-    "  printf 'false\\n'",
-    'elif [[ "$*" == *"--json body"* ]]; then',
-    '  cat -- "$STUB_BODY_FILE"',
-    'elif [[ "$*" == *"--json headRefOid"* ]]; then',
-    '  cat -- "$HEAD_FILE"',
-    'elif [[ "$*" == *"--json comments"* ]]; then',
-    '  printf \'Review verdict on %s\\n\\nCode review: no issues found.\\n\' "$(cat -- "$HEAD_FILE")"',
-    'fi',
+    'head=$(<"$HEAD_FILE")',
+    'pull=\'api --hostname github.com repos/fixture-owner/fixture-repo\'',
+    'filter=${!#}',
+    'case "$*" in',
+    '  "pr create "*) ;;',
+    '  "$pull/pulls/7 --jq "*)',
+    'pr=\'{number: 7, state: "open", merged_at: null, draft: false, title: "change", body: $body, \'' +
+      '\'head: {sha: $head, ref: "b"}}\'',
+    '    jq -n --arg head "$head" --rawfile body "$STUB_BODY_FILE" "$pr" | jq --raw-output "$filter"',
+    '    ;;',
+    '  "api --hostname github.com --paginate repos/fixture-owner/fixture-repo/pulls/7/files --jq "*)',
+    '    jq -n \'[]\' | jq --raw-output "$filter"',
+    '    ;;',
+    '  "$pull/issues/7/comments?per_page=100 --paginate --jq "*)',
+    '    jq -n --arg head "$head" \'[{body: "Review verdict on \\($head)\\n\\nCode review: no issues found."}]\' \\',
+    '      | jq --raw-output "$filter"',
+    '    ;;',
+    '  *)',
+    '    printf \'stub gh: unexpected call: %s\\n\' "$*" >&2',
+    '    exit 1',
+    '    ;;',
+    'esac',
     '',
   ].join('\n'),
   { mode: 0o755 },

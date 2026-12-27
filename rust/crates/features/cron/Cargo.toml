@@ -30,6 +30,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+charliebot-config-star.workspace = true
 charliebot-agents = { workspace = true, features = ["test-support"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
 charliebot-shell-harness.workspace = true

@@ -149,6 +149,7 @@ fn stop_sequence(reason: StopReason) -> Vec<StopAction> {
 }
 
 fn main() -> ExitCode {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   allocator::configure();
   let args: Vec<_> = std::env::args_os().skip(1).collect();
   if let Some(code) = charliebot_wiring::helper_entry::run(&args) {

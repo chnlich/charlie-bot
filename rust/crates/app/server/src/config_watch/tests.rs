@@ -65,6 +65,7 @@ struct Home {
 impl Home {
   /// A home that starts on the `config.star` `text`, as `run_server` starts it.
   async fn start(text: &str) -> Home {
+    charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
     // The cron startup check reads the variable; every test sets the same value.
     // SAFETY: no test of this crate removes or changes it.
     unsafe { std::env::set_var(REPO_ROOT_ENV, crate::startup_listener_tests::checkout_root()) };
@@ -274,6 +275,7 @@ async fn a_start_tells_a_missing_credential_and_an_unused_yaml() {
 
 #[test]
 fn a_start_on_a_syntax_error_fails_and_a_yaml_home_keeps_an_unchecked_config_star_out() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let dir = tempfile::tempdir().unwrap();
   fs::write(dir.path().join("config.star"), "{\n").unwrap();
   let error = hold_at_start(dir.path()).unwrap_err();

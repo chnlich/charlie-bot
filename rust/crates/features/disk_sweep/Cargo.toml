@@ -24,4 +24,5 @@ tracing.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+charliebot-config-star.workspace = true
 tempfile.workspace = true

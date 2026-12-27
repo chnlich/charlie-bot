@@ -8,6 +8,7 @@ use charliebot_tasks::web_screenshots::window_sizes;
 use serde::Serialize;
 
 fn main() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
   match args.first().and_then(|argument| argument.to_str()) {
     // The pinned release e2fe661ea (tests/switch_server/cross_version.rs) needs this: its `scripts/live-capture.sh`

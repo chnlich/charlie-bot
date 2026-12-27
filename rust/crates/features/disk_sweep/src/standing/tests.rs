@@ -1734,6 +1734,7 @@ fn test_a_host_config_that_vanishes_after_the_load_looks_at_it_fails_the_run() {
 
 #[test]
 fn test_a_path_that_config_star_builds_from_parts_is_kept() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let (base, root) = temp_root();
   let named = make_tree(&root.join("run-a"));
   let unnamed = make_tree(&root.join("run-b"));

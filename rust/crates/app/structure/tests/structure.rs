@@ -137,7 +137,8 @@ struct TargetMeta {
   src: PathBuf,
 }
 
-fn load_workspace(manifest_dir: &Path) -> Workspace {
+/// The `cargo metadata --no-deps` document of the workspace at `manifest_dir`.
+fn cargo_metadata(manifest_dir: &Path) -> serde_json::Value {
   let cargo = std::env::var("CARGO").expect("CARGO names the cargo program for a test process");
   let manifest = manifest_dir.join("Cargo.toml");
   let output = Command::new(&cargo)
@@ -153,9 +154,13 @@ fn load_workspace(manifest_dir: &Path) -> Workspace {
     manifest.display(),
     String::from_utf8_lossy(&output.stderr)
   );
-  let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+  serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
     panic!("cargo metadata for {} is not JSON: {error}", manifest.display())
-  });
+  })
+}
+
+fn load_workspace(manifest_dir: &Path) -> Workspace {
+  let json = cargo_metadata(manifest_dir);
   let root =
     PathBuf::from(json["workspace_root"].as_str().expect("cargo metadata holds workspace_root"));
 
@@ -4207,6 +4212,36 @@ fn every_crate_is_in_a_group() {
 fn dependencies_follow_the_group_directions() {
   let failures = direction_failures(real_workspace());
   assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `charliebot-core` reaches no Starlark crate: nearly every test binary links it, and each one would link the
+/// evaluator. A program hands it over through `set_config_star_evaluator`. Core's own dev-dependencies count, since its
+/// test binaries link them.
+#[test]
+#[ignore = "integration"]
+fn charliebot_core_reaches_no_starlark_crate() {
+  let metadata = cargo_metadata(Path::new(env!("CARGO_MANIFEST_DIR")));
+  let packages: BTreeMap<&str, &serde_json::Value> = metadata["packages"]
+    .as_array()
+    .expect("cargo metadata holds packages")
+    .iter()
+    .map(|package| (package["name"].as_str().expect("a package has a name"), package))
+    .collect();
+  let mut seen = BTreeSet::new();
+  let mut pending = vec!["charliebot-core"];
+  while let Some(name) = pending.pop() {
+    let package = packages[name];
+    for dep in package["dependencies"].as_array().expect("a package holds dependencies") {
+      let dep_name = dep["name"].as_str().expect("a dependency has a name");
+      assert!(!dep_name.starts_with("starlark"), "{name} depends on {dep_name}");
+      if dep["kind"].as_str() == Some("dev") && name != "charliebot-core" {
+        continue;
+      }
+      if packages.contains_key(dep_name) && seen.insert(dep_name) {
+        pending.push(dep_name);
+      }
+    }
+  }
 }
 
 #[test]

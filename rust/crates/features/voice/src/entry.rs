@@ -103,6 +103,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn the_chat_page_hands_the_voice_script_the_configuration_file_in_use() {
+    charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
     use std::path::Path;
 
     use axum::http::Request;

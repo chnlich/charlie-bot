@@ -76,6 +76,7 @@ new-since-replay --home <charliebot home> --opens <opens_join.json> --out <dir>
   --max-open-mb  skip a session whose live log is larger than this many MiB (default 4096)";
 
 fn main() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let args: Vec<String> = std::env::args().skip(1).collect();
   let mut home: Option<PathBuf> = None;
   let mut opens_path: Option<PathBuf> = None;

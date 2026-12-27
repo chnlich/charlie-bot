@@ -3,19 +3,19 @@
 # APPROVE_UNACCOUNTED_RUNS) and calls its helper, home_helper, own_failure, log and fail.
 #
 # Check A (the prior switch accounted for every run): the prior switch is the newest switch record under
-# CHARLIEBOT_LOG_DIR that passed preflight and was not refused by the last disk check. Each run in its
-# `.runs` file must be reattached on a server that started after the stop: a task_recovery_resume record for
-# it in that server's log, which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the
-# two apply one rule: a refusal, an error or a quota end after the resume does not un-account a reattached run, whatever
-# its later end. A run that kept running after the switch completed was reattached the same way. Or a later server
-# relaunched it: a worker_spawned record for its thread (the run id) in its log. Or it must end with outcome
-# success: the switch's own log says so (`readback: run <id> ended during the switch: outcome success`), or the run's
-# own record holds success, because the prior readback may have logged the run died before the new server recorded its
-# outcome. Or it must end failed on its own quota end, with a run of its session that the server started for it as a
-# retry: `own_failure` reads that rule from the run's records, and the readback applies the same rule. Or a cancel
-# closed it before the stop: its records name a cancel request, show it interrupted, and it ended before the prior
-# switch's last `stopping the old server` line. The readback applies that rule too. Or its own record ends interrupted
-# after that stop, its recorded process has ended, and the run its session continued in started after that end:
+# CHARLIEBOT_LOG_DIR that passed preflight and was not refused by the last disk check. Each run in its `.runs` file must
+# be reattached on a server that started after the stop: a task_recovery_resume record for it in that server's log,
+# which `launch-has` reads. The readback adopts a run on that same record (`adopted`), so the two apply one rule: a
+# refusal, an error or a quota end after the resume does not un-account a reattached run, whatever its later end. A run
+# that kept running after the switch completed was reattached the same way. Or a later server relaunched it: a
+# worker_spawned record for its thread (the run id) in its log. Or it must end with outcome success: the switch's own
+# log says so (`readback: run <id> ended during the switch: outcome success`), or the run's own record holds success,
+# because the prior readback may have logged the run died before the new server recorded its outcome. Or it must end
+# failed on its own quota end, with a run of its session that the server started for it as a retry: `own_failure` reads
+# that rule from the run's records, and the readback applies the same rule. Or its end was recorded before the prior
+# switch's last `stopping the old server` line, whatever its outcome: the stop cannot lose a run that had ended.
+# `ended-before-stop` reads that rule, which the readback applies too. Or its own record ends interrupted after that
+# stop, its recorded process has ended, and the run its session continued in started after that end:
 # `interrupted-after-stop` reads that settlement, which postdates the switch's readback, so the readback applies no such
 # rule. Or a server that started after the first one after the stop drained it and its own record ends failed: its
 # process ended unattended, and that later start recorded the end. A `failed` drain by the first server does not count:
@@ -52,15 +52,11 @@ server_from_has() {
   return 1
 }
 
-# check_prior_switch: check A of the standing switch rule. Each run that the prior switch recorded must be reattached or
-# relaunched (worker_spawned) by a server that started after the prior switch's last server stop, end with outcome
-# success in its own record (the prior readback may have logged it died before the new server recorded that outcome),
-# end failed on its own quota end with the run its session continued in (own_failure), be cancelled before the stop, end
-# interrupted after the prior switch's last server stop with the run its session continued in (interrupted-after-stop),
-# or end failed with the drain of a server started after the first of those. A run that is neither refuses the switch
-# and is named. --approve-unaccounted-runs lets the switch proceed over the named runs, and nothing else does.
+# check_prior_switch: check A of the standing switch rule, as the header states it. A run that no rule there accounts for
+# refuses the switch and is named. --approve-unaccounted-runs lets the switch proceed over the named runs, and nothing
+# else does.
 check_prior_switch() {
-  local prior runs stop stop_stamp listing servers=() run session outcome facts kind successor cancelled why gap="" unaccounted=""
+  local prior runs stop stop_stamp listing servers=() run session outcome facts kind successor ended why gap="" unaccounted=""
   if ! prior="$(prior_switch_log)"; then
     why="no switch record under $LOG_DIR passed its preflight"
   elif [ ! -f "${prior%.log}.runs" ]; then
@@ -91,10 +87,10 @@ check_prior_switch() {
         log "check A: run $run ended with outcome success in its own record"
         continue
       fi
-      cancelled="$(home_helper cancelled-before-stop "$session" "$run" "$prior")" \
+      ended="$(home_helper ended-before-stop "$session" "$run" "$prior")" \
         || fail "cannot read the records of run $run"
-      if [ "$cancelled" = cancelled ]; then
-        log "check A: run $run was cancelled before the prior switch's last server stop"
+      if [ "$ended" = ended ]; then
+        log "check A: run $run ended before the prior switch's last server stop: outcome $outcome"
         continue
       fi
       facts="$(own_failure "$session" "$run")" || fail "cannot read the records of run $run"

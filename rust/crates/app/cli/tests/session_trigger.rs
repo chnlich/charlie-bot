@@ -235,18 +235,14 @@ impl Sandbox {
     self.home.join("sessions")
   }
 
-  /// Run `charliebot session trigger ARGS` with HOME in the temp root.
+  /// Run `charliebot session trigger ARGS` with HOME in the temp root: the environment holds only these three
+  /// variables.
   fn run(&self, args: &[&str]) -> Run {
-    self.run_as(args, self.root.path())
-  }
-
-  /// Run `charliebot session trigger ARGS` with the given HOME: the environment holds only these three variables.
-  fn run_as(&self, args: &[&str], home: &Path) -> Run {
     self.run_with(
       args,
       &[
         ("CHARLIEBOT_HOME", self.home.as_os_str()),
-        ("HOME", home.as_os_str()),
+        ("HOME", self.root.path().as_os_str()),
         ("CHARLIEBOT_SESSION_CGROUP", self.session_cgroup.as_os_str()),
       ],
     )
@@ -1477,28 +1473,32 @@ fn test_launch_remote_unparseable_pid_raises() {
 /// Bounds the skip probe: 10 seconds around the ssh command.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Whether `ssh localhost` works without a password: a test skips on this probe.
-fn ssh_localhost_works() -> bool {
+/// The home directory that a passwordless `ssh localhost` login reports, or `None` when the login does not work: a
+/// test skips on this probe.
+fn ssh_localhost_home() -> Option<PathBuf> {
   let Ok(mut child) = Command::new("ssh")
-    .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "localhost", "true"])
+    .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "localhost", "printf %s \"$HOME\""])
     .stdin(Stdio::null())
-    .stdout(Stdio::null())
+    .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .spawn()
   else {
-    return false;
+    return None;
   };
   let started = Instant::now();
   loop {
     match child.try_wait() {
-      Ok(Some(status)) => return status.success(),
+      Ok(Some(status)) => {
+        let stdout = child.stdout.take().expect("stdout is piped");
+        return status.success().then(|| PathBuf::from(read_text(stdout)));
+      }
       Ok(None) if started.elapsed() < PROBE_TIMEOUT => {
         std::thread::sleep(Duration::from_millis(10))
       }
       _ => {
         let _ = child.kill();
         let _ = child.wait();
-        return false;
+        return None;
       }
     }
   }
@@ -1507,38 +1507,36 @@ fn ssh_localhost_works() -> bool {
 #[test]
 #[ignore = "integration"]
 fn test_launch_remote_end_to_end_localhost() {
-  if !ssh_localhost_works() {
+  // The one test that runs the real ssh. The remote run directory is under the login's home, which need not be this
+  // process's HOME.
+  let Some(remote_home) = ssh_localhost_home() else {
     eprintln!("skipped: ssh localhost does not work without a password");
     return;
-  }
-  // The one test that runs the real ssh: it reads the user's keys, so HOME stays the user's home.
-  let user_home = PathBuf::from(std::env::var_os("HOME").expect("HOME names the user's keys"));
+  };
   let sandbox = Sandbox::new();
   let stub = StubApi::start(registering(sandbox.home.clone()));
   sandbox.write_config(stub.port);
 
-  let run = sandbox.run_as(
-    &[
-      "--session",
-      "s1",
-      "--max-wait",
-      "60",
-      "--message",
-      "m",
-      "--cmd",
-      "sleep 0.2; echo hi",
-      "--host",
-      "localhost",
-      "--cwd",
-      "/tmp",
-    ],
-    &user_home,
-  );
+  let run = sandbox.run(&[
+    "--session",
+    "s1",
+    "--max-wait",
+    "60",
+    "--message",
+    "m",
+    "--cmd",
+    "sleep 0.2; echo hi",
+    "--host",
+    "localhost",
+    "--cwd",
+    "/tmp",
+  ]);
 
   assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
   let out: Value = serde_json::from_str(&run.stdout).expect("stdout is JSON");
   let _group = GroupGuard(pid_of(&out));
-  let remote_dir = user_home.join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
+  let remote_dir =
+    remote_home.join("charliebot_runs").join(out["launch_id"].as_str().expect("text"));
   assert_eq!(out["log"], remote_dir.join("log").display().to_string());
   let _cleanup = RemoteRunDir(remote_dir.clone());
   assert_eq!(wait_for_exit_code(&remote_dir.join("exit")), "0");

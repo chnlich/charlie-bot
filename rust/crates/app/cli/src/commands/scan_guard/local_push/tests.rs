@@ -1,6 +1,7 @@
 use super::refusal;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) {
   let output = Command::new("git")
@@ -15,7 +16,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A repository with `main` checked out in its primary worktree, `feature` checked out in a linked worktree, and
 /// `other` checked out nowhere.
-fn repository() -> (tempfile::TempDir, PathBuf, PathBuf) {
+fn repository() -> (TempDir, PathBuf, PathBuf) {
   let dir = tempfile::tempdir().expect("a temporary directory");
   let repo = dir.path().join("repo");
   let worktree = dir.path().join("wt");

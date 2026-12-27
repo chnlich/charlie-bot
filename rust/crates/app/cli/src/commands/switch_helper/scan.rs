@@ -703,6 +703,7 @@ fn declared_name_within(name: &str, sources: &[&str], hops: usize) -> Option<Str
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tempfile::TempDir;
 
   fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -761,7 +762,7 @@ mod tests {
 
   /// A git repository whose one commit holds `files`, each a path and its text. The directory lives as long as the
   /// returned handle.
-  fn repo_with_files(files: &[(&str, String)]) -> (tempfile::TempDir, String) {
+  fn repo_with_files(files: &[(&str, String)]) -> (TempDir, String) {
     let dir = tempfile::tempdir().expect("a temporary repository");
     let root = dir.path();
     for (path, text) in files {

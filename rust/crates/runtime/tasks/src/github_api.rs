@@ -301,6 +301,7 @@ fn header(head: &str, name: &str) -> Option<String> {
 mod tests {
   use std::cell::RefCell;
   use std::collections::VecDeque;
+  use std::time::SystemTime;
 
   use super::*;
   use serde_json::json;
@@ -400,7 +401,7 @@ mod tests {
 
   /// The current epoch second, the form a `Retry-After` reset is compared in.
   fn epoch_now() -> i64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
       .expect("the clock is after the epoch")
       .as_secs()

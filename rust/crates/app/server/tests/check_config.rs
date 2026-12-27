@@ -465,6 +465,38 @@ fn check_config_gives_its_own_exit_code_to_a_home_that_only_lacks_what_it_names(
   assert!(stderr.contains("backends.calls.new_session"), "{stderr}");
 }
 
+/// The voice menu shows an entry without its key as a disabled row, so only the default entry's key is asked for.
+#[test]
+#[ignore = "integration"]
+fn check_config_asks_a_config_star_for_the_key_of_the_default_voice_backend_only() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(&home).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "gemini:\n  api_key: synthetic-value\n").unwrap();
+  write_run_log_compaction_task(&home);
+  let config = r#"{"backends": {"options": [{"id": "claude-synthetic", "label": "Synthetic", "type": "cc-claude",
+    "model": "claude-fable-5-1"}], "calls": {"new_session": "claude-synthetic"}},
+    "voice": {"default_backend": "gemini", "backends": {
+      "gemini": {"label": "Gemini", "model": "synthetic-live", "endpoint": "wss://synthetic.invalid/gemini",
+        "credential": "gemini.api_key"},
+      "muse": {"label": "Muse", "model": "synthetic-muse", "endpoint": "wss://synthetic.invalid/muse",
+        "credential": "meta.model_api_key"}}}}"#;
+
+  fs::write(home.join("config.star"), config).unwrap();
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(output.stdout, b"config ok\n");
+
+  let muse_default =
+    config.replace(r#""default_backend": "gemini""#, r#""default_backend": "muse""#);
+  fs::write(home.join("config.star"), muse_default).unwrap();
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(output.status.code(), Some(i32::from(CHECK_CONFIG_LACKING_EXIT)), "{stderr}");
+  assert!(stderr.contains("voice.backends.muse.credential: credentials.meta"), "{stderr}");
+}
+
 /// A check-config command whose launch path, `argv[0]`, the test chooses.
 fn release_server_command(server: &Path, argv0: &OsStr, temporary: &Path) -> Command {
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");

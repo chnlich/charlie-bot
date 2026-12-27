@@ -199,7 +199,13 @@ async fn a_version_that_fails_a_startup_check_leaves_every_reader_and_the_time_z
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_is_taken_at_the_next_check_once_its_credential_and_program_exist() {
   let mut home = Home::start(&star("", "")).await;
-  let changed = star(WITH_CREDENTIAL, r#""publish": {"command": ["publish-page"]},"#);
+  // The voice entry's key stays unset: it is not the default backend, so it holds no version back.
+  let changed = star(
+    WITH_CREDENTIAL,
+    r#""publish": {"command": ["publish-page"]},
+  "voice": {"backends": {"muse": {"label": "Muse", "model": "synthetic-muse",
+    "endpoint": "wss://synthetic.invalid/muse", "credential": "meta.model_api_key"}}},"#,
+  );
   home.write(&changed);
   let notices = home.look(11);
   assert!(

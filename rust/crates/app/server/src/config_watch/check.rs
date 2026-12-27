@@ -100,8 +100,9 @@ pub fn check_document(
 }
 
 /// One line per credential that `document` names and `<home>/credentials.yaml` lacks, and per program that it names
-/// for this host and that is missing or not executable. Each line starts with the field's path. No line holds a
-/// credential's value. A `credentials.yaml` that does not load is one line.
+/// for this host and that is missing or not executable. Of the `voice.backends` credentials, only the one of the
+/// `voice.default_backend` entry counts. Each line starts with the field's path. No line holds a credential's value.
+/// A `credentials.yaml` that does not load is one line.
 pub fn missing(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Vec<String> {
   faults(home, document, search_path).lines
 }
@@ -162,16 +163,12 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
       lines.push(format!("{options}[{index}].{CREDENTIAL_KEY}: {error}"));
     }
   }
-  // The voice fields are written `section.field`.
-  let mut fields: Vec<String> = at(document, "voice.backends")
-    .and_then(Value::as_mapping)
-    .into_iter()
-    .flatten()
-    .filter_map(|(name, _)| name.as_str())
-    .map(|name| format!("voice.backends.{name}.credential"))
-    .collect();
-  fields.extend(["voice.talk.credential".to_string(), "voice.talk.trial.credential".to_string()]);
-  for field in fields {
+  // The voice fields are written `section.field`. The voice menu shows an entry without its key as a disabled row,
+  // which is a normal state for every entry but the default one.
+  let default_backend =
+    text(document, "voice.default_backend").map(|name| format!("voice.backends.{name}.credential"));
+  let talk = ["voice.talk.credential", "voice.talk.trial.credential"].map(str::to_string);
+  for field in default_backend.into_iter().chain(talk) {
     let Some((section, key)) = text(document, &field).and_then(|named| named.split_once('.'))
     else {
       continue;

@@ -200,14 +200,17 @@ stay YAML.
   ```
 
   Beyond an ordinary configuration read, this runs the startup checks and checks required schedules in the cron
-  directory. For `config.star` it also checks that named credentials and programs exist. No check tests that a model
-  name exists.
+  directory. For `config.star` it also checks that named credentials and programs exist; of the `voice.backends`
+  credentials, only the `voice.default_backend` entry's, since the voice menu disables the others. No check tests that
+  a model name exists.
 - The running server checks a changed `config.star` the same way except that it skips the cron directory and uses
   its own `PATH` for programs. If it rejects the edit, it keeps the last good content, posts
   the error to the `CharlieBot Manager` session and sends the operator a direct message. A file that does not evaluate,
   match `config.proto` or parse also fails the `charliebot` commands that load it; one that only lacks a credential or
   program, or fails a startup check, does not. A bad `config.yaml` edit sends no notice: the server logs it and keeps the
-  last good content. `scripts/start-server.sh` starts on neither file while the check fails, unless a `config.star` only lacks a credential or program.
+  last good content.
+  `scripts/start-server.sh` starts on neither file while the check fails, unless a `config.star` only lacks a
+  credential or program.
 - A program outside the repository reads a value with `charliebot config get <key>` and never parses the file.
 - To go back, write the same content to `config.yaml`, then delete `config.star`.
 

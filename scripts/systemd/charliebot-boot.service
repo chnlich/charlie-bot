@@ -8,6 +8,10 @@ After=charliebot-agents.slice
 # on the default tmux server and types the launcher into its pane, the same pane shape scripts/switch-server.sh
 # restarts. The pane's login shell outlives the server, and the tmux server outlives this unit.
 #
+# As in the launcher, exit 4 of --check-config does not stop the start: only credentials or programs that a config.star
+# names are missing. The user manager's PATH lacks the user's own program directories, so a bare program name can read
+# as missing here on a complete host; the server runs on the full PATH of the pane's login shell.
+#
 # A listener counts only when ss shows its process, as the switch's listener check does: tailscaled's serve listeners
 # on the same port are root-owned and show none, so they do not read as a running server.
 #
@@ -41,7 +45,10 @@ ExecStart=/bin/bash -c 'set -euo pipefail; \
     echo "boot start: tmux session $$session exists; nothing started"; exit 0; \
   fi; \
   "$$clone/scripts/start-server.sh" --preflight; \
-  CHARLIEBOT_HOME="$$home" CHARLIEBOT_REPO_ROOT="$$clone" "$$releases/current/charliebot-server" --check-config; \
+  check_rc=0; \
+  CHARLIEBOT_HOME="$$home" CHARLIEBOT_REPO_ROOT="$$clone" "$$releases/current/charliebot-server" --check-config \
+    || check_rc=$$?; \
+  if [ "$$check_rc" -ne 0 ] && [ "$$check_rc" -ne 4 ]; then exit "$$check_rc"; fi; \
   pane="$$(tmux new-session -d -P -F \'#{pane_id}\' -s "$$session" -c "$$clone")"; \
   launch="cd $$clone && env CHARLIEBOT_HOME=$$home CHARLIEBOT_RELEASES_DIR=$$releases CHARLIEBOT_LOG_DIR=$$logs"; \
   launch="$$launch ./scripts/start-server.sh $${CHARLIEBOT_BOOT_LAUNCH_ARGS:-}"; \

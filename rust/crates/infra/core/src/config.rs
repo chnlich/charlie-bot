@@ -1039,6 +1039,13 @@ pub struct BrowserLoginConfig {
 /// The `config.yaml` key of the `host_auth:` section, which the host-auth feature and the cron loader both read.
 pub const HOST_AUTH_SECTION_KEY: &str = "host_auth";
 
+/// The `config.star` field that names the credential of the Talk voice model. The voice startup check and the
+/// server's `--check-config` both report it.
+pub const VOICE_TALK_CREDENTIAL_PATH: &str = "voice.talk.credential";
+
+/// The `config.star` field that names the credential of the Talk trial model, read by the same two checks.
+pub const VOICE_TALK_TRIAL_CREDENTIAL_PATH: &str = "voice.talk.trial.credential";
+
 /// The `host_auth:` section: the host-auth panel's browser logins and Slack DM notification settings.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

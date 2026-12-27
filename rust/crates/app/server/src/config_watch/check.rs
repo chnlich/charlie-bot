@@ -10,7 +10,7 @@ use charliebot_core::config::source::{
 };
 use charliebot_core::config::{
   self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig,
-  HEADLESS_CHROME_BIN_KEY,
+  HEADLESS_CHROME_BIN_KEY, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -170,7 +170,7 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
   // which is a normal state for every entry but the default one.
   let default_backend =
     text(document, "voice.default_backend").map(|name| format!("voice.backends.{name}.credential"));
-  let talk = ["voice.talk.credential", "voice.talk.trial.credential"].map(str::to_string);
+  let talk = [VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH].map(str::to_string);
   for field in default_backend.into_iter().chain(talk) {
     let Some((section, key)) = text(document, &field).and_then(|named| named.split_once('.'))
     else {

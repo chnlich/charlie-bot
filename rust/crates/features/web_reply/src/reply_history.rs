@@ -537,6 +537,17 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn a_reply_posts_when_the_backend_session_attaches_after_the_snapshot() {
+    let home = Home::reply_only();
+    let sid = home.manager("session", None).await;
+    let snapshot = snapshot_at(home.features.store.chat_history_version_sync(&sid).unwrap());
+    home.append(&sid, json!({"type": "session_attached", "session_id": "native"})).await;
+
+    let result = check_locked(&home, &sid, &snapshot, "request-one").await.unwrap();
+    assert!(matches!(result, LockedOutcome::Posted));
+  }
+
+  #[tokio::test]
   async fn a_duplicate_that_landed_after_the_version_replays_under_the_lock() {
     let home = Home::reply_only();
     let sid = home.manager("session", None).await;

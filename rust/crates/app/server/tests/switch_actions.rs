@@ -50,8 +50,8 @@ enum Model {
 
 /// The stand-in model CLI: one complete charlie-code stream that runs `command`, when there is one, and ends on the
 /// answer as its thought and result. As a real model does, it sends the command again while the server's refusal asks
-/// for a retry, four sends at most: the server refuses a reply when its history changes during the check, which the
-/// turn's own start can do. The last send's output is the stream's observation, as a real turn records it.
+/// for a retry, four sends at most: the server refuses a reply when its history changes during the check.
+/// The last send's output is the stream's observation, as a real turn records it.
 fn charlie_code_stand_in(command: Option<&str>) -> String {
   let run = command.map_or_else(String::new, |command| {
     format!(

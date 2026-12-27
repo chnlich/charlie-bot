@@ -1685,7 +1685,7 @@ mod tests {
 
     // The chat page opened at `/` shows the listing's first row, so the decoy takes it and the fixture row follows.
     let mut order: Vec<usize> = (0..sessions).collect();
-    order.sort_by_key(|index| std::cmp::Reverse(plan.sessions[*index].modified_at));
+    order.sort_by_key(|index| Reverse(plan.sessions[*index].modified_at));
     assert_eq!(order[..2], [fixture.decoy, fixture.row]);
 
     assert!(

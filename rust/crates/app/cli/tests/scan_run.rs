@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 /// `scan-run` of a shell script under the synthetic home `home`, with the script's stdout piped.
 fn scan(home: &Path, script: &str) -> Child {
@@ -33,7 +34,7 @@ fn a_second_scan_starts_after_the_first_ends_also_when_the_first_is_killed() {
   let mut first = scan(home.path(), "echo held; exec sleep 30");
   assert_eq!(first_line(&mut first), "held");
   let mut second = scan(home.path(), &format!("echo second >> {log}; exit 7"));
-  std::thread::sleep(std::time::Duration::from_secs(1));
+  std::thread::sleep(Duration::from_secs(1));
   assert!(second.try_wait().unwrap().is_none(), "the second scan waits for the first");
   assert!(!home.path().join("order").exists(), "the second command has not started");
   first.kill().unwrap();

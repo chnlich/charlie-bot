@@ -2,7 +2,7 @@
 //! stub internal API on 127.0.0.1 and reads the request the CLI sent.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -53,7 +53,7 @@ impl StubApi {
               requests.lock().expect("the request lock").push(request);
               write_response(&mut stream, &answer);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
               std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => panic!("the stub's accept failed: {error}"),

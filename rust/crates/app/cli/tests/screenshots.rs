@@ -2,6 +2,7 @@
 //! feeds the changed paths on stdin.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -104,7 +105,7 @@ fn feed(mut command: Command, changed: &str) -> Output {
     .stderr(Stdio::piped())
     .spawn()
     .expect("charliebot screenshots check runs");
-  std::io::Write::write_all(child.stdin.as_mut().expect("piped stdin"), changed.as_bytes())
+  Write::write_all(child.stdin.as_mut().expect("piped stdin"), changed.as_bytes())
     .expect("the changed paths are written");
   child.wait_with_output().expect("the check finishes")
 }

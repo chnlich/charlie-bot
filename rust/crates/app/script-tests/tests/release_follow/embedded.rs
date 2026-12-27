@@ -17,8 +17,8 @@ use std::process::Command;
 use serde_json::Value;
 use syn::visit::Visit;
 use syn::{
-  Arm, Attribute, Field, FieldValue, ImplItem, Item, ItemMod, LitStr, Local, Macro, Meta,
-  StmtMacro, TraitItem,
+  Arm, Attribute, Expr, ExprLit, Field, FieldValue, ImplItem, Item, ItemMod, Lit, LitStr, Local,
+  Macro, Meta, StmtMacro, TraitItem,
 };
 
 /// Sorted repo-relative paths of the files outside rust/ that the release build embeds.
@@ -318,7 +318,7 @@ fn path_attr(attrs: &[Attribute]) -> Option<String> {
       continue;
     }
     if let Meta::NameValue(name_value) = &attr.meta
-      && let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(value), .. }) = &name_value.value
+      && let Expr::Lit(ExprLit { lit: Lit::Str(value), .. }) = &name_value.value
     {
       return Some(value.value());
     }

@@ -6,7 +6,7 @@
 //! recorded processes end within two seconds. A `hold_*` test run outside a check does nothing.
 
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread;
@@ -55,7 +55,7 @@ impl HeldTest {
     let sandbox = Sandbox::new();
     let marker = sandbox.root().join("marker");
     let log = sandbox.root().join("held-test.log");
-    let log_file = fs::File::create(&log).expect("the held test's output file");
+    let log_file = File::create(&log).expect("the held test's output file");
     let mut command =
       harness::command(env::current_exe().expect("the test binary"), &sandbox.env());
     command.args(["--exact", hold_test, "--ignored", "--test-threads=1"]).env(HOLD, &marker);
@@ -187,6 +187,8 @@ fn pids() -> impl Iterator<Item = u32> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_shell_harness::Env;
+
   use super::*;
 
   /// A live process never reads as ended, and one ended process among live ones still leaves the answer false: the
@@ -194,7 +196,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn all_ended_within_waits_for_every_pid() {
-    let env: harness::Env = env::vars().collect();
+    let env: Env = env::vars().collect();
     let mut ended = sleep_process(&env);
     ended.kill().expect("kill the ended process");
     ended.wait().expect("reap the ended process");
@@ -213,7 +215,7 @@ mod tests {
   }
 
   /// A process that sleeps far past the test, so only the test's own end can stop it.
-  fn sleep_process(env: &harness::Env) -> Child {
+  fn sleep_process(env: &Env) -> Child {
     let mut command = harness::command("sleep", env);
     command.arg("60").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     harness::spawn(&mut command)

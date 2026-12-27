@@ -2,7 +2,7 @@
 //! each `takeoff` Waiting on you item of the receiving session that links the page. The tests register the packages in
 //! the server's order and drive the chat message route, the status read and the sessions list over real page files.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +19,7 @@ use charliebot_store::{Store, session_channel, waiting_item_id};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tower::ServiceExt;
 
 mod support;
@@ -78,7 +78,7 @@ fn add_session(server: &Server, session_id: &str, status: Option<Value>) {
   .expect("the metadata writes");
   // A call for an existing session replaces its status and keeps its log, as a status post does.
   let log = directory.join("data").join("chat_events.jsonl");
-  fs::OpenOptions::new().append(true).create(true).open(log).expect("the log exists");
+  OpenOptions::new().append(true).create(true).open(log).expect("the log exists");
   server.store().invalidate_cache(session_id);
 }
 
@@ -505,9 +505,9 @@ async fn a_closing_answer_sends_the_subtree_notice_and_a_partial_one_does_not() 
     post_message(&app, "s-notice", &complete, "req-n2").await.status(),
     StatusCode::ACCEPTED
   );
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(5);
   let mut noticed = false;
-  while tokio::time::Instant::now() < deadline && !noticed {
+  while Instant::now() < deadline && !noticed {
     match timeout(Duration::from_secs(1), subscription.recv()).await {
       Ok(Some(frame)) if frame.contains("web_status_subtree") => noticed = true,
       Ok(Some(_)) => {}

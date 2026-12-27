@@ -28,8 +28,9 @@ use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
 use super::poll::Poller;
+use super::query::{self, Batch, Read};
 use super::turn::GithubTurn;
-use super::{NAME, WAKE_PREFIX};
+use super::{NAME, PullRequestRef, WAKE_PREFIX};
 
 const BOT_LOGIN: &str = "synthetic-app";
 const OPERATOR_LOGIN: &str = "operator-login";
@@ -66,6 +67,9 @@ impl Gh {
       return reply;
     }
     let query = args.last().unwrap().strip_prefix("query=").unwrap();
+    if let Some(ids) = between(query, "nodes(ids: ", ")") {
+      return self.review_comments(&serde_json::from_str::<Vec<String>>(ids).unwrap());
+    }
     if let Some(id) = between(query, "node(id: \"", "\"") {
       let page = self.pages.lock().unwrap().get(id).cloned().expect("the test holds the page");
       return http("200 OK", &[], &json!({"data": {"node": page}}));
@@ -89,7 +93,14 @@ impl Gh {
         data[&alias] = json!({"pullRequest": null});
       } else {
         match self.pulls.lock().unwrap().get(&name) {
-          Some(pull) => data[&alias] = json!({"pullRequest": pull}),
+          Some(pull) => {
+            // The batch query asks for no inline comment.
+            let mut pull = pull.clone();
+            for review in pull["reviews"]["nodes"].as_array_mut().unwrap() {
+              review.as_object_mut().unwrap().remove("comments");
+            }
+            data[&alias] = json!({"pullRequest": pull});
+          }
           None => {
             errors.push(json!({"type": "NOT_FOUND", "path": [alias]}));
             data[&alias] = Value::Null;
@@ -104,6 +115,34 @@ impl Gh {
     http("200 OK", &[], &body)
   }
 
+  /// The comments of the reviews `ids`, in the reverse of the asked order so that only the ids can match them. A
+  /// review with a scripted error is null, and its error names the index of its asked id.
+  fn review_comments(&self, ids: &[String]) -> GhOutput {
+    let pulls = self.pulls.lock().unwrap();
+    let mut nodes = Vec::new();
+    let mut errors = Vec::new();
+    for (index, id) in ids.iter().enumerate().rev() {
+      if let Some(error) = self.errors.lock().unwrap().get(id) {
+        let mut error = error.clone();
+        error["path"] = json!(["nodes", index]);
+        errors.push(error);
+        nodes.push(Value::Null);
+        continue;
+      }
+      let review = pulls
+        .values()
+        .flat_map(|pull| pull["reviews"]["nodes"].as_array().unwrap())
+        .find(|review| review["id"] == id.as_str())
+        .expect("the test holds the review");
+      nodes.push(json!({"id": id, "comments": review["comments"]}));
+    }
+    let mut body = json!({"data": {"nodes": nodes}});
+    if !errors.is_empty() {
+      body["errors"] = Value::Array(errors);
+    }
+    http("200 OK", &[], &body)
+  }
+
   fn set(&self, name: &str, pull: Value) {
     self.pulls.lock().unwrap().insert(name.to_string(), pull);
   }
@@ -111,6 +150,109 @@ impl Gh {
   fn calls(&self) -> usize {
     *self.calls.lock().unwrap()
   }
+}
+
+/// One batch read of `acme/widgets` pull requests `numbers`.
+async fn read_batch(gh: &Gh, numbers: &[u64]) -> Batch {
+  let pulls: Vec<PullRequestRef> = numbers
+    .iter()
+    .map(|number| PullRequestRef::from_key(&format!("acme.widgets.{number}")).unwrap())
+    .collect();
+  let run = |args: Vec<String>| std::future::ready(Ok(gh.answer(&args)));
+  query::read(&run, &pulls).await.unwrap()
+}
+
+fn reads(batch: Batch) -> Vec<Read> {
+  match batch {
+    Batch::Reads { reads, .. } => reads,
+    Batch::RateLimited { reset } => panic!("rate limited until {reset}"),
+  }
+}
+
+/// The ids of the comments of each review of one read.
+fn comment_ids(read: &Read) -> Vec<Vec<&str>> {
+  let Read::Found(pull) = read else { panic!("the pull request was not found") };
+  let reviews = pull["reviews"]["nodes"].as_array().unwrap();
+  reviews
+    .iter()
+    .map(|review| {
+      let comments = review["comments"]["nodes"].as_array().unwrap();
+      comments.iter().map(|comment| comment["id"].as_str().unwrap()).collect()
+    })
+    .collect()
+}
+
+/// A pull request with one review for each id, each with one finding named after it.
+fn reviewed(number: u64, ids: &[&str]) -> Value {
+  let mut state = pull(number);
+  state["reviews"] = connection(
+    ids
+      .iter()
+      .map(|id| {
+        let findings = vec![finding(&format!("of_{id}"), "colleague")];
+        review(id, "colleague", "COMMENTED", "", findings)
+      })
+      .collect(),
+  );
+  state
+}
+
+#[tokio::test]
+async fn each_review_gets_its_own_comments_from_one_more_query_for_a_hundred_reviews() {
+  let gh = Gh::default();
+  gh.set("acme/widgets#1", pull(1));
+  read_batch(&gh, &[1]).await;
+  assert_eq!(gh.calls(), 1, "no review, no second query");
+
+  let mut long = reviewed(2, &["R_2"]);
+  long["reviews"]["nodes"][0]["comments"]["pageInfo"] =
+    json!({"hasNextPage": true, "endCursor": "c1"});
+  gh.set("acme/widgets#2", long);
+  gh.set("acme/widgets#3", reviewed(3, &["R_3", "R_4"]));
+  gh.pages.lock().unwrap().insert(
+    "R_2".to_string(),
+    json!({"comments": connection(vec![finding("later", "colleague")])}),
+  );
+  let found = reads(read_batch(&gh, &[2, 3]).await);
+  assert_eq!(gh.calls(), 1 + 3, "the batch, the comments and one later page");
+  assert_eq!(comment_ids(&found[0]), [["of_R_2", "later"]]);
+  assert_eq!(comment_ids(&found[1]), [["of_R_3"], ["of_R_4"]]);
+
+  let ids: Vec<String> = (0..101).map(|index| format!("R_many_{index}")).collect();
+  gh.set("acme/widgets#4", reviewed(4, &ids.iter().map(String::as_str).collect::<Vec<_>>()));
+  let before = gh.calls();
+  let found = reads(read_batch(&gh, &[4]).await);
+  assert_eq!(gh.calls() - before, 3, "the batch and two comment queries");
+  assert_eq!(comment_ids(&found[0])[100], ["of_R_many_100"]);
+}
+
+#[tokio::test]
+async fn a_review_without_its_comments_fails_its_pull_request() {
+  let gh = Gh::default();
+  gh.set("acme/widgets#1", reviewed(1, &["R_1"]));
+  gh.set("acme/widgets#2", reviewed(2, &["R_2"]));
+  gh.set("acme/widgets#3", pull(3));
+
+  gh.errors.lock().unwrap().insert("R_1".to_string(), json!({"type": "INTERNAL"}));
+  let found = reads(read_batch(&gh, &[1, 2, 3]).await);
+  assert!(matches!(found[..], [Read::Failed(_), Read::Found(_), Read::Found(_)]));
+
+  // The first reply answers the batch query, the second the comments query.
+  let batch_body = json!({"data": {"viewer": {"login": OPERATOR_LOGIN},
+    "p0": {"pullRequest": reviewed(1, &["R_1"])}, "p1": {"pullRequest": pull(3)}}});
+  let script = |second: GhOutput| {
+    let mut scripted = gh.scripted.lock().unwrap();
+    scripted.push_back(http("200 OK", &[], &batch_body));
+    scripted.push_back(second);
+  };
+  gh.errors.lock().unwrap().clear();
+  script(GhOutput { success: false, stdout: Vec::new(), stderr: "gh: no network".to_string() });
+  let found = reads(read_batch(&gh, &[1, 3]).await);
+  assert!(matches!(found[..], [Read::Failed(_), Read::Found(_)]));
+
+  let headers = ["X-RateLimit-Remaining: 0", "X-RateLimit-Reset: 4000000000"];
+  script(http("403 Forbidden", &headers, &json!({})));
+  assert!(matches!(read_batch(&gh, &[1, 3]).await, Batch::RateLimited { reset: 4_000_000_000 }));
 }
 
 fn connection(nodes: Vec<Value>) -> Value {

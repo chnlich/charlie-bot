@@ -2,11 +2,12 @@ use std::fs;
 use std::path::Path;
 
 use super::*;
+use tempfile::TempDir;
 
 /// A workspace with a clone and a worktree of it outside the workspace, a clone outside the workspace, and one in the
 /// worktree dir.
 struct Fixture {
-  dir: tempfile::TempDir,
+  dir: TempDir,
 }
 
 impl Fixture {

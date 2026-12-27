@@ -82,6 +82,7 @@ use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME, STDERR_LOG_NA
 use regex::{Captures, Regex};
 use search_paths::{find_operands_start, is_find_expression_start};
 use shell::{needs_path_resolution, parse_error, resolve_paths, shell_text, without_redirections};
+use ssh_expand::Verdict;
 use wildcard::wildcard_matches;
 use words::{WRAPPERS, is_option_or_count, names_one_session, strip_quotes};
 
@@ -236,8 +237,8 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     }
     let cwd = hook_io::required_cwd(event)?;
     let substituted = match ssh_expand::check(command, &cwd) {
-      ssh_expand::Verdict::Refuse(reason) => return Ok(Some(reason)),
-      ssh_expand::Verdict::Pass(substituted) => substituted,
+      Verdict::Refuse(reason) => return Ok(Some(reason)),
+      Verdict::Pass(substituted) => substituted,
     };
     // The remaining rules read an ssh call's remote text as written, so they also read each call with the local values
     // in place.

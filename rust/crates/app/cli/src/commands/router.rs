@@ -738,6 +738,7 @@ mod tests {
   use std::sync::{Arc, Condvar, Mutex};
   use std::time::Instant;
 
+  use charliebot_core::test_support::HeldPort;
   use tempfile::TempDir;
 
   use super::*;
@@ -1622,7 +1623,7 @@ mod tests {
     with_timeout(|| {
       let home = TestHome::new();
       // A port nothing listens on, held so a parallel test cannot take it.
-      let held = charliebot_core::test_support::HeldPort::bind();
+      let held = HeldPort::bind();
       let url = format!("http://127.0.0.1:{}/v1/systemone", held.port());
       write_rules(&home, &url, &default_classes(), DEFAULT_ROLES);
 

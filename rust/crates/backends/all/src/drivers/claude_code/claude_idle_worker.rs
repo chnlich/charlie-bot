@@ -48,7 +48,7 @@ fn transcript_state(path: &Path) -> anyhow::Result<TranscriptState> {
     if row.get("type").and_then(Value::as_str) != Some("assistant") || is_sidechain(&row) {
       continue;
     }
-    let Some(usage) = row.pointer("/message/usage") else {
+    let Some(usage) = row.pointer(event_types::MESSAGE_USAGE_POINTER) else {
       continue;
     };
     let tokens: i64 = [

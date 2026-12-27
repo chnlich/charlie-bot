@@ -9,9 +9,10 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_core::utc_datetime::UtcDateTime;
 use serde_json::json;
 use serde_yaml::Value;
 use tempfile::{Builder, TempDir};
@@ -166,7 +167,7 @@ fn an_unreadable_usage_ledger_hides_the_strip_and_the_page_still_renders() {
 fn stored_quota_readings_are_on_the_first_page_and_the_first_api_answer() {
   let (root, home, log) = new_home("stored-readings");
   write_session(&home, "sess-stored");
-  let now = charliebot_core::utc_datetime::UtcDateTime::now().to_str();
+  let now = UtcDateTime::now().to_str();
   let reading = |provider: &str| {
     json!({"provider": provider, "account": "main", "fetched_at": now, "windows": [
       {"window_minutes": 300, "utilization": 11.0, "resets_at": "2999-01-01T00:00:00Z"},
@@ -496,6 +497,7 @@ fn the_example_config_names_no_voice_backend() {
 #[ignore = "integration"]
 fn switch_opens_common_pages_at_three_sizes() {
   use charliebot_shell_harness as harness;
+  use harness::Sandbox;
   let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
   let server_bin = root.path().join("charliebot-server");
   fs::hard_link(env!("CARGO_BIN_EXE_charliebot-server"), &server_bin).unwrap();
@@ -508,7 +510,7 @@ fn switch_opens_common_pages_at_three_sizes() {
   let server =
     Server::start(root.path(), &home, &root.path().join("server.log"), &server_bin, &repo, &[]);
   let shots = root.path().join("shots");
-  let sandbox = harness::Sandbox::new();
+  let sandbox = Sandbox::new();
   let mut command = harness::command(repo.join("scripts/live-capture.sh"), &sandbox.env());
   command
     .env("CHARLIEBOT_HOME", &home)
@@ -516,7 +518,7 @@ fn switch_opens_common_pages_at_three_sizes() {
     .env("CHARLIEBOT_ACCESS_KEY", key)
     .arg(server.port().to_string())
     .arg(&shots);
-  let start = std::time::Instant::now();
+  let start = Instant::now();
   let run = harness::run(&mut command);
   eprintln!("live pages in {:?}: {}", start.elapsed(), run.describe());
   assert_eq!(run.code, 0, "{}", run.describe());

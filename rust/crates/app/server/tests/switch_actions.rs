@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::thread;
 
-use tempfile::Builder;
+use serde_json::Value;
+use tempfile::{Builder, TempDir};
 use tungstenite::Message;
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
@@ -144,7 +145,7 @@ fn config_text(port: u16, voice_port: u16) -> String {
 
 /// `ready-actions.sh` with `extra` arguments against a real server on a synthetic home. Returns the home's directory,
 /// which holds the server's log, and the actions' output.
-fn run_actions(model: Model, voice_fails: bool, extra: &[&str]) -> (tempfile::TempDir, Output) {
+fn run_actions(model: Model, voice_fails: bool, extra: &[&str]) -> (TempDir, Output) {
   let (root, mut runs) = run_switches(1, model, voice_fails, extra);
   (root, runs.remove(0).0)
 }
@@ -156,7 +157,7 @@ fn run_switches(
   model: Model,
   voice_fails: bool,
   extra: &[&str],
-) -> (tempfile::TempDir, Vec<(Output, usize)>) {
+) -> (TempDir, Vec<(Output, usize)>) {
   // The cron fire refuses a prompt file inside a checkout that is not at its origin tip, so the whole world sits in
   // the system temp dir, outside every checkout, not in the target dir inside this worktree.
   let root =
@@ -310,7 +311,7 @@ fn the_five_ready_actions_pass_on_a_real_server_with_stand_in_providers() {
     .expect("the chat line names its session");
   let metadata = fs::read_to_string(home.join("sessions").join(chat).join("metadata.json"))
     .expect("the chat session's metadata reads");
-  let metadata: serde_json::Value = serde_json::from_str(&metadata).expect("the metadata is JSON");
+  let metadata: Value = serde_json::from_str(&metadata).expect("the metadata is JSON");
   assert_eq!(metadata["has_unread"], false, "{metadata}");
   assert!(stdout.contains(TRANSCRIPT), "{stdout}");
   // The voice action left no entry in the recordings list: no session keeps a voice directory.

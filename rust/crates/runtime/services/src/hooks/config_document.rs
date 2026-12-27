@@ -4,6 +4,7 @@ use std::path::Path;
 
 use charliebot_core::config::source::CONFIG_STAR_FILENAME;
 use charliebot_core::config::{CharlieBotConfig, ConfigError};
+use serde_yaml::Value;
 
 use super::runtime_hooks::RuntimeHooks;
 
@@ -12,7 +13,7 @@ impl RuntimeHooks {
   pub fn load_config_document(
     &self,
     home: &Path,
-    document: &serde_yaml::Value,
+    document: &Value,
   ) -> Result<CharlieBotConfig, ConfigError> {
     let cfg = charliebot_core::config::load_config_document(home, document, &self.config_schema())?;
     self.check_loaded(cfg, &home.join(CONFIG_STAR_FILENAME))

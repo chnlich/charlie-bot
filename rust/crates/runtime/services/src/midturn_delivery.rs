@@ -690,6 +690,8 @@ pub fn logged_keys(run_dir: &Path) -> anyhow::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::pin::Pin;
+  use std::task::Poll;
   mod failed_write_race;
 
   /// A codec that encodes each write as one line, names it by its input id, and signals delivery and turn end from
@@ -765,26 +767,26 @@ mod tests {
 
   impl AsyncWrite for Recording {
     fn poll_write(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
       buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
+    ) -> Poll<std::io::Result<usize>> {
       self.0.lock().expect("recording mutex is not poisoned").extend_from_slice(buf);
-      std::task::Poll::Ready(Ok(buf.len()))
+      Poll::Ready(Ok(buf.len()))
     }
 
     fn poll_flush(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
   }
 
@@ -829,33 +831,30 @@ mod tests {
 
     impl AsyncWrite for FailAfterPrompt {
       fn poll_write(
-        self: std::pin::Pin<&mut Self>,
+        self: Pin<&mut Self>,
         _cx: &mut std::task::Context<'_>,
         buf: &[u8],
-      ) -> std::task::Poll<io::Result<usize>> {
+      ) -> Poll<io::Result<usize>> {
         let mut writes = self.0.lock().expect("write counter mutex is not poisoned");
         if *writes > 0 {
-          return std::task::Poll::Ready(Err(io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "closed input",
-          )));
+          return Poll::Ready(Err(io::Error::new(ErrorKind::BrokenPipe, "closed input")));
         }
         *writes += 1;
-        std::task::Poll::Ready(Ok(buf.len()))
+        Poll::Ready(Ok(buf.len()))
       }
 
       fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
+        self: Pin<&mut Self>,
         _cx: &mut std::task::Context<'_>,
-      ) -> std::task::Poll<io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+      ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
       }
 
       fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
+        self: Pin<&mut Self>,
         _cx: &mut std::task::Context<'_>,
-      ) -> std::task::Poll<io::Result<()>> {
-        std::task::Poll::Ready(Ok(()))
+      ) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
       }
     }
 

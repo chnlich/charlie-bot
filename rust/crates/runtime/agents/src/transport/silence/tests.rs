@@ -1,32 +1,32 @@
 use super::*;
 use crate::transport::kill::GroupOwner;
+use charliebot_services::backend::ServeTurn;
 use futures_util::future::BoxFuture;
-use std::fs;
+use serde_json::Value;
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
-struct TestServeTransport(Arc<std::sync::atomic::AtomicUsize>);
+struct TestServeTransport(Arc<AtomicUsize>);
 
 impl ServeTransport for TestServeTransport {
-  fn take_turn(
-    &self,
-    _command: &[String],
-  ) -> anyhow::Result<Box<dyn charliebot_services::backend::ServeTurn>> {
+  fn take_turn(&self, _command: &[String]) -> anyhow::Result<Box<dyn ServeTurn>> {
     anyhow::bail!("the silence supervisor test does not take a backend turn")
   }
 
   fn finish_active_turn(&self, _pid: u32) -> BoxFuture<'static, anyhow::Result<()>> {
     let finishes = Arc::clone(&self.0);
     Box::pin(async move {
-      finishes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+      finishes.fetch_add(1, Ordering::SeqCst);
       Ok(())
     })
   }
 
-  fn reject_event(&self, _event: &serde_json::Value) -> anyhow::Result<()> {
+  fn reject_event(&self, _event: &Value) -> anyhow::Result<()> {
     Ok(())
   }
 }
@@ -34,7 +34,7 @@ impl ServeTransport for TestServeTransport {
 fn raw_log_at(directory: &Path, modified: SystemTime) -> PathBuf {
   let raw = directory.join("agent.raw.ndjson");
   fs::write(&raw, b"{\"type\":\"assistant\"}\n").unwrap();
-  fs::File::options().write(true).open(&raw).unwrap().set_modified(modified).unwrap();
+  File::options().write(true).open(&raw).unwrap().set_modified(modified).unwrap();
   raw
 }
 
@@ -79,8 +79,8 @@ fn final_silence_confirmation_clears_an_end_when_new_bytes_arrive() {
 
   assert!(!watch.judge_now(true));
   assert!(watch.end().message().is_some());
-  fs::OpenOptions::new().append(true).open(&raw).unwrap().write_all(b"partial line").unwrap();
-  fs::File::options().write(true).open(&raw).unwrap().set_modified(now).unwrap();
+  OpenOptions::new().append(true).open(&raw).unwrap().write_all(b"partial line").unwrap();
+  File::options().write(true).open(&raw).unwrap().set_modified(now).unwrap();
   assert!(watch.confirm_end().is_none());
   assert!(watch.judge_now(true));
 }
@@ -118,7 +118,7 @@ fn a_progress_write_during_the_judgment_is_not_later_than_its_clock_reading() {
   let watch =
     SilenceWatch::new(ProgressSource::RawLog(raw.clone()), base - 2 * HOUR, TURN_SILENCE_LIMIT);
   let judged = watch.limit_message(|| {
-    fs::File::options()
+    File::options()
       .write(true)
       .open(&raw)
       .unwrap()
@@ -434,15 +434,14 @@ fn the_liveness_ends_a_silent_turn_once_and_keeps_the_first_message() {
     TURN_SILENCE_LIMIT,
   ));
   let end = watch.end();
-  let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+  let alive = Arc::new(AtomicBool::new(true));
   let probe = Arc::clone(&alive);
-  let guarded =
-    judged_alive(Some(Arc::clone(&watch)), move || probe.load(std::sync::atomic::Ordering::SeqCst));
+  let guarded = judged_alive(Some(Arc::clone(&watch)), move || probe.load(Ordering::SeqCst));
   assert!(!guarded(), "a turn silent for two hours is ended at the first judgment");
   let first = end.message().expect("the ending is set").to_string();
   assert!(!guarded(), "the ending stays set");
   assert_eq!(end.message().as_deref(), Some(first.as_str()));
-  alive.store(false, std::sync::atomic::Ordering::SeqCst);
+  alive.store(false, Ordering::SeqCst);
   assert!(!guarded(), "a process that already exited is not judged");
 }
 
@@ -464,7 +463,7 @@ fn new_raw_log_progress_clears_a_pending_silence_end() {
 
 #[tokio::test]
 async fn a_serve_turn_is_not_finished_when_the_pinned_process_identity_is_stale() {
-  let finishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let finishes = Arc::new(AtomicUsize::new(0));
   let serve = TestServeTransport(Arc::clone(&finishes));
   let identity =
     ProcessIdentity { pid: std::process::id(), pid_start: Some("stale-start-tick".to_string()) };
@@ -472,7 +471,7 @@ async fn a_serve_turn_is_not_finished_when_the_pinned_process_identity_is_stale(
   assert!(
     terminate_silent_turn(&identity, GroupOwner::Spawned, || true, Some(&serve)).await.is_err()
   );
-  assert_eq!(finishes.load(std::sync::atomic::Ordering::SeqCst), 0);
+  assert_eq!(finishes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -480,7 +479,7 @@ async fn a_completed_serve_turn_wins_a_silence_judgment() {
   let root = tempfile::tempdir().unwrap();
   let raw = raw_log_at(root.path(), SystemTime::now() - HOUR - Duration::from_secs(1));
   let watch = raw_log_watch(&raw, SystemTime::now() - 2 * HOUR);
-  let finishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let finishes = Arc::new(AtomicUsize::new(0));
   let serve = Arc::new(TestServeTransport(Arc::clone(&finishes)));
   let identity = ProcessIdentity { pid: std::process::id(), pid_start: None };
 
@@ -498,7 +497,7 @@ async fn a_completed_serve_turn_wins_a_silence_judgment() {
 
   assert_eq!(result, "finished");
   assert_eq!(silence_message, None);
-  assert_eq!(finishes.load(std::sync::atomic::Ordering::SeqCst), 0);
+  assert_eq!(finishes.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -566,8 +565,8 @@ async fn a_serve_timeout_finishes_its_turn_and_kills_only_the_private_relay_grou
   let child = Arc::new(Mutex::new(command.spawn().unwrap()));
   let pid = child.lock().unwrap().id();
   let identity = super::super::identity::pin_process_identity(pid);
-  let deadline = std::time::Instant::now() + Duration::from_secs(5);
-  while !ready.exists() && std::time::Instant::now() < deadline {
+  let deadline = Instant::now() + Duration::from_secs(5);
+  while !ready.exists() && Instant::now() < deadline {
     std::thread::sleep(Duration::from_millis(5));
   }
   assert!(ready.exists(), "the relay installed its SIGTERM handler");
@@ -576,7 +575,7 @@ async fn a_serve_timeout_finishes_its_turn_and_kills_only_the_private_relay_grou
   let raw = raw_log_at(root.path(), now - 2 * HOUR);
   let watch = Arc::new(SilenceWatch::new(ProgressSource::RawLog(raw), now - 2 * HOUR, HOUR));
   assert!(!watch.judge_now(true));
-  let finishes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let finishes = Arc::new(AtomicUsize::new(0));
   let serve: Arc<dyn ServeTransport> = Arc::new(TestServeTransport(Arc::clone(&finishes)));
   let child_for_wait = Arc::clone(&child);
   let run = async move {
@@ -602,7 +601,7 @@ async fn a_serve_timeout_finishes_its_turn_and_kills_only_the_private_relay_grou
 
   assert!(message.unwrap().contains("silence limit"));
   assert_eq!(status.signal(), Some(libc::SIGKILL));
-  assert_eq!(finishes.load(std::sync::atomic::Ordering::SeqCst), 1);
+  assert_eq!(finishes.load(Ordering::SeqCst), 1);
 }
 
 #[test]

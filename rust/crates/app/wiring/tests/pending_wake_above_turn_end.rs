@@ -11,7 +11,10 @@ use charliebot_services::child_env::Env;
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::{CreateTask, RunOutcome, RunOutcomeKind, TaskCaller};
-use charliebot_tasks::master_state::{MasterResumeRecord, MasterResumeRequest, TaskRunBinding};
+use charliebot_tasks::completion::TaskCompletion;
+use charliebot_tasks::master_state::{
+  MasterResumeRecord, MasterResumeRequest, TaskFinishCallback, TaskRunBinding,
+};
 use charliebot_tasks::test_support::task_runtime_over;
 use charliebot_triggers::triggers::TriggerManager;
 use futures_util::future::BoxFuture;
@@ -100,7 +103,7 @@ async fn a_parent_wakes_after_its_stopped_childs_turn_has_ended() {
 
   let dispatch = Arc::clone(&tasks.dispatch);
   let (child_id, parent_id) = (child.id.clone(), parent.id.clone());
-  let finish: charliebot_tasks::master_state::TaskFinishCallback =
+  let finish: TaskFinishCallback =
     Arc::new(move |_, _, _, _, _| -> BoxFuture<'static, anyhow::Result<bool>> {
       let dispatch = Arc::clone(&dispatch);
       let (child_id, parent_id) = (child_id.clone(), parent_id.clone());
@@ -117,7 +120,7 @@ async fn a_parent_wakes_after_its_stopped_childs_turn_has_ended() {
   let option = cfg.get_backend_option("fable").unwrap().clone();
   let callbacks = tasks.queue.session_callbacks(
     Arc::clone(&features),
-    charliebot_tasks::completion::TaskCompletion::with_dispatcher(Arc::clone(&features)).0,
+    TaskCompletion::with_dispatcher(Arc::clone(&features)).0,
     Arc::new(|_| Ok((false, String::new()))),
   );
   let receiver = tasks

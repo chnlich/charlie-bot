@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::process::Command;
 
 use super::stub::start_stub;
 use super::support::{CHECKOUT, Sandbox, run};
@@ -31,7 +32,7 @@ fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str])
 
 /// Run the CLI with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the check. The checks read
 /// their prompts from the checkout, so `CHARLIEBOT_REPO_ROOT` names it.
-fn web(sandbox: &Sandbox, args: &[&str]) -> std::process::Command {
+fn web(sandbox: &Sandbox, args: &[&str]) -> Command {
   let mut command = sandbox.charliebot(args);
   command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
   command

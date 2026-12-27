@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::stub::start_stub;
-use super::support::{CHECKOUT, Sandbox, run};
+use super::support::{CHECKOUT, Finished, Sandbox, run};
 
 const TRIGGER: &str = "where are we?";
 
@@ -27,7 +27,7 @@ fn sandbox_with_manager_page(session: &str) -> Sandbox {
   sandbox
 }
 
-fn check(sandbox: &Sandbox, session: &str) -> super::support::Finished {
+fn check(sandbox: &Sandbox, session: &str) -> Finished {
   let page = sandbox.home().join("page.html");
   run(
     sandbox

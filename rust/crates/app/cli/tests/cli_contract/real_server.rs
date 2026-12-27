@@ -15,6 +15,7 @@ use axum::extract::Request;
 use axum::http::Uri;
 use axum::middleware::{self, Next};
 use charliebot_session_api::Handles;
+use tokio::runtime::Builder;
 
 /// The requests one server routed: every request, and those that read a session's events.
 #[derive(Default)]
@@ -66,8 +67,7 @@ fn serve(handles: &Arc<Handles>, drop_from_filter: bool, limit_cap: Option<u64>)
   let port = listener.local_addr().expect("the bound address").port();
   listener.set_nonblocking(true).expect("the listener is non-blocking");
   thread::spawn(move || {
-    let runtime =
-      tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime starts");
+    let runtime = Builder::new_multi_thread().enable_all().build().expect("a runtime starts");
     runtime.block_on(async move {
       let listener = tokio::net::TcpListener::from_std(listener).expect("the listener registers");
       axum::serve(listener, app).await.expect("the server runs");

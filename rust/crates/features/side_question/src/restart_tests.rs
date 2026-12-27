@@ -1,6 +1,6 @@
 //! The route after a restart: the queue's record is empty, so the Claude backend's transcripts prove the last request.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
@@ -48,7 +48,7 @@ impl Home {
     fs::create_dir_all(claude.parent().unwrap()).unwrap();
     let result = json!({"type": "result", "result": "answer", "usage": {"output_tokens": 1}});
     fs::write(&claude, format!("#!/bin/sh\ncat >/dev/null\necho '{result}'\n")).unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&claude, Permissions::from_mode(0o755)).unwrap();
 
     let logins: String = ["a", "b"]
       .map(|login| {

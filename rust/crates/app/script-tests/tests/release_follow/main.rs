@@ -1,6 +1,8 @@
 //! The release follower (scripts/release-follow.sh), for real, against stub release and switch scripts, a stub gh and
 //! stub server answers.
 
+#[path = "../common/backup.rs"]
+mod backup;
 mod embedded;
 #[path = "../common/world.rs"]
 #[allow(dead_code)] // The follower needs the git helpers, not the hash.
@@ -14,6 +16,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use backup::FakeBackup;
 use nix::errno::Errno;
 use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 use world::{World, until};
@@ -1102,4 +1105,25 @@ fn a_persistent_release_failure_exits_5_and_a_permanent_refusal_exits_3() {
     let (code, last, _) = stops(&[("release_rc", "2"), ("release_said", refusal)], &[]);
     assert_eq!(code, 3, "{refusal}: {last}");
   }
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_live_backup_holds_the_switch_and_not_the_install() {
+  let mut world = World::new();
+  let home = PathBuf::from(&world.env["CHARLIEBOT_HOME"]);
+  // Another home's backup stays alive for the whole test and holds nothing.
+  let _other = FakeBackup::start(&world.sandbox.dir("other-home"));
+  let backup = FakeBackup::start(&home);
+  world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  follower.says("the backup of this home is running");
+  let newer = world.land_green("fix(x): two", "rust/b.rs");
+  until("the newer install", || world.calls("release").contains(&newer));
+  assert!(world.switches().is_empty());
+  drop(backup);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches(), [format!("rust {newer}")]);
 }

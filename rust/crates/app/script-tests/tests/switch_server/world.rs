@@ -233,6 +233,7 @@ impl World {
     copy_repo_file("scripts/switch/finish.sh", &scripts.join("switch/finish.sh"));
     copy_repo_file("scripts/switch/holder.sh", &scripts.join("switch/holder.sh"));
     copy_repo_file("scripts/switch/talk-open.sh", &scripts.join("switch/talk-open.sh"));
+    copy_repo_file("scripts/switch/backup-alive.sh", &scripts.join("switch/backup-alive.sh"));
     copy_repo_file(
       "scripts/switch/missing-settings.sh",
       &scripts.join("switch/missing-settings.sh"),

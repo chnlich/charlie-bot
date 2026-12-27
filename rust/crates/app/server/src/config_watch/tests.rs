@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_core::config::{CREDENTIALS_FILENAME, gate};
 use charliebot_core::event_types;
+use charliebot_core::home::cron_handlers_seen_path;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_cron::default_manager_session_id;
 use charliebot_services::FeatureContext;
@@ -15,7 +16,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Map;
 
 use super::*;
-use crate::startup_listener_tests::wired_over;
+use crate::startup_listener_tests::{CONFIG, features_over, start_ready, wired_over};
 
 /// The DMs of every test, each with the home that sent it.
 static DMS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
@@ -276,4 +277,63 @@ async fn a_minute_check_reads_an_edit_that_preserved_the_stamp() {
   assert_eq!(stamp(&path).unwrap().0, home.watcher.seen.0.unwrap());
   assert!(home.look(60).is_empty());
   assert!(home.watcher.taken.as_ref().unwrap().contains("Corrected"));
+}
+
+/// Leave the home as a lost task file does: an earlier start recorded `run_log_compaction`, and no cron file names it.
+/// The one cron task is bound to the Manager session, which is where the start posts its report.
+fn lose_the_must_scheduled_task(home: &Path) {
+  let record = cron_handlers_seen_path(home);
+  fs::create_dir_all(record.parent().unwrap()).unwrap();
+  fs::write(record, r#"["run_log_compaction"]"#).unwrap();
+  let prompt = home.join("yearly-prompt.md");
+  fs::write(&prompt, "Synthetic prompt\n").unwrap();
+  let cron = home.join("config.d/cron.d");
+  fs::create_dir_all(&cron).unwrap();
+  let task = format!(
+    "cron: 0 0 1 1 *\nprompt_file: {}\nsession_id: {}\n",
+    prompt.display(),
+    default_manager_session_id()
+  );
+  fs::write(cron.join("yearly.yaml"), task).unwrap();
+}
+
+/// Run the checks of a start over `features`, start its lifespan, and wait for the report of the lost task.
+async fn start_and_await_the_report(features: &Arc<FeatureContext>) {
+  let cfg = features.config.get().unwrap();
+  let checkout = crate::startup_listener_tests::checkout_root();
+  checks_at_start(&features.hooks, &checkout, &cfg).unwrap();
+  let mut lifespan = start_ready(Arc::clone(features)).await;
+  let reported = || {
+    let facts = features.store.load_all_facts(&default_manager_session_id()).unwrap_or_default();
+    facts.iter().any(|event| {
+      let content = event.get("content").and_then(|content| content.as_str()).unwrap_or_default();
+      content.contains("`run_log_compaction`")
+    })
+  };
+  tokio::time::timeout(Duration::from_secs(30), async {
+    while !reported() {
+      tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+  })
+  .await
+  .expect("the start posts the report");
+  let budget = charliebot_services::lifespan::STOP_BUDGET;
+  assert!(lifespan.shutdown(tokio::time::Instant::now() + budget).await.error.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_cron_task_file_is_reported_and_stops_neither_a_start_nor_an_edit() {
+  let _page_state = crate::composition::PAGE_STATE.read().await;
+  let mut home = Home::start(&star("", "")).await;
+  lose_the_must_scheduled_task(home.dir.path());
+  start_and_await_the_report(&home.features).await;
+  home.write(&star("", "").replace("claude-fable-5-1", "claude-edited"));
+  assert_eq!(home.look(11), []);
+  assert_eq!(home.model(), "claude-edited");
+
+  let yaml = tempfile::tempdir().unwrap();
+  fs::write(yaml.path().join("config.yaml"), CONFIG).unwrap();
+  fs::write(yaml.path().join(CREDENTIALS_FILENAME), "").unwrap();
+  lose_the_must_scheduled_task(yaml.path());
+  start_and_await_the_report(&features_over(yaml.path())).await;
 }

@@ -286,21 +286,26 @@ fn the_live_option_form_passes_check_config_on_this_release() {
 #[test]
 #[ignore = "integration"]
 fn check_config_refuses_a_home_that_lost_its_run_log_compaction_task() {
-  let temporary = tempfile::tempdir().unwrap();
-  let home = temporary.path().join("home");
-  fs::create_dir_all(&home).unwrap();
-  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
-  fs::write(home.join("credentials.yaml"), "").unwrap();
-  fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
-  // An earlier start named the handler, so the instance had its task and no cron file names it now.
-  let record = charliebot_core::home::cron_handlers_seen_path(&home);
-  fs::create_dir_all(record.parent().unwrap()).unwrap();
-  fs::write(&record, serde_json::to_string(&["run_log_compaction"]).unwrap()).unwrap();
+  // JSON is both YAML and Starlark, so one text serves both files.
+  let config = r#"{"backends": {"options": [{"id": "claude-synthetic", "label": "Synthetic", "type": "cc-claude",
+    "model": "claude-fable-5-1"}], "calls": {"new_session": "claude-synthetic"}}}"#;
+  for file in ["config.yaml", "config.star"] {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+    fs::write(home.join("credentials.yaml"), "").unwrap();
+    fs::write(home.join(file), config).unwrap();
+    // An earlier start named the handler, so the instance had its task and no cron file names it now.
+    let record = charliebot_core::home::cron_handlers_seen_path(&home);
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, serde_json::to_string(&["run_log_compaction"]).unwrap()).unwrap();
 
-  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
-  assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  assert!(stderr.contains("`run_log_compaction`"), "the refusal names the handler: {stderr}");
+    let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{file}: {stderr}");
+    assert!(stderr.contains("`run_log_compaction`"), "the refusal names the handler: {stderr}");
+  }
 }
 
 #[test]

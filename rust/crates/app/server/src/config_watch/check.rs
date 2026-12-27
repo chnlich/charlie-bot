@@ -34,31 +34,30 @@ fn startup_checks(
   Ok(())
 }
 
-/// The checks of the configuration that a start loaded. A `config.yaml` home is asked for the credentials of its
-/// startup checks; a `config.star` home for the cron check, while its credentials do not stop the start.
+/// The checks of the configuration that a start loaded. A `config.yaml` home is also asked for the credentials of its
+/// startup checks; the credentials of a `config.star` home do not stop the start. The must-schedule check reads the cron
+/// directory, so it does not stop a start: the started scheduler reports what it finds.
 pub fn checks_at_start(
   registry: &RuntimeHooks,
   repo_root: &Path,
   cfg: &CharlieBotConfig,
 ) -> Result<(), String> {
   startup_checks(registry, repo_root, cfg)?;
-  let path = cfg.config_file();
-  if is_star(&path) {
-    return charliebot_cron::must_schedule::check(registry, cfg)
-      .map_err(|message| name_config_file(message, &path));
-  }
-  for (_, check) in registry.credential_checks() {
-    check(registry, cfg)?;
+  if !is_star(&cfg.config_file()) {
+    for (_, check) in registry.credential_checks() {
+      check(registry, cfg)?;
+    }
   }
   Ok(())
 }
 
-/// What `--check-config` asks beyond a start. A `config.yaml` home gets the cron check, which the start of a
-/// `config.star` home already ran. The credentials and programs that a `config.star` names must exist.
+/// What `--check-config` asks beyond a start: the must-schedule check of the cron directory, and for a `config.star`
+/// home that the credentials and programs it names exist.
 pub fn preflight_checks(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
+  charliebot_cron::must_schedule::check(registry, cfg)?;
   let path = cfg.config_file();
   if !is_star(&path) {
-    return charliebot_cron::must_schedule::check(registry, cfg);
+    return Ok(());
   }
   let document = read_config_document(&path).map_err(|error| error.to_string())?;
   let lacking = missing(&cfg.charliebot_home, &document, std::env::var_os("PATH").as_deref());
@@ -76,8 +75,9 @@ pub fn mask_for_star_home(message: String) -> String {
   }
 }
 
-/// The complete check of `document`, a `config.star` value of `home` that is not in use: everything
-/// `--check-config` runs but the credentials and programs of [`missing`]. It changes nothing in the process.
+/// The check of `document`, a `config.star` value of `home` that is not in use: everything `--check-config` runs but
+/// the must-schedule check, which is about the cron directory, and the credentials and programs of [`missing`]. It
+/// changes nothing in the process.
 pub fn check_document(
   registry: &RuntimeHooks,
   repo_root: &Path,
@@ -86,9 +86,7 @@ pub fn check_document(
 ) -> Result<(), String> {
   let cfg = registry.load_config_document(home, document).map_err(|error| error.to_string())?;
   let star = home.join(CONFIG_STAR_FILENAME);
-  startup_checks(registry, repo_root, &cfg)
-    .and_then(|()| charliebot_cron::must_schedule::check(registry, &cfg))
-    .map_err(|message| name_config_file(message, &star))
+  startup_checks(registry, repo_root, &cfg).map_err(|message| name_config_file(message, &star))
 }
 
 /// One line per credential that `document` names and `<home>/credentials.yaml` lacks, and per program that it names

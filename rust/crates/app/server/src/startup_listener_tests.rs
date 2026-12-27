@@ -24,7 +24,7 @@ use charliebot_store::{CreateTask, TaskCaller};
 use serde_json::{Map, Value, json};
 
 /// A synthetic config with the agent cgroup limits and the disk floor at zero, and the local-work guard off.
-const CONFIG: &str = "server:
+pub(crate) const CONFIG: &str = "server:
   session_memory_max_mb: 0
   session_swap_max_mb: 0
   session_tasks_max: 0
@@ -160,7 +160,7 @@ async fn seed_listener_files(features: &FeatureContext) {
 }
 
 /// Start the server's lifespan over `features` and return it ready. A startup that stops or fails fails the test.
-async fn start_ready(features: Arc<FeatureContext>) -> Lifespan {
+pub(crate) async fn start_ready(features: Arc<FeatureContext>) -> Lifespan {
   match Lifespan::start(features, &mut StartupClock::new(Instant::now()))
     .await
     .expect("the lifespan starts")

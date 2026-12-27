@@ -10,6 +10,8 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_agents::provider_refusal::classify_failure;
+use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config;
 use charliebot_core::config::ServerConfig;
@@ -18,6 +20,7 @@ use charliebot_core::proc_identity::{PID_START_FIELD, is_same_process};
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr;
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_services::backend::MemberFailure;
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
@@ -34,6 +37,9 @@ use super::scan::{self, ReattachState};
 
 /// How long the outcome read waits for a manager turn's finish callback to persist its fact.
 const MANAGER_TURN_OUTCOME_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the refusal read waits for the record write that follows a run's finish fact.
+const FINISHED_RECORD_WAIT: Duration = Duration::from_secs(10);
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let Some((mode, rest)) = args.split_first() else {
@@ -173,29 +179,81 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
   Ok(RunFacts { metadata, outcome })
 }
 
-/// `own-failure HOME SESSION RUN`: `quota SUCCESSOR` when the run ended failed on its own quota end and its session
-/// continued in the run the server started for it. The line is empty otherwise.
+/// `own-failure HOME SESSION RUN`: `KIND SUCCESSOR` when the run ended failed on its provider's own refusal and the
+/// switch has nothing left to carry on for it. The line is empty otherwise.
 ///
 /// The readback and check A of the switch both apply this rule to a run that ended during the switch. It reads only the
-/// run's recorded facts. The outcome must be `failed`. The quota end is the run's last rate-limit record, when that
-/// record is a rejection. The successor is the one run of the session that names the run as its retry and has started.
-/// A run with no successor, or with no rejection of its own, is empty, and the switch counts it as died. A run with no
-/// record of its own has no recorded failure either, so it is empty too.
+/// run's recorded facts. The outcome must be `failed`. [`refusal_kind`] names the refusal. The successor is the one run
+/// of the session that names the run as its retry and has started. A conditions check is never retried, since its end
+/// completes its task, so its successor is `none`. Any other run with no successor, and any run with no refusal, is
+/// empty, and the switch counts it as died. A run with no record of its own has no recorded failure either, so it is
+/// empty too.
 fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
-  let recorded = run_recorded(&session, &run_id);
-  let failed_run = recorded && run_outcome(&session, &run_id)? == RunOutcomeKind::Failed.as_str();
-  let successor = if failed_run && quota_rejected(&session, &run_id)? {
-    successor_run(&session, &run_id)?
-  } else {
-    None
-  };
-  match successor {
-    Some((successor, _)) => println!("quota {successor}"),
+  let failed_run = run_recorded(&session, &run_id)
+    && run_outcome(&session, &run_id)? == RunOutcomeKind::Failed.as_str();
+  let accounted = if failed_run { accounted_failure(&session, &run_id)? } else { None };
+  match accounted {
+    Some((kind, successor)) => println!("{kind} {successor}"),
     None => println!(),
   }
   Ok(())
+}
+
+/// The kind and successor that `own-failure` prints for a failed run, or `None` when its rule does not account for the
+/// run.
+fn accounted_failure(
+  session: &Path,
+  run_id: &str,
+) -> Result<Option<(&'static str, String)>, CliExit> {
+  let record = finished_record(session, run_id)?;
+  let Some(kind) = refusal_kind(session, run_id, &record)? else {
+    return Ok(None);
+  };
+  if record.get("kind").and_then(Value::as_str) == Some(RunKind::ConditionsCheck.as_str()) {
+    return Ok(Some((kind, "none".to_string())));
+  }
+  Ok(successor_run(session, run_id)?.map(|(successor, _)| (kind, successor)))
+}
+
+/// The refusal that ended a failed run: the class that the server's classifier gives the run record's `error`, else
+/// `quota` for a rejecting rate-limit record. A temporary failure's text states no refusal, since the switch's stop can
+/// cause it.
+fn refusal_kind(
+  session: &Path,
+  run_id: &str,
+  record: &Value,
+) -> Result<Option<&'static str>, CliExit> {
+  let error = record.get("error").and_then(Value::as_str);
+  let stated = error.filter(|text| !is_temporary_unavailable_error(text)).and_then(|text| {
+    match classify_failure(text, None) {
+      MemberFailure::Quota => Some("quota"),
+      MemberFailure::AccessRefused => Some(event_types::QUOTA_REASON_ACCESS_REFUSED),
+      MemberFailure::PolicyRefused => Some("policy_refused"),
+      MemberFailure::TokenShort | MemberFailure::Other => None,
+    }
+  });
+  Ok(match stated {
+    Some(kind) => Some(kind),
+    None => quota_rejected(session, run_id)?.then_some("quota"),
+  })
+}
+
+/// The record of a run whose finish fact is written. The server writes the record's `ended_at` and `error` after it
+/// appends the fact, so a record with no `ended_at` is read again, up to `FINISHED_RECORD_WAIT`.
+fn finished_record(session: &Path, run_id: &str) -> Result<Value, CliExit> {
+  let path = layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME);
+  let deadline = Instant::now() + FINISHED_RECORD_WAIT;
+  loop {
+    let record =
+      read_run_metadata(&path).map_err(|error| failed(metadata_read_failure(&path, error)))?;
+    let ended = record.get(ENDED_AT_FIELD).is_some_and(|ended| !ended.is_null());
+    if ended || Instant::now() >= deadline {
+      return Ok(record);
+    }
+    thread::sleep(Duration::from_millis(100));
+  }
 }
 
 /// `ended-before-stop HOME SESSION RUN LOG`: `ended` when the run's end was recorded before the last

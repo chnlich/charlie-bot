@@ -41,6 +41,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/outside-round.sh"
 source "$script_dir/kit-skills.sh"
 source "$script_dir/github-repo.sh"
+source "$script_dir/github-read.sh"
 source "$script_dir/fresh-claims.sh"
 
 usage() {
@@ -123,7 +124,7 @@ set_push_url "$gh_hostname" "$gh_repository_path"
 # missing object. GitHub keeps the head at refs/pull/<number>/head; gh gives the number for a number or a URL. The head
 # goes into refs/improve/pr-heads/, which no other reader moves.
 repository=$(round_repository pr-merge "$evidence_dir") || exit 2
-pr_number=$(gh pr view "$pr" --repo "$repository" --json number --jq .number) \
+pr_number=$(pull_read "$pr" "$repository" .number) \
   || refuse "cannot read the number of PR $pr from GitHub"
 fetch_error=$(git fetch --quiet --no-tags --no-write-fetch-head origin \
   "+refs/pull/$pr_number/head:refs/improve/pr-heads/$pr_number" 2>&1) \

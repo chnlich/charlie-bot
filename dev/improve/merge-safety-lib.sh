@@ -4,8 +4,8 @@
 # Sourced: the file defines the functions below and runs nothing when sourced. A test calls merge_safety_init once,
 # before its first case.
 #
-# The stub gh answers pr-merge's reads from the state files a case writes. Its files endpoint applies the call's own
-# --jq filter to GH_STATE/files.json, so the real filter of the changed paths runs. The stub charliebot answers the
+# The stub gh refuses GraphQL reads and answers pr-merge's REST reads from the state files a case writes. It applies
+# each call's own --jq filter, so the real filters run. The stub charliebot answers the
 # landing queue with the turn when TURN_FILE exists. The holder job starts in place (MERGE_TURN_JOB_LAUNCHER,
 # merge-turn.sh).
 
@@ -61,24 +61,31 @@ merge_safety_init() {
   cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
+if [[ $1 == pr && ( $2 == view || $2 == list ) ]]; then
+  printf 'GraphQL: API rate limit already exceeded\n' >&2
+  exit 1
+fi
 head=$(<"$GH_STATE/head")
 state=$(<"$GH_STATE/state")
+mcommit=
+[[ ! -e $GH_STATE/mcommit ]] || mcommit=$(<"$GH_STATE/mcommit")
+body='No screenshot is named.'
+filter=${!#}
+# rest_pull: the REST pull request. An open one carries a test merge commit, as GitHub's does.
+rest_pull() {
+  jq -n --arg state "$state" --arg head "$head" --arg mcommit "$mcommit" --arg body "$body" '{
+    number: 5, state: (if $state == "OPEN" then "open" else "closed" end),
+    merged_at: (if $state == "MERGED" then "2026-01-01T00:00:00Z" else null end),
+    merge_commit_sha: (if $state == "MERGED" then $mcommit else "0000000000000000000000000000000000000000" end),
+    draft: false, title: "topic", body: $body, head: {sha: $head, ref: "improve/test/topic"}}'
+}
 case "$*" in
-  *'/files'*)
-    filter=
-    previous=
-    for argument in "$@"; do
-      if [[ $previous == --jq ]]; then filter=$argument; fi
-      previous=$argument
-    done
-    jq --raw-output "$filter" "$GH_STATE/files.json"
+  *'/pulls/5/files'*) jq --raw-output "$filter" "$GH_STATE/files.json" ;;
+  *'/pulls/5 --jq '*) rest_pull | jq --raw-output "$filter" ;;
+  *'/issues/5/comments'*)
+    jq -n --arg head "$head" '[{body: "Review verdict on \($head)\n\nCode review: no issues found."}]' \
+      | jq --raw-output "$filter"
     ;;
-  *'--json isDraft'*) printf 'false\n' ;;
-  *'--json headRefOid --jq'*) printf '%s\n' "$head" ;;
-  *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$head" ;;
-  *'--json body'*) printf 'No screenshot is named.\n' ;;
-  *'--json number --jq'*) printf '5\n' ;;
-  *'--json headRefName'*) printf 'improve/test/topic\n' ;;
   *'pr merge'*)
     case "$*" in
       *"--match-head-commit $head"*) ;;
@@ -86,10 +93,6 @@ case "$*" in
     esac
     printf '%s\n' MERGED >"$GH_STATE/state"
     printf '%s\n' "$MERGE_SHA" >"$GH_STATE/mcommit"
-    ;;
-  *'--json state --jq .state'*) printf '%s\n' "$state" ;;
-  *'--json number,state,headRefOid,mergeCommit'*)
-    printf '5\t%s\t%s\t%s\n' "$state" "$head" "$(<"$GH_STATE/mcommit")"
     ;;
   # pr-merge writes the screenshots status on the head before it merges; the case reads the list.
   *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;

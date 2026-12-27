@@ -54,7 +54,7 @@
 # holder job that keeps the landing-queue entry (merge-turn.sh).
 #
 # pr-edit does not call gh pr edit: on gh 2.45 that fails on the Projects
-# (classic) lookup. It reads the PR's URL with gh pr view, then sends the
+# (classic) lookup. It reads the PR's URL (github-read.sh), then sends the
 # checked title and body with gh api -X PATCH on the REST pull endpoint.
 #
 # pr-create runs the screenshot gate before the review (dev/improve/web-evidence.sh). A change that alters no web page
@@ -126,6 +126,7 @@ source "$repo_root/dev/improve/live-sessions.sh"
 source "$repo_root/dev/improve/claim-check.sh"
 source "$repo_root/dev/improve/kit-skills.sh"
 source "$repo_root/dev/improve/github-repo.sh"
+source "$repo_root/dev/improve/github-read.sh"
 source "$repo_root/dev/improve/round-merge.sh"
 source "$repo_root/dev/improve/merge-turn.sh"
 source "$repo_root/dev/improve/main-movement.sh"
@@ -231,7 +232,7 @@ without_round_dirs() {
   done
 }
 
-# refuse_without_pr <verb>: exit 2 with the usage block, because the call names no pull request. gh pr view with --repo
+# refuse_without_pr <verb>: exit 2 with the usage block, because the call names no pull request. gh with --repo
 # cannot infer a pull request from the current branch, so a call without its number would fail inside gh. Nothing is
 # sent.
 refuse_without_pr() {
@@ -257,7 +258,7 @@ take_pr_selector() {
 # nothing. The refusal names the given head and the pull request's head.
 check_verdict_head() {
   local head=$1 selector=$2 repo=$3 pr_head
-  pr_head=$(gh pr view "$selector" --repo "$repo" --json headRefOid --jq .headRefOid) || {
+  pr_head=$(pull_read "$selector" "$repo" .head.sha) || {
     printf 'Cannot read the head of PR %s; nothing was sent.\n' "$selector" >&2
     exit 2
   }
@@ -555,12 +556,12 @@ case "$subcommand" in
     [[ -n "$pr_selector" ]] || refuse_without_pr pr-edit
     [[ -z "$title" ]] || check_string title "$title"
     [[ -z "$body_file" ]] || { require_readable "$body_file" body; check_text body "$body_file"; }
-    # gh pr view resolves the PR from the selector and --repo that gh pr edit took. Its URL carries the owner, repo and
+    # pull_read resolves the PR from the selector and --repo that gh pr edit took. Its URL carries the owner, repo and
     # number for the REST call.
     [[ -n "$pr_repo" ]] || pr_repo=$(round_repository "$subcommand" "$facts_dir") || exit 2
-    pr_url=$(gh pr view "$pr_selector" --repo "$pr_repo" --json url --jq .url)
+    pr_url=$(pull_read "$pr_selector" "$pr_repo" .html_url)
     [[ "$pr_url" =~ ^https://[^/]+/([^/]+)/([^/]+)/pull/([0-9]+)$ ]] || {
-      printf 'Cannot read the owner, repo and number from the PR URL gh printed: %s\n' "$pr_url" >&2
+      printf 'Cannot read the owner, repo and number from the PR URL GitHub returned: %s\n' "$pr_url" >&2
       exit 2
     }
     patch_args=(api -X PATCH "repos/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/pulls/${BASH_REMATCH[3]}")
@@ -650,7 +651,7 @@ case "$subcommand" in
     repo_args=(--repo "$pr_repo")
     # A draft waits for its measurements, so this check stays ahead of every read and merge of the pull request, and
     # ahead of the queue wait: a draft is refused before its call takes a turn.
-    draft_state=$(gh pr view "$pr_selector" "${repo_args[@]}" --json isDraft --jq .isDraft) || {
+    draft_state=$(pull_read "$pr_selector" "$pr_repo" .draft) || {
       printf 'Cannot read the draft state of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -671,12 +672,12 @@ case "$subcommand" in
     # diff in one request, and GitHub answers HTTP 422 ("The diff is taking too long to generate") for a large one. A
     # renamed file names its old path too, so a main commit that changes the old path is a change to a file the pull
     # request changes.
-    # gh api takes the host of a HOST/OWNER/REPO name; an OWNER/REPO name uses gh's default host, as gh pr view does.
-    merge_head=$(gh pr view "$pr_selector" "${repo_args[@]}" --json headRefOid --jq .headRefOid) || {
+    # gh api takes the host of a HOST/OWNER/REPO name; an OWNER/REPO name uses gh's default host.
+    merge_head=$(pull_read "$pr_selector" "$pr_repo" .head.sha) || {
       printf 'Cannot read the head of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
-    pr_number=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number --jq .number) || {
+    pr_number=$(pull_read "$pr_selector" "$pr_repo" .number) || {
       printf 'Cannot read the number of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -701,9 +702,7 @@ case "$subcommand" in
     fi
     # The merge head carries a clean verdict: the newest verdict comment names the head sha and reports no issues.
     # A verdict on an older head, or one that reports findings, refuses the merge.
-    gh pr view "$pr_selector" "${repo_args[@]}" --json comments \
-      --jq '[.comments[] | select(.body | startswith("Review verdict on "))] | last | .body // ""' \
-      > "$tmp_dir/verdict" || {
+    pull_comment_starting "$pr_selector" "$pr_repo" "Review verdict on " > "$tmp_dir/verdict" || {
       printf 'Cannot read the comments of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -725,7 +724,7 @@ case "$subcommand" in
     fi
     # The body is read once: the citation check and the View lines below both use this copy, which is the
     # text the squash commit carries.
-    gh pr view "$pr_selector" "${repo_args[@]}" --json body --jq .body > "$tmp_dir/pr-body" || {
+    pull_read "$pr_selector" "$pr_repo" '.body // ""' > "$tmp_dir/pr-body" || {
       printf 'Cannot read the body of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -733,7 +732,7 @@ case "$subcommand" in
       printf 'PR %s does not pass the citation check; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
-    pr_head=$(gh pr view "$pr_selector" "${repo_args[@]}" --json headRefName --jq .headRefName) || {
+    pr_head=$(pull_read "$pr_selector" "$pr_repo" .head.ref) || {
       printf 'Cannot read the head branch of PR %s; nothing was merged.\n' "$pr_selector" >&2
       exit 2
     }
@@ -813,7 +812,7 @@ case "$subcommand" in
     }
     merge_args=(pr merge --squash "$pr_selector" --match-head-commit "$merge_head" "${repo_args[@]}")
     if [[ -n "$web_change" ]]; then
-      pr_title=$(gh pr view "$pr_selector" "${repo_args[@]}" --json title --jq .title) || {
+      pr_title=$(pull_read "$pr_selector" "$pr_repo" .title) || {
         printf 'Cannot read the title of PR %s; nothing was merged.\n' "$pr_selector" >&2
         exit 2
       }
@@ -845,7 +844,7 @@ case "$subcommand" in
           exit 2
         }
       done
-      pr_number=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number --jq .number) || {
+      pr_number=$(pull_read "$pr_selector" "$pr_repo" .number) || {
         printf 'Cannot read the number of PR %s; nothing was merged.\n' "$pr_selector" >&2
         exit 2
       }
@@ -928,8 +927,7 @@ case "$subcommand" in
     gh "${merge_args[@]}" >&2 || merge_status=$?
     # The readback is GitHub's state of the pull request after the merge. The merge counts only when GitHub shows it
     # merged at the head the verdict reviewed. A failure after the merge was sent exits 4: nothing is retried.
-    readback=$(gh pr view "$pr_selector" "${repo_args[@]}" --json number,state,headRefOid,mergeCommit \
-      --jq '[.number, .state, .headRefOid, (.mergeCommit.oid // "")] | @tsv') || {
+    readback=$(merge_turn_readback "$pr_selector" "$pr_repo") || {
       printf 'PR %s: the merge was sent, but its readback failed; the merge is not confirmed.\n' "$pr_selector" >&2
       exit 4
     }

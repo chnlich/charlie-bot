@@ -5973,6 +5973,10 @@ fn two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home() {
       &harness::repo_root().join("dev/improve/github-repo.sh"),
       &launch.join("github-repo.sh"),
     );
+    harness::copy_file(
+      &harness::repo_root().join("dev/improve/github-read.sh"),
+      &launch.join("github-read.sh"),
+    );
     fs::write(launch.join("skills_leak_patterns.local.txt"), "fictionalmarker\n")
       .expect("the leak patterns");
     fs::create_dir_all(world.round_tmpdir(direction)).expect("the round's TMPDIR");

@@ -20,6 +20,16 @@ pub fn session_update(raw: &Value) -> Option<&Value> {
   raw.pointer("/params/update")
 }
 
+/// The input of a `tool_call` update: its `rawInput`, else its `args`, else null.
+pub fn tool_call_input(update: &Value) -> Value {
+  update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null)
+}
+
+/// The `rawOutput.output` string of a `tool_call_update`, empty when the update carries none.
+pub fn tool_call_raw_output(update: &Value) -> &str {
+  update.pointer("/rawOutput/output").and_then(Value::as_str).unwrap_or_default()
+}
+
 /// Whether an ACP session response contains a usable advertised model catalog.
 pub fn session_loaded_models(result: &Value) -> bool {
   result

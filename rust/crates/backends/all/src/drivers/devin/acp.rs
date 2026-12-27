@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
+use charliebot_agents::acp::{tool_call_input, tool_call_raw_output};
 use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types;
 use charliebot_services::acp_usage::{InferenceUpdates, Usage};
@@ -97,8 +98,7 @@ impl DevinDialect {
       return DialectOutput::default();
     }
     let name = tool_name(update);
-    let mut input =
-      update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+    let mut input = tool_call_input(update);
     if let Some(command) = input.get_mut("command")
       && let Some(written) =
         command.as_str().and_then(call_line_hex).and_then(|hex| decode_hex(hex).ok())
@@ -141,7 +141,7 @@ impl DevinDialect {
       return DialectOutput::default();
     }
     call.result_sent = true;
-    let output = call.output.clone().or_else(|| raw_output(update)).unwrap_or_default();
+    let output = call.output.clone().unwrap_or_else(|| tool_call_raw_output(update).to_string());
     DialectOutput {
       events: vec![json!({
         "type": event_types::TOOL_RESULT,
@@ -184,15 +184,6 @@ fn output_text(update: &Value) -> Option<String> {
     .collect::<Vec<_>>()
     .join("");
   (!text.is_empty()).then_some(text)
-}
-
-/// The `rawOutput.output` string of one update, when it carries one.
-fn raw_output(update: &Value) -> Option<String> {
-  update
-    .pointer("/rawOutput/output")
-    .and_then(Value::as_str)
-    .filter(|text| !text.is_empty())
-    .map(str::to_string)
 }
 
 /// The translator of one Devin run: protocol lines through the delivery codec, materialized capture events through.

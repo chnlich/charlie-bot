@@ -1640,18 +1640,17 @@ preflight
     self.record_outcome(run_id, "failed");
   }
 
-  /// The record of a run that a cancel closed at `ended_at`: the cancel's stop request is in the session's chat events,
-  /// and the run ended interrupted with exit 143, as the stop leaves it.
-  pub fn seed_cancelled_run(&self, run_id: &str, ended_at: &str) {
-    self.write_ended_run(run_id, ended_at, 143);
-    record_stop_request(&self.home, run_id);
-    self.record_outcome(run_id, "interrupted");
+  /// The record of a run that ended failed at `ended_at`, with its run_finished fact stamped `recorded_at`.
+  pub fn seed_failed_run_recorded_at(&self, run_id: &str, ended_at: &str, recorded_at: &str) {
+    self.write_ended_run(run_id, ended_at, -1);
+    self.record_outcome_at(run_id, "failed", recorded_at);
   }
 
-  /// The record of a run that a signal ended at `ended_at` with no cancel: exit 143, interrupted, and no stop request.
-  pub fn seed_signalled_run(&self, run_id: &str, ended_at: &str) {
-    self.write_ended_run(run_id, ended_at, 143);
-    self.record_outcome(run_id, "interrupted");
+  /// The run_finished fact of `record_outcome`, stamped `recorded_at` as the appending server stamps it.
+  pub fn record_outcome_at(&self, run_id: &str, outcome: &str, recorded_at: &str) {
+    let mut fact = finish_fact(run_id, outcome);
+    fact["timestamp"] = json!(recorded_at);
+    append_chat_event(&self.home, fact);
   }
 
   /// The record of a run that a settlement closed at `ended_at`, as the runs a rolled-back switch left were: the stop
@@ -1760,11 +1759,6 @@ preflight
       &[("ENDED_RECORD", staged.as_str()), ("RUN_RECORD", record.as_str())],
       false,
     )
-  }
-
-  /// The stop request a cancel leaves in the session's chat events for the live run.
-  pub fn record_stop_request(&self, run_id: &str) {
-    record_stop_request(&self.home, run_id);
   }
 
   /// The switch log that the readback reads, with the old server's stop at `stop` (YYYY-MM-DD HH:MM:SS.mmm).
@@ -1959,17 +1953,18 @@ exit 1
 
 /// The run_finished fact that a run's stop leaves in the session's chat events.
 pub fn record_outcome(home: &Path, run_id: &str, outcome: &str) {
-  append_chat_event(
-    home,
-    json!({
-      "id": Uuid::new_v4().to_string(),
-      "type": "run_finished",
-      "actor": "system",
-      "source_session_id": SESSION,
-      "run_id": run_id,
-      "outcome": outcome,
-    }),
-  );
+  append_chat_event(home, finish_fact(run_id, outcome));
+}
+
+fn finish_fact(run_id: &str, outcome: &str) -> Value {
+  json!({
+    "id": Uuid::new_v4().to_string(),
+    "type": "run_finished",
+    "actor": "system",
+    "source_session_id": SESSION,
+    "run_id": run_id,
+    "outcome": outcome,
+  })
 }
 
 /// The run_stop_requested fact that a cancel leaves in the session's chat events.

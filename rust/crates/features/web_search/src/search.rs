@@ -25,22 +25,16 @@ struct Source {
   error: Option<String>,
 }
 
-/// One search: the answer text, the queries Google ran, and the sources.
+/// One search: the answer text and the sources.
 pub struct Search {
   answer: String,
-  queries: Vec<String>,
   sources: Vec<Source>,
 }
 
 impl Search {
-  /// The tool result text: the answer, one `Search queries:` line, then `Sources:` with one line per source.
+  /// The tool result text: the answer, then `Sources:` with one line per source.
   pub fn render(&self) -> String {
-    let queries = match self.queries.is_empty() {
-      true => "none".to_string(),
-      false => self.queries.join(", "),
-    };
-    let mut lines =
-      vec![self.answer.clone(), format!("Search queries: {queries}"), "Sources:".to_string()];
+    let mut lines = vec![self.answer.clone(), "Sources:".to_string()];
     let indexed_sources = self.sources.iter().enumerate();
     for (index, source) in indexed_sources {
       let mut line = format!("[{}] {} — {}", index + 1, source.title, source.url);
@@ -114,17 +108,12 @@ pub async fn search(
     })
     .unwrap_or_default();
   let grounding = candidate.get("groundingMetadata");
-  let queries = grounding
-    .and_then(|grounding| grounding.get("webSearchQueries"))
-    .and_then(Value::as_array)
-    .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
-    .unwrap_or_default();
   let chunks = grounding
     .and_then(|grounding| grounding.get("groundingChunks"))
     .and_then(Value::as_array)
     .map(|values| values.iter().filter_map(chunk).collect())
     .unwrap_or_default();
-  Ok(Search { answer, queries, sources: resolve_sources(client, chunks).await })
+  Ok(Search { answer, sources: resolve_sources(client, chunks).await })
 }
 
 /// The string value of one type key of the search option.

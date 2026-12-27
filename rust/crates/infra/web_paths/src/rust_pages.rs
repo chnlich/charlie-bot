@@ -21,7 +21,6 @@ use crate::test_lines::test_gated_lines;
 /// The Rust sources and HTML assets that build a page or a page fragment a browser receives, and the Rust sources whose
 /// output a page renders, by path from the repository root.
 pub const PAGE_SOURCES: &[&str] = &[
-  "rust/crates/app/script-tests/src/bin/fake_release_server/ready_actions.rs", // the fake server's page with the voice menu
   "rust/crates/app/server/src/auth.rs", // the login page of a refused browser GET
   "rust/crates/app/server/src/login_page.html", // the login page that auth.rs sends
   "rust/crates/app/server/src/routes/pages.rs", // /, /home, /sessions/{session_id}/events
@@ -116,6 +115,10 @@ mod harness {
   /// The files that hold a page marker and build no page, each with the reason the harness accepts it. Each entry must
   /// still hold a marker, so the list shrinks when its marker goes.
   const NOT_PAGE_SOURCES: &[(&str, &str)] = &[
+    (
+      "rust/crates/app/script-tests/src/bin/fake_release_server/ready_actions.rs",
+      "a stand-in server that only the switch tests start, so no user's browser receives its page",
+    ),
     (
       "rust/crates/infra/html/src/script_policy.rs",
       "reads a document's scripts and names them; its markup is test input",

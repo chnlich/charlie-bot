@@ -131,8 +131,10 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     // Both automatic completion and unsuccessful-worker archival require an open task.
     // A closed task's pending report is recovered separately from its durable close fact.
+    // A restart between the completion and the worktree removal leaves only the removal owed.
     if source == EndSource::Recovered && self.features.store.task_state(session_id)? != "open" {
-      return Ok(());
+      let work_run = self.work_run_of_check(session_id, check_run)?;
+      return self.cleanup_completed_work(session_id, &work_run).await;
     }
     let work_run = self.work_run_of_check(session_id, check_run)?;
     if later_run_follows_in_store(&self.features.store, session_id, &work_run, &[RunKind::Work])? {
@@ -205,13 +207,31 @@ impl TaskExecutionAdapter {
       )
       .await
     {
-      Ok(_) => Ok(()),
+      Ok(_) => self.cleanup_completed_work(session_id, work_run).await,
       Err(StoreError::Conflict(blockers)) => {
         tracing::info!(target: "charliebot_tasks", session_id, run_id = %work_run.id, blockers = ?blockers, "conditions_check_completion_blocked");
         Ok(())
       }
       Err(error) => Err(error.into()),
     }
+  }
+
+  /// Removes the worktree of a checked work run whose task is completed (`cleanup_worktree_if_delivered`). A task in
+  /// any other state keeps its worktree as it is: that call detaches a kept worktree whatever the task's state.
+  async fn cleanup_completed_work(
+    &self,
+    session_id: &str,
+    work_run: &RunRecord,
+  ) -> anyhow::Result<()> {
+    if self.features.store.task_state(session_id)? != "completed" {
+      return Ok(());
+    }
+    if let Some(path) = work_run.worktree_path.as_deref()
+      && self.worktree_has_live_run(session_id, work_run, path)?
+    {
+      return Ok(());
+    }
+    self.cleanup_worktree_if_delivered(session_id, work_run).await
   }
 
   fn work_run_of_check(

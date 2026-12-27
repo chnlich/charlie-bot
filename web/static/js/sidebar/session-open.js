@@ -569,6 +569,7 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   } else {
     hideStreaming();
   }
+  Chat.refreshThinkingText();
 
   // Scroll to bottom — the engine positions itself at mount (bottom pin, or
   // reading anchor); only the legacy render still needs this write.

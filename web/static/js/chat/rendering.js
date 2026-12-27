@@ -617,6 +617,9 @@ function renderMessagesIntoContainer(container, messages, sessionId) {
   globalThis.applyTurnOutline(container);
 }
 
+  // The plain-text rules that the Thinking line shares with the turn rows (thinking-text.js).
+  Chat.wire({}, {stripInlineMarkdown, tableRowText});
+
   Chat.renderingParts = {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,

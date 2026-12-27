@@ -198,6 +198,13 @@ function viewFor(session) {
   return shownFor(session).view;
 }
 
+// Whether the page shows a manager session's For you view.
+function showsManagerForYou() {
+  if (currentSession == null || !isManagerSession(currentSession)) return false;
+  const shown = shownFor(currentSession);
+  return !shown.status && shown.view === FOR_YOU;
+}
+
 // The toggle's buttons carry aria-pressed, and their styles follow it. The
 // Status option shows for a manager session only: a worker session toggles
 // between For you and Everything.
@@ -211,6 +218,7 @@ function renderToggle(view, statusShown) {
     btn.setAttribute('aria-pressed', String(selected));
   });
   globalThis.syncAskAside?.();
+  Chat.refreshThinkingText();
 }
 
 // The one function that applies a session's two view values: the message view
@@ -286,6 +294,7 @@ const ForYou = {
   summaryCard,
   buildEmptyLine,
   isManagerSession,
+  showsManagerForYou,
   defaultView,
   viewFor,
   applySessionChatView,

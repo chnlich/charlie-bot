@@ -494,6 +494,20 @@ function activeTurnEngineFor(container) {
   return engine && engine.alive ? engine : null;
 }
 
+// The painter of the Thinking line (chat/thinking-text.js). It registers here, so the files that load before it name
+// no later file; a page without it paints no line.
+let thinkingTextPainter = null;
+
+function registerThinkingText(painter) {
+  if (thinkingTextPainter) throw new Error('The Thinking line painter is already registered');
+  thinkingTextPainter = painter;
+}
+
+// Called by every change of what the line reads: a message, a stream frame, a view switch, a turn's start.
+function refreshThinkingText() {
+  thinkingTextPainter?.();
+}
+
 // The one model label every surface writes, from the server's table: the page renders
 // BACKEND_LABELS[sessionBackend][poolMember || ""] as the [full, compact] pair. A pool session reads
 // "<pool> → <member>" and a memberless pooled row the pool label alone; one option reads its option label; an id the
@@ -575,6 +589,8 @@ const CHAT_ONLY = {
   isModelSwitchNotice,
   turnEngines,
   activeTurnEngineFor,
+  registerThinkingText,
+  refreshThinkingText,
 };
 Chat.wire(GLOBALS, CHAT_ONLY);
 

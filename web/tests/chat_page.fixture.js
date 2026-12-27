@@ -63,6 +63,7 @@ function sessionBootstrap(store) {
   bootstrap.session.profile = store.profile;
   if (store.workerSummary) bootstrap.worker_summary = store.workerSummary;
   bootstrap.messages = store.messages;
+  if (store.pendingDraft) bootstrap.pending_draft = store.pendingDraft;
   if (store.olderForYou) bootstrap.older_for_you = store.olderForYou;
   if (store.mentionNames) bootstrap.mention_names = store.mentionNames;
   bootstrap.event_count = store.messages.length;

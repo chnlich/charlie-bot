@@ -53,6 +53,8 @@ fn each_kind_of_change_has_its_lines_and_exit_code() {
 
   let none = (String::new(), 0);
   assert_eq!(classify(repo.path(), &["docs/a.md"]), none);
+  let fake_server = "rust/crates/app/script-tests/src/bin/fake_release_server/ready_actions.rs";
+  assert_eq!(classify(repo.path(), &[fake_server]), none, "only the switch tests start this server");
   assert_eq!(classify(repo.path(), &[PAGE]), none, "the served code did not change");
   assert_eq!(
     classify(repo.path(), &["web/static/js/a.js"]),

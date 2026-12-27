@@ -820,6 +820,7 @@ pub enum TemplateGlobalScope {
 pub struct HomeCard {
   pub name: &'static str,
   pub url: &'static str,
+  pub description: &'static str,
 }
 
 /// Where an instruction segment's text came from, as the runtime's prompt assembly records it (`PromptSource`).

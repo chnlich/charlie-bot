@@ -28,7 +28,11 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
   registry.template_global_stable("talk_session", talk::talk_session_global)?;
   registry.template_global_stable("talk_trial", talk::talk_trial_global)?;
-  registry.home_card(HomeCard { name: "Recent recordings", url: api::RECORDINGS_PAGE_PATH })
+  registry.home_card(HomeCard {
+    name: "Recent recordings",
+    url: api::RECORDINGS_PAGE_PATH,
+    description: "Play voice recordings from every session.",
+  })
 }
 
 /// The registration without a task runtime, for a test that never calls the look route, which alone reads it.

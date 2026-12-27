@@ -1,4 +1,4 @@
-//! Which listed sessions run now: the one rule that the concurrency badge counts and the home page lists.
+//! Listed sessions and the subset counted by the concurrency badge.
 
 use std::sync::Arc;
 
@@ -51,15 +51,6 @@ fn filter_running(
       .cloned()
       .collect(),
   )
-}
-
-/// Home includes running sessions outside the sidebar tabs, including scheduled work.
-pub fn running_sessions(
-  store: &Arc<Store>,
-  registry: &Arc<RuntimeHooks>,
-) -> StoreResult<Vec<Arc<SessionMetadata>>> {
-  let active = store.list_session_rows(Some(SessionStatus::Active), None, None)?;
-  filter_running(store, registry, &active)
 }
 
 /// Whether one active row appears in a sidebar tab. The Workspace tab lists the rows outside every owned subtree. A

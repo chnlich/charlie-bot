@@ -46,4 +46,3 @@ mod writes;
 pub use worker_transcript::{TranscriptEntry, load_worker_transcript};
 
 pub use entry::{register, routes};
-pub use running_rows::running_sessions;

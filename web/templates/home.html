@@ -2,130 +2,64 @@
 <title>Home — CharlieBot</title>
 <style>
   {% include 'partials/standalone_base_styles.html' %}
-  :root { --down-fg:#b42318; --up-fg:#187f37 }
+  :root { --down-fg:#b42318; --card-bd:#7b8694 }
   @media (prefers-color-scheme: dark) {
-    :root:where(:not([data-theme="light"])) { --down-fg:#f47067; --up-fg:#4ac26b }
+    :root:where(:not([data-theme="light"])) { --down-fg:#f47067; --card-bd:#6b6b66 }
   }
-  :root[data-theme="dark"] { --down-fg:#f47067; --up-fg:#4ac26b }
-  /* The wider column of this page; the concurrency badge ends on the same edge. */
-  :root { --col:1500px }
-  a { text-decoration:none; color:var(--acc) }
-  .counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0 0 14px }
-  .counts a { display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--bd);
-    border-radius:10px; padding:8px 12px; color:var(--tx) }
-  .counts b { font-size:22px; line-height:1.2 }
-  .counts span { font-size:12px; color:var(--mut) }
-  .counts .bad b, .err { color:var(--down-fg) }
-  h2 { margin:16px 0 8px }
-  ul { list-style:none; margin:0; padding:0 }
-  .rows { border:1px solid var(--bd); border-radius:10px; background:var(--panel); overflow:hidden }
+  :root[data-theme="dark"] { --down-fg:#f47067; --card-bd:#6b6b66 }
+  h1 { margin:0 0 14px }
+  h2 { margin:26px 0 8px }
+  a { text-decoration:none; color:var(--tx) }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:12px }
+  /* The card is the link, and a phone has no hover to reveal that, so its boundary is the only mark of the target. */
+  .card { display:flex; flex-direction:column; gap:2px; min-width:0; background:var(--panel);
+    border:1px solid var(--card-bd); border-radius:12px; padding:14px 16px; overflow-wrap:anywhere }
+  .card:hover, .card:focus-visible { border-color:var(--acc) }
+  .head { display:flex; justify-content:space-between; gap:8px }
+  .nm { min-width:0; font-size:16px; font-weight:600; color:var(--acc) }
+  .desc { font-size:13px; color:var(--mut) }
+  .down, .err { color:var(--down-fg) }
+  .head .down { flex:none }
+  .err { font-size:13px; margin:0 0 8px; overflow-wrap:anywhere }
+  .rows { list-style:none; margin:0; padding:0; border:1px solid var(--bd); border-radius:10px;
+    background:var(--panel); overflow:hidden }
   .rows li + li { border-top:1px solid var(--bd) }
-  .rows a { display:block; padding:8px 12px; color:var(--tx); overflow-wrap:anywhere }
-  .rows a:hover { background:var(--bg); text-decoration:none }
+  .rows a { display:block; padding:8px 12px; overflow-wrap:anywhere }
+  .rows a:hover { background:var(--bg) }
   .meta { display:flex; gap:8px; font-size:12px; color:var(--mut) }
-  .meta span:first-child { min-width:0 }
-  .meta span + span { flex:none }
-  .text { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; font-size:14px }
-  .short { -webkit-line-clamp:2 }
-  .none, .err { font-size:13px; margin:0 0 8px; overflow-wrap:anywhere }
-  .none { color:var(--mut) }
-  summary { cursor:pointer; font-size:13px; color:var(--mut); padding:8px 0 }
-  .columns { display:grid; grid-template-columns:minmax(0,1fr); column-gap:20px; align-items:start }
-  @media (min-width:1100px) { .columns { grid-template-columns:minmax(0,2fr) minmax(0,1fr) } }
-  .links { display:flex; flex-wrap:wrap; gap:8px; margin-top:20px }
-  .links a { border:1px solid var(--bd); border-radius:999px; background:var(--panel); padding:4px 12px;
-    font-size:13px }
-  .up { color:var(--up-fg) }
-  .down { color:var(--down-fg) }
-  @media (max-width:760px) { body { padding:14px 12px 24px } }
+  @media (max-width:760px) { body { padding:14px 12px 24px } .cards { gap:8px } .card { padding:11px 14px } }
 </style>
 </head>
 <body>
 {% set defer_concurrency_badge_poll = true %}
 {% include 'partials/concurrency_badge.html' %}
-{% set down = services|rejectattr('up')|list %}
-{% macro item(row) %}
-<li><a href="{{ row.url }}"{% if row.artifact_session %} data-artifact-session="{{ row.artifact_session }}"{% endif %}>
-  <span class="meta"><span>{{ row.session_name }}</span>{% if row.age %}<span>{{ row.age }}</span>{% endif %}</span>
-  <span class="text">{{ row.text }}</span>
-</a></li>
-{% endmacro %}
 <div class="wrap">
   <h1>Home</h1>
-  <nav class="counts">
-    <a href="#waiting"><b>{% if waiting.errors %}!{% else %}{{ waiting.rows|length }}{% endif %}</b><span>waiting on you</span></a>
-    <a href="#running"><b>{% if running.error %}!{% else %}{{ running.rows|length }}{% endif %}</b><span>running</span></a>
-    <a href="#broken"{% if logins.error or logins.rows or down %} class="bad"{% endif %}><b>{% if logins.error %}!{% else %}{{ logins.rows|length + down|length }}{% endif %}</b><span>broken</span></a>
+  <nav class="cards">
+    {% for card in cards %}
+    <a class="card" href="{{ card.url }}">
+      <span class="head"><span class="nm">{{ card.name }}</span>{% if not card.up %}<span class="down">down</span>{% endif %}</span>
+      {% if card.description %}<span class="desc">{{ card.description }}</span>{% endif %}
+    </a>
+    {% endfor %}
   </nav>
 
-  <section id="broken">
+  {% if logins.error or logins.rows %}
+  <section>
     <h2>Broken</h2>
     {% if logins.error %}<p class="err">{{ logins.error }}</p>{% endif %}
-    {% if logins.rows or down %}
+    {% if logins.rows %}
     <ul class="rows">
       {% for row in logins.rows %}
       <li><a href="{{ row.url }}">
         <span class="meta"><span>{{ row.kind }}</span><span class="down">{{ row.state }}</span></span>
-        <span class="text short">{{ row.name }}{% if row.detail %} — {{ row.detail }}{% endif %}</span>
-      </a></li>
-      {% endfor %}
-      {% for s in down %}
-      <li><a href="{{ s.url }}">
-        <span class="meta"><span>Service</span><span class="down">down</span></span>
-        <span class="text short">{{ s.name }}</span>
+        <span>{{ row.name }}{% if row.detail %} — {{ row.detail }}{% endif %}</span>
       </a></li>
       {% endfor %}
     </ul>
-    {% elif not logins.error %}
-    <p class="none">Nothing is broken.</p>
     {% endif %}
   </section>
-
-  <div class="columns">
-    <section id="waiting">
-      <h2>Waiting on you</h2>
-      {% for error in waiting.errors %}<p class="err">{{ error }}</p>{% endfor %}
-      {% if waiting.rows %}
-      <ul class="rows">{% for row in waiting.rows %}{{ item(row) }}{% endfor %}</ul>
-      {% elif not waiting.errors %}
-      <p class="none">Nothing is waiting on you.</p>
-      {% endif %}
-      {% if waiting.read %}
-      <details>
-        <summary>{{ waiting.read|length }} to read</summary>
-        <ul class="rows">{% for row in waiting.read %}{{ item(row) }}{% endfor %}</ul>
-      </details>
-      {% endif %}
-    </section>
-
-    <section id="running">
-      <h2>Running</h2>
-      {% if running.error %}
-      <p class="err">{{ running.error }}</p>
-      {% elif running.rows %}
-      <ul class="rows">
-        {% for row in running.rows %}
-        <li><a href="{{ row.url }}"><span class="text short">{{ row.name }}</span></a></li>
-        {% endfor %}
-      </ul>
-      {% else %}
-      <p class="none">No session is running.</p>
-      {% endif %}
-    </section>
-  </div>
-
-  <nav class="links">
-    {% for link in links %}<a href="{{ link.url }}">{{ link.name }}</a>{% endfor %}
-    {% for s in services %}<a href="{{ s.url }}">{{ s.name }} <span class="{{ 'up' if s.up else 'down' }}">{{ 'up' if s.up else 'down' }}</span></a>{% endfor %}
-  </nav>
+  {% endif %}
 </div>
-<script>{% include 'js/artifact-link.js' %}</script>
-<script>
-  // An artifact link carries the session it is read from, by the status panel's own rule (artifact-link.js).
-  for (const a of document.querySelectorAll('a[data-artifact-session]')) {
-    const stamped = waitingPageLink(a.getAttribute('href'), a.dataset.artifactSession);
-    if (stamped) a.setAttribute('href', stamped);
-  }
-</script>
 </body>
 </html>

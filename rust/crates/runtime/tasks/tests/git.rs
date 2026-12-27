@@ -292,6 +292,80 @@ impl Drop for FakeGit {
   }
 }
 
+/// A git whose first `worktree add` runs while `.git/config` is locked, as when another process writes the config.
+fn config_locked_once(repo: &Path) -> tempfile::TempDir {
+  let dir = tempfile::tempdir().expect("temporary directory is available");
+  let script = format!(
+    r#"case "$*" in
+  (*"worktree add"*)
+    if [ ! -f '{done}' ]; then
+      : > '{done}'
+      : > '{lock}'
+      /usr/bin/git "$@"
+      code=$?
+      rm '{lock}'
+      exit "$code"
+    fi ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+    done = dir.path().join("done").display(),
+    lock = repo.join(".git/config.lock").display(),
+  );
+  let script_path = dir.path().join("git.sh");
+  fs::write(&script_path, script).expect("fake git script is written");
+  charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+  dir
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn worktree_add_recovers_from_a_config_lock_that_left_the_branch() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  let wt_path = repo.tmp().join("wt");
+  let _fake = config_locked_once(&repo.main_checkout);
+
+  let created = git_create_worktree(&repo.main_checkout, "feature", "task", &wt_path, None).await;
+  charliebot_core::git::clear_git_program_override();
+
+  created.expect("the retry succeeds");
+  assert_eq!(
+    worktree_head(&wt_path),
+    git_out(&repo.main_checkout, &["rev-parse", "origin/feature"])
+  );
+  assert_eq!(git_out(&wt_path, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn worktree_add_keeps_a_branch_that_existed_before_the_call() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  git(&repo.main_checkout, &["branch", "task"]);
+  let kept = git_out(&repo.main_checkout, &["rev-parse", "task"]);
+  let wt_path = repo.tmp().join("wt");
+  let _fake = FakeGit::new(&FakeGitOptions {
+    verb: "worktree add",
+    hangs: 0,
+    fails: 0,
+    code: 0,
+    lock_err: "error: could not lock config file .git/config: File exists",
+    lock_times: 1,
+    merge_base_code: None,
+    overlap_dir: None,
+    delegate: true,
+    stdout: String::new(),
+  });
+
+  let error = git_create_worktree(&repo.main_checkout, "feature", "task", &wt_path, None)
+    .await
+    .expect_err("the existing branch refuses the add");
+
+  assert!(error.to_string().contains("already exists"), "{error}");
+  assert_eq!(git_out(&repo.main_checkout, &["rev-parse", "task"]), kept);
+}
+
 fn worktree_head(wt_path: &Path) -> String {
   git_out(wt_path, &["rev-parse", "HEAD"])
 }

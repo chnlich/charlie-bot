@@ -93,7 +93,21 @@ pub async fn git_worktree_unchanged(wt_path: &Path, tip: &str) -> anyhow::Result
   Ok(head.trim() == tip && status.trim().is_empty())
 }
 
-/// Run one `git worktree` command, failing with `what` in the error when git refuses it.
+/// Whether the local branch exists. A git that does not answer is an error, never an absent branch.
+async fn local_branch_exists(repo_path: &Path, branch_name: &str) -> anyhow::Result<bool> {
+  let reference = heads_ref(branch_name);
+  let args = ["show-ref", "--verify", "--quiet", &reference];
+  let proc = git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+    .await
+    .map_err(|error| anyhow::anyhow!("git show-ref {reference} failed: {}", error.text()))?;
+  match proc.returncode {
+    0 => Ok(true),
+    1 => Ok(false),
+    code => anyhow::bail!("git show-ref {reference} exited {code}: {}", trimmed(&proc.stderr)),
+  }
+}
+
+/// Run one git command of a worktree operation, failing with `what` in the error when git refuses it.
 async fn run_worktree_git(repo_path: &Path, args: &[&str], what: &str) -> anyhow::Result<()> {
   let proc = match git_proc_bytes(repo_path, args, subprocess_git_write_timeout()).await {
     Ok(proc) => proc,
@@ -124,17 +138,22 @@ pub async fn git_add_worktree(
   let base_branch = resolution.canonical.as_str();
   let start_point = resolution.start_point.clone();
   let add_lock = worktree_add_lock(repo_path);
+  // Held across the retries, so no other add of this process creates the branch between two attempts.
+  let _permit = add_lock.lock().await;
+  // The tip of a branch that an attempt of this call creates; `None` when the branch exists already.
+  let created_tip = if local_branch_exists(repo_path, branch_name).await? {
+    None
+  } else {
+    git_rev_parse(repo_path, &start_point).await
+  };
   let mut attempt = 1;
   loop {
-    let outcome = {
-      let _permit = add_lock.lock().await;
-      git_proc_bytes(
-        repo_path,
-        &worktree_add_new_branch_args(branch_name, &wt_path.display().to_string(), &start_point),
-        subprocess_git_write_timeout(),
-      )
-      .await
-    };
+    let outcome = git_proc_bytes(
+      repo_path,
+      &worktree_add_new_branch_args(branch_name, &wt_path.display().to_string(), &start_point),
+      subprocess_git_write_timeout(),
+    )
+    .await;
     let proc = match outcome {
       Ok(proc) => proc,
       Err(GitProcError::TimedOut) => {
@@ -188,6 +207,19 @@ pub async fn git_add_worktree(
       "worktree_add_retry"
     );
     tokio::time::sleep(backoff).await;
+    // Git creates the branch before it writes the upstream config, so a failed attempt can leave it behind.
+    if let Some(tip) = &created_tip
+      && local_branch_exists(repo_path, branch_name).await?
+    {
+      // `update-ref` deletes only a branch that still reads `tip`.
+      let reference = heads_ref(branch_name);
+      run_worktree_git(
+        repo_path,
+        &["update-ref", "-d", &reference, tip],
+        &format!("deleting {branch_name}, left by a failed attempt"),
+      )
+      .await?;
+    }
     attempt += 1;
   }
   tracing::info!(

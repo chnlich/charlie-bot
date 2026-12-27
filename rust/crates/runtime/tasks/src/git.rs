@@ -45,6 +45,7 @@ pub use test_hooks::{
   override_git_write_timeout, subprocess_git_remote_attempt_timeout, subprocess_git_write_timeout,
 };
 pub(crate) mod worktree_archive;
+mod worktree_lock;
 
 /// Timeout for worktree creation and other write-class git subprocesses.
 #[cfg(not(feature = "test-hooks"))]
@@ -652,9 +653,7 @@ pub(crate) fn is_commit_rev(commit: &str) -> bool {
 }
 
 /// The per-repository `git worktree add` locks: concurrent adds in one
-/// repository race on shared git state, and a call that loses the config lock exits non-zero
-/// after it created its branch, so no retry recovers that loss — this process runs the adds of
-/// one repository one at a time.
+/// repository race on shared git state, so this process runs the adds of one repository one at a time.
 static WORKTREE_ADD_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
   Mutex::new(None);
 
@@ -925,9 +924,21 @@ pub async fn git_worktree_remove_reporting(
     _ => return None,
   };
   let wt = Path::new(worktree_path);
-  if !wt.exists() {
-    return None;
-  }
+  // Held until the cleanup ends. The one that waited finds the worktree gone.
+  let _lock = match worktree_lock::lock_worktree(wt).await {
+    Ok(Some(lock)) => lock,
+    Ok(None) => return None,
+    Err(error) => {
+      tracing::error!(
+        target: "charliebot_tasks",
+        worktree = %wt.display(),
+        error = %error,
+        log_fields = ?log_fields,
+        "{fail_event}"
+      );
+      return Some(format!("{label} cleanup failed for {}: {error}", wt.display()));
+    }
+  };
   let branch_name = match branch_name {
     Some(branch_name) => branch_name,
     None => panic!("owner {owner_id} has worktree_path but no branch_name"),

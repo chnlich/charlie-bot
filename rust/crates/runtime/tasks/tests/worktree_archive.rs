@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use charliebot_core::test_support::LogCapture;
-use charliebot_tasks::git::{git_worktree_dir_name, git_worktree_remove};
+use charliebot_tasks::git::{
+  git_worktree_dir_name, git_worktree_remove, git_worktree_remove_reporting,
+};
 
 const BRANCH: &str = "charliebot/task-archive";
 const CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -319,4 +321,59 @@ async fn removal_does_not_search_a_build_directory_for_nested_repositories() {
 
   assert!(removed);
   assert!(!f.wt.exists(), "the worktree is removed");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn two_cleanups_at_once_archive_and_remove_once() {
+  let f = fixture();
+  write(&f.wt.join("tracked.txt"), "changed\n");
+  // Enough files that the second cleanup starts while the first one still works.
+  for index in 0..500 {
+    write(&f.wt.join(format!("scratch/{index}.txt")), "notes\n");
+  }
+  let repo = f.repo.display().to_string();
+  let wt = f.wt.display().to_string();
+  let fields = serde_json::Map::new();
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+  let cleanup = || {
+    git_worktree_remove_reporting(
+      Some(&repo),
+      Some(&wt),
+      Some(BRANCH),
+      "thread-archive",
+      &f.worktrees,
+      &f.run_dir,
+      &fields,
+      "Task worktree",
+      "cleanup_failed",
+      "remove_failed",
+    )
+  };
+
+  let (first, second) = tokio::join!(cleanup(), cleanup());
+
+  assert_eq!((first, second), (None, None));
+  let text = logs.text();
+  let archive = f.run_dir.join("worktree_archive");
+  assert!(archive.join("tracked.patch").is_file());
+  assert!(!archive.join("tracked.2.patch").exists(), "one archive");
+  assert_eq!(text.matches("worktree_removed").count(), 1, "{text}");
+  assert!(!text.contains("failed"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn removal_of_a_partly_removed_worktree_keeps_the_earlier_patch() {
+  let f = fixture();
+  let archive = f.run_dir.join("worktree_archive");
+  write(&archive.join("tracked.patch"), "earlier patch\n");
+  fs::remove_file(f.wt.join("tracked.txt")).unwrap();
+
+  assert!(remove(&f).await.expect("the removal succeeds"));
+
+  assert_eq!(fs::read_to_string(archive.join("tracked.patch")).unwrap(), "earlier patch\n");
+  let later = fs::read_to_string(archive.join("tracked.2.patch")).unwrap();
+  assert!(later.contains("deleted file mode"), "{later}");
 }

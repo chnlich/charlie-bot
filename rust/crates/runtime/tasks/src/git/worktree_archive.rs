@@ -54,8 +54,8 @@ pub(crate) async fn archive_worktree_files(
 }
 
 /// What [`archive_worktree_files`] will do with the worktree at `wt_path`, for a report that goes out before the
-/// removal. It writes `tracked.patch` into the archive under `run_dir` when the tracked files have changes, and returns
-/// its path; it copies no other file. An error is why the removal will keep the worktree. A copy that fails during the
+/// removal. It writes the tracked diff into the archive under `run_dir` ([`keep_patch`]) when the tracked files have
+/// changes, and returns its path; it copies no other file. An error is why the removal will keep the worktree. A copy that fails during the
 /// removal itself is not foreseen.
 pub(crate) async fn preview_worktree_archive(
   wt_path: &Path,
@@ -74,8 +74,7 @@ pub(crate) async fn preview_worktree_archive(
     }
     fs::create_dir_all(&dest)
       .with_context(|| format!("create {} for the worktree archive", dest.display()))?;
-    reconcile_patch(&dest, &patch)?;
-    Ok(Some(dest.join(TRACKED_PATCH_NAME)))
+    keep_patch(&dest, &patch).map(Some)
   })
   .await
   .expect("archive preview task completes")
@@ -252,22 +251,30 @@ fn is_searched_dir(relative: &Path) -> bool {
   is_archivable(&relative.join("x"))
 }
 
-/// Write `tracked.patch` when the diff is not empty and drop a stale one when it is, so a retry after a failed copy
-/// never leaves a patch that does not match the worktree.
-fn reconcile_patch(dest: &Path, patch: &[u8]) -> anyhow::Result<()> {
-  let target = dest.join(TRACKED_PATCH_NAME);
-  if patch.is_empty() {
-    return match fs::remove_file(&target) {
-      Ok(()) => Ok(()),
-      Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-      Err(error) => Err(error).with_context(|| {
-        format!("remove {} from the worktree archive; the worktree is kept", target.display())
-      }),
-    };
+/// Write the diff into the archive and return its path. An earlier patch is never replaced or removed: a removal that
+/// stopped midway leaves a tree whose diff is its own deletions. A diff that differs from `tracked.patch` goes to
+/// `tracked.2.patch`, then `tracked.3.patch`.
+fn keep_patch(dest: &Path, patch: &[u8]) -> anyhow::Result<PathBuf> {
+  let mut target = dest.join(TRACKED_PATCH_NAME);
+  let mut number = 1;
+  loop {
+    match fs::read(&target) {
+      Ok(kept) if kept == patch => return Ok(target),
+      Ok(_) => {
+        number += 1;
+        target = dest.join(TRACKED_PATCH_NAME).with_extension(format!("{number}.patch"));
+      }
+      Err(error) if error.kind() == ErrorKind::NotFound => break,
+      Err(error) => {
+        return Err(error)
+          .with_context(|| format!("read {}; the worktree is kept", target.display()));
+      }
+    }
   }
   fs::write(&target, patch).with_context(|| {
     format!("write {} in the worktree archive; the worktree is kept", target.display())
-  })
+  })?;
+  Ok(target)
 }
 
 /// Each listed file with whether it is a symbolic link (copied as a link) or a regular file, and the archive's size
@@ -303,7 +310,7 @@ fn plan_files<'a>(
   Ok((planned, total))
 }
 
-/// Copy the listed files into `dest` and keep the tracked diff as `tracked.patch`. Sizes are summed and checked
+/// Copy the listed files into `dest` and keep the tracked diff ([`keep_patch`]). Sizes are summed and checked
 /// against `cap_bytes` before the first write, so an over-cap archive writes nothing. `dest` is created only when
 /// a file is copied or the diff is not empty.
 fn copy_files(
@@ -316,12 +323,14 @@ fn copy_files(
 ) -> anyhow::Result<()> {
   let (planned, total) = plan_files(wt, listed, patch.len(), cap_bytes)?;
   if listed.is_empty() && patch.is_empty() {
-    return reconcile_patch(dest, patch);
+    return Ok(());
   }
   fs::create_dir_all(dest).with_context(|| {
     format!("create {} for the worktree archive; the worktree is kept", dest.display())
   })?;
-  reconcile_patch(dest, patch)?;
+  if !patch.is_empty() {
+    keep_patch(dest, patch)?;
+  }
   for (relative, is_link) in &planned {
     let source = wt.join(relative);
     let target = dest.join(relative);

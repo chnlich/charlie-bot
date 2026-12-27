@@ -199,13 +199,15 @@ impl World {
     }
     env.remove("CHARLIEBOT_RUN_TOKEN");
     // gh answers the reads release-follow.sh makes: run lists and views from the run records, the check-run APIs
-    // from $STATE TSV files, the repository slug as test/repo. $STATE/gh_down fails every read but auth status and
-    // the start's repo view, so a follower starts and then cannot read the check runs.
+    // from $STATE TSV files, the repository slug as test/repo. GraphQL requests fail as on a used-up hourly limit.
+    // $STATE/gh_down fails every read but the REST root and the start's repository read, so a follower starts and then
+    // cannot read the check runs.
     sandbox.stub(
       "gh",
-      r#"[ "$1 $2" = "auth status" ] && exit 0
+      r#"[ "$1 $2" = "api /" ] && exit 0
 case "$1 $2" in
-  "repo view") echo "test/repo"; exit 0 ;;
+  "api repos/{owner}/{repo}") echo "test/repo"; exit 0 ;;
+  "auth status"|"repo view"|"api graphql") echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1 ;;
 esac
 [ ! -e "$STATE/gh_down" ] || exit 1
 commit=""; workflow=""; prev=""

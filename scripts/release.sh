@@ -182,8 +182,11 @@ trap 'exit 143' TERM
 "$SYSTEMD_USER" --check || refuse "the user manager did not answer"
 
 command -v gh > /dev/null 2>&1 || refuse "gh is not on PATH"
-gh auth status > /dev/null 2>&1 || refuse "gh is not authenticated"
-REPO_SLUG="$(cd "$REPO_ROOT" && gh repo view --json nameWithOwner --jq .nameWithOwner)" \
+gh api / --silent > /dev/null 2>&1 || refuse "gh is not authenticated"
+# Every gh read of a release uses REST: the user's programs share one GraphQL hourly limit, which can stay used up for
+# most of an hour. So the name comes from `gh api`, which fills {owner}/{repo} from the clone's remote; `gh repo view`
+# asks GraphQL.
+REPO_SLUG="$(cd "$REPO_ROOT" && gh api 'repos/{owner}/{repo}' --jq .full_name)" \
   || refuse "gh failed while reading repository info; gh's error is printed above"
 
 git -C "$REPO_ROOT" remote get-url origin > /dev/null 2>&1 \

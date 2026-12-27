@@ -38,6 +38,8 @@ const TRANSCRIPT: &str = "the quick brown fox jumps over the lazy dog";
 enum Model {
   /// Posts the answer with the real `charliebot web reply`.
   Replies,
+  /// As `Replies`, with the first send answered by a forced refusal that asks for a retry and posts nothing.
+  RepliesAfterRefusal,
   /// Runs the same command under a run token the server refuses, then answers as plain turn output.
   ReplyRefused,
   /// Answers as plain turn output only.
@@ -47,13 +49,18 @@ enum Model {
 }
 
 /// The stand-in model CLI: one complete charlie-code stream that runs `command`, when there is one, and ends on the
-/// answer as its thought and result. The command's output is the stream's observation, as a real turn records it.
+/// answer as its thought and result. As a real model does, it sends the command again while the server's refusal asks
+/// for a retry, four sends at most: the server refuses a reply when its history changes during the check, which the
+/// turn's own start can do. The last send's output is the stream's observation, as a real turn records it.
 fn charlie_code_stand_in(command: Option<&str>) -> String {
   let run = command.map_or_else(String::new, |command| {
     format!(
       "printf {ANSWER} > \"$CHARLIEBOT_HOME/sessions/$CHARLIEBOT_SESSION_ID/reply.md\"\n\
        printf '%s\\n' '{{\"type\":\"command\",\"id\":\"reply\",\"command\":\"charliebot web reply\"}}'\n\
+       for send in 1 2 3 4; do\n\
        output=$({command} 2>&1)\n\
+       [[ $output == *'retry the reply'* ]] || break\n\
+       done\n\
        jq -cn --arg output \"$output\" '{{type: \"observation\", id: \"reply\", output: $output}}'\n\
        sleep 5\n"
     )
@@ -165,8 +172,15 @@ fn run_switches(
   let text_file = "\"$CHARLIEBOT_HOME/sessions/$CHARLIEBOT_SESSION_ID/reply.md\"";
   let reply = format!("{} web reply --file {text_file}", built_binary("charliebot").display());
   let refused = format!("CHARLIEBOT_RUN_TOKEN=refused {reply}");
+  // The marker directory makes the refusal happen once per home.
+  let refused_once = format!(
+    "if mkdir \"$CHARLIEBOT_HOME/refused-once\" 2>/dev/null; then \
+     echo '{{\"error\": \"Session history changed while checking the reply; retry the reply\"}}'; \
+     else {reply}; fi"
+  );
   let command = match model {
     Model::Replies => Some(reply.as_str()),
+    Model::RepliesAfterRefusal => Some(refused_once.as_str()),
     Model::ReplyRefused => Some(refused.as_str()),
     Model::PlainOutput | Model::ThinksOnly => None,
   };
@@ -222,7 +236,7 @@ fn run_switches(
         // A check that cannot pass waits out its bound twice, so the bound is short where no reply is due.
         .env(
           "CHARLIEBOT_SWITCH_CHAT_WAIT_S",
-          if matches!(model, Model::Replies) { "150" } else { "30" },
+          if matches!(model, Model::Replies | Model::RepliesAfterRefusal) { "150" } else { "30" },
         )
         .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()))
         .output()
@@ -325,6 +339,16 @@ fn a_failed_voice_action_leaves_no_recording() {
   assert!(stdout.contains("action=voice verdict=fail"), "{stdout}");
   let voice_dirs = voice_dirs(&root.path().join("home"));
   assert!(voice_dirs.is_empty(), "the failed voice action left recordings: {voice_dirs:?}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_stand_in_sends_a_reply_again_when_the_refusal_asks_for_a_retry() {
+  let (root, output) = run_actions(Model::RepliesAfterRefusal, false, &["--only", "chat"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  assert!(output.status.success(), "{stdout}");
+  assert!(!stdout.contains("failed on attempt"), "{stdout}");
+  assert!(root.path().join("home/refused-once").is_dir(), "no send was refused:\n{stdout}");
 }
 
 /// The chat action alone against a model that shows the user no web reply. Returns the actions' output.

@@ -5,19 +5,72 @@
 //! managers above its session and wakes the nearest one that is due. At `fire_at` it wakes its own
 //! session if due. The pending file holds both, so a restart repeats the upward look; the fixed
 //! input id of that wake and the due rule keep the repeat from waking twice.
+//!
+//! The time to `fire_at` is 10 minutes, and doubles from the replaced check up to a day while the
+//! session only receives idle wakes and leaves its status unchanged. The replaced file's own two
+//! times hold the last interval.
 
 use std::sync::Arc;
 
-use charliebot_store::RunOutcomeKind;
+use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_FINISHED, WEB_STATUS};
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::trigger_files::{
   IDLE_CHECK_PREFIX, PendingTrigger, TriggerStatus, fresh_uuid,
 };
+use charliebot_store::{RunOutcomeKind, Store};
 use time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::sleep;
 
 use super::{TriggerManager, WaitReason};
+
+const FIRST_INTERVAL: Duration = Duration::minutes(10);
+const LONGEST_INTERVAL: Duration = Duration::hours(24);
+
+/// The time from arming a check of `session` to its own wake. `previous` is the check it replaces.
+///
+/// It doubles only when a run started since `previous`, every input of the runs since then is an
+/// idle wake, and the latest of those runs, the one now ending, recorded no status. An input that
+/// joined a running turn is read from its `input_delivered` event: the run record claims it only
+/// when the run finishes.
+fn idle_interval(
+  store: &Store,
+  session: &str,
+  previous: Option<&PendingTrigger>,
+) -> anyhow::Result<Duration> {
+  let Some(previous) = previous else {
+    return Ok(FIRST_INTERVAL);
+  };
+  let since = previous.created_at;
+  let runs = store.list_run_records_sync(session)?;
+  let new_runs = || runs.iter().filter(|run| run.started_at.is_some_and(|started| started > since));
+  let Some(ending_start) = new_runs().filter_map(|run| run.started_at).max() else {
+    return Ok(FIRST_INTERVAL);
+  };
+  let idle_wake = |id: &str| id.starts_with(IDLE_CHECK_PREFIX);
+  if !new_runs().flat_map(|run| &run.input_event_ids).all(|id| idle_wake(id)) {
+    return Ok(FIRST_INTERVAL);
+  }
+  let types = [INPUT_DELIVERED, WEB_STATUS, RUN_FINISHED];
+  let reset = store.newest_chat_fact_sync(session, &types, |event| {
+    let text = |key: &str| event.get(key).and_then(CompactValue::as_str);
+    let written = text("timestamp").and_then(|text| UtcDateTime::parse(text).ok());
+    let kind = text("type");
+    // A finish record is stamped under the lock that appends it, so no later fact lies before it.
+    if written.is_some_and(|at| at < since) {
+      return (kind == Some(RUN_FINISHED)).then_some(false);
+    }
+    let real_input = kind == Some(INPUT_DELIVERED) && !text(INPUT_EVENT_ID).is_some_and(idle_wake);
+    let status_set = kind == Some(WEB_STATUS) && written.is_none_or(|at| at >= ending_start);
+    (real_input || status_set).then_some(true)
+  })?;
+  if reset == Some(true) {
+    return Ok(FIRST_INTERVAL);
+  }
+  let last = previous.fire_at.into_inner() - previous.created_at.into_inner();
+  Ok(last.saturating_mul(2).min(LONGEST_INTERVAL))
+}
 
 impl TriggerManager {
   pub(super) async fn creation_lock(&self, session: &str) -> OwnedMutexGuard<()> {
@@ -30,23 +83,29 @@ impl TriggerManager {
 
   pub(crate) async fn arm_idle(self: &Arc<Self>, session: &str) -> anyhow::Result<()> {
     let _guard = self.creation_lock(session).await;
+    let id = format!("{IDLE_CHECK_PREFIX}{}", fresh_uuid());
+    let old = match self.load_trigger(session, &id).await {
+      Ok(old) => Some(old),
+      Err(error) if super::is_not_found(&error) => None,
+      Err(error) => return Err(error),
+    };
+    let (features, owner, previous) = (self.features.clone(), session.to_owned(), old.clone());
+    let interval = tokio::task::spawn_blocking(move || {
+      idle_interval(&features.store, &owner, previous.as_ref())
+    })
+    .await??;
     let created_at = UtcDateTime::now();
     let trigger = PendingTrigger {
-      id: format!("{IDLE_CHECK_PREFIX}{}", fresh_uuid()),
+      id,
       session_id: session.to_owned(),
       created_at,
-      fire_at: (created_at.into_inner() + Duration::minutes(10)).into(),
+      fire_at: (created_at.into_inner() + interval).into(),
       message: "Continue improving toward the goal. Take the next useful step now.".into(),
       status: TriggerStatus::Pending,
       fired_at: None,
       watch_targets: Vec::new(),
       fire_reason: None,
       renewed_at: Vec::new(),
-    };
-    let old = match self.load_trigger(session, &trigger.id).await {
-      Ok(old) => Some(old),
-      Err(error) if super::is_not_found(&error) => None,
-      Err(error) => return Err(error),
     };
     self.save_trigger(&trigger).await?;
     if let Some(old) = old

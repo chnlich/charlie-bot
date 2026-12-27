@@ -4,7 +4,7 @@
 //! line a trigger with no watch target only waits for a time and keeps nothing active. Outside
 //! continuous improvement, a waiting item or chat listener also counts. A second miss on
 //! a marked line arms the trigger service's idle check, which looks at the managers above at
-//! once and at the session itself 10 minutes later. Other lines get the stop notice.
+//! once and at the session itself later (`triggers/idle.rs` sets the time). Other lines get the stop notice.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

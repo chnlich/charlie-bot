@@ -10,7 +10,8 @@ use charliebot_core::config::source::{
 };
 use charliebot_core::config::{
   self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig,
-  HEADLESS_CHROME_BIN_KEY, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+  HEADLESS_CHROME_BIN_KEY, HOST_AUTH_BROWSER_LOGINS_PATH, VOICE_TALK_CREDENTIAL_PATH,
+  VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -219,9 +220,9 @@ fn missing_programs(
       }
     }
   }
-  for (index, login) in list(document, "host_auth.browser_logins") {
+  for (index, login) in list(document, HOST_AUTH_BROWSER_LOGINS_PATH) {
     for key in ["login_command", "readback_command"] {
-      named(format!("host_auth.browser_logins[{index}].{key}[0]"), first(login, key));
+      named(format!("{HOST_AUTH_BROWSER_LOGINS_PATH}[{index}].{key}[0]"), first(login, key));
     }
   }
   // A `sh -c` line.

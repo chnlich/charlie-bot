@@ -1039,6 +1039,10 @@ pub struct BrowserLoginConfig {
 /// The `config.yaml` key of the `host_auth:` section, which the host-auth feature and the cron loader both read.
 pub const HOST_AUTH_SECTION_KEY: &str = "host_auth";
 
+/// The config field that lists the browser logins. The config checks, the cron loader and the host-auth feature name
+/// it in what they report.
+pub const HOST_AUTH_BROWSER_LOGINS_PATH: &str = "host_auth.browser_logins";
+
 /// The config field that names the credential of the Talk voice model. The voice credential check reports it on a
 /// `config.yaml` home, and the server's `--check-config` on a `config.star` home.
 pub const VOICE_TALK_CREDENTIAL_PATH: &str = "voice.talk.credential";

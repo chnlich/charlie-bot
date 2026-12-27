@@ -3,6 +3,7 @@
 //! The status table builds rows, and the debug message reads them. Both depend on this module, so the table and the
 //! message do not depend on each other.
 
+use charliebot_core::config::HOST_AUTH_BROWSER_LOGINS_PATH;
 use time::OffsetDateTime;
 
 use crate::attention::RowState;
@@ -53,8 +54,7 @@ pub(crate) fn next_step(row: &Row) -> String {
         .to_string()
     }
     (RowState::Broken, Some(_)) => {
-      "Start login again. If it fails the same way, fix this entry in host_auth.browser_logins."
-        .to_string()
+      format!("Start login again. If it fails the same way, fix this entry in {HOST_AUTH_BROWSER_LOGINS_PATH}.")
     }
     (RowState::Broken, None) => {
       unreachable!("a host row takes its state from its probe, which never reads broken")

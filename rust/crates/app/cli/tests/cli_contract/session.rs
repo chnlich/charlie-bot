@@ -858,7 +858,7 @@ fn test_session_find_prints_names_and_leaves_out_a_slow_chat_search() {
   let row = json!({"id": "sess-1", "name": "Ship it", "state": "idle", "created_at": "2026-01-02T03:04:05Z", "text": "g"});
   let stub = start_stub(&[
     json!({"body": {"matches": [row], "total": 3, "more": false}}),
-    json!({"delay_ms": 8000, "body": {"matches": [], "total": 0, "more": false}}),
+    json!({"delay_ms": 18000, "body": {"matches": [], "total": 0, "more": false}}),
   ]);
   sandbox.configure(stub.port, "");
 
@@ -868,7 +868,7 @@ fn test_session_find_prints_names_and_leaves_out_a_slow_chat_search() {
   assert!(finished.stdout.contains("sess-1"), "{}", finished.stdout);
   assert!(finished.stdout.contains("created 2026-01-02T03:04Z"), "{}", finished.stdout);
   assert!(finished.stdout.contains("2 further matches left out"), "{}", finished.stdout);
-  assert!(finished.stdout.contains("Chat text was left out"), "{}", finished.stdout);
+  assert!(finished.stdout.contains("Chat text was left out after 15 s"), "{}", finished.stdout);
   assert!(stub.sent()[0].query.contains("phase=titles"));
 }
 

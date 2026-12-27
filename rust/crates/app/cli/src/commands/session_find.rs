@@ -9,7 +9,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_session_api::api::{self as session_routes, FindAnswer};
 
 /// How long the chat-text search may take before `find` leaves it out.
-const CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(5);
+const CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(15);
 /// The characters of a session name one line holds.
 const NAME_CHARS: usize = 60;
 
@@ -67,7 +67,11 @@ pub(super) fn run(text: &str) -> Result<(), CliExit> {
   let chat = match receiver.recv_timeout(CHAT_SEARCH_LIMIT) {
     Ok(chat) => chat?,
     Err(RecvTimeoutError::Timeout) => {
-      println!("Chat text was left out: its search took over {} s.", CHAT_SEARCH_LIMIT.as_secs());
+      println!(
+        "Chat text was left out after {} s. The first search after a server start takes about half a minute; \
+         run the same command again after that to print it.",
+        CHAT_SEARCH_LIMIT.as_secs()
+      );
       return Ok(());
     }
     Err(RecvTimeoutError::Disconnected) => {

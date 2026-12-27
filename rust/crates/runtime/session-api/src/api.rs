@@ -4,6 +4,8 @@
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 /// The session collection: `GET` lists the active sessions, `POST` creates one.
 pub const SESSIONS_PATH: &str = "/api/sessions/";
 pub const SESSION_TREE_PATH: &str = "/api/sessions/tree";
@@ -27,6 +29,35 @@ pub const SESSIONS_GROUPS_RENAME_PATH: &str = "/api/sessions/groups/rename";
 pub const SESSIONS_GROUPS_DELETE_PATH: &str = "/api/sessions/groups/delete";
 pub const SESSIONS_STATUS_PATH: &str = "/api/sessions/status";
 pub const SESSIONS_SEARCH_PATH: &str = "/api/sessions/search";
+/// The search route's query keys that `session find` sends: the text, the phase, and the switch that answers with a
+/// [`FindAnswer`] whose title phase matches goals as well as names.
+pub const SESSIONS_SEARCH_TEXT_QUERY: &str = "q";
+pub const SESSIONS_SEARCH_PHASE_QUERY: &str = "phase";
+pub const SESSIONS_SEARCH_TITLES_PHASE: &str = "titles";
+pub const SESSIONS_SEARCH_FIND_QUERY: &str = "find";
+
+/// One session of a [`FindAnswer`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FindMatch {
+  pub id: String,
+  pub name: String,
+  /// `running`, `idle` or `archived`.
+  pub state: String,
+  pub updated_at: String,
+  /// One line: the goal of a name or goal match, or the chat text around a chat-text match. Empty when there is none.
+  pub text: String,
+}
+
+/// The search route's answer under [`SESSIONS_SEARCH_FIND_QUERY`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FindAnswer {
+  /// The best matches, best first, at most as many as `find` prints.
+  pub matches: Vec<FindMatch>,
+  /// How many sessions matched, the ones left out of `matches` included.
+  pub total: usize,
+  /// The search stopped at its cap, so more sessions than `total` may match.
+  pub more: bool,
+}
 
 /// The per-session routes: a write, a read, a fork or a detail, each with its `{session_id}` parameter.
 pub const SESSION_BACKEND_PATH: &str = "/api/sessions/{session_id}/backend";

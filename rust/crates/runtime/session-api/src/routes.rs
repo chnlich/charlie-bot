@@ -44,6 +44,7 @@ use crate::{Handles, SessionRouteState};
 use crate::{search, sidebar, status_delta, tree, write_routes};
 
 mod compressed;
+mod find_search;
 mod title_search;
 mod title_state;
 
@@ -1043,10 +1044,18 @@ async fn session_search(
 ) -> Response {
   let query = Query::new(&request);
   let q = query.get("q").unwrap_or_default().trim().to_string();
+  // `find=true` is `session find`: its own compact answer, over the same matching.
+  let find = query.get(api::SESSIONS_SEARCH_FIND_QUERY).is_some_and(|value| value == "true");
   // `phase=titles` answers the title rows alone, before the chat sweep the full answer waits for.
-  match query.get("phase") {
+  match query.get(api::SESSIONS_SEARCH_PHASE_QUERY) {
+    None if find => return find_search::find_search(&features, q, false).await,
     None => {}
-    Some("titles") => return title_search::title_search(&features, request, q).await,
+    Some(api::SESSIONS_SEARCH_TITLES_PHASE) if find => {
+      return find_search::find_search(&features, q, true).await;
+    }
+    Some(api::SESSIONS_SEARCH_TITLES_PHASE) => {
+      return title_search::title_search(&features, request, q).await;
+    }
     Some(phase) => {
       return responses::json(
         StatusCode::UNPROCESSABLE_ENTITY,

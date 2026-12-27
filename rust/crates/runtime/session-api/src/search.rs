@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock, Mutex, TryLockError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, TryLockError};
 use std::thread::Builder;
 use std::time::{Duration, Instant};
 
@@ -25,10 +25,11 @@ use memchr::memmem::Finder;
 
 mod group;
 mod title;
+pub(crate) use group::{Scope, goals, holds, name_and_goal_group};
 pub(crate) use title::search_titles;
 
-const SEARCH_RESULT_LIMIT: usize = 200;
-const SEARCH_FILE_MEMO_LIMIT: usize = 4096;
+pub(crate) const SEARCH_RESULT_LIMIT: usize = 200;
+const SEARCH_FILE_MEMO_LIMIT: usize = 65_536;
 const SEARCH_ROOTS_PER_FILE: usize = 8;
 const SEARCH_MATCH_MEMO_LIMIT: usize = 8;
 /// How long a repeat query answers from the match it just verified, and how long a fresh query trusts a content index
@@ -72,9 +73,9 @@ const BIGRAM_SYMBOLS: &[u8; 64] =
   b"abcdefghijklmnopqrstuvwxyz0123456789 ._-/:,;()[]{}<>=\"'`|&#*@+%!";
 /// The files whose content indexes the memo keeps.
 ///
-/// One index's bitmaps are 4,757 bytes and the 7,160-session mock home takes about 34 MB. The cap exceeds that
-/// count, so a fresh query does not evict the indexes its next query would reuse.
-const SEARCH_CONTENT_INDEX_MEMO_LIMIT: usize = 16_384;
+/// One index's bitmaps are 4,757 bytes, so a full memo takes about 310 MB. A sweep reads up to every active session's
+/// file, so the cap exceeds that count: below it each query evicts indexes and reads the chat files again.
+const SEARCH_CONTENT_INDEX_MEMO_LIMIT: usize = 65_536;
 /// The threads one signature batch may split across.
 ///
 /// The batch is one `stat` per watched file and the route waits on its slowest chunk. On the 7,160-session home,
@@ -295,11 +296,13 @@ impl SearchAnswer {
 /// write or the sweep interval rebuilds it, so the entry serves the queries between two rebuilds. `corpus` is the key
 /// and holds the rows it names alive, so a pointer match names the same sessions. `sessions_dir` is the directory the
 /// paths resolve below.
-struct CorpusWork {
+pub(crate) struct CorpusWork {
   corpus: Arc<Vec<Arc<SessionMetadata>>>,
   sessions_dir: PathBuf,
   /// Each corpus row's name, lowercased once.
-  lowered_names: Vec<String>,
+  pub(crate) lowered_names: Vec<String>,
+  /// Each corpus row's goals, lowercased once, by the first `find` over this corpus. Its two requests share them.
+  pub(crate) lowered_goals: OnceLock<Vec<Vec<String>>>,
   /// Every active session's chat file, in corpus order. The signature batch shares it across its workers.
   candidates: Arc<Vec<WatchedFile>>,
   /// The corpus row of each candidate, so a verdict maps back to its session.
@@ -310,7 +313,7 @@ struct CorpusWork {
   newest_first: Vec<usize>,
 }
 
-struct SearchMemos {
+pub(crate) struct SearchMemos {
   corpus_work: Option<Arc<CorpusWork>>,
   files: LruCache<PathBuf, SearchFileRoots>,
   content: LruCache<u64, ContentIndexEntry>,
@@ -365,7 +368,7 @@ impl Default for SearchMemos {
 impl SearchMemos {
   /// The corpus work for `all`: the cached entry while the corpus and its sessions directory still hold, and a fresh
   /// one otherwise.
-  fn corpus_work(
+  pub(crate) fn corpus_work(
     &mut self,
     all: &Arc<Vec<Arc<SessionMetadata>>>,
     sessions_dir: &Path,
@@ -394,6 +397,7 @@ impl SearchMemos {
       corpus: Arc::clone(all),
       sessions_dir: sessions_dir.to_path_buf(),
       lowered_names,
+      lowered_goals: OnceLock::new(),
       candidates: Arc::new(candidates),
       candidate_rows,
       newest_first,
@@ -494,6 +498,10 @@ impl SearchMemos {
 static SEARCH_MEMOS: LazyLock<Mutex<SearchMemos>> =
   LazyLock::new(|| Mutex::new(SearchMemos::default()));
 
+pub(crate) fn shared_memos() -> &'static Mutex<SearchMemos> {
+  &SEARCH_MEMOS
+}
+
 /// The search answer over every session name and active-session chat content. Sessions whose name matches come first,
 /// then the sessions whose chat content matches only; each group is newest first.
 pub(crate) fn search_sessions(store: &Store, query: &str) -> StoreResult<SearchAnswer> {
@@ -560,6 +568,16 @@ fn search_sessions_with_limit(
   memos: &Mutex<SearchMemos>,
   result_limit: usize,
 ) -> StoreResult<SearchAnswer> {
+  search_scoped(store, query, memos, result_limit, Scope::Sidebar)
+}
+
+pub(crate) fn search_scoped(
+  store: &Store,
+  query: &str,
+  memos: &Mutex<SearchMemos>,
+  result_limit: usize,
+  scope: Scope,
+) -> StoreResult<SearchAnswer> {
   if query.trim().is_empty() {
     let rows = store.list_sessions(Some(SessionStatus::Active), None, None)?.rows;
     return Ok(SearchAnswer { title_count: rows.len(), rows, source: None });
@@ -574,7 +592,8 @@ fn search_sessions_with_limit(
   let cached_and_interval = {
     let mut guard = memos.lock().expect("session search memo mutex is not poisoned");
     let sweep_interval = guard.sweep_interval;
-    guard.cached_match(&needle).map(|cached| (cached, sweep_interval))
+    let cached = (scope == Scope::Sidebar).then(|| guard.cached_match(&needle)).flatten();
+    cached.map(|cached| (cached, sweep_interval))
   };
   if let Some((cached, sweep_interval)) = cached_and_interval
     && Arc::ptr_eq(&cached.corpus, &all)
@@ -603,12 +622,13 @@ fn search_sessions_with_limit(
     store,
   );
   // The title rows take their slots first, from the same group the title phase answers; the body rows fill the rest.
-  let title_rows = group::title_group(&all, &work.lowered_names, &needle, result_limit);
+  let title_rows =
+    scope.title_rows(&all, &work.lowered_names, &work.lowered_goals, &needle, result_limit);
   let mut name_hits = vec![false; all.len()];
   for row in &title_rows {
     name_hits[*row] = true;
   }
-  let mut names: Vec<&Arc<SessionMetadata>> = title_rows.iter().map(|row| &all[*row]).collect();
+  let mut names: Vec<&Arc<SessionMetadata>> = scope.listed(&title_rows, &all);
   let body_limit = result_limit - names.len();
   let title_count = names.len();
 
@@ -858,7 +878,7 @@ fn search_sessions_with_limit(
   bodies.sort_by_key(|left| Reverse(left.updated_at));
   bodies.truncate(body_limit);
   names.extend(bodies);
-  if scan_failures == 0 {
+  if scan_failures == 0 && scope == Scope::Sidebar {
     // The body group holds at most `body_limit` rows, so a candidate older than its last row cannot enter a full
     // result however its chat file changes. A repeat query re-checks only the candidates that could enter it. A body
     // group with a free slot can take any candidate, so it keeps watching all of them. No body slot means none can.

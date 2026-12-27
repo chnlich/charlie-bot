@@ -24,7 +24,7 @@ pub struct RecordedRequest {
 }
 
 enum ScriptedResponse {
-  Answer { status: u16, body: Value },
+  Answer { status: u16, body: Value, delay: Duration },
   DropAfterRequest,
 }
 
@@ -56,7 +56,7 @@ impl Drop for StubServer {
   }
 }
 
-/// Start a stub that answers the requests with `responses` in order. A response is `{"status", "body"}`, or
+/// Start a stub that answers the requests with `responses` in order. A response is `{"status", "body", "delay_ms"}`, or
 /// `{"drop_after_request": true}` for a request whose answer never arrives.
 pub fn start_stub(responses: &[Value]) -> StubServer {
   let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a free port binds");
@@ -70,6 +70,7 @@ pub fn start_stub(responses: &[Value]) -> StubServer {
         ScriptedResponse::Answer {
           status: response["status"].as_u64().unwrap_or(200) as u16,
           body: response["body"].clone(),
+          delay: Duration::from_millis(response["delay_ms"].as_u64().unwrap_or(0)),
         }
       }
     })
@@ -86,7 +87,8 @@ pub fn start_stub(responses: &[Value]) -> StubServer {
           if let Some(request) = read_request(&mut stream) {
             thread_requests.lock().unwrap().push(request);
             match scripted.pop_front() {
-              Some(ScriptedResponse::Answer { status, body }) => {
+              Some(ScriptedResponse::Answer { status, body, delay }) => {
+                std::thread::sleep(delay);
                 write_response(&mut stream, status, &body)
               }
               Some(ScriptedResponse::DropAfterRequest) => {}

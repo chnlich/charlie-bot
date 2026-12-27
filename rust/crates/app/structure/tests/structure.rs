@@ -2875,6 +2875,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::DISK_SWEEP_REFERENCE_COMMAND_PATH`.",
   },
   OwnerRow {
+    name: "voice.default_backend",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::VOICE_DEFAULT_BACKEND_PATH`.",
+  },
+  OwnerRow {
+    name: "voice.backends",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::VOICE_BACKENDS_PATH`.",
+  },
+  OwnerRow {
     name: "voice.talk.credential",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::VOICE_TALK_CREDENTIAL_PATH`.",

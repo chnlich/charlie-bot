@@ -12,8 +12,8 @@ use charliebot_core::config::{
   self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_ROUTING_COMMAND_PATH, CODE_SERVER_BIN_PATH,
   CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig, DISK_SWEEP_REFERENCE_COMMAND_PATH,
   GITHUB_APP_TOKEN_COMMAND_PATH, GITHUB_USER_TOKEN_COMMAND_PATH, HEADLESS_CHROME_BIN_KEY,
-  HOST_AUTH_BROWSER_LOGINS_PATH, PUBLISH_COMMAND_PATH, VOICE_TALK_CREDENTIAL_PATH,
-  VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+  HOST_AUTH_BROWSER_LOGINS_PATH, PUBLISH_COMMAND_PATH, VOICE_BACKENDS_PATH,
+  VOICE_DEFAULT_BACKEND_PATH, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -171,8 +171,8 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
   }
   // The voice fields are written `section.field`. The voice menu shows an entry without its key as a disabled row,
   // which is a normal state for every entry but the default one.
-  let default_backend =
-    text(document, "voice.default_backend").map(|name| format!("voice.backends.{name}.credential"));
+  let default_backend = text(document, VOICE_DEFAULT_BACKEND_PATH)
+    .map(|name| format!("{VOICE_BACKENDS_PATH}.{name}.{CREDENTIAL_KEY}"));
   let talk = [VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH].map(str::to_string);
   for field in default_backend.into_iter().chain(talk) {
     let Some((section, key)) = text(document, &field).and_then(|named| named.split_once('.'))

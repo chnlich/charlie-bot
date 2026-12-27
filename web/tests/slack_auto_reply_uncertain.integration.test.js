@@ -98,7 +98,9 @@ async function withPage(replies, check) {
     await tab.send('Page.enable');
     await tab.send('Runtime.enable');
     await tab.send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/`});
-    await until(() => tab.evaluate("Boolean(document.querySelector('.row'))"), 'the row');
+    // The script that binds the clicks stands after the row, so the row alone is not ready to take a click.
+    await until(() => tab.evaluate("document.readyState === 'complete' && Boolean(document.querySelector('.row'))"),
+        'the loaded page');
     await check(tab, posts);
   } finally {
     await stopChrome(chrome);

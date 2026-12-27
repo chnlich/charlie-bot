@@ -2855,6 +2855,26 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::GITHUB_APP_TOKEN_COMMAND_PATH`.",
   },
   OwnerRow {
+    name: "code_server.bin",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CODE_SERVER_BIN_PATH`.",
+  },
+  OwnerRow {
+    name: "publish.command",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::PUBLISH_COMMAND_PATH`.",
+  },
+  OwnerRow {
+    name: "backends.routing.command",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::BACKENDS_ROUTING_COMMAND_PATH`.",
+  },
+  OwnerRow {
+    name: "disk_sweep.reference_command",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::DISK_SWEEP_REFERENCE_COMMAND_PATH`.",
+  },
+  OwnerRow {
     name: "voice.talk.credential",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::VOICE_TALK_CREDENTIAL_PATH`.",

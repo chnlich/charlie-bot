@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use charliebot_core::config::DISK_SWEEP_REFERENCE_COMMAND_PATH;
 use charliebot_core::paths;
 use serde_json::Value;
 
@@ -14,19 +15,20 @@ pub(crate) fn load(command: &str) -> Result<Vec<Value>> {
     .arg("-c")
     .arg(command)
     .output()
-    .with_context(|| format!("running disk_sweep.reference_command {command:?}"))?;
+    .with_context(|| format!("running {DISK_SWEEP_REFERENCE_COMMAND_PATH} {command:?}"))?;
   if !output.status.success() {
     bail!(
-      "disk_sweep.reference_command {command:?} exited with {}: {}",
+      "{DISK_SWEEP_REFERENCE_COMMAND_PATH} {command:?} exited with {}: {}",
       output.status,
       String::from_utf8_lossy(&output.stderr).trim()
     );
   }
-  let value: Value = serde_json::from_slice(&output.stdout)
-    .with_context(|| format!("disk_sweep.reference_command {command:?} did not print JSON"))?;
+  let value: Value = serde_json::from_slice(&output.stdout).with_context(|| {
+    format!("{DISK_SWEEP_REFERENCE_COMMAND_PATH} {command:?} did not print JSON")
+  })?;
   match value {
     Value::Array(records) => Ok(records),
-    _ => bail!("disk_sweep.reference_command {command:?} must print a JSON array"),
+    _ => bail!("{DISK_SWEEP_REFERENCE_COMMAND_PATH} {command:?} must print a JSON array"),
   }
 }
 

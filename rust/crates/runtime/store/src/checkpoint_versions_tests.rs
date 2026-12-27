@@ -18,7 +18,7 @@ fn an_older_writer_leaves_a_newer_version_checkpoint_intact() {
 
   let newer = data.join(layout::fact_checkpoint_file_name(layout::FACT_CHECKPOINT_VERSION + 1));
   let older = data.join(layout::fact_checkpoint_file_name(layout::FACT_CHECKPOINT_VERSION - 1));
-  let temporary = data.join(".fact_checkpoint.json.0123abcd.tmp");
+  let temporary = data.join(".fact_checkpoint.json.0123456789abcdef0123456789abcdef.tmp");
   std::fs::write(&newer, b"a newer release's checkpoint").unwrap();
   std::fs::write(&older, b"an older release's checkpoint").unwrap();
   std::fs::write(&legacy, b"the old server's checkpoint").unwrap();

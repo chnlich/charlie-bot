@@ -1050,7 +1050,7 @@ mod tests {
   }
 
   /// A worker session with its own running run and no busy entry counts, and so does a Threads-tab session. A
-  /// sequence-owned session appears only on Home.
+  /// sequence-owned session counts nowhere.
   #[tokio::test]
   async fn the_live_count_reads_both_inputs_over_the_listed_rows() {
     let (_home, handles) = test_support::feature_context();
@@ -1081,9 +1081,6 @@ mod tests {
       LiveCount { running: 3, manager: 1, worker: 2 },
       "the sequence-owned session is not listed"
     );
-    let home = crate::running_sessions(&features.store, &features.hooks).unwrap();
-    assert_eq!(home.len(), 4);
-    assert!(home.iter().any(|row| row.id == scheduled.id));
   }
 
   /// A repeat poll serves the count the earlier poll derived, and a busy change moves the count the next poll derives.

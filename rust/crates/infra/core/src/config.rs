@@ -918,10 +918,10 @@ impl BackendsConfig {
 pub struct HomeService {
   /// The title of this service's card on the `/home` page.
   pub name: String,
-  /// The text under the title of this service's card on the `/home` page.
+  /// The text under the title of this service's card on the `/home` page. An empty one shows no line.
   pub description: String,
   /// The address that the card links to. Each `/home` load checks that a TCP connection to its host and port succeeds
-  /// within 300 milliseconds, and the card shows `up` or `down` from that check.
+  /// within 300 milliseconds, and the card shows `down` when that check fails.
   pub url: String,
 }
 

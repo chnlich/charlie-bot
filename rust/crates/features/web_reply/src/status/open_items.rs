@@ -1,15 +1,14 @@
-//! The open Waiting on you items of every open session, for a reader that follows them all (`session_news`) and for the
-//! home page (`open_items`). It hides what the Status view shows as settled: an item that a done or reply click
-//! answered, a login item that its login's state answered and a sudo item whose request no longer waits.
+//! The open Waiting on you items of every open session, for a reader that follows them all (`session_news`). It hides
+//! what the Status view shows as settled: an item that a done or reply click answered, a login item that its login's
+//! state answered and a sudo item whose request no longer waits. A `read` item asks for no answer and is left out.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
-use charliebot_services::session_news::{NewsItem, OpenItems};
+use charliebot_services::session_news::NewsItem;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
-use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::derived_waiting;
@@ -18,7 +17,7 @@ use crate::login_wait;
 use crate::waiting_id;
 
 /// The kind of an item that asks the user to read a page and nothing else.
-pub(crate) const READ_KIND: &str = "read";
+const READ_KIND: &str = "read";
 
 /// The stored items of the open sessions: each session's row as the login merge takes it, the open session ids and
 /// their names.
@@ -26,7 +25,6 @@ struct Stored {
   rows: Vec<Value>,
   open: HashSet<String>,
   names: HashMap<String, String>,
-  unreadable: Vec<String>,
 }
 
 fn stored_items(store: &Store) -> anyhow::Result<Stored> {
@@ -34,12 +32,7 @@ fn stored_items(store: &Store) -> anyhow::Result<Stored> {
   // each one first.
   let mut metas = store.list_session_rows(Some(SessionStatus::Active), None, None)?;
   metas.sort_by(|a, b| a.id.cmp(&b.id));
-  let mut found = Stored {
-    rows: Vec::new(),
-    open: HashSet::new(),
-    names: HashMap::new(),
-    unreadable: Vec::new(),
-  };
+  let mut found = Stored { rows: Vec::new(), open: HashSet::new(), names: HashMap::new() };
   for meta in metas {
     if store.status_task_state(&meta.id)? != "open" {
       continue;
@@ -51,8 +44,7 @@ fn stored_items(store: &Store) -> anyhow::Result<Stored> {
       Ok(Some(status)) if !status.waiting.is_empty() => status,
       Ok(_) => continue,
       Err(error) => {
-        tracing::error!(session_id = %meta.id, error = ?error, "open_items_status_read_failed");
-        found.unreadable.push(meta.id.clone());
+        tracing::error!(session_id = %meta.id, error = ?error, "session_news_status_read_failed");
         continue;
       }
     };
@@ -61,7 +53,7 @@ fn stored_items(store: &Store) -> anyhow::Result<Stored> {
     for item in &status.waiting {
       let item_id = waiting_id::item_id(item);
       let answered = clicked.iter().any(|click| click.closes_item() && click.item_id == item_id);
-      if answered {
+      if answered || item.kind.as_deref() == Some(READ_KIND) {
         continue;
       }
       items.push(json!({
@@ -84,7 +76,7 @@ fn stored_items(store: &Store) -> anyhow::Result<Stored> {
 pub(crate) async fn open_items(
   features: &FeatureContext,
   read_session: &str,
-) -> anyhow::Result<OpenItems> {
+) -> anyhow::Result<Vec<NewsItem>> {
   let store = Arc::clone(&features.store);
   let mut stored = tokio::task::spawn_blocking(move || stored_items(&store)).await??;
   let mut holders = stored.open.clone();
@@ -147,10 +139,5 @@ pub(crate) async fn open_items(
     let session_id = login["sources"][0]["session_id"].as_str().unwrap_or_default();
     items.push(item(session_id, login, &login["shown_since"])?);
   }
-  Ok(OpenItems { items, unreadable: stored.unreadable })
-}
-
-/// The `open_items` hook. No session reads, so the row of a failed derived source is held by the empty session id.
-pub(crate) fn read_all(features: &FeatureContext) -> BoxFuture<'_, anyhow::Result<OpenItems>> {
-  Box::pin(open_items(features, ""))
+  Ok(items)
 }

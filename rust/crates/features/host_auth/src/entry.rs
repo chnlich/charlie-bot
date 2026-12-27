@@ -32,9 +32,10 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.host_logins(readers::host_logins)?;
   registry.host_probe(readers::probe_alias_now)?;
   registry.host_rows(readers::host_row_readers())?;
-  registry.sudo_requests(SudoRequestReaders {
-    is_pending: sudo_api::is_pending,
-    open_requests: sudo_api::open_requests,
-  })?;
-  registry.home_card(HomeCard { name: "Host login authorization", url: PAGE_PATH })
+  registry.sudo_requests(SudoRequestReaders { is_pending: sudo_api::is_pending })?;
+  registry.home_card(HomeCard {
+    name: "Host login authorization",
+    url: PAGE_PATH,
+    description: "Renew host logins and approve sudo requests.",
+  })
 }

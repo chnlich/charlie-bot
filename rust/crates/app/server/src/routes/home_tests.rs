@@ -39,6 +39,7 @@ impl Drop for HomeEnv {
 const CONFIG: &str = r#"ui:
   home_services:
     - {name: Downsvc, description: A synthetic service., url: "http://127.0.0.1:9/down"}
+    - {name: Plainsvc, description: "", url: "http://127.0.0.1:9/plain"}
 host_auth:
   browser_logins:
     - name: synthetic
@@ -46,20 +47,14 @@ host_auth:
       login_command: ["true"]
       approval_url_pattern: "https://"
       readback_command: ["false"]
-    - name: bound
-      label: Bound host login
-      host: host-broken
-      login_command: ["true"]
-      approval_url_pattern: "https://"
-      readback_command: ["false"]
 "#;
 
-/// Every kind of row links its page, an unsafe link never becomes an anchor, and an unreadable source reads apart
-/// from an empty one. The first render of a process reads the checkout's templates, which the unit-test time bound
-/// does not fit. It runs in Integration.
+/// The cards link every page and service, what waits or runs stays off the page, and the login block tells a healthy
+/// state from an unreadable one. The first render of a process reads the checkout's templates, which the unit-test time
+/// bound does not fit. It runs in Integration.
 #[tokio::test]
 #[ignore = "integration"]
-async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
+async fn the_home_page_links_every_page_and_lists_the_logins_that_need_the_user() {
   // Exclusive: every synthetic session has one id, and this test gives it waiting items and a busy turn.
   let _page_state = PAGE_STATE.write().await;
   let home = tempfile::tempdir().expect("a temporary home");
@@ -67,22 +62,7 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
   let _home_env = HomeEnv::set(home.path());
   let config = home.path().join("config.yaml");
   let yaml = std::fs::read_to_string(&config).expect("the config reads");
-  std::fs::write(&config, yaml + CONFIG).expect("the home service and the login");
-  let get = || async {
-    let response = app
-      .clone()
-      .oneshot(page_request("/home", Some(TEST_ACCESS_KEY)))
-      .await
-      .expect("the home page answers");
-    assert_eq!(response.status(), StatusCode::OK);
-    body_text(response).await.replace("&#x2f;", "/")
-  };
-
-  let empty = get().await;
-  assert!(empty.contains("Nothing is waiting on you."), "{empty}");
-  assert!(empty.contains("No session is running."), "{empty}");
-  assert!(empty.contains("href=\"http://127.0.0.1:9/down\""), "the down service: {empty}");
-  assert!(!empty.contains("/host-auth#login:synthetic"), "an unchecked login is not broken");
+  std::fs::write(&config, yaml + CONFIG).expect("the home services and the login");
 
   let store = &features.store;
   let path = store.metadata_path(&session_id);
@@ -90,27 +70,11 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
     serde_json::from_str(&std::fs::read_to_string(&path).expect("the metadata reads"))
       .expect("the metadata parses");
   meta[event_types::WEB_STATUS] = json!({"updated_at": "2026-01-01T00:00:00Z", "waiting": [
-    {"text": "Pick <b>one</b>", "kind": "takeoff", "link": "/synthetic/plan"},
-    {"text": "Script link", "kind": "user_action", "link": "javascript:alert(1)"},
-    {"text": "Read this", "kind": "read", "link": "https://synthetic.example/report"},
+    {"text": "Synthetic waiting item", "kind": "takeoff", "link": "/synthetic/plan"},
   ]});
   std::fs::write(&path, meta.to_string()).expect("the waiting items");
   store.invalidate_cache(&session_id);
   store.mark_busy(&session_id, UtcDateTime::now()).expect("the busy turn");
-  std::fs::write(
-    home.path().join("host_auth.json"),
-    json!({
-      "hosts": [
-        {"alias": "host-needs", "status": "needs-okta", "detail": ""},
-        {"alias": "host-broken", "status": "router-rejected", "detail": ""},
-        {"alias": "host-ok", "status": "ok", "detail": ""},
-        {"alias": "host-away", "status": "unreachable", "detail": ""},
-      ],
-      "logins": {"synthetic": {"status": "needs_user"}, "bound": {"link_match": "fail"}},
-    })
-    .to_string(),
-  )
-  .expect("the login state");
   let requests = home.path().join("host_auth_requests");
   std::fs::create_dir(&requests).expect("the request directory");
   let record = json!({
@@ -122,34 +86,62 @@ async fn the_home_page_lists_each_source_and_tells_empty_from_unreadable() {
   });
   std::fs::write(requests.join("sr_0123456789ab.json"), record.to_string()).expect("the request");
 
-  let full = get().await;
-  let session = format!("href=\"/?session={session_id}\"");
-  for wanted in [
-    "href=\"/synthetic/plan\"",
-    "href=\"https://synthetic.example/report\"",
-    "href=\"/host-auth#sudo:sr_0123456789ab\"",
-    "href=\"/host-auth#login:synthetic\"",
-    "href=\"/host-auth#host:host-needs\"",
-    "href=\"/host-auth#login:bound\"",
-    session.as_str(),
-    "1 to read",
-    "Pick &lt;b&gt;one&lt;/b&gt;",
-  ] {
-    assert!(full.contains(wanted), "{wanted}: {full}");
-  }
-  assert!(!full.contains("javascript:"), "{full}");
-  for healthy in ["host-ok", "host-away"] {
-    assert!(!full.contains(healthy), "{healthy}: {full}");
-  }
-  // The login that needs the user, the host that needs one, the broken host's login and the down service.
-  assert!(full.contains("class=\"bad\"><b>4</b><span>broken</span>"), "{full}");
-  // The unsafe link's row and the running row both open the session.
-  assert_eq!(full.matches(session.as_str()).count(), 2, "{full}");
+  let get = || async {
+    let response = app
+      .clone()
+      .oneshot(page_request("/home", Some(TEST_ACCESS_KEY)))
+      .await
+      .expect("the home page answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    body_text(response).await.replace("&#x2f;", "/")
+  };
 
-  std::fs::write(home.path().join("host_auth.json"), "{").expect("a torn state file");
-  std::fs::write(requests.join("sr_0123456789ab.json"), "{").expect("a torn request");
-  let broken = get().await;
-  assert!(broken.contains("Could not read host logins"), "{broken}");
-  assert!(broken.contains("Could not read sudo requests"), "{broken}");
-  assert!(!broken.contains("Nothing is waiting on you."), "{broken}");
+  let healthy = get().await;
+  let mut wanted = vec![("Chat", "/", "Talk to CharlieBot and follow every session.")];
+  wanted
+    .extend(features.hooks.home_cards().iter().map(|card| (card.name, card.url, card.description)));
+  wanted.push(("Downsvc", "http://127.0.0.1:9/down", "A synthetic service."));
+  wanted.push(("Plainsvc", "http://127.0.0.1:9/plain", ""));
+  let cards = healthy.split("class=\"card\"").skip(1).collect::<Vec<_>>();
+  assert_eq!(cards.len(), wanted.len(), "{healthy}");
+  for (card, (name, url, description)) in cards.iter().zip(wanted) {
+    let card = &card[..card.find("</a>").expect("the card closes")];
+    for part in [format!("href=\"{url}\""), format!(">{name}<"), description.to_string()] {
+      assert!(card.contains(&part), "{part}: {card}");
+    }
+    assert_eq!(card.contains(">down<"), url.starts_with("http"), "{card}");
+    assert_eq!(card.contains("class=\"desc\""), !description.is_empty(), "{card}");
+  }
+  for absent in
+    ["Synthetic waiting item", "/synthetic/plan", "check swap", "sr_0123456789ab", &session_id]
+  {
+    assert!(!healthy.contains(absent), "{absent}: {healthy}");
+  }
+  assert!(!healthy.contains("Broken"), "an unchecked login is not broken: {healthy}");
+
+  let state = home.path().join("host_auth.json");
+  std::fs::write(
+    &state,
+    json!({
+      "hosts": [
+        {"alias": "host-needs", "status": "needs-okta", "detail": ""},
+        {"alias": "host-ok", "status": "ok", "detail": ""},
+      ],
+      "logins": {"synthetic": {"status": "needs_user"}},
+    })
+    .to_string(),
+  )
+  .expect("the login state");
+  let needs_user = get().await;
+  for wanted in
+    ["Broken", "href=\"/host-auth#login:synthetic\"", "href=\"/host-auth#host:host-needs\""]
+  {
+    assert!(needs_user.contains(wanted), "{wanted}: {needs_user}");
+  }
+  assert!(!needs_user.contains("host-ok"), "{needs_user}");
+
+  std::fs::write(&state, "{").expect("a torn state file");
+  let unreadable = get().await;
+  assert!(unreadable.contains("Broken"), "{unreadable}");
+  assert!(unreadable.contains("Could not read host logins"), "{unreadable}");
 }

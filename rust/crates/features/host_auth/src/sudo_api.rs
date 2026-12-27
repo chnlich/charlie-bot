@@ -24,7 +24,6 @@ use charliebot_core::config::{HOST_AUTH_SECTION_KEY, HostAuthConfig};
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::resolve_caller;
-use charliebot_services::hooks::OpenSudoRequest;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 use charliebot_tasks::detached_run;
@@ -594,23 +593,6 @@ pub fn is_pending(id: &str) -> anyhow::Result<bool> {
     return Ok(false);
   };
   Ok(is_open(&record))
-}
-
-/// The requests that hold the operator's decision, oldest first.
-pub fn open_requests(_features: &FeatureContext) -> anyhow::Result<Vec<OpenSudoRequest>> {
-  let mut open: Vec<SudoRecord> = store::list(&home()?)?.into_iter().filter(is_open).collect();
-  open.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-  Ok(
-    open
-      .into_iter()
-      .map(|record| OpenSudoRequest {
-        id: record.id,
-        session_id: record.session_id,
-        host: record.host,
-        reason: record.reason,
-      })
-      .collect(),
-  )
 }
 
 #[cfg(test)]

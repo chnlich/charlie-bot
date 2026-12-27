@@ -1,5 +1,4 @@
-// Artifact-page links and the viewing session they answer to. The chat page loads this file ahead of utils.js, and the
-// home page inlines it alone.
+// Artifact-page links and the viewing session they answer to. The chat page loads this file ahead of utils.js.
 
 // The fragment of a stamped artifact link is `cbsession=<session>`, then `&section=<name>` when the link named a
 // section. The comment layer (artifact-linked-section.js) scrolls to it, because the browser finds no element for

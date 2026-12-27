@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use charliebot_core::server_flags::CHECK_CONFIG_LACKING_EXIT;
 use charliebot_shell_harness::copy_file;
 use nix::fcntl::{Flock, FlockArg};
 
@@ -424,9 +425,44 @@ fn check_config_asks_a_config_star_for_its_credentials_and_programs() {
   fs::write(home.join("config.star"), config).unwrap();
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
   let stderr = String::from_utf8_lossy(&output.stderr);
-  assert_eq!(output.status.code(), Some(1), "{stderr}");
+  assert_eq!(output.status.code(), Some(i32::from(CHECK_CONFIG_LACKING_EXIT)), "{stderr}");
   assert!(stderr.contains("backends.options[1].credential: credentials.upstream"), "{stderr}");
   assert!(stderr.contains("publish.command[0]: program \"synthetic-missing-program\""), "{stderr}");
+}
+
+/// The launcher starts a server on this one exit code, so no other fault may take it.
+#[test]
+#[ignore = "integration"]
+fn check_config_gives_its_own_exit_code_to_a_home_that_only_lacks_what_it_names() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(&home).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
+  let backends = r#""backends": {"options": [{"id": "claude-synthetic", "label": "Synthetic", "type": "cc-claude",
+    "model": "claude-fable-5-1"}], "calls": {"new_session": "claude-synthetic"}}"#;
+  let publish = r#""publish": {"command": ["synthetic-missing-program"]}"#;
+  let lacking = i32::from(CHECK_CONFIG_LACKING_EXIT);
+  for (rest, code) in [
+    (publish.to_string(), lacking),
+    // A value that `config.proto` refuses.
+    (format!(r#"{publish}, "server": {{"port": "not-a-port"}}"#), 1),
+    (format!(r#"{publish}, "unknown_check_key": true"#), 1),
+    (format!(r#"{publish}, "github": {{"user_token_command": "'unclosed"}}"#), 1),
+  ] {
+    fs::write(home.join("config.star"), format!("{{{backends}, {rest}}}")).unwrap();
+    let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "{rest}: {stderr}");
+  }
+  // A value that a startup check refuses: no `backends.calls.new_session`.
+  let no_target = backends.replace(r#", "calls": {"new_session": "claude-synthetic"}"#, "");
+  fs::write(home.join("config.star"), format!("{{{no_target}, {publish}}}")).unwrap();
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(output.status.code(), Some(1), "{stderr}");
+  assert!(stderr.contains("backends.calls.new_session"), "{stderr}");
 }
 
 /// A check-config command whose launch path, `argv[0]`, the test chooses.

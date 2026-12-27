@@ -26,7 +26,7 @@ use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::state::AppState;
 
-pub use check::{checks_at_start, mask_for_star_home, preflight_checks};
+pub use check::{Refusal, checks_at_start, mask_for_star_home, preflight_checks};
 use check::{mask, missing, star_path};
 
 /// How often the file's state is read. It is also the longest a new valid version waits to be taken.

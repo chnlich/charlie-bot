@@ -39,6 +39,10 @@ if [ "${1:-}" = "--check-config" ]; then
     echo "config error: unknown key server.bogus" >&2
     exit 3
   fi
+  if [ -f "$(dirname "$0")/check-config-lacking" ]; then
+    echo "config error: program is missing" >&2
+    exit 4
+  fi
   exit 0
 fi
 here=$(dirname "$0")
@@ -289,6 +293,21 @@ fn launcher_with_current_stops_when_check_config_fails_and_names_the_rollback() 
   assert!(run.stdout.contains("scripts/switch-server.sh rust"));
   assert!(!release.join("run.json").exists());
   assert!(!sandbox.root().join("uv-record.json").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn launcher_starts_the_server_when_check_config_reports_only_what_the_host_lacks() {
+  let sandbox = Sandbox::new();
+  sandbox.install_systemd_stubs();
+  let releases = sandbox.dir("releases");
+  let release = install_release(&releases, FAKE_RELEASE_BINARY);
+  fs::write(release.join("check-config-lacking"), "").expect("write the lacking config marker");
+  let (run, _) = run_launcher(&sandbox, &releases);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("program is missing"), "{}", run.describe());
+  assert!(release.join("run.json").exists(), "{}", run.describe());
 }
 
 #[test]

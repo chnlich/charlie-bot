@@ -37,7 +37,7 @@ use charliebot_core::logline;
 use charliebot_core::paging;
 use charliebot_core::repo_root::REPO_ROOT_ENV;
 use charliebot_core::run_token::RUN_IDENTITY_UNKNOWN_DETAIL;
-use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
+use charliebot_core::server_flags::{CHECK_CONFIG_FLAG, CHECK_CONFIG_LACKING_EXIT};
 use charliebot_core::timefmt;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
@@ -101,6 +101,12 @@ fn serve() -> io::Result<()> {
     if behavior.check_config == "fail" {
       eprintln!("config error: unknown key server.bogus");
       process::exit(1);
+    }
+    if behavior.check_config == "lacking" {
+      eprintln!(
+        "config.star: publish.command[0]: program \"synthetic\" is not on the server's PATH"
+      );
+      process::exit(CHECK_CONFIG_LACKING_EXIT.into());
     }
     if !behavior.refuses_config_key.is_empty() {
       let home = PathBuf::from(

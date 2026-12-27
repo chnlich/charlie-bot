@@ -61,6 +61,8 @@ mod tests {
   use std::fs;
   use std::path::PathBuf;
 
+  use tempfile::TempDir;
+
   use super::*;
 
   /// The name of the attribute that the tests set and read: a user attribute, as the release scripts read one.
@@ -79,7 +81,7 @@ mod tests {
 
   /// A new empty file in `dir` whose attribute TEST_ATTRIBUTE is `value`. It returns None after printing a skip line
   /// when the filesystem of `dir` keeps no user extended attributes.
-  fn file_with_attribute(dir: &tempfile::TempDir, value: &[u8]) -> Option<PathBuf> {
+  fn file_with_attribute(dir: &TempDir, value: &[u8]) -> Option<PathBuf> {
     let path = dir.path().join("file");
     fs::write(&path, b"").expect("the test file");
     match set_user_attribute(&path, TEST_ATTRIBUTE, value) {

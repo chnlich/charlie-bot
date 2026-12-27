@@ -1,3 +1,5 @@
+use charliebot_tasks::delegate_sources::SourceCheckError;
+
 use super::{tests::SOURCE_FILES_SPEC, *};
 
 #[test]
@@ -396,10 +398,7 @@ fn source_files_fetch_the_branch_origin_advanced_past_the_last_fetch() {
     &[tmp.path()],
   )
   .unwrap_err();
-  assert!(
-    matches!(error, charliebot_tasks::delegate_sources::SourceCheckError::Failed(_)),
-    "{error}"
-  );
+  assert!(matches!(error, SourceCheckError::Failed(_)), "{error}");
   // A spec with no repo-relative entry starts no fetch and passes the same repository.
   assert!(
     delegate_sources::normalize(&spec("(none)"), Some((lost.as_path(), "main")), &[tmp.path()])

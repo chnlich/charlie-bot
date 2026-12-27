@@ -107,6 +107,7 @@ fn source_failure(
 mod tests {
   use charliebot_core::config;
   use charliebot_store::layout;
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -122,7 +123,7 @@ mod tests {
     error.body["error"].as_str().expect("a refusal names its error").to_string()
   }
 
-  fn home_with_chat_log(bytes: &[u8]) -> tempfile::TempDir {
+  fn home_with_chat_log(bytes: &[u8]) -> TempDir {
     let home = tempfile::tempdir().expect("a temp home");
     let session_dir = config::sessions_dir_in(home.path()).join(SESSION);
     std::fs::create_dir_all(layout::data_dir(&session_dir)).expect("the data directory is created");

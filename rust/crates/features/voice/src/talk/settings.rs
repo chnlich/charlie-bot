@@ -3,7 +3,9 @@
 //! `model`, `endpoint` or `credential`, or names no https endpoint, fails the section's parse, and so does an empty
 //! `session` or `speech_model`. A block whose credential is absent fails the startup check.
 
-use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::config::{
+  CharlieBotConfig, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+};
 use charliebot_core::credentials::load_credentials;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use minijinja::Value;
@@ -56,8 +58,8 @@ pub(crate) fn check_talk_credential(
   };
   let credentials = load_credentials(&cfg.charliebot_home).map_err(|error| error.to_string())?;
   let named = [
-    ("voice.talk.credential", Some(&talk.credential)),
-    ("voice.talk.trial.credential", talk.trial.as_ref().map(|trial| &trial.credential)),
+    (VOICE_TALK_CREDENTIAL_PATH, Some(&talk.credential)),
+    (VOICE_TALK_TRIAL_CREDENTIAL_PATH, talk.trial.as_ref().map(|trial| &trial.credential)),
   ];
   for (key, credential) in named {
     let Some(credential) = credential else { continue };

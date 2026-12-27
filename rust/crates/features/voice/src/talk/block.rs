@@ -1,7 +1,9 @@
 //! The `voice.talk` block's schema: the fields the file writes and the check that makes them whole. It names no other
 //! voice module, so the voice config can hold the block without a module cycle.
 
-use charliebot_core::config::CREDENTIAL_KEY;
+use charliebot_core::config::{
+  CREDENTIAL_KEY, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+};
 use charliebot_core::text_repr;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_yaml::Value;
@@ -79,7 +81,7 @@ impl TryFrom<RawTrialSettings> for TrialSettings {
     let credential = field(CREDENTIAL_KEY, raw.credential)?;
     let credential = CredentialRef::parse(&credential).ok_or_else(|| {
       format!(
-        "voice.talk.trial.credential must be section.field, got {}",
+        "{VOICE_TALK_TRIAL_CREDENTIAL_PATH} must be section.field, got {}",
         text_repr::str_repr(&credential)
       )
     })?;
@@ -128,7 +130,7 @@ impl TryFrom<RawTalkSettings> for TalkSettings {
     let credential = required(CREDENTIAL_KEY, raw.credential)?;
     let credential = CredentialRef::parse(&credential).ok_or_else(|| {
       format!(
-        "voice.talk.credential must be section.field, got {}",
+        "{VOICE_TALK_CREDENTIAL_PATH} must be section.field, got {}",
         text_repr::str_repr(&credential)
       )
     })?;

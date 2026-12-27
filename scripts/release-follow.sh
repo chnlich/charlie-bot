@@ -178,7 +178,7 @@ for tool in git jq curl flock timeout gh ss df; do
 done
 git() { timeout -k 5 60 git "$@"; }
 gh() { timeout -k 5 60 gh "$@"; }
-gh auth status > /dev/null 2>&1 || { echo "release-follow: gh is not authenticated" >&2; exit 2; }
+gh api / --silent > /dev/null 2>&1 || { echo "release-follow: gh is not authenticated" >&2; exit 2; }
 
 HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
@@ -687,7 +687,8 @@ RUNTIME=$(find_runtime) && [ -n "$RUNTIME" ] \
 ORIGIN_URL=$(git -C "$RUNTIME" remote get-url origin) || exit 2
 export CHARLIEBOT_REPO_ROOT="$RUNTIME"
 REPO_ROOT="$RUNTIME"
-REPO_SLUG=$(cd "$RUNTIME" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) \
+# A REST read, as release.sh's is.
+REPO_SLUG=$(cd "$RUNTIME" && gh api 'repos/{owner}/{repo}' --jq .full_name 2>/dev/null) \
   || { echo "release-follow: cannot resolve the GitHub repository of $RUNTIME" >&2; exit 2; }
 EXCLUDE_SHA=""
 if [ -n "$EXCLUDE" ]; then

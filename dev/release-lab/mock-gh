@@ -12,7 +12,8 @@ passthrough() {
 }
 case "${1:-} ${2:-}" in
   'auth status') exit 0 ;;
-  'repo view') printf 'release-lab/release-lab\n'; exit 0 ;;
+  # Older flow refs read the repository's name with repo view.
+  'repo view' | 'api repos/{owner}/{repo}') printf 'release-lab/release-lab\n'; exit 0 ;;
   'run list')
     # The lab build stands in for the single CI run. Older flow refs also query the former workflow.
     case " $* " in *" integration.yml "*) exit 0 ;; esac

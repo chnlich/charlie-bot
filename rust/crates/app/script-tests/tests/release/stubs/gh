@@ -23,14 +23,19 @@ case "$1 $2" in
   "auth status")
     test "$(cat "$behavior/auth")" = 1
     ;;
-  "repo view")
+  "repo view" | "api graphql")
+    # GraphQL requests fail as they do once the user's hourly limit is used up.
+    echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2
+    exit 1
+    ;;
+  "api repos/{owner}/{repo}")
     test "$(cat "$behavior/auth")" = 1 || exit 1
     # A non-empty repo_error file is the failure of this read while authentication holds.
     if [ -s "$behavior/repo_error" ]; then
       cat "$behavior/repo_error" >&2
       exit 1
     fi
-    cat "$behavior/slug"
+    emit "{\"full_name\": \"$(cat "$behavior/slug")\"}"
     ;;
   "run list")
     # Only the file name answers, so a reader that selects a workflow by its display name fails here, as it would when

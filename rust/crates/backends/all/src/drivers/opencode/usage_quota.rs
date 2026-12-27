@@ -1,14 +1,14 @@
 //! OpenCode Go's quota account and the shared state its Auto member readings use.
 
+use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
 use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER,
-  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS,
-  POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
+  FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_UTILIZATION,
+  PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, PANEL_WINDOWS, POLL_ERROR_EVENT, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;

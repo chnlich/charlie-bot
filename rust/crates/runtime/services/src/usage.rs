@@ -45,10 +45,6 @@ pub const PANEL_RESERVED_PCT: &str = "reserved_pct";
 /// The account's running cooldowns, one object per scope.
 pub const PANEL_COOLDOWNS: &str = "cooldowns";
 
-/// The label a quota source gives the account that its config does not name. The producer's label and its provider
-/// form the `<provider>:<label>` cache key of one account.
-pub const DEFAULT_ACCOUNT_LABEL: &str = "main";
-
 /// The utilization at and above which a quota account or Auto member is at the warning line.
 pub const WARNING_UTILIZATION: f64 = 0.90;
 

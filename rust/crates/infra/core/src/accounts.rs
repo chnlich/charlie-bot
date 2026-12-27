@@ -48,8 +48,10 @@ pub struct CodexAccount {
 /// account; a pool chooses between accounts by choosing among options.
 pub const ACCOUNT_KEY: &str = "account";
 
-/// The label of the default Codex home, which `accounts.codex` cannot reuse.
-const CODEX_DEFAULT_LABEL: &str = "main";
+/// The label of a provider's default login, the one its config does not list, which `accounts.codex` cannot reuse. A
+/// quota source gives the account this label, and the label and its provider form the `<provider>:<label>` cache key
+/// of the account.
+pub const DEFAULT_ACCOUNT_LABEL: &str = "main";
 
 /// The default Codex home, which `accounts.codex` cannot list.
 const CODEX_DEFAULT_DIR: &str = "~/.codex";
@@ -156,9 +158,9 @@ pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
   let default_dir = paths::expanduser(CODEX_DEFAULT_DIR);
   let mut dirs = HashSet::from([Path::new(&default_dir)]);
   for account in codex {
-    if account.label == CODEX_DEFAULT_LABEL {
+    if account.label == DEFAULT_ACCOUNT_LABEL {
       return Err(format!(
-        "accounts.codex: the label '{CODEX_DEFAULT_LABEL}' names the default login {CODEX_DEFAULT_DIR}"
+        "accounts.codex: the label '{DEFAULT_ACCOUNT_LABEL}' names the default login {CODEX_DEFAULT_DIR}"
       ));
     }
     let dir = Path::new(&account.config_dir);

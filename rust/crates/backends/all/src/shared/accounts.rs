@@ -3,6 +3,7 @@
 //! A provider names its login's quota bucket and reads the login's usage windows. Those two parts differ per backend,
 //! so a backend supplies them as `SingleLoginHooks`; the account provider around them is the same for each.
 
+use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -10,7 +11,6 @@ use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, option_bucket, quota_windows,
 };
 use charliebot_services::backend::Env;
-use charliebot_services::usage::DEFAULT_ACCOUNT_LABEL;
 use serde_json::Value;
 
 /// The windows of a backend's last successful read of one option, with the time it was sampled and the scope that

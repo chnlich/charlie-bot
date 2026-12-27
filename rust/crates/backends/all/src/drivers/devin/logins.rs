@@ -1,6 +1,7 @@
 //! The Devin logins that the `devin` options run under. A login is one Devin CLI data directory: the host's own login, or
 //! the `data_home` of an option. Each login keeps its own status reading and free models, so a quota bucket names one login.
 
+use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,7 +9,6 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_services::usage::DEFAULT_ACCOUNT_LABEL;
 
 use crate::drivers::devin::options;
 use crate::drivers::devin::quota_state::DevinQuotaState;

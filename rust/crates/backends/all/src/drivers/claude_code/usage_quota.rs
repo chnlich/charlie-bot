@@ -25,11 +25,10 @@ use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{
-  CLAUDE_PROVIDER_ID, DEFAULT_ACCOUNT_LABEL, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome,
-  PANEL_COOLDOWNS, PANEL_FETCHED_AT, PANEL_LOGIN_REQUIRED, PANEL_PROVIDER, PANEL_RESERVED_PCT,
-  PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS,
-  QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT, WEEKLY_WINDOW_MINUTES, as_utilization,
-  mark_expired_windows,
+  CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_COOLDOWNS, PANEL_FETCHED_AT,
+  PANEL_LOGIN_REQUIRED, PANEL_PROVIDER, PANEL_RESERVED_PCT, PANEL_RESETS_AT, PANEL_SCOPE_LABEL,
+  PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, QuotaAccount, UNKNOWN_LIMIT_SHAPE_EVENT,
+  WEEKLY_WINDOW_MINUTES, as_utilization, mark_expired_windows,
 };
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
@@ -52,7 +51,7 @@ use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
 use charliebot_agents::hold_release;
 use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
-use charliebot_core::accounts::ClaudeAccount;
+use charliebot_core::accounts::{ClaudeAccount, DEFAULT_ACCOUNT_LABEL};
 
 mod on_demand;
 

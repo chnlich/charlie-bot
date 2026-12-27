@@ -1,12 +1,12 @@
 //! The Codex logins of a host: the default home `~/.codex`, labeled `main`, and the `accounts.codex` entries. Every
 //! reader and launch takes a login's home from here, so one login's rollouts never stand for another's.
 
+use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::accounts::ACCOUNT_KEY;
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_services::usage::DEFAULT_ACCOUNT_LABEL;
 
 use super::options;
 

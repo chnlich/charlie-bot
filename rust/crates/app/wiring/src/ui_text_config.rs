@@ -66,17 +66,15 @@ voice:
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.host_auth", |hooks| {
-        charliebot_host_auth::register(hooks, &charliebot_services::Late::default())
+        charliebot_host_auth::register(hooks, &Late::default())
       })
       .unwrap();
     registry
-      .install_package("features.voice", |hooks| {
-        charliebot_voice::register(hooks, &charliebot_services::Late::new())
-      })
+      .install_package("features.voice", |hooks| charliebot_voice::register(hooks, &Late::new()))
       .unwrap();
     registry
       .install_package(charliebot_backends::drivers::claude_code::PACKAGE, |hooks| {
-        register_claude_code(hooks, &charliebot_services::Late::default())
+        register_claude_code(hooks, &Late::default())
       })
       .unwrap();
     registry

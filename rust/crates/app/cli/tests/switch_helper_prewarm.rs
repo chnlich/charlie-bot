@@ -2,7 +2,7 @@
 //! and it names a file it cannot read and reads the rest. A back run builds the checkpoints and reads nothing more.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,11 +74,11 @@ fn the_prewarm_writes_only_missing_checkpoints_and_names_an_unreadable_file() {
   let kept = seed_session(home, "kept");
   let broken = seed_session(home, "broken");
   let locked = broken.join("data/chat_events.jsonl");
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
   assert!(fs::read(&locked).is_err(), "the test needs a user that file modes bind");
   let trigger = kept.join("triggers/locked.json");
   write(&trigger, r#"{"status":"pending"}"#);
-  fs::set_permissions(&trigger, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&trigger, Permissions::from_mode(0o000)).unwrap();
   let before = snapshot(home);
 
   let (code, output) = prewarm(home);
@@ -104,7 +104,7 @@ fn the_prewarm_writes_only_missing_checkpoints_and_names_an_unreadable_file() {
   assert_eq!(snapshot(home), before, "{output}");
 
   // With every file readable, every group reads to its end.
-  fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+  fs::set_permissions(&locked, Permissions::from_mode(0o600)).unwrap();
   fs::remove_file(&trigger).unwrap();
 
   let (code, output) = prewarm(home);
@@ -144,7 +144,7 @@ fn the_first_list_group_reads_no_closed_session() {
     write(&dir.join("triggers/t2.json"), r#"{"status":"pending"}"#);
     let locked = dir.join("triggers/locked.json");
     write(&locked, r#"{"status":"pending"}"#);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
   }
 
   let (code, output) = prewarm(home);

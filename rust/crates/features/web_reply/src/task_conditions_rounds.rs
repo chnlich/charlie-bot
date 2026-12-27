@@ -15,6 +15,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::{ChatEvent, CompactValue, SESSION_NOT_FOUND_DETAIL, StoreError};
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
+use time::Duration;
 
 use crate::cold_read_record::cold_read_record_name;
 use crate::reply_history;
@@ -25,7 +26,7 @@ use crate::reply_shared::WebReplyError;
 const WALK_TYPES: [&str; 4] = [COLD_READ_CHECK, RUN_FINISHED, MASTER_DONE, AGENT_MESSAGE];
 
 /// How far an event's stamp may trail the log's order: a writer stamps its event before it appends it.
-const STAMP_SLACK: time::Duration = time::Duration::seconds(60);
+const STAMP_SLACK: Duration = Duration::seconds(60);
 
 /// Whether the submission of the spec file `target` reads, or posts with its recorded findings: `{"read": bool,
 /// "findings": [..]}`. Only the held reads of this spec file in the calling run count. An unknown session is refused

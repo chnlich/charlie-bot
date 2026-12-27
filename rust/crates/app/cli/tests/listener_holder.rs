@@ -6,10 +6,12 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
+use tempfile::TempDir;
+
 const CHARLIEBOT: &str = env!("CARGO_BIN_EXE_charliebot");
 
 /// A home whose config names a free loopback port.
-fn home_with_port() -> (tempfile::TempDir, u16) {
+fn home_with_port() -> (TempDir, u16) {
   let port =
     TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("addr").port();
   let home = tempfile::tempdir().expect("a home");

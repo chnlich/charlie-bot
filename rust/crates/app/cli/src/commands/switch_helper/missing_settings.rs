@@ -330,10 +330,12 @@ fn report(home: &Path, clone: &Path, old: &str, target: &str) -> Result<Vec<Stri
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
 
   struct Repo {
-    dir: tempfile::TempDir,
+    dir: TempDir,
   }
 
   impl Repo {

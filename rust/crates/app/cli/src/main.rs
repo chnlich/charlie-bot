@@ -216,6 +216,8 @@ mod tests {
   use std::ffi::OsString;
   use std::sync::Mutex;
 
+  use charliebot_agents::cli_host::CliHost;
+
   use super::*;
 
   #[test]
@@ -264,7 +266,7 @@ mod tests {
     }
   }
 
-  fn unexpected_host_composition() -> anyhow::Result<charliebot_agents::cli_host::CliHost> {
+  fn unexpected_host_composition() -> anyhow::Result<CliHost> {
     panic!("compaction-context does not need the CLI host")
   }
 

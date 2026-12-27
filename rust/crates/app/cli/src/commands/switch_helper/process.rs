@@ -26,6 +26,8 @@ pub fn started_after_boot(started_at: &str, boot: i64) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+  use std::process::Command;
+
   use charliebot_core::proc_identity::is_same_process;
 
   use super::*;
@@ -33,7 +35,7 @@ mod tests {
   #[test]
   #[ignore = "integration"]
   fn a_started_process_instance_is_alive_and_a_wrong_start_is_not() {
-    let mut child = std::process::Command::new("sleep").arg("30").spawn().expect("spawn sleep");
+    let mut child = Command::new("sleep").arg("30").spawn().expect("spawn sleep");
     let pid = child.id();
     let stat = read_pid_stat(pid).expect("the child's stat");
     assert!(!stat.has_ended());

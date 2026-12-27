@@ -33,7 +33,8 @@ on:
         default: false
 
 # The repository's build caches share GitHub's 10 GB limit, and GitHub drops the oldest entries past it. Only a run on
-# main stores a cargo cache (`save-if`); pull requests and runs on other branches restore main's.
+# main stores a cargo cache (`save-if`); pull requests and runs on other branches restore main's. Every job takes its
+# cargo cache through ./.github/actions/cargo-cache.
 jobs:
   place:
     uses: ./.github/workflows/main-place.yml
@@ -113,9 +114,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           key: frontend-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -311,9 +311,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           key: release-build
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -381,9 +380,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           shared-key: rust-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -500,9 +498,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           shared-key: rust-test
           save-if: false
 
@@ -548,9 +545,8 @@ jobs:
           components: clippy, rustfmt
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           key: rust-lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -656,9 +652,8 @@ jobs:
 
       - name: Cache cargo
         if: steps.selection.outputs.rust_filter != ''
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           shared-key: rust-integration
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1051,9 +1046,8 @@ jobs:
         uses: dtolnay/rust-toolchain@1.99.0
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: ./.github/actions/cargo-cache
         with:
-          workspaces: rust
           shared-key: rust-integration
           save-if: false
 

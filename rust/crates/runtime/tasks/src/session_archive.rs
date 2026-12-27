@@ -33,6 +33,8 @@ pub mod point {
   pub const ARCHIVE_IN_COMMIT: &str = "archive.in_commit";
   /// The task input path before its control-lock admission, with no lock held.
   pub const INPUT_BEFORE_ADMISSION: &str = "input.before_admission";
+  /// The server-start reconcile after it chose a session to rewrite and before its control-lock write.
+  pub const RECONCILE_BEFORE_WRITE: &str = "reconcile.before_write";
   /// The thread follow path before its control-lock inbound admission, with no lock held.
   pub const FOLLOW_BEFORE_ADMISSION: &str = "follow.before_admission";
   /// The session-message relay after its admission stored the message and before the dispatch, with no lock held.
@@ -217,9 +219,17 @@ fn invalid_corrupt_value(session_id: &str, field: &str, value: &Value) -> StoreE
   StoreError::new(format!("session {session_id} holds corrupt {field}: {value}"))
 }
 
-/// Read the archive mode from stored metadata. An absent field is the registered default; a present corrupt field is
-/// a failure rather than a silent default.
-pub fn mode_of(meta: &SessionMetadata) -> StoreResult<ArchiveMode> {
+/// The session's archive mode. A session that a server-start reconcile covers and has not yet aligned has the
+/// configured one.
+pub fn mode_of(store: &Store, meta: &SessionMetadata) -> StoreResult<ArchiveMode> {
+  match store.archive_alignment.unaligned_mode(meta) {
+    Some(mode) => parse_mode(mode),
+    None => stored_mode_of(meta),
+  }
+}
+
+/// The archive mode the metadata stores, for a reader that holds no store.
+pub fn stored_mode_of(meta: &SessionMetadata) -> StoreResult<ArchiveMode> {
   let Some(value) = meta.extra(MODE_FIELD) else {
     return Ok(ArchiveMode::SelfMode);
   };
@@ -302,7 +312,8 @@ pub async fn write_inbound_locked(
     .load_meta(session_id)
     .await?
     .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
-  write_fields_locked(store, guard, session_id, mode_of(&meta)?.as_str(), Some(inbound_at)).await
+  write_fields_locked(store, guard, session_id, mode_of(store, &meta)?.as_str(), Some(inbound_at))
+    .await
 }
 
 fn run_end(run: &RunRecord) -> Option<UtcDateTime> {

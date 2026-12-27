@@ -3,6 +3,7 @@
 pub mod aggregator;
 mod aggregator_hold;
 mod append_sync;
+pub mod archive_alignment;
 mod archive_cursor;
 mod archive_range;
 mod archive_recycle;

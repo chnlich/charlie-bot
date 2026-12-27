@@ -391,13 +391,13 @@ async fn validation_boundaries_refuse_bad_modes_and_surface_corrupt_reads() {
     session_archive::write_fields(&h.features.store, &session.id, "forever", None).await.is_err()
   );
   let unchanged = h.features.store.load_task_meta(&session.id).await.unwrap();
-  assert_eq!(session_archive::mode_of(&unchanged).unwrap(), ArchiveMode::SelfMode);
+  assert_eq!(session_archive::stored_mode_of(&unchanged).unwrap(), ArchiveMode::SelfMode);
 
   let mut corrupt = unchanged.clone();
   corrupt.set_extra(session_archive::MODE_FIELD, json!("forever"));
-  assert!(session_archive::mode_of(&corrupt).is_err());
+  assert!(session_archive::stored_mode_of(&corrupt).is_err());
   corrupt.set_extra(session_archive::MODE_FIELD, json!(7));
-  assert!(session_archive::mode_of(&corrupt).is_err());
+  assert!(session_archive::stored_mode_of(&corrupt).is_err());
   corrupt.set_extra(session_archive::MODE_FIELD, json!("ttl"));
   corrupt.set_extra(session_archive::INBOUND_FIELD, json!("not a timestamp"));
   assert!(session_archive::inbound_at_of(&corrupt).is_err());
@@ -611,7 +611,7 @@ async fn a_restarted_server_recomputes_the_same_mode_inbound_time_and_deadline()
   let h = h.restart();
 
   let after = h.features.store.load_task_meta(&session.id).await.unwrap();
-  assert_eq!(session_archive::mode_of(&after).unwrap(), ArchiveMode::Ttl);
+  assert_eq!(session_archive::stored_mode_of(&after).unwrap(), ArchiveMode::Ttl);
   assert_eq!(session_archive::inbound_at_of(&after).unwrap(), inbound_before);
   assert_eq!(
     session_archive::latest_activity(&h.features.store, std::slice::from_ref(&session.id))

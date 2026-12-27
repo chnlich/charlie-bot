@@ -318,7 +318,7 @@ fn manager_rule_segments(
   let archive = sections_text(
     repo,
     TASK_MANAGER_PROMPT_FILE,
-    &[archive_rule_section(session_archive::mode_of(meta)?)],
+    &[archive_rule_section(session_archive::stored_mode_of(meta)?)],
   )?;
   let contract =
     sections_text(repo, TASK_MANAGER_PROMPT_FILE, &["manager_role", "manager_boundaries"])?

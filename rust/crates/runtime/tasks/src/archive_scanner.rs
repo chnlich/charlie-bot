@@ -45,12 +45,13 @@ pub async fn scan_once(runtime: &TaskRuntime) -> StoreResult<usize> {
   let active = features.store.list_sessions_readonly(SessionStatus::Active)?;
   let mut archived = 0;
   for listed in active {
-    if mode_of(&listed)? != ArchiveMode::Ttl {
+    if mode_of(&features.store, &listed)? != ArchiveMode::Ttl {
       continue;
     }
     // The close is decided from the file: a listed row can lag an edit another process made.
     let Some(meta) = features.store.read_metadata_fresh(&listed.id)? else { continue };
-    if meta.status != SessionStatus::Active || mode_of(&meta)? != ArchiveMode::Ttl {
+    if meta.status != SessionStatus::Active || mode_of(&features.store, &meta)? != ArchiveMode::Ttl
+    {
       continue;
     }
     let subtree = subtree_of(&features.store, &meta.id)?;
@@ -197,8 +198,10 @@ async fn scan_loop(runtime: Arc<TaskRuntime>) {
   if !runtime.features.services.wait_deferred_reads().await {
     return;
   }
+  // No round archives before the stored archive modes are aligned; after a failed reconcile none does.
+  let aligned = runtime.features.store.archive_alignment.wait().await;
   loop {
-    if let Err(error) = scan_once(&runtime).await {
+    if aligned && let Err(error) = scan_once(&runtime).await {
       tracing::error!(error = %error, "session_archive_scan_error");
     }
     start_held_runs(&runtime).await;

@@ -63,7 +63,7 @@ async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_
   assert_eq!(accepted.as_deref(), Some(session_id.as_str()));
   assert_eq!(home.features.store.task_state(&session_id).unwrap(), "open");
   let meta = home.features.store.get_session(&session_id).await.unwrap().unwrap();
-  assert_eq!(session_archive::mode_of(&meta).unwrap(), ArchiveMode::Ttl);
+  assert_eq!(session_archive::stored_mode_of(&meta).unwrap(), ArchiveMode::Ttl);
   let stored: String = home
     .features
     .store

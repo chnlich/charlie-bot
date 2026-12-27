@@ -17,6 +17,7 @@ use super::{
   COHERENCE_PASSES, ChainLink, OverlayError, PromptEnv, PromptSnapshot, RuleInputs, RuleSegment,
   SessionGoals, TaskPromptError, assemble_snapshot, build_segments,
 };
+use crate::session_archive;
 
 /// The coherent snapshot of one launch: the snapshot, the overlay read error (if any), and whether the overlay is
 /// declared (`declared`). An undeclared overlay is `false`; `none` is declared with no overlay.
@@ -143,10 +144,13 @@ async fn capture_under_control_lock(
   session_id: &str,
 ) -> anyhow::Result<(CapturedView, SessionMetadata)> {
   let guard = store.control_lock_after_tree_index()?.await?;
-  let fresh = store
+  let mut fresh = store
     .load_meta(session_id)
     .await?
     .ok_or_else(|| anyhow!("task {session_id} vanished during prompt assembly"))?;
+  // The rules state the archive mode the server acts on, which the stored one may not be yet.
+  let mode = session_archive::mode_of(store, &fresh)?;
+  fresh.set_extra(session_archive::MODE_FIELD.to_string(), mode.as_str().into());
   let (chain, node_ref) = capture_prompt_chain(store, &guard, &fresh).await?;
   let goals = capture_session_goals(store, registry, &fresh).await?;
   Ok((CapturedView { chain, node_ref, goals }, fresh))

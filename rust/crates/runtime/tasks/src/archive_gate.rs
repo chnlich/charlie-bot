@@ -143,7 +143,7 @@ pub async fn commit_gate(
   subtree: &[String],
   ttl_minutes: u64,
 ) -> StoreResult<Vec<String>> {
-  if mode_of(target)? != ArchiveMode::Ttl {
+  if mode_of(store, target)? != ArchiveMode::Ttl {
     return Err(StoreError::conflict(vec![format!(
       "task {} no longer archives by ttl",
       target.id

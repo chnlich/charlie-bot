@@ -571,7 +571,7 @@ impl TaskCompletion {
     if meta.profile != TaskProfile::Manager {
       return Err(StoreError::forbidden("own-task archive requests come from manager tasks only"));
     }
-    if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
+    if session_archive::mode_of(self.store(), &meta)? == ArchiveMode::Ttl {
       return Err(StoreError::conflict(vec![
         "session archives by ttl; the server archives it".to_string(),
       ]));
@@ -2110,7 +2110,7 @@ impl TaskCompletion {
       return Ok(Some(Vec::new()));
     }
     let meta = self.store().load_task_meta(session_id).await?;
-    if session_archive::mode_of(&meta)? == ArchiveMode::Ttl {
+    if session_archive::mode_of(self.store(), &meta)? == ArchiveMode::Ttl {
       return Ok(Some(Vec::new()));
     }
     let mut remaining = Vec::new();

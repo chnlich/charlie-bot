@@ -2,12 +2,16 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
+
 use charliebot_core::config::{CharlieBotConfig, ConfigError};
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_services::lifespan::spawn_after_port;
 use charliebot_services::thread_origin::platform_of;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
+use charliebot_store::archive_alignment::{ArchiveAlignment, UnalignedModes};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus};
-use charliebot_store::{StoreError, StoreResult};
+use charliebot_store::{Store, StoreError, StoreResult};
 use charliebot_tasks::session_archive::{self, ArchiveMode};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -77,26 +81,37 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
   Ok(true)
 }
 
-/// Reconcile every stored thread session, active and archived, to the configured archive mode.
+/// Reconcile every stored thread session, active and archived, to the configured archive mode. Returns `false` when a
+/// stop request ended it first.
 ///
-/// The step reads each session's stored metadata and rewrites only a session whose archive fields differ from the
-/// configuration. A session that first becomes `ttl` without an inbound time starts its clock at this reconcile. The
-/// step is permanent rather than a one-time migration: a config edit followed by a restart aligns the stored sessions
-/// again.
-pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<()> {
+/// It runs beside live traffic. A session that is bound or receives a message after the reconcile began keeps the
+/// values that write gave it, and each rewrite checks the session again under the archive lock. A session that first
+/// becomes `ttl` without an inbound time starts its clock at this reconcile. The step is permanent rather than a
+/// one-time migration: a config edit followed by a restart aligns the stored sessions again.
+pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<bool> {
+  let began = UtcDateTime::now();
   let config = features.config.get()?;
   let mode = configured_mode(&config);
-  let mut aligned = 0usize;
+  let store = Arc::clone(&features.store);
+  let (aligned, stale) = tokio::task::spawn_blocking(move || stale_thread_sessions(&store, mode))
+    .await
+    .context("the thread session read ended early")??;
   let mut rewritten = 0usize;
-  for meta in features.store.load_session_metas(None)? {
-    if platform_of(&meta).is_none() {
+  for session_id in stale {
+    if features.services.startup_stop.is_cancelled() {
+      return Ok(false);
+    }
+    session_archive::checkpoint(session_archive::point::RECONCILE_BEFORE_WRITE, &session_id).await;
+    let guard = features.store.control_lock().await;
+    let Some(meta) = features.store.read_metadata_fresh(&session_id)? else { continue };
+    if session_archive::inbound_at_of(&meta)?.is_some_and(|inbound| inbound >= began)
+      || stored_fields_match(&meta, mode)?
+    {
       continue;
     }
-    aligned += 1;
-    if stored_fields_match(&meta, mode)? {
-      continue;
-    }
-    session_archive::write_fields(&features.store, &meta.id, mode.as_str(), None).await?;
+    session_archive::write_fields_locked(&features.store, &guard, &session_id, mode.as_str(), None)
+      .await?;
+    features.store.refresh_tree_index_input(&session_id)?;
     rewritten += 1;
   }
   tracing::info!(
@@ -105,7 +120,28 @@ pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<()> {
     rewritten,
     "thread_archive_policy_reconciled"
   );
-  Ok(())
+  Ok(true)
+}
+
+/// Whether the reconcile aligns the session: every thread session, and no other.
+fn is_reconciled(meta: &SessionMetadata) -> bool {
+  platform_of(meta).is_some()
+}
+
+/// The number of thread sessions, and the ids of those whose fields in memory differ from `mode`.
+fn stale_thread_sessions(store: &Store, mode: ArchiveMode) -> StoreResult<(usize, Vec<String>)> {
+  let mut threads = 0usize;
+  let mut stale = Vec::new();
+  for meta in store.session_metas_in_memory()? {
+    if !is_reconciled(&meta) {
+      continue;
+    }
+    threads += 1;
+    if !stored_fields_match(&meta, mode)? {
+      stale.push(meta.id.clone());
+    }
+  }
+  Ok((threads, stale))
 }
 
 /// Whether the stored archive fields already hold the values a write for `mode` would set, so that write would change
@@ -123,9 +159,32 @@ fn stored_fields_match(meta: &SessionMetadata, mode: ArchiveMode) -> StoreResult
   )
 }
 
-/// The registered server-start reconcile step.
+/// The registered server-start step. It marks the stored modes unaligned before the port opens, and reconciles them
+/// after it.
 pub fn reconcile_step(features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
-  Box::pin(async move { reconcile(&features).await })
+  Box::pin(async move {
+    let config = features.config.get()?;
+    let unaligned =
+      UnalignedModes { mode: configured_mode(&config).as_str(), covers: is_reconciled };
+    features.store.archive_alignment.set(ArchiveAlignment::Pending(unaligned));
+    let after = Arc::clone(&features);
+    let run = Box::pin(async move {
+      if !after.services.wait_deferred_reads().await {
+        return Ok(());
+      }
+      match reconcile(&after).await {
+        Ok(true) => after.store.archive_alignment.set(ArchiveAlignment::Aligned),
+        Ok(false) => {}
+        Err(error) => {
+          after.store.archive_alignment.set(ArchiveAlignment::Failed(unaligned));
+          return Err(error);
+        }
+      }
+      Ok(())
+    });
+    spawn_after_port("thread_archive_policy", run, features);
+    Ok(())
+  })
 }
 
 /// Register the feature's archive-mode config and reconcile step.

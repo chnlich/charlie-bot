@@ -161,6 +161,18 @@ impl Store {
     self.check_listing_in_background().then_some(rows)
   }
 
+  /// Every session's metadata from what memory already holds: the list's corpus, or else the task tree index. With
+  /// neither, the corpus is built.
+  pub fn session_metas_in_memory(&self) -> StoreResult<Vec<Arc<SessionMetadata>>> {
+    if self.listing_corpus.lock().names.is_none() {
+      let slot = self.task_tree_index.lock().expect("task tree index mutex is not poisoned");
+      if let Some(cached) = &slot.cached {
+        return Ok(cached.index.metas.values().cloned().collect());
+      }
+    }
+    Ok(self.load_session_metas_snapshot_versioned(None)?.0.as_ref().clone())
+  }
+
   /// Read the immutable metadata corpus and its generation without cloning its rows.
   ///
   /// The corpus comes from memory ([`crate::listing_corpus`]): only the first build after start waits on the disk.

@@ -15,6 +15,8 @@ use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataS
 use lru::LruCache;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use crate::archive_alignment::AlignmentState;
 use uuid::Uuid;
 
 use crate::aggregator::MessageAggregator;
@@ -543,6 +545,8 @@ pub struct Store {
   /// that finds the task-tree index past its TTL or the list's disk check due serves what memory holds and does the
   /// disk work on a background thread.
   pub(crate) self_handle: OnceLock<Weak<Store>>,
+  /// Whether the stored thread-session archive modes are aligned ([`crate::archive_alignment`]).
+  pub archive_alignment: AlignmentState,
   /// The single-flight coordinator of the index's cold build, shared by foreground reads and background refreshes.
   pub(crate) tree_index_flight: Arc<TreeIndexFlight>,
   /// The live-log fact scans in flight, by session. A reader of a log that a scan is reading joins that scan.
@@ -689,6 +693,7 @@ impl Store {
       next_tree_index_build_id: AtomicU64::new(0),
       task_tree_generation: AtomicU64::new(0),
       self_handle: OnceLock::new(),
+      archive_alignment: AlignmentState::default(),
       tree_index_flight: Arc::new(TreeIndexFlight::new()),
       scan_flights: ScanFlights::default(),
       unbuilt_checkpoints: UnbuiltCheckpointLog::default(),

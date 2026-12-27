@@ -18,6 +18,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::backend::Env;
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::{Handles, build_handles};
@@ -3393,7 +3394,7 @@ async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_bac
   archive_policy::reconcile(&home.features).await.unwrap();
   for session_id in ["thread-open", "thread-archived"] {
     assert_eq!(
-      session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(),
+      session_archive::stored_mode_of(&home.meta(session_id).await).unwrap().as_str(),
       "ttl",
       "{session_id}"
     );
@@ -3404,11 +3405,124 @@ async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_bac
 
   for session_id in ["thread-open", "thread-archived"] {
     assert_eq!(
-      session_archive::mode_of(&home.meta(session_id).await).unwrap().as_str(),
+      session_archive::stored_mode_of(&home.meta(session_id).await).unwrap().as_str(),
       "self",
       "{session_id}"
     );
   }
+}
+
+/// Run the registered pre-recovery step as a start does, with the archive sweep beside it, and open the port.
+async fn start_thread_archive_policy(home: &Home) -> Arc<dyn Service> {
+  archive_policy::reconcile_step(Arc::clone(&home.features)).await.unwrap();
+  let sweep = home
+    .features
+    .hooks
+    .services_in(Phase::Ready)
+    .into_iter()
+    .find(|service| service.name() == "session_archive")
+    .expect("the tasks package registers the archive sweep");
+  let ctx = ServiceContext {
+    features: Arc::clone(&home.features),
+    recovery_done: futures_util::FutureExt::shared(Box::pin(async {}) as BoxFuture<'static, ()>),
+  };
+  sweep.start(ctx).await.unwrap();
+  home.features.services.open_port();
+  home.features.services.list_served();
+  sweep
+}
+
+/// A home whose config changed the thread mode from `ttl` to `self`, with a thread session still stored as `ttl` and a
+/// web session whose ttl has passed.
+async fn home_with_a_changed_mode_and_a_due_session() -> Home {
+  charliebot_services::thread_origin::register_origin_field("fakechat", "fakechat_origin");
+  let home = Home::new();
+  home.thread_session("thread", origin()).await;
+  let web = CreateTask {
+    request_id: "root-web".to_string(),
+    task_parent_id: None,
+    profile: TaskProfile::Manager,
+    task: None,
+    name: Some("web".to_string()),
+    backend: None,
+    group: None,
+    session_id: Some("web".to_string()),
+  };
+  home.features.store.create_task(web, TaskCaller::System, Map::new()).await.unwrap();
+  for session_id in ["thread", "web"] {
+    let past = UtcDateTime::parse("2026-01-01T00:00:00Z").unwrap();
+    session_archive::write_fields(&home.features.store, session_id, "ttl", Some(past))
+      .await
+      .unwrap();
+  }
+  home.restarted("chat_threads:\n  archive_mode: self\n")
+}
+
+async fn until_archived(home: &Home, session_id: &str) {
+  tokio::time::timeout(Duration::from_secs(10), async {
+    while home.features.store.task_state(session_id).unwrap() != "archived" {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  })
+  .await
+  .expect("the sweep archives the due session");
+}
+
+#[tokio::test]
+async fn a_start_reconciles_behind_the_port_keeps_a_newer_inbound_time_and_sweeps_afterwards() {
+  let home = home_with_a_changed_mode_and_a_due_session().await;
+  let features = Arc::clone(&home.features);
+  let (reached, at_write) = tokio::sync::oneshot::channel();
+  let (release, released) = tokio::sync::oneshot::channel::<()>();
+  session_archive::interleave::hold(
+    session_archive::point::RECONCILE_BEFORE_WRITE,
+    "thread",
+    move || {
+      Box::pin(async move {
+        reached.send(()).unwrap();
+        released.await.unwrap();
+      })
+    },
+  );
+
+  let sweep = start_thread_archive_policy(&home).await;
+  at_write.await.unwrap();
+
+  // While the reconcile runs, the stored mode is still the old one, every reader takes the configured one, and the
+  // sweep has not acted.
+  let meta = home.meta("thread").await;
+  assert_eq!(session_archive::stored_mode_of(&meta).unwrap(), ArchiveMode::Ttl);
+  assert_eq!(session_archive::mode_of(&features.store, &meta).unwrap(), ArchiveMode::SelfMode);
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  assert_eq!(home.features.store.task_state("web").unwrap(), "open");
+  assert!(archive_policy::record_inbound(&features, "thread").await.unwrap());
+  let inbound = home.meta("thread").await.extra(session_archive::INBOUND_FIELD).cloned();
+  release.send(()).unwrap();
+
+  until_archived(&home, "web").await;
+  let meta = home.meta("thread").await;
+  assert_eq!(meta.extra(session_archive::INBOUND_FIELD).cloned(), inbound);
+  assert_eq!(session_archive::stored_mode_of(&meta).unwrap(), ArchiveMode::SelfMode);
+  assert_eq!(features.store.archive_alignment.unaligned_mode(&meta), None);
+  sweep.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_reconcile_keeps_the_configured_mode_and_leaves_the_sweep_off() {
+  let home = home_with_a_changed_mode_and_a_due_session().await;
+  let path = home.features.store.metadata_path("thread");
+  let mut stored: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+  stored[session_archive::INBOUND_FIELD] = json!("not a time");
+  fs::write(&path, stored.to_string()).unwrap();
+
+  let sweep = start_thread_archive_policy(&home).await;
+
+  assert!(!home.features.store.archive_alignment.wait().await);
+  tokio::time::sleep(Duration::from_millis(50)).await;
+  assert_eq!(home.features.store.task_state("web").unwrap(), "open");
+  let meta = home.meta("thread").await;
+  assert_eq!(home.features.store.archive_alignment.unaligned_mode(&meta), Some("self"));
+  sweep.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -3421,7 +3535,10 @@ async fn a_thread_session_in_self_mode_archives_itself_when_its_completion_holds
     true,
   );
   home.thread_session("s1", origin()).await;
-  assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap(), ArchiveMode::SelfMode);
+  assert_eq!(
+    session_archive::stored_mode_of(&home.meta("s1").await).unwrap(),
+    ArchiveMode::SelfMode
+  );
   register_live_run(&home, "s1", "run-1").await;
 
   let completion = home.handles.tasks.completion.clone();
@@ -3762,12 +3879,13 @@ async fn an_ordinary_session_keeps_its_archive_mode_across_a_restart() {
   let home = Home::new();
   home.plain_session("plain").await;
   archive_policy::reconcile(&home.features).await.unwrap();
-  let before = session_archive::mode_of(&home.meta("plain").await).unwrap().as_str().to_string();
+  let before =
+    session_archive::stored_mode_of(&home.meta("plain").await).unwrap().as_str().to_string();
 
   let home = home.restarted("chat_threads:\n  archive_mode: self\n");
   archive_policy::reconcile(&home.features).await.unwrap();
 
-  assert_eq!(session_archive::mode_of(&home.meta("plain").await).unwrap().as_str(), before);
+  assert_eq!(session_archive::stored_mode_of(&home.meta("plain").await).unwrap().as_str(), before);
 }
 
 #[tokio::test]
@@ -3777,8 +3895,10 @@ async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_pla
   home.thread_session("s1", fake_origin("c1", "t1")).await;
   home.plain_session("s2").await;
   archive_policy::reconcile(&home.features).await.unwrap();
-  let s1_before = session_archive::mode_of(&home.meta("s1").await).unwrap().as_str().to_string();
-  let s2_before = session_archive::mode_of(&home.meta("s2").await).unwrap().as_str().to_string();
+  let s1_before =
+    session_archive::stored_mode_of(&home.meta("s1").await).unwrap().as_str().to_string();
+  let s2_before =
+    session_archive::stored_mode_of(&home.meta("s2").await).unwrap().as_str().to_string();
   assert_eq!(s1_before, "ttl");
 
   attach::attach(&home.handles, "s2", "fakechat:c1-t1", Some("fakechat"), true, false)
@@ -3786,8 +3906,8 @@ async fn a_thread_session_and_its_move_target_keep_their_archive_mode_when_a_pla
     .expect("the move attaches");
 
   assert_eq!(home.listener("c1-t1").map(|(session, _, _)| session), Some("s2".to_string()));
-  assert_eq!(session_archive::mode_of(&home.meta("s1").await).unwrap().as_str(), s1_before);
-  assert_eq!(session_archive::mode_of(&home.meta("s2").await).unwrap().as_str(), s2_before);
+  assert_eq!(session_archive::stored_mode_of(&home.meta("s1").await).unwrap().as_str(), s1_before);
+  assert_eq!(session_archive::stored_mode_of(&home.meta("s2").await).unwrap().as_str(), s2_before);
 }
 
 #[tokio::test]

@@ -34,18 +34,14 @@ pub fn user_approves(meta: &SessionMetadata) -> bool {
 
 /// Whether the user-finished wait covers a close request of the session: the session handed the user a page or
 /// document, the request does not state the user finished, the user approves the session's close, and the session
-/// archives by `self`. `user_finished` is the request's statement that the user is done reading.
+/// archives by `self` (`mode`). `user_finished` is the request's statement that the user is done reading.
 pub fn covers(
   meta: &SessionMetadata,
+  mode: ArchiveMode,
   page_handed_over: bool,
   user_finished: bool,
-) -> StoreResult<bool> {
-  Ok(
-    page_handed_over
-      && !user_finished
-      && user_approves(meta)
-      && mode_of(meta)? == ArchiveMode::SelfMode,
-  )
+) -> bool {
+  page_handed_over && !user_finished && user_approves(meta) && mode == ArchiveMode::SelfMode
 }
 
 /// Refuse the user-finished statement unless the session archives itself.
@@ -72,9 +68,10 @@ pub(crate) fn require_user_done(
 ) -> StoreResult<()> {
   let facts = store.node_facts(session_id)?;
   let task = facts.task()?;
+  let mode = mode_of(store, meta)?;
   if user_finished && !task.user_spoke_after_page {
     // The advice must name a request the server accepts.
-    let advice = if covers(meta, task.page_handed_over, false)? {
+    let advice = if covers(meta, mode, task.page_handed_over, false) {
       PAGE_STAYS_OPEN
     } else {
       "request the archive without the flag"
@@ -84,7 +81,7 @@ pub(crate) fn require_user_done(
        and this session holds none; {advice}"
     )]));
   }
-  if !user_finished && covers(meta, task.page_handed_over, false)? {
+  if !user_finished && covers(meta, mode, task.page_handed_over, false) {
     return Err(StoreError::conflict(vec![PAGE_STAYS_OPEN.to_string()]));
   }
   Ok(())
@@ -118,7 +115,11 @@ pub(crate) fn request_waits(
     .read_metadata_fresh(session_id)?
     .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
   let page_handed_over = store.node_facts(session_id)?.task()?.page_handed_over;
-  Ok(covers(&meta, page_handed_over, user_finished)? || (user_approves(&meta) && meta.has_unread))
+  let mode = mode_of(store, &meta)?;
+  Ok(
+    covers(&meta, mode, page_handed_over, user_finished)
+      || (user_approves(&meta) && meta.has_unread),
+  )
 }
 
 /// The archive answer while a close request waits, read from the session's metadata as it is on disk now.
@@ -134,33 +135,33 @@ pub(crate) fn pending_close_answer(
     request.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)
       && request.get(USER_FINISHED_FIELD).and_then(CompactValue::as_bool) == Some(true)
   });
-  pending_archive_answer(
-    meta.as_ref(),
+  let mode = meta.as_ref().map(|meta| mode_of(store, meta)).transpose()?;
+  Ok(pending_archive_answer(
+    meta.as_ref().zip(mode),
     task.page_handed_over,
     user_finished,
     session_id,
     request_id,
-  )
+  ))
 }
 
-/// The archive answer while a close request waits. `meta` is `None` when the session has no metadata file. The CLI's
-/// lost-response readback answers through this function too, so each text and its condition have one owner.
+/// The archive answer while a close request waits. `session` is the session's metadata and archive mode, `None` when it
+/// has no metadata file. The CLI's lost-response readback answers through this function too, so each text and its
+/// condition have one owner.
 pub fn pending_archive_answer(
-  meta: Option<&SessionMetadata>,
+  session: Option<(&SessionMetadata, ArchiveMode)>,
   page_handed_over: bool,
   user_finished: bool,
   session_id: &str,
   request_id: &str,
-) -> StoreResult<Value> {
-  if let Some(meta) = meta {
-    if covers(meta, page_handed_over, user_finished)? {
-      return Ok(json!({"archived": [], "pending": PENDING_UNTIL_USER_ARCHIVES}));
+) -> Value {
+  if let Some((meta, mode)) = session {
+    if covers(meta, mode, page_handed_over, user_finished) {
+      return json!({"archived": [], "pending": PENDING_UNTIL_USER_ARCHIVES});
     }
     if user_approves(meta) && meta.has_unread {
-      return Ok(json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW}));
+      return json!({"archived": [], "pending": PENDING_UNTIL_USER_VIEW});
     }
   }
-  Ok(
-    json!({"session_id": session_id, (event_types::REQUEST_ID): request_id, "status": "pending_run_finish"}),
-  )
+  json!({"session_id": session_id, (event_types::REQUEST_ID): request_id, "status": "pending_run_finish"})
 }

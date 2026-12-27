@@ -14,6 +14,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::{CALLER_SESSION_ID_FIELD, control_events, layout};
 use charliebot_tasks::completion::CLOSED_EVENT_ID_FIELD;
+use charliebot_tasks::session_archive::stored_mode_of;
 use charliebot_tasks::user_finished::{USER_FINISHED_FIELD, pending_archive_answer};
 use serde_json::{Map, Value, json};
 
@@ -40,9 +41,15 @@ pub(super) fn find_local_task_close(
         ))
       })?;
       let page_handed_over = scan_page_handed_over(&session_dir)?;
-      pending_archive_answer(meta.as_ref(), page_handed_over, user_finished, task_id, request_id)
-        .map(Some)
-        .map_err(|error| CliExit::error(error.to_string()))
+      let mode = meta
+        .as_ref()
+        .map(stored_mode_of)
+        .transpose()
+        .map_err(|error| CliExit::error(error.to_string()))?;
+      let session = meta.as_ref().zip(mode);
+      let answer =
+        pending_archive_answer(session, page_handed_over, user_finished, task_id, request_id);
+      Ok(Some(answer))
     }
     None => Ok(None),
   }

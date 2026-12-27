@@ -470,7 +470,7 @@ pub(super) fn each_command_in_dir<T>(
 /// Calls `visit` on each lexed command with the state of the subshell it runs in, which starts as its parent's. A
 /// caller can attach input before walking the commands, as the tmp-delete guard does for a shell script sent through
 /// ssh stdin.
-pub(super) fn each_lexed_command_in_scope<S: Clone, T>(
+pub(crate) fn each_lexed_command_in_scope<S: Clone, T>(
   commands: Vec<Command>,
   state: S,
   mut visit: impl FnMut(&Command, &mut S) -> Result<ControlFlow<T>, String>,

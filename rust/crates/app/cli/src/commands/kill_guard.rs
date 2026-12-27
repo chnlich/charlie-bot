@@ -1,6 +1,6 @@
 //! The `PreToolUse` hook that refuses a Bash command which ends processes by name or pattern, feeds a
-//! process-table scan to `kill`, or kills a pid that can reach the user's service manager, for Claude Code, codex
-//! and Devin.
+//! process-table scan to `kill`, kills a pid that can reach the user's service manager, or starts a `systemd-analyze`
+//! test user manager on the live runtime directory (`test_manager`), for Claude Code, codex and Devin.
 //!
 //! A name or pattern match reaches every process of the same user, so it can end other sessions' jobs and
 //! watch triggers. The guard refuses `killall`, which has no scope. It refuses `pkill` unless a scope option
@@ -44,6 +44,7 @@ use super::shell_commands::{Invocation, Killer, invocations, killer_named};
 use super::shell_lexer::{Bodies, base_name, commands};
 
 mod remote;
+mod test_manager;
 
 /// The command names whose presence sends a command to the reader. A command with none of them passes unread.
 /// `ps` is matched as a whole word by `names_ps`, because a substring match would send every `https` to the reader.
@@ -95,8 +96,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
-  run_bash_guard(input, output, |_event, command| Ok(refuses(command).then_some(DENY_REASON)))
-    .map_err(CliExit::error)
+  run_bash_guard(input, output, |_event, command| {
+    Ok(refuses(command).then_some(DENY_REASON).or_else(|| test_manager::refusal(command)))
+  })
+  .map_err(CliExit::error)
 }
 
 /// Whether a Bash command ends processes by name or pattern without a scope that limits them to the caller's

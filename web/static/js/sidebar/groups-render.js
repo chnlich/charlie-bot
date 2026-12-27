@@ -102,6 +102,21 @@ function repaintRenderedRows() {
   renderSessionList(sessions, filter, options);
 }
 
+function sidebarLoadErrorHtml(text) {
+  return `<div class="mx-3 my-2 px-3 py-2 rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs">${escapeHtml(text)}</div>`;
+}
+
+function listingFailureText(label, err) {
+  return `Could not load ${label}: ${err.message}. Click ${label} to try again.`;
+}
+
+// A load failure takes the list's place, so no repaint or row patch draws an earlier view's rows over it.
+function forgetListPaint() {
+  cancelSearchRowsPaint();
+  groupsState.lastListPaint = null;
+  groupsState.lastGroupedRenderArgs = null;
+}
+
 // The clear's paint of the Workspace: the rows its last paint drew, from memory and with no fetch. renderSessionList
 // records them as lastListPaint and clears searchListPainted, so a resize repaint after the clear draws the Workspace,
 // and the badge repaint resumes. Returns false when memory holds no Workspace paint.
@@ -725,6 +740,9 @@ const GLOBALS = {
   renderSearchNote,
   paintWorkspaceBadges,
   repaintRenderedRows,
+  forgetListPaint,
+  sidebarLoadErrorHtml,
+  listingFailureText,
   resetGroupLimitState,
   toggleSessionGroupLimit,
   toggleSessionGroup,

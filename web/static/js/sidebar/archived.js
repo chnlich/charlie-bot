@@ -180,12 +180,23 @@ async function fetchArchivedPage() {
     renderArchivedFoot();
   } catch (err) {
     console.error('Archived fetch failed:', err);
+    if (epoch === archivedState.epoch && currentFilter === 'archived') showArchivedFetchFailure(err);
   } finally {
     if (epoch === archivedState.epoch) {
       archivedState.loading = false;
       runPendingArchivedRefresh();
     }
   }
+}
+
+// A first page that fails shows in the empty list. A later page keeps the loaded rows and says so in the toast.
+function showArchivedFetchFailure(err) {
+  if (archivedState.rows.length) {
+    showToast(`Could not load more of the Archive: ${err.message}`, true, {aboveComposer: true});
+    return;
+  }
+  Sidebar.forgetListPaint();
+  archivedState.rowsEl.innerHTML = Sidebar.sidebarLoadErrorHtml(Sidebar.listingFailureText('Archive', err));
 }
 
 // The one place a refresh rebuilds the list-derived state: the merged rows with

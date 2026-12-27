@@ -123,14 +123,21 @@ function listingMayPaint(generation) {
   return generation === searchGeneration && !searchBoxHasText();
 }
 
-function listingFailed(err) {
+// A switch that fails shows the failure in the list's place, which still holds the view the reader left. A refresh of the
+// view on screen keeps its rows.
+function listingFailed(err, filter, switched, generation) {
   // A request the search start aborted ends here without a message.
-  if (err.name !== 'AbortError') console.error('Filter fetch failed:', err);
+  if (err.name === 'AbortError') return;
+  console.error('Filter fetch failed:', err);
+  if (!switched || filter !== currentFilter || !listingMayPaint(generation)) return;
+  Sidebar.forgetListPaint();
+  renderSidebarLoadErrors([Sidebar.listingFailureText(getSidebarFilter(filter).label, err)]);
 }
 
 function switchSidebarFilter(filter) {
   // The rows the page polls move with the view, so the next status poll asks for the whole set.
   resetSessionStatusPoll();
+  const switched = filter !== currentFilter;
   setSidebarFilterPill(filter);
   if (filter === 'archived') {
     // The archived view owns its fetch: keyset pagination with a group filter
@@ -152,7 +159,7 @@ function switchSidebarFilter(filter) {
         workspaceBadgesStale = false;
         paintListing(listing, filter, {workspaceBadges});
       })
-      .catch(listingFailed);
+      .catch(err => listingFailed(err, filter, switched, generation));
     return;
   }
   fetchFilterListing(filter, {networkOnly: false, signal})
@@ -160,7 +167,7 @@ function switchSidebarFilter(filter) {
       if (!listingMayPaint(generation)) return;
       paintListing(listing, filter);
     })
-    .catch(listingFailed);
+    .catch(err => listingFailed(err, filter, switched, generation));
 }
 
 // One view's listing from its list route: `rows` and `stored`, which says a stored copy answered it. Rows the page
@@ -350,9 +357,7 @@ function enterSidebarFilter(filter) {
 
 function renderSidebarLoadErrors(errors) {
   const nav = document.getElementById('session-list');
-  nav.innerHTML = errors.map(err =>
-    `<div class="mx-3 my-2 px-3 py-2 rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs">${escapeHtml(err)}</div>`
-  ).join('');
+  nav.innerHTML = errors.map(Sidebar.sidebarLoadErrorHtml).join('');
 }
 
 // The rows of the sidebar the page carries, as `$screen` declares them: the first screen's rows, each group's whole

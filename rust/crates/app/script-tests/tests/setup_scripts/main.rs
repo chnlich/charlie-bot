@@ -271,7 +271,7 @@ fn systemd_exec_start_args(unit_text: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "integration"]
-fn the_boot_service_exec_start_command_parses_through_systemd() {
+fn the_boot_start_types_the_launcher_on_check_exit_0_and_4_only() {
   let unit_path = harness::repo_root().join("scripts/systemd/charliebot-boot.service");
   let unit_text = fs::read_to_string(&unit_path).expect("the boot service unit");
   let args = systemd_exec_start_args(&unit_text);
@@ -279,11 +279,40 @@ fn the_boot_service_exec_start_command_parses_through_systemd() {
   assert_eq!(args.get(1).map(String::as_str), Some("-c"));
   let script = args.get(2).expect("the script argument to bash -c");
 
-  let sandbox = Sandbox::new();
-  let mut command = harness::command("bash", &sandbox.env());
-  command.args(["-n", "-c", script]);
-  let run = harness::run(&mut command);
-  assert_eq!(run.code, 0, "boot start command failed to parse: {}", run.describe());
+  for (check_exit, unit_exit) in [(0, 0), (4, 0), (1, 1)] {
+    let sandbox = Sandbox::new();
+    let record = sandbox.root().join("tmux.record");
+    let clone = sandbox.dir("clone");
+    fs::create_dir_all(clone.join("scripts")).expect("the clone's scripts");
+    write_executable(&clone.join("scripts/start-server.sh"), "#!/bin/sh\n");
+    let release = sandbox.dir("releases/current");
+    // The one call of the CLI is the home's config read, whose first line is the port.
+    write_executable(&release.join("charliebot"), "#!/bin/sh\necho 8000\n");
+    write_executable(&release.join("charliebot-server"), "#!/bin/sh\nexit \"$CHECK_EXIT\"\n");
+    sandbox.stub("ss", "exit 0\n");
+    // No session exists yet, and the new one answers with its pane.
+    sandbox.stub(
+      "tmux",
+      "case \"$1\" in\n  has-session) exit 1 ;;\n  new-session) echo %1 ;;\n  *) printf '%s\\n' \"$*\" >> \"$RECORD\" ;;\nesac\n",
+    );
+    let releases = sandbox.root().join("releases");
+    let mut env = script_environment(&sandbox, &releases, &record, &sandbox.dir("home"));
+    env.insert("CHARLIEBOT_HOME".to_string(), sandbox.dir("home").display().to_string());
+    env.insert("CHECK_EXIT".to_string(), check_exit.to_string());
+    let mut command = harness::command("bash", &env);
+    command.args(["-c", &script.replace("@REPO_ROOT@", &clone.display().to_string())]);
+    let run = harness::run(&mut command);
+
+    assert_eq!(run.code, unit_exit, "check exit {check_exit}: {}", run.describe());
+    let typed = recorded(&record);
+    assert_eq!(
+      typed
+        .iter()
+        .any(|call| call.starts_with("send-keys") && call.contains("./scripts/start-server.sh")),
+      unit_exit == 0,
+      "check exit {check_exit}: {typed:?}"
+    );
+  }
 }
 
 #[test]

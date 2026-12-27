@@ -28,6 +28,11 @@ impl Vars {
     }
   }
 
+  /// Gives `name` the values that a caller has already read.
+  pub(super) fn define(&mut self, name: &str, values: Vec<String>) {
+    self.put(name, values);
+  }
+
   /// Adds the values of `other`.
   pub(super) fn merge(&mut self, other: &Vars) {
     self.values.extend(other.values.clone());

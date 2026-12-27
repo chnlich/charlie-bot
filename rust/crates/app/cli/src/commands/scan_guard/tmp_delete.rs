@@ -218,12 +218,14 @@ impl Guard<'_, '_> {
       let tail = Command {
         words: argv[index + 1..].to_vec(),
         expansions: quoted[index + 1..].to_vec(),
+        expansion_sites: vec![Vec::new(); argv.len() - index - 1],
         redirects: Vec::new(),
         stdin: command.stdin.clone(),
         heredoc_expansions: command.heredoc_expansions,
         heredoc_body: command.heredoc_body.clone(),
         scope: command.scope.clone(),
         piped: command.piped,
+        background: command.background,
         line: command.line,
       };
       if let Some(path) = self.check_command(&tail, &mut here.clone(), scripted)? {

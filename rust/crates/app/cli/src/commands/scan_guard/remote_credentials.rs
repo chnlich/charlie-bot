@@ -146,6 +146,13 @@ pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   }
 }
 
+/// Whether any command of `command` reads a credential file, or its text names a credential path.
+pub(super) fn touches_credentials(command: &str, cwd: &str) -> Result<bool, String> {
+  let guard = Guard::new()?;
+  let located = guard.locate(command, cwd)?;
+  Ok(guard.mentions(command) || located.iter().any(|entry| entry.reads))
+}
+
 /// The guard's protected homes and the needles that name a credential path without resolving it.
 struct Guard {
   /// Normalized absolute profile-home paths. `credentials.yaml` and `credentials/` under each are protected.
@@ -190,6 +197,17 @@ impl Guard {
     if (text.contains("<(") || text.contains(">(")) && text.contains(CREDENTIALS_DIR_NAME) {
       return Err("the text uses process substitution, which the guard does not read".to_string());
     }
+    let located = self.locate(text, dir)?;
+    for index in 0..located.len() {
+      if let Some(tag) = self.check_entry(&located[index], &located, index)? {
+        return Ok(Some(tag));
+      }
+    }
+    Ok(None)
+  }
+
+  /// The simple commands of `text`, each with the directory it runs in and what it reads.
+  fn locate(&self, text: &str, dir: &str) -> Result<Vec<Located>, String> {
     let mut located = Vec::new();
     words::each_command_in_dir::<()>(text, dir, |command, dir| {
       let invocation = words::unwrap(&command.words)?;
@@ -219,12 +237,7 @@ impl Guard {
       }
       Ok(ControlFlow::Continue(()))
     })?;
-    for index in 0..located.len() {
-      if let Some(tag) = self.check_entry(&located[index], &located, index)? {
-        return Ok(Some(tag));
-      }
-    }
-    Ok(None)
+    Ok(located)
   }
 
   /// The refusal of one located command: a transfer tool's own operands and feeds, then the texts it nests — a `--`
@@ -279,12 +292,14 @@ impl Guard {
       command: Command {
         words: tail_words.to_vec(),
         expansions: vec![false; tail_words.len()],
+        expansion_sites: vec![Vec::new(); tail_words.len()],
         redirects: entry.command.redirects.clone(),
         stdin: entry.command.stdin.clone(),
         heredoc_expansions: entry.command.heredoc_expansions,
         heredoc_body: entry.command.heredoc_body.clone(),
         scope: entry.command.scope.clone(),
         piped: entry.command.piped,
+        background: entry.command.background,
         line: entry.command.line,
       },
       dir: entry.dir.clone(),

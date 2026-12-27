@@ -234,37 +234,53 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     if let Some(reason) = ssh_gpu::refusal(command) {
       return Ok(Some(reason));
     }
-    if let Some(reason) = ssh_expand::refusal(command) {
-      return Ok(Some(reason));
-    }
     let cwd = hook_io::required_cwd(event)?;
-    if let Some(reason) = remote_credentials::refusal(command, &cwd) {
+    let substituted = match ssh_expand::check(command, &cwd) {
+      ssh_expand::Verdict::Refuse(reason) => return Ok(Some(reason)),
+      ssh_expand::Verdict::Pass(substituted) => substituted,
+    };
+    // The remaining rules read an ssh call's remote text as written, so they also read each call with the local values
+    // in place.
+    if let Some(reason) = substituted.iter().find_map(|text| ssh_gpu::refusal(text)) {
       return Ok(Some(reason));
     }
-    if let Some(reason) = tmp_env::refusal(command, &cwd) {
-      return Ok(Some(reason));
+    for text in std::iter::once(command).chain(substituted.iter().map(String::as_str)) {
+      if let Some(reason) = text_refusal(text, &cwd)? {
+        return Ok(Some(reason));
+      }
     }
-    if let Some(reason) = tmp_delete::refusal(command, &cwd) {
-      return Ok(Some(reason));
-    }
-    if let Some(reason) = worktree_add::refusal(command, &cwd) {
-      return Ok(Some(reason));
-    }
-    if let Some(reason) = shallow_fetch::refusal(command, &cwd) {
-      return Ok(Some(reason));
-    }
-    if let Some(reason) = bulk_copy::refusal(command, &cwd) {
-      return Ok(Some(reason));
-    }
-    if let Some(reason) = checkout_rules::refusal(command, &cwd) {
-      return Ok(Some(reason));
-    }
-    if let Some(form) = scan_forms(command, &cwd)?.first() {
-      return Ok(Some(form.reason().to_string()));
-    }
-    Ok(heavy_scan::refusal(command, &cwd))
+    Ok(None)
   })
   .map_err(CliExit::error)
+}
+
+/// The rules that read one command text after the ssh expansion guard, in refusal order.
+fn text_refusal(command: &str, cwd: &str) -> Result<Option<String>, String> {
+  if let Some(reason) = remote_credentials::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = tmp_env::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = tmp_delete::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = worktree_add::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = shallow_fetch::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = bulk_copy::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(reason) = checkout_rules::refusal(command, cwd) {
+    return Ok(Some(reason));
+  }
+  if let Some(form) = scan_forms(command, cwd)?.first() {
+    return Ok(Some(form.reason().to_string()));
+  }
+  Ok(heavy_scan::refusal(command, cwd))
 }
 
 /// The unbounded scan forms one command holds, in refusal order. The rules read the command as written and again with

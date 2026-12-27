@@ -68,7 +68,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
-use charliebot_core::server_flags::CHECK_CONFIG_FLAG;
+use charliebot_core::server_flags::{CHECK_CONFIG_FLAG, CHECK_CONFIG_LACKING_EXIT};
 use charliebot_core::timefmt::duration_millis;
 use charliebot_core::{event_types, home, logging, paths};
 use charliebot_services::child_env::AgentBaseEnvironment;
@@ -88,6 +88,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot::Receiver;
 
 use crate::buildinfo::BuildInfo;
+use crate::config_watch::Refusal;
 use crate::connection::ConnectionInfo;
 use crate::connection_drain::DrainingListener;
 use crate::home_fence::{FenceError, HomeWriterFence};
@@ -191,21 +192,20 @@ fn check_config() -> ExitCode {
       return ExitCode::from(EXIT_CONFIG);
     }
   };
-  let checked = load_inputs(&registry, &repo_root, &web_root).and_then(|parts| {
-    let cfg = parts.config.get().map_err(|error| error.to_string())?;
-    config_watch::preflight_checks(&registry, &cfg)
-  });
-  let checked = checked.map_err(config_watch::mask_for_star_home);
-  match checked {
+  let checked = load_inputs(&registry, &repo_root, &web_root)
+    .and_then(|parts| parts.config.get().map_err(|error| error.to_string()))
+    .map_err(Refusal::Invalid)
+    .and_then(|cfg| config_watch::preflight_checks(&registry, &cfg));
+  let (message, code) = match checked {
     Ok(()) => {
       println!("config ok");
-      ExitCode::SUCCESS
+      return ExitCode::SUCCESS;
     }
-    Err(message) => {
-      eprintln!("charliebot-server: {message}");
-      ExitCode::from(EXIT_CONFIG)
-    }
-  }
+    Err(Refusal::Lacking(message)) => (message, CHECK_CONFIG_LACKING_EXIT),
+    Err(Refusal::Invalid(message)) => (message, EXIT_CONFIG),
+  };
+  eprintln!("charliebot-server: {}", config_watch::mask_for_star_home(message));
+  ExitCode::from(code)
 }
 
 fn run_server() -> ExitCode {

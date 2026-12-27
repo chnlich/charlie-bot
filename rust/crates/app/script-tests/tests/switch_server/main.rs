@@ -478,6 +478,12 @@ fn test_preflight_refusal_exits_1_and_changes_nothing_check_config() {
 
 #[test]
 #[ignore = "integration"]
+fn test_preflight_refusal_exits_1_and_changes_nothing_check_config_lacking() {
+  preflight_refusal_exits_1_and_changes_nothing("check-config-lacking");
+}
+
+#[test]
+#[ignore = "integration"]
 fn test_preflight_refusal_exits_1_and_changes_nothing_opencode_run() {
   preflight_refusal_exits_1_and_changes_nothing("opencode-run");
 }
@@ -1959,6 +1965,7 @@ fn preflight_refusal_exits_1_and_changes_nothing(case: &str) {
         .expect("tamper with the release's prompt document");
     }
     "check-config" => write_behavior(&release, &[("check_config", json!("fail"))]),
+    "check-config-lacking" => write_behavior(&release, &[("check_config", json!("lacking"))]),
     "opencode-run" | "antigravity-run" | "unknown-backend-run" | "missing-backend-run" => {
       world.seed_live_run("run-blocked", backend);
       world.start_release();

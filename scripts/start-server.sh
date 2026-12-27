@@ -243,11 +243,15 @@ main() {
   # log-writer.sh). It ignores SIGINT, so it records the server's shutdown lines and ends on EOF when the server exits.
   # PIPESTATUS preserves the real exit code.
   # The release reads its configuration root from this variable. --check-config validates the home without taking its
-  # writer lock or starting the server; a failure stops here with the binary's error and the rollback.
+  # writer lock or starting the server; a failure stops here with the binary's error and the rollback. Exit 4 is the
+  # one exception: the only faults are credentials that credentials.yaml lacks and programs that are missing or not
+  # executable, of a config.star home. The server starts on these and sends a notice.
   export CHARLIEBOT_REPO_ROOT="$REPO_ROOT"
   "$SERVER" --check-config
   CHECK_RC=$?
-  if [ "$CHECK_RC" -ne 0 ]; then
+  if [ "$CHECK_RC" -eq 4 ]; then
+    echo "launcher: starting with what is missing above; the server sends a notice of it"
+  elif [ "$CHECK_RC" -ne 0 ]; then
     echo "launcher: --check-config failed (rc=${CHECK_RC}); roll back with: scripts/switch-server.sh rust <previous-sha>"
     exit "$CHECK_RC"
   fi

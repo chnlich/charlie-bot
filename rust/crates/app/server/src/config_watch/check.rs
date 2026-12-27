@@ -51,20 +51,30 @@ pub fn checks_at_start(
   Ok(())
 }
 
+/// Why `--check-config` refuses a home.
+pub enum Refusal {
+  /// The only faults are credentials and programs that a `config.star` names and this host lacks.
+  Lacking(String),
+  /// Any other fault, with or without those.
+  Invalid(String),
+}
+
 /// What `--check-config` asks beyond a start: the must-schedule check of the cron directory, and for a `config.star`
 /// home that the credentials and programs it names exist.
-pub fn preflight_checks(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
-  charliebot_cron::must_schedule::check(registry, cfg)?;
+pub fn preflight_checks(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), Refusal> {
+  charliebot_cron::must_schedule::check(registry, cfg).map_err(Refusal::Invalid)?;
   let path = cfg.config_file();
   if !is_star(&path) {
     return Ok(());
   }
-  let document = read_config_document(&path).map_err(|error| error.to_string())?;
-  let lacking = missing(&cfg.charliebot_home, &document, std::env::var_os("PATH").as_deref());
-  if lacking.is_empty() {
+  let document =
+    read_config_document(&path).map_err(|error| Refusal::Invalid(error.to_string()))?;
+  let faults = faults(&cfg.charliebot_home, &document, std::env::var_os("PATH").as_deref());
+  if faults.lines.is_empty() {
     return Ok(());
   }
-  Err(format!("{}:\n{}", paths::display(&path), lacking.join("\n")))
+  let message = format!("{}:\n{}", paths::display(&path), faults.lines.join("\n"));
+  Err(if faults.only_lacking { Refusal::Lacking(message) } else { Refusal::Invalid(message) })
 }
 
 /// [`mask`] for an error of a `config.star` home; the error of a `config.yaml` home stays as written.
@@ -93,16 +103,29 @@ pub fn check_document(
 /// for this host and that is missing or not executable. Each line starts with the field's path. No line holds a
 /// credential's value. A `credentials.yaml` that does not load is one line.
 pub fn missing(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Vec<String> {
+  faults(home, document, search_path).lines
+}
+
+/// The lines of [`missing`].
+struct Faults {
+  lines: Vec<String>,
+  /// Every line is about a credential or a program that this host lacks, not about a value that is wrong.
+  only_lacking: bool,
+}
+
+fn faults(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Faults {
   let mut lines = Vec::new();
+  let mut only_lacking = true;
   match load_credentials(home) {
     Ok(credentials) => missing_credentials(document, &credentials, &mut lines),
     // The parser's message can quote the file's content.
     Err(_) => {
+      only_lacking = false;
       lines.push(format!("{} does not load", paths::display(&home.join(CREDENTIALS_FILENAME))))
     }
   }
-  missing_programs(document, search_path, &mut lines);
-  lines
+  only_lacking &= missing_programs(document, search_path, &mut lines);
+  Faults { lines, only_lacking }
 }
 
 /// `text` with every secret of `<home>/credentials.yaml` masked.
@@ -162,8 +185,13 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
   }
 }
 
-/// Each field that names a program of this host; an argv names it first.
-fn missing_programs(document: &Value, search_path: Option<&OsStr>, lines: &mut Vec<String>) {
+/// Each field that names a program of this host; an argv names it first. `false` when a field is not a command line.
+fn missing_programs(
+  document: &Value,
+  search_path: Option<&OsStr>,
+  lines: &mut Vec<String>,
+) -> bool {
+  let mut command_lines_parse = true;
   let mut programs: Vec<(String, String)> = Vec::new();
   let mut named = |field: String, program: Option<String>| {
     if let Some(program) = program.filter(|program| !program.is_empty()) {
@@ -184,7 +212,10 @@ fn missing_programs(document: &Value, search_path: Option<&OsStr>, lines: &mut V
     if let Some(line) = owned(field) {
       match shlex::split(&paths::expanduser(&line)).and_then(|words| words.into_iter().next()) {
         Some(program) => named(field.into(), Some(program)),
-        None => lines.push(format!("{field}: is not a valid command line")),
+        None => {
+          command_lines_parse = false;
+          lines.push(format!("{field}: is not a valid command line"));
+        }
       }
     }
   }
@@ -214,6 +245,7 @@ fn missing_programs(document: &Value, search_path: Option<&OsStr>, lines: &mut V
       lines.push(format!("{field}: program {program:?} {place}"));
     }
   }
+  command_lines_parse
 }
 
 /// The program that a shell command line starts with, or `None` when the line starts with something only the shell

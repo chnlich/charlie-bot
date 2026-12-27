@@ -1218,6 +1218,9 @@ async fn find_matches_names_goals_and_chat_text_with_archived_sessions() {
   assert_eq!(found, [(named.id.as_str(), "archived"), (goal.id.as_str(), "idle")]);
   assert_eq!(titles["matches"][1]["text"], json!("zqx-goal"));
   assert_eq!(titles["total"], json!(2));
+  let stored = features.store.get_session(&goal.id).await.unwrap().unwrap();
+  assert_ne!(stored.updated_at.to_str(), stored.created_at.to_str());
+  assert_eq!(titles["matches"][1]["created_at"], json!(stored.created_at.to_str()));
 
   let said = search_answer(&features, "/api/sessions/search?q=zqx-said&find=true").await;
   assert_eq!(said["total"], json!(1));

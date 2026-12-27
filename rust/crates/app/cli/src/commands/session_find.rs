@@ -38,8 +38,8 @@ fn print(heading: &str, answer: &FindAnswer) {
   for found in &answer.matches {
     let name: String = found.name.split_whitespace().collect::<Vec<_>>().join(" ");
     let name: String = name.chars().take(NAME_CHARS).collect();
-    let time: String = found.updated_at.chars().take(16).collect();
-    println!("{}  {name}  [{}, {time}Z]  {}", found.id, found.state, found.text);
+    let created: String = found.created_at.chars().take(16).collect();
+    println!("{}  {name}  [{}, created {created}Z]  {}", found.id, found.state, found.text);
   }
   let left_out = answer.total - answer.matches.len();
   if left_out > 0 {

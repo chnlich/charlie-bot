@@ -43,7 +43,7 @@ pub struct FindMatch {
   pub name: String,
   /// `running`, `idle` or `archived`.
   pub state: String,
-  pub updated_at: String,
+  pub created_at: String,
   /// One line: the goal of a name or goal match, or the chat text around a chat-text match. Empty when there is none.
   pub text: String,
 }

@@ -57,7 +57,7 @@ pub(super) async fn find_search(
           id: meta.id.clone(),
           name: meta.name.clone(),
           state: state.to_string(),
-          updated_at: meta.updated_at.to_str(),
+          created_at: meta.created_at.to_str(),
           text: row.text,
         }
       })

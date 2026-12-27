@@ -27,6 +27,7 @@ extract() {
 
 FUNCTIONS=$TMP_ROOT/functions.sh
 : >"$FUNCTIONS"
+printf 'source %q\n' "$(dirname -- "$RUNNER")/review-login.sh" >>"$FUNCTIONS"
 for name in round_evidence_dir keep_round_fact keep_round_facts release_launch_dir; do
   body=$(extract "$name")
   [[ -n $body ]] || fail "$name is not in $RUNNER"

@@ -142,6 +142,12 @@ if [[ ${SSH_FAIL_SEND:-0} == 1 && $remote == *'umask 077; mkdir -p'* ]]; then
   printf 'ssh: connect to host synthetic-improve-host port 22: Connection timed out\n' >&2
   exit 255
 fi
+# SSH_LOGIN_DELIVERY_FAILED names a marker: the first delivery of a renewed review login fails at the transport and
+# leaves it.
+if [[ -n ${SSH_LOGIN_DELIVERY_FAILED:-} && $remote == *'/review-login.sh '* && ! -e $SSH_LOGIN_DELIVERY_FAILED ]]; then
+  : >"$SSH_LOGIN_DELIVERY_FAILED"
+  exit 255
+fi
 # The improve host's capacity answer, which the launcher's preflight reads with one call for /proc/loadavg and
 # /proc/meminfo: FAKE_REMOTE_LOADAVG holds the host's loadavg line, FAKE_REMOTE_MEMAVAILABLE its MemAvailable in kB,
 # and FAKE_REMOTE_CAPACITY_FAIL makes the read fail at the transport. The defaults stay under the launcher's gates,
@@ -1071,6 +1077,7 @@ impl World {
       "target-cache.sh",
       "round-cgroup.sh",
       "round-heartbeat.sh",
+      "review-login.sh",
       "round-memory.sh",
       "round-agent.sh",
       "trial-serve-units.sh",
@@ -1922,6 +1929,10 @@ impl World {
     harness::copy_file(
       &self.repo.join("dev/improve/round-heartbeat.sh"),
       &launch.join("round-heartbeat.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/review-login.sh"),
+      &launch.join("review-login.sh"),
     );
     harness::copy_file(
       &self.repo.join("dev/improve/round-memory.sh"),

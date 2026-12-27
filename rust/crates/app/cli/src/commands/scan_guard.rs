@@ -49,6 +49,7 @@ mod params;
 mod plan_write;
 mod remote_credentials;
 mod review_write;
+mod root_words;
 mod search_paths;
 mod shallow_fetch;
 mod shared_venv;
@@ -282,9 +283,9 @@ fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
   let (marked, marked_resolved) = texts(&named_sessions::mark_quoted_terminators(command))?;
   let store = store_token()?;
   let per_session = |marked: &str| named_sessions::per_session_text(marked, command, &store);
-  let mut forms = search_forms(&shell, &per_session(&marked)?)?;
+  let mut forms = search_forms(command, &shell, &per_session(&marked)?)?;
   if resolved != shell || marked_resolved != marked {
-    for form in search_forms(&resolved, &per_session(&marked_resolved)?)? {
+    for form in search_forms(command, &resolved, &per_session(&marked_resolved)?)? {
       if !forms.contains(&form) {
         forms.push(form);
       }
@@ -294,8 +295,9 @@ fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
 }
 
 /// Rule A reads `per_session` as written, because its loop check refuses a `<` in a body. The other rules read `shell`
-/// without its redirections, so a redirection neither cuts a search's arguments nor joins them to the path.
-fn search_forms(shell: &str, per_session: &str) -> Result<Vec<ScanForm>, String> {
+/// without its redirections, so a redirection neither cuts a search's arguments nor joins them to the path. The rooted
+/// search rule reads that text through `root_words`, which needs the `command` as written.
+fn search_forms(command: &str, shell: &str, per_session: &str) -> Result<Vec<ScanForm>, String> {
   let mut forms = Vec::new();
   if ["for", "while", "xargs", "find"].iter().any(|word| per_session.contains(word))
     && per_file_process_pattern()?.is_match(per_session)
@@ -304,10 +306,11 @@ fn search_forms(shell: &str, per_session: &str) -> Result<Vec<ScanForm>, String>
     forms.push(ScanForm::PerFileProcess);
   }
   let search = without_redirections(shell);
-  if (search.contains('/') || search.contains('~') || search.contains("$HOME"))
-    && ["find", "rg", "grep", "fd"].iter().any(|word| search.contains(word))
+  let rooted = root_words::text(&search, command, rooted_search_pattern()?);
+  if (rooted.contains('/') || rooted.contains('~') || rooted.contains("$HOME"))
+    && ["find", "rg", "grep", "fd"].iter().any(|word| rooted.contains(word))
   {
-    for captures in rooted_search_pattern()?.captures_iter(&search) {
+    for captures in rooted_search_pattern()?.captures_iter(&rooted) {
       if non_recursive_grep(&captures)? {
         continue;
       }
@@ -1292,7 +1295,7 @@ mod tests {
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "permissionDecision": "deny",
-          "permissionDecisionReason": RUN_LOG_SEARCH_REASON
+          "permissionDecisionReason": format!("{RUN_LOG_SEARCH_REASON} {}", hook_io::NOTHING_RAN)
         }
       })
     );

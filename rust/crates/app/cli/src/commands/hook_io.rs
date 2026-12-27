@@ -179,7 +179,17 @@ pub fn run_bash_guard(
   })
 }
 
-fn deny_decision(reason: &str) -> Value {
+/// The sentence that ends each refusal. Without it an agent reads on as if part of the refused call had run.
+pub const NOTHING_RAN: &str =
+  "No part of this call ran, so it wrote nothing and any file it was to create does not exist.";
+
+/// The `PreToolUse` refusal of one tool call, for every guard.
+pub fn deny_decision(reason: &str) -> Value {
+  let reason = if reason.contains(NOTHING_RAN) {
+    reason.to_string()
+  } else {
+    format!("{reason} {NOTHING_RAN}")
+  };
   hook_output(
     claude_launch::PRE_TOOL_USE_HOOK_EVENT,
     [(PERMISSION_DECISION_FIELD, json!("deny")), ("permissionDecisionReason", json!(reason))],
@@ -281,6 +291,17 @@ mod tests {
   fn a_shell_event_without_a_string_command_fails_closed() {
     let exec = event("exec", json!({"tool_input": {"command": 3}}));
     assert!(bash_command(&exec).unwrap_err().contains("must include a string tool_input.command"));
+  }
+
+  #[test]
+  fn each_refusal_ends_with_one_sentence_that_nothing_ran() {
+    for guard_reason in ["This search has no depth limit.", "This command waits in the foreground."]
+    {
+      let once = deny_decision(guard_reason);
+      let reason = once["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+      assert_eq!(reason, format!("{guard_reason} {NOTHING_RAN}"));
+      assert_eq!(deny_decision(reason), once);
+    }
   }
 
   #[test]

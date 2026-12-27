@@ -377,6 +377,7 @@ mod tests {
 
   use serde_json::{Value, json};
 
+  use super::super::hook_io::NOTHING_RAN;
   use super::*;
 
   /// A process environment that names only `vars`, with `/injected-home` as the user's home. A test names every
@@ -518,7 +519,7 @@ mod tests {
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "permissionDecision": "deny",
-          "permissionDecisionReason": DENY_REASON
+          "permissionDecisionReason": format!("{DENY_REASON} {NOTHING_RAN}")
         }
       })
     );
@@ -542,7 +543,7 @@ mod tests {
         "hookSpecificOutput": {
           "hookEventName": "PreToolUse",
           "permissionDecision": "deny",
-          "permissionDecisionReason": ROUND_DENY_REASON
+          "permissionDecisionReason": format!("{ROUND_DENY_REASON} {NOTHING_RAN}")
         }
       })
     );
@@ -713,7 +714,7 @@ mod tests {
     let actual: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(
       actual["hookSpecificOutput"]["permissionDecisionReason"],
-      FOREGROUND_WATCH_DENY_REASON
+      format!("{FOREGROUND_WATCH_DENY_REASON} {NOTHING_RAN}")
     );
   }
 }

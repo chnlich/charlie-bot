@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_host::CliHost;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_cli_common::files;
 use charliebot_compat::file_urls;
 use charliebot_core::paths;
@@ -67,7 +67,7 @@ pub fn gate(
     return Ok(());
   }
   println!("Nothing was stored.");
-  std::process::exit(3);
+  std::process::exit(HELD_EXIT_CODE);
 }
 
 /// Checks the opening of each linked page once and decides each page's lines: its refusals while its held reads are

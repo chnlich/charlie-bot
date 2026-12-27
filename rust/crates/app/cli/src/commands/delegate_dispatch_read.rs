@@ -8,7 +8,7 @@ use std::path::Path;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_core::config;
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskType as StoreTaskType, read_session_metadata};
@@ -19,9 +19,6 @@ use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding
 use charliebot_tasks::spawner_backends::{SubagentRole, may_run_without_image_reads};
 use charliebot_tasks::task_conditions_check::{self, Questions, ROUND_PATH};
 use serde_json::{Value, json};
-
-/// The exit code of a held dispatch: the code a held web reply and a held draft exit with.
-const HELD_EXIT_CODE: i32 = 3;
 
 /// The `--help` text of the dispatch read, interpolated into the delegate epilog.
 pub const HELP_TEXT: &str = r#"Dispatch Read:

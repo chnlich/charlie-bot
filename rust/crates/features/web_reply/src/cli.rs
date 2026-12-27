@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
@@ -179,7 +179,7 @@ fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       if let Some(hint) = cold_read_advice::gloss_hint(&findings) {
         println!("{hint}");
       }
-      std::process::exit(3);
+      std::process::exit(HELD_EXIT_CODE);
     }
     Outcome::Posted(readback) => {
       let remaining =
@@ -465,7 +465,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   if let Some(hint) = status_holds::gloss_hint(&now_check.reading.findings, &ask_holds) {
     println!("{hint}");
   }
-  std::process::exit(3);
+  std::process::exit(HELD_EXIT_CODE);
 }
 
 /// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
@@ -520,7 +520,7 @@ fn gate_taste_delivery(
   )? {
     println!("{reason}");
     println!("Nothing was stored.");
-    std::process::exit(3);
+    std::process::exit(HELD_EXIT_CODE);
   }
   Ok(())
 }
@@ -552,7 +552,7 @@ fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit>
       println!("FAIL {name}: {detail}");
     }
     println!("Nothing was stored.");
-    std::process::exit(3);
+    std::process::exit(HELD_EXIT_CODE);
   }
   Ok(())
 }
@@ -588,7 +588,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
     println!("{finding}");
   }
   println!("Nothing was stored.");
-  std::process::exit(3);
+  std::process::exit(HELD_EXIT_CODE);
 }
 
 fn status_confirm() -> Result<(), CliExit> {

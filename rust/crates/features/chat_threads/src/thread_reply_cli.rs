@@ -4,7 +4,7 @@ use std::io::Write;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE, charliebot_home_or_exit};
 use charliebot_cli_common::fields::{SESSION_ID, TEXT};
 use charliebot_cli_common::{files, json_out, resolve};
 use charliebot_core::config::CallClass;
@@ -103,7 +103,7 @@ fn run_reply(
           for finding in &findings {
             println!("FAIL: {finding}");
           }
-          return Err(CliExit::contract(json!({"error": "thread reply held"}), 3));
+          return Err(CliExit::contract(json!({"error": "thread reply held"}), HELD_EXIT_CODE));
         }
       }
       Reading::NoVerdict(reason) => {

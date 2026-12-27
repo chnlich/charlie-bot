@@ -169,13 +169,13 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
 /// Whether `name` has the shape of the sibling that the builders above give a write: `.<name>.<uuid hex>.tmp`. A
 /// listing of a directory that a write is filling skips these, because a crash mid-write can leave one behind.
 pub fn is_sibling_name(name: &OsStr) -> bool {
-  let Some(stem) = name.to_str().and_then(|text| text.strip_prefix('.')?.strip_suffix(".tmp"))
-  else {
-    return false;
-  };
-  stem
-    .rsplit_once('.')
-    .is_some_and(|(_, uuid)| uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit()))
+  name.to_str().and_then(sibling_target_name).is_some()
+}
+
+/// The `<name>` that the sibling `.<name>.<uuid hex>.tmp` was written for, or `None` when `sibling` has another shape.
+pub fn sibling_target_name(sibling: &str) -> Option<&str> {
+  let (name, uuid) = sibling.strip_prefix('.')?.strip_suffix(".tmp")?.rsplit_once('.')?;
+  (uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(name)
 }
 
 /// Append `line` to `path`, creating the file with the access bits `mode` when it is absent, and sync its data before
@@ -412,6 +412,7 @@ mod tests {
     assert!(failed.is_err(), "the failing build reports its error");
     let sibling = sibling.expect("the builder received its sibling");
     assert!(is_sibling_name(&sibling), "{sibling:?} is the sibling shape");
+    assert_eq!(sibling.to_str().and_then(sibling_target_name), Some("transcript.jsonl"));
     assert!(!is_sibling_name(OsStr::new("transcript.jsonl")));
     assert!(!is_sibling_name(OsStr::new(".notes.tmp")));
   }

@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::Builder;
 
+use charliebot_core::fsutil;
 use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 
@@ -74,16 +75,10 @@ fn remove_superseded_in(data: &Path) -> StoreResult<usize> {
   Ok(removed)
 }
 
-/// Whether a data-directory entry is a superseded fact checkpoint, or the temporary sibling of one. The sibling of
-/// `name` is `.<name>.<uuid>.tmp`, which the atomic write names.
+/// Whether a data-directory entry is a superseded fact checkpoint, or the temporary sibling that the atomic write of
+/// one left.
 fn is_superseded(entry: &str) -> bool {
-  let owner = match entry.strip_prefix('.').and_then(|rest| rest.strip_suffix(".tmp")) {
-    Some(temporary) => match temporary.rsplit_once('.') {
-      Some((owner, _uuid)) => owner,
-      None => return false,
-    },
-    None => entry,
-  };
+  let owner = fsutil::sibling_target_name(entry).unwrap_or(entry);
   owner == layout::LEGACY_FACT_CHECKPOINT_FILE_NAME
     || layout::fact_checkpoint_version_of(owner)
       .is_some_and(|version| version < layout::FACT_CHECKPOINT_VERSION)

@@ -7,11 +7,12 @@
 //! times. Each part is updated only by its writer through [`with_run_stem`], which serializes the writes per stem
 //! and replaces the file atomically.
 //!
-//! [`list_recordings`] answers the newest rows first, with the duration and the levels read from each row's WAV at
-//! request time. Each request reads the `voice/` directory of every session the session index names, and walks no
-//! other session. The first request of a home builds that index with one probe per session.
-//! [`with_run_stem`] names its session in the index, so a recording this server stores appears on
-//! the next request.
+//! [`list_recordings`] answers the newest rows first, with each row's duration and levels read from its WAV. The
+//! process keeps them in memory per WAV ([`cached_wav_facts`]), so a WAV is read in full once per server run, and the
+//! server start reads the newest [`MAX_LIST_LIMIT`] rows ahead ([`crate::recordings_warmup::ListWarmup`]). Each request
+//! reads the `voice/` directory of every session the session index names, and walks no other session. The first list of
+//! a home builds that index with one probe per session. [`with_run_stem`] names its session in the index, so a
+//! recording this server stores appears on the next request.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -26,6 +27,7 @@ use charliebot_compat::urlquote::query_value;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
+use charliebot_core::parallel_walk;
 use charliebot_store::{layout, metadata};
 use nix::errno::Errno;
 use nix::fcntl::AtFlags;
@@ -35,6 +37,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::FormatItem;
 
+use crate::recordings_cache::cached_wav_facts;
 use crate::wav;
 
 /// The run id the browser makes at the click: eight lowercase hex characters.
@@ -54,10 +57,9 @@ fn run_lock(voice_dir: &Path, run_id: &str) -> Arc<Mutex<()>> {
 
 /// The session ids that hold a `voice/` directory, per sessions directory.
 ///
-/// The first list request of a home builds the set with one probe per session. Later requests read only the
-/// sessions it names. [`with_run_stem`] names its session under the same lock, so a recording this server stores
-/// appears on the next request. No other process writes a voice directory, so the set names every session the list
-/// can answer.
+/// The first list of a home builds the set with one probe per session. Later lists read only the sessions it names.
+/// [`with_run_stem`] names its session under the same lock, so a recording this server stores appears on the next
+/// request. No other process writes a voice directory, so the set names every session the list can answer.
 static VOICE_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, BTreeSet<String>>>> =
   LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -465,7 +467,7 @@ fn voice_entry_exists(sessions: &File, session_id: &str) -> io::Result<bool> {
 ///
 /// Each request reads the `voice/` directory of the sessions the session index names, so a request enumerates no
 /// session that holds no recording. A session without one is skipped, and any other read failure fails the
-/// request. The duration and the levels of each row come from its WAV at request time.
+/// request. The duration and the levels of each row come from its WAV, through [`cached_wav_facts`].
 pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Result<Vec<Value>> {
   let sessions_dir = cfg.sessions_dir();
   let mut stems: Vec<(String, String, String)> = Vec::new();
@@ -506,7 +508,9 @@ pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Resul
   // A stem the run's `.wav` and `.json` both carry is one row.
   stems.dedup();
   stems.truncate(limit);
-  stems.iter().map(|(_, session_id, stem)| recording_row(&sessions_dir, session_id, stem)).collect()
+  parallel_walk::map(&stems, |(_, session_id, stem)| recording_row(&sessions_dir, session_id, stem))
+    .into_iter()
+    .collect()
 }
 
 /// One row of the recent recordings list, the fields of the plan's 4.1 in order.
@@ -523,26 +527,25 @@ fn recording_row(sessions_dir: &Path, session_id: &str, stem: &str) -> io::Resul
   let failure =
     parts.as_ref().and_then(|parts| parts.get("failure")).filter(|failure| !failure.is_null());
   let devices = audio.and_then(|audio| audio.get("devices")).filter(|devices| !devices.is_null());
-  let (audio_url, duration_s, digital_silence, peak_dbfs, rms_dbfs) =
-    match fs::metadata(with_kind(&stem_path, "wav")) {
-      Ok(_) => {
-        let bytes = fs::read(with_kind(&stem_path, "wav"))?;
-        let (duration_s, digital_silence, peak_dbfs, rms_dbfs) = wav_levels(&bytes)?;
-        // The encoded path keeps its leading `/`, which the file route's mount supplies.
-        let url =
-          utf8_percent_encode(&with_kind(&stem_path, "wav").to_string_lossy(), path_encoding())
-            .to_string();
-        (
-          Some(format!("{FILE_SERVER_MOUNT}{url}")),
-          Some(duration_s),
-          Some(digital_silence),
-          peak_dbfs,
-          rms_dbfs,
-        )
-      }
-      Err(error) if error.kind() == ErrorKind::NotFound => (None, None, None, None, None),
-      Err(error) => return Err(error),
-    };
+  let wav_path = with_kind(&stem_path, "wav");
+  let (audio_url, duration_s, digital_silence, peak_dbfs, rms_dbfs) = match fs::metadata(&wav_path)
+  {
+    Ok(metadata) => {
+      let (duration_s, digital_silence, peak_dbfs, rms_dbfs) =
+        cached_wav_facts(&wav_path, &metadata)?;
+      // The encoded path keeps its leading `/`, which the file route's mount supplies.
+      let url = utf8_percent_encode(&wav_path.to_string_lossy(), path_encoding()).to_string();
+      (
+        Some(format!("{FILE_SERVER_MOUNT}{url}")),
+        Some(duration_s),
+        Some(digital_silence),
+        peak_dbfs,
+        rms_dbfs,
+      )
+    }
+    Err(error) if error.kind() == ErrorKind::NotFound => (None, None, None, None, None),
+    Err(error) => return Err(error),
+  };
   let transcript = match fs::read_to_string(with_kind(&stem_path, "txt")) {
     Ok(text) => Some(text),
     Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -597,44 +600,8 @@ fn recorded_at(stamp: &str) -> String {
   )
 }
 
-/// One WAV's duration, digital-silence flag and levels: the peak and the RMS of every sample, in dBFS. A WAV that
-/// holds no non-zero sample is digital silence with no levels, and so is an empty one.
-fn wav_levels(bytes: &[u8]) -> io::Result<(f64, bool, Option<f64>, Option<f64>)> {
-  let wave = wav::read(bytes)
-    .map_err(|error| io::Error::other(format!("recording WAV does not parse: {error}")))?;
-  if wave.sample_width != 2 {
-    return Err(io::Error::other(format!(
-      "recording WAV holds {}-bit samples",
-      wave.sample_width * 8
-    )));
-  }
-  let frame_bytes = usize::from(wave.channels) * 2;
-  let frames = wave.frames.len() / frame_bytes;
-  // The peak is an i32: `i16::MIN`'s magnitude is one past i16's range.
-  let mut peak: i32 = 0;
-  let mut sum_squares = 0_u128;
-  let mut samples = 0_u128;
-  for chunk in wave.frames.as_chunks::<2>().0 {
-    let sample = i16::from_le_bytes(*chunk);
-    peak = peak.max(i32::from(sample).abs());
-    sum_squares += u128::from(sample.unsigned_abs()) * u128::from(sample.unsigned_abs());
-    samples += 1;
-  }
-  let duration = round(frames as f64 / f64::from(wave.frame_rate), 2);
-  if samples == 0 || peak == 0 {
-    return Ok((duration, true, None, None));
-  }
-  let full_scale = 32768.0_f64;
-  let peak_dbfs = round(20.0 * (f64::from(peak) / full_scale).log10(), 1);
-  let rms = (sum_squares as f64 / samples as f64).sqrt();
-  let rms_dbfs = round(20.0 * (rms / full_scale).log10(), 1);
-  Ok((duration, false, Some(peak_dbfs), Some(rms_dbfs)))
-}
-
-fn round(value: f64, decimals: u32) -> f64 {
-  let factor = 10_f64.powi(decimals as i32);
-  (value * factor).round() / factor + 0.0
-}
+#[cfg(test)]
+use crate::recordings_cache::wav_levels;
 
 fn text_lossy(text: &str) -> String {
   String::from_utf8_lossy(text.as_bytes()).into_owned()
@@ -979,6 +946,24 @@ mod tests {
     let rows = list_recordings(&config, DEFAULT_LIST_LIMIT).expect("the list answers");
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["stem"], older_stem);
+  }
+
+  #[test]
+  fn a_replaced_wav_answers_its_new_levels() {
+    let home = tempfile::tempdir().expect("make an isolated home");
+    let config = synthetic_config(home.path());
+    let voice = voice_dir(&config, "session-a");
+    fs::create_dir_all(&voice).expect("create the voice directory");
+    let path = voice.join("2026-11-01T100000.000Z_000000aa.wav");
+    wav::write(&path, &[0, 0]).expect("write a silent wav");
+    let rows = list_recordings(&config, 1).expect("the list answers");
+    assert_eq!(rows[0]["digital_silence"], true);
+
+    wav::write(&path, &[0, 64, 0, 64]).expect("replace the wav");
+    let rows = list_recordings(&config, 1).expect("the list answers");
+
+    assert_eq!(rows[0]["digital_silence"], false);
+    assert_eq!(rows[0]["peak_dbfs"], -6.0);
   }
 
   #[test]

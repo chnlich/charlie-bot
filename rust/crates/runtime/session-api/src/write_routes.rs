@@ -367,8 +367,8 @@ fn create_fields(
     slot_values.keys().map(String::as_str).filter(|key| !registered.contains(*key)).collect();
   if !unknown.is_empty() {
     unknown.sort_unstable();
-    let message = format!("Value error, unknown keys {}", list_repr(&unknown));
-    return Err(*extract::unprocessable("value_error", vec![json!("body")], message));
+    let reason = format!("unknown keys {}", list_repr(&unknown));
+    return Err(*extract::invalid_value(vec![json!("body")], &reason));
   }
   let session_slots = slots.iter().filter(|slot| slot.on == MetadataFile::Session);
   for slot in session_slots {
@@ -387,8 +387,8 @@ fn create_fields(
       ));
     };
     if let Some(message) = validate(&mut owner_values) {
-      let message = format!("Value error, invalid value for keys of {:?}: {message}", slot.owner);
-      return Err(*extract::unprocessable("value_error", vec![json!("body")], message));
+      let reason = format!("invalid value for keys of {:?}: {message}", slot.owner);
+      return Err(*extract::invalid_value(vec![json!("body")], &reason));
     }
     slot_values.extend(owner_values);
   }

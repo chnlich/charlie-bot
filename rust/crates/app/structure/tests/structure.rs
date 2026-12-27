@@ -2163,6 +2163,21 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "extra_forbidden",
+    owner: "infra/compat",
+    hint: "Answer through `charliebot_compat::extract::extra_forbidden`.",
+  },
+  OwnerRow {
+    name: "value_error",
+    owner: "infra/compat",
+    hint: "Answer through `charliebot_compat::extract::invalid_value`.",
+  },
+  OwnerRow {
+    name: "literal_error",
+    owner: "infra/compat",
+    hint: "Answer through `charliebot_compat::extract::literal_error`.",
+  },
+  OwnerRow {
     name: "credentials",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CREDENTIALS_DIR_NAME`, the profile home's directory of secret files.",

@@ -33,46 +33,46 @@ function listenerDialogSessionId() {
   return listenerDialog.id;
 }
 
+// A dialog request that is refused, or that gets no answer, shows why in the dialog and returns false. The error is
+// written after the pending state ends, because ending it redraws the dialog.
+async function sendListenerRequest(url, options, failedLabel) {
+  let res = null;
+  let failure = null;
+  setListenerRequestPending(true);
+  try {
+    res = await fetch(url, options);
+  } catch (err) {
+    console.error(failedLabel + ':', err);
+    failure = `${failedLabel}: ${err.message}`;
+  } finally {
+    setListenerRequestPending(false);
+  }
+  if (res && !res.ok) failure = await refusalDetail(res, failedLabel);
+  if (failure !== null) showListenerError(failure);
+  return failure === null;
+}
+
 // Save: the link adds its place to the session, and moves the place when another session holds it. A refusal
 // (the link names no place, the place cannot be read) stays in the dialog with the server's reason.
 async function saveListenerDialog() {
   if (document.getElementById('listener-save-btn').disabled) return;
   const sessionId = listenerDialogSessionId();
   const link = document.getElementById('listener-link').value.trim();
-  let res;
-  setListenerRequestPending(true);
-  try {
-    res = await fetch(`/api/sessions/${sessionId}/listener`, {
-      method: 'PUT',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({link, move: true}),
-    });
-  } finally {
-    setListenerRequestPending(false);
-  }
-  if (!res.ok) {
-    showListenerError(await refusalDetail(res, 'Save failed'));
-    return;
-  }
-  listenerChanged(sessionId);
+  const saved = await sendListenerRequest(`/api/sessions/${sessionId}/listener`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({link, move: true}),
+  }, 'Save failed');
+  if (saved) listenerChanged(sessionId);
 }
 
 async function removeListenerDialog(index) {
   const sessionId = listenerDialogSessionId();
   const {platform, place} = listenerDialog.listeners[index];
-  let res;
-  setListenerRequestPending(true);
-  try {
-    const query = new URLSearchParams({platform, place});
-    res = await fetch(`/api/sessions/${sessionId}/listener?${query}`, {method: 'DELETE'});
-  } finally {
-    setListenerRequestPending(false);
-  }
-  if (!res.ok) {
-    showListenerError(await refusalDetail(res, 'Remove failed'));
-    return;
-  }
-  listenerChanged(sessionId);
+  const query = new URLSearchParams({platform, place});
+  const removed = await sendListenerRequest(`/api/sessions/${sessionId}/listener?${query}`,
+    {method: 'DELETE'}, 'Remove failed');
+  if (removed) listenerChanged(sessionId);
 }
 
 // After a change the rows re-read: the Workspace memory holds the old overlay, and a search or the archived view

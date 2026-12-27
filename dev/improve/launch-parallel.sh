@@ -325,9 +325,7 @@ parallel_pull_request_claims() {
 parallel_list_open_pull_requests() {
   local pull_requests number head is_draft updated_at cutoff epoch
   local -a open_items=()
-  pull_requests=$(gh pr list --repo "$gh_repository" --state open --limit 200 \
-    --json number,headRefName,isDraft,updatedAt \
-    --jq '.[] | [.number, .headRefName, .isDraft, .updatedAt] | @tsv') || {
+  pull_requests=$(pull_list_open "$gh_repository") || {
     printf 'cannot read the open pull request condition\n' >&2
     exit 1
   }

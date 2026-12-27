@@ -145,8 +145,7 @@ merge_turn_wait() {
 
 # merge_turn_readback <pr> <repo>: read the pull request state after the merge step or queue bound.
 merge_turn_readback() {
-  gh pr view "$1" --repo "$2" --json number,state,headRefOid,mergeCommit \
-    --jq '[.number, .state, .headRefOid, (.mergeCommit.oid // "")] | @tsv'
+  pull_read "$1" "$2" "[.number, $PULL_STATE_JQ, .head.sha, $PULL_MERGE_COMMIT_JQ] | @tsv"
 }
 
 # merge_turn_report <number> <reviewed head> <state> <GitHub head> <merge commit>: print the state readback.
@@ -181,7 +180,7 @@ merge_turn_acquire() {
   charliebot land queue acquire --pr "$pr" --owner "$owner" --bound "$bound" 2>"$child_err" &
   child=$!
   while sleep "$MERGE_TURN_WATCH_SECS" && kill -0 "$child" 2>/dev/null; do
-    now=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid) || now=
+    now=$(pull_read "$pr" "$repo" .head.sha) || now=
     if [[ -z $now ]]; then
       printf 'Cannot read the head of PR %s while it waits for the landing queue turn; the wait goes on.\n' "$pr" >&2
       continue

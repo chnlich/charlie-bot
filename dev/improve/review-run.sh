@@ -77,6 +77,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 self=$script_dir/${BASH_SOURCE[0]##*/}
 # round_repository reads the round's repository. github-repo.sh only defines functions.
 source "$script_dir/github-repo.sh"
+source "$script_dir/github-read.sh"
 # review-record.sh defines review_order, record_job_exit, record_job_end and
 # utc_now, which write review records.
 source "$script_dir/review-record.sh"
@@ -233,7 +234,7 @@ keep_review() {
 }
 
 # head_readings <PR> <repo> <deadline>: one agreement read of the pull request's head, which GitHub can serve at
-# different commits just after a push. Sets head_view to the gh view (its headRefOid, headRefName and body), head_pr
+# different commits just after a push. Sets head_view to the pull request read (its headRefOid, headRefName and body), head_pr
 # to its headRefOid, head_branch to the tip of refs/heads/<headRefName> and head_pull to refs/pull/<PR>/head, each
 # empty when its read failed, timed out or answered no full sha, and head_branch_name to the head branch. One
 # ls-remote of the round clone's origin reads the two git refs. Each network read is bounded by the time left before
@@ -244,8 +245,9 @@ head_readings() {
   head_view= head_pr= head_branch= head_pull= head_branch_name= branch=
   remaining=$(( deadline - SECONDS ))
   (( remaining > 0 )) || return 1
-  if view_json=$(timeout -k 2 "$remaining" gh pr view "$pr" --repo "$repo" \
-      --json headRefOid,headRefName,body 2>/dev/null); then
+  local -a github_gh_prefix=(timeout -k 2 "$remaining")
+  if view_json=$(pull_read "$pr" "$repo" \
+      '{headRefOid: .head.sha, headRefName: .head.ref, body: (.body // "")}' 2>/dev/null); then
     head_pr=$(jq -r '.headRefOid // empty' <<<"$view_json" 2>/dev/null) || head_pr=
     [[ $head_pr =~ ^[0-9a-f]{40}$ ]] || head_pr=
     branch=$(jq -r '.headRefName // empty' <<<"$view_json" 2>/dev/null) || branch=

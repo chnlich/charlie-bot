@@ -40,10 +40,10 @@ cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case "$*" in
-  *isDraft*) printf '%s\n' "${GH_IS_DRAFT:-true}" ;;
-  *headRefOid*) printf '%s\n' "$GH_HEAD_SHA" ;;
-  *'--json number --jq'*) printf '5\n' ;;
   */files*) ;;
+  *' .draft') printf '%s\n' "${GH_IS_DRAFT:-true}" ;;
+  *' .head.sha') printf '%s\n' "$GH_HEAD_SHA" ;;
+  *' .number') printf '5\n' ;;
   *) exit 1 ;;
 esac
 EOF
@@ -117,7 +117,7 @@ expect_reaches_gh() {
   run_pr_merge "$1"
   (( got == 2 )) || fail_case "exit $got, want 2"
   grep -qF 'is a draft' "$TMP_ROOT/stderr" || fail_case "the call did not stop at the draft check"
-  grep -qF 'isDraft' "$GH_LOG" || fail_case "the call made no draft read"
+  grep -qF -- '--jq .draft' "$GH_LOG" || fail_case "the call made no draft read"
 }
 
 case_name='switch off refuses in a round'
@@ -190,7 +190,7 @@ grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refu
 bare=$TMP_ROOT/bare-home
 kit=$bare/improve/runner/bin/0123456789abcdef0123456789abcdef01234567/kit/dev/improve
 mkdir -p -- "$kit"
-for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh fresh-claims.sh; do
+for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh fresh-claims.sh; do
   ln -s -- "$SCRIPT_DIR/$name" "$kit/$name"
 done
 got=0
@@ -271,7 +271,7 @@ EOF
   chmod 755 -- "$runner/bin/$rev/kit/dev/improve/github-post.sh"
   # The kit runs its own merge script, which sources the repository's files beside it.
   local name
-  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh fresh-claims.sh; do
+  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh fresh-claims.sh; do
     ln -s -- "$SCRIPT_DIR/$name" "$runner/bin/$rev/kit/dev/improve/$name"
   done
 
@@ -292,7 +292,7 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case "$*" in
-  *"pr view 5 "*"--json number"*) printf '5\n' ;;
+  *'/pulls/5 --jq .number') printf '5\n' ;;
   *) exit 1 ;;
 esac
 EOF
@@ -404,7 +404,7 @@ fresh_world() {
   printf 'skill\n' >"$host/skills/readme.md"
   cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/create-outside-round-fresh.sh" \
     "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/inflight-owners.sh" \
-    "$SCRIPT_DIR/github-repo.sh" "$SCRIPT_DIR/launch-parallel.sh" "$SCRIPT_DIR/open-tasks.sh" \
+    "$SCRIPT_DIR/github-repo.sh" "$SCRIPT_DIR/github-read.sh" "$SCRIPT_DIR/launch-parallel.sh" "$SCRIPT_DIR/open-tasks.sh" \
     "$SCRIPT_DIR/tree-read.sh" "$host/dev/improve/"
   test_commit "$host" base
   git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
@@ -435,37 +435,42 @@ fresh_world() {
 
   cat >"$root/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# The stub answers the reads and the merge of PR 5 and the merged pull requests of a branch. Any other call fails.
+# The stub refuses GraphQL reads, and answers the REST reads and the merge of PR 5 and the merged pull requests of a
+# branch. Any other call fails.
 printf '%s\n' "$*" >>"$GH_LOG"
+if [[ $1 == pr && ( $2 == view || $2 == list ) ]]; then
+  printf 'GraphQL: API rate limit already exceeded\n' >&2
+  exit 1
+fi
+filter=
+previous=
+head_branch=
+for argument in "$@"; do
+  [[ $previous != --jq ]] || filter=$argument
+  [[ $argument != head=* ]] || head_branch=${argument#head=chnlich:}
+  previous=$argument
+done
+state=OPEN
+[[ ! -e $GH_STATE/merged ]] || state=MERGED
 case "$*" in
   'pr merge'*) : >"$GH_STATE/merged" ;;
-  *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
-  'pr list --repo '*'--state open'*) ;;
-  'pr list --repo '*'--state merged'*)
-    args="$*"
-    head=${args#*--head }
-    head=${head%% *}
-    line=$(awk -F '\t' -v h="$head" '$1 == h { print $2 "\t" $3 }' "$GH_MERGED")
-    [[ -n $line ]] || exit 0
-    if [[ $* == *mergedAt* ]]; then printf '%s\n' "$line"; else printf '%s\n' "${line%%$'\t'*}"; fi
-    ;;
-  *'pulls/'*'/files'*) cat -- "$GH_PR_FILES" ;;
-  *'--json isDraft'*) printf 'false\n' ;;
-  *'--json headRefOid'*) printf '%s\n' "$GH_HEAD" ;;
-  *'--json number --jq'*) printf '5\n' ;;
   'pr create'*) printf 'https://github.com/chnlich/charlie-bot/pull/9\n' ;;
-  *'--json headRefName'*) printf '%s\n' "$GH_PR_BRANCH" ;;
-  *'--json body'*) cat -- "$GH_BODY" ;;
-  *'--json comments'*) printf 'Review verdict on %s\nCode review: no issues found.\n' "$GH_HEAD" ;;
-  *'--json state --jq .state'*)
-    if [[ -e $GH_STATE/merged ]]; then printf 'MERGED\n'; else printf 'OPEN\n'; fi
+  *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
+  *'/pulls -X GET -f state=open '*) ;;
+  *'/pulls -X GET -f state=closed '*)
+    awk -F '\t' -v h="$head_branch" '$1 == h { print $2 "\t" $3 }' "$GH_MERGED"
     ;;
-  *'--json number,state,headRefOid,mergeCommit'*)
-    if [[ -e $GH_STATE/merged ]]; then
-      printf '5\tMERGED\t%s\t%s\n' "$GH_HEAD" "$GH_MERGE_COMMIT"
-    else
-      printf '5\tOPEN\t%s\t\n' "$GH_HEAD"
-    fi
+  *'/pulls/5/files'*) cat -- "$GH_PR_FILES" ;;
+  *'/pulls/5 --jq '*)
+    jq -n --arg state "$state" --arg head "$GH_HEAD" --arg mcommit "$GH_MERGE_COMMIT" --arg ref "$GH_PR_BRANCH" \
+      --rawfile body "$GH_BODY" '{number: 5, state: (if $state == "OPEN" then "open" else "closed" end),
+      merged_at: (if $state == "MERGED" then "2026-01-01T00:00:00Z" else null end),
+      merge_commit_sha: (if $state == "MERGED" then $mcommit else null end), draft: false, title: "topic",
+      body: $body, head: {sha: $head, ref: $ref}}' | jq --raw-output "$filter"
+    ;;
+  *'/issues/5/comments'*)
+    jq -n --arg head "$GH_HEAD" '[{body: "Review verdict on \($head)\n\nCode review: no issues found."}]' \
+      | jq --raw-output "$filter"
     ;;
   *) exit 1 ;;
 esac

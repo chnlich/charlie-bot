@@ -851,19 +851,6 @@ if [[ -z ${FAKE_GH_PRS:-} || ! -r $FAKE_GH_PRS ]]; then
   exit 0
 fi
 case " $* " in
-  *" pr list "*)
-    if [[ -n ${FAKE_GH_REPO:-} && " $* " != *" --repo $FAKE_GH_REPO "* ]]; then
-      printf 'stub gh: pull request list did not name the expected repository\n' >&2
-      exit 91
-    fi
-    # The fixture names open pull requests only, so a merged-pull-request query has no row to answer.
-    if [[ " $* " == *" --state merged "* ]]; then
-      exit 0
-    fi
-    while IFS=$'\t' read -r number head file; do
-      printf '%s\t%s\n' "$number" "$head"
-    done <"$FAKE_GH_PRS"
-    ;;
   *" api "*)
     if [[ -n ${FAKE_GH_REPO:-} ]]; then
       arguments=("$@")
@@ -877,10 +864,20 @@ case " $* " in
         fi
       done
       repository=${FAKE_GH_REPO#*/}
-      if [[ $hostname != ${FAKE_GH_HOST:-} || $route != "repos/$repository/"* ]]; then
-        printf 'stub gh: pull request files request did not name the expected repository\n' >&2
+      if [[ $hostname != ${FAKE_GH_HOST:-} || $route != "repos/$repository/pulls"* ]]; then
+        printf 'stub gh: pull request request did not name the expected repository\n' >&2
         exit 92
       fi
+    fi
+    # The fixture names open pull requests only, so the merged-pull-request read has no row to answer.
+    if [[ " $* " == *" state=closed "* ]]; then
+      exit 0
+    fi
+    if [[ " $* " == *" state=open "* ]]; then
+      while IFS=$'\t' read -r number head file; do
+        printf '%s\t%s\n' "$number" "$head"
+      done <"$FAKE_GH_PRS"
+      exit 0
     fi
     if [[ ${FAKE_GH_FAIL_FILES:-0} == 1 ]]; then
       exit 1
@@ -1067,6 +1064,7 @@ impl World {
       "open-tasks.sh",
       "tree-read.sh",
       "github-repo.sh",
+      "github-read.sh",
       "clone-check.sh",
       "profile-home.sh",
       "codex-skill-roots.sh",
@@ -1880,6 +1878,10 @@ impl World {
     harness::copy_file(
       &self.repo.join("dev/improve/github-repo.sh"),
       &launch.join("github-repo.sh"),
+    );
+    harness::copy_file(
+      &self.repo.join("dev/improve/github-read.sh"),
+      &launch.join("github-read.sh"),
     );
     harness::copy_file(
       &self.repo.join("dev/improve/launch-parallel.sh"),

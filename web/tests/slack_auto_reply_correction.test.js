@@ -55,7 +55,6 @@ function loadPage(sentence, handlers) {
     if (selector === '.row') return row;
     return null;
   };
-  const status = makeElement({ id: 'status', hidden: true });
   const remembered = makeElement({ id: 'remembered' });
   let clickListener = null;
 
@@ -86,7 +85,7 @@ function loadPage(sentence, handlers) {
           sendTemplate: '/api/send/{draft_id}',
         },
       },
-      getElementById: (id) => ({ status, remembered })[id],
+      getElementById: (id) => ({ remembered })[id],
       addEventListener: (type, listener) => {
         if (type === 'click') clickListener = listener;
       },

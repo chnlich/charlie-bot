@@ -1,15 +1,14 @@
 //! The quota-panel accounts of the drivers. A round-based account implements [`QuotaRound`]; [`PanelAccount`] serves the
 //! round to the panel as a `QuotaAccount`. Usage endpoints are read through [`usage_client`] and [`send_usage`].
 
+use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::usage::{
-  DEFAULT_ACCOUNT_LABEL, FetchOutcome, PANEL_WINDOWS, QuotaAccount,
-};
+use charliebot_services::usage::{FetchOutcome, PANEL_WINDOWS, QuotaAccount};
 use futures_util::future::BoxFuture;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Map, Value};

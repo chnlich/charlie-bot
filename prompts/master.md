@@ -210,9 +210,9 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 ## Delayed Triggers
 
-Watch each SLURM or remote job with a trigger; `charliebot session trigger --help` gives the targets and wait limits. Report
-its state, and leave the completion time open. On takeover, adopt the predecessor's triggers; cancel a watch only while its
-target still runs.
+Watch each SLURM or remote job with a trigger; `charliebot session trigger --help` gives the targets and wait limits.
+Report its state; give a completion estimate only when the user asks, labeled as an estimate. On takeover, adopt the
+predecessor's triggers; cancel a watch only while its target still runs.
 
 ## Rich HTML Output
 

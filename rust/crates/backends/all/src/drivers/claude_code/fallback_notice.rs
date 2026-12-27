@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
-use charliebot_core::model_id::{CLAUDE_FAMILIES, model_key};
+use charliebot_core::model_id::{CLAUDE_FAMILIES, after_claude_prefix, model_key};
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::backend::FallbackDetector;
 use serde_json::{Value, json};
@@ -128,7 +128,7 @@ fn refusal_reason(event: &Value) -> String {
 
 /// The `claude-<family>-<version>` parts of a Claude model id of a known family.
 fn family_version(model: &str) -> Option<(&str, &str)> {
-  let rest = model.strip_prefix("claude-")?;
+  let rest = after_claude_prefix(model)?;
   let (family, version) = rest.split_once('-')?;
   CLAUDE_FAMILIES.contains(&family).then_some((family, version))
 }

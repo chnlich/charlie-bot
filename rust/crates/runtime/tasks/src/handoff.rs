@@ -426,11 +426,10 @@ fn previous_events(
 
 /// Whether a `tool_use` event is Devin's report of a hook. It is no call of its own and never gets a result.
 fn is_hook_event(event: &Value) -> bool {
-  event.get("input").is_none_or(Value::is_null)
-    && event
-      .get("name")
-      .and_then(Value::as_str)
-      .is_some_and(|name| name.starts_with("Ran hook: ") || name.starts_with("Hook "))
+  event
+    .get("name")
+    .and_then(Value::as_str)
+    .is_some_and(|name| name.starts_with("Ran hook: ") || name.starts_with("Hook "))
 }
 
 /// The four summary parts gathered from one run's events.

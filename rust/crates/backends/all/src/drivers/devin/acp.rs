@@ -9,6 +9,9 @@
 //!   carries none. The dialect caches the latest text and emits it with the result, so the output is not lost.
 //! - A command's exit code arrives in `_meta.terminal_exit.exit_code` of an update that can precede the final one,
 //!   and a non-zero exit still ends `completed`.
+//! - `_meta."cognition.ai/background"` of an `in_progress` update says the agent moved the call to the background.
+//!   Such a call can end `completed` with exit code `-1`, for example when the agent kills its shell: the command has
+//!   no exit code.
 //! - `rawInput.command` of an `exec` call is the input after the foreground-cap hook rewrote it, a call line. The
 //!   dialect stores the command that the line carries, so readers and checks see which command ran.
 //! - `usage_update` reports each model inference twice — once bare and once with
@@ -34,6 +37,10 @@ use serde_json::{Value, json};
 
 /// The `_meta` key Devin puts the inference's tool name under.
 const TOOL_NAME_META: &str = "cognition.ai/inferenceToolName";
+/// The `_meta` key Devin sets on a call it moved to the background.
+const BACKGROUND_META: &str = "cognition.ai/background";
+/// The exit code Devin gives a background call that has none.
+const NO_EXIT_CODE: i64 = -1;
 
 /// One tool call's state: its name, the best output seen so far, and the announcement and result it already sent.
 #[derive(Default)]
@@ -42,6 +49,8 @@ struct ToolCall {
   output: Option<String>,
   /// The latest exit code of the call's command, which an update before the final one can report.
   exit_code: Option<i64>,
+  /// Whether the agent moved the call to the background.
+  background: bool,
   announced: bool,
   result_sent: bool,
 }
@@ -136,11 +145,17 @@ impl DevinDialect {
     if let Some(code) = update.pointer("/_meta/terminal_exit/exit_code").and_then(Value::as_i64) {
       call.exit_code = Some(code);
     }
+    if update.get("_meta").and_then(|meta| meta.get(BACKGROUND_META)).and_then(Value::as_bool)
+      == Some(true)
+    {
+      call.background = true;
+    }
     let status = update.get("status").and_then(Value::as_str).unwrap_or_default();
     if !matches!(status, "completed" | "failed") || call.result_sent {
       return DialectOutput::default();
     }
     call.result_sent = true;
+    let exit_code = call.exit_code.filter(|code| !(call.background && *code == NO_EXIT_CODE));
     let output = call.output.clone().unwrap_or_else(|| tool_call_raw_output(update).to_string());
     DialectOutput {
       events: vec![json!({
@@ -149,7 +164,7 @@ impl DevinDialect {
         (event_types::TOOL_NAME): call.name.clone(),
         "content": output,
         // Devin reports a command that exited non-zero as `completed`.
-        (event_types::IS_ERROR): status == "failed" || call.exit_code.is_some_and(|code| code != 0),
+        (event_types::IS_ERROR): status == "failed" || exit_code.is_some_and(|code| code != 0),
       })],
       usage: Usage::default(),
     }
@@ -363,6 +378,32 @@ mod tests {
       let done = json!({"toolCallId": id, "status": "completed"});
       let result = dialect.update(&update("tool_call_update", done)["params"]["update"]).unwrap();
       assert_eq!(result.events[0]["is_error"], json!(is_error), "exit code {code}");
+    }
+  }
+
+  #[test]
+  fn a_hook_notice_is_stored_with_an_empty_input() {
+    let notice = json!({"toolCallId": "hook-1", "title": "Hook block: scan-guard (pre_tool)",
+      "status": "completed", "_meta": {"cognition.ai/eventType": "hook_execution"}});
+    let output = dialect().update(&update("tool_call", notice)["params"]["update"]).unwrap();
+    assert_eq!(output.events[0]["input"], json!({}));
+  }
+
+  #[test]
+  fn a_background_call_is_an_error_only_with_an_exit_code_of_its_own_or_a_failure() {
+    let mut dialect = dialect();
+    for (id, code, status, is_error) in [
+      ("call-1", -1, "completed", false),
+      ("call-2", 2, "completed", true),
+      ("call-3", -1, "failed", true),
+    ] {
+      let moved = json!({"toolCallId": id, "status": "in_progress",
+        "_meta": {"cognition.ai/background": true}});
+      dialect.update(&update("tool_call_update", moved)["params"]["update"]).unwrap();
+      let done = json!({"toolCallId": id, "status": status,
+        "_meta": {"terminal_exit": {"exit_code": code, "signal": null}}});
+      let result = dialect.update(&update("tool_call_update", done)["params"]["update"]).unwrap();
+      assert_eq!(result.events[0]["is_error"], json!(is_error), "{id}");
     }
   }
 

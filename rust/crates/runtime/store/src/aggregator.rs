@@ -571,6 +571,8 @@ impl MessageAggregator {
       | SystemSubtype::Informational
       | SystemSubtype::ModelConsentFallback
       | SystemSubtype::ModelRefusalFallback
+      | SystemSubtype::Notification
+      | SystemSubtype::PerTurnEffortChanged
       | SystemSubtype::PermissionDenied
       | SystemSubtype::TuiMenuDismissed
       | SystemSubtype::TurnDuration
@@ -745,6 +747,8 @@ impl MessageAggregator {
       | SystemSubtype::Informational
       | SystemSubtype::ModelConsentFallback
       | SystemSubtype::ModelRefusalFallback
+      | SystemSubtype::Notification
+      | SystemSubtype::PerTurnEffortChanged
       | SystemSubtype::PermissionDenied
       | SystemSubtype::TuiMenuDismissed
       | SystemSubtype::TurnDuration

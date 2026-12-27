@@ -313,6 +313,8 @@ impl UsageFold {
         | event_types::LISTENER_SUBTYPE
         | event_types::MODEL_CONSENT_FALLBACK
         | event_types::MODEL_REFUSAL_FALLBACK
+        | event_types::NOTIFICATION
+        | event_types::PER_TURN_EFFORT_CHANGED
         | event_types::PERMISSION_DENIED
         | event_types::TUI_MENU_DISMISSED
         | event_types::TURN_DURATION

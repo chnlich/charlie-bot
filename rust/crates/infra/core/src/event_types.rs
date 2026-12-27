@@ -72,6 +72,8 @@ pub const SKILL_TOOL: &str = "Skill";
 pub const MESSAGE_CONTENT_POINTER: &str = "/message/content";
 /// The JSON pointer to the model id of an event's message, which an `assistant` event carries.
 pub const MESSAGE_MODEL_POINTER: &str = "/message/model";
+/// The JSON pointer to the token counts of an event's message, which an `assistant` event carries.
+pub const MESSAGE_USAGE_POINTER: &str = "/message/usage";
 /// The `type` of a live stream frame, which changes the pending draft message. The aggregator and the socket
 /// replay emit it, and the stream coalescer and the projection read it.
 pub const STREAM_FRAME: &str = "stream";

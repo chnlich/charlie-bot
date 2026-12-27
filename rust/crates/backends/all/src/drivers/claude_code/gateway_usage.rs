@@ -9,7 +9,7 @@
 
 use anyhow::Context;
 use charliebot_core::event_types::{
-  ASSISTANT, PARENT_TOOL_USE_ID, RESULT, USAGE_CACHE_CREATION_INPUT_TOKENS,
+  ASSISTANT, MESSAGE_USAGE_POINTER, PARENT_TOOL_USE_ID, RESULT, USAGE_CACHE_CREATION_INPUT_TOKENS,
   USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
 };
 use charliebot_services::backend::Translate;
@@ -53,8 +53,11 @@ impl RequestUsageTranslate {
     match event.get("type").and_then(Value::as_str) {
       Some("message_start") => {
         let out = self.release()?;
-        self.request_usage =
-          event.pointer("/message/usage").and_then(Value::as_object).cloned().unwrap_or_default();
+        self.request_usage = event
+          .pointer(MESSAGE_USAGE_POINTER)
+          .and_then(Value::as_object)
+          .cloned()
+          .unwrap_or_default();
         Ok(out)
       }
       Some("message_delta") => {
@@ -102,7 +105,7 @@ fn is_main_chain(raw: &Value) -> bool {
 /// Whether an `assistant` event carries a message that reads no prompt tokens, so its request needs a reading.
 fn reads_no_prompt(raw: &Value) -> bool {
   raw.get("message").is_some_and(Value::is_object)
-    && prompt_tokens(raw.pointer("/message/usage")) == 0
+    && prompt_tokens(raw.pointer(MESSAGE_USAGE_POINTER)) == 0
 }
 
 fn prompt_tokens(usage: Option<&Value>) -> u64 {

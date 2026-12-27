@@ -14,7 +14,7 @@ fn is_model_request(event: &Value) -> bool {
   let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
   text(event, "type").as_deref() == Some(event_types::ASSISTANT)
     && event.get(event_types::PARENT_TOOL_USE_ID).is_none_or(Value::is_null)
-    && event.pointer("/message/usage").is_some_and(|usage| {
+    && event.pointer(event_types::MESSAGE_USAGE_POINTER).is_some_and(|usage| {
       [
         event_types::USAGE_INPUT_TOKENS,
         event_types::USAGE_CACHE_CREATION_INPUT_TOKENS,

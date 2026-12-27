@@ -1368,7 +1368,7 @@ async fn handle_event(
   }
 
   if event_type == ET::ASSISTANT
-    && let Some(usage) = event.pointer("/message/usage").and_then(Value::as_object)
+    && let Some(usage) = event.pointer(ET::MESSAGE_USAGE_POINTER).and_then(Value::as_object)
   {
     let tokens = prompt_token_sum(usage);
     if tokens > 0 {

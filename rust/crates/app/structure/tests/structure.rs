@@ -1558,6 +1558,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::event_types::MESSAGE_MODEL_POINTER`.",
   },
   OwnerRow {
+    name: "/message/usage",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::MESSAGE_USAGE_POINTER`.",
+  },
+  OwnerRow {
     name: "WebSearch",
     owner: "infra/core",
     hint: "Use `charliebot_core::web_search::TOOL_NAME`.",

@@ -197,23 +197,9 @@ fn test_preflight_refuses_a_commit_whose_release_exists() {
 
 #[test]
 #[ignore = "integration"]
-fn test_preflight_refuses_without_gh_authentication() {
+fn test_a_failed_repository_read_refuses_with_the_error_of_gh() {
   let world = World::new();
-  let mut behavior = world.gh_defaults();
-  behavior.auth = false;
-  world.write_gh(&behavior);
-
-  let run = world.release(&world.on_main);
-
-  world.assert_refused_and_wrote_nothing(&run);
-  assert!(run.stderr.contains("gh is not authenticated"), "{}", run.describe());
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_a_failed_repository_read_is_not_reported_as_missing_authentication() {
-  let world = World::new();
-  fs::write(world.bin().join("gh_behavior/repo_error"), "HTTP 502: Bad Gateway\n")
+  fs::write(world.bin().join("gh_behavior/repo_error"), "HTTP 401: Bad credentials\n")
     .expect("the repository read error");
 
   let run = world.release(&world.on_main);
@@ -221,7 +207,7 @@ fn test_a_failed_repository_read_is_not_reported_as_missing_authentication() {
   world.assert_refused_and_wrote_nothing(&run);
   // scripts/release-follow.sh retries on this prefix.
   assert!(run.stderr.contains("preflight refused: gh failed while reading"), "{}", run.describe());
-  assert!(run.stderr.contains("HTTP 502"), "{}", run.describe());
+  assert!(run.stderr.contains("HTTP 401"), "{}", run.describe());
 }
 
 #[test]

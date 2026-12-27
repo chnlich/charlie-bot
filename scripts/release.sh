@@ -12,8 +12,8 @@
 # Exit codes:
 #   2  the preflight refused and wrote nothing: the argument is not a full 40-character sha on origin/main, the
 #      release directory already exists as a whole release (a directory the prune reduced to its text files is
-#      replaced instead), the user manager does not answer, gh is not authenticated,
-#      gh fails while it reads the repository info, the CI runs or the check runs, the commit's ci.yml run (push or manual) concluded
+#      replaced instead), the user manager does not answer, gh fails while
+#      it reads the repository info, the CI runs or the check runs, the commit's ci.yml run (push or manual) concluded
 #      other than success or none completed inside the wait, a required check (dev/required-checks.txt at the commit)
 #      concluded other than success or has no run (the refusal names the check and its run URL, or the commit's checks
 #      page),
@@ -182,7 +182,6 @@ trap 'exit 143' TERM
 "$SYSTEMD_USER" --check || refuse "the user manager did not answer"
 
 command -v gh > /dev/null 2>&1 || refuse "gh is not on PATH"
-gh api / --silent > /dev/null 2>&1 || refuse "gh is not authenticated"
 # Every gh read of a release uses REST: the user's programs share one GraphQL hourly limit, which can stay used up for
 # most of an hour. So the name comes from `gh api`, which fills {owner}/{repo} from the clone's remote; `gh repo view`
 # asks GraphQL.

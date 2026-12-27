@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The stub gh: answers the authentication, repository, run, check-run and artifact queries from the gh_behavior/
+# The stub gh: answers the repository, run, check-run and artifact queries from the gh_behavior/
 # directory beside it. A query's `--jq` filter runs over the JSON answer with jq, as gh runs it. `run download` copies
 # the artifact fixture into the directory its --dir names.
 here="${BASH_SOURCE[0]%/*}"
@@ -20,17 +20,13 @@ emit() {
   fi
 }
 case "$1 $2" in
-  "api /")
-    test "$(cat "$behavior/auth")" = 1
-    ;;
   "auth status" | "repo view" | "api graphql")
     # GraphQL requests fail as they do once the user's hourly limit is used up.
     echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2
     exit 1
     ;;
   "api repos/{owner}/{repo}")
-    test "$(cat "$behavior/auth")" = 1 || exit 1
-    # A non-empty repo_error file is the failure of this read while authentication holds.
+    # A non-empty repo_error file is the failure of this read.
     if [ -s "$behavior/repo_error" ]; then
       cat "$behavior/repo_error" >&2
       exit 1

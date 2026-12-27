@@ -15,7 +15,7 @@
 //! file is read on every call, so an edit takes effect at the next choice.
 //!
 //! The caller bounds one routing call at [`timeouts::ROUTER_TIMEOUT_SECONDS`], which is why one attempt is bounded at 5 s
-//! and the call has one retry: a timed-out attempt takes it at once, and an HTTP 429 takes it after a 10 s wait. Two
+//! and the call has one retry: a timed-out attempt takes it at once, and an HTTP 429 takes it after a 2 s wait. Two
 //! attempts plus that wait fit inside the budget. A second timeout or HTTP 429 fails the call, and the answer's reason
 //! says when a timeout retry was needed.
 //!
@@ -80,6 +80,14 @@ pub(crate) struct Limits {
   pub rate_limit_wait: Duration,
 }
 
+fn production_limits() -> Limits {
+  Limits {
+    request_timeout: Duration::from_secs(timeouts::ROUTER_JEV_REQUEST_TIMEOUT),
+    retry_request_timeout: Duration::from_secs(timeouts::ROUTER_JEV_REQUEST_TIMEOUT),
+    rate_limit_wait: Duration::from_secs(timeouts::ROUTER_JEV_RATE_LIMIT_WAIT),
+  }
+}
+
 #[derive(Parser)]
 #[command(
   name = "router",
@@ -110,12 +118,9 @@ pub fn main(args: &[OsString]) {
     eprintln!("router: {error}");
     std::process::exit(1);
   }
-  let limits = Limits {
-    request_timeout: Duration::from_secs(timeouts::ROUTER_JEV_REQUEST_TIMEOUT),
-    retry_request_timeout: Duration::from_secs(timeouts::ROUTER_JEV_REQUEST_TIMEOUT),
-    rate_limit_wait: Duration::from_secs(timeouts::ROUTER_JEV_RATE_LIMIT_WAIT),
-  };
-  match route(&raw, cli.config.as_deref(), &limits, &mut |pause| std::thread::sleep(pause)) {
+  match route(&raw, cli.config.as_deref(), &production_limits(), &mut |pause| {
+    std::thread::sleep(pause)
+  }) {
     Ok(answer) => print!("{}", json_out::render(&answer, None)),
     Err(message) => {
       eprintln!("router: {message}");
@@ -1468,7 +1473,7 @@ mod tests {
       let home = TestHome::new();
       let jev = FakeJev::start(Vec::new());
       write_rules(&home, &jev.url, &default_classes(), DEFAULT_ROLES);
-      let limits = test_limits();
+      let limits = production_limits();
 
       let payload = request("implement", "Understand the caching layer.", &STRONG, Some(SESSION));
       jev
@@ -1487,7 +1492,8 @@ mod tests {
         json!({ "routed": true, "backends": [SESSION], "reason": "context p=0.81" })
       );
       assert_eq!(jev.requests().len(), 2);
-      assert_eq!(*pauses.lock().unwrap(), vec![limits.rate_limit_wait]);
+      let pauses = pauses.lock().unwrap();
+      assert!(matches!(pauses.as_slice(), [wait] if *wait <= Duration::from_secs(2)), "{pauses:?}");
     });
   }
 

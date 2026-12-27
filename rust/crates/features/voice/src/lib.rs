@@ -7,6 +7,7 @@ mod decode;
 mod device_fields;
 mod edit_list;
 mod entry;
+mod failure_text;
 mod file;
 mod matroska;
 mod openai_realtime;

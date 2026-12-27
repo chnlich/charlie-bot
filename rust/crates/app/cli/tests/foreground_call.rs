@@ -14,7 +14,7 @@
 //! its child between cgroups under that tree.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -37,6 +37,9 @@ const STOP_SECS: &str = "5";
 /// A session cgroup for one test, created under the host's agents slice and removed on drop.
 struct TestSession {
   dir: PathBuf,
+  /// A process that stays in the session cgroup, as an agent does in production. A server's startup sweep removes every
+  /// empty session cgroup, and between two calls the test has no other process there.
+  holder: Child,
   /// The runtime directory the entry runs with, as an agent's `XDG_RUNTIME_DIR`.
   runtime: PathBuf,
   /// Scratch files the test writes. A cgroup directory holds no regular files.
@@ -50,6 +53,23 @@ fn agent_runtime_dir(scratch: &Path) -> PathBuf {
   let bus = PathBuf::from(format!("/run/user/{}/bus", nix::unistd::getuid()));
   std::os::unix::fs::symlink(bus, runtime.join("bus")).unwrap();
   runtime
+}
+
+/// Create the session cgroup and move `holder` into it. A sweep can remove the cgroup before the move, so a failed
+/// attempt creates it again.
+fn occupy_session_cgroup(config: &SessionCgroupConfig, session_id: &str, holder: u32) -> PathBuf {
+  let until = Instant::now() + Duration::from_secs(10);
+  loop {
+    let attempt = ensure_session_cgroup(config, session_id)
+      .and_then(|dir| fs::write(dir.join("cgroup.procs"), holder.to_string()).map(|()| dir));
+    match attempt {
+      Ok(dir) => return dir,
+      Err(error) if Instant::now() >= until => {
+        panic!("the agents slice holds a test session cgroup: {error}")
+      }
+      Err(_) => thread::sleep(Duration::from_millis(1)),
+    }
+  }
 }
 
 impl TestSession {
@@ -68,37 +88,47 @@ impl TestSession {
       enable_cpu_weight: false,
       enable_io_weight: false,
     };
-    let dir = ensure_session_cgroup(&config, &session_id)
-      .expect("the agents slice holds a test session cgroup");
+    // `cat` ends when its stdin closes, so it does not outlive a test process that dies before the drop.
+    let holder =
+      Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("cat starts");
+    let dir = occupy_session_cgroup(&config, &session_id, holder.id());
     let scratch = tempfile::tempdir().unwrap();
     let runtime = agent_runtime_dir(scratch.path());
-    Self { dir, runtime, scratch }
+    Self { dir, holder, runtime, scratch }
   }
 
   /// The call directories the entry created and has not removed yet.
   fn call_dirs(&self) -> Vec<PathBuf> {
-    fs::read_dir(&self.dir)
-      .unwrap()
-      .map(|entry| entry.unwrap().path())
-      .filter(|path| {
-        path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("call-"))
-      })
-      .collect()
+    self.try_call_dirs().unwrap()
+  }
+
+  fn try_call_dirs(&self) -> io::Result<Vec<PathBuf>> {
+    let mut calls = Vec::new();
+    for entry in fs::read_dir(&self.dir)? {
+      let entry = entry?;
+      if entry.file_name().to_string_lossy().starts_with("call-") {
+        calls.push(entry.path());
+      }
+    }
+    Ok(calls)
   }
 }
 
 impl Drop for TestSession {
   fn drop(&mut self) {
-    // Kill what a failed test left behind, wait for it to leave, then remove the call and session directories.
-    for call in self.call_dirs() {
+    // Kill the holder and what a failed test left behind, wait for it to leave, then remove the call and session
+    // directories. No step here may panic: a second panic while a test unwinds aborts the test process.
+    for call in self.try_call_dirs().unwrap_or_default() {
       let _ = fs::write(call.join("cgroup.kill"), "1");
     }
     let _ = fs::write(self.dir.join("cgroup.kill"), "1");
+    let _ = self.holder.kill();
+    let _ = self.holder.wait();
     let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until && !self.dir_is_empty() {
       thread::sleep(Duration::from_millis(100));
     }
-    for call in self.call_dirs() {
+    for call in self.try_call_dirs().unwrap_or_default() {
       let _ = fs::remove_dir(&call);
     }
     let _ = fs::remove_dir(&self.dir);
@@ -109,7 +139,8 @@ impl TestSession {
   fn dir_is_empty(&self) -> bool {
     let procs = fs::read_to_string(self.dir.join("cgroup.procs")).unwrap_or_default();
     self
-      .call_dirs()
+      .try_call_dirs()
+      .unwrap_or_default()
       .iter()
       .all(|call| fs::read_to_string(call.join("cgroup.procs")).unwrap_or_default().is_empty())
       && procs.is_empty()

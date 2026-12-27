@@ -10,7 +10,7 @@ use charliebot_core::RepoRoot;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-use charliebot_store::{ControlGuard, Store};
+use charliebot_store::{ControlGuard, RunRecord, Store};
 use std::sync::Arc;
 
 use super::{
@@ -205,7 +205,7 @@ pub async fn assemble_coherent_snapshot_for_launch(
   registry: Arc<RuntimeHooks>,
   checkout: Arc<RepoRoot>,
   meta: &SessionMetadata,
-  run: &charliebot_store::RunRecord,
+  run: &RunRecord,
   option: &BackendOption,
 ) -> anyhow::Result<CoherentSnapshot> {
   let (overlay, declared) = resolve_launch_overlay(option);

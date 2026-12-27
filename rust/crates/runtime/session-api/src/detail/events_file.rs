@@ -346,7 +346,7 @@ fn names_tag(if_none_match: &str, tag: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::fs::{self, File, OpenOptions};
   use std::io::{Read, Write};
   use std::os::unix::fs::MetadataExt;
   use std::path::Path;
@@ -364,7 +364,7 @@ mod tests {
   use crate::detail::negotiation::{compress_file, events_compressed_response};
 
   fn append(path: &Path, bytes: &[u8]) {
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .append(true)
       .open(path)
       .and_then(|mut file| file.write_all(bytes))
@@ -384,7 +384,7 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     let text = b"{\"type\":\"user\"}\n";
     fs::write(&path, text).expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     append(&path, b"{\"type\":\"assistant\"}\n");
     let identity_tag = file_identity_etag(&metadata, false);
@@ -429,9 +429,9 @@ mod tests {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("chat_events.jsonl");
     fs::write(&path, b"{\"type\":\"user\"}\n").expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .write(true)
       .open(&path)
       .and_then(|shrunk| shrunk.set_len(0))
@@ -465,7 +465,7 @@ mod tests {
     let sibling_bytes = b"sibling bytes\n";
     fs::write(&sibling, sibling_bytes).expect("the sibling is written");
 
-    let plain = fs::File::open(&path).expect("the events file opens");
+    let plain = File::open(&path).expect("the events file opens");
     let plain_metadata = plain.metadata().expect("the events file has an fstat");
     let plain_source = identity_source(&path, plain, plain_metadata, &HeaderMap::new())
       .expect("the events file is the source");
@@ -474,7 +474,7 @@ mod tests {
       "a request that does not accept brotli gets the events file"
     );
 
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let events_tag = file_identity_etag(&metadata, false);
     let accept = accepting("br");
@@ -504,7 +504,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("chat_events.jsonl");
     fs::write(&path, b"{\"type\":\"user\"}\n").expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let tag = file_identity_etag(&metadata, false);
     let mut headers = HeaderMap::new();
@@ -530,7 +530,7 @@ mod tests {
 
     let mut headers = accepting("br");
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=1-1"));
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let response =
       identity_answer(&path, file, metadata, &headers).expect("the single range answers");
@@ -549,7 +549,7 @@ mod tests {
 
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=-2"));
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let response =
       identity_answer(&path, file, metadata, &headers).expect("the suffix range answers");
@@ -562,7 +562,7 @@ mod tests {
 
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=10-"));
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let response =
       identity_answer(&path, file, metadata, &headers).expect("the unsatisfiable range answers");
@@ -574,7 +574,7 @@ mod tests {
 
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-1,6-7"));
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let response =
       identity_answer(&path, file, metadata, &headers).expect("the multipart range answers");
@@ -609,7 +609,7 @@ mod tests {
     let text = b"{\"type\":\"user\"}\n";
     let answer = |dir: &Path| {
       let path = dir.join("chat_events.jsonl");
-      let file = fs::File::open(&path).expect("the events file opens");
+      let file = File::open(&path).expect("the events file opens");
       let metadata = file.metadata().expect("the events file has an fstat");
       identity_answer(&path, file, metadata, &accepting("br")).expect("the full read answers")
     };
@@ -639,7 +639,7 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     let text = b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
     fs::write(&path, text).expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let mut headers = HeaderMap::new();
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-6"));
@@ -660,9 +660,9 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     fs::write(&path, b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n")
       .expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .write(true)
       .open(&path)
       .and_then(|shrunk| shrunk.set_len(16))
@@ -686,7 +686,7 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     let text = b"{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n";
     fs::write(&path, text).expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let whole = identity_answer(
       &path,
@@ -719,7 +719,7 @@ mod tests {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("e".repeat(255));
     fs::write(&path, b"{\"type\":\"user\"}\n").expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let mut headers = accepting("br");
     headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-3"));
@@ -740,12 +740,12 @@ mod tests {
     let dir = tempfile::tempdir().expect("a scratch directory for the events file");
     let path = dir.path().join("chat_events.jsonl");
     fs::write(&path, b"events before revalidation\n").expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let last_modified = timefmt::http_date(
       timefmt::float_seconds(metadata.mtime(), metadata.mtime_nsec()).floor() as i64,
     );
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .write(true)
       .open(&path)
       .and_then(|shrunk| shrunk.set_len(0))
@@ -770,7 +770,7 @@ mod tests {
     let path = dir.path().join("chat_events.jsonl");
     let text = b"the memoized events body\n";
     fs::write(&path, text).expect("the events file is written");
-    let file = fs::File::open(&path).expect("the events file opens");
+    let file = File::open(&path).expect("the events file opens");
     let metadata = file.metadata().expect("the events file has an fstat");
     let first = identity_answer(
       &path,
@@ -781,7 +781,7 @@ mod tests {
     .expect("the first identity answer builds");
     let body = to_bytes(first.into_body(), usize::MAX).await.expect("the first body is read");
     assert_eq!(body.as_ref(), text);
-    fs::OpenOptions::new()
+    OpenOptions::new()
       .write(true)
       .open(&path)
       .and_then(|shrunk| shrunk.set_len(0))

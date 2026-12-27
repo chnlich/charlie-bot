@@ -1785,6 +1785,17 @@ preflight
     fs::write(&events, format!("{allowed}\n{rejected}\n")).expect("the run's event log");
   }
 
+  /// Gives the seeded record of `run_id` its run kind and the `error` text of its failed end.
+  pub fn set_run_error(&self, run_id: &str, kind: &str, error: &str) {
+    let path =
+      self.home.join("sessions").join(SESSION).join("data/runs").join(run_id).join("metadata.json");
+    let text = fs::read_to_string(&path).expect("the run record");
+    let mut record: Value = serde_json::from_str(&text).expect("the run record is JSON");
+    record["kind"] = json!(kind);
+    record["error"] = json!(error);
+    fs::write(&path, record.to_string()).expect("the run record");
+  }
+
   /// The record of a run the server started as the retry of `failed_run`: it names the failed run and has started.
   pub fn seed_retry(&self, failed_run: &str, run_id: &str) {
     self.seed_retry_started_at(failed_run, run_id, "2026-11-26T17:27:26.173585Z");

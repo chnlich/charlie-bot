@@ -47,7 +47,7 @@ adopted() {
 
 # ended_run_verdict SESSION RUN OUTCOME: the verdict on a run whose process ended, from its outcome (empty when none is
 # recorded). A success completes it. An end that the old server recorded before the stop (`ended-before-stop`), whatever
-# the outcome, or a quota end that its session continued in a retry, accounts for it. Any other run died during the
+# the outcome, or a quota end that `own_failure` accepts, accounts for it. Any other run died during the
 # switch: the death is logged and counted.
 ended_run_verdict() {
   local session_id=$1 run_id=$2 outcome=$3 ended facts kind successor

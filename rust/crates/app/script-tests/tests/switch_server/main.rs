@@ -966,6 +966,45 @@ fn test_prior_switch_accepts_a_run_that_failed_over_on_its_quota_end() {
   assert!(run.stdout.contains("every run of the prior switch"), "{}", world.report(&run));
 }
 
+const SPENT_QUOTA: &str = "Your workspace is out of credits. Add credits to continue.";
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_judges_a_run_by_the_quota_end_its_record_states() {
+  // No rate-limit record here: the quota end is only the record's error text. Each case is a run's kind, error, whether
+  // the server started a retry, and the successor that accounts for it.
+  for (kind, error, retried, successor) in [
+    ("conditions_check", SPENT_QUOTA, false, Some("none")),
+    ("work", SPENT_QUOTA, true, Some("run-retry")),
+    ("work", SPENT_QUOTA, false, None),
+    ("conditions_check", "Error code: 400 - invalid request", false, None),
+  ] {
+    let world = World::new();
+    world.seed_failed_run("run-ended");
+    world.set_run_error("run-ended", kind, error);
+    if retried {
+      world.seed_retry("run-ended", "run-retry");
+    }
+    world.seed_prior_switch(&[], &["run-ended"]);
+    world.seed_new_server_log(&[]);
+    let running = format!("rust {}", world.old_sha);
+
+    let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+    let (code, verdict) = match successor {
+      Some(successor) => (
+        0,
+        format!(
+          "check A: run run-ended ended on its own failure, failure kind quota, successor run {successor}"
+        ),
+      ),
+      None => (1, "unaccounted: run-ended;".to_string()),
+    };
+    assert_eq!(run.code, code, "{kind} {error} {retried}: {}", world.report(&run));
+    assert!(run.stdout.contains(&verdict), "{kind} {error} {retried}: {}", world.report(&run));
+  }
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_prior_switch_refuses_a_run_the_switch_interrupted_that_ended_on_quota_with_no_successor() {
@@ -2457,6 +2496,26 @@ fn test_adoption_names_a_run_that_failed_over_on_its_quota_end_and_does_not_coun
   assert_eq!(run.code, 0, "{}", run.describe());
   let named = "readback: run run-failover ended on its own failure during the switch: outcome failed, \
     failure kind quota, successor run run-retry";
+  assert!(run.stdout.contains(named), "{}", run.describe());
+  assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_adoption_accounts_for_a_conditions_check_that_ended_on_quota_after_the_stop() {
+  let mut world = World::new();
+  world.seed_live_run("run-check", Some("claude-opus"));
+  let runs_file = world.scanned_runs_file();
+  world.live[0].kill().expect("kill the run's process");
+  world.live[0].wait().expect("reap the run's process");
+  world.seed_switch_stop("2026-11-26 17:27:00.000");
+  world.seed_failed_run("run-check");
+  world.set_run_error("run-check", "conditions_check", SPENT_QUOTA);
+
+  let run = world.adopted(&runs_file, "");
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let named = "failure kind quota, successor run none";
   assert!(run.stdout.contains(named), "{}", run.describe());
   assert!(!run.stdout.contains("died during the switch"), "{}", run.describe());
 }

@@ -23,11 +23,13 @@ fn mismatch(entry: &str, base: &str) -> SourceCheckError {
 
 /// The remote reads one source list makes, each branch once: the task base's reference and the
 /// tracking ref of every `<branch>:<path>` entry. The worker refreshes its tracking ref before
-/// checkout, so the cached tracking ref can already be stale when the author delegates; the
-/// fetch brings `refs/remotes/origin/<branch>` to origin's tip before the check reads it.
+/// checkout, so the cached tracking ref can already be stale when the author delegates; a
+/// fetch brings a stale `refs/remotes/origin/<branch>` to origin's tip before the check reads it.
 pub(super) struct Refs {
   base: Option<String>,
-  held: HashMap<String, bool>,
+  /// Origin's tip of the task base branch, when the list made the check read it.
+  pub(super) base_tip: Option<String>,
+  held: HashMap<String, Option<String>>,
   /// The bound of each remote call the check makes.
   remote_limit: Duration,
 }
@@ -36,6 +38,7 @@ impl Default for Refs {
   fn default() -> Self {
     Self {
       base: None,
+      base_tip: None,
       held: HashMap::new(),
       remote_limit: crate::git::subprocess_git_remote_attempt_timeout(),
     }
@@ -54,7 +57,8 @@ impl Refs {
     } else {
       let explicit = strip_remote_ref(base);
       let branch = explicit.unwrap_or(base);
-      if self.origin_holds(repo, branch)? {
+      self.base_tip = self.origin_tip(repo, branch)?;
+      if self.base_tip.is_some() {
         crate::git::origin_tracking_ref(branch)
       } else if explicit.is_some() {
         return Err(SourceCheckError::Refused(format!("missing base branch {base}")));
@@ -70,7 +74,7 @@ impl Refs {
   /// pushed a moment ago passes.
   fn branch(&mut self, repo: &Path, branch: &str) -> Result<String, SourceCheckError> {
     let branch = strip_remote_ref(branch).unwrap_or(branch);
-    if !self.origin_holds(repo, branch)?
+    if self.origin_tip(repo, branch)?.is_none()
       && git(repo, &["config", "--get", &remote_url_key()])?.status.success()
     {
       return Err(SourceCheckError::Refused(format!("missing source branch origin/{branch}")));
@@ -78,34 +82,34 @@ impl Refs {
     Ok(crate::git::origin_tracking_ref(branch))
   }
 
-  /// Whether origin holds `refs/heads/<branch>`, fetching its tracking ref to origin's tip
-  /// first. Probed once per branch per source list.
-  fn origin_holds(&mut self, repo: &Path, branch: &str) -> Result<bool, SourceCheckError> {
-    if let Some(&held) = self.held.get(branch) {
-      return Ok(held);
+  /// Origin's tip of `refs/heads/<branch>`, with the tracking ref brought to it first, or `None`
+  /// when origin does not hold the branch. Probed once per branch per source list.
+  fn origin_tip(&mut self, repo: &Path, branch: &str) -> Result<Option<String>, SourceCheckError> {
+    if let Some(tip) = self.held.get(branch) {
+      return Ok(tip.clone());
     }
-    let held = fetch_branch(repo, branch, self.remote_limit)?;
-    self.held.insert(branch.to_owned(), held);
-    Ok(held)
+    let tip = fetch_branch(repo, branch, self.remote_limit)?;
+    self.held.insert(branch.to_owned(), tip.clone());
+    Ok(tip)
   }
 }
 
-/// `git ls-remote origin refs/heads/<branch>` then, when origin lists it,
+/// `git ls-remote origin refs/heads/<branch>` then, when the tracking ref is not at the listed tip,
 /// `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`: the tracking ref reads
 /// origin's tip, not a possibly stale cache. Each remote call ends within `limit`, its process
-/// group killed at the bound. `Ok(true)` says origin holds the branch;
-/// `Ok(false)` says no origin is configured or origin lists no such branch, and the tracking
+/// group killed at the bound. `Ok(Some(tip))` says origin holds the branch at `tip`;
+/// `Ok(None)` says no origin is configured or origin lists no such branch, and the tracking
 /// ref keeps what the repository already had. A git failure is the command's error, never a
 /// refusal of the entry.
 pub(super) fn fetch_branch(
   repo: &Path,
   branch: &str,
   limit: Duration,
-) -> Result<bool, SourceCheckError> {
+) -> Result<Option<String>, SourceCheckError> {
   let configured = git(repo, &["config", "--get", &remote_url_key()])?;
   match configured.status.code() {
     Some(0) => {}
-    Some(1) => return Ok(false),
+    Some(1) => return Ok(None),
     _ => {
       return Err(SourceCheckError::Failed(format!(
         "read git origin: {}",
@@ -118,15 +122,21 @@ pub(super) fn fetch_branch(
   if !listed.status.success() {
     return Err(SourceCheckError::Failed(output_text(&listed.stderr)?.to_owned()));
   }
-  if crate::git::ls_remote_ref_sha(output_text(&listed.stdout)?, &head).is_none() {
-    return Ok(false);
+  let Some(tip) = crate::git::ls_remote_ref_sha(output_text(&listed.stdout)?, &head) else {
+    return Ok(None);
+  };
+  let tracking = crate::git::origin_tracking_ref(branch);
+  // A fetch costs a second round trip and its negotiation, even when it brings nothing.
+  let held = git(repo, &["rev-parse", "--verify", "--quiet", &tracking])?;
+  if held.status.success() && output_text(&held.stdout)? == tip {
+    return Ok(Some(tip));
   }
-  let refspec = format!("+{head}:{}", crate::git::origin_tracking_ref(branch));
+  let refspec = format!("+{head}:{tracking}");
   let fetched = git_remote(repo, &["fetch", REMOTE_NAME, &refspec], limit)?;
   if !fetched.status.success() {
     return Err(SourceCheckError::Failed(output_text(&fetched.stderr)?.to_owned()));
   }
-  Ok(true)
+  Ok(Some(tip))
 }
 
 fn base_label(base: &str, reference: &str) -> String {

@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use charliebot_chat_threads::listener::arrival::BOT_ID;
 use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_chat_threads::thread_base::{arm_batch_trigger, armed_batch_triggers};
+use charliebot_core::config::GITHUB_APP_TOKEN_COMMAND_PATH;
 use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
@@ -358,7 +359,7 @@ impl Service for PullRequestPollService {
       let github = handles.features.config.get()?.github.clone();
       if github.app_token_command.is_some() && github.app_login.is_none() {
         tracing::warn!(
-          "github.app_token_command is set and github.app_login is not: the App's posts wake the sessions that listen"
+          "{GITHUB_APP_TOKEN_COMMAND_PATH} is set and github.app_login is not: the App's posts wake the sessions that listen"
         );
       }
       *self.task.lock().expect("the poll task lock is never poisoned") =

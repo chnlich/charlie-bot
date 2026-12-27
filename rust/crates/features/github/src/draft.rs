@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_core::config::GITHUB_USER_TOKEN_COMMAND_PATH;
 use charliebot_core::github_rest;
 use charliebot_services::draft::{
   DraftContext, DraftDisplay, DraftPart, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
@@ -109,9 +110,9 @@ impl GithubDraftPlatform {
   async fn operator_token(&self) -> Result<String, DraftSendFailure> {
     let Some(command) = self.token_command.as_deref().filter(|command| !command.trim().is_empty())
     else {
-      return Err(DraftSendFailure::rejected(
-        "github.user_token_command is not configured, so a GitHub draft cannot be sent from the operator's account",
-      ));
+      return Err(DraftSendFailure::rejected(format!(
+        "{GITHUB_USER_TOKEN_COMMAND_PATH} is not configured, so a GitHub draft cannot be sent from the operator's account",
+      )));
     };
     host_token(command).await.map_err(|error| DraftSendFailure::rejected(format!("{error:#}")))
   }

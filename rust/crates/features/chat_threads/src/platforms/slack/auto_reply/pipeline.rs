@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::tool_less_pool::ToolLessCall;
-use charliebot_core::config::{CallClass, CharlieBotConfig};
+use charliebot_core::config::{CallClass, CharlieBotConfig, GITHUB_USER_TOKEN_COMMAND_PATH};
 use charliebot_core::github_rest::WEB_BASE;
 use charliebot_core::home::SLACK_AUTO_REPLY_FILE_NAME;
 use charliebot_core::ssh::SSH_PROGRAM;
@@ -137,9 +137,11 @@ impl<'a> Pipeline<'a> {
     let github_token = if orgs.is_empty() {
       None
     } else {
-      let command = cfg.github.user_token_command.as_deref().context(
-        "github.user_token_command is unset; slack.auto_reply_orgs needs it to read GitHub",
-      )?;
+      let command = cfg.github.user_token_command.as_deref().with_context(|| {
+        format!(
+          "{GITHUB_USER_TOKEN_COMMAND_PATH} is unset; slack.auto_reply_orgs needs it to read GitHub"
+        )
+      })?;
       Some(host_token(command).await?)
     };
     let reads = Reads {

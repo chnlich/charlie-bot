@@ -10,8 +10,8 @@ use charliebot_core::config::source::{
 };
 use charliebot_core::config::{
   self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig,
-  HEADLESS_CHROME_BIN_KEY, HOST_AUTH_BROWSER_LOGINS_PATH, VOICE_TALK_CREDENTIAL_PATH,
-  VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+  GITHUB_APP_TOKEN_COMMAND_PATH, GITHUB_USER_TOKEN_COMMAND_PATH, HEADLESS_CHROME_BIN_KEY,
+  HOST_AUTH_BROWSER_LOGINS_PATH, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -209,7 +209,7 @@ fn missing_programs(
   named("publish.command[0]".into(), first(document, "publish.command"));
   named("backends.routing.command[0]".into(), first(document, "backends.routing.command"));
   // These two are command lines that run without a shell; the load expands a leading `~`.
-  for field in ["github.user_token_command", "github.app_token_command"] {
+  for field in [GITHUB_USER_TOKEN_COMMAND_PATH, GITHUB_APP_TOKEN_COMMAND_PATH] {
     if let Some(line) = owned(field) {
       match shlex::split(&paths::expanduser(&line)).and_then(|words| words.into_iter().next()) {
         Some(program) => named(field.into(), Some(program)),

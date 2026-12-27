@@ -15,6 +15,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use charliebot_core::config::GITHUB_USER_TOKEN_COMMAND_PATH;
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::github_rest::WEB_HOST;
 use charliebot_services::RuntimeHooks;
@@ -95,7 +96,7 @@ pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow:
       let host = commands.host.as_deref().with_context(|| {
         format!(
           "the App is not installed on {repo}, so its write takes the host identity, \
-           and github.user_token_command is not configured"
+           and {GITHUB_USER_TOKEN_COMMAND_PATH} is not configured"
         )
       })?;
       host_token(host).await
@@ -106,11 +107,13 @@ pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow:
 
 /// The token of the host's stored `gh` login, read from the `gh` on PATH that the landing's other GitHub calls run.
 async fn gh_login_token() -> anyhow::Result<String> {
-  let lacks = "this host has no GitHub token: github.user_token_command is unset and `gh` holds no login to read \
-               (set the key or run `gh auth login`)";
+  let lacks = format!(
+    "this host has no GitHub token: {GITHUB_USER_TOKEN_COMMAND_PATH} is unset and `gh` holds no login to read \
+     (set the key or run `gh auth login`)"
+  );
   let output = run_token_command(GH_PROGRAM, &["auth", "token", "--hostname", WEB_HOST])
     .await
-    .context(lacks)?;
+    .with_context(|| lacks.clone())?;
   anyhow::ensure!(output.status.success(), "{lacks}: `gh auth token` exited {}", output.status);
   token_from(&output.stdout, "gh auth token").context(lacks)
 }
@@ -120,11 +123,15 @@ async fn gh_login_token() -> anyhow::Result<String> {
 pub async fn host_token(command: &str) -> anyhow::Result<String> {
   let parts = shlex::split(command)
     .filter(|parts| !parts.is_empty())
-    .context("github.user_token_command is not a valid command line")?;
+    .with_context(|| format!("{GITHUB_USER_TOKEN_COMMAND_PATH} is not a valid command line"))?;
   let args: Vec<&str> = parts[1..].iter().map(String::as_str).collect();
   let output = run_token_command(&parts[0], &args).await?;
-  anyhow::ensure!(output.status.success(), "github.user_token_command exited {}", output.status);
-  token_from(&output.stdout, "github.user_token_command")
+  anyhow::ensure!(
+    output.status.success(),
+    "{GITHUB_USER_TOKEN_COMMAND_PATH} exited {}",
+    output.status
+  );
+  token_from(&output.stdout, GITHUB_USER_TOKEN_COMMAND_PATH)
 }
 
 /// Runs `program` with `args` and returns its output. Its stdin is empty, and its stderr is not kept: a token command's

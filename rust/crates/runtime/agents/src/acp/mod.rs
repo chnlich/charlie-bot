@@ -9,7 +9,7 @@ pub mod handshake;
 mod recovery;
 mod sentence;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The `update` object of a `session/update` notification. None for any other message, and for a notification that
 /// carries no update.
@@ -20,9 +20,11 @@ pub fn session_update(raw: &Value) -> Option<&Value> {
   raw.pointer("/params/update")
 }
 
-/// The input of a `tool_call` update: its `rawInput`, else its `args`, else null.
+/// The input of a `tool_call` update: its `rawInput`, else its `args`, else an empty object.
 pub fn tool_call_input(update: &Value) -> Value {
-  update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null)
+  let input =
+    update.get("rawInput").or_else(|| update.get("args")).filter(|input| !input.is_null());
+  input.cloned().unwrap_or_else(|| json!({}))
 }
 
 /// The `rawOutput.output` string of a `tool_call_update`, empty when the update carries none.

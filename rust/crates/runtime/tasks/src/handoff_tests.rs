@@ -103,10 +103,10 @@ fn a_hook_event_is_neither_a_step_nor_the_step_in_progress() {
     json!({"type": "tool_use", "id": "ba87ad88-b615-4179-828b-f680dcb79859",
       "name": "Hook block: charliebot scan-guard (pre_tool)", "input": null,
       "timestamp": "2026-12-25T07:29:57.887763+00:00"}),
-    json!({"type": "tool_use", "id": "ran", "name": "Ran hook: charliebot scan-guard (pre_tool)", "input": null}),
+    json!({"type": "tool_use", "id": "ran", "name": "Ran hook: charliebot scan-guard (pre_tool)", "input": {}}),
     json!({"type": "tool_use", "id": "replaced", "name": "Hook replaced tool input: charliebot foreground-cap (pre_tool)",
-      "input": null}),
-    json!({"type": "tool_use", "id": "failed", "name": "Hook failed: charliebot scan-guard (pre_tool)", "input": null}),
+      "input": {}}),
+    json!({"type": "tool_use", "id": "failed", "name": "Hook failed: charliebot scan-guard (pre_tool)", "input": {}}),
   ];
 
   let text = RunWork::collect(&events).render(None);

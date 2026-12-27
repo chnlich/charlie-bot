@@ -51,7 +51,9 @@ pub fn make_result_event(
   Value::Object(event)
 }
 
+/// A call's `tool_use` event. A call that carries no input stores an empty object.
 pub fn make_tool_use_event(name: &str, input: Value) -> Value {
+  let input = if input.is_null() { json!({}) } else { input };
   json!({"type": event_types::TOOL_USE, "name": name, "input": input})
 }
 

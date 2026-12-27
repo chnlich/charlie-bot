@@ -6,26 +6,59 @@
 //! already models; an escaped `\$` inside double quotes is literal too. The lexer records expansions per word and
 //! attached heredoc (`Command::expansions` and `Command::heredoc_expansions`), so this guard reads those marks before
 //! the shell runs.
+//!
+//! One double-quoted form passes: the author of `D=/data/x; ssh h "ls $D"` wants the local value. Every expansion of the
+//! remote words must then be a plain `$NAME` or `${NAME}` that the same text visibly sets for the call (`Locals`), and
+//! that the remote text does not set itself. The other scan rules read the remote text as written, so `check` hands
+//! them each such call again with the values in place. A value that is no literal cannot be put in place, so the call
+//! then passes only when its remote text deletes nothing and the command touches no credential.
 
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+
+use charliebot_core::paths;
+use charliebot_core::shell_word::quoted;
 use charliebot_core::ssh::SSH_PROGRAM;
+use regex::Regex;
 
 use crate::commands::shell_lexer::{self, Command};
 
-use super::command::{self as words, base_name, ssh_call};
+use super::command::{self as words, KEYWORDS, assignment, base_name, ssh_call};
+use super::remote_credentials::touches_credentials;
 use super::tmp_env::option_texts;
+use super::vars::Vars;
 
-/// The refusal for an ssh call whose remote payload expands locally, or `None` when every ssh call's payload is
-/// literal. A command the guard cannot read is refused.
-pub(super) fn refusal(command: &str) -> Option<String> {
+/// The most value combinations of one call that are put in place. A call with more counts as having no literal value.
+const MAX_CALLS: usize = 64;
+
+/// The remote words that delete, as the delete rules name them, and `rsync`'s delete flag.
+const DELETE_WORDS: &[&str] = &["rm", "rmdir", "unlink", "shred", "-delete", "--delete"];
+
+/// What the guard says of one command.
+pub(super) enum Verdict {
+  Refuse(String),
+  /// The command passes. Each text is one of its ssh calls with the local values in place.
+  Pass(Vec<String>),
+}
+
+/// Refuses a command with an ssh call whose remote payload expands locally, except in the form the module docstring
+/// states. A command the guard cannot read is refused.
+pub(super) fn check(command: &str, cwd: &str) -> Verdict {
   if !command.contains('"') && !command.contains("<<") {
-    return None;
+    return Verdict::Pass(Vec::new());
   }
-  match check_text(command) {
-    Ok(reason) => reason,
-    Err(error) => {
-      Some(format!("ssh_expand guard could not check this command, so it refuses it: {error}"))
-    }
-  }
+  let checked = paths::process_home_text().map_err(|error| error.to_string()).and_then(|home| {
+    let mut guard = Guard { command, cwd, home, substituted: Vec::new() };
+    Ok(match guard.check_text(command)? {
+      Some(reason) => Verdict::Refuse(reason),
+      None => Verdict::Pass(guard.substituted),
+    })
+  });
+  checked.unwrap_or_else(|error| {
+    Verdict::Refuse(format!(
+      "ssh_expand guard could not check this command, so it refuses it: {error}"
+    ))
+  })
 }
 
 fn refusal_text(word: &str, line: usize) -> String {
@@ -34,7 +67,8 @@ fn refusal_text(word: &str, line: usize) -> String {
     "line {line}: this ssh argument was double-quoted with an unescaped `$` or backtick ({shown}), so the local \
      shell expands it before ssh runs and the remote command differs from the text. Pass the remote command in \
      single quotes or send it through a single-quoted heredoc (`<<'EOF'`); if double quotes are required, escape each \
-     `$` or backtick."
+     `$` or backtick. A plain `$NAME` passes when this command sets it first (`NAME=value;` or an enclosing \
+     `for NAME in`)."
   )
 }
 
@@ -45,82 +79,346 @@ fn heredoc_refusal_text(line: usize) -> String {
   )
 }
 
-/// The refusal of the first ssh call in `text` whose remote payload expands locally.
-fn check_text(text: &str) -> Result<Option<String>, String> {
-  for command in shell_lexer::commands(text)? {
-    if let Some(reason) = check_command(&command)? {
-      return Ok(Some(reason));
-    }
-  }
-  Ok(None)
+/// The variables that a text has visibly set at one point of one shell. A value of `None` is no literal.
+#[derive(Clone, Default)]
+struct Locals {
+  assigned: HashMap<String, Option<Vec<String>>>,
+  /// The compound commands that hold the point, outermost first.
+  blocks: Vec<Block>,
 }
 
-/// The refusal of one simple command: its own ssh call, then the texts it nests — a `--` tail, `--cmd` and
-/// `--command` options, a shell's `-c` text or `eval`, and a shell's stdin script.
-fn check_command(command: &Command) -> Result<Option<String>, String> {
-  let invocation = words::unwrap(&command.words)?;
-  let argv = invocation.argv.as_slice();
-  if argv.first().is_some_and(|word| base_name(word) == SSH_PROGRAM)
-    && let Some(reason) = check_ssh(command)?
-  {
-    return Ok(Some(reason));
+/// One `{ ...; }`, `if` or loop.
+#[derive(Clone)]
+struct Block {
+  /// What was set when the block opened, and whether a `|` feeds it.
+  before: HashMap<String, Option<Vec<String>>>,
+  piped: bool,
+  /// The variable of a `for NAME in`, with its items.
+  variable: Option<(String, Option<Vec<String>>)>,
+}
+
+impl Locals {
+  fn get(&self, name: &str) -> Option<&Option<Vec<String>>> {
+    let mut variables = self.blocks.iter().rev().filter_map(|block| block.variable.as_ref());
+    let looped = variables.find(|(variable, _)| variable == name);
+    looped.map(|(_, values)| values).or_else(|| self.assigned.get(name))
   }
-  // The `--` tail is read off the command's own words, not the unwrapped argv, so each word keeps its expansion
-  // mark: `parallel -- ssh host "p $X"` still refuses.
-  if let Some(index) = command.words.iter().position(|word| word == "--")
-    && index + 1 < command.words.len()
-  {
-    let tail = Command {
-      words: command.words[index + 1..].to_vec(),
-      expansions: command.expansions[index + 1..].to_vec(),
-      redirects: Vec::new(),
-      stdin: command.stdin.clone(),
-      heredoc_expansions: command.heredoc_expansions,
-      heredoc_body: command.heredoc_body.clone(),
-      scope: command.scope.clone(),
-      piped: command.piped,
-      line: command.line,
+
+  /// The literal values that `word` of an assignment or a loop list stands for.
+  fn values(&self, word: &str, quoted: bool, home: &str) -> Option<Vec<String>> {
+    let mut vars = Vars::default();
+    let variables = self.blocks.iter().filter_map(|block| block.variable.as_ref());
+    let looped = variables.map(|(name, values)| (name, values));
+    for (name, values) in self.assigned.iter().chain(looped) {
+      vars.define(name, values.clone().unwrap_or_default());
+    }
+    Some(vars.expand(word, quoted, home)).filter(|values| !values.is_empty())
+  }
+
+  /// Takes what one simple command changes. `in_subshell` marks a part of a pipeline or a background command, whose
+  /// assignments end with it.
+  fn apply(&mut self, command: &Command, in_subshell: bool, home: &str) {
+    let start = command.words.iter().position(|word| !KEYWORDS.contains(&word.as_str()));
+    let start = start.unwrap_or(command.words.len());
+    for word in &command.words[..start] {
+      match word.as_str() {
+        "{" | "if" | "while" | "until" => self.open(command.piped),
+        "}" | "fi" | "done" => self.close(in_subshell),
+        _ => {}
+      }
+    }
+    let words = &command.words[start..];
+    let Some(first) = words.first().map(String::as_str) else {
+      return;
     };
-    if let Some(reason) = check_command(&tail)? {
-      return Ok(Some(reason));
+    match first {
+      "for" | "select" => {
+        self.open(command.piped);
+        let listed = first == "for" && words.get(2).is_some_and(|word| word == "in");
+        let variable = listed.then(|| {
+          let mut items = Some(Vec::new());
+          for (word, quoted) in words.iter().zip(&command.expansions[start..]).skip(3) {
+            // A glob or a brace list names items that the text does not spell out.
+            let found = self
+              .values(word, *quoted, home)
+              .filter(|values| !values.iter().any(|value| value.contains(['*', '?', '[', '{'])));
+            items = items.zip(found).map(|(mut items, found): (Vec<String>, _)| {
+              items.extend(found);
+              items
+            });
+          }
+          (words[1].clone(), items.filter(|items| !items.is_empty()))
+        });
+        if let Some(block) = self.blocks.last_mut() {
+          block.variable = variable;
+        }
+      }
+      "unset" => words[1..].iter().for_each(|name| drop(self.assigned.remove(name))),
+      _ if first == "export" || words.iter().all(|word| assignment(word).is_some()) => {
+        if in_subshell {
+          return;
+        }
+        for (name, value) in words.iter().filter_map(|word| assignment(word)) {
+          let found = self.values(&value, true, home);
+          self.add(name, found);
+        }
+      }
+      // Any other form that writes a variable leaves it with no literal value, and sets none.
+      _ => self.unfix(words),
     }
   }
-  let mut texts: Vec<String> = option_texts(argv).into_iter().map(str::to_string).collect();
-  texts.extend(words::nested_text(argv));
-  for text in texts {
-    if let Some(reason) = check_text(&text)? {
-      return Ok(Some(reason));
+
+  fn open(&mut self, piped: bool) {
+    self.blocks.push(Block { before: self.assigned.clone(), piped, variable: None });
+  }
+
+  /// Ends the innermost block. A block that a pipeline or `&` runs in a subshell leaves nothing set.
+  fn close(&mut self, in_subshell: bool) {
+    let Some(block) = self.blocks.pop() else {
+      return;
+    };
+    if block.piped || in_subshell {
+      self.assigned = block.before;
+    } else if let Some((name, items)) = block.variable
+      && self.assigned.contains_key(&name)
+    {
+      // The shell keeps the last item, so a variable that the text also assigns can hold any of them afterwards.
+      self.add(name, items);
     }
   }
-  match command.stdin.as_deref() {
-    Some(script) if argv.first().is_some_and(|word| words::SHELLS.contains(&base_name(word))) => {
-      check_text(script)
+
+  /// Adds one assignment. Every value that the text assigns stays, since the guard cannot tell which branch runs.
+  fn add(&mut self, name: String, found: Option<Vec<String>>) {
+    let merged = match self.assigned.remove(&name) {
+      Some(old) => old.zip(found).map(|(mut old, found)| {
+        old.extend(found);
+        old.sort();
+        old.dedup();
+        old
+      }),
+      None => found,
+    };
+    self.assigned.insert(name, merged);
+  }
+
+  /// Marks each set variable that `words` writes as no literal: `NAME+=value`, or an argument of `read` and its kin.
+  fn unfix(&mut self, words: &[String]) {
+    let command = words.iter().find(|word| assignment(word).is_none());
+    let writes = command.is_some_and(|command| {
+      matches!(
+        command.as_str(),
+        "read" | "mapfile" | "readarray" | "printf" | "declare" | "local" | "typeset"
+      )
+    });
+    for word in words {
+      let appended = word.split_once("+=").map(|(name, _)| name);
+      let named = writes.then(|| word.split('=').next().unwrap_or(word));
+      if let Some(values) = appended.or(named).and_then(|name| self.assigned.get_mut(name)) {
+        *values = None;
+      }
     }
-    _ => Ok(None),
   }
 }
 
-/// The refusal of one ssh command's remote payload: the words after the destination that carry the expansion mark.
-/// `ssh_call` reads the options and the destination off the words after the `ssh` name, so the remote words are the
-/// suffix of that slice of the same length.
-fn check_ssh(command: &Command) -> Result<Option<String>, String> {
-  let Some(index) = command.words.iter().position(|word| base_name(word) == SSH_PROGRAM) else {
-    return Ok(None);
-  };
-  let args = &command.words[index + 1..];
-  let Some((_, remote)) = ssh_call(args)? else {
-    return Ok(None);
-  };
-  if command.heredoc_expansions {
-    return Ok(Some(heredoc_refusal_text(command.line)));
+/// The name of a plain `$NAME` or `${NAME}` at the start of `text`, and the length of the reference.
+fn plain_reference(text: &str) -> Option<(&str, usize)> {
+  let rest = text.strip_prefix('$')?;
+  let (rest, braced) = rest.strip_prefix('{').map_or((rest, false), |rest| (rest, true));
+  let length = rest.find(|c: char| c != '_' && !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+  let name = &rest[..length];
+  let starts = name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic());
+  if !starts || (braced && !rest[length..].starts_with('}')) {
+    return None;
   }
-  let payload = args.len() - remote.len();
-  for (offset, word) in args[payload..].iter().enumerate() {
-    if command.expansions.get(index + 1 + payload + offset) == Some(&true) {
-      return Ok(Some(refusal_text(word, command.line)));
+  Some((name, 1 + length + 2 * usize::from(braced)))
+}
+
+/// Whether the remote text sets `name`: an assignment where a command starts, a loop variable or a `read`.
+fn remote_sets(remote: &str, name: &str) -> Result<bool, String> {
+  let pattern = [
+    r#"(?:(?:^|[;&|({\n'"])|\b(?:do|then|else|export|local|declare|typeset|readonly|env)\s)\s*(?:\w+=\S*\s+)*NAME\+?="#,
+    r"|\b(?:for|select)\s+NAME\b",
+    r"|\b(?:read|mapfile|readarray|getopts|printf\s+-v)\b[^;&|\n]*\sNAME\b",
+  ]
+  .concat()
+  .replace("NAME", name);
+  Ok(Regex::new(&pattern).map_err(|error| error.to_string())?.is_match(remote))
+}
+
+fn deletes(text: &str) -> bool {
+  text
+    .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    .any(|word| DELETE_WORDS.contains(&word))
+}
+
+/// The ssh call with the words `args` as a command text, each word single-quoted.
+fn call_text(args: &[String], stdin: Option<&str>) -> String {
+  let mut text = SSH_PROGRAM.to_string();
+  for arg in args {
+    text.push(' ');
+    text.push_str(&quoted(arg));
+  }
+  if let Some(body) = stdin {
+    let end = if body.ends_with('\n') { "" } else { "\n" };
+    text.push_str(&format!(" <<'CHARLIEBOT_STDIN'\n{body}{end}CHARLIEBOT_STDIN"));
+  }
+  text
+}
+
+struct Guard<'a> {
+  command: &'a str,
+  cwd: &'a str,
+  home: String,
+  substituted: Vec<String>,
+}
+
+impl Guard<'_> {
+  /// The refusal of the first ssh call in `text` whose remote payload expands locally.
+  fn check_text(&mut self, text: &str) -> Result<Option<String>, String> {
+    let commands = shell_lexer::commands(text)?;
+    let in_subshell: Vec<bool> = (0..commands.len())
+      .map(|at| {
+        let command = &commands[at];
+        let next = commands[at + 1..].iter().find(|next| next.scope == command.scope);
+        command.piped || command.background || next.is_some_and(|next| next.piped)
+      })
+      .collect();
+    let mut in_subshell = in_subshell.into_iter();
+    words::each_lexed_command_in_scope(commands, Locals::default(), |command, locals| {
+      let found = self.check_command(command, locals)?;
+      locals.apply(command, in_subshell.next() == Some(true), &self.home);
+      Ok(found.map_or(ControlFlow::Continue(()), ControlFlow::Break))
+    })
+  }
+
+  /// The refusal of one simple command: its own ssh call, then the texts it nests — a `--` tail, `--cmd` and
+  /// `--command` options, a shell's `-c` text or `eval`, and a shell's stdin script.
+  fn check_command(
+    &mut self,
+    command: &Command,
+    locals: &Locals,
+  ) -> Result<Option<String>, String> {
+    let invocation = words::unwrap(&command.words)?;
+    let argv = invocation.argv.as_slice();
+    if argv.first().is_some_and(|word| base_name(word) == SSH_PROGRAM)
+      && let Some(reason) = self.check_ssh(command, locals)?
+    {
+      return Ok(Some(reason));
+    }
+    // The `--` tail is read off the command's own words, not the unwrapped argv, so each word keeps its expansion
+    // mark: `parallel -- ssh host "p $X"` still refuses.
+    if let Some(index) = command.words.iter().position(|word| word == "--")
+      && index + 1 < command.words.len()
+    {
+      let tail = Command {
+        words: command.words[index + 1..].to_vec(),
+        expansions: command.expansions[index + 1..].to_vec(),
+        expansion_sites: command.expansion_sites[index + 1..].to_vec(),
+        redirects: Vec::new(),
+        stdin: command.stdin.clone(),
+        heredoc_expansions: command.heredoc_expansions,
+        heredoc_body: command.heredoc_body.clone(),
+        scope: command.scope.clone(),
+        piped: command.piped,
+        background: command.background,
+        line: command.line,
+      };
+      if let Some(reason) = self.check_command(&tail, locals)? {
+        return Ok(Some(reason));
+      }
+    }
+    let mut texts: Vec<String> = option_texts(argv).into_iter().map(str::to_string).collect();
+    texts.extend(words::nested_text(argv));
+    for text in texts {
+      if let Some(reason) = self.check_text(&text)? {
+        return Ok(Some(reason));
+      }
+    }
+    match command.stdin.as_deref() {
+      Some(script) if argv.first().is_some_and(|word| words::SHELLS.contains(&base_name(word))) => {
+        self.check_text(script)
+      }
+      _ => Ok(None),
     }
   }
-  Ok(None)
+
+  /// The refusal of one ssh command's remote payload: the words after the destination that carry the expansion mark.
+  /// `ssh_call` reads the options and the destination off the words after the `ssh` name, so the remote words are the
+  /// suffix of that slice of the same length.
+  fn check_ssh(&mut self, command: &Command, locals: &Locals) -> Result<Option<String>, String> {
+    let Some(index) = command.words.iter().position(|word| base_name(word) == SSH_PROGRAM) else {
+      return Ok(None);
+    };
+    let args = &command.words[index + 1..];
+    let Some((_, remote)) = ssh_call(args)? else {
+      return Ok(None);
+    };
+    if command.heredoc_expansions {
+      return Ok(Some(heredoc_refusal_text(command.line)));
+    }
+    let first = command.words.len() - remote.len();
+    let Some(quoted) = (first..command.words.len()).find(|at| command.expansions[*at]) else {
+      return Ok(None);
+    };
+    let refused = Ok(Some(refusal_text(&command.words[quoted], command.line)));
+    let remote_text = remote.join(" ");
+    // The call passes as a whole, so the unquoted expansions of the remote words count too.
+    let mut names: Vec<&str> = Vec::new();
+    for at in first..command.words.len() {
+      for &site in &command.expansion_sites[at] {
+        let Some((name, _)) = plain_reference(&command.words[at][site..]) else {
+          return refused;
+        };
+        if locals.get(name).is_none() || remote_sets(&remote_text, name)? {
+          return refused;
+        }
+        if !names.contains(&name) {
+          names.push(name);
+        }
+      }
+    }
+    let mut calls: Vec<HashMap<&str, &str>> = vec![HashMap::new()];
+    let mut literal = true;
+    for name in names {
+      match locals.get(name) {
+        Some(Some(values)) if calls.len() * values.len() <= MAX_CALLS => {
+          calls = calls
+            .iter()
+            .flat_map(|call| {
+              values.iter().map(move |value| {
+                let mut call = call.clone();
+                call.insert(name, value);
+                call
+              })
+            })
+            .collect();
+        }
+        _ => literal = false,
+      }
+    }
+    if !literal
+      && (deletes(&remote_text)
+        || command.stdin.as_deref().is_some_and(deletes)
+        || touches_credentials(self.command, self.cwd)?)
+    {
+      return refused;
+    }
+    for call in calls {
+      let mut words = args.to_vec();
+      for at in first..command.words.len() {
+        // From the last site back, so that each earlier offset still holds.
+        for &site in command.expansion_sites[at].iter().rev() {
+          if let Some((name, length)) = plain_reference(&command.words[at][site..])
+            && let Some(value) = call.get(name)
+          {
+            words[at - index - 1].replace_range(site..site + length, value);
+          }
+        }
+      }
+      self.substituted.push(call_text(&words, command.stdin.as_deref()));
+    }
+    Ok(None)
+  }
 }
 
 #[cfg(test)]
@@ -128,7 +426,112 @@ mod tests {
   use super::*;
 
   fn refused(command: &str) -> bool {
-    refusal(command).is_some()
+    matches!(check(command, "/home/test"), Verdict::Refuse(_))
+  }
+
+  fn substituted(command: &str) -> Vec<String> {
+    match check(command, "/home/test") {
+      Verdict::Pass(texts) => texts,
+      Verdict::Refuse(reason) => panic!("expected {command:?} to pass: {reason}"),
+    }
+  }
+
+  #[test]
+  fn variables_that_the_command_sets_pass_with_their_values_in_place() {
+    assert_eq!(
+      substituted(r#"D=/data/x; ssh host "mkdir -p $D""#),
+      ["ssh 'host' 'mkdir -p /data/x'"]
+    );
+    assert_eq!(
+      substituted(
+        r#"R=/data/x; ssh h "test ! -e $R && mkdir -p ${R}"; tar -czf - . | ssh h "tar -xzf - -C $R""#
+      ),
+      ["ssh 'h' 'test ! -e /data/x && mkdir -p /data/x'", "ssh 'h' 'tar -xzf - -C /data/x'"]
+    );
+    assert_eq!(
+      substituted(r#"for f in a b; do ssh h "sha256sum /repo/$f"; done"#),
+      ["ssh 'h' 'sha256sum /repo/a'", "ssh 'h' 'sha256sum /repo/b'"]
+    );
+    assert_eq!(
+      substituted(r#"export D=/a; E=$D/b; (ssh h "ls $E \$HOME")"#),
+      ["ssh 'h' 'ls /a/b $HOME'"]
+    );
+    assert_eq!(substituted(r#"D=/tmp; ssh h "rm -rf $D/*""#), ["ssh 'h' 'rm -rf /tmp/*'"]);
+    assert_eq!(substituted(r#"if x; then D=/a; else D=/b; fi; ssh h "ls $D""#).len(), 2);
+    assert!(!refused(r#"D=$(mktemp -d); ssh h "mkdir -p $D""#));
+    assert!(!refused(r#"for f in out/*; do ssh h "ls $f"; done"#));
+  }
+
+  #[test]
+  fn a_block_in_the_same_shell_keeps_what_it_sets() {
+    for command in [
+      r#"true && { D=/a; }; ssh h "ls $D""#,
+      r#"while x; do D=/a; done < list; ssh h "ls $D" 2>&1 &"#,
+      r#"for f in a; do while x; do y; done; ssh h "ls $f"; done"#,
+      r#"cat l | { x; }; D=/a; ssh h "ls $D""#,
+    ] {
+      assert_eq!(substituted(command).len(), 1, "{command}");
+    }
+  }
+
+  #[test]
+  fn a_name_that_the_text_does_not_visibly_set_for_the_call_refuses() {
+    for command in [
+      r#"ssh h "ls $D"; D=/a"#,
+      r#"D=/a ssh h "ls $D""#,
+      r#"(D=/a); ssh h "ls $D""#,
+      r#"D=/a | cat; ssh h "ls $D""#,
+      r#"echo | D=/a; ssh h "ls $D""#,
+      r#"D=/a & ssh h "ls $D""#,
+      r#"{ D=/a; } | cat; ssh h "ls $D""#,
+      r#"{ D=/a; } & ssh h "ls $D""#,
+      r#"cat l | while read x; do D=/a; done; ssh h "ls $D""#,
+      r#"for x in 1; do D=/a; done | cat; ssh h "ls $D""#,
+      r#"echo | if true; then D=/a; fi; ssh h "ls $D""#,
+      r#"env D=/a; ssh h "ls $D""#,
+      r#"D=/a; unset D; ssh h "ls $D""#,
+      r#"D=/a; bash -c 'ssh h "ls $D"'"#,
+      r#"for f in a; do :; done; ssh h "ls $f""#,
+      r#"D=/a; ssh h "ls $D $HOME""#,
+      r#"D=/a; ssh h "ls $PWD""#,
+      r#"D=/a; ssh h "ls $D" $E"#,
+      r#"D=/a; ssh h "ls $D"/$E"#,
+      r#"D=/a; ssh h "D=/b; ls $D""#,
+      r#"D=/a; ssh h "for D in x; do ls $D; done""#,
+      r#"D=/a; ssh h "read D; ls $D""#,
+    ] {
+      assert!(refused(command), "{command}");
+    }
+    for expansion in ["$(date)", "`date`", "$1", "$@", "$$", "$?", "${D:-x}", "${#D}"] {
+      assert!(refused(&format!(r#"D=/a; ssh h "ls $D {expansion}""#)), "{expansion}");
+    }
+  }
+
+  #[test]
+  fn the_other_rules_judge_a_passing_call_with_its_values() {
+    let judged = |command: &str| {
+      substituted(command)
+        .iter()
+        .any(|text| super::super::text_refusal(text, "/home/test").unwrap().is_some())
+    };
+    assert!(judged(r#"D=/tmp; ssh h "rm -rf $D/*""#));
+    assert!(judged(r#"D=/safe; for D in /tmp; do :; done; ssh h "rm -rf $D/*""#));
+    assert!(!judged(r#"D=/data/x; ssh h "mkdir -p $D && rm -rf $D/old""#));
+  }
+
+  #[test]
+  fn a_value_that_is_no_literal_refuses_a_delete_or_a_credential() {
+    for command in [
+      r#"D=$(mktemp -d); ssh h "rm -rf $D""#,
+      r#"D=/a; D+=/b; ssh h "find $D -delete""#,
+      r#"D=x; read -r D; ssh h "rm $D""#,
+      r#"D=x; while IFS= read -r D; do ssh h "rm $D"; done"#,
+      r#"for f in /tmp/*; do ssh h "rm $f"; done"#,
+      "D=$(mktemp -d); ssh h \"cd $D && bash -s\" <<'EOF'\nrm -rf x\nEOF",
+      r#"K=$(cat ~/.charliebot/credentials.yaml); ssh h "echo $K > f""#,
+    ] {
+      assert!(refused(command), "{command}");
+    }
   }
 
   #[test]

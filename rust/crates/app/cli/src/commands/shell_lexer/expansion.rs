@@ -1,5 +1,12 @@
 //! Where a shell expansion starts in a text.
 
+/// The expansions of one word: whether one sits inside double quotes, and `Command::expansion_sites`.
+#[derive(Default)]
+pub(super) struct Marks {
+  pub(super) expanded: bool,
+  pub(super) sites: Vec<usize>,
+}
+
 /// Whether `character` starts a shell expansion before `next`.
 pub(super) fn expansion_starts(character: char, next: Option<char>) -> bool {
   match character {

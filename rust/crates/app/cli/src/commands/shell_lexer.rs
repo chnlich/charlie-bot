@@ -13,12 +13,13 @@ pub mod backtick;
 mod body_span;
 mod expansion;
 mod pipe;
+mod sites;
 
 use std::mem;
 use std::ops::Range;
 
 use charliebot_core::ssh::SSH_PROGRAM;
-use expansion::{expansion_starts, has_unescaped_expansion};
+use expansion::{Marks, expansion_starts, has_unescaped_expansion};
 
 /// Stands in for a command substitution inside a word. The shell fills in the word's value only when it runs the text.
 pub const SUBSTITUTION: char = '\u{2}';
@@ -67,6 +68,9 @@ pub struct Command {
   /// Whether each word holds a `$` or a backtick inside double quotes, which the local shell expands before the
   /// command runs. Parallel to `words`.
   pub expansions: Vec<bool>,
+  /// The byte offset in each word of every expansion the local shell runs, quoted or not: a `$` that no escape or
+  /// single quote makes text, or the `SUBSTITUTION` of a `$(...)` or backtick. Parallel to `words`.
+  pub expansion_sites: Vec<Vec<usize>>,
   pub redirects: Vec<Redirect>,
   /// The text on the command's stdin: its heredoc body, or its here-string. A `<<-` body has its leading tabs removed.
   pub stdin: Option<String>,
@@ -79,6 +83,8 @@ pub struct Command {
   /// Whether a `|` joins this command to the one before it, so its stdin is that command's stdout. `||` and the
   /// other list separators do not set it.
   pub piped: bool,
+  /// Whether a single `&` ends this command, so it runs in a subshell of its own.
+  pub background: bool,
   /// The line the first word is on.
   pub line: usize,
 }
@@ -151,10 +157,12 @@ struct Simple {
   line: usize,
   words: Vec<String>,
   expansions: Vec<bool>,
+  expansion_sites: Vec<Vec<usize>>,
   redirects: Vec<Redirect>,
   stdin: Option<String>,
   heredoc_expansions: bool,
   heredoc_body: Option<Range<usize>>,
+  background: bool,
 }
 
 /// The `case` constructs whose arms the reader is inside, whether the next word is an arm's pattern, and whether that
@@ -203,9 +211,9 @@ struct Reader {
   /// The subshells the list being read runs in, outermost first, and the id the next one takes.
   scope: Vec<usize>,
   next_scope_id: usize,
-  /// Whether the word being built holds a `$` or a backtick inside double quotes. A nested list reads its own words,
-  /// so each descent clears the mark and restores it after.
-  word_expansion: bool,
+  /// The expansions of the word being built. A nested list reads its own words, so each descent clears the marks and
+  /// restores them after.
+  marks: Marks,
   /// Whether the next finished command is the right side of a `|` (or `|&`), so its stdin is the left side's stdout.
   piped_pending: bool,
   /// Whether the reader may have taken for a heredoc body lines that bash runs: after a `((`, where bash reads `<<` as a
@@ -238,7 +246,7 @@ impl Reader {
       arms: Arms::default(),
       scope: Vec::new(),
       next_scope_id: 1,
-      word_expansion: false,
+      marks: Marks::default(),
       piped_pending: false,
       unsure_bodies: false,
     }
@@ -299,9 +307,9 @@ impl Reader {
     &mut self,
     inner: impl FnOnce(&mut Self) -> Result<T, String>,
   ) -> Result<T, String> {
-    let saved = mem::replace(&mut self.word_expansion, false);
+    let saved = mem::take(&mut self.marks);
     let result = inner(self);
-    self.word_expansion = saved;
+    self.marks = saved;
     result
   }
 
@@ -352,7 +360,7 @@ impl Reader {
         }
         '&' if self.peek() == Some('>') => self.redirect('&', &mut word, &mut words)?,
         '|' => self.pipe(&mut word, &mut words),
-        '&' => self.separate(&mut word, &mut words),
+        '&' => self.ampersand(&mut word, &mut words),
         ';' => {
           self.end(&mut word, &mut words);
           self.arm_terminator();
@@ -375,6 +383,7 @@ impl Reader {
           if self.arms.pattern {
             words.words.clear();
             words.expansions.clear();
+            words.expansion_sites.clear();
             self.arms.pattern = false;
             self.arms.separated = false;
             continue;
@@ -396,18 +405,22 @@ impl Reader {
             self.check_arms_closed()?;
             return Ok(());
           }
+          self.mark_site(&word);
           placeholder(&mut word);
           self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         '$' if self.peek() == Some('(') => {
+          self.mark_site(&word);
           placeholder(&mut word);
           self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         '$' if self.peek() == Some('{') => {
           let text = self.nested_flag(|reader| reader.read_parameter_expansion())?;
+          self.mark_site(&word);
           push(&mut word, '$');
           open(&mut word).push_str(&text);
         }
+        '$' if expansion_starts('$', self.peek()) => self.push_expansion(&mut word),
         '<' | '>' => self.redirect(character, &mut word, &mut words)?,
         '#' if word.is_none() => self.skip_comment(),
         '\\' => match self.bump() {
@@ -625,12 +638,14 @@ impl Reader {
       let command = Command {
         words: finished.words,
         expansions: finished.expansions,
+        expansion_sites: finished.expansion_sites,
         redirects: finished.redirects,
         stdin: finished.stdin,
         heredoc_expansions: finished.heredoc_expansions,
         heredoc_body: finished.heredoc_body,
         scope: self.scope.clone(),
         piped: mem::take(&mut self.piped_pending),
+        background: finished.background,
         line: finished.line,
       };
       self.done.push((finished.id, command));
@@ -638,7 +653,7 @@ impl Reader {
   }
 
   fn finish_word(&mut self, word: &mut Option<String>, words: &mut Simple) {
-    let expanded = mem::take(&mut self.word_expansion);
+    let marks = mem::take(&mut self.marks);
     let Some(finished) = word.take() else {
       return;
     };
@@ -668,6 +683,7 @@ impl Reader {
     if finished == "in" && case_header(&words.words) {
       words.words.clear();
       words.expansions.clear();
+      words.expansion_sites.clear();
       self.arms.open += 1;
       self.arms.pattern = true;
       self.arms.separated = false;
@@ -678,7 +694,8 @@ impl Reader {
     }
     self.arms.separated = false;
     words.words.push(finished);
-    words.expansions.push(expanded);
+    words.expansions.push(marks.expanded);
+    words.expansion_sites.push(marks.sites);
   }
 
   /// A redirection operator and its target. A descriptor number before the operator, such as `2>`, is part of the
@@ -863,25 +880,28 @@ impl Reader {
           None => return Err("a double quote is never closed".to_string()),
         },
         Some('$') if self.peek() == Some('(') => {
+          self.mark_site(word);
           placeholder(word);
-          self.word_expansion |= expansion_starts('$', self.peek());
+          self.marks.expanded |= expansion_starts('$', self.peek());
           self.nested_flag(|reader| reader.read_dollar_paren())?;
         }
         Some('$') if self.peek() == Some('{') => {
-          self.word_expansion |= expansion_starts('$', self.peek());
+          self.marks.expanded |= expansion_starts('$', self.peek());
           let text = self.nested_flag(|reader| reader.read_parameter_expansion())?;
+          self.mark_site(word);
           push(word, '$');
           open(word).push_str(&text);
         }
         Some('$') => {
           // A `$` the shell expands: a name or a positional or special parameter. Before any other character, and
           // before the closing quote, it is text.
-          self.word_expansion |= expansion_starts('$', self.peek());
+          self.mark_variable(word);
           push(word, '$');
         }
         Some('`') => {
+          self.mark_site(word);
           placeholder(word);
-          self.word_expansion |= expansion_starts('`', self.peek());
+          self.marks.expanded |= expansion_starts('`', self.peek());
           self.nested_flag(|reader| reader.read_list(Some('`')))?;
         }
         Some(character) => push(word, character),

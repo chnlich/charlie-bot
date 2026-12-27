@@ -1,4 +1,5 @@
-//! How the reader takes a `|`: it marks the command that reads the pipe, so a guard can follow a pipeline.
+//! How the reader takes a `|` and a `&`: it marks the command that reads a pipe, so a guard can follow a pipeline, and
+//! the command that goes to the background, which runs in a subshell.
 
 use super::{Reader, Simple};
 
@@ -21,6 +22,16 @@ impl Reader {
       self.piped_pending = true;
     }
   }
+
+  /// `&&` joins two commands as `;` does; a single `&` sends the command before it to the background.
+  pub(super) fn ampersand(&mut self, word: &mut Option<String>, words: &mut Simple) {
+    if self.peek() == Some('&') {
+      self.bump();
+    } else {
+      words.background = !self.arms.pattern;
+    }
+    self.separate(word, words);
+  }
 }
 
 #[cfg(test)]
@@ -37,6 +48,13 @@ mod tests {
       piped("cat a | ssh h 'cat > f' || echo no |& wc -l; echo done"),
       [false, true, false, true, false]
     );
+  }
+
+  #[test]
+  fn a_single_ampersand_marks_the_command_it_ends() {
+    let read = commands("a && b & c 2>&1; d &").expect("reads");
+    let background: Vec<bool> = read.iter().map(|command| command.background).collect();
+    assert_eq!(background, [false, true, false, true]);
   }
 
   #[test]

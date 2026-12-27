@@ -5,8 +5,7 @@ use std::io::{Read, Write};
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::event_types;
-use charliebot_core::hooks::{PERMISSION_DECISION_FIELD, PRE_TOOL_USE_HOOK_EVENT};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::hook_io;
 
@@ -25,15 +24,14 @@ fn run(input: &mut impl Read, output: &mut impl Write) -> Result<(), CliExit> {
   if tool == event_types::READ_TOOL {
     return Ok(());
   }
-  let decision = hook_io::hook_output(
-    PRE_TOOL_USE_HOOK_EVENT,
-    [(PERMISSION_DECISION_FIELD, json!("deny")), ("permissionDecisionReason", json!(DENY_REASON))],
-  );
+  let decision = hook_io::deny_decision(DENY_REASON);
   hook_io::write_decision(output, &decision).map_err(CliExit::usage)
 }
 
 #[cfg(test)]
 mod tests {
+  use serde_json::json;
+
   use super::*;
 
   /// Whether the guard answers this event with a denial, or fails (which the hook command turns into one).

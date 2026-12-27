@@ -2601,6 +2601,7 @@ pub(crate) fn build_tree_index_until(
     return Ok(None);
   };
   let mut metas = HashMap::new();
+  let mut v1_sessions = 0;
   for name in names {
     if should_stop() {
       return Ok(None);
@@ -2611,8 +2612,11 @@ pub(crate) fn build_tree_index_until(
       #[cfg(test)]
       store.tree_index_metadata_reads.fetch_add(1, Ordering::Relaxed);
       metas.insert(name, Arc::new(meta));
+    } else if crate::v1_sessions::is_v1_session(&sessions_dir.join(&name)) {
+      v1_sessions += 1;
     }
   }
+  store.report_v1_sessions(v1_sessions);
   times.metadata = metadata_started.elapsed();
   let mut children: HashMap<Option<String>, Vec<String>> = HashMap::new();
   for (session_id, meta) in &metas {

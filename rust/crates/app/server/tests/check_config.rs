@@ -197,6 +197,25 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   drop(home_fence);
 }
 
+/// The launcher runs the check while no server answers, so the check must not read sessions: a v1 session and a
+/// metadata path that cannot be read as a file both pass it.
+#[test]
+#[ignore = "integration"]
+fn check_config_opens_no_session() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(home.join("sessions/legacy")).unwrap();
+  fs::write(home.join("sessions/legacy/metadata.json"), r#"{"id":"legacy"}"#).unwrap();
+  fs::create_dir_all(home.join("sessions/unreadable/metadata.json")).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
+  fs::write(home.join("config.yaml"), LIVE_BACKENDS).unwrap();
+
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 #[test]
 #[ignore = "integration"]
 fn the_local_work_guard_starts_on_a_home_without_a_runner_section() {

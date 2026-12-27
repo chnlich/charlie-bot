@@ -168,7 +168,7 @@ mod undelivered_tests;
 mod unindexed_append;
 mod unsettled_runs;
 pub mod v1_session_conversion;
-pub mod v1_sessions;
+mod v1_sessions;
 mod waiting_clicks;
 pub mod waiting_item_id;
 mod window_cut;

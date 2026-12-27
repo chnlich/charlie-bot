@@ -14,6 +14,7 @@ use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::{event_types, logline};
 use charliebot_session_api::api::WEB_PROTOCOL;
 use charliebot_shell_harness::{copy_file, write_executable};
+use charliebot_store::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -706,8 +707,7 @@ const WALK_SESSIONS: usize = 200;
 const WALK_EVENTS: usize = if cfg!(debug_assertions) { 4_800 } else { 24_000 };
 const WALK_MIN_MS: u64 = 2_000;
 
-/// Writes task-tree nodes: a profiled session whose chat events open with a creation boundary. A
-/// session without a profile is a v1 session, and the startup check refuses a home that holds one.
+/// Writes task-tree nodes: a profiled session whose chat events open with a creation boundary.
 fn write_sessions(home: &Path, count: usize) {
   let sessions = home.join("sessions");
   for index in 0..count {
@@ -726,6 +726,33 @@ fn write_sessions(home: &Path, count: usize) {
     std::fs::write(data.join("chat_events.jsonl"), events)
       .expect("the synthetic chat events are written");
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_home_with_a_v1_session_starts_and_logs_its_count_and_the_conversion_guidance() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let home = prepare_home(temporary.path(), 0);
+  write_sessions(&home, 1);
+  let legacy = home.join("sessions/legacy");
+  std::fs::create_dir_all(&legacy).expect("the v1 session directory is created");
+  std::fs::write(legacy.join("metadata.json"), r#"{"id":"legacy","name":"legacy"}"#)
+    .expect("the v1 metadata is written");
+
+  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::All);
+  let mut lines = wait_for_events(
+    &mut server,
+    &receiver,
+    &["server_ready", "v1_sessions_found"],
+    Duration::from_secs(60),
+  );
+  let error =
+    lines.iter().find(|line| is_event(line, "v1_sessions_found")).expect("the error line");
+  assert!(error.contains("holds 1 v1 session"), "{error}");
+  assert!(error.contains(V1_SESSION_CONVERSION_GUIDANCE), "{error}");
+
+  send_signal(&server, Signal::SIGTERM);
+  wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
 }
 
 fn recovery_elapsed_ms(lines: &[String]) -> u64 {

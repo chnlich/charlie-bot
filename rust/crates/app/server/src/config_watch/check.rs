@@ -16,10 +16,10 @@ use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::{home, paths};
 use charliebot_services::RuntimeHooks;
-use charliebot_store::v1_sessions;
 use serde_yaml::Value;
 
-/// The checks that the start and the running server share, beside the credentials load.
+/// The checks that the start and the running server share, beside the credentials load. None reads a session directory:
+/// the start waits for them while no server answers.
 fn startup_checks(
   registry: &RuntimeHooks,
   repo_root: &Path,
@@ -27,7 +27,6 @@ fn startup_checks(
 ) -> Result<(), String> {
   config::require_backends(cfg).map_err(|error| error.to_string())?;
   local_work_guard::check(repo_root, &cfg.server, &cfg.remote_run)?;
-  v1_sessions::require_no_v1_sessions(cfg)?;
   for (_, check) in registry.startup_checks() {
     check(registry, cfg)?;
   }

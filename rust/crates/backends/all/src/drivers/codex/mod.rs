@@ -11,6 +11,7 @@ mod logins;
 mod options;
 pub mod pricing;
 mod project_doc;
+mod read_ahead;
 pub mod resolver;
 mod review_views;
 mod rollout;

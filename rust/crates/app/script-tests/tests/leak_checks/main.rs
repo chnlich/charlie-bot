@@ -2340,11 +2340,20 @@ fn a_pr_create_of_a_change_that_names_no_screenshot_and_alters_no_web_page_passe
 
 // -- github-post.sh pr-merge --
 
-/// The `gh` stand-in for `pr-merge` and the verdict comment: it answers the diff and view reads from files the test
-/// writes, runs a `--jq` filter over the comments file with jq as gh does, records every call, and copies the
+/// The `gh` stand-in for `pr-merge` and the verdict comment: it answers the diff, view and REST pull reads from files the
+/// test writes, runs a `--jq` filter over the comments file with jq as gh does, records every call, and copies the
 /// `--body-file` of a merge and of a comment aside so a test can read what reached GitHub.
 const MERGE_GH_STUB: &str = r#"if [[ "$1" == api ]]; then
-  if [[ "$*" == *"/pulls/"*"/files"* ]]; then
+  pull_read='^api (-i )?repos/[^ ]+/pulls/([0-9]+)$'
+  if [[ "$*" =~ $pull_read ]]; then
+    number=${BASH_REMATCH[2]}
+    if [[ "$2" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi
+    jq -n --argjson number "$number" --arg state "${GH_PR_STATE:-open}" --argjson draft "$(cat "$GH_PR_DRAFT")" \
+      --arg sha "$GH_HEAD_SHA" --arg branch "$GH_HEAD_BRANCH" --arg base "${GH_BASE_BRANCH:-main}" \
+      --rawfile title "$GH_PR_TITLE" --rawfile body "$GH_PR_BODY" \
+      '{number: $number, state: ($state | ascii_downcase), draft: $draft, head: {sha: $sha, ref: $branch},
+        base: {ref: $base}, title: ($title | rtrimstr("\n")), body: $body}'
+  elif [[ "$*" == *"/pulls/"*"/files"* ]]; then
     cat "$GH_CHANGED_PATHS"
   else
     if [[ "${2-}" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi

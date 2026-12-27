@@ -177,6 +177,11 @@ paths = ["dev/improve/**", "dev/window-sizes.json"]
 rust = "binary_id(charliebot-script-tests::improve_remote) + binary_id(charliebot-script-tests::leak_checks) + binary_id(charliebot-script-tests::no_python)"
 node = ["dev/poor-network/lock.integration.test.mjs", "dev/improve/trial-side.integration.test.mjs"]
 
+# The kit's pr-merge tests run `charliebot land queue`, whose pull request reads this module makes.
+[[entry]]
+paths = ["rust/crates/runtime/tasks/src/land_queue.rs"]
+rust = "binary_id(charliebot-script-tests::leak_checks)"
+
 [[entry]]
 paths = ["dev/git-hooks/**", "dev/leak-patterns.sh", "dev/check-skills-host-leak.sh"]
 rust = "binary_id(charliebot-script-tests::leak_checks) + binary_id(charliebot-script-tests::setup_scripts)"

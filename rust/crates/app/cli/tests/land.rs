@@ -1229,7 +1229,11 @@ fn a_landing_leaves_another_branchs_pr_alone_when_the_list_ignores_the_head_filt
   fs::write(venue.gh_state.join("ignore-head-filter"), "").expect("the flag is staged");
   // A branch at main's tip reads as merged, so the unrelated PR's branch gets a commit of its own first.
   let tree = git(&venue.origin, &["rev-parse", "main^{tree}"]);
-  let commit = git(&venue.origin, &["commit-tree", &tree, "-p", "main", "-m", "other work"]);
+  let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+  let commit = git(
+    &venue.origin,
+    &[&identity[..], &["commit-tree", &tree, "-p", "main", "-m", "other work"]].concat(),
+  );
   git(&venue.origin, &["update-ref", "refs/heads/other", &commit]);
   venue.gh(&[
     "api",

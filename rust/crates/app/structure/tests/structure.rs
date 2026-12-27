@@ -2164,32 +2164,8 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "item.completed",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_ITEM_COMPLETED`; the Codex translator and the usage waste scan read \
-           the same `codex exec --json` log.",
-  },
-  OwnerRow {
-    name: "command_execution",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_COMMAND_EXECUTION`; the Codex translator and the usage waste scan read \
-           the same `codex exec --json` log.",
-  },
-  OwnerRow {
-    name: "aggregated_output",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_AGGREGATED_OUTPUT`; the Codex translator and the usage waste scan read \
-           the same `codex exec --json` log.",
-  },
-  OwnerRow {
-    name: "file_change",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_FILE_CHANGE`; the Codex translator and the usage waste scan read \
-           the same `codex exec --json` log.",
-  },
-  OwnerRow {
-    name: "mcp_tool_call",
-    owner: "runtime/services",
-    hint: "Use `charliebot_services::usage::CODEX_MCP_TOOL_CALL`; the Codex translator and the usage waste scan read \
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::CODEX_ITEM_COMPLETED`; the Codex translator and the usage waste scan read \
            the same `codex exec --json` log.",
   },
   OwnerRow {

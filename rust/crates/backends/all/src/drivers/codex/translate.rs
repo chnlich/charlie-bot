@@ -5,15 +5,15 @@
 
 use crate::shared::ndjson::NdjsonEvents;
 use anyhow::{Context, bail};
-use charliebot_core::event_types::{self, SHELL_TOOL};
+use charliebot_core::event_types::{
+  self, CODEX_AGGREGATED_OUTPUT, CODEX_COMMAND_EXECUTION, CODEX_FILE_CHANGE, CODEX_ITEM_COMPLETED,
+  CODEX_MCP_TOOL_CALL, SHELL_TOOL,
+};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
 use charliebot_core::web_search::TOOL_NAME;
-use charliebot_services::usage::{
-  CODEX_AGGREGATED_OUTPUT, CODEX_COMMAND_EXECUTION, CODEX_FILE_CHANGE, CODEX_ITEM_COMPLETED,
-  CODEX_MCP_TOOL_CALL, CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED,
-};
+use charliebot_services::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 

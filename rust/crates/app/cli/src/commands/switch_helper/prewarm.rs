@@ -7,8 +7,8 @@
 //! first task-tree index build, the first session list and the recovery before the port read, through the code the
 //! server runs them with. The recovery's group comes last, since the port waits for it: the shortest time then lies
 //! between its read and the stop. It prints one line: the checkpoint counts, then each group's files read, bytes read
-//! from the disk, the volume's disk reads meanwhile and seconds. It exits 1 when a checkpoint failed; a failed read of
-//! a group is only a warn line. Warn lines come on the same output, which the switch logs. A home with no sessions
+//! from the disk, the volume's disk reads meanwhile and seconds. It exits [`CUT_EXIT`] when a group was cut, which the
+//! switch answers by running it again, else 1 when a checkpoint failed; a failed read of a group is only a warn line. Warn lines come on the same output, which the switch logs. A home with no sessions
 //! prints zeros.
 //!
 //! In a back run (`CHARLIEBOT_SWITCH_BACK_RUN=1`, which `scripts/switch/back-run.sh` exports) it builds the missing
@@ -34,9 +34,12 @@ use charliebot_core::proc_identity::read_self_storage_reads;
 use charliebot_core::{logging, read_pace, read_tally};
 use charliebot_services::RuntimeHooks;
 use charliebot_store::Store;
+use serde_json::json;
 
 use super::common::exact;
 
+/// The exit code of a prewarm that left a group cut. `scripts/switch/parallel.sh` matches it.
+const CUT_EXIT: i32 = 3;
 /// The disk reads a second that the volume may reach while the prewarm runs, the old server's reads included.
 const READS_PER_S: u32 = 2_000;
 /// The end of each group, counted from the start of the first one.
@@ -69,8 +72,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .prewarm_fact_checkpoints(|| false)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   store.stop_checkpoint_writes();
-  let groups = if std::env::var_os("CHARLIEBOT_SWITCH_BACK_RUN").is_some_and(|value| value == "1") {
-    "read groups skipped in a back run".to_string()
+  let back_run = std::env::var_os("CHARLIEBOT_SWITCH_BACK_RUN").is_some_and(|value| value == "1");
+  let (groups, cut) = if back_run {
+    ("read groups skipped in a back run".to_string(), false)
   } else {
     read_groups(store, &registry, &open)?
   };
@@ -78,6 +82,10 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "built {} already built {} skipped {} failed {}; {groups}",
     counts.built, counts.already_built, counts.skipped, counts.failed
   );
+  if cut {
+    let error = json!({ "error": "a read group was cut at its time bound" });
+    return Err(CliExit::contract(error, CUT_EXIT));
+  }
   if counts.failed > 0 {
     return Err(CliExit::error(format!(
       "{} session(s) failed to prewarm; the warn lines above name each cause",
@@ -92,7 +100,7 @@ fn read_groups(
   store: Arc<Store>,
   registry: &Arc<RuntimeHooks>,
   open: &dyn Fn() -> Result<Arc<Store>, CliExit>,
-) -> Result<String, CliExit> {
+) -> Result<(String, bool), CliExit> {
   // The files the checkpoint builds read belong to no group.
   read_tally::take();
   let started = Instant::now();
@@ -108,16 +116,16 @@ fn read_groups(
     store
   };
   let list_registry = Arc::clone(registry);
-  let (list, _) =
+  let (list, list_cut) =
     read_group("first list", started + LIST_END, move || first_list(&list_store, &list_registry));
   // The list's store is gone by now, with what it holds, unless its group was cut: the server's recovery starts with an
   // empty one.
   let store = open()?;
   store.stop_checkpoint_writes();
-  let (recovery, _) = read_group("recovery", started + RECOVERY_END, move || {
+  let (recovery, recovery_cut) = read_group("recovery", started + RECOVERY_END, move || {
     charliebot_tasks::recovery::prewarm::read_recovery_files(&store)
   });
-  Ok(format!("{index}; {list}; {recovery}"))
+  Ok((format!("{index}; {list}; {recovery}"), index_cut || list_cut || recovery_cut))
 }
 
 fn first_list(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> anyhow::Result<()> {

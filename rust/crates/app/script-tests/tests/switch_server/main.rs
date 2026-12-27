@@ -5,6 +5,8 @@
 //! probe-turn tests, and `delegation` the delegation-check tests and the switch back they drive.
 
 mod actions;
+#[path = "../common/backup.rs"]
+mod backup;
 mod binaries;
 mod cleanup;
 mod cross_version;
@@ -1659,6 +1661,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/finish.sh",
     "switch/holder.sh",
     "switch/talk-open.sh",
+    "switch/backup-alive.sh",
     "switch/missing-settings.sh",
     "switch/skill-sync.sh",
     "switch/ready-check.sh",

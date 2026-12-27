@@ -28,8 +28,7 @@ pub(super) fn requested(query: &Query<'_>) -> Result<bool, Box<Response>> {
   match query.get(api::EVENTS_FROM_QUERY) {
     None => Ok(false),
     Some(api::EVENTS_FROM_USER) => Ok(true),
-    Some(other) => Err(extract::unprocessable(
-      "literal_error",
+    Some(other) => Err(extract::literal_error(
       vec![json!("query"), json!(api::EVENTS_FROM_QUERY)],
       format!("Input should be '{}', got '{other}'", api::EVENTS_FROM_USER),
     )),

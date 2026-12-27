@@ -263,11 +263,7 @@ async fn post_voice_startup(
     Err(response) => return *response,
   };
   if let Some(message) = record.check() {
-    return *extract::unprocessable(
-      "value_error",
-      vec![json!("body")],
-      format!("Value error, {message}"),
-    );
+    return *extract::invalid_value(vec![json!("body")], &message);
   }
   let run_id = record.run_id.clone();
   if !recordings::valid_run_id(&run_id) {

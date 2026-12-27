@@ -41,10 +41,31 @@ pub const EXTRA_FORBIDDEN: &str = "Extra inputs are not permitted";
 const MODEL_ATTRIBUTES: &str =
   "Input should be a valid dictionary or object to extract fields from";
 
-/// The 422 answer to one failed value: its `type`, `loc` and `msg`.
-pub fn unprocessable(kind: &str, loc: Vec<Value>, msg: String) -> Box<Response> {
+/// The 422 answer to one failed value: its `type`, `loc` and `msg`. It stays private, so each `type` is spelled in this
+/// module and a caller picks one of the functions below.
+fn unprocessable(kind: &str, loc: Vec<Value>, msg: String) -> Box<Response> {
   let body = json!({"detail": [{"type": kind, "loc": loc, "msg": msg}]});
   Box::new(responses::json(StatusCode::UNPROCESSABLE_ENTITY, &body))
+}
+
+/// The 422 answer to a required field that is absent at `loc`.
+pub fn missing_field(loc: Vec<Value>) -> Box<Response> {
+  unprocessable("missing", loc, FIELD_REQUIRED.to_string())
+}
+
+/// The 422 answer to a field at `loc` that the request model forbids.
+pub fn extra_forbidden(loc: Vec<Value>) -> Box<Response> {
+  unprocessable("extra_forbidden", loc, EXTRA_FORBIDDEN.to_string())
+}
+
+/// The 422 answer to a value that a route's own check refuses: the message is `Value error, <reason>`.
+pub fn invalid_value(loc: Vec<Value>, reason: &str) -> Box<Response> {
+  unprocessable("value_error", loc, format!("Value error, {reason}"))
+}
+
+/// The 422 answer to a text that is not one of the accepted choices.
+pub fn literal_error(loc: Vec<Value>, msg: String) -> Box<Response> {
+  unprocessable("literal_error", loc, msg)
 }
 
 /// The 400 answer to a multipart form the reader refuses, with the message as its `detail`.
@@ -101,7 +122,7 @@ impl<T: DeserializeOwned> ValidatedJson<T> {
   pub fn from_json(json: Option<Value>) -> Result<Self, Box<Response>> {
     match json {
       Some(value) => deserialize_body(value).map(ValidatedJson),
-      None => Err(unprocessable("missing", vec![json!("body")], FIELD_REQUIRED.to_string())),
+      None => Err(missing_field(vec![json!("body")])),
     }
   }
 }
@@ -151,10 +172,10 @@ fn from_serde(part: &str, error: serde_path_to_error::Error<serde_json::Error>) 
   let message = error.inner().to_string();
   if let Some(name) = quoted_after(&message, "missing field `") {
     loc.push(json!(name));
-    return unprocessable("missing", loc, FIELD_REQUIRED.to_string());
+    return missing_field(loc);
   }
   if quoted_after(&message, "unknown field `").is_some() {
-    return unprocessable("extra_forbidden", loc, EXTRA_FORBIDDEN.to_string());
+    return extra_forbidden(loc);
   }
   unprocessable("value_error", loc, message)
 }
@@ -198,7 +219,7 @@ fn query_loc(name: &str) -> Vec<Value> {
 
 /// The 422 answer to a required query parameter that is absent.
 pub fn missing_query(name: &str) -> Box<Response> {
-  unprocessable("missing", query_loc(name), FIELD_REQUIRED.to_string())
+  missing_field(query_loc(name))
 }
 
 /// A query integer, checked against `ge` and `le` when they are set.
@@ -265,9 +286,12 @@ pub fn query_choice(
   let Some(text) = params.get(name) else {
     return Ok(None);
   };
-  choices.iter().copied().find(|choice| *choice == text).map(Some).ok_or_else(|| {
-    unprocessable("literal_error", query_loc(name), format!("Input should be {}", one_of(choices)))
-  })
+  choices
+    .iter()
+    .copied()
+    .find(|choice| *choice == text)
+    .map(Some)
+    .ok_or_else(|| literal_error(query_loc(name), format!("Input should be {}", one_of(choices))))
 }
 
 /// The choices as Pydantic prints them: `'a'`, `'a' or 'b'`, `'a', 'b' or 'c'`.
@@ -313,7 +337,7 @@ impl Form {
 }
 
 fn missing_part(name: &str) -> Box<Response> {
-  unprocessable("missing", vec![json!("body"), json!(name)], FIELD_REQUIRED.to_string())
+  missing_field(vec![json!("body"), json!(name)])
 }
 
 /// Reads a multipart request in full. A malformed form answers 400, and a text part over 1 MiB answers 400 as

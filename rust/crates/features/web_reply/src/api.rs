@@ -12,9 +12,7 @@ use axum::extract::{Query, State};
 use axum::http::Request;
 use axum::response::Response;
 use charliebot_compat::choices;
-use charliebot_compat::extract::{
-  self, EXTRA_FORBIDDEN, FIELD_REQUIRED, QueryParam, ValidatedJson,
-};
+use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller;
@@ -371,16 +369,10 @@ impl ColdReadCheckBody {
       ),
     };
     if let Some(field) = forbidden.iter().copied().find(|field| body.carries(field)) {
-      let message = EXTRA_FORBIDDEN.to_string();
-      return Err(extract::unprocessable(
-        "extra_forbidden",
-        vec![json!("body"), json!(field)],
-        message,
-      ));
+      return Err(extract::extra_forbidden(vec![json!("body"), json!(field)]));
     }
     if let Some(field) = required.iter().copied().find(|field| !body.carries(field)) {
-      let message = FIELD_REQUIRED.to_string();
-      return Err(extract::unprocessable("missing", vec![json!("body"), json!(field)], message));
+      return Err(extract::missing_field(vec![json!("body"), json!(field)]));
     }
     Ok(body)
   }

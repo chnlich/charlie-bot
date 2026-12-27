@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { chooseTargets, uncoveredTests } from './build-targets.mjs';
 import { mergeJunitReports } from './merge-junit.mjs';
 import { runFilterset } from './run-filter.mjs';
 import {
@@ -330,4 +332,31 @@ test('a testcase that two shards both report fails the merge', () => {
 
 test('a file without a testsuites root fails the merge', () => {
   assert.throws(() => mergeJunitReports([{ source: 'shard-1', xml: '<html/>' }]), /shard-1: no <testsuites> root/);
+});
+
+test('an ignored test that the source scan cannot see is reported with its binary and file', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'build-targets-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = (name, content) => {
+    const file = path.join(root, name);
+    writeFileSync(file, content);
+    return file;
+  };
+  const metadata = { packages: [{ name: 'demo', targets: [
+    { kind: ['test'], name: 'written', src_path: source('written.rs', '#[ignore = "integration"]\nfn a() {}\n') },
+    { kind: ['test'], name: 'generated', src_path: source('generated.rs', 'slow_test!(b);\n') },
+  ] }] };
+  const suite = (name, testName) => ({
+    'binary-id': `demo::${name}`,
+    'binary-name': name,
+    'package-name': 'demo',
+    kind: 'test',
+    testcases: { [testName]: { 'filter-match': { status: 'matches' } } },
+  });
+  const list = { 'rust-suites': { written: suite('written', 'a'), generated: suite('generated', 'b') } };
+
+  const misses = uncoveredTests(chooseTargets(metadata), metadata, list);
+
+  assert.equal(misses.length, 1);
+  assert.match(misses[0], /^demo::generated b \(.*generated\.rs\)$/);
 });

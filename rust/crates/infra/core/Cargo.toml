@@ -46,6 +46,8 @@ test-hooks = []
 # Turns on this crate's test-support, which gates the HeldPort check in `test_support`.
 charliebot-core = { path = ".", features = ["test-support"] }
 charliebot-shell-harness.workspace = true
+# The integration build skips config-star tests. Keep the prost-reflect features their protox dev-dependency enables.
+prost-reflect = { workspace = true, features = ["miette", "text-format"] }
 tempfile.workspace = true
 
 [[bench]]

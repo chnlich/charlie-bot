@@ -397,6 +397,12 @@ jobs:
         working-directory: rust
         run: cargo nextest run --locked --profile ci
 
+      # The rust-integration shards run the ignored tests, and their build compiles only the targets that
+      # build-targets.mjs chooses. Every test binary is built here, so an ignored test the choice misses fails here.
+      - name: Integration build covers every ignored test
+        if: always()
+        run: node dev/integration-selection/build-targets.mjs check
+
       # Each test over 0.1 s in the parallel run runs alone. A first alone run over the test's limit triggers two more
       # runs. The shortest alone time decides, and a failure names the test and all of its alone times. The limit is
       # 0.15 s. On a pull request, a test the diff from the base commit touches is judged at 0.1 s instead.

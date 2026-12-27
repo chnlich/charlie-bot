@@ -13,18 +13,18 @@
 // through JSDOM_HOME (default /tmp/node_modules) with a loud preflight failure.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const https = require('node:https');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const {
-  fetchUrl,
-  HLJS_URL,
+  readHljs,
   largestAssistantDraft,
   worstPageCorpus,
   assistantTexts,
 } = require('./stream_collector_common');
 const { buildStreamHarness } = require('./stream_render_harness');
-const { MARKED_URL } = require('./marked_renderer_harness');
+const { readMarked } = require('./marked_renderer_harness');
 const { scriptParts } = require('./lib/static_sources');
 
 const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
@@ -46,6 +46,52 @@ const AUTO_URL = autoRenderScript[1];
 const KATEX_LABEL = /katex@([^/]+)\//.exec(KATEX_URL)[1];
 const PAGE_MESSAGES = 40;
 
+// A CDN request fails now and then for reasons outside the repo: a dropped TLS
+// handshake, a 5xx from an edge node. One failure fails the whole test process.
+// A network error or a 5xx status therefore gets two more attempts;
+// any other status is final, and so is the last failed attempt.
+const FETCH_ATTEMPTS = 3;
+const FETCH_RETRY_DELAY_MS = 500;
+
+// One GET: resolves { status, body } for any response, rejects on a network
+// error. A connection cut mid-body emits 'error' on res only when a listener
+// exists; without one 'end' never fires and the promise never settles.
+function getOnce(url) {
+  return new Promise((resolve, reject) => {
+    https.get(url, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+      res.on('error', reject);
+    }).on('error', reject);
+  });
+}
+
+// The body of the 200 response from url. Throws one error that names the url
+// and every failed attempt: there is no offline fallback, so an unreachable
+// CDN fails the test loudly. A non-200 body is never returned.
+async function fetchUrl(url) {
+  const failures = [];
+  for (let attempt = 1; ; attempt++) {
+    let failure;
+    let retryable;
+    try {
+      const { status, body } = await getOnce(url);
+      if (status === 200) return body;
+      failure = `HTTP ${status}`;
+      retryable = status >= 500;
+    } catch (err) {
+      failure = err.message;
+      retryable = true;
+    }
+    failures.push(`attempt ${attempt}: ${failure}`);
+    if (!retryable || attempt === FETCH_ATTEMPTS) break;
+    await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS));
+  }
+  throw new Error(`could not fetch ${url}: ${failures.join('; ')}`);
+}
+
 let JSDOM;
 try {
   JSDOM = require(path.join(process.env.JSDOM_HOME || '/tmp/node_modules', 'jsdom')).JSDOM;
@@ -55,9 +101,9 @@ try {
 }
 
 (async () => {
-  const [markedSrc, hljsSrc, katexSrc, autoSrc] = await Promise.all([
-    fetchUrl(MARKED_URL),
-    fetchUrl(HLJS_URL),
+  const markedSrc = readMarked(path.join(CHECKOUT, 'web'));
+  const hljsSrc = readHljs(path.join(CHECKOUT, 'web'));
+  const [katexSrc, autoSrc] = await Promise.all([
     fetchUrl(KATEX_URL),
     fetchUrl(AUTO_URL),
   ]);

@@ -15,12 +15,12 @@ const http = require('node:http');
 const path = require('node:path');
 
 const {readPackageStatic} = require('./lib/static_sources');
-const {MARKED_URL, fetchUrl} = require('./marked_renderer_harness');
+const {readMarked} = require('./marked_renderer_harness');
 
 const WEB_DIR = path.join(__dirname, '..');
 const INDEX_HTML = fs.readFileSync(path.join(WEB_DIR, 'templates', 'index.html'), 'utf8');
-// The page loads marked from MARKED_URL, the build the renderer's Goal and prompt prose both need. The fixture serves
-// that same build from MARKED_PATH.
+// The renderer's Goal and prompt prose both need the marked build the page serves. The fixture serves it from
+// MARKED_PATH.
 const MARKED_PATH = '/vendor/marked.min.js';
 const MATH_SCANNER_PATH = '/static/js/math-scanner.js';
 const CJK_EMPHASIS_PATH = '/static/js/cjk-emphasis.js';
@@ -207,20 +207,13 @@ function reply(res, status, contentType, body) {
   res.end(body);
 }
 
-// The marked build the page loads, fetched once per test process from MARKED_URL.
-let markedSource = null;
-async function loadMarkedSource() {
-  if (!markedSource) markedSource = await fetchUrl(MARKED_URL);
-  return markedSource;
-}
-
 // Serves the session page at /, GET /api/ext-usage answered with `usage`, the session's task list and detail (the bound
 // mode serves one prompt task for SESSION_ID, the unbound mode none), and the files the page links under web/static and
 // web/features. `served.cronModule` counts the cron module's fetches and `served.extUsage` the usage reads, so a caller
 // waits for the modules to load before it measures.
 async function startFixtureServer({usage = {providers: {}}, bound = false, ssr = null, holdExtUsage = false} = {}) {
   const page = sessionPageHtml({ssr, holdExtUsage});
-  const marked = await loadMarkedSource();
+  const marked = readMarked();
   const cronTasks = bound ? [BOUND_TASK] : [];
   const served = {cronModule: 0, extUsage: 0};
   let releaseExtUsageGate;

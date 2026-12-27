@@ -13,6 +13,19 @@ const INDEX_HTML = path.join(WEB_ROOT, 'templates', 'index.html');
 // The page's scripts stand in the tail partial index.html names, so the harness reads both files in page order.
 const CHAT_SCRIPTS = path.join(WEB_ROOT, 'templates', 'partials', 'chat_scripts.html');
 
+// The source of the vendored `name` script that index.html loads, read from webRoot's static/vendor. index.html owns the
+// version in the file name, so an update of the vendored file needs no change here.
+function readVendorScript(name, webRoot = WEB_ROOT) {
+  const html = fs.readFileSync(path.join(webRoot, 'templates', 'index.html'), 'utf8');
+  const tags = new RegExp(`src="/static/vendor/(${name}-[\\d.]+\\.min\\.js)"`, 'g');
+  const files = [...html.matchAll(tags)].map((m) => m[1]);
+  if (files.length !== 1) {
+    throw new Error(`index.html must load exactly one /static/vendor/${name}-<version>.min.js, found ${files.length}: `
+        + `${files.join(', ') || 'none'}`);
+  }
+  return fs.readFileSync(path.join(webRoot, 'static', 'vendor', files[0]), 'utf8');
+}
+
 // Server-artifact mode: CHARLIEBOT_INLINE_JS_TABLE names the JSON object that `inline-js-table` (charliebot-server)
 // prints, the minified text the server serves for each inline module body. A module the object names reads as that
 // text, so a suite checks what the page carries. Any other file reads from its source, and a named file that is
@@ -180,6 +193,7 @@ function runIconModule(context) {
 
 module.exports = {
   readStatic,
+  readVendorScript,
   readPackageStatic,
   readVoiceInputStatic,
   ARTIFACT_COMMENTS_PARTS,

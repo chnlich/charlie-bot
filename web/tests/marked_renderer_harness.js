@@ -1,83 +1,27 @@
 // ---------------------------------------------------------------------------
 // Marked harness shared by the chat markdown vm tests and the stream
-// collectors. It loads the page's real marked build and renderer and owns the
-// CDN URL both fetch, plus the retrying fetch they share — import them instead
-// of restating them.
+// collectors. It loads the page's vendored marked build and renderer — import
+// them instead of restating them.
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
-const https = require('node:https');
 
-const { runIconModule, FOR_YOU_RULE, loadScripts } = require('./lib/static_sources');
+const { runIconModule, FOR_YOU_RULE, loadScripts, readVendorScript } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
 
-// Fetch the exact marked build the browser serves (web/templates/index.html).
-// No version is pinned, so resolving the range at fetch time and caching it keeps the
-// tests stable while tracking whatever marked ships.
-const MARKED_URL = 'https://cdn.jsdelivr.net/npm/marked/marked.min.js';
-
-// A CDN request fails now and then for reasons outside the repo: a dropped TLS
-// handshake, a 5xx from an edge node. One failure fails the whole test process.
-// A network error or a 5xx status therefore gets two more attempts;
-// any other status is final, and so is the last failed attempt.
-const FETCH_ATTEMPTS = 3;
-const FETCH_RETRY_DELAY_MS = 500;
-
-// One GET: resolves { status, body } for any response, rejects on a network
-// error. A connection cut mid-body emits 'error' on res only when a listener
-// exists; without one 'end' never fires and the promise never settles.
-function getOnce(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, body }));
-      res.on('error', reject);
-    }).on('error', reject);
-  });
-}
-
-// The body of the 200 response from url. Throws one error that names the url
-// and every failed attempt: there is no offline fallback, so an unreachable
-// CDN fails the test loudly. A non-200 body is never returned.
-async function fetchUrl(url) {
-  const failures = [];
-  for (let attempt = 1; ; attempt++) {
-    let failure;
-    let retryable;
-    try {
-      const { status, body } = await getOnce(url);
-      if (status === 200) return body;
-      failure = `HTTP ${status}`;
-      retryable = status >= 500;
-    } catch (err) {
-      failure = err.message;
-      retryable = true;
-    }
-    failures.push(`attempt ${attempt}: ${failure}`);
-    if (!retryable || attempt === FETCH_ATTEMPTS) break;
-    await new Promise((resolve) => setTimeout(resolve, FETCH_RETRY_DELAY_MS));
-  }
-  throw new Error(`could not fetch ${url}: ${failures.join('; ')}`);
-}
-
-// The promise is cached, a rejection included: an outage costs one
-// three-attempt cycle per process, not one per test in the file.
-let markedSrcPromise = null;
-function loadMarkedSrc() {
-  if (!markedSrcPromise) markedSrcPromise = fetchUrl(MARKED_URL);
-  return markedSrcPromise;
+// The marked build the page serves. A collector passes its CHECKOUT's web/ directory.
+function readMarked(webRoot) {
+  return readVendorScript('marked', webRoot);
 }
 
 // Load the REAL markdown-renderer.js against the REAL marked in a shared vm
-// context, mirroring the browser page order. marked.min.js defines the global
+// context, mirroring the browser page order. the marked build defines the global
 // marked first, then markdown-renderer.js registers its renderer + tokenizer
 // via marked.use. The renderer-context base stubs the non-marked globals
 // (console, hljs, document): markdown-renderer.js touches hljs and document,
 // and the marked build logs its error paths through console. A caller-passed
 // hljs replaces the stub so tests can count or shape highlight calls.
 async function loadRendererContext(hljs) {
-  const markedSrc = await loadMarkedSrc();
+  const markedSrc = readMarked();
   const context = buildRendererContext();
   if (hljs) context.hljs = hljs;
   vm.createContext(context);
@@ -97,7 +41,7 @@ async function loadRenderer(hljs) {
 // The same marked build with no repo renderer loaded, so its tokenizer is
 // pristine stock: the control for tokenizer comparisons against loadRenderer().
 async function loadStockMarked() {
-  const markedSrc = await loadMarkedSrc();
+  const markedSrc = readMarked();
   const context = { console };
   vm.createContext(context);
   vm.runInContext(markedSrc, context, { filename: 'marked.min.js' });
@@ -122,7 +66,7 @@ function paint(context, draft) {
 // Chat.activeTurnEngineFor's answer to drive the follow decision.
 async function loadStreamPaintContext(opts) {
   const o = opts || {};
-  const markedSrc = await loadMarkedSrc();
+  const markedSrc = readMarked();
   const context = buildRendererContext();
   if (o.document) context.document = o.document;
   vm.createContext(context);
@@ -136,8 +80,7 @@ async function loadStreamPaintContext(opts) {
 }
 
 module.exports = {
-  MARKED_URL,
-  fetchUrl,
+  readMarked,
   loadRenderer,
   loadRendererContext,
   loadStockMarked,

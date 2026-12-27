@@ -2,17 +2,16 @@
 // Highlight replay collector — stream-draft paint work with the page's real
 // highlight.js build. The replay collector stubs hljs, so the standing replay
 // metric never sees highlightAuto's cost. This one loads the highlight.js build
-// index.html pins (11.9.0 common, cdnjs) into the same harness. It replays the
+// index.html names (11.9.0 common, vendored) into the same harness. It replays the
 // largest on-disk assistant draft that contains a bare code fence, the corpus
 // shape whose paint cost highlightAuto dominates. CHECKOUT picks the code under
 // test; live state read-only.
 const crypto = require('node:crypto');
 
-const { buildStreamHarness } = require('./stream_render_harness');
-const { MARKED_URL } = require('./marked_renderer_harness');
+const { buildStreamHarness, CHECKOUT_WEB } = require('./stream_render_harness');
+const { readMarked } = require('./marked_renderer_harness');
 const {
-  fetchUrl,
-  HLJS_URL,
+  readHljs,
   largestAssistantDraft,
   timedReplays,
   finalFrameParity,
@@ -29,7 +28,8 @@ const BARE_FENCE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/m;
   const text = largestAssistantDraft((t) => BARE_FENCE_RE.test(t));
   if (!text) throw new Error('no on-disk assistant draft with a bare code fence');
   const digest = crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
-  const [markedSrc, hljsSrc] = await Promise.all([fetchUrl(MARKED_URL), fetchUrl(HLJS_URL)]);
+  const markedSrc = readMarked(CHECKOUT_WEB);
+  const hljsSrc = readHljs(CHECKOUT_WEB);
   const harnessOptions = { hljsSource: hljsSrc };
   const languages = (() => {
     const probe = buildStreamHarness(markedSrc, harnessOptions);

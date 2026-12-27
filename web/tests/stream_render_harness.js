@@ -36,6 +36,7 @@ const CUTTING_MARKED_SRC =
 // the default is this harness's own repo root so behavior tests exercise their
 // own checkout.
 const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
+const CHECKOUT_WEB = path.join(CHECKOUT, 'web');
 const read = (name) => fs.readFileSync(path.join(CHECKOUT, 'web/static/js', name), 'utf8');
 
 function buildStreamHarness(markedSource, options = {}) {
@@ -153,4 +154,4 @@ function buildStreamHarness(markedSource, options = {}) {
   return { context, showStreaming, advance, flushIdle, stats: () => ({ paintMs, timerCount: timers.size, frames }) };
 }
 
-module.exports = { buildStreamHarness, FAKE_MARKED_SRC, CUTTING_MARKED_SRC };
+module.exports = { buildStreamHarness, CHECKOUT_WEB, FAKE_MARKED_SRC, CUTTING_MARKED_SRC };

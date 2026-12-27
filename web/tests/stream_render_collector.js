@@ -7,19 +7,19 @@
 const crypto = require('node:crypto');
 
 const {
-  fetchUrl,
   largestAssistantDraft,
   timedReplays,
   finalFrameParity,
   REPLAY_DELTA_BYTES,
   REPLAY_TICK_MS,
 } = require('./stream_collector_common');
-const { MARKED_URL } = require('./marked_renderer_harness');
+const { readMarked } = require('./marked_renderer_harness');
+const { CHECKOUT_WEB } = require('./stream_render_harness');
 
 (async () => {
   const text = largestAssistantDraft(() => true);
   const digest = crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
-  const markedSrc = await fetchUrl(MARKED_URL);
+  const markedSrc = readMarked(CHECKOUT_WEB);
 
   const { times, renders, finalHtml } = timedReplays(markedSrc, text);
   console.log(

@@ -18,9 +18,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { fetchUrl, HLJS_URL, worstPageCorpus, assistantTexts } = require('./stream_collector_common');
+const { readHljs, worstPageCorpus, assistantTexts } = require('./stream_collector_common');
 const { buildRendererContext } = require('./renderer_vm_context');
-const { MARKED_URL } = require('./marked_renderer_harness');
+const { readMarked } = require('./marked_renderer_harness');
 const { scriptParts } = require('./lib/static_sources');
 
 const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
@@ -44,7 +44,7 @@ async function loadContext(hljsSource) {
   const context = buildRendererContext({ withTimers: true });
   vm.createContext(context);
   vm.runInContext(hljsSource, context, { filename: 'highlight.min.js' });
-  vm.runInContext(await fetchUrl(MARKED_URL), context, { filename: 'marked.min.js' });
+  vm.runInContext(readMarked(path.join(CHECKOUT, 'web')), context, { filename: 'marked.min.js' });
   // The checkout's page load order: math-scanner.js defines the mathSpan
   // global the renderer's math tokenizer reads.
   vm.runInContext(readJs('math-scanner.js'), context, { filename: 'math-scanner.js' });
@@ -58,7 +58,7 @@ async function loadContext(hljsSource) {
   const { file, fileSize, page } = worstPageCorpus(pageBodyTexts, PAGE_MESSAGES);
   const pageBytes = page.reduce((sum, t) => sum + t.length, 0);
   const digest = crypto.createHash('sha1').update(page.join('\u0000')).digest('hex').slice(0, 12);
-  const hljsSource = await fetchUrl(HLJS_URL);
+  const hljsSource = readHljs(path.join(CHECKOUT, 'web'));
   const languages = await (async () => {
     const probe = await loadContext(hljsSource);
     return probe.hljs.listLanguages().length;

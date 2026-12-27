@@ -7,12 +7,11 @@
 const crypto = require('node:crypto');
 
 const {
-  fetchUrl,
   largestAssistantDraft,
   REPLAY_DELTA_BYTES,
 } = require('./stream_collector_common');
-const { MARKED_URL } = require('./marked_renderer_harness');
-const { buildStreamHarness } = require('./stream_render_harness');
+const { readMarked } = require('./marked_renderer_harness');
+const { buildStreamHarness, CHECKOUT_WEB } = require('./stream_render_harness');
 
 const ROUNDS = 7;
 const SWITCH_GAP_MS = 250; // past the 200 ms coalesce window: the synchronous-paint branch
@@ -21,7 +20,7 @@ const SWITCH_GAP_MS = 250; // past the 200 ms coalesce window: the synchronous-p
   const text = largestAssistantDraft(() => true);
   if (!text) throw new Error('no on-disk assistant draft');
   const digest = crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
-  const markedSrc = await fetchUrl(MARKED_URL);
+  const markedSrc = readMarked(CHECKOUT_WEB);
   const h = buildStreamHarness(markedSrc);
   h.flushIdle();
   h.showStreaming({ content: text }); // the streamed turn's standing paint; not timed

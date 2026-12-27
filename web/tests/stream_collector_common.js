@@ -1,6 +1,6 @@
 'use strict';
-// Shared plumbing for the stream-render collectors: the CDN fetch, the
-// live-corpus scan, and the streamed-draft replay scaffolding the replay and
+// Shared plumbing for the stream-render collectors: the page's highlight.js
+// build, the live-corpus scan, and the streamed-draft replay scaffolding the replay and
 // highlight replay metrics share. One cadence, one replay loop, one timed fleet
 // and one parity check keep their numbers comparable. Read-only over
 // ~/.charliebot/sessions; the collectors keep their own metric definitions
@@ -9,13 +9,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { MAX_STRING_LENGTH } = require('node:buffer').constants;
 
-const { fetchUrl } = require('./marked_renderer_harness');
+const { readVendorScript } = require('./lib/static_sources');
 const { buildStreamHarness } = require('./stream_render_harness');
 
-// The highlight.js build the chat page serves (web/templates/index.html). The
-// collectors' numbers stay comparable only while they highlight through the
-// browser's build, so bump it with the template.
-const HLJS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js';
+// The highlight.js build the chat page serves. A collector passes its CHECKOUT's web/ directory.
+function readHljs(webRoot) {
+  return readVendorScript('highlight', webRoot);
+}
 
 // The live-corpus root liveChatFiles walks. Exported so a bridge-registered
 // suite can skip hosts that carry no live corpus (CI, fresh checkouts); the
@@ -206,10 +206,9 @@ function finalFrameParity(markedSrc, text, finalHtml, { harnessOptions } = {}) {
 }
 
 module.exports = {
-  HLJS_URL,
+  readHljs,
   LIVE_CHAT_ROOT,
   liveChatFiles,
-  fetchUrl,
   largestAssistantDraft,
   assistantTexts,
   worstPageCorpus,

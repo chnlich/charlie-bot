@@ -3,6 +3,10 @@
 // selection inside one message, and the load of the pane (side-question.js) at the first use.
 // ---------------------------------------------------------------------------
 (function() {
+  // The welcome view has no view row. Selecting a session from it loads a new page, so nothing needs hooking here.
+  const viewRow = document.getElementById('chat-view-toggle');
+  if (!viewRow) return;
+
   const ICON = cbIcon('side-question', 14);
   const MESSAGE = '#messages .prose-msg';
 
@@ -84,7 +88,7 @@
   document.addEventListener('scroll', () => selectionButton.classList.add('hidden'), true);
   document.addEventListener('charliebot:active-session-changed', sync);
 
-  document.getElementById('chat-view-toggle').appendChild(rowButton);
+  viewRow.appendChild(rowButton);
   document.body.appendChild(selectionButton);
   globalThis.syncAskAside = sync;
   sync();

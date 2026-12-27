@@ -22,7 +22,7 @@ const ANSWERS = {
 
 const script = (name, source) => `<script>/* ${name} */\n${source}\n</script>`;
 
-function pageHtml() {
+function pageHtml({viewRow}) {
   const stubs = `
     let SESSION_ID = 'synthetic';
     globalThis.ACTIVE_BACKEND_ID = 'forkable';
@@ -37,13 +37,16 @@ function pageHtml() {
     const saveDraft = () => {};
     loadPageStyles = () => Promise.resolve();
     loadPageScripts = () => Promise.resolve();`;
+  const errors = `globalThis.pageErrors = []; addEventListener('error', (event) => pageErrors.push(event.message));`;
+  const row = '<div id="chat-view-toggle"><button data-chat-view-option="status">Status</button></div>';
   return '<!doctype html><meta charset="utf-8"><style>body{margin:0;display:flex;height:100vh}'
     + 'main{flex:1;min-width:0}.hidden{display:none}#resize-handle,#sidebar{width:0}</style>'
     + '<style>' + readPackageStatic('features', 'side_question', 'side-question.css') + '</style>'
     + '<div id="sidebar" style="width:0px"></div><div id="resize-handle"></div>'
-    + '<main><div id="chat-view-toggle"><button data-chat-view-option="status">Status</button></div>'
+    + '<main>' + (viewRow ? row : '')
     + '<div id="messages"><div class="prose-msg"><p>The cache expires after one hour.</p></div></div>'
     + '<textarea id="msg-input"></textarea></main>'
+    + script('errors', errors)
     + script('artifact-link', readStatic('artifact-link.js'))
     + script('utils', readStatic('utils.js'))
     + script('stubs', stubs)
@@ -85,7 +88,7 @@ before(async () => {
       return;
     }
     res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-    res.end(pageHtml());
+    res.end(pageHtml({viewRow: req.url !== '/welcome'}));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 });
@@ -99,7 +102,7 @@ after(async () => {
   if (profileDir !== null) fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
-async function withPage(size, run) {
+async function withPage(size, run, path = '/') {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -108,7 +111,7 @@ async function withPage(size, run) {
     await page.send('Page.enable');
     await page.send('Runtime.enable');
     await page.send('Emulation.setDeviceMetricsOverride', {...size, deviceScaleFactor: 1, mobile: false});
-    await page.send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}/`});
+    await page.send('Page.navigate', {url: `http://127.0.0.1:${server.address().port}${path}`});
     await until(() => page.evaluate('typeof globalThis.showSidePane === "function"'), 'the page scripts', WAIT_MS);
     await run(page);
   } finally {
@@ -123,6 +126,14 @@ async function ask(page, question) {
     input.value = ${JSON.stringify(question)}; ${PANE}.querySelector('form').requestSubmit(); })()`);
   await until(() => page.evaluate(`${PANE}.querySelector('.sq-working') === null`), 'the answer', WAIT_MS);
 }
+
+test('a page without the view row loads with no error and no Ask aside button', async () => {
+  await withPage({width: 1920, height: 955}, async (page) => {
+    await saveProofScreenshot(page);
+    assert.deepEqual(await page.evaluate('pageErrors'), []);
+    assert.equal(await page.evaluate(`document.getElementById('ask-aside')`), null);
+  }, '/welcome');
+});
 
 test('both Ask aside buttons follow the current member of a mixed pool', async () => {
   await withPage({width: 1920, height: 955}, async (page) => {

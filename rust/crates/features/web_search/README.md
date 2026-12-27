@@ -19,11 +19,10 @@ The answer is the candidate's text, and the sources are `groundingMetadata.groun
 Each chunk URI is a Google redirect. One GET that does not follow redirects reads its `Location`, and all of them run
 in parallel.
 
-The tool result is the answer, one `Search queries:` line, then `Sources:` with one `[n] <title> — <url>` line per
-source. A URL that does not resolve keeps its redirect URL on the line with the failure text. An unset
-`backends.calls.web_search` key, a credential the profile lacks, a non-200 answer, and an answer without a candidate
-are each a tool error (`isError: true`) whose text names the key, the credential or the status code and the start of
-the upstream body.
+The tool result is the answer, then `Sources:` with one `[n] <title> — <url>` line per source. A URL that does not resolve keeps its redirect URL on the line with the failure text. An unset
+`backends.calls.web_search` key, a credential the profile lacks, a non-200 answer, and an answer without a candidate are
+each a tool error (`isError: true`) whose text names the key, the credential or the status code and the start of the
+upstream body.
 
 ## The MCP surface
 

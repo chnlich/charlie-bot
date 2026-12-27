@@ -92,7 +92,6 @@ async fn generate(
   let answer = json!({"candidates": [{
     "content": {"parts": [{"text": "Pixi v0.83.0 is the latest release."}]},
     "groundingMetadata": {
-      "webSearchQueries": ["prefix-dev pixi release"],
       "groundingChunks": [
         {"web": {"uri": format!("{}/redirect/ok", fake.base), "title": "prefix.dev"}},
         {"web": {"uri": format!("{}/redirect/no-location", fake.base), "title": "github.com"}},
@@ -230,7 +229,7 @@ async fn tools_list_names_the_web_search_tool() {
 }
 
 #[tokio::test]
-async fn tools_call_answers_with_the_answer_the_queries_and_the_real_source_urls() {
+async fn tools_call_answers_with_the_answer_and_the_real_source_urls() {
   let (_home, credentials) = credentials(CREDENTIALS);
   let fake = start_fake_google().await;
   let (status, body) = rpc(
@@ -243,7 +242,7 @@ async fn tools_call_answers_with_the_answer_the_queries_and_the_real_source_urls
   assert_eq!(body["result"]["isError"], false);
   let text = body["result"]["content"][0]["text"].as_str().expect("the result carries text");
   let expected = format!(
-    "Pixi v0.83.0 is the latest release.\nSearch queries: prefix-dev pixi release\nSources:\n\
+    "Pixi v0.83.0 is the latest release.\nSources:\n\
      [1] prefix.dev — https://pixi.prefix.dev/latest/install/\n\
      [2] github.com — {}/redirect/no-location (redirect resolution failed: HTTP 200 without a Location header)",
     fake.base

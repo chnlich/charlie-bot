@@ -288,6 +288,7 @@ mod tests {
   use charliebot_services::RuntimeHooks;
   use charliebot_store::{Store, encode_line, layout};
   use serde_json::json;
+  use uuid::Uuid;
 
   use super::*;
   use crate::generate::generate;
@@ -362,8 +363,7 @@ mod tests {
     assert_eq!(row["type"], WEB_REPLY);
     assert_eq!(row["timestamp"], STAMP);
     assert_eq!(row[WEB_REPLY].as_object().unwrap().keys().collect::<Vec<_>>(), ["chars"]);
-    uuid::Uuid::parse_str(row["id"].as_str().unwrap())
-      .expect("the id is a UUID, as the store stamps it");
+    Uuid::parse_str(row["id"].as_str().unwrap()).expect("the id is a UUID, as the store stamps it");
     let content = row["content"].as_str().unwrap();
     assert_eq!(row[WEB_REPLY]["chars"], visible_reply_chars(content).unwrap());
   }

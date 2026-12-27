@@ -8,8 +8,9 @@ An item is an open decision (`div.fork` without `p.resolved` or class `resolved`
 The sources are the choice rows and the earlier answers; an earlier answer is an answer the user gave, never one a parent node gave.
 A choice row is every active or covered row that `charliebot taste query` prints; a covered row binds like an active one.
 Read every choice row of each domain that may hold the item's mechanism in full; a row counts as read once its whole
-line has reached you (`charliebot taste query` prints a whole domain, a long output as preview plus saved file). A
-keyword search finds only the rows that share its words.
+line has reached you (`charliebot taste query` prints a whole domain, a long output as preview plus saved file; for
+several domains, send one `charliebot taste query --domain <domain>` call per domain together, each printing to its own
+output with no redirect). A keyword search finds only the rows that share its words.
 A row matches an item when the row's situation contains the step that the item decides.
 A row bears on an item when the row decided another part of the same mechanism at the same point of the flow, as its situation, options and reason show together, in words of its own.
 An earlier answer matches an item when it answers the same step.

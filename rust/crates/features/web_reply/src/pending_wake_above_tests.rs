@@ -7,7 +7,7 @@ use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{self, IDLE_CHECK_FILE, PendingTrigger, TriggerStatus};
 use charliebot_store::{RunOutcome, RunOutcomeKind};
 use charliebot_triggers::triggers::TriggerManager;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::tests::{
   add_watched_trigger, block_record, running_run, turn, update_metadata, user_turn,
@@ -205,7 +205,7 @@ fn start_turn(home: &Home, id: &str, run: &str, inputs: &[&str]) {
   home.launch_run(id, run, inputs, &UtcDateTime::now().to_str());
 }
 
-async fn record(home: &Home, id: &str, event: serde_json::Value) {
+async fn record(home: &Home, id: &str, event: Value) {
   home.features.store.persist_and_broadcast(id, event).await.unwrap();
 }
 

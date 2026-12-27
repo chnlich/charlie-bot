@@ -4,10 +4,9 @@
 use crate::session_line::LinkForm;
 use crate::thread_contract::{OriginShape, listener_place};
 use crate::thread_entry::{IdOrdering, ThreadPlatform};
-use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{MENTION_ID, SENDER_USER_ID};
 
-use crate::platforms::discord::config::{self, DiscordConfig};
+use crate::platforms::discord::config;
 use crate::platforms::discord::metadata::DISCORD_ORIGIN;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 
@@ -51,32 +50,24 @@ pub const DISCORD: ThreadPlatform = ThreadPlatform {
   listener: listener_place::<DiscordShape>(),
 };
 
-/// The operator mention the contract states: the `<@id>` form of the first key of `discord.allowed_users`, or None
-/// when the map names no operator.
-pub fn operator_mention(cfg: &CharlieBotConfig) -> Option<String> {
-  let section = cfg.section_value(config::NAME)?;
-  let config = section.downcast_ref::<DiscordConfig>().expect("discord is parsed as DiscordConfig");
-  config.allowed_users.keys().next().map(|user_id| discord_mention(user_id))
-}
-
 /// The Discord part of the contract (`thread_contract_part`). It names no thread: the read command reaches it.
-pub fn thread_contract_part(mention: Option<&str>) -> String {
-  contract_part(String::new(), mention)
+pub fn thread_contract_part() -> String {
+  contract_part(String::new())
 }
 
 /// The contract for a session that listens to more than one place, which `places` lists.
-pub fn several_contract_part(places: &str, mention: Option<&str>) -> String {
-  contract_part(format!("{places}\n"), mention)
+pub fn several_contract_part(places: &str) -> String {
+  contract_part(format!("{places}\n"))
 }
 
 /// The Discord contract for a session that listens to the channel `channel_id` as a whole.
-pub fn channel_contract_part(channel_id: &str, mention: Option<&str>) -> String {
-  contract_part(format!("本频道：channel `{channel_id}`。\n"), mention)
+pub fn channel_contract_part(channel_id: &str) -> String {
+  contract_part(format!("本频道：channel `{channel_id}`。\n"))
 }
 
-fn contract_part(place_lines: String, mention: Option<&str>) -> String {
-  let mention_line =
-    mention.map_or(String::new(), |mention| format!("操作者的提及形式是 `{mention}`。\n"));
+fn contract_part(place_lines: String) -> String {
+  // The contract asks for names, not `<@id>`: thread posts carry `allowed_mentions: {"parse": []}`, so an @ there
+  // notifies nobody, and a direct message notifies the operator by itself.
   format!(
     "{}\n\
      {place_lines}\
@@ -84,7 +75,7 @@ fn contract_part(place_lines: String, mention: Option<&str>) -> String {
      回复在监听多个地点或整个频道时带 `--thread <MESSAGE_ID>`（MESSAGE_ID 是线程 id 或要回复的根消息），只监听一个线程时不带；读命令同样接受 `--thread`。\n\
      回复返回 412（`stale_thread`）时，`{READ_COMMAND}` 把 412 列出的消息标为已读，之后回复放行。\n\
      读回里 `summon: true` 的消息是本轮的召唤；是否回复见 `thread_reply_format.md` 的 Summons and replies 一节。\n\
-     {mention_line}\
+     回复里按名字称呼人，不写 `<@id>`。\n\
      跟帖唤醒（`{FOLLOW_TRIGGER_PREFIX}`）：这批新消息已作为本轮的输入送达；线程里的其余消息用 `{READ_COMMAND}` 读。",
     DISCORD.platform_line()
   )
@@ -97,14 +88,16 @@ fn discord_mention(user_id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::channel_contract_part;
+  use super::{channel_contract_part, several_contract_part, thread_contract_part};
 
   #[test]
-  fn a_whole_channel_contract_names_the_channel_and_reply_target() {
-    let part = channel_contract_part("900000000000000020", Some("<@700000000000000001>"));
-    assert!(part.contains("channel `900000000000000020`"), "{part}");
-    assert!(part.contains("--thread <MESSAGE_ID>"), "{part}");
-    assert!(part.contains("操作者的提及形式是 `<@700000000000000001>`"), "{part}");
-    assert!(!channel_contract_part("900000000000000020", None).contains("提及形式"));
+  fn every_contract_form_asks_for_names_in_place_of_mentions() {
+    let channel = channel_contract_part("900000000000000020");
+    assert!(channel.contains("channel `900000000000000020`"), "{channel}");
+    assert!(channel.contains("--thread <MESSAGE_ID>"), "{channel}");
+    for part in [thread_contract_part(), several_contract_part("synthetic places"), channel] {
+      assert!(part.contains("回复里按名字称呼人，不写 `<@id>`。"), "{part}");
+      assert!(!part.contains("操作者的提及形式"), "{part}");
+    }
   }
 }

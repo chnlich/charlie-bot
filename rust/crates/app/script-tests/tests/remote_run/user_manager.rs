@@ -29,7 +29,7 @@ fn fixture(sandbox: &Sandbox, namespaced: &str) -> (PathBuf, Env) {
   (project, env)
 }
 
-fn used_host(run: &harness::Run, host: &str) {
+fn used_host(run: &Run, host: &str) {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains(&format!("using build host {host}")), "{}", run.describe());
 }

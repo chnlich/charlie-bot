@@ -1,7 +1,7 @@
 //! The sweep's time shares and the closed-roots cut, checked with the shell functions that decide them. Each test gives
 //! the clock as a number, so nothing waits: the shares are arithmetic over the start, the read's end and the budget end.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -35,7 +35,7 @@ fn stub_charliebot_at_the_limit(dir: &Path) -> PathBuf {
   fs::create_dir(&stub_dir).expect("the stub directory");
   let stub = stub_dir.join("charliebot");
   fs::write(&stub, "#!/bin/sh\nexit 124\n").expect("the stub");
-  fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+  fs::set_permissions(&stub, Permissions::from_mode(0o755)).expect("the stub is executable");
   stub_dir
 }
 

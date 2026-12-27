@@ -1,8 +1,18 @@
 //! Fixtures shared by the session route tests: a feature context over a temporary home.
 
+use charliebot_compat::responses::Failure;
+use charliebot_core::run_token::RunTokenClaims;
+use charliebot_services::HookError;
+use charliebot_services::backend::ReviewImageReads;
+use charliebot_services::hooks::PlanAnswer;
+use charliebot_store::metadata::TaskSpec;
 use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::ops::Deref;
+use std::path::Path;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::ThreadId;
+use tempfile::TempDir;
 
 use crate::{Handles, build_handles};
 use anyhow::bail;
@@ -178,13 +188,8 @@ impl BackendFactory for TestBackendFactory {
 /// The plan answer the shared fixtures register: the session's `plans.json` as written, or the empty
 /// answer when it has none. The artifacts feature's own reader owns the answer's shape; this reader
 /// serves the bootstrap wiring.
-fn register_test_plan_answer(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
-  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
-    read: read_test_plan_answer,
-    files: &["plans.json"],
-  })
+fn register_test_plan_answer(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.plan_answer(PlanAnswer { read: read_test_plan_answer, files: &["plans.json"] })
 }
 
 /// The file whose presence marks a test session's row as waiting: the source the marker contribution's probe reads.
@@ -208,32 +213,25 @@ impl SidebarContribution for MarkerWaiting {
 
 /// The plan answer the production wiring registers: the artifacts feature's reader of the session's registry, the
 /// reader the `/plans` path and the bootstrap both read through.
-fn register_production_plan_answer(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
-  registry.plan_answer(charliebot_services::hooks::PlanAnswer {
+fn register_production_plan_answer(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+  registry.plan_answer(PlanAnswer {
     read: charliebot_artifacts::plans::read_plan_answer,
     files: &[charliebot_artifacts::plans::PLANS_FILE],
   })
 }
 
-fn read_test_plan_answer(
-  session_dir: &std::path::Path,
-  _session_id: &str,
-) -> anyhow::Result<serde_json::Value> {
+fn read_test_plan_answer(session_dir: &Path, _session_id: &str) -> anyhow::Result<Value> {
   let path = session_dir.join("plans.json");
   match std::fs::read_to_string(&path) {
     Ok(text) => Ok(serde_json::from_str(&text)?),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    Err(error) if error.kind() == ErrorKind::NotFound => {
       Ok(serde_json::json!({"plans": [], "errors": []}))
     }
     Err(error) => Err(anyhow::anyhow!("{}: {error}", path.display())),
   }
 }
 
-fn register_test_backend(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_test_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(BackendTypeRegistration {
     type_name: "synthetic",
     traits: BackendTraits {
@@ -245,9 +243,7 @@ fn register_test_backend(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
-        per_option: true,
-      },
+      review_image_reads: ReviewImageReads::ReadTool { per_option: true },
     },
     option_model: |_| Ok(()),
     factory: Arc::new(TestBackendFactory),
@@ -269,9 +265,7 @@ fn register_test_backend(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
-        per_option: true,
-      },
+      review_image_reads: ReviewImageReads::ReadTool { per_option: true },
     },
     option_model: |_| Ok(()),
     factory: Arc::new(TestBackendFactory),
@@ -289,7 +283,7 @@ fn register_test_backend(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(TestBackendFactory),
@@ -374,21 +368,21 @@ pub(crate) fn hold_sidebar_gate() -> SidebarGatePermit {
 /// The permit rides with the home and not with the feature context because the context can leak. The dispatcher
 /// hooks a test installs hold it through the startup state, which never lets it go.
 pub(crate) struct GatedHome {
-  home: tempfile::TempDir,
+  home: TempDir,
   _permit: SidebarGatePermit,
 }
 
-impl std::ops::Deref for GatedHome {
-  type Target = tempfile::TempDir;
+impl Deref for GatedHome {
+  type Target = TempDir;
 
-  fn deref(&self) -> &tempfile::TempDir {
+  fn deref(&self) -> &TempDir {
     &self.home
   }
 }
 
 impl GatedHome {
   /// Gate `home` for the test that keeps it.
-  pub(crate) fn hold(home: tempfile::TempDir, permit: SidebarGatePermit) -> Self {
+  pub(crate) fn hold(home: TempDir, permit: SidebarGatePermit) -> Self {
     Self { home, _permit: permit }
   }
 }
@@ -448,7 +442,7 @@ fn feature_context_with(
   auto_backend: bool,
   task_slots: bool,
   listener: Option<(&'static str, Arc<dyn ListenerPlatform>)>,
-  plan_answer: fn(&mut RuntimeHooks) -> Result<(), charliebot_services::HookError>,
+  plan_answer: fn(&mut RuntimeHooks) -> Result<(), HookError>,
 ) -> (GatedHome, Arc<Handles>) {
   // This context's tests move the shared sidebar state, so they hold the gate for the context's lifetime.
   let permit = hold_sidebar_gate();
@@ -519,10 +513,8 @@ pub(crate) async fn create_node(
     request_id: request_id.to_string(),
     task_parent_id: parent.map(str::to_string),
     profile,
-    task: (profile == TaskProfile::Worker).then(|| charliebot_store::metadata::TaskSpec {
-      goal: request_id.to_string(),
-      ..Default::default()
-    }),
+    task: (profile == TaskProfile::Worker)
+      .then(|| TaskSpec { goal: request_id.to_string(), ..Default::default() }),
     name: Some(request_id.to_string()),
     backend: Some("synthetic-a".to_string()),
     group: None,
@@ -541,7 +533,7 @@ pub(crate) async fn answer(response: Response) -> (StatusCode, Value) {
   let status = response.status();
   let failure = response
     .extensions()
-    .get::<charliebot_compat::responses::Failure>()
+    .get::<Failure>()
     .map(|failure| format!("{}: {}", failure.kind, failure.detail))
     .unwrap_or_default();
   let bytes = to_bytes(response.into_body(), usize::MAX).await.expect("response body");
@@ -574,7 +566,7 @@ pub(crate) fn launched_agent_token(
   std::fs::create_dir_all(run_path.parent().expect("run directory")).expect("run directory");
   let run = serde_json::json!({"id": run_id, "session_id": session_id, "kind": "manager_turn", "pid": 424242, "pid_start": "1"});
   std::fs::write(&run_path, run.to_string()).expect("launched run record");
-  let claims = charliebot_core::run_token::RunTokenClaims {
+  let claims = RunTokenClaims {
     session_id: session_id.to_string(),
     run_id: run_id.to_string(),
     agent: "synthetic".to_string(),

@@ -1,6 +1,12 @@
+use charliebot_services::held_run_hooks::HeldRunReason;
+use charliebot_store::metadata::TaskProfile;
+use flate2::read::GzDecoder;
 use std::collections::HashMap;
 use std::fs;
+use std::fs::OpenOptions;
 use std::io::Write;
+use tokio::runtime::Builder;
+use uuid::Uuid;
 
 use charliebot_artifacts::plans;
 use charliebot_core::config::CharlieBotConfig;
@@ -1450,12 +1456,12 @@ fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
   let mut lines = Vec::new();
   for mut event in events {
     let object = event.as_object_mut().expect("a fixture event is a JSON object");
-    object.entry("id").or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+    object.entry("id").or_insert_with(|| json!(Uuid::new_v4().to_string()));
     object.entry("timestamp").or_insert_with(|| json!(UtcDateTime::now().to_isoformat_text()));
     serde_json::to_writer(&mut lines, &event).expect("a fixture event serializes");
     lines.push(b'\n');
   }
-  std::fs::OpenOptions::new()
+  OpenOptions::new()
     .append(true)
     .create(true)
     .open(features.store.chat_events_path(session_id))
@@ -2080,7 +2086,7 @@ async fn pending_inputs_fold_the_history_once_per_cache_generation() {
     &features.store,
     "pending-inputs-count",
     None,
-    charliebot_store::metadata::TaskProfile::Manager,
+    TaskProfile::Manager,
   )
   .await;
   features
@@ -2117,7 +2123,7 @@ async fn pending_inputs_fold_the_history_once_per_cache_generation() {
 async fn pending_inputs_list_a_no_wake_message_with_its_mark() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let profile = charliebot_store::metadata::TaskProfile::Manager;
+  let profile = TaskProfile::Manager;
   let meta =
     crate::test_support::create_node(&features.store, "pending-inputs-held", None, profile).await;
   let held =
@@ -2197,7 +2203,7 @@ async fn runs_of_a_cold_session_without_a_checkpoint_answer_what_a_warm_read_ans
 fn only_a_run_the_held_list_names_carries_its_held_reason() {
   let reason =
     "low disk: 9.6 GiB free, a start needs 10.5 GiB; 0 held runs ahead; checked every 5 minutes";
-  let held = vec![charliebot_services::held_run_hooks::HeldRunReason {
+  let held = vec![HeldRunReason {
     session_id: "task-1".to_string(),
     run_id: "run-1".to_string(),
     held_reason: reason.to_string(),
@@ -2878,7 +2884,7 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
   let window_bytes = axum::body::to_bytes(window_resp.into_body(), usize::MAX).await.unwrap();
   let window = b"{\"type\":\"assistant\",\"content\":\"world\"}\n";
   let mut decoded = Vec::new();
-  flate2::read::GzDecoder::new(&window_bytes[..]).read_to_end(&mut decoded).unwrap();
+  GzDecoder::new(&window_bytes[..]).read_to_end(&mut decoded).unwrap();
   assert_eq!(decoded, window);
   assert_eq!(
     window_bytes.as_ref(),
@@ -2919,7 +2925,7 @@ async fn events_jsonl_serves_gzip_level_four_for_tail_windows_and_zstd_for_full_
 // The test occupies the only blocking thread, so a usage read sent to the pool waits while this thread goes on.
 #[test]
 fn a_held_usage_read_leaves_the_async_thread_free() {
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .max_blocking_threads(1)
     .build()

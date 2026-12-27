@@ -72,44 +72,50 @@ printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
 chmod 755 -- "$TMP_ROOT/launcher"
 export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
 
-# The stub gh answers the reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state, mcommit and the
+# The stub gh refuses GraphQL reads and answers the REST reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state, mcommit and the
 # pull request's files, which the files endpoint answers through the call's own --jq filter (GH_STATE/files.json). A
 # head read fails while HEAD_READ_FAIL exists, and once while HEAD_READ_FAIL_ONCE exists, which that read removes.
 cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
+if [[ $1 == pr && ( $2 == view || $2 == list ) ]]; then
+  printf 'GraphQL: API rate limit already exceeded\n' >&2
+  exit 1
+fi
 head=$(<"$GH_STATE/head")
 state=$(<"$GH_STATE/state")
 mcommit=$(<"$GH_STATE/mcommit")
+body='No screenshot is named.'
+[[ ! -e $GH_STATE/body ]] || body=$(<"$GH_STATE/body")
+filter=${!#}
+# rest_pull: the REST pull request. An open one carries a test merge commit, as GitHub's does.
+rest_pull() {
+  jq -n --arg state "$state" --arg head "$head" --arg mcommit "$mcommit" --arg body "$body" '{
+    number: 5, state: (if $state == "OPEN" then "open" else "closed" end),
+    merged_at: (if $state == "MERGED" then "2026-01-01T00:00:00Z" else null end),
+    merge_commit_sha: (if $state == "MERGED" then $mcommit else "0000000000000000000000000000000000000000" end),
+    draft: false, title: "topic", body: $body, head: {sha: $head, ref: "improve/test/topic"}}'
+}
 case "$*" in
-  *'/files'*)
-    filter=
-    previous=
-    for argument in "$@"; do
-      if [[ $previous == --jq ]]; then filter=$argument; fi
-      previous=$argument
-    done
-    jq --raw-output "$filter" "$GH_STATE/files.json"
-    ;;
-  *'--json isDraft'*) printf 'false\n' ;;
-  *'--json headRefOid --jq'*)
-    if [[ -e $HEAD_READ_FAIL_ONCE ]]; then
-      rm -f -- "$HEAD_READ_FAIL_ONCE"
-      printf 'stub gh: the head read failed once\n' >&2
-      exit 1
+  *'/pulls/5/files'*) jq --raw-output "$filter" "$GH_STATE/files.json" ;;
+  *'/pulls/5 --jq '*)
+    if [[ $filter == .head.sha ]]; then
+      if [[ -e $HEAD_READ_FAIL_ONCE ]]; then
+        rm -f -- "$HEAD_READ_FAIL_ONCE"
+        printf 'stub gh: the head read failed once\n' >&2
+        exit 1
+      fi
+      if [[ -e $HEAD_READ_FAIL ]]; then
+        printf 'stub gh: the head read failed\n' >&2
+        exit 1
+      fi
     fi
-    if [[ -e $HEAD_READ_FAIL ]]; then
-      printf 'stub gh: the head read failed\n' >&2
-      exit 1
-    fi
-    printf '%s\n' "$head"
+    rest_pull | jq --raw-output "$filter"
     ;;
-  *'--json comments'*) printf 'Review verdict on %s\n\nCode review: no issues found.\n' "$REVIEWED_HEAD" ;;
-  *'--json body'*)
-    if [[ -e $GH_STATE/body ]]; then cat -- "$GH_STATE/body"; else printf 'No screenshot is named.\n'; fi
+  *'/issues/5/comments'*)
+    jq -n --arg head "$REVIEWED_HEAD" '[{body: "Review verdict on \($head)\n\nCode review: no issues found."}]' \
+      | jq --raw-output "$filter"
     ;;
-  *'--json number --jq'*) printf '5\n' ;;
-  *'--json headRefName'*) printf 'improve/test/topic\n' ;;
   *'pr merge'*)
     case "$*" in
       *"--match-head-commit $head"*) ;;
@@ -121,9 +127,6 @@ case "$*" in
       printf '%s\n' "$MERGE_SHA" >"$GH_STATE/mcommit"
     fi
     ;;
-  *'--json state --jq .state'*) printf '%s\n' "$state" ;;
-  *'--json number,state,headRefOid,mergeCommit'*) printf '5\t%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
-  *'--json state,headRefOid,mergeCommit'*) printf '%s\t%s\t%s\n' "$state" "$head" "$mcommit" ;;
   # pr-merge writes the screenshots status on the head before it merges; the case reads the list.
   *'--method POST repos/'*'/statuses/'*) printf '%s\n' "$*" >>"$GH_STATE/statuses" ;;
   *) printf 'stub gh: unexpected call: %s\n' "$*" >&2; exit 1 ;;
@@ -265,7 +268,7 @@ wait_background
 (( $(count_lines 'land queue acquire --pr' "$CALLS_LOG") == 1 )) || fail_case "a second acquire: the entry was re-entered"
 (( $(count_lines 'pr merge' "$GH_LOG") == 1 )) || fail_case "the merge was not sent exactly once"
 grep -qF -- "--match-head-commit $REVIEWED_HEAD" "$GH_LOG" || fail_case "the merge is not pinned to the reviewed head"
-(( $(count_lines 'json comments' "$GH_LOG") == 1 )) || fail_case "the verdict was read more than once: a second review"
+(( $(count_lines 'issues/5/comments' "$GH_LOG") == 1 )) || fail_case "the verdict was read more than once: a second review"
 grep -qF "Reviewed head: $REVIEWED_HEAD" "$TMP_ROOT/out" || fail_case "the merged report names no reviewed head"
 grep -qF "Merge commit: $MERGE_SHA" "$TMP_ROOT/out" || fail_case "the merged report names no merge commit"
 grep -qxF 'State: MERGED' "$TMP_ROOT/out" || fail_case "the merged report's state line is not MERGED"

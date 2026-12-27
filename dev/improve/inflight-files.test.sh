@@ -27,61 +27,66 @@ OLD_WORK=$(date -u -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ)
 RECENT_WORK=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
 BEFORE_MERGE=$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ)
 
-# The gh stub answers the reads that inflight-files.sh makes: the open pull requests, the merged pull requests of one
-# head, and the files of a pull request. $GH_STATE names the case's state. The open pull requests are the case's
-# open.ndjson, and jq applies the --jq filter that the script passes, as gh does. A pull request's files are its
-# pr-files/<number>.txt. fail-open, fail-merged and fail-files make those reads fail.
+# The gh stub refuses every GraphQL-backed call with GitHub's rate limit message and answers the REST reads that
+# inflight-files.sh makes: the open pull requests, the closed pull requests of one head, and the files of a pull
+# request. $GH_STATE names the case's state. The pull requests are the case's open.ndjson and closed.ndjson, served in
+# pages as GitHub pages them: per_page at a time, one page without --paginate, and jq applies the call's --jq filter to
+# each page, as gh does. A pull request's files are its pr-files/<number>.txt. fail-open, fail-merged and fail-files
+# make those reads fail.
 mkdir -p -- "$TMP_ROOT/bin"
 cat >"$TMP_ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 state=$GH_STATE
 printf '%s\n' "$*" >>"$state/calls.log"
-if [[ $1 == api ]]; then
-  if [[ "$*" =~ /pulls/([0-9]+)/files ]]; then
-    if [[ -e $state/fail-files ]]; then
-      printf 'gh: simulated failure\n' >&2
-      exit 1
-    fi
-    if [[ -e $state/pr-files/${BASH_REMATCH[1]}.txt ]]; then
-      cat -- "$state/pr-files/${BASH_REMATCH[1]}.txt"
-    fi
+if [[ $1 != api ]]; then
+  printf 'GraphQL: API rate limit already exceeded\n' >&2
+  exit 1
+fi
+if [[ "$*" =~ /pulls/([0-9]+)/files ]]; then
+  if [[ -e $state/fail-files ]]; then
+    printf 'gh: simulated failure\n' >&2
+    exit 1
+  fi
+  if [[ -e $state/pr-files/${BASH_REMATCH[1]}.txt ]]; then
+    cat -- "$state/pr-files/${BASH_REMATCH[1]}.txt"
   fi
   exit 0
 fi
-head= listed= jqfilter= prev=
+listed= head= per_page=30 paginate= jqfilter= path= prev=
 for arg in "$@"; do
-  case $prev in
-    --head) head=$arg ;;
-    --state) listed=$arg ;;
-    --jq) jqfilter=$arg ;;
+  [[ $prev != --jq ]] || jqfilter=$arg
+  case $arg in
+    repos/chnlich/charlie-bot/pulls) path=$arg ;;
+    state=*) listed=${arg#state=} ;;
+    head=*) head=${arg#head=} ;;
+    per_page=*) per_page=${arg#per_page=} ;;
+    --paginate) paginate=1 ;;
   esac
   prev=$arg
 done
-case $listed in
-  open)
-    if [[ -e $state/fail-open ]]; then
-      printf 'gh: simulated failure\n' >&2
-      exit 1
-    fi
-    if [[ -e $state/open.ndjson ]]; then
-      jq -s -r "$jqfilter" "$state/open.ndjson"
-    fi
-    ;;
-  merged)
-    if [[ -e $state/fail-merged ]]; then
-      printf 'gh: simulated failure\n' >&2
-      exit 1
-    fi
-    if [[ -e $state/merged/${head//\//_}.tsv ]]; then
-      cat -- "$state/merged/${head//\//_}.tsv"
-    fi
-    ;;
+case $path:$listed in
+  ?*:open) fail=fail-open ;;
+  ?*:closed) fail=fail-merged ;;
   *)
     printf 'gh stub: unexpected call: %s\n' "$*" >&2
     exit 2
     ;;
 esac
+if [[ -e $state/$fail ]]; then
+  printf 'gh: simulated failure\n' >&2
+  exit 1
+fi
+[[ -e $state/$listed.ndjson ]] || exit 0
+# GitHub ignores a head filter that names no owner.
+jq -c -s --arg head "$head" --argjson size "$per_page" \
+  'map(select(($head | contains(":") | not) or "chnlich:\(.head.ref)" == $head)) | range(0; length; $size) as $i
+   | .[$i:$i + $size]' "$state/$listed.ndjson" >"$state/pages.$$"
+if [[ -z $paginate ]]; then
+  sed -i 1q "$state/pages.$$"
+fi
+jq -r "$jqfilter" "$state/pages.$$"
+rm -f -- "$state/pages.$$"
 EOF
 chmod +x "$TMP_ROOT/bin/gh"
 
@@ -139,16 +144,17 @@ new_case() {
   CASE_GH=$CASE_DIR/gh
   seed=$CASE_DIR/seed
   origin=$CASE_DIR/origin.git
-  mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH/merged" "$CASE_DIR/worktrees"
+  mkdir -p -- "$CASE_HOME/sessions" "$CASE_GH" "$CASE_DIR/worktrees"
   : >"$CASE_GH/calls.log"
   : >"$CASE_HOME/tree-rows.ndjson"
   git init -q --initial-branch=main "$seed"
   mkdir -p -- "$seed/dev/improve"
   cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" \
+    "$KIT_DIR/github-read.sh" \
     "$KIT_DIR/launch-parallel.sh" "$KIT_DIR/open-tasks.sh" \
     "$KIT_DIR/tree-read.sh" "$seed/dev/improve/"
   commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
-    dev/improve/github-repo.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh \
+    dev/improve/github-repo.sh dev/improve/github-read.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh \
     dev/improve/tree-read.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
@@ -169,16 +175,23 @@ tagged_worktree() {
   add_worktree "charliebot-task-1796000100-$1" "$2"
 }
 
-# merged_pr <branch> <number> <UTC merge time>: the gh stub answers the branch's merged pull request.
+# closed_pr <branch> <number> <UTC merge time, or nothing for one closed without a merge>: the gh stub lists a closed
+# pull request on the branch.
+closed_pr() {
+  jq -cn --arg head "$1" --argjson number "$2" --arg at "${3-}" \
+    '{number: $number, head: {ref: $head}, merged_at: (if $at == "" then null else $at end)}' >>"$CASE_GH/closed.ndjson"
+}
+
+# merged_pr <branch> <number> <UTC merge time>: a closed pull request that was merged.
 merged_pr() {
-  printf '%s\t%s\n' "$2" "$3" >>"$CASE_GH/merged/${1//\//_}.tsv"
+  closed_pr "$@"
 }
 
 # open_pr <number> <branch> <isDraft: true or false> <UTC last update>: the gh stub lists an open pull request on the
 # branch.
 open_pr() {
   jq -cn --argjson number "$1" --arg head "$2" --argjson draft "$3" --arg updated "$4" \
-    '{number: $number, headRefName: $head, isDraft: $draft, updatedAt: $updated}' >>"$CASE_GH/open.ndjson"
+    '{number: $number, head: {ref: $head}, draft: $draft, updated_at: $updated}' >>"$CASE_GH/open.ndjson"
 }
 
 # pr_files <number> <path>...: the gh stub lists these files for the open pull request with that number.
@@ -330,6 +343,32 @@ run_list
 expect_claim merged/old.txt charliebot/task-merged
 expect_claim merged/new.txt charliebot/task-merged
 expect_no_notice "dropped the claim of branch"
+
+# A pull request closed without a merge is no merge: its branch keeps its committed claim.
+new_case closed-unmerged
+tagged_worktree 1c2d3e4f charliebot/task-unmerged
+write_files "$WT" unmerged/old.txt
+commit_at "$WT" "$OLD_WORK" "unmerged: old work" unmerged/old.txt
+closed_pr charliebot/task-unmerged 6499
+session_with_run task-unmerged 1c2d3e4f "$WT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_claim unmerged/old.txt charliebot/task-unmerged
+expect_no_notice "dropped the claim of branch"
+
+# The merged list is read past its first page: the one merge after the branch's commit is the 101st closed pull request.
+new_case merged-second-page
+add_worktree merged charliebot/task-merged
+write_files "$WT" merged/old.txt
+commit_at "$WT" "$BEFORE_MERGE" "merged: old work" merged/old.txt
+for ((i = 0; i < 100; i++)); do
+  printf '{"number": %d, "head": {"ref": "charliebot/task-merged"}, "merged_at": null}\n' "$((7000 + i))"
+done >"$CASE_GH/closed.ndjson"
+merged_pr charliebot/task-merged 6498 "$MERGED_AT"
+run_list
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+expect_no_claim charliebot/task-merged
+expect_notice "(merged pull request #6498 at $MERGED_AT)"
 
 # A gh error while reading the merged pull requests stops the list, and the error names the branch.
 new_case merged-gh-failure

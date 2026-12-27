@@ -756,6 +756,7 @@ cp -- "$SCRIPT_DIR/tree-read.sh" "$payload/tree-read.sh"
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.
 cp -- "$SCRIPT_DIR/github-repo.sh" "$payload/github-repo.sh"
+cp -- "$SCRIPT_DIR/github-read.sh" "$payload/github-read.sh"
 # The runner checks the host for a live profile home from this copy before the round starts.
 cp -- "$SCRIPT_DIR/profile-home.sh" "$payload/profile-home.sh"
 # The runner sources a codex round's skill roots from this copy: its codex home lists only the round's skills.

@@ -39,8 +39,9 @@
 # check shares this one test. Executed, it runs the same check on one head branch and exits 0 when it passes, 2 when
 # it refuses.
 
-# The round's repository, which claim_merged_pull reads. github-repo.sh only defines functions.
+# The round's repository and the pull request reads, which claim_merged_pull uses. Both files only define.
 source "$(dirname -- "${BASH_SOURCE[0]}")/github-repo.sh"
+source "$(dirname -- "${BASH_SOURCE[0]}")/github-read.sh"
 
 # one_line <text>: print the text on one line, so a git error names its cause within one refusal line.
 one_line() {
@@ -75,11 +76,12 @@ claim_merged_pull() {
     printf 'cannot read the round repository from %s\n' "$repository_file"
     return 1
   fi
-  if ! numbers=$(gh pr list --repo "$gh_repository" --head "$branch" --state merged --limit 1 --json number \
-    --jq '.[].number' 2>&1); then
+  if ! numbers=$(pull_list_merged "$gh_repository" "$branch" 2>&1); then
     printf 'cannot read the pull requests with head %s on GitHub: %s\n' "$branch" "$(one_line "$numbers")"
     return 1
   fi
+  # The newest merged pull request's number: the first field of the first line.
+  numbers=${numbers%%[$'\t\n']*}
   if [[ -z $numbers ]]; then
     printf 'no merged pull request has head %s\n' "$branch"
     return 1

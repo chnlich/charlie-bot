@@ -4,7 +4,7 @@
 # closed at 00:13:52Z and was squash-merged at 00:33:00Z, with no reopen on its timeline.
 pr_must_be_open() {
   local state
-  state=$(gh pr view "$1" --repo "$2" --json state --jq .state) || {
+  state=$(pull_read "$1" "$2" "$PULL_STATE_JQ") || {
     printf 'Cannot read the state of PR %s; nothing was merged.\n' "$1" >&2
     return 2
   }

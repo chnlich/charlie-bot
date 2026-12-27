@@ -71,6 +71,7 @@ set -euo pipefail
 # The GitHub origin parser, shared with the round's posting script (github-repo.sh beside this file in the kit and in
 # the launch payload).
 source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/github-read.sh"
 # The task owners of each worktree: the lookup that resolves a candidate worktree to its owning task, and the runner's
 # clone scan calls it through this file.
 source "$(dirname "${BASH_SOURCE[0]}")/inflight-owners.sh"
@@ -627,9 +628,7 @@ worktree_has_live_claimant() {
 list_open_pull_requests() {
   if launch_parallel_on; then parallel_list_open_pull_requests; return; fi
   local pull_requests number head is_draft updated_at cutoff epoch files
-  pull_requests=$(gh pr list --repo "$gh_repository" --state open --limit 200 \
-    --json number,headRefName,isDraft,updatedAt \
-    --jq '.[] | [.number, .headRefName, .isDraft, .updatedAt] | @tsv') || {
+  pull_requests=$(pull_list_open "$gh_repository") || {
     printf 'cannot read the open pull request condition\n' >&2
     exit 1
   }
@@ -678,8 +677,7 @@ read_merged_pull_request() {
   merged_pr_number=
   merged_pr_epoch=
   merged_pr_at=
-  if ! listing=$(gh pr list --repo "$gh_repository" --head "$branch" --state merged --limit 1000 \
-    --json number,mergedAt --jq '.[] | [.number, .mergedAt] | @tsv'); then
+  if ! listing=$(pull_list_merged "$gh_repository" "$branch"); then
     printf 'cannot read the merged pull request condition for branch %s\n' "$branch" >&2
     exit 1
   fi

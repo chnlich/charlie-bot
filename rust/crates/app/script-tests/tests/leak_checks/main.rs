@@ -66,7 +66,7 @@ fn leak_scanner() -> PathBuf {
   harness::repo_root().join("dev/check-skills-host-leak.sh")
 }
 
-/// The github-post environment: the `gh` stub records its calls and answers `gh pr view` with the PR's URL,
+/// The github-post environment: the `gh` stub records its calls and answers the PR's URL read,
 /// the profile home carries the pattern file, and git identity and config are pinned for the pushes.
 /// The stub answers the claim check's merged-pull read of an unreadable claimant from GH_MERGED_HEAD and
 /// GH_MERGED_PULL, or fails it when GH_PULL_LOOKUP_FAILS is set. That read posts nothing, so the log does not record it.
@@ -74,11 +74,13 @@ fn post_env(sandbox: &Sandbox, home: &Path, gh_log: &Path) -> Env {
   sandbox.stub(
     "gh",
     &format!(
-      r#"case "$1 $2" in
-  'pr view') printf '%s\n' '{PR_URL}' ;;
-  'pr list')
+      r#"case "$*" in
+  *' --jq .html_url') printf '%s\n' '{PR_URL}' ;;
+  *' -f state=closed '*)
     if [[ -n $GH_PULL_LOOKUP_FAILS ]]; then printf 'HTTP 502\n' >&2; exit 1; fi
-    if [[ -n $GH_MERGED_HEAD && "$*" == *"--head $GH_MERGED_HEAD "* ]]; then printf '%s\n' "$GH_MERGED_PULL"; fi
+    if [[ -n $GH_MERGED_HEAD && "$*" == *" head=chnlich:$GH_MERGED_HEAD "* ]]; then
+      printf '%s\t2026-01-01T00:00:00Z\n' "$GH_MERGED_PULL"
+    fi
     exit 0 ;;
 esac
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
@@ -1431,7 +1433,7 @@ fn a_pr_edit_sends_the_title_and_the_body_to_the_repo_it_names() {
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(
     gh_log_lines(&gh_log)
-      .contains(&"pr view 5046 --repo chnlich/charlie-bot --json url --jq .url".to_string()),
+      .contains(&"api repos/chnlich/charlie-bot/pulls/5046 --jq .html_url".to_string()),
     "{:?}",
     gh_log_lines(&gh_log)
   );
@@ -2340,43 +2342,44 @@ fn a_pr_create_of_a_change_that_names_no_screenshot_and_alters_no_web_page_passe
 
 // -- github-post.sh pr-merge --
 
-/// The `gh` stand-in for `pr-merge` and the verdict comment: it answers the diff and view reads from files the test
-/// writes, runs a `--jq` filter over the comments file with jq as gh does, records every call, and copies the
+/// The `gh` stand-in for `pr-merge` and the verdict comment: it refuses GraphQL reads, answers the REST reads from
+/// files the test writes, runs the call's `--jq` filter with jq as gh does, records every call, and copies the
 /// `--body-file` of a merge and of a comment aside so a test can read what reached GitHub.
-const MERGE_GH_STUB: &str = r#"if [[ "$1" == api ]]; then
-  if [[ "$*" == *"/pulls/"*"/files"* ]]; then
-    cat "$GH_CHANGED_PATHS"
-  else
-    if [[ "${2-}" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi
-    cat "$GH_CHECK_RUNS"
+const MERGE_GH_STUB: &str = r#"rest_pull() {
+  if [[ $1 == "[.number, "* ]]; then
+    cat "$GH_READBACK"
+    return
   fi
+  jq -n --arg state "${GH_PR_STATE:-OPEN}" --arg head "$GH_HEAD_SHA" --arg ref "$GH_HEAD_BRANCH" \
+    --rawfile title "$GH_PR_TITLE" --rawfile body "$GH_PR_BODY" --rawfile draft "$GH_PR_DRAFT" '{number: 5046,
+    state: ($state | ascii_downcase), merged_at: null, draft: ($draft | fromjson), title: ($title | rtrimstr("\n")),
+    body: ($body | rtrimstr("\n")), head: {sha: $head, ref: $ref}, html_url: "https://github.com/chnlich/charlie-bot/pull/5046"}'
+}
+if [[ "$1" == pr && ("$2" == list || "$2" == diff) ]]; then
+  printf '%s\n' 'GraphQL: API rate limit already exceeded' >&2
+  exit 1
 fi
-case "$1 $2" in
-  'pr diff')
-    printf '%s\n' 'could not find pull request diff: HTTP 422: The diff is taking too long to generate' >&2
-    exit 1
-    ;;
-  'pr view')
-    json=
-    previous=
-    for argument in "$@"; do
-      if [ "$previous" = --json ]; then json=$argument; fi
-      previous=$argument
-    done
-    case "$json" in
-      number) printf '5046\n' ;;
-      title) cat "$GH_PR_TITLE" ;;
-      body) cat "$GH_PR_BODY" ;;
-      isDraft) cat "$GH_PR_DRAFT" ;;
-      state) printf '%s\n' "${GH_PR_STATE:-OPEN}" ;;
-      number,state,headRefOid,mergeCommit) jq --raw-output "${!#}" "$GH_READBACK" ;;
-      headRefOid) printf '%s\n' "$GH_HEAD_SHA" ;;
-      headRefName) printf '%s\n' "$GH_HEAD_BRANCH" ;;
-      comments) jq --raw-output "${!#}" "$GH_COMMENTS" ;;
-      *) printf '%s\n' 'https://github.com/chnlich/charlie-bot/pull/5046' ;;
-    esac
-    ;;
-esac
+# The one `pr view` left in a merge is the landing queue's own read (charliebot, land_queue.rs): a GraphQL read.
+if [[ "$1 $2" == 'pr view' ]]; then
+  case "$*" in
+    *' --json headRefOid '*) printf '%s\n' "$GH_HEAD_SHA" ;;
+    *' --json baseRefName '*) printf 'main\n' ;;
+    *' --json isDraft '*) cat "$GH_PR_DRAFT" ;;
+    *' --json state '*) printf '%s\n' "${GH_PR_STATE:-OPEN}" ;;
+    *) printf '%s\n' 'GraphQL: API rate limit already exceeded' >&2; exit 1 ;;
+  esac
+fi
+if [[ "$1" == api ]]; then
+  case "$*" in
+    *"/pulls/"*"/files"*) cat "$GH_CHANGED_PATHS" ;;
+    *"/pulls/5046 --jq "*) rest_pull "${!#}" | jq --raw-output "${!#}" ;;
+    *"/issues/5046/comments"*) jq -c .comments "$GH_COMMENTS" | jq --raw-output "${!#}" ;;
+    *)
+      if [[ "${2-}" == "-i" ]]; then printf 'HTTP/2.0 200 OK\n\n'; fi
+      cat "$GH_CHECK_RUNS"
+      ;;
+  esac
+fi
 printf '%s\n' "$*" >> "$GH_CALL_LOG"
 if [[ "$1 $2" == 'pr merge' && -n "${GH_MERGE_REFUSED-}" ]]; then
   printf '%s\n' 'the merge was refused' >&2
@@ -2698,13 +2701,13 @@ impl MergeWorld {
   /// Writes the pull request as GitHub reads it after the merge: its state, its head and, for a merged pull request
   /// only, its merge commit.
   fn set_readback(&self, state: &str, head: &str) {
-    let merge_commit =
-      if state == "MERGED" { serde_json::json!({ "oid": MERGE_SHA }) } else { Value::Null };
+    let merged = state == "MERGED";
     let readback = serde_json::json!({
       "number": 5046,
-      "state": state,
-      "headRefOid": head,
-      "mergeCommit": merge_commit,
+      "state": if merged { "closed".to_string() } else { state.to_lowercase() },
+      "merged_at": merged.then_some("2026-01-01T00:00:00Z"),
+      "head": { "sha": head },
+      "merge_commit_sha": merged.then_some(MERGE_SHA),
     });
     std::fs::write(&self.readback, readback.to_string()).unwrap();
   }
@@ -4159,7 +4162,7 @@ impl RoundHost {
     harness::write_executable(
       &live_dir.join("gh"),
       format!(
-        "#!/usr/bin/env bash\n[[ \" $* \" == *\" --repo {ROUND_REPOSITORY} \"* ]] || exit 1\nprintf '5046\\n'\n"
+        "#!/usr/bin/env bash\n[[ $* == 'api --hostname github.com repos/chnlich/charlie-bot/pulls/5046 --jq .number' ]] \\\n  || exit 1\nprintf '5046\\n'\n"
       ),
     );
     let kit_dir = live_dir.join("kit/dev/improve");
@@ -4172,6 +4175,7 @@ impl RoundHost {
       "side-env.sh",
       "kit-skills.sh",
       "github-repo.sh",
+      "github-read.sh",
       "fresh-claims.sh",
     ] {
       std::os::unix::fs::symlink(
@@ -4382,7 +4386,7 @@ impl PostHost {
     let gh_log = home.join("gh-calls.log");
     // The claim check's merged-pull read posts nothing: the stub answers it with no merged pull request, unlogged.
     let gh_stub = format!(
-      "#!/usr/bin/env bash\n[[ $1 == pr && $2 == list ]] && exit 0\nprintf '%s\\n' \"$*\" >> '{}'\n",
+      "#!/usr/bin/env bash\n[[ \"$*\" == *' -f state=closed '* ]] && exit 0\nprintf '%s\\n' \"$*\" >> '{}'\n",
       gh_log.display()
     );
     harness::write_executable(&live_dir.join("gh"), gh_stub);
@@ -4824,9 +4828,7 @@ fn a_pr_comment_with_a_verdict_head_posts_the_head_line_that_pr_merge_reads() {
   assert_eq!(calls.len(), 1, "{}", run.describe());
   assert!(!calls[0].contains("--verdict-head"), "gh receives no verdict flag: {}", calls[0]);
   assert!(
-    log.contains(
-      &"pr view 5046 --repo chnlich/charlie-bot --json headRefOid --jq .headRefOid".to_string()
-    ),
+    log.contains(&"api repos/chnlich/charlie-bot/pulls/5046 --jq .head.sha".to_string()),
     "the verdict head was not read from the pull request the comment names: {log:?}"
   );
   // The comment the round posted is the one the merge reads back: the same head clears the merge.
@@ -4890,7 +4892,7 @@ fn a_pr_comment_verdict_reads_the_head_of_the_named_pr_in_the_round_repository()
   let log = gh_log_lines(&world.gh_log);
   assert!(
     log.contains(&format!(
-      "pr view 5046 --repo {ROUND_REPOSITORY} --json headRefOid --jq .headRefOid"
+      "api --hostname github.com repos/chnlich/charlie-bot/pulls/5046 --jq .head.sha"
     )),
     "the verdict head was not read from the named PR in the round repository: {log:?}"
   );
@@ -6449,9 +6451,9 @@ fn a_pr_merge_from_a_directory_outside_any_clone_names_the_round_repository_in_i
 
   assert_eq!(outside_run.code, 2, "{}", outside_run.describe());
   assert_eq!(inside_run.code, 2, "{}", inside_run.describe());
-  let expected = format!("pr view 5046 --repo {ROUND_REPOSITORY} --json isDraft --jq .isDraft");
-  assert_eq!(gh_log_lines(&outside_log), [expected.as_str()], "{}", outside_run.describe());
-  assert_eq!(gh_log_lines(&world.gh_log), [expected.as_str()], "{}", inside_run.describe());
+  let expected = "api --hostname github.com repos/chnlich/charlie-bot/pulls/5046 --jq .draft";
+  assert_eq!(gh_log_lines(&outside_log), [expected], "{}", outside_run.describe());
+  assert_eq!(gh_log_lines(&world.gh_log), [expected], "{}", inside_run.describe());
 }
 
 /// The gh calls of one shell script that name no repository, each as its logical line (a backslash joins the next line,

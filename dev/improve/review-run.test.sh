@@ -126,7 +126,7 @@ seq_value() {
   fi
   printf '%s\n' "$value"
 }
-[[ $* == 'pr view 7 --repo github.com/example/charlie-bot --json headRefOid,headRefName,body' ]] \
+[[ $1 == api && $* == *'--hostname github.com repos/example/charlie-bot/pulls/7 --jq '* ]] \
   || { printf 'gh stub: unexpected arguments: %s\n' "$*" >&2; exit 1; }
 count=0
 [[ -f $GH_COUNT_FILE ]] && count=$(<"$GH_COUNT_FILE")
@@ -137,7 +137,7 @@ branch=$(cat -- "$GH_BRANCH_FILE")
 body=$(seq_value "$GH_BODY_SEQ" "$GH_BODY_FILE" "$count")
 printf '%s\n' "$body" >"${GH_COUNT_FILE}.body"
 jq -n --arg head "$head" --arg branch "$branch" --rawfile body "${GH_COUNT_FILE}.body" \
-  '{headRefOid: $head, headRefName: $branch, body: $body}'
+  '{head: {sha: $head, ref: $branch}, body: $body}' | jq -c "${!#}"
 STUB
 chmod +x -- "$TMP/bin/gh"
 # The stub git: start's head agreement reads the head branch tip and refs/pull/7/head with one ls-remote of the

@@ -26,7 +26,10 @@ cat >"$HOME/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case "$*" in
-  'pr view 5927 --repo chnlich/charlie-bot --json url --jq .url') printf '%s\n' 'https://github.com/chnlich/charlie-bot/pull/5927' ;;
+  # The branch `topic` has one merged pull request and no open one.
+  *' -f head=chnlich:topic '*) printf 'closed 5927\n' ;;
+  'api repos/chnlich/charlie-bot --jq .default_branch') printf 'main\n' ;;
+  'api repos/chnlich/charlie-bot/pulls/5927 --jq .html_url') printf '%s\n' 'https://github.com/chnlich/charlie-bot/pull/5927' ;;
   'api -X PATCH repos/chnlich/charlie-bot/pulls/5927 -F body=@'*) ;;
   *) exit 1 ;;
 esac
@@ -108,6 +111,12 @@ expect_refused() {
 
 case_name='a body shaped as the round instructions describe'
 expect_sent "$TMP_ROOT/shaped.md"
+
+case_name='a branch selector finds the merged pull request of the branch'
+rm -f -- "$GH_LOG"
+"$POST" pr-edit --body-file "$TMP_ROOT/shaped.md" --repo chnlich/charlie-bot topic >"$TMP_ROOT/stdout" \
+  2>"$TMP_ROOT/stderr" || fail_case "exit $?, want 0"
+grep -qF 'api -X PATCH repos/chnlich/charlie-bot/pulls/5927 ' "$GH_LOG" || fail_case "no PATCH: $(<"$GH_LOG")"
 
 case_name='a body with a run id on its own line'
 expect_refused "$TMP_ROOT/run-line.md"

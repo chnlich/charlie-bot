@@ -173,6 +173,7 @@ impl World {
       "release/required-checks.sh",
       "release/ci-run.sh",
       "switch/talk-open.sh",
+      "switch/backup-alive.sh",
     ] {
       harness::copy_file(&harness::repo_root().join("scripts").join(name), &follower.join(name));
     }

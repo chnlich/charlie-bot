@@ -1,8 +1,10 @@
 //! The switch's fact-checkpoint prewarm (`prewarm_checkpoints` in scripts/switch-server.sh): the target's
 //! `switch-helper prewarm-checkpoints` runs before the old server stops, its counts are logged, and a failure or the
-//! bound changes only the time the switch takes. A target that lacks the verb is refused at preflight.
+//! bound changes only the time the switch takes. Exit 3 reports a cut read group, which the switch reads again before
+//! it stops anything. A target that lacks the verb is refused at preflight.
 
-use super::world::{World, fake_charliebot, replace_charliebot};
+use super::disk::follower_reads;
+use super::world::{World, fake_charliebot, quote, replace_charliebot};
 use super::{drain_line, logging_charliebot};
 
 /// The bound of the prewarm, in seconds.
@@ -18,6 +20,19 @@ fn prewarm_band(release: &std::path::Path, body: &str) {
     fake_charliebot().display()
   );
   replace_charliebot(release, &band);
+}
+
+/// A prewarm whose pass number is `$pass`, with every pass counted, and `body` as its outcome.
+fn counted_prewarm(world: &World, body: &str) {
+  let passes = quote(&world.root().join("prewarm-passes"));
+  prewarm_band(
+    &world.releases.join(&world.rust_sha),
+    &format!("  echo pass >> {passes}\n  pass=$(grep -c . {passes})\n{body}"),
+  );
+}
+
+fn passes(world: &World) -> usize {
+  std::fs::read_to_string(world.root().join("prewarm-passes")).expect("a pass ran").lines().count()
 }
 
 #[test]
@@ -50,10 +65,7 @@ fn test_switch_logs_the_prewarm_counts_before_the_old_server_stops() {
   world.seed_live_run("run-prewarm", Some("claude-opus"));
   world.record_outcome("run-prewarm", "success");
   let pid = world.live[0].id();
-  prewarm_band(
-    &world.releases.join(&world.rust_sha),
-    "  echo 'built 1 already built 0 skipped 0 failed 0'\n  exit 0",
-  );
+  counted_prewarm(&world, "  echo 'built 1 already built 0 skipped 0 failed 0'\n  exit 0");
 
   let run = world.switch_forward(pid, &drain_line("run-prewarm"), ":");
 
@@ -64,6 +76,7 @@ fn test_switch_logs_the_prewarm_counts_before_the_old_server_stops() {
     .unwrap_or_else(|| panic!("the prewarm's counts are not logged\n{log}"));
   let stop = log.find("stopping the old server, pid").expect("the old server stops");
   assert!(prewarm < stop, "the prewarm must run before the old server stops\n{log}");
+  assert_eq!(passes(&world), 1, "{log}");
 }
 
 #[test]
@@ -91,10 +104,7 @@ fn test_switch_goes_on_when_the_prewarm_fails() {
   world.seed_live_run("run-failed", Some("claude-opus"));
   world.record_outcome("run-failed", "success");
   let pid = world.live[0].id();
-  prewarm_band(
-    &world.releases.join(&world.rust_sha),
-    "  echo 'built 0 already built 0 skipped 0 failed 1' >&2\n  exit 1",
-  );
+  counted_prewarm(&world, "  echo 'built 0 already built 0 skipped 0 failed 1' >&2\n  exit 1");
 
   let run = world.switch_forward(pid, &drain_line("run-failed"), ":");
 
@@ -106,4 +116,68 @@ fn test_switch_goes_on_when_the_prewarm_fails() {
     ),
     "{log}"
   );
+  assert_eq!(passes(&world), 1, "{log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_cut_prewarm_is_read_again_before_the_stop() {
+  let mut world = World::new();
+  world.seed_live_run("run-cut", Some("claude-opus"));
+  world.record_outcome("run-cut", "success");
+  let pid = world.live[0].id();
+  counted_prewarm(
+    &world,
+    "  echo \"figures of pass $pass\"\n  [ \"$pass\" != 1 ] || exit 3\n  exit 0",
+  );
+
+  let run = world.switch_forward(pid, &drain_line("run-cut"), ":");
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  let log = world.report(&run);
+  assert_eq!(passes(&world), 2, "{log}");
+  let first = log.find("figures of pass 1").expect("the first pass's figures");
+  let second = log.find("figures of pass 2").expect("the second pass's figures");
+  let stop = log.find("old server stopped").expect("the old server stops");
+  assert!(first < second && second < stop, "{log}");
+}
+
+/// A group that stays cut, and a repeated pass that runs into the bound, both refuse the switch.
+#[test]
+#[ignore = "integration"]
+fn test_a_prewarm_still_cut_at_the_bound_refuses_the_stop() {
+  for repeated in ["sleep 1\n  exit 3", "exec sleep 50"] {
+    let mut world = World::new();
+    world.seed_live_run("run-cold", Some("claude-opus"));
+    let pid = world.live[0].id();
+    counted_prewarm(&world, &format!("  [ \"$pass\" != 1 ] || exit 3\n  {repeated}"));
+    world.disk_stub = "PREWARM_REPEAT_S=2\n".to_string();
+
+    let run = world.switch_forward(pid, &drain_line("run-cold"), ":");
+
+    assert_eq!(run.code, 1, "{}", world.report(&run));
+    let log = world.report(&run);
+    assert!(passes(&world) >= 2, "{log}");
+    assert!(world.live[0].try_wait().unwrap().is_none(), "{log}");
+    assert!(!log.contains("old server stopped"), "{log}");
+    let switch_log = world.root().join("refused.log");
+    std::fs::write(&switch_log, &run.stdout).expect("the refused switch's log");
+    assert_eq!(follower_reads(&world, &switch_log), "the root disk stayed busy", "{log}");
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_back_run_does_not_repeat_the_prewarm() {
+  let mut world = World::new();
+  world.seed_live_run("run-back", Some("claude-opus"));
+  world.record_outcome("run-back", "success");
+  let pid = world.live[0].id();
+  world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
+  counted_prewarm(&world, "  exit 3");
+
+  let run = world.switch_forward(pid, &drain_line("run-back"), ":");
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(passes(&world), 1, "{}", world.report(&run));
 }

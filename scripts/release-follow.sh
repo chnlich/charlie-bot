@@ -37,6 +37,8 @@
 #     is IO_MAX (25) or more, or a live voice conversation is open: the live server's log (server-latest.log) has
 #     more `talk_relay_opened` than `talk_relay_closed` events (scripts/switch/talk-open.sh). A server that logs
 #     neither cannot show one;
+#   - the profile backup of this home runs, as a live restic process (scripts/switch/backup-alive.sh): a busy host that
+#     holds only the switch, so the target still installs;
 #   - it is 11:10Z to 11:50Z;
 #   - the 5-minute render-error window of the previous switch is still open and the min-gap holds nothing: the next
 #     target is already chosen and installed; only its switch waits;
@@ -48,15 +50,16 @@
 #     built, release.sh refused because a gh read or its git fetch failed, or its download stage hit a network error.
 # The switch preflight owns improve-loop takeover. Before a switch the follower notes the running improve loops
 # and reads each one after it: a loop `interrupted` by the restart, or `running` under a process other than the
-# new server's, is a failed check. No hold guards the daily backup: a restart during its run is made up at the
-# next start and the archive stays whole.
+# new server's, is a failed check.
 #
-# A switch that refuses because the root disk stayed busy, or because a voice call is open, is a busy host, not a
+# A switch that refuses because the root disk stayed busy, a voice call is open or the backup runs is a busy host, not a
 # failure. That holds only when switch-server.sh exits 1, the old release is still current and answers, and the switch's
 # own log lines say that it refused before any stop. For a voice call the last line is
-# `preflight failed: a voice call is open`, and the next pass waits while the call runs. For the disk, the lines say
+# `preflight failed: a voice call is open`, and the next pass waits while the call runs; for the backup it is
+# `preflight failed: the backup of this home is running`, and the switch waits while the backup runs. For the disk, the lines say
 # that its disk wait ran out, and the last line must report the preflight gate's `the root disk read stayed
-# above ...` or the final sample's `disk check failed before the stop`. Older releases wrote `preflight passed`
+# above ...` or the `disk check failed before the stop` of the final sample or of a prewarm still cut after its
+# repeated passes. Older releases wrote `preflight passed`
 # before that final sample, so host_refusal accepts the refusal with or without that earlier line.
 # The old release's version read gets up to 60 s to answer, since a busy disk can hold it past the usual 5 s.
 # The follower then waits, reads main again and takes the newest target. The refused switch's run time counts in BUSY_S,
@@ -150,6 +153,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -F ci_run_gate required_checks_gate > /dev/null \
   || { echo "release-follow: cannot load release gates from $SCRIPT_DIR/release" >&2; exit 2; }
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 2
+. "$SCRIPT_DIR/switch/backup-alive.sh" || exit 2
 
 usage() {
   echo "usage: release-follow.sh [--min-gap MINUTES] [--exclude-from SHA] [--dry-run]" >&2
@@ -173,7 +177,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for tool in git jq curl flock timeout gh ss df; do
+for tool in git jq curl flock timeout gh ss df pgrep; do
   command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
 done
 git() { timeout -k 5 60 git "$@"; }
@@ -518,7 +522,7 @@ install_release() {
 }
 
 # host_refusal: prints what refused when the switch log shows a refusal that waiting cures, made before any stop: an
-# open voice call, or a root disk that stayed busy (from the disk check before the stop or from the preflight's disk
+# open voice call, a running backup, or a root disk that stayed busy (from the disk check before the stop or from the preflight's disk
 # gate). Only lines with the switch's own stamp and prefix are read, so text that another tool prints into the log
 # cannot pass for it.
 host_refusal() {
@@ -529,6 +533,8 @@ host_refusal() {
   last=$(tail -n 1 <<< "$lines")
   if [[ $last == *" switch: preflight failed: $TALK_CALL_REFUSAL" ]]; then
     echo "$TALK_CALL_REFUSAL"
+  elif [[ $last == *" switch: preflight failed: $BACKUP_REFUSAL" ]]; then
+    echo "$BACKUP_REFUSAL"
   elif { [[ $last == *" switch: preflight failed: disk check failed before the stop" ]] \
     || [[ $last == *" switch: preflight failed: the root disk read stayed above "* \
       && $last == *" MB/s within "*"s; the heaviest readers are the lines above" ]]; } \
@@ -726,6 +732,7 @@ if [ "$DRY_RUN" = 1 ]; then
   gap=$(gap_remaining)
   if (( gap > 0 )); then holds+=$'\n'"minimum gap before switching"; fi
   if disk_reason=$(disk_hold); then holds+=$'\n'"$disk_reason"; fi
+  ! backup_alive "$HOME_DIR" || holds+=$'\n'"$BACKUP_REFUSAL"
   holds=$(grep . <<< "$holds" | paste -sd';' -)
   if [ -n "$holds" ]; then
     echo "would wait: $holds"
@@ -767,7 +774,8 @@ CHECKED=0
 OTHER_MS=0
 BUSY_MS=0
 BUSY_NOTED=0
-# 1 from a switch's busy-host refusal to the end of its stretch: BUSY_MS then survives a quiet host.
+# 1 from a switch's busy-host refusal or a backup hold to the end of its stretch: BUSY_MS then survives a quiet host,
+# which the install of a newer target during a backup sees.
 REFUSED=0
 CHARGE=""
 MARK_MS=0
@@ -875,7 +883,14 @@ while :; do
     planned_wait "target $TARGET waits: $planned" "$gap"
     continue
   fi
-  holds=$(host_holds | paste -sd';' -)
+  holds=$(host_holds)
+  # The backup holds only the switch: an uninstalled target installs meanwhile. A target installed during the backup
+  # had no chance to switch, so a newer one does not count it as overtaken.
+  if installed "$TARGET" && backup_alive "$HOME_DIR"; then
+    holds+=$'\n'"$BACKUP_REFUSAL"
+    REFUSED=1 PENDING=""
+  fi
+  holds=$(grep . <<< "$holds" | paste -sd';' -)
   if [ -n "$holds" ]; then
     busy_wait "$holds"
     continue

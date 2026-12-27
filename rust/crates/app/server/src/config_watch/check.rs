@@ -9,9 +9,11 @@ use charliebot_core::config::source::{
   CONFIG_STAR_FILENAME, config_path, is_star, name_config_file, read_config_document,
 };
 use charliebot_core::config::{
-  self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig,
+  self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_ROUTING_COMMAND_PATH, CODE_SERVER_BIN_PATH,
+  CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig, DISK_SWEEP_REFERENCE_COMMAND_PATH,
   GITHUB_APP_TOKEN_COMMAND_PATH, GITHUB_USER_TOKEN_COMMAND_PATH, HEADLESS_CHROME_BIN_KEY,
-  HOST_AUTH_BROWSER_LOGINS_PATH, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+  HOST_AUTH_BROWSER_LOGINS_PATH, PUBLISH_COMMAND_PATH, VOICE_TALK_CREDENTIAL_PATH,
+  VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -205,9 +207,15 @@ fn missing_programs(
   };
 
   named(HEADLESS_CHROME_BIN_KEY.into(), owned(HEADLESS_CHROME_BIN_KEY));
-  named("code_server.bin".into(), owned("code_server.bin").map(|bin| paths::expanduser(&bin)));
-  named("publish.command[0]".into(), first(document, "publish.command"));
-  named("backends.routing.command[0]".into(), first(document, "backends.routing.command"));
+  named(
+    CODE_SERVER_BIN_PATH.into(),
+    owned(CODE_SERVER_BIN_PATH).map(|bin| paths::expanduser(&bin)),
+  );
+  named(format!("{PUBLISH_COMMAND_PATH}[0]"), first(document, PUBLISH_COMMAND_PATH));
+  named(
+    format!("{BACKENDS_ROUTING_COMMAND_PATH}[0]"),
+    first(document, BACKENDS_ROUTING_COMMAND_PATH),
+  );
   // These two are command lines that run without a shell; the load expands a leading `~`.
   for field in [GITHUB_USER_TOKEN_COMMAND_PATH, GITHUB_APP_TOKEN_COMMAND_PATH] {
     if let Some(line) = owned(field) {
@@ -227,8 +235,8 @@ fn missing_programs(
   }
   // A `sh -c` line.
   named(
-    "disk_sweep.reference_command".into(),
-    owned("disk_sweep.reference_command").and_then(|line| shell_program(&line)),
+    DISK_SWEEP_REFERENCE_COMMAND_PATH.into(),
+    owned(DISK_SWEEP_REFERENCE_COMMAND_PATH).and_then(|line| shell_program(&line)),
   );
 
   for (field, program) in programs {

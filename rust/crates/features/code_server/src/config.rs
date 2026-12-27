@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::config::{ConfigSection, SectionModel};
+use charliebot_core::config::{CODE_SERVER_BIN_PATH, ConfigSection, SectionModel};
 use charliebot_core::int_text;
 use charliebot_core::paths;
 use charliebot_core::repo_root::CONFIGS_DIR_NAME;
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 
 const LEGACY_KEYS: &[(&str, &str)] =
-  &[("code_server_bin", "code_server.bin"), ("code_server_config", "code_server.config")];
+  &[("code_server_bin", CODE_SERVER_BIN_PATH), ("code_server_config", "code_server.config")];
 
 /// The `code_server:` section of the config file.
 #[derive(Debug, Clone, Deserialize, Serialize)]

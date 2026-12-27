@@ -1049,6 +1049,18 @@ pub const HOST_AUTH_SECTION_KEY: &str = "host_auth";
 /// it in what they report.
 pub const HOST_AUTH_BROWSER_LOGINS_PATH: &str = "host_auth.browser_logins";
 
+/// The config field that names the code-server executable. The config check and the `code_server` section name it.
+pub const CODE_SERVER_BIN_PATH: &str = "code_server.bin";
+
+/// The config field whose argv publishes a page. The config check and the publish command name it.
+pub const PUBLISH_COMMAND_PATH: &str = "publish.command";
+
+/// The config field whose argv routes a delegation. The config check and the router name it.
+pub const BACKENDS_ROUTING_COMMAND_PATH: &str = "backends.routing.command";
+
+/// The config field whose command line lists the outside references. The config check and the disk sweep name it.
+pub const DISK_SWEEP_REFERENCE_COMMAND_PATH: &str = "disk_sweep.reference_command";
+
 /// The config field that names the credential of the Talk voice model. The voice credential check reports it on a
 /// `config.yaml` home, and the server's `--check-config` on a `config.star` home.
 pub const VOICE_TALK_CREDENTIAL_PATH: &str = "voice.talk.credential";

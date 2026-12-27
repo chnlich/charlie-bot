@@ -11,7 +11,9 @@ use std::sync::Arc;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::{SectionError, SectionValue, parse_section_value};
+use charliebot_core::config::{
+  PUBLISH_COMMAND_PATH, SectionError, SectionValue, parse_section_value,
+};
 use charliebot_core::paths;
 use charliebot_core::proc_status;
 use charliebot_core::run_token::SESSION_ID_ENV;
@@ -173,14 +175,15 @@ fn parse_config(config_path: &Path, raw: &Value) -> Result<PublishConfig, CliExi
     config.dir = Some(PathBuf::from(paths::expanduser(&value)));
   }
   if config.command.as_ref().is_some_and(Vec::is_empty) {
-    return Err(CliExit::error(
-      "publish.command is an empty list; name the program and its arguments, or leave the key unset",
-    ));
+    return Err(CliExit::error(format!(
+      "{PUBLISH_COMMAND_PATH} is an empty list; name the program and its arguments, or leave the key unset"
+    )));
   }
   if config.command.is_some() && (config.dir.is_some() || config.public_base_url.is_some()) {
-    return Err(CliExit::error(
-      "publish.command cannot be set together with publish.dir or publish.public_base_url; a host configures one publish lane",
-    ));
+    return Err(CliExit::error(format!(
+      "{PUBLISH_COMMAND_PATH} cannot be set together with publish.dir or publish.public_base_url; a host configures one \
+         publish lane"
+    )));
   }
   Ok(config)
 }
@@ -194,9 +197,9 @@ fn publish_artifact(
     return publish_through_command(artifact, command, lane_options);
   }
   if !lane_options.is_empty() {
-    return Err(CliExit::error(
-      "the directory lane takes no lane options; set publish.command to publish through an external program",
-    ));
+    return Err(CliExit::error(format!(
+      "the directory lane takes no lane options; set {PUBLISH_COMMAND_PATH} to publish through an external program"
+    )));
   }
   let dir = config.dir.as_ref().ok_or_else(|| {
     CliExit::error("publish.dir is not configured; the publish lane is unavailable")
@@ -288,21 +291,23 @@ fn publish_through_command(
     .output()
     .map_err(|error| {
       let failure = charliebot_core::os_error::text(&error, &text_repr::str_repr(&command[0]));
-      CliExit::error(format!("publish.command could not start {}: {failure}", command[0]))
+      CliExit::error(format!("{PUBLISH_COMMAND_PATH} could not start {}: {failure}", command[0]))
     })?;
-  let stdout = String::from_utf8(done.stdout)
-    .map_err(|error| CliExit::error(format!("publish.command stdout is not UTF-8: {error}")))?;
-  let stderr = String::from_utf8(done.stderr)
-    .map_err(|error| CliExit::error(format!("publish.command stderr is not UTF-8: {error}")))?;
+  let stdout = String::from_utf8(done.stdout).map_err(|error| {
+    CliExit::error(format!("{PUBLISH_COMMAND_PATH} stdout is not UTF-8: {error}"))
+  })?;
+  let stderr = String::from_utf8(done.stderr).map_err(|error| {
+    CliExit::error(format!("{PUBLISH_COMMAND_PATH} stderr is not UTF-8: {error}"))
+  })?;
   let stderr = stderr.trim();
   if !done.status.success() {
     let code = proc_status::code_of(done.status).unwrap_or(-1);
-    return Err(CliExit::error(format!("publish.command exited {code}; stderr: {stderr}")));
+    return Err(CliExit::error(format!("{PUBLISH_COMMAND_PATH} exited {code}; stderr: {stderr}")));
   }
   let lines = str_methods::splitlines(&stdout);
   if lines.len() != 1 || !URL_PREFIXES.iter().any(|prefix| lines[0].starts_with(prefix)) {
     return Err(CliExit::error(format!(
-      "publish.command exited 0 without exactly one http(s) URL line on stdout; stderr: {stderr}"
+      "{PUBLISH_COMMAND_PATH} exited 0 without exactly one http(s) URL line on stdout; stderr: {stderr}"
     )));
   }
   Ok(lines[0].to_string())

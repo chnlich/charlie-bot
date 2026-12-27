@@ -8,7 +8,7 @@ use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use charliebot_core::config::{CallTarget, CharlieBotConfig};
+use charliebot_core::config::{BACKENDS_ROUTING_COMMAND_PATH, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types::API_ERROR_STATUS;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::process_signal;
@@ -257,7 +257,7 @@ impl BackendPool {
   ) -> Result<RouterAnswer, RouterError> {
     let program = command
       .first()
-      .ok_or_else(|| RouterError("backends.routing.command is empty".to_string()))?;
+      .ok_or_else(|| RouterError(format!("{BACKENDS_ROUTING_COMMAND_PATH} is empty")))?;
     let input = serde_json::to_vec(&payload)
       .map_err(|error| RouterError(format!("could not encode router input: {error}")))?;
     let mut process = Command::new(program);

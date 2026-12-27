@@ -20,10 +20,10 @@ emit() {
   fi
 }
 case "$1 $2" in
-  "auth status")
+  "api /")
     test "$(cat "$behavior/auth")" = 1
     ;;
-  "repo view" | "api graphql")
+  "auth status" | "repo view" | "api graphql")
     # GraphQL requests fail as they do once the user's hourly limit is used up.
     echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2
     exit 1

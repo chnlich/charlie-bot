@@ -178,7 +178,7 @@ for tool in git jq curl flock timeout gh ss df; do
 done
 git() { timeout -k 5 60 git "$@"; }
 gh() { timeout -k 5 60 gh "$@"; }
-gh auth status > /dev/null 2>&1 || { echo "release-follow: gh is not authenticated" >&2; exit 2; }
+gh api / --silent > /dev/null 2>&1 || { echo "release-follow: gh is not authenticated" >&2; exit 2; }
 
 HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"

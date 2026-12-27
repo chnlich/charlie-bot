@@ -474,6 +474,43 @@ trap 'kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' 
 #[test]
 #[ignore = "integration"]
 fn test_a_backup_started_after_the_switch_refuses_the_stop() {
+  refuses_the_stop_for_a_restic_started_after_the_switch(r#"backup "$HOME_DIR""#);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_forget_started_after_the_switch_refuses_the_stop() {
+  refuses_the_stop_for_a_restic_started_after_the_switch("forget --prune");
+}
+
+/// A forget whose environment names no CHARLIEBOT_HOME is the default home's, $HOME/.charliebot.
+#[test]
+#[ignore = "integration"]
+fn test_a_forget_without_charliebot_home_holds_only_the_default_home() {
+  let world = World::new();
+  let user_home = world.home.join("user");
+  let default_home = user_home.join(".charliebot");
+  let other_home = world.home.join("other");
+  fs::create_dir_all(&default_home).expect("the default home");
+  fs::create_dir_all(&other_home).expect("the other home");
+  let _forget = FakeBackup::forget(&user_home, None);
+  // A restore of the other home's snapshot, run by its server, holds nothing there.
+  let _restore = FakeBackup::restore(&other_home);
+  let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts");
+  let alive = |home: &std::path::Path| {
+    let run = world.disk_command(&format!(
+      ". {} && backup_alive {}",
+      world::quote(&scripts.join("switch/backup-alive.sh")),
+      world::quote(home),
+    ));
+    run.code == 0
+  };
+
+  assert!(alive(&default_home));
+  assert!(!alive(&other_home));
+}
+
+fn refuses_the_stop_for_a_restic_started_after_the_switch(arguments: &str) {
   let mut world = World::new();
   world.seed_live_run("run-first", Some("claude-opus"));
   let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
@@ -483,14 +520,14 @@ fn test_a_backup_started_after_the_switch_refuses_the_stop() {
     r#"eval "$(declare -f record_live_runs | sed '1s/^record_live_runs/real_record_live_runs/')"
 record_live_runs() {
   real_record_live_runs || return 1
-  (exec -a restic bash -c 'read -r -t 50 _ <> <(:)' -- backup "$HOME_DIR" > /dev/null 2>&1) &
+  (CHARLIEBOT_HOME="$HOME_DIR" exec -a restic bash -c 'read -r -t 50 _ <> <(:)' -- ARGUMENTS > /dev/null 2>&1) &
   BACKUP_PID=$!
   until grep -qa '^restic' "/proc/$BACKUP_PID/cmdline"; do :; done
 }
 disk_read_rate_mb() { echo 3; }
 trap 'kill "$BACKUP_PID"; kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' EXIT
 "#
-    .to_string();
+    .replace("ARGUMENTS", arguments);
 
   let run = world.switch_forward_with_disk_run("run-gap", &gap_record, "");
 

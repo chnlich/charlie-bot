@@ -37,8 +37,8 @@
 #     is IO_MAX (25) or more, or a live voice conversation is open: the live server's log (server-latest.log) has
 #     more `talk_relay_opened` than `talk_relay_closed` events (scripts/switch/talk-open.sh). A server that logs
 #     neither cannot show one;
-#   - the profile backup of this home runs, as a live restic process (scripts/switch/backup-alive.sh): a busy host that
-#     holds only the switch, so the target still installs;
+#   - the profile backup of this home runs, as a live restic process of its `backup` or its `forget --prune` step
+#     (scripts/switch/backup-alive.sh): a busy host that holds only the switch, so the target still installs;
 #   - it is 11:10Z to 11:50Z;
 #   - the 5-minute render-error window of the previous switch is still open and the min-gap holds nothing: the next
 #     target is already chosen and installed; only its switch waits;

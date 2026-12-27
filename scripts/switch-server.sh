@@ -50,9 +50,9 @@
 # which holds its rule.
 # The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
 # before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
-# The last checks before the old server stops look for a live backup of the home (scripts/switch/backup-alive.sh) and
-# read the server's log for an open voice call, both of which the stop would cut: the switch then refuses with exit 1
-# and nothing stopped, without waiting. A switch back and the stop of an unready replacement skip both checks.
+# The last checks before the old server stops look for a live backup of the home, in its `backup` or its `forget --prune`
+# step (scripts/switch/backup-alive.sh), and read the server's log for an open voice call, both of which the stop would
+# cut: the switch then refuses with exit 1 and nothing stopped, without waiting. A switch back and the stop of an unready replacement skip both checks.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.

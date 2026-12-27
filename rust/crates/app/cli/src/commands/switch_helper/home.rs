@@ -28,6 +28,7 @@ use charliebot_store::run_records::{
   ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD,
   read_run_metadata,
 };
+use charliebot_tasks::UNWATCHED_END;
 use serde_json::{Map, Value};
 
 use super::access_key;
@@ -219,21 +220,22 @@ fn accounted_failure(
 
 /// The refusal that ended a failed run: the class that the server's classifier gives the run record's `error`, else
 /// `quota` for a rejecting rate-limit record. A temporary failure's text states no refusal, since the switch's stop can
-/// cause it.
+/// cause it. Neither does the text of an end that no server watched: its stderr hint can name a rate limit that the
+/// agent had only waited out.
 fn refusal_kind(
   session: &Path,
   run_id: &str,
   record: &Value,
 ) -> Result<Option<&'static str>, CliExit> {
   let error = record.get("error").and_then(Value::as_str);
-  let stated = error.filter(|text| !is_temporary_unavailable_error(text)).and_then(|text| {
-    match classify_failure(text, None) {
+  let stated = error
+    .filter(|text| !text.starts_with(UNWATCHED_END) && !is_temporary_unavailable_error(text))
+    .and_then(|text| match classify_failure(text, None) {
       MemberFailure::Quota => Some("quota"),
       MemberFailure::AccessRefused => Some(event_types::QUOTA_REASON_ACCESS_REFUSED),
       MemberFailure::PolicyRefused => Some("policy_refused"),
       MemberFailure::TokenShort | MemberFailure::Other => None,
-    }
-  });
+    });
   Ok(match stated {
     Some(kind) => Some(kind),
     None => quota_rejected(session, run_id)?.then_some("quota"),

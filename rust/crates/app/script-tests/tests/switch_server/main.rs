@@ -32,13 +32,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc;
+use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use charliebot_core::logline;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use charliebot_tasks::UNWATCHED_END;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -992,24 +993,32 @@ const POLICY_REFUSED: &str =
 /// account for it. The record's error is the only refusal: no case has a rate-limit record.
 type RefusalCase = (&'static str, Option<&'static str>, bool, Option<(&'static str, &'static str)>);
 
-const REFUSAL_CASES: &[RefusalCase] = &[
-  ("conditions_check", Some(SPENT_QUOTA), false, Some(("quota", "none"))),
-  ("work", Some(SPENT_QUOTA), true, Some(("quota", "run-retry"))),
-  ("work", Some(REFUSED_LOGIN), true, Some(("access_refused", "run-retry"))),
-  ("work", Some(POLICY_REFUSED), true, Some(("policy_refused", "run-retry"))),
-  ("conditions_check", Some("APIConnectionError: Connection error."), false, None),
-  (
-    "conditions_check",
-    Some("Failed to authenticate. API Error: 503 Service Unavailable"),
-    false,
-    None,
-  ),
-  ("conditions_check", Some(""), false, None),
-  ("conditions_check", None, false, None),
-  ("work", Some(SPENT_QUOTA), false, None),
-  ("review", Some(REFUSED_LOGIN), false, None),
-  ("manager_turn", Some(POLICY_REFUSED), false, None),
-];
+static REFUSAL_CASES: LazyLock<Vec<RefusalCase>> = LazyLock::new(|| {
+  // An end that no server watched, with a stderr hint that names a rate limit.
+  let unwatched_429: &'static str = format!(
+    "{UNWATCHED_END}, so its exit status is unknown; it left no output to date its end. 429 Too Many Requests"
+  )
+  .leak();
+  vec![
+    ("conditions_check", Some(SPENT_QUOTA), false, Some(("quota", "none"))),
+    ("work", Some(SPENT_QUOTA), true, Some(("quota", "run-retry"))),
+    ("work", Some(REFUSED_LOGIN), true, Some(("access_refused", "run-retry"))),
+    ("work", Some(POLICY_REFUSED), true, Some(("policy_refused", "run-retry"))),
+    ("conditions_check", Some("APIConnectionError: Connection error."), false, None),
+    (
+      "conditions_check",
+      Some("Failed to authenticate. API Error: 503 Service Unavailable"),
+      false,
+      None,
+    ),
+    ("conditions_check", Some(""), false, None),
+    ("conditions_check", None, false, None),
+    ("work", Some(SPENT_QUOTA), false, None),
+    ("review", Some(REFUSED_LOGIN), false, None),
+    ("manager_turn", Some(POLICY_REFUSED), false, None),
+    ("conditions_check", Some(unwatched_429), false, None),
+  ]
+});
 
 /// Seeds `run-ended` as the failed run of `case`.
 fn seed_refusal_case(world: &World, case: &RefusalCase) {
@@ -1024,7 +1033,7 @@ fn seed_refusal_case(world: &World, case: &RefusalCase) {
 #[test]
 #[ignore = "integration"]
 fn test_prior_switch_judges_a_run_by_the_refusal_its_record_states() {
-  for case in REFUSAL_CASES {
+  for case in REFUSAL_CASES.iter() {
     let world = World::new();
     seed_refusal_case(&world, case);
     world.seed_prior_switch(&[], &["run-ended"]);
@@ -2625,7 +2634,7 @@ fn test_adoption_names_a_run_that_failed_over_on_its_quota_end_and_does_not_coun
 #[test]
 #[ignore = "integration"]
 fn test_adoption_judges_a_run_that_ended_after_the_stop_by_the_refusal_its_record_states() {
-  for case in REFUSAL_CASES {
+  for case in REFUSAL_CASES.iter() {
     let mut world = World::new();
     world.seed_live_run("run-ended", Some("claude-opus"));
     let runs_file = world.scanned_runs_file();

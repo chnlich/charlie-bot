@@ -150,6 +150,17 @@ pub const CODEX_THREAD_STARTED: &str = "thread.started";
 /// The codex rollout event that closes one turn: it carries the turn's `usage` object, which the codex translator
 /// translates and the usage capture sums into a fallback record.
 pub const CODEX_TURN_COMPLETED: &str = "turn.completed";
+/// The `codex exec --json` event that carries one finished item. The codex translator and the usage waste scan both
+/// read it, and both read the item names below from the same log.
+pub const CODEX_ITEM_COMPLETED: &str = "item.completed";
+/// The item `type` of a shell command the model ran.
+pub const CODEX_COMMAND_EXECUTION: &str = "command_execution";
+/// The field of a command item that holds what the command wrote.
+pub const CODEX_AGGREGATED_OUTPUT: &str = "aggregated_output";
+/// The item `type` of a set of file edits.
+pub const CODEX_FILE_CHANGE: &str = "file_change";
+/// The item `type` of a call to an MCP server's tool.
+pub const CODEX_MCP_TOOL_CALL: &str = "mcp_tool_call";
 
 /// The log event an external usage reader emits once per limit window it cannot classify. Every reader's alert
 /// matches this one name.

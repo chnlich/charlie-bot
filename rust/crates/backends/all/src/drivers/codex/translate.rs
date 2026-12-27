@@ -10,7 +10,10 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{DEFAULT_JSON, json_dumps, value_str};
 use charliebot_core::web_search::TOOL_NAME;
-use charliebot_services::usage::{CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED};
+use charliebot_services::usage::{
+  CODEX_AGGREGATED_OUTPUT, CODEX_COMMAND_EXECUTION, CODEX_FILE_CHANGE, CODEX_ITEM_COMPLETED,
+  CODEX_MCP_TOOL_CALL, CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -27,10 +30,10 @@ use charliebot_agents::event_builders::{
 pub const FILE_WRITE: &str = event_types::FILE_WRITE;
 
 /// Codex item types that translate to one fixed tool event: (item type, (tool name, payload field carrying the input,
-/// whether the completed output is turned into text)). The output is `aggregated_output` first (codex-cli 0.157.0
-/// writes a command's output there), and `output` when that key is absent or null.
+/// whether the completed output is turned into text)). The output is [`CODEX_AGGREGATED_OUTPUT`] first (codex-cli
+/// 0.157.0 writes a command's output there), and `output` when that key is absent or null.
 const TOOL_ITEM_SPECS: &[(&str, (&str, &str, bool))] = &[
-  ("command_execution", (SHELL_TOOL, "command", false)),
+  (CODEX_COMMAND_EXECUTION, (SHELL_TOOL, "command", false)),
   ("web_search", (TOOL_NAME, "query", true)),
 ];
 
@@ -187,8 +190,8 @@ impl CodexTranslator {
         );
         vec![make_tool_use_event(tool, Value::Object(input))]
       }
-      Some("item.completed") => {
-        let output = match item.get("aggregated_output") {
+      Some(CODEX_ITEM_COMPLETED) => {
+        let output = match item.get(CODEX_AGGREGATED_OUTPUT) {
           Some(value) if !value.is_null() => value.clone(),
           Some(_) | None => item.get("output").cloned().unwrap_or_else(|| json!("")),
         };
@@ -302,8 +305,8 @@ fn file_change(
   event: &Map<String, Value>,
   item: &Map<String, Value>,
 ) -> anyhow::Result<Vec<Value>> {
-  if text_of(event, "type") != Some("item.completed")
-    || text_of(item, "type") != Some("file_change")
+  if text_of(event, "type") != Some(CODEX_ITEM_COMPLETED)
+    || text_of(item, "type") != Some(CODEX_FILE_CHANGE)
   {
     return Ok(Vec::new());
   }
@@ -325,7 +328,7 @@ fn file_change(
 }
 
 fn mcp_tool_call(event: &Map<String, Value>, item: &Map<String, Value>) -> Vec<Value> {
-  if text_of(item, "type") != Some("mcp_tool_call") {
+  if text_of(item, "type") != Some(CODEX_MCP_TOOL_CALL) {
     return Vec::new();
   }
   let server = item.get("server_label").cloned().unwrap_or_else(|| json!(""));
@@ -350,7 +353,7 @@ fn mcp_tool_call(event: &Map<String, Value>, item: &Map<String, Value>) -> Vec<V
       };
       vec![make_tool_use_event(&tool_name, arguments)]
     }
-    Some("item.completed") => {
+    Some(CODEX_ITEM_COMPLETED) => {
       let output = match item.get("result") {
         Some(result) => result.clone(),
         None => item.get("error").cloned().unwrap_or_else(|| json!("")),
@@ -444,7 +447,7 @@ impl NdjsonEvents for CodexTranslator {
       "turn.started" => Ok(Vec::new()),
       CODEX_TURN_COMPLETED => self.turn_completed(event),
       "turn.failed" | "error" => Ok(vec![make_error_event(&failure_message(event_type, event))]),
-      "item.started" | "item.updated" | "item.completed" => self.translate_item(event),
+      "item.started" | "item.updated" | CODEX_ITEM_COMPLETED => self.translate_item(event),
       // This fold reads stored raw logs as well as live output, so an unnamed type is logged and skipped. The log
       // names the type and the thread the run has reached.
       _ => {

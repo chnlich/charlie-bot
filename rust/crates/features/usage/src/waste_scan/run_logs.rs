@@ -17,6 +17,10 @@ use charliebot_core::event_types::{
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_core::web_search;
+use charliebot_services::usage::{
+  CODEX_AGGREGATED_OUTPUT, CODEX_COMMAND_EXECUTION, CODEX_FILE_CHANGE, CODEX_ITEM_COMPLETED,
+  CODEX_MCP_TOOL_CALL,
+};
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
 use charliebot_store::run_records::{CHAR_COUNT_FIELD, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use jiff::Timestamp;
@@ -171,7 +175,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary> {
         Some("result") => {
           result_error |= event.get(IS_ERROR).and_then(Value::as_bool).unwrap_or(false)
         }
-        Some("item.completed") => codex_item_event(&event, &run.id, &mut calls),
+        Some(CODEX_ITEM_COMPLETED) => codex_item_event(&event, &run.id, &mut calls),
         _ => {}
       }
     }
@@ -241,15 +245,10 @@ fn open_log(path: &Path) -> anyhow::Result<Box<dyn Read + Send>> {
 }
 
 fn is_relevant_event(line: &[u8]) -> bool {
-  [
-    b"{\"type\":\"assistant\"".as_slice(),
-    b"{\"type\":\"user\"".as_slice(),
-    b"{\"type\":\"system\"".as_slice(),
-    b"{\"type\":\"result\"".as_slice(),
-    b"{\"type\":\"item.completed\"".as_slice(),
-  ]
-  .iter()
-  .any(|prefix| line.starts_with(prefix))
+  let Some(rest) = line.strip_prefix(b"{\"type\":\"") else { return false };
+  ["assistant", "user", "system", "result", CODEX_ITEM_COMPLETED]
+    .iter()
+    .any(|kind| rest.strip_prefix(kind.as_bytes()).is_some_and(|tail| tail.starts_with(b"\"")))
 }
 
 fn assistant_event(
@@ -348,13 +347,13 @@ fn codex_item_event(event: &Value, run_id: &str, calls: &mut Vec<LoggedCall>) {
   let Some(item) = event.get("item") else { return };
   let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
   let tools = match text("type") {
-    "command_execution" => {
+    CODEX_COMMAND_EXECUTION => {
       let failed = item.get("exit_code").and_then(Value::as_i64).is_some_and(|code| code != 0);
-      let output = item.get("aggregated_output").unwrap_or(&Value::Null);
+      let output = item.get(CODEX_AGGREGATED_OUTPUT).unwrap_or(&Value::Null);
       let result = result_summary(output, failed || text("status") == "failed");
       vec![tool_use(SHELL_TOOL, &codex_command(text("command")), Some(result))]
     }
-    "file_change" => item
+    CODEX_FILE_CHANGE => item
       .get("changes")
       .and_then(Value::as_array)
       .into_iter()
@@ -363,7 +362,7 @@ fn codex_item_event(event: &Value, run_id: &str, calls: &mut Vec<LoggedCall>) {
       .map(|path| tool_use(EDIT_TOOL, path, None))
       .collect(),
     "web_search" => vec![tool_use(web_search::TOOL_NAME, text("query"), None)],
-    "mcp_tool_call" => vec![tool_use("mcp", "", None)],
+    CODEX_MCP_TOOL_CALL => vec![tool_use("mcp", "", None)],
     _ => return,
   };
   calls.push(LoggedCall {

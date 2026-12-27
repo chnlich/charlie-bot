@@ -263,6 +263,7 @@ main() {
   if [ -S "$HOLDER_SOCKET" ]; then
     SERVER_COMMAND=("$CURRENT/charliebot" switch-helper take-listener "$HOLDER_SOCKET" -- "$SERVER")
   fi
+  echo "$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: starting scope ${SERVER_SCOPE_NAME}" | tee -a "$LOG"
   run_in_scope "$SERVER_SCOPE_NAME" "${SERVER_COMMAND[@]}" 2>&1 | "$SCRIPT_DIR/log-writer.sh" "$LOG"
   SERVER_RC="${PIPESTATUS[0]}"
   EXIT_LINE="$(date '+%Y-%m-%d %H:%M:%S.%3N') launcher: server exited rc=${SERVER_RC}"

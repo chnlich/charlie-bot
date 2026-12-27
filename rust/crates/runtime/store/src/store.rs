@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Instant;
 
@@ -538,6 +538,8 @@ pub struct Store {
   pub(crate) task_tree_index_builds: AtomicU64,
   /// The identity the next task-tree index build takes, so a reader can tell two builds apart.
   pub(crate) next_tree_index_build_id: AtomicU64,
+  /// The v1 session count of the last error an index build logged.
+  pub(crate) reported_v1_sessions: AtomicUsize,
   pub(crate) task_tree_generation: AtomicU64,
   /// The store's own handle, set once by [`Store::enable_background_refresh`]. While it is set, a read
   /// that finds the task-tree index past its TTL or the list's disk check due serves what memory holds and does the
@@ -687,6 +689,7 @@ impl Store {
       incremental_tree_index: incremental_tree_index_on(),
       task_tree_index_builds: AtomicU64::new(0),
       next_tree_index_build_id: AtomicU64::new(0),
+      reported_v1_sessions: AtomicUsize::new(0),
       task_tree_generation: AtomicU64::new(0),
       self_handle: OnceLock::new(),
       tree_index_flight: Arc::new(TreeIndexFlight::new()),

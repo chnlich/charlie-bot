@@ -3400,9 +3400,16 @@ async fn reconcile_after_a_restart_with_self_mode_moves_every_thread_session_bac
     );
   }
 
+  // The previous server's clock was ahead of this one's.
+  let ahead = UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap();
+  session_archive::write_fields(&home.features.store, "thread-open", "ttl", Some(ahead))
+    .await
+    .unwrap();
   let home = home.restarted("chat_threads:\n  archive_mode: self\n");
   archive_policy::reconcile(&home.features).await.unwrap();
 
+  let open = home.meta("thread-open").await;
+  assert_eq!(session_archive::inbound_at_of(&open).unwrap(), Some(ahead));
   for session_id in ["thread-open", "thread-archived"] {
     assert_eq!(
       session_archive::stored_mode_of(&home.meta(session_id).await).unwrap().as_str(),

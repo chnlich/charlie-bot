@@ -89,7 +89,6 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
 /// becomes `ttl` without an inbound time starts its clock at this reconcile. The step is permanent rather than a
 /// one-time migration: a config edit followed by a restart aligns the stored sessions again.
 pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<bool> {
-  let began = UtcDateTime::now();
   let config = features.config.get()?;
   let mode = configured_mode(&config);
   let store = Arc::clone(&features.store);
@@ -104,9 +103,7 @@ pub async fn reconcile(features: &FeatureContext) -> anyhow::Result<bool> {
     session_archive::checkpoint(session_archive::point::RECONCILE_BEFORE_WRITE, &session_id).await;
     let guard = features.store.control_lock().await;
     let Some(meta) = features.store.read_metadata_fresh(&session_id)? else { continue };
-    if session_archive::inbound_at_of(&meta)?.is_some_and(|inbound| inbound >= began)
-      || stored_fields_match(&meta, mode)?
-    {
+    if !is_reconciled(&meta) || stored_fields_match(&meta, mode)? {
       continue;
     }
     session_archive::write_fields_locked(&features.store, &guard, &session_id, mode.as_str(), None)

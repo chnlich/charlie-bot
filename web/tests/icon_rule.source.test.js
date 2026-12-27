@@ -150,6 +150,9 @@ const EXCEPTIONS = [
     ['"<rect x=\\"{:.2}\\" y=\\"0\\"', FIGURE_REASON],
     ['<svg viewBox=\\"0 0 100 100\\" preserveAspectRatio=', FIGURE_REASON],
   ]),
+  ...byFile('rust/crates/features/artifacts/src/cli/wrap.rs', [
+    ['<p><svg viewBox=\\"0 0 900 90\\"><text>a</text></svg></p>', FIXTURE_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/figure_scroll.rs', [
     ['an <svg> has no </svg>', PROSE_REASON],
     ['<p><svg viewBox=\\"0 0 930 110\\"', FIXTURE_REASON],

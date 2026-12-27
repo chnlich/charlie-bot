@@ -98,12 +98,7 @@ fn wrap_fragment(
   };
   let body = fork_ids::with_fork_ids(&body)?;
   let body = table_scroll::with_table_scroll(&body)?;
-  let body = match genre {
-    Genre::Explain | Genre::Debug | Genre::Plan | Genre::Sitrep => {
-      figure_scroll::with_figure_scroll(&body)?
-    }
-    Genre::Understanding | Genre::Waiting => body,
-  };
+  let body = figure_scroll::with_figure_scroll(&body)?;
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
   let parent = output.parent().expect("an absolute output path has a parent");
   std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -420,5 +415,18 @@ mod tests {
     assert_eq!(page.matches("id=\"fork-").count(), 2);
     assert!(page.contains("<div class=\"fork\" id=\"fork-1\">"));
     assert!(page.contains("<div class=\"fork resolved\" id=\"fork-2\">"));
+  }
+
+  #[test]
+  fn test_wrap_gives_a_wide_figure_a_scroll_box_in_every_genre() {
+    let home = tempfile::tempdir().unwrap();
+    let source = fragment(home.path(), "<p><svg viewBox=\"0 0 900 90\"><text>a</text></svg></p>");
+    for genre in Genre::ALL {
+      let output = home.path().join(format!("{}.html", genre.as_str()));
+      wrap_fragment(genre, &source, &output, false, &vendor(home.path()), &repo_checkout(), &[])
+        .unwrap();
+      let page = fs::read_to_string(output).unwrap();
+      assert!(page.contains("<span class=\"fscroll\""), "{}", genre.as_str());
+    }
   }
 }

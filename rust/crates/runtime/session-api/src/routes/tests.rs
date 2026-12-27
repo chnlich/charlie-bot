@@ -1,5 +1,12 @@
+use axum::extract::Path;
+use charliebot_services::FeatureContext;
 use charliebot_services::RuntimeHooks;
+use std::collections::BTreeMap;
+use std::ffi::CString;
+use std::fs::OpenOptions;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{StatusBody, status_memo};
 use axum::body::{Bytes, to_bytes};
@@ -160,7 +167,7 @@ async fn a_backend_switch_shows_in_the_list_and_keeps_the_session_order() {
   let response = crate::write_routes::switch_backend(
     State(Arc::clone(&features)),
     State(SessionRouteState(Arc::clone(&handles))),
-    axum::extract::Path(older.id.clone()),
+    Path(older.id.clone()),
     headers,
     body,
   )
@@ -692,13 +699,13 @@ async fn only_a_cancelled_archived_worker_row_carries_its_task_state() {
   let response = list_archived(State(Arc::clone(&features)), request).await;
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   let body: Value = serde_json::from_slice(&body).unwrap();
-  let listed: std::collections::BTreeMap<&str, Option<&str>> = body["sessions"]
+  let listed: BTreeMap<&str, Option<&str>> = body["sessions"]
     .as_array()
     .unwrap()
     .iter()
     .map(|row| (row["name"].as_str().unwrap(), row["task_state"].as_str()))
     .collect();
-  let expected = std::collections::BTreeMap::from([
+  let expected = BTreeMap::from([
     ("zqx-state-cancelled", Some("cancelled")),
     ("zqx-state-completed", None),
     ("zqx-state-manager", None),
@@ -896,13 +903,12 @@ fn the_status_form_compresses_with_the_memo_unlocked() {
 
 /// A chat file that is a FIFO with no writer, so a read of it waits in `open` until a writer arrives. Dropping the
 /// guard opens that writer without waiting, and only a read parked on the FIFO accepts it.
-struct ParkedChatFile(std::path::PathBuf);
+struct ParkedChatFile(PathBuf);
 
 impl Drop for ParkedChatFile {
   fn drop(&mut self) {
     use std::os::unix::fs::OpenOptionsExt;
-    let writer =
-      std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.0);
+    let writer = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&self.0);
     match writer {
       // The parked reader sees end of file once this writer closes.
       Ok(_) => {}
@@ -914,11 +920,11 @@ impl Drop for ParkedChatFile {
 }
 
 /// Replaces the session's chat file with a FIFO that has no writer. A reader of that file waits until the guard drops.
-fn park_chat_file(store: &charliebot_store::Store, session_id: &str) -> ParkedChatFile {
+fn park_chat_file(store: &Store, session_id: &str) -> ParkedChatFile {
   let events = store.chat_events_path(session_id);
   // Creating the task wrote the session's first chat event; the FIFO takes that file's place.
   std::fs::remove_file(&events).unwrap();
-  let c_path = std::ffi::CString::new(events.as_os_str().as_encoded_bytes()).unwrap();
+  let c_path = CString::new(events.as_os_str().as_encoded_bytes()).unwrap();
   // SAFETY: `c_path` is a NUL-terminated path that lives through the call.
   let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
   assert_eq!(made, 0, "the chat file FIFO is created");
@@ -948,7 +954,7 @@ async fn a_title_search_answers_while_chat_file_reads_are_parked() {
   let request =
     Request::builder().uri("/api/sessions/search?q=zqx&phase=titles").body(Body::empty()).unwrap();
   let response = tokio::time::timeout(
-    std::time::Duration::from_secs(5),
+    Duration::from_secs(5),
     session_search(State(Arc::clone(&features)), request),
   )
   .await
@@ -958,13 +964,13 @@ async fn a_title_search_answers_while_chat_file_reads_are_parked() {
 }
 
 /// A search answer's body, parsed.
-async fn search_answer(features: &Arc<charliebot_services::FeatureContext>, uri: &str) -> Value {
+async fn search_answer(features: &Arc<FeatureContext>, uri: &str) -> Value {
   search_answer_with_state(features, uri).await.0
 }
 
 /// A search answer's body, parsed, and the title state its response names, when it names one.
 async fn search_answer_with_state(
-  features: &Arc<charliebot_services::FeatureContext>,
+  features: &Arc<FeatureContext>,
   uri: &str,
 ) -> (Value, Option<String>) {
   let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
@@ -976,7 +982,7 @@ async fn search_answer_with_state(
 }
 
 /// Each row of a search answer's column body, keyed by the row's name: the row's cell in every column.
-fn search_rows_by_name(body: &Value) -> std::collections::BTreeMap<String, Value> {
+fn search_rows_by_name(body: &Value) -> BTreeMap<String, Value> {
   let columns = body.as_object().expect("the search answer is a column object");
   let names = body["name"].as_array().expect("the name column is an array");
   names

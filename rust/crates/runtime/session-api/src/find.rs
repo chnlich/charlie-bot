@@ -1,5 +1,6 @@
 //! The rows `session find` prints: the search's matches, one line of text each. The search owns the matching.
 
+use std::fmt::Display;
 use std::sync::Arc;
 
 use charliebot_store::chat_events::{LineRule, read_lines};
@@ -81,7 +82,7 @@ pub(crate) fn find_chat_text(store: &Store, query: &str) -> StoreResult<FindRows
 
 /// The text around the first match in a session's chat file, or nothing when the file cannot be read.
 fn chat_line(store: &Store, session_id: &str, needle: &str) -> String {
-  let failed = |error: &dyn std::fmt::Display| {
+  let failed = |error: &dyn Display| {
     tracing::debug!(session_id, %error, "find_read_failed");
     String::new()
   };

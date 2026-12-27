@@ -6,14 +6,20 @@ use crate::listing::page_rows::{
 use axum::http::{StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use charliebot_services::FeatureContext;
+use charliebot_store::CreateTask;
+use charliebot_store::TaskCaller;
+use charliebot_store::metadata::TaskApprover;
+use charliebot_store::metadata::TaskType;
 use charliebot_store::metadata::{ROUND_RATINGS, UtcDateTime};
 use charliebot_store::metadata::{
   RoundRating, RoundRatings, SessionMetadata, TaskProfile, TaskSpec,
 };
 use serde_json::json;
+use uuid::Uuid;
 
 async fn list_body(
-  features: &charliebot_services::FeatureContext,
+  features: &FeatureContext,
   rows: &[Arc<SessionMetadata>],
   derived: &Arc<DerivedSidebarMap>,
   sequence_fields: &HashMap<String, Map<String, Value>>,
@@ -105,7 +111,7 @@ async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it(
     let meta = features
       .store
       .create_task(
-        charliebot_store::CreateTask {
+        CreateTask {
           request_id: name.to_string(),
           task_parent_id: None,
           profile: TaskProfile::Worker,
@@ -115,7 +121,7 @@ async fn a_worker_row_names_its_pool_and_shows_a_recorded_member_only_inside_it(
           group: None,
           session_id: None,
         },
-        charliebot_store::TaskCaller::System,
+        TaskCaller::System,
         Map::new(),
       )
       .await
@@ -845,7 +851,7 @@ fn page_rows_of(text: &str) -> Vec<Value> {
     {
       let bytes = URL_SAFE_NO_PAD.decode(blob).expect("the id blob is base64url");
       for index in 0..count {
-        let id = uuid::Uuid::from_slice(&bytes[index * 16..(index + 1) * 16])
+        let id = Uuid::from_slice(&bytes[index * 16..(index + 1) * 16])
           .expect("the id blob holds 16 bytes per row");
         rows[index].insert(field.clone(), Value::String(id.to_string()));
       }
@@ -878,7 +884,7 @@ fn page_rows_of(text: &str) -> Vec<Value> {
 fn expand_session_id(cell: &str) -> String {
   let Some(encoded) = cell.strip_prefix('~') else {
     let bytes = URL_SAFE_NO_PAD.decode(cell).expect("a UUID id cell is base64url");
-    return uuid::Uuid::from_slice(&bytes).expect("a UUID id cell holds 16 bytes").to_string();
+    return Uuid::from_slice(&bytes).expect("a UUID id cell holds 16 bytes").to_string();
   };
   encoded.to_string()
 }
@@ -897,8 +903,7 @@ fn canonical_uuid_ids_travel_as_one_base64url_string() {
     .collect();
 
   let text = page_columns_text(&rows, None, None);
-  let bytes: Vec<u8> =
-    ids.iter().flat_map(|id| *uuid::Uuid::parse_str(id).unwrap().as_bytes()).collect();
+  let bytes: Vec<u8> = ids.iter().flat_map(|id| *Uuid::parse_str(id).unwrap().as_bytes()).collect();
   assert_eq!(
     text,
     format!(
@@ -933,7 +938,7 @@ fn a_canonical_uuid_id_travels_as_its_bytes_and_any_other_id_as_text() {
     text,
     format!(
       r#"{{"$encoded":{{"id": "{UUID_ENCODING}", "updated_at": "{DELTA_ENCODING}"}},"id":["{}","~imported-chat","~E870F19C-96C6-40E7-8DA7-71F02B2622E3"],"updated_at":[29566074,1,1]}}"#,
-      URL_SAFE_NO_PAD.encode(uuid::Uuid::parse_str(uuid).unwrap().as_bytes())
+      URL_SAFE_NO_PAD.encode(Uuid::parse_str(uuid).unwrap().as_bytes())
     )
   );
   assert_eq!(
@@ -988,14 +993,14 @@ fn response_projection_removes_only_task_goal() {
   let (_home, handles) = crate::test_support::feature_context();
   let features = Arc::clone(&handles.features);
   let mut meta = SessionMetadata::new("synthetic", "Synthetic", TaskProfile::Manager);
-  meta.task = Some(charliebot_store::metadata::TaskSpec {
-    task_type: Some(charliebot_store::metadata::TaskType::Implement),
+  meta.task = Some(TaskSpec {
+    task_type: Some(TaskType::Implement),
     goal: "private goal".to_string(),
     repo_path: None,
     base_branch: None,
     keep_worktree: false,
     cold_read: None,
-    approver: charliebot_store::metadata::TaskApprover::User,
+    approver: TaskApprover::User,
     improve_host: None,
     needs_images: false,
     force_push_branch: None,

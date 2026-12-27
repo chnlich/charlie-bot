@@ -3,6 +3,9 @@
 //! [`CALL_RUNS_PER_DAY`] or more runs per 24 hours of window.
 //!
 //! A call is a tool result its log marks as an error. Each log is streamed line by line.
+//!
+//! A refusal is a result that a backend wraps as one. Command output is a result that opens with an exit line, or any
+//! other unwrapped result of a call whose input holds a command.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
@@ -32,11 +35,26 @@ static REFUSAL_WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"^(?:<tool_use_error>|PreToolUse:\S+ hook error: |Tool rejected: )+")
     .expect("the refusal-wrapper expression is valid")
 });
-static EXIT_LINE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"^Exit code \d+$").expect("the exit-line expression is valid"));
+/// The line that holds a command's exit status, as Claude's and Devin's runs write it.
+static EXIT_LINE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(?:Exit code|Exited with code) (\d+)$").expect("the exit-line expression is valid")
+});
+/// A line that opens as a failure report whatever words follow.
+static REPORT_OPENING: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^(?:(?i:error|fatal)(?:\[\w+\])?:|FAIL(?:ED)?\b)")
+    .expect("the report-opening expression is valid")
+});
+/// A `<program>: ...` line, which is a failure report when it also names a failure.
+static PROGRAM_LINE: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"^[\w./+-]+: ").expect("the program-line expression is valid"));
+/// A request answered with a 4xx or 5xx status.
+static FAILED_ANSWER: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"\b(?:answered|HTTP(?:/[\d.]+)?|status(?: code)?:?) [45]\d\d\b")
+    .expect("the failed-answer expression is valid")
+});
 /// A line of command output that names a failure.
 static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(?i)(error|exception|fatal)\b|\b(refused|denied|failed|not found|no such|cannot|unknown|invalid)\b")
+  Regex::new(r"(?i)(error|exception|fatal)\b|\b(refused|denied|failed|not found|no such|cannot|unknown|invalid|timed out)\b")
     .expect("the failure-line expression is valid")
 });
 /// The closing line of a Python traceback.
@@ -74,13 +92,16 @@ impl CallTally {
       self.missing.push((ended_at, run_id.to_string()));
       return Ok(());
     };
+    let mut shell_calls = BTreeSet::new();
     visit_lines(BufReader::new(reader), log, |line| {
-      if !line.contains("\"is_error\":true") && !line.contains("\"is_error\": true") {
+      let failed = line.contains("\"is_error\":true") || line.contains("\"is_error\": true");
+      if !failed && !line.contains("\"command\"") {
         return;
       }
       let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+      shell_calls.extend(commands(&event).map(|(tool_use_id, _)| tool_use_id.to_string()));
       for (tool_use_id, text) in failed_results(&event) {
-        let Some(key) = message_key(&text) else { continue };
+        let Some(key) = message_key(&text, shell_calls.contains(&tool_use_id)) else { continue };
         let group = self.groups.entry(key).or_default();
         group.calls += 1;
         if group.runs.insert(run_id.to_string()) {
@@ -162,6 +183,20 @@ fn blocks(event: &Value) -> Vec<&Value> {
   }
 }
 
+/// The id and command of each tool call of `event` whose input holds a command.
+fn commands(event: &Value) -> impl Iterator<Item = (&str, &str)> {
+  blocks(event)
+    .into_iter()
+    .filter(|block| block.get("type").and_then(Value::as_str) == Some(event_types::TOOL_USE))
+    .filter_map(|block| {
+      let id = ["id", event_types::TOOL_USE_ID]
+        .iter()
+        .find_map(|key| block.get(*key).and_then(Value::as_str))?;
+      let command = block.get("input")?.get(event_types::COMMAND)?.as_str()?;
+      Some((id, command))
+    })
+}
+
 /// The id and text of each tool result of `event` that is marked as an error.
 fn failed_results(event: &Value) -> Vec<(String, String)> {
   blocks(event)
@@ -201,25 +236,15 @@ fn command_context(log: &Path, tool_use_id: &str) -> Result<Option<String>> {
       return;
     }
     let Ok(event) = serde_json::from_str::<Value>(line) else { return };
-    input = blocks(&event)
-      .into_iter()
-      .filter(|block| block.get("type").and_then(Value::as_str) == Some(event_types::TOOL_USE))
-      .filter(|block| {
-        ["id", event_types::TOOL_USE_ID]
-          .iter()
-          .any(|key| block.get(*key).and_then(Value::as_str) == Some(tool_use_id))
-      })
-      .find_map(|block| block.get("input"))
-      .and_then(|value| value.get(event_types::COMMAND)?.as_str())
-      .and_then(|command| {
-        if command.contains(".replace(") {
-          Some("The command calls .replace(), which can be a string operation.".to_string())
-        } else if command.contains("/tmp/") || command.contains("mktemp") {
-          Some("The command mentions a temporary path or mktemp.".to_string())
-        } else {
-          None
-        }
-      });
+    input = commands(&event).find(|(id, _)| *id == tool_use_id).and_then(|(_, command)| {
+      if command.contains(".replace(") {
+        Some("The command calls .replace(), which can be a string operation.".to_string())
+      } else if command.contains("/tmp/") || command.contains("mktemp") {
+        Some("The command mentions a temporary path or mktemp.".to_string())
+      } else {
+        None
+      }
+    });
   })?;
   Ok(input)
 }
@@ -236,28 +261,40 @@ fn target_shape(target: &str) -> &'static str {
   }
 }
 
-/// The line of a failed command's output that says why: a traceback's closing line, else the first line that names a
-/// failure, else the first line.
+/// Whether a line of command output begins as a failure report. A warning is none: the failure follows it.
+fn is_report(line: &str) -> bool {
+  REPORT_OPENING.is_match(line)
+    || (PROGRAM_LINE.is_match(line)
+      && !line.starts_with("warning:")
+      && (FAILURE_LINE.is_match(line) || FAILED_ANSWER.is_match(line)))
+}
+
+/// The line of a failed command's output that says why: a traceback's closing line, else the first failure report, else
+/// the first line that names a failure, else the last line that holds a word.
 fn command_cause<'a>(lines: &[&'a str]) -> Option<&'a str> {
   let traceback = lines.iter().any(|line| line.starts_with("Traceback (most recent call last)"));
   let raised = traceback.then(|| lines.iter().rev().find(|line| RAISED.is_match(line))).flatten();
   raised
+    .or_else(|| lines.iter().find(|line| is_report(line)))
     .or_else(|| lines.iter().find(|line| FAILURE_LINE.is_match(line)))
-    .or_else(|| lines.first())
+    .or_else(|| lines.iter().rev().find(|line| line.chars().any(char::is_alphabetic)))
     .copied()
 }
 
-/// The normalized message that calls group by: the line that says why, after the backend's wrapper and the exit-code
-/// line, with quoted commands, paths, ids and numbers removed. `None` for a result that holds no message, such as a
-/// search that found nothing or a count of zero.
-pub(crate) fn message_key(text: &str) -> Option<String> {
+/// The normalized message that calls group by: the line that says why, after the backend's wrapper and the exit line,
+/// with quoted commands, paths, ids and numbers removed. `shell` says that the call's input holds a command. `None` for
+/// a result that holds no message, such as a search that found nothing or a count of zero.
+pub(crate) fn message_key(text: &str, shell: bool) -> Option<String> {
   let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-  let exit = lines.first().copied().filter(|line| EXIT_LINE.is_match(line));
-  if exit.is_some() {
+  let status =
+    lines.first().and_then(|line| EXIT_LINE.captures(line)).map(|found| found[1].to_string());
+  if status.is_some() {
     lines.remove(0);
   }
   // A refusal or a tool's own error says why on its first line. A command's output can say it anywhere.
-  let line = if exit.is_some() { command_cause(&lines) } else { lines.first().copied() }?;
+  let output = status.is_some()
+    || (shell && lines.first().is_some_and(|line| !REFUSAL_WRAPPER.is_match(line)));
+  let line = if output { command_cause(&lines) } else { lines.first().copied() }?;
   if !line.chars().any(char::is_alphabetic) {
     return None;
   }
@@ -266,6 +303,10 @@ pub(crate) fn message_key(text: &str) -> Option<String> {
     .replace(&line, |found: &Captures<'_>| format!("blocked target: {}", target_shape(&found[1])));
   let line = BACKTICKED.replace_all(&line, "<cmd>");
   // `normalize` folds numbers, and the exit code names the failure, so the code is put back in front of it.
-  let head = exit.map_or_else(String::new, |exit| format!("{exit}: "));
+  let head = status.map_or_else(String::new, |status| format!("Exit code {status}: "));
   Some(format!("{head}{}", normalize(&line)).chars().take(MAX_CAUSE_CHARS).collect())
 }
+
+#[cfg(test)]
+#[path = "calls_tests.rs"]
+mod tests;

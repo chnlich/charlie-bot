@@ -1,6 +1,6 @@
 //! The release's test world: one throwaway repository, release root, log root, stub directory and artifact fixture
 //! under a sandbox of stub commands. Each test builds its own, so nothing touches ~/tools/charliebot-releases or the live
-//! home. A stub `gh` answers the authentication, repository, run and artifact queries from files beside it. A stub
+//! home. A stub `gh` answers the repository, run and artifact queries from files beside it. A stub
 //! `systemctl` keeps the user manager untouched, so the preflight refusals and the stage verdicts run without
 //! downloading a real binary.
 
@@ -46,7 +46,6 @@ pub struct World {
 /// runs of the commit, in call order; the last answer repeats. `check_runs_error`, when set, is the stderr of that
 /// query.
 pub struct GhBehavior {
-  pub auth: bool,
   pub runs: String,
   pub runs_error: Option<String>,
   pub run_lists: Vec<String>,
@@ -225,7 +224,7 @@ impl World {
     self.sandbox.bin()
   }
 
-  /// The defaults the stub gh answers: authenticated, the test slug, one successful push run of commit 7 with its
+  /// The defaults the stub gh answers: the test slug, one successful push run of commit 7 with its
   /// release-build job green, every required check green on the commit, and a passing artifact download.
   pub fn gh_defaults(&self) -> GhBehavior {
     let mut jobs = BTreeMap::new();
@@ -234,7 +233,6 @@ impl World {
       json!([{"name": "release-build", "conclusion": "success"}]).to_string(),
     );
     GhBehavior {
-      auth: true,
       runs: json!([{
         "databaseId": 7,
         "event": "push",
@@ -264,8 +262,6 @@ impl World {
   pub fn write_gh(&self, behavior: &GhBehavior) {
     let dir = self.bin().join("gh_behavior");
     fs::create_dir_all(&dir).expect("the gh behavior directory");
-    fs::write(dir.join("auth"), if behavior.auth { "1\n" } else { "0\n" })
-      .expect("the auth answer");
     fs::write(dir.join("slug"), format!("{SLUG}\n")).expect("the slug answer");
     // A run-list sequence answers runs_1, runs_2, ... in call order; `runs` answers every call when no sequence was
     // given, and every call past the sequence's end otherwise.

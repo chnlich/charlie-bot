@@ -1096,7 +1096,6 @@ fn a_persistent_release_failure_exits_5_and_a_permanent_refusal_exits_3() {
   let (code, last, _) = stops(&[("release_rc", "2"), ("release_said", GH_READ_REFUSAL)], &[BUDGET]);
   assert_eq!(code, 5, "{last}");
   for refusal in [
-    "release: preflight refused: gh is not authenticated\n",
     "release: preflight refused: required check rust-test concluded failure\n",
     "release.sh: refused: the server did not answer the /runs request (curl exit 28)\n",
   ] {

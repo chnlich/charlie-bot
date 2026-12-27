@@ -83,10 +83,11 @@ mod tests {
   use axum::http::{Request, StatusCode};
   use charliebot_services::RuntimeHooks;
   use serde_json::json;
+  use tower::ServiceExt;
 
   use super::*;
   use crate::api::{RECORDINGS_PAGE_PATH, routes};
-  use crate::recordings;
+  use crate::recordings::{self, RelayCapture};
 
   const SESSION_ID: &str = "session-a";
 
@@ -121,7 +122,7 @@ mod tests {
     let silence = vec![0_u8; 3_200];
     let startup = |error: Value| json!({"reached": "no_frames", "end": "page_closed", "mic_permission": "granted", "error": error});
 
-    let relay = recordings::RelayCapture {
+    let relay = RelayCapture {
       pcm_bytes: &tone,
       chunk_arrived_ms: &[],
       backend: "synthetic-relay",
@@ -152,7 +153,7 @@ mod tests {
       .expect("store the silent audio");
 
     let request = Request::get(RECORDINGS_PAGE_PATH).body(Body::empty()).unwrap();
-    let response = tower::ServiceExt::oneshot(routes(&features), request).await.unwrap();
+    let response = ServiceExt::oneshot(routes(&features), request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let page =
       String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec())

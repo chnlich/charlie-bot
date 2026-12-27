@@ -26,7 +26,6 @@ mod star;
 mod world;
 
 use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -38,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use charliebot_core::logline;
+use charliebot_core::proc_identity::is_process_gone;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use charliebot_tasks::UNWATCHED_END;
 use nix::errno::Errno;
@@ -3095,7 +3095,7 @@ fn cmdline_contains(pid: u32, needle: &str) -> bool {
   match fs::read(format!("/proc/{pid}/cmdline")) {
     Ok(bytes) => String::from_utf8_lossy(&bytes).contains(needle),
     // The process ended between the child listing and this read, so it runs no server.
-    Err(error) if error.kind() == ErrorKind::NotFound => false,
+    Err(error) if is_process_gone(&error) => false,
     Err(error) => panic!("read the argv of pid {pid}: {error}"),
   }
 }

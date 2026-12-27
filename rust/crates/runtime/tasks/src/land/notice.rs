@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::shared::gh_stdout;
+use super::shared::{gh_stdout, parse_pr_url};
 
 #[cfg(test)]
 thread_local! {
@@ -28,7 +28,14 @@ pub(super) async fn announce(worktree: &Path, pr_url: Option<&str>, line: &str) 
   if cfg!(test) {
     return;
   }
-  if let Err(error) = gh_stdout(worktree, &["pr", "comment", url, "--body", line]).await {
+  if let Err(error) = post_comment(worktree, url, line).await {
     eprintln!("the pull request comment `{line}` was not posted on {url}: {error:#}");
   }
+}
+
+async fn post_comment(worktree: &Path, url: &str, line: &str) -> anyhow::Result<()> {
+  let (repo, number) = parse_pr_url(url)?;
+  let comments = format!("repos/{repo}/issues/{number}/comments");
+  gh_stdout(worktree, &["api", &comments, "-X", "POST", "-f", &format!("body={line}")]).await?;
+  Ok(())
 }

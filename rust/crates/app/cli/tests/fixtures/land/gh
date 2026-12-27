@@ -10,7 +10,8 @@
 # branch push and before the queued write.
 # While $GH_STUB_STATE/fail-pr-ready holds a count above zero, each `pr ready` call counts down and fails with GitHub's
 # GraphQL server error, so a test can make the ready call fail before it succeeds. $GH_STUB_STATE/fail-pr-list does the
-# same for each `pr list` call.
+# same for each REST pull listing, which fails with a 502. While $GH_STUB_STATE/ignore-head-filter exists, a listing
+# holds every open PR, as GitHub's does when it cannot read the `head` filter.
 # Every call is appended to $GH_STUB_STATE/calls.
 set -euo pipefail
 shopt -s nullglob
@@ -73,12 +74,17 @@ respond() {
 }
 
 positional=()
-declare -A option=()
+declare -A option=() field=()
+method=GET
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --draft)
-      option[draft]=true
-      shift
+    -X)
+      method=$2
+      shift 2
+      ;;
+    -f | -F)
+      field[${2%%=*}]=${2#*=}
+      shift 2
       ;;
     --*)
       option[${1#--}]=$2
@@ -98,65 +104,22 @@ advance_main() {
   fi
 }
 
+# The REST pull object of PR $1 in repository $2. A PR's draft state comes from its draft file, which a test may write.
+pr_json() {
+  local number=$1 state merged=false
+  state=$(pr_state "$number")
+  [[ $state == MERGED ]] && merged=true
+  [[ $state == OPEN ]] && state=open || state=closed
+  printf '{"number":%s,"html_url":"https://github.test/%s/pull/%s","state":"%s","merged":%s,"draft":%s,' \
+    "$number" "$2" "$number" "$state" "$merged" "$(cat "$state_dir/prs/$number/draft")"
+  printf '"title":"%s","body":"%s","base":{"ref":"main"},' \
+    "$(json_escape "$(cat "$state_dir/prs/$number/title")")" \
+    "$(json_escape "$(cat "$state_dir/prs/$number/body")")"
+  printf '"head":{"sha":"%s","ref":"%s","repo":{"full_name":"%s"}}}' \
+    "$(pr_head "$number")" "$(cat "$state_dir/prs/$number/branch")" "$2"
+}
+
 case "$group $action" in
-  'pr list')
-    if [[ -f $state_dir/fail-pr-list ]] && (($(cat "$state_dir/fail-pr-list") > 0)); then
-      printf '%s' $(($(cat "$state_dir/fail-pr-list") - 1)) >"$state_dir/fail-pr-list"
-      echo "GraphQL: Something went wrong while executing your query on 2026-12-17T16:00:36Z" >&2
-      exit 1
-    fi
-    advance_main
-    printf '['
-    separator=
-    for dir in "$state_dir"/prs/*; do
-      number=${dir##*/}
-      if [[ $(cat "$dir/branch") == "${option[head]}" && $(pr_state "$number") == OPEN ]]; then
-        printf '%s{"number":%s,"headRefOid":"%s"}' "$separator" "$number" "$(pr_head "$number")"
-        separator=,
-      fi
-    done
-    printf ']\n'
-    ;;
-  'pr view')
-    if [[ ${option[json]} == isDraft ]]; then
-      # A PR's draft state comes from the draft file that a test writes for it.
-      cat "$state_dir/prs/${positional[0]}/draft"
-      exit 0
-    fi
-    if [[ ${option[json]} == baseRefName ]]; then
-      echo main
-      exit 0
-    fi
-    found=
-    if [[ -d "$state_dir/prs/${positional[0]}" ]]; then
-      found=${positional[0]}
-    else
-      for dir in "$state_dir"/prs/*; do
-        if [[ $(cat "$dir/branch") == "${positional[0]}" ]]; then
-          found=${dir##*/}
-        fi
-      done
-    fi
-    if [[ -z $found ]]; then
-      printf 'no pull requests found for branch "%s"\n' "${positional[0]}" >&2
-      exit 1
-    fi
-    title=$(cat "$state_dir/prs/$found/title")
-    body=$(cat "$state_dir/prs/$found/body")
-    printf '{"number":%s,"url":"https://github.test/pull/%s","state":"%s","title":"%s","body":"%s"}\n' \
-      "$found" "$found" "$(pr_state "$found")" "$(json_escape "$title")" "$(json_escape "$body")"
-    ;;
-  'pr create')
-    existing=("$state_dir"/prs/*)
-    number=$((${#existing[@]} + 1))
-    mkdir -p "$state_dir/prs/$number"
-    printf '%s' "${option[head]}" >"$state_dir/prs/$number/branch"
-    echo OPEN >"$state_dir/prs/$number/state"
-    printf '%s' "${option[title]}" >"$state_dir/prs/$number/title"
-    printf '%s' "${option[body]}" >"$state_dir/prs/$number/body"
-    printf '%s' "${option[draft]:-false}" >"$state_dir/prs/$number/draft"
-    printf 'https://github.test/pull/%s\n' "$number"
-    ;;
   'pr ready')
     number=${positional[0]}
     if [[ -f $state_dir/fail-pr-ready ]] && (($(cat "$state_dir/fail-pr-ready") > 0)); then
@@ -166,14 +129,36 @@ case "$group $action" in
     fi
     printf 'false' >"$state_dir/prs/$number/draft"
     ;;
-  'pr close')
-    number=${positional[0]}
-    if [[ $(pr_state "$number") == MERGED ]]; then
-      printf "Pull request #%s can't be closed because it was already merged\n" "$number" >&2
+  api\ repos/*/pulls)
+    repo=${action#repos/}
+    repo=${repo%/pulls}
+    if [[ $method == POST ]]; then
+      existing=("$state_dir"/prs/*)
+      number=$((${#existing[@]} + 1))
+      mkdir -p "$state_dir/prs/$number"
+      printf '%s' "${field[head]}" >"$state_dir/prs/$number/branch"
+      echo OPEN >"$state_dir/prs/$number/state"
+      printf '%s' "${field[title]}" >"$state_dir/prs/$number/title"
+      printf '%s' "${field[body]}" >"$state_dir/prs/$number/body"
+      printf '%s' "${field[draft]:-false}" >"$state_dir/prs/$number/draft"
+      respond "$(pr_json "$number" "$repo")"
+      exit 0
+    fi
+    if [[ -f $state_dir/fail-pr-list ]] && (($(cat "$state_dir/fail-pr-list") > 0)); then
+      printf '%s' $(($(cat "$state_dir/fail-pr-list") - 1)) >"$state_dir/fail-pr-list"
+      echo "gh: HTTP 502: Bad Gateway" >&2
       exit 1
     fi
-    echo CLOSED >"$state_dir/prs/$number/state"
-    printf '%s' "${option[comment]}" >"$state_dir/prs/$number/comment"
+    advance_main
+    listed=
+    for dir in "$state_dir"/prs/*; do
+      number=${dir##*/}
+      if [[ -f $state_dir/ignore-head-filter || $(cat "$dir/branch") == "${field[head]#*:}" ]] &&
+        [[ $(pr_state "$number") == OPEN ]]; then
+        listed+=${listed:+,}$(pr_json "$number" "$repo")
+      fi
+    done
+    respond "[$listed]"
     ;;
   api\ repos/*/actions/runs\?head_sha=*)
     # The jobs_url names the jobs list of the run in the repository the landing asked about, as GitHub gives it.
@@ -188,13 +173,28 @@ case "$group $action" in
     ;;
   api\ repos/*/pulls/*)
     number=${action##*/}
-    for field in "${positional[@]}"; do
-      case $field in
-        title=*) printf '%s' "${field#title=}" >"$state_dir/prs/$number/title" ;;
-        body=*) printf '%s' "${field#body=}" >"$state_dir/prs/$number/body" ;;
-      esac
-    done
-    printf '{"number":%s}\n' "$number"
+    repo=${action#repos/}
+    repo=${repo%/pulls/*}
+    if [[ $method == PATCH ]]; then
+      if [[ ${field[state]:-} == closed ]]; then
+        if [[ $(pr_state "$number") == MERGED ]]; then
+          printf "Pull request #%s can't be closed because it was already merged\n" "$number" >&2
+          exit 1
+        fi
+        echo CLOSED >"$state_dir/prs/$number/state"
+      fi
+      for name in title body; do
+        if [[ -v field[$name] ]]; then
+          printf '%s' "${field[$name]}" >"$state_dir/prs/$number/$name"
+        fi
+      done
+    fi
+    respond "$(pr_json "$number" "$repo")"
+    ;;
+  api\ repos/*/issues/*/comments)
+    number=${action%/comments}
+    printf '%s' "${field[body]}" >"$state_dir/prs/${number##*/}/comment"
+    respond '{}'
     ;;
   api\ repos/*/commits/*/check-runs\?*)
     respond '{"check_runs":[{"id":3001,"name":"rust-test","status":"completed","conclusion":"success","started_at":"2026-11-10T23:59:00Z","completed_at":"2026-11-11T00:00:00Z","html_url":"https://github.test/checks/1","check_suite":{"id":2001}}]}'

@@ -857,95 +857,63 @@ pub fn pr_merge_wake_cmd(pr: u64, repo: &str, merge_cmd: &str) -> String {
   )
 }
 
-/// One field of PR `pr` on `repo`, as `gh pr view` reports it. A GraphQL rate limit is waited out to the reset that
-/// GitHub's `rate_limit` names for the GraphQL quota, and the read is made again.
-async fn pr_view_field(
-  worktree: &Path,
-  repo: &str,
-  pr: u64,
-  field: &str,
-) -> anyhow::Result<String> {
+/// The field at JSON `pointer` of PR `pr` on `repo`, as GitHub's REST API reports it. A rate limit is waited out to its
+/// reset, and the read is made again.
+async fn pr_field(worktree: &Path, repo: &str, pr: u64, pointer: &str) -> anyhow::Result<Value> {
   let run = |args: Vec<String>| async move { run_gh(worktree, &args).await };
-  pr_view_field_with(&run, repo, pr, field).await
+  pr_field_with(&run, repo, pr, pointer).await
 }
 
-/// `pr_view_field` over any `gh` runner.
-async fn pr_view_field_with<Run, Fut>(
+/// `pr_field` over any `gh` runner.
+async fn pr_field_with<Run, Fut>(
   run: &Run,
   repo: &str,
   pr: u64,
-  field: &str,
-) -> anyhow::Result<String>
+  pointer: &str,
+) -> anyhow::Result<Value>
 where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let args = vec![
-    "pr".to_string(),
-    "view".to_string(),
-    pr.to_string(),
-    "--repo".to_string(),
-    repo.to_string(),
-    "--json".to_string(),
-    field.to_string(),
-    "--jq".to_string(),
-    format!(".{field}"),
-  ];
+  let endpoint = format!("repos/{repo}/pulls/{pr}");
   let mut waits = ReadWait::default();
   loop {
-    let output = run(args.clone()).await?;
-    if output.success {
-      return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    match rest_get(run, &endpoint, None).await? {
+      RestOutcome::Body { mut value, .. } => {
+        return Ok(value.pointer_mut(pointer).map(Value::take).unwrap_or_default());
+      }
+      RestOutcome::RateLimited { reset } => {
+        waits.wait_out(&format!("the read of PR {pr} of {repo}"), reset).await?
+      }
+      RestOutcome::NotModified => {
+        anyhow::bail!("gh api {endpoint} answered 304 to a GET that sent no ETag")
+      }
     }
-    if !output.stderr.to_ascii_lowercase().contains("rate limit") {
-      anyhow::bail!("gh pr view {pr} of {repo} failed: {}", output.stderr.trim());
-    }
-    let reset = graphql_reset(run).await?;
-    waits.wait_out(&format!("the GraphQL read of PR {pr} of {repo}"), reset).await?;
-  }
-}
-
-/// The epoch second at which GitHub's GraphQL quota lifts, as `rate_limit` names it. That endpoint is not counted
-/// against the REST quota.
-async fn graphql_reset<Run, Fut>(run: &Run) -> anyhow::Result<i64>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
-  match rest_get(run, "rate_limit", None).await? {
-    RestOutcome::Body { value, .. } => value
-      .pointer("/resources/graphql/reset")
-      .and_then(Value::as_i64)
-      .context("gh api rate_limit names no GraphQL reset"),
-    other => anyhow::bail!("gh api rate_limit answered {other:?}"),
   }
 }
 
 /// The head sha of PR `pr` on `repo`, as GitHub reports it.
 pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
-  let head = pr_view_field(worktree, repo, pr, "headRefOid").await?;
-  if head.is_empty() {
-    anyhow::bail!("gh pr view {pr} of {repo} reported no head sha");
+  match pr_field(worktree, repo, pr, "/head/sha").await? {
+    Value::String(head) if !head.is_empty() => Ok(head),
+    _ => anyhow::bail!("GitHub reported no head sha for PR {pr} of {repo}"),
   }
-  Ok(head)
 }
 
 /// The base branch that PR `pr` on `repo` merges into, as GitHub reports it.
 pub async fn pr_base(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
-  let base = pr_view_field(worktree, repo, pr, "baseRefName").await?;
-  if base.is_empty() {
-    anyhow::bail!("gh pr view {pr} of {repo} reported no base branch");
+  match pr_field(worktree, repo, pr, "/base/ref").await? {
+    Value::String(base) if !base.is_empty() => Ok(base),
+    _ => anyhow::bail!("GitHub reported no base branch for PR {pr} of {repo}"),
   }
-  Ok(base)
 }
 
 /// Whether PR `pr` on `repo` is a draft, as GitHub reports it. A reply that is neither `true` nor `false` is an error.
 pub async fn pr_is_draft(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<bool> {
-  match pr_view_field(worktree, repo, pr, "isDraft").await?.as_str() {
-    "true" => Ok(true),
-    "false" => Ok(false),
+  match pr_field(worktree, repo, pr, "/draft").await? {
+    Value::Bool(draft) => Ok(draft),
     other => {
-      anyhow::bail!("gh pr view {pr} of {repo} reported an unreadable draft state: {other:?}")
+      anyhow::bail!("GitHub reported an unreadable draft state for PR {pr} of {repo}: {other}")
     }
   }
 }
@@ -1230,55 +1198,31 @@ mod tests {
   }
 
   #[tokio::test(start_paused = true)]
-  async fn a_graphql_rate_limit_on_a_pr_read_is_waited_out_to_the_graphql_reset() {
+  async fn a_rate_limit_on_a_pr_read_is_waited_out_to_its_reset() {
     let _clock = pause_clock_at(PAUSED_EPOCH);
     let reset = PAUSED_EPOCH + 30;
-    let pr_reads = std::cell::Cell::new(0);
-    let rate_limit_reads = std::cell::Cell::new(0);
+    let calls = std::cell::Cell::new(0);
     let run = |args: Vec<String>| {
-      let answer = if args[0] == "api" {
-        rate_limit_reads.set(rate_limit_reads.get() + 1);
-        let body =
-          format!(r#"{{"resources":{{"core":{{"reset":1}},"graphql":{{"reset":{reset}}}}}}}"#);
-        GhOutput {
-          success: true,
-          stdout: format!("HTTP/2.0 200 OK\r\n\r\n{body}").into_bytes(),
-          stderr: String::new(),
-        }
+      assert_eq!(args, ["api", "-i", "repos/acme/widgets/pulls/7"]);
+      calls.set(calls.get() + 1);
+      let stdout = if calls.get() == 1 {
+        format!(
+          "HTTP/2.0 403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\n\r\n{{}}"
+        )
       } else {
-        let read = pr_reads.get();
-        pr_reads.set(read + 1);
-        if read == 0 {
-          let stderr = "GraphQL: API rate limit already exceeded for user ID 1.".to_string();
-          GhOutput { success: false, stdout: Vec::new(), stderr }
-        } else {
-          GhOutput { success: true, stdout: b"abc123\n".to_vec(), stderr: String::new() }
-        }
+        let body = r#"{"head":{"sha":"abc123"},"base":{"ref":"main"},"draft":true}"#;
+        format!("HTTP/2.0 200 OK\r\n\r\n{body}")
       };
-      std::future::ready(Ok(answer))
+      let output =
+        GhOutput { success: calls.get() > 1, stdout: stdout.into_bytes(), stderr: String::new() };
+      std::future::ready(Ok(output))
     };
     let started = tokio::time::Instant::now();
-    let head = pr_view_field_with(&run, "acme/widgets", 7, "headRefOid")
-      .await
-      .expect("the read waits out the limit");
+    let head = pr_field_with(&run, "acme/widgets", 7, "/head/sha").await.expect("the read waits");
     assert_eq!(head, "abc123");
-    assert_eq!(rate_limit_reads.get(), 1, "the reset comes from rate_limit, once");
-    assert_eq!(pr_reads.get(), 2, "the PR read is made again after the reset");
-    let waited = started.elapsed();
-    assert!(
-      waited >= Duration::from_secs(30),
-      "the PR read came {waited:?} after the refusal, before the reset"
-    );
-  }
-
-  #[tokio::test]
-  async fn a_pr_read_failure_that_is_not_a_rate_limit_fails_at_once() {
-    let run = |_args: Vec<String>| {
-      let stderr = "Could not resolve to a PullRequest".to_string();
-      std::future::ready(Ok(GhOutput { success: false, stdout: Vec::new(), stderr }))
-    };
-    let error =
-      pr_view_field_with(&run, "acme/widgets", 7, "headRefOid").await.unwrap_err().to_string();
-    assert!(error.contains("Could not resolve"), "{error}");
+    assert!(started.elapsed() >= Duration::from_secs(30), "the second read came before the reset");
+    let base = pr_field_with(&run, "acme/widgets", 7, "/base/ref").await.expect("the base reads");
+    let draft = pr_field_with(&run, "acme/widgets", 7, "/draft").await.expect("the draft reads");
+    assert_eq!((base, draft), (Value::from("main"), Value::from(true)));
   }
 }

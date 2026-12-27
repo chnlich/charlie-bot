@@ -14,11 +14,12 @@ use super::junit::{failing_tests, github_failing_tests_with};
 use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, report_ignored};
 use super::notice::{SHOWN, announce};
 use super::review_gate_tests::git_in;
+use super::shared;
 use super::shared::{PR_TEXT_GENRE, parse_commit_messages};
 use super::watch_clock::{RateLimited, WatchClock};
 use super::*;
 use crate::github_api::{EtagCache, GhOutput};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn workflow(path: &str, body: &str) -> (String, String) {
   (path.to_string(), body.to_string())
@@ -2151,4 +2152,32 @@ async fn an_unreviewed_head_is_printed_and_commented_on_its_pull_request() {
     SHOWN.with(|shown| shown.take()),
     [line.to_string(), format!("comment {url}: {line}")]
   );
+}
+
+#[test]
+fn a_pr_url_names_its_repository_and_number() {
+  for url in [
+    "https://github.com/acme/widgets/pull/7",
+    "https://ghe.example.test/acme/widgets/pull/7/",
+    "https://github.com/acme/widgets/pull/7?tab=files#top",
+  ] {
+    assert_eq!(shared::parse_pr_url(url).unwrap(), ("acme/widgets".to_string(), 7), "{url}");
+  }
+  for url in ["https://github.com/acme/widgets/issues/7", "acme/widgets/pull/7"] {
+    assert!(shared::parse_pr_url(url).is_err(), "{url}");
+  }
+}
+
+#[tokio::test]
+async fn a_rate_limit_on_marking_a_pr_ready_lets_the_landing_go_on_and_other_failures_end_it() {
+  for (stderr, goes_on) in [
+    ("GraphQL: API rate limit already exceeded for user ID 1.", true),
+    ("GraphQL: Could not resolve to a PullRequest", false),
+  ] {
+    let run = |_args: Vec<String>| {
+      let output = GhOutput { success: false, stdout: Vec::new(), stderr: stderr.to_string() };
+      std::future::ready(Ok(output))
+    };
+    assert_eq!(shared::mark_ready(&run, "acme/widgets", 7).await.is_ok(), goes_on, "{stderr}");
+  }
 }

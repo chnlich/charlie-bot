@@ -359,18 +359,16 @@ impl Venue {
   fn open_worker_pr_with_text(&self, title: &str, body: &str) -> String {
     git(&self.worktree, &["push", "-q", "origin", TASK_BRANCH]);
     self.gh(&[
-      "pr",
-      "create",
-      "--repo",
-      "owner/repo",
-      "--head",
-      TASK_BRANCH,
-      "--base",
-      "main",
-      "--title",
-      title,
-      "--body",
-      body,
+      "api",
+      "repos/owner/repo/pulls",
+      "-X",
+      "POST",
+      "-f",
+      &format!("head={TASK_BRANCH}"),
+      "-f",
+      &format!("title={title}"),
+      "-f",
+      &format!("body={body}"),
     ]);
     self.origin_tip(TASK_BRANCH)
   }
@@ -379,18 +377,14 @@ impl Venue {
     git(&self.origin, &["rev-parse", &format!("refs/heads/{branch}")])
   }
 
+  /// The state of the task's first PR: `OPEN`, `CLOSED` or `MERGED`.
   fn pr_state(&self) -> String {
-    let view: Value = serde_json::from_str(&self.gh(&[
-      "pr",
-      "view",
-      TASK_BRANCH,
-      "--repo",
-      "owner/repo",
-      "--json",
-      "number,url,state",
-    ]))
-    .expect("gh pr view prints JSON");
-    view["state"].as_str().expect("the PR has a state").to_string()
+    let pr: Value = serde_json::from_str(&self.gh(&["api", "repos/owner/repo/pulls/1"]))
+      .expect("the gh stand-in prints JSON");
+    if pr["merged"] == true {
+      return "MERGED".to_string();
+    }
+    pr["state"].as_str().expect("the PR has a state").to_uppercase()
   }
 
   fn pr_text(&self) -> (String, String) {
@@ -782,9 +776,9 @@ fn landing_marks_its_draft_pr_ready_before_main_merges_it() {
   let calls = venue.gh_calls();
   let create = calls
     .lines()
-    .find(|call| call.starts_with("pr create "))
+    .find(|call| call.starts_with("api repos/owner/repo/pulls -X POST "))
     .unwrap_or_else(|| panic!("the landing creates a PR: {calls}"));
-  assert!(create.contains("--draft"), "the created PR is a draft: {create}");
+  assert!(create.contains("-F draft=true"), "the created PR is a draft: {create}");
   assert_eq!(venue.pr_state(), "MERGED");
   assert_eq!(
     fs::read_to_string(venue.gh_state.join("prs/1/draft")).expect("the PR draft state reads"),
@@ -827,7 +821,7 @@ fn a_server_error_on_marking_the_pr_ready_is_tried_again_and_the_change_lands_on
   );
 }
 
-/// GitHub answers the first two `gh pr list` calls with its GraphQL server error. The landing's draft-PR step tries the
+/// GitHub answers the first two pull listings with a 502. The landing's draft-PR step tries the
 /// listing again, so the change lands once and exactly one PR is created.
 #[test]
 #[ignore = "integration"]
@@ -849,7 +843,8 @@ fn a_server_error_on_listing_the_task_prs_is_tried_again_and_the_change_lands_on
     "0"
   );
   let calls = venue.gh_calls();
-  let creates = calls.lines().filter(|call| call.starts_with("pr create ")).count();
+  let creates =
+    calls.lines().filter(|call| call.starts_with("api repos/owner/repo/pulls -X POST ")).count();
   assert_eq!(creates, 1, "one PR is created:\n{calls}");
   assert_eq!(venue.pr_state(), "MERGED");
   assert_eq!(
@@ -1226,6 +1221,38 @@ fn a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_
   }
 }
 
+/// The landing closes and rewrites PRs of its own branch alone, even when the pull list holds another branch's PR.
+#[test]
+#[ignore = "integration"]
+fn a_landing_leaves_another_branchs_pr_alone_when_the_list_ignores_the_head_filter() {
+  let venue = Venue::new(true);
+  fs::write(venue.gh_state.join("ignore-head-filter"), "").expect("the flag is staged");
+  // A branch at main's tip reads as merged, so the unrelated PR's branch gets a commit of its own first.
+  let tree = git(&venue.origin, &["rev-parse", "main^{tree}"]);
+  let commit = git(&venue.origin, &["commit-tree", &tree, "-p", "main", "-m", "other work"]);
+  git(&venue.origin, &["update-ref", "refs/heads/other", &commit]);
+  venue.gh(&[
+    "api",
+    "repos/owner/repo/pulls",
+    "-X",
+    "POST",
+    "-f",
+    "head=other",
+    "-f",
+    "title=Unrelated",
+    "-f",
+    "body=",
+  ]);
+  let other = venue.gh_state.join("prs/1");
+
+  let (code, record) = venue.land();
+
+  assert_eq!(code, 0, "record: {record}");
+  assert_eq!(fs::read_to_string(other.join("state")).expect("the state reads").trim(), "OPEN");
+  assert_eq!(fs::read_to_string(other.join("title")).expect("the title reads"), "Unrelated");
+  assert!(!other.join("comment").exists(), "the unrelated PR gets no comment");
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_stale_open_pr_is_updated_to_the_resolved_title_and_body() {
@@ -1292,7 +1319,7 @@ fn ungated_landing_accepts_but_does_not_use_explicit_pr_text() {
 
   assert_eq!(code, 0, "record: {record}");
   assert_eq!(record["state"], "landed-no-ci");
-  assert!(!venue.gh_calls().contains("pr create"));
+  assert!(!venue.gh_calls().contains("pulls -X POST"));
 }
 
 /// A main that declares a pull_request workflow and no required-checks list is not held by the CI gate: the landing
@@ -2355,8 +2382,10 @@ fn a_pr_that_turns_draft_while_queued_is_refused_by_its_wake() {
   assert_eq!(venue.pr_state(), "OPEN", "the draft PR stays open");
   assert_eq!(venue.origin_land_queue_refs(), "", "the refused wake releases the queued entry");
   let calls = venue.gh_calls();
-  let draft_reads =
-    calls.lines().filter(|call| call.starts_with("pr view 2 ") && call.contains("isDraft")).count();
+  let draft_reads = calls
+    .lines()
+    .filter(|call| call.starts_with("api -i repos/") && call.ends_with("/pulls/2"))
+    .count();
   assert!(draft_reads >= 2, "the draft state is read at queue entry and wake: {calls}");
 }
 

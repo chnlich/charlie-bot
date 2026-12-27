@@ -794,3 +794,29 @@ printf 'stub-app-token\n'
     "the token command ran"
   );
 }
+
+/// A write that resolves its repository from the current directory reads the local origin remote and spends no
+/// GraphQL quota: the stub gh here fails every `repo view`.
+#[test]
+#[ignore = "integration"]
+fn a_write_in_a_github_checkout_resolves_its_repository_from_the_origin_remote() {
+  let stubs = Stubs::start();
+  write_executable(
+    &stubs.bin.join("gh"),
+    "#!/bin/sh\ncase \"$1 $2\" in 'repo view') exit 4 ;; esac\nexit 0\n",
+  );
+
+  let output = Command::new(script())
+    .args(["api", "-X", "POST", "repos/{owner}/{repo}/issues"])
+    .current_dir(&stubs.checkout)
+    .env("PATH", format!("{}:{}:/usr/bin:/bin", stubs.stub_git.display(), stubs.bin.display()))
+    .env_remove("GH_TOKEN")
+    .env_remove("GITHUB_TOKEN")
+    .env(TOKEN_COMMAND_VAR, stubs.bin.join("token-cmd"))
+    .env("CHARLIEBOT_REPO_ROOT", &stubs.checkout)
+    .output()
+    .expect("the wrapper script runs");
+
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(stubs.token_record(), "argv:--write\nargv:stub-owner/stub-repo\n");
+}

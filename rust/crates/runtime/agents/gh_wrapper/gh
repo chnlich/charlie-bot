@@ -150,10 +150,41 @@ if [ "$(cd -- "$(dirname -- "$real_gh")" && pwd -P)" = "$self_dir" ]; then
   exit 127
 fi
 
-# The repository gh itself resolves from the current directory, read through
-# the real gh as the personal login: a read-only call. Its repo view takes the
-# checkout's remote and ignores GH_REPO (gh 2.101.0).
+# The owner/repo a GitHub URL names: an https, http, ssh or scp-style remote, or a pull request URL. Any other shape
+# prints nothing and fails.
+github_owner_repo() {
+  local rest owner repo
+  case $1 in
+    https://github.com/*) rest=${1#https://github.com/} ;;
+    http://github.com/*) rest=${1#http://github.com/} ;;
+    ssh://git@github.com/*) rest=${1#ssh://git@github.com/} ;;
+    git@github.com:*) rest=${1#git@github.com:} ;;
+    *) return 1 ;;
+  esac
+  case $rest in
+    */*) ;;
+    *) return 1 ;;
+  esac
+  owner=${rest%%/*}
+  rest=${rest#*/}
+  repo=${rest%%/*}
+  repo=${repo%.git}
+  if [ -z "$owner" ] || [ -z "$repo" ]; then
+    return 1
+  fi
+  printf '%s/%s\n' "$owner" "$repo"
+}
+
+# The repository of the current directory: the GitHub remote origin, else upstream, read from local git so that it
+# spends no API quota. With neither, the real gh resolves it as the personal login, a read-only GraphQL call that
+# ignores GH_REPO (gh 2.101.0).
 cwd_repo() {
+  local remote url
+  for remote in origin upstream; do
+    if url=$(git remote get-url "$remote" 2>/dev/null) && github_owner_repo "$url"; then
+      return 0
+    fi
+  done
   "$real_gh" repo view --json nameWithOwner -q .nameWithOwner
 }
 
@@ -703,31 +734,6 @@ record_query_value() {
   case $api_query in
     @*) api_query=${api_query#@} ; api_query_file=1 ;;
   esac
-}
-
-# The owner/repo a GitHub URL names: an https, http, ssh or scp-style remote, or a pull request URL. Any other shape
-# prints nothing and fails.
-github_owner_repo() {
-  local rest owner repo
-  case $1 in
-    https://github.com/*) rest=${1#https://github.com/} ;;
-    http://github.com/*) rest=${1#http://github.com/} ;;
-    ssh://git@github.com/*) rest=${1#ssh://git@github.com/} ;;
-    git@github.com:*) rest=${1#git@github.com:} ;;
-    *) return 1 ;;
-  esac
-  case $rest in
-    */*) ;;
-    *) return 1 ;;
-  esac
-  owner=${rest%%/*}
-  rest=${rest#*/}
-  repo=${rest%%/*}
-  repo=${repo%.git}
-  if [ -z "$owner" ] || [ -z "$repo" ]; then
-    return 1
-  fi
-  printf '%s/%s\n' "$owner" "$repo"
 }
 
 # The CharlieBot repository: the GitHub owner/repo of the origin of the checkout CHARLIEBOT_REPO_ROOT names.

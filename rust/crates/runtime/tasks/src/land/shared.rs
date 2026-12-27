@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead};
 use super::failure_key::JobFailures;
 use crate::git;
-use crate::github_api::run_gh;
+use crate::github_api::{GhOutput, run_gh};
 use crate::land_queue::merge::QueueWait;
 use crate::land_queue::{self, Owner, Site};
 use crate::landing_caller::ReviewGuard;
@@ -359,22 +359,52 @@ pub(crate) fn now_rfc3339() -> String {
   OffsetDateTime::now_utc().format(&Rfc3339).expect("the RFC 3339 format accepts now")
 }
 
-/// The pull request number a PR URL ends with.
-pub(super) fn pr_number_of(url: &str) -> anyhow::Result<u64> {
-  url
-    .rsplit('/')
-    .next()
-    .and_then(|number| number.parse().ok())
-    .ok_or_else(|| anyhow::anyhow!("PR URL {url} does not end with a number"))
+/// The `owner/repo` and number of a PR URL of any GitHub host, `<scheme>://<host>/<owner>/<repo>/pull/<number>`.
+pub(super) fn parse_pr_url(url: &str) -> anyhow::Result<(String, u64)> {
+  let path = url.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+  let parsed = path.split_once("://").and_then(|(_, rest)| {
+    match rest.split('/').collect::<Vec<_>>().as_slice() {
+      [host, owner, repo, "pull", number]
+        if !host.is_empty() && !owner.is_empty() && !repo.is_empty() =>
+      {
+        Some((format!("{owner}/{repo}"), number.parse().ok()?))
+      }
+      _ => None,
+    }
+  });
+  parsed.with_context(|| format!("{url} is no pull request URL"))
 }
 
 /// A main push can cause GitHub to merge the draft PR that the landing created. Mark it ready first so the merged PR
 /// records a ready review state.
 pub(super) async fn ready_pr_before_write(ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<()> {
-  let pr = pr_number_of(pr_url)?;
+  let pr = parse_pr_url(pr_url)?.1;
   if land_queue::pr_is_draft(&ctx.worktree, &ctx.repo, pr).await? {
-    gh_stdout(&ctx.worktree, &["pr", "ready", &pr.to_string(), "--repo", &ctx.repo]).await?;
+    let run = |args: Vec<String>| async move { run_gh(&ctx.worktree, &args).await };
+    mark_ready(&run, &ctx.repo, pr).await?;
   }
+  Ok(())
+}
+
+/// Marks PR `pr` of `repo` ready. The mark only sets the review state of the PR that the write merges, and `gh pr
+/// ready` has no REST form, so a rate limit warns and the landing goes on.
+pub(super) async fn mark_ready<Run, Fut>(run: &Run, repo: &str, pr: u64) -> anyhow::Result<()>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let args = ["pr", "ready", &pr.to_string(), "--repo", repo].map(str::to_string);
+  let output = run(args.to_vec()).await?;
+  if output.success {
+    return Ok(());
+  }
+  if !output.stderr.to_ascii_lowercase().contains("rate limit") {
+    anyhow::bail!("gh {} failed: {}", args.join(" "), output.stderr.trim());
+  }
+  eprintln!(
+    "PR {pr} of {repo} was not marked ready, and the landing goes on: {}",
+    output.stderr.trim()
+  );
   Ok(())
 }
 

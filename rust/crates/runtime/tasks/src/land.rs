@@ -86,11 +86,9 @@ use charliebot_backend_check::added_lines::{
 use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, remote_ref};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
-use charliebot_core::text_repr::string_field;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
 use flate2::read::MultiGzDecoder;
-use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
@@ -107,6 +105,7 @@ use crate::review_text;
 use crate::web_screenshots::{self, ViewLine};
 use applicability::{GateApplicability, gate_applicability};
 use call_bound::step;
+use open_pr::{OpenPr, parse_open_pr};
 
 mod already_landed;
 mod applicability;
@@ -128,6 +127,7 @@ mod main_verdict;
 mod main_verdict_tests;
 mod merge_check;
 mod notice;
+mod open_pr;
 mod pre_land;
 mod queue_round;
 mod rebase_conflict;
@@ -1287,7 +1287,7 @@ async fn queued_landing_in<R: LandRemote>(
     )
   })?;
   let pr = match prev.pr_url.as_deref() {
-    Some(url) => shared::pr_number_of(url)?,
+    Some(url) => shared::parse_pr_url(url)?.1,
     None => 0,
   };
   let gated = matches!(
@@ -1686,66 +1686,31 @@ async fn ensure_draft_pr(
   published_base: &str,
   text: &ResolvedPrText,
 ) -> anyhow::Result<(String, i64)> {
-  if open_task_prs(ctx, repo).await?.is_empty() {
-    let created = gh_stdout(
-      &ctx.worktree,
-      &[
-        "pr",
-        "create",
-        "--repo",
-        repo,
-        "--draft",
-        "--head",
-        &ctx.branch_name,
-        "--base",
-        published_base,
-        "--title",
-        &text.title,
-        "--body",
-        &text.body,
-      ],
-    )
-    .await;
-    if let Err(create_error) = created {
-      let concurrent = open_task_prs(ctx, repo).await.map_err(|list_error| {
-        anyhow::anyhow!(
-          "gh pr create failed: {create_error:#}; checking for an open PR failed: {list_error:#}"
-        )
-      })?;
-      if concurrent.is_empty() {
-        return Err(create_error);
+  let existing = open_task_prs(ctx, repo).await?.into_iter().next();
+  let pr = match existing {
+    Some(pr) => pr,
+    None => match create_draft_pr(ctx, repo, published_base, text).await {
+      Ok(created) => return Ok((created.url, created.number)),
+      Err(create_error) => {
+        let concurrent = open_task_prs(ctx, repo).await.map_err(|list_error| {
+          anyhow::anyhow!(
+            "creating the draft PR failed: {create_error:#}; checking for an open PR failed: {list_error:#}"
+          )
+        })?;
+        let Some(pr) = concurrent.into_iter().next() else { return Err(create_error) };
+        tracing::info!(target: "charliebot_tasks", branch = %ctx.branch_name, error = %create_error, "land_pr_create_raced");
+        pr
       }
-      tracing::info!(target: "charliebot_tasks", branch = %ctx.branch_name, error = %create_error, "land_pr_create_raced");
-    }
-  }
-
-  let pr = gh_json(
-    &ctx.worktree,
-    &["pr", "view", &ctx.branch_name, "--repo", repo, "--json", "number,url,state,title,body"],
-  )
-  .await?;
-  if string_field(&pr, "state").as_deref() != Some("OPEN") {
-    anyhow::bail!("gh pr view {} did not return an open PR", ctx.branch_name);
-  }
-  let current_title =
-    string_field(&pr, "title").ok_or_else(|| anyhow::anyhow!("gh pr view printed no title"))?;
-  let current_body = match pr.get("body") {
-    Some(Value::String(body)) => body.as_str(),
-    Some(Value::Null) => "",
-    _ => anyhow::bail!("gh pr view printed no body"),
+    },
   };
-  if current_title != text.title || current_body != text.body {
-    let number = pr
-      .get("number")
-      .and_then(Value::as_i64)
-      .ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
+  if pr.title != text.title || pr.body != text.body {
     // `gh pr edit` fails on gh 2.101 before its write (the Projects (classic) lookup), so an open PR's
     // title and body go through the REST pull endpoint.
     gh_stdout(
       &ctx.worktree,
       &[
         "api",
-        &format!("repos/{repo}/pulls/{number}"),
+        &format!("repos/{repo}/pulls/{}", pr.number),
         "-X",
         "PATCH",
         "-f",
@@ -1756,22 +1721,37 @@ async fn ensure_draft_pr(
     )
     .await?;
   }
-  pr_url_and_number(&pr)
+  Ok((pr.url, pr.number))
 }
 
-fn pr_url_and_number(pr: &Value) -> anyhow::Result<(String, i64)> {
-  let url = string_field(pr, "url").ok_or_else(|| anyhow::anyhow!("gh pr view printed no url"))?;
-  let number = pr
-    .get("number")
-    .and_then(Value::as_i64)
-    .ok_or_else(|| anyhow::anyhow!("gh pr view printed no number"))?;
-  Ok((url, number))
-}
-
-/// One open PR of the task branch.
-struct OpenPr {
-  number: i64,
-  head_sha: String,
+async fn create_draft_pr(
+  ctx: &TaskLanding,
+  repo: &str,
+  published_base: &str,
+  text: &ResolvedPrText,
+) -> anyhow::Result<OpenPr> {
+  let created = gh_json(
+    &ctx.worktree,
+    &[
+      "api",
+      &format!("repos/{repo}/pulls"),
+      "-X",
+      "POST",
+      "-f",
+      &format!("title={}", text.title),
+      "-f",
+      &format!("body={}", text.body),
+      "-f",
+      &format!("head={}", ctx.branch_name),
+      "-f",
+      &format!("base={published_base}"),
+      // `-F` sends the JSON boolean; `-f` would send the string "true".
+      "-F",
+      "draft=true",
+    ],
+  )
+  .await?;
+  parse_open_pr(&created)
 }
 
 /// Leave no open PR of the task branch once the base branch holds *sha*.
@@ -1799,22 +1779,25 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   let comment = format!("Landed on `{published}` as {sha} by `charliebot land`.");
   let mut refusals = Vec::new();
   for pr in &open {
-    let number = pr.number.to_string();
-    let closed = gh_stdout(
-      &ctx.worktree,
-      &["pr", "close", &number, "--repo", &ctx.repo, "--comment", &comment],
-    )
-    .await;
-    if let Err(error) = closed {
+    if let Err(error) = comment_and_close(ctx, pr.number, &comment).await {
       // GitHub can mark the PR merged while the close runs, which refuses the close; the read-back decides.
-      refusals.push(format!("#{number}: {error:#}"));
+      refusals.push(format!("#{}: {error:#}", pr.number));
     }
   }
-  let left = open_task_prs(ctx, &ctx.repo).await?;
+  // Each PR is read by its number, since the pull list can lag behind a close.
+  let mut left = Vec::new();
+  for pr in &open {
+    let endpoint = format!("repos/{}/pulls/{}", ctx.repo, pr.number);
+    let read = gh_json(&ctx.worktree, &["api", &endpoint]).await?;
+    let state = read["state"].as_str().with_context(|| format!("{endpoint} answered no state"))?;
+    if state == "open" {
+      left.push(format!("#{}", pr.number));
+    }
+  }
   if !left.is_empty() {
-    let numbers = left.iter().map(|pr| format!("#{}", pr.number)).collect::<Vec<_>>().join(", ");
     anyhow::bail!(
-      "PR {numbers} of {} still reads open after the close ({})",
+      "PR {} of {} still reads open after the close ({})",
+      left.join(", "),
       ctx.branch_name,
       refusals.join("; ")
     );
@@ -1825,35 +1808,45 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   Ok(())
 }
 
+async fn comment_and_close(ctx: &TaskLanding, number: i64, comment: &str) -> anyhow::Result<()> {
+  let repo = &ctx.repo;
+  let comments = format!("repos/{repo}/issues/{number}/comments");
+  let body = format!("body={comment}");
+  gh_stdout(&ctx.worktree, &["api", &comments, "-X", "POST", "-f", &body]).await?;
+  let pull = format!("repos/{repo}/pulls/{number}");
+  gh_stdout(&ctx.worktree, &["api", &pull, "-X", "PATCH", "-f", "state=closed"]).await?;
+  Ok(())
+}
+
 async fn open_task_prs(ctx: &TaskLanding, repo: &str) -> anyhow::Result<Vec<OpenPr>> {
+  let owner = repo.split_once('/').with_context(|| format!("{repo} names no owner"))?.0;
   let listed = gh_json(
     &ctx.worktree,
     &[
-      "pr",
-      "list",
-      "--repo",
-      repo,
-      "--head",
-      &ctx.branch_name,
-      "--state",
-      "open",
-      "--json",
-      "number,headRefOid",
+      "api",
+      &format!("repos/{repo}/pulls"),
+      "-X",
+      "GET",
+      "-f",
+      "state=open",
+      "-f",
+      &format!("head={owner}:{}", ctx.branch_name),
+      "-f",
+      "per_page=100",
     ],
   )
   .await?;
-  let rows = listed.as_array().ok_or_else(|| anyhow::anyhow!("gh pr list printed no array"))?;
+  let rows = listed.as_array().context("GitHub's pull list is no array")?;
+  // GitHub ignores a `head` filter that it cannot read and lists every open PR, so each row is checked here too.
   rows
     .iter()
-    .map(|row| {
-      let number = row
-        .get("number")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| anyhow::anyhow!("gh pr list printed a PR without a number"))?;
-      let head_sha = string_field(row, "headRefOid")
-        .ok_or_else(|| anyhow::anyhow!("gh pr list printed PR #{number} without a head sha"))?;
-      Ok(OpenPr { number, head_sha })
+    .filter(|row| {
+      row["head"]["ref"].as_str() == Some(ctx.branch_name.as_str())
+        && row["head"]["repo"]["full_name"]
+          .as_str()
+          .is_some_and(|name| name.eq_ignore_ascii_case(repo))
     })
+    .map(parse_open_pr)
     .collect()
 }
 

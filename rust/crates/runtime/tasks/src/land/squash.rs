@@ -27,7 +27,7 @@ use super::history;
 use super::merge_check::{self, Merge};
 use super::shared::{
   CommitMessage, GIT_WRITE_TIMEOUT, LandOptions, LandRemote, ResolvedPrText, TaskLanding,
-  commits_ahead, gh_json, resolve_pr_text,
+  commits_ahead, gh_json, parse_pr_url, resolve_pr_text,
 };
 use crate::git;
 use crate::web_screenshots;
@@ -99,7 +99,8 @@ pub(crate) async fn squash_queued<R: LandRemote>(
 
 /// The title and body of a draft PR, as GitHub holds them. An empty body may read as null, which is an empty body here.
 pub(crate) async fn read_pr_text(worktree: &Path, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
-  let pr = gh_json(worktree, &["pr", "view", pr_url, "--json", "title,body"]).await?;
+  let (repo, number) = parse_pr_url(pr_url)?;
+  let pr = gh_json(worktree, &["api", &format!("repos/{repo}/pulls/{number}")]).await?;
   let title = match &pr["title"] {
     Value::String(title) if !title.trim().is_empty() => title.clone(),
     _ => anyhow::bail!("gh printed no title for {pr_url}"),

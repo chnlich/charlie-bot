@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::config::{CREDENTIALS_DIR_NAME, CREDENTIALS_FILENAME};
 use charliebot_core::paths::realpath;
 use charliebot_core::secret_mask::SecretMask;
 use regex::bytes::Regex;
@@ -30,7 +30,7 @@ pub(super) fn check(home: &Path, artifact: &Path, resolved: &Path) -> Result<(),
     CliExit::error(mask.mask_str(&message).unwrap_or(message))
   };
   if resolved == realpath(&home.join(CREDENTIALS_FILENAME))
-    || resolved.starts_with(realpath(&home.join("credentials")))
+    || resolved.starts_with(realpath(&home.join(CREDENTIALS_DIR_NAME)))
   {
     return Err(refuse("protected credential path"));
   }

@@ -2163,6 +2163,11 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "credentials",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::CREDENTIALS_DIR_NAME`, the profile home's directory of secret files.",
+  },
+  OwnerRow {
     name: "item.completed",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::CODEX_ITEM_COMPLETED`; the Codex translator and the usage waste scan read \

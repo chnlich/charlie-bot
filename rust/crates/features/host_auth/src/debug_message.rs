@@ -4,6 +4,7 @@
 //! The text is built from the row alone: its config entry, its state record and the server log's location. It names no
 //! host, group or backend, and it states no limit on what the session may do.
 
+use charliebot_core::config::HOST_AUTH_BROWSER_LOGINS_PATH;
 use charliebot_core::config::source::config_path;
 use charliebot_core::home;
 use charliebot_core::log_dir::log_dir_from_environment;
@@ -39,7 +40,7 @@ pub(crate) fn message(row: &Row) -> anyhow::Result<String> {
   match row.login {
     Some(login) => {
       lines.push(format!(
-        "- Config entry: host_auth.browser_logins.{} in {}",
+        "- Config entry: {HOST_AUTH_BROWSER_LOGINS_PATH}.{} in {}",
         login.name,
         config_file.display()
       ));

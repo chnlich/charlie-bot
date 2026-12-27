@@ -10,8 +10,8 @@ use std::sync::Arc;
 use anyhow::anyhow;
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
 use charliebot_core::config::{
-  CharlieBotConfig, ConfigSection, HOST_AUTH_SECTION_KEY, SectionError, SectionValue,
-  parse_section_value,
+  CharlieBotConfig, ConfigSection, HOST_AUTH_BROWSER_LOGINS_PATH, HOST_AUTH_SECTION_KEY,
+  SectionError, SectionValue, parse_section_value,
 };
 use charliebot_core::home::CREDENTIALS_FILE;
 use charliebot_core::paths;
@@ -104,9 +104,12 @@ pub fn tailscale_check_hosts(cfg: &CharlieBotConfig) -> Vec<String> {
 /// row's label comes from its account label, which the `accounts.claude` check names by the key the operator wrote.
 pub fn check_labels(cfg: &CharlieBotConfig) -> Result<(), String> {
   for login in &cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).browser_logins {
-    check_label(&format!("host_auth.browser_logins[{}].label", login.name), &login.label)?;
+    check_label(&format!("{HOST_AUTH_BROWSER_LOGINS_PATH}[{}].label", login.name), &login.label)?;
     if let Some(input_prompt) = &login.input_prompt {
-      check_label(&format!("host_auth.browser_logins[{}].input_prompt", login.name), input_prompt)?;
+      check_label(
+        &format!("{HOST_AUTH_BROWSER_LOGINS_PATH}[{}].input_prompt", login.name),
+        input_prompt,
+      )?;
     }
   }
   Ok(())

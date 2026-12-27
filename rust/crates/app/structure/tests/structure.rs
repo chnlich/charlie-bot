@@ -2840,6 +2840,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::cron_handler::SLACK_AUTO_REPLY`, the handler name that the cron task files bind to.",
   },
   OwnerRow {
+    name: "host_auth.browser_logins",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::HOST_AUTH_BROWSER_LOGINS_PATH`.",
+  },
+  OwnerRow {
     name: "voice.talk.credential",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::VOICE_TALK_CREDENTIAL_PATH`.",

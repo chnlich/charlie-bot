@@ -1,6 +1,8 @@
 //! Scheduled-task request and file models.
 
-use charliebot_core::config::{CharlieBotConfig, HOST_AUTH_SECTION_KEY, HostAuthConfig};
+use charliebot_core::config::{
+  CharlieBotConfig, HOST_AUTH_BROWSER_LOGINS_PATH, HOST_AUTH_SECTION_KEY, HostAuthConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -117,7 +119,7 @@ impl RequiredConfig {
   /// The config key the list lives under, as the hold reason names it.
   pub fn config_key(self) -> &'static str {
     match self {
-      Self::BrowserLogins => "host_auth.browser_logins",
+      Self::BrowserLogins => HOST_AUTH_BROWSER_LOGINS_PATH,
     }
   }
 
@@ -258,7 +260,7 @@ pub fn validate_improve_host(
     );
   }
   if !login_hosts.iter().any(|login_host| login_host == host) {
-    return Err(format!("improve_host '{host}' names no host in host_auth.browser_logins"));
+    return Err(format!("improve_host '{host}' names no host in {HOST_AUTH_BROWSER_LOGINS_PATH}"));
   }
   Ok(())
 }

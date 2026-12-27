@@ -76,7 +76,8 @@ pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> 
 }
 
 /// The PreToolUse guards a headless Claude process runs under: wait-guard holds a run to its own tasks, scan-guard
-/// refuses unbounded scans and new home entries, and kill-guard refuses name-based kills.
+/// refuses unbounded scans and new home entries, and kill-guard refuses name-based kills and a `systemd-analyze` test
+/// user manager on the live runtime directory.
 #[derive(Clone, Copy)]
 struct PreToolUseGuards {
   wait_guard: bool,

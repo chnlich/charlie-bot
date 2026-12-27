@@ -36,7 +36,7 @@ every summoner, the operator included; the summon line and this contract set no 
   links as full URLs, only published pages or application-route URLs; on Slack, where the only members are the operator
   and the bot, a CharlieBot page or file link may also go.
 - "The reply" in `prompts/web_reply.md` sets the mark each factual sentence carries, its label in the reply's language, and
-  what settles the main conclusion.
+  what settles the main conclusion. "When to reply" there sets how early the reply goes out.
 - A wake with a blocker report for an action only the operator can take posts a reply that names the action, with the
   report's URL if it has one.
 - For each thread that an item belongs to, the same turn posts one line in that thread for each new or changed Waiting on

@@ -171,6 +171,8 @@
   let failure = null;
 
   function showFailure(row, message) {
+    // Done and Remove stay enabled in flight, so a second failure can arrive with the first one's line still up.
+    failure?.remove();
     failure = document.createElement('p');
     failure.className = 'failed';
     failure.setAttribute('role', 'alert');

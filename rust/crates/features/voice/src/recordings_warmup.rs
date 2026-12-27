@@ -3,6 +3,8 @@
 //! [`ListWarmup`] runs one full-length [`crate::recordings::list_recordings`] on a detached thread at [`Phase::Ready`],
 //! building the session index and filling the WAV facts cache ahead of the first request.
 
+use std::thread::Builder;
+
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use futures_util::future::BoxFuture;
 
@@ -24,7 +26,7 @@ impl Service for ListWarmup {
   fn start<'a>(&'a self, ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let cfg = ctx.features.config.get()?;
-      std::thread::Builder::new().name("voice-list-warmup".to_string()).spawn(move || {
+      Builder::new().name("voice-list-warmup".to_string()).spawn(move || {
         if let Err(error) = list_recordings(&cfg, MAX_LIST_LIMIT) {
           tracing::warn!(error = %error, "voice_recordings_warmup_failed");
         }

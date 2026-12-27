@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -21,7 +22,7 @@ type WavSlot = Arc<Mutex<Option<(u64, SystemTime, WavFacts)>>>;
 /// [`wav_levels`] of the WAV at *path*, kept in memory while the file keeps the length and modification time in
 /// *metadata*. Each path has its own lock, held across the read, so a request and the start's read-ahead read a file
 /// once between them.
-pub(crate) fn cached_wav_facts(path: &Path, metadata: &fs::Metadata) -> io::Result<WavFacts> {
+pub(crate) fn cached_wav_facts(path: &Path, metadata: &Metadata) -> io::Result<WavFacts> {
   static CACHE: LazyLock<Mutex<HashMap<PathBuf, WavSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
   let slot = CACHE

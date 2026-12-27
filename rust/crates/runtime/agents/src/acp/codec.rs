@@ -32,6 +32,7 @@ use crate::acp::recovery::Recovery;
 use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models, session_update,
+  tool_call_input, tool_call_raw_output,
 };
 use crate::event_builders::{
   make_error_event, make_result_event, make_system_message_event, make_text_event,
@@ -408,8 +409,7 @@ impl AcpCodec {
         return self.hold_chunk(ChunkKind::Thought, text);
       }
       Some("tool_call") => {
-        let input =
-          update.get("rawInput").or_else(|| update.get("args")).cloned().unwrap_or(Value::Null);
+        let input = tool_call_input(update);
         vec![json!({
           "type": event_types::TOOL_USE,
           "id": update.get("toolCallId").cloned().unwrap_or(Value::Null),
@@ -422,8 +422,7 @@ impl AcpCodec {
         if !matches!(status, Some("completed" | "failed")) {
           return Vec::new();
         }
-        let output =
-          update.pointer("/rawOutput/output").and_then(Value::as_str).unwrap_or_default();
+        let output = tool_call_raw_output(update);
         vec![json!({
           event_types::TOOL_USE_ID: update.get("toolCallId").cloned().unwrap_or(Value::Null),
           "type": event_types::TOOL_RESULT,

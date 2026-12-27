@@ -600,10 +600,11 @@ fn self_test(args: &[String]) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
   use charliebot_core::cgroup::SESSION_CGROUP_ENABLED_EVENT;
+  use tempfile::TempDir;
 
   use super::*;
 
-  fn temporary() -> tempfile::TempDir {
+  fn temporary() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
   }
 

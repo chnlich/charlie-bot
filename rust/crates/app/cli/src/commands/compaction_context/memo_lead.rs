@@ -21,12 +21,14 @@ pub(super) fn lead(session_dir: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::metadata::SessionMetadata;
+
   use super::*;
 
   /// The lead of a session with `profile`, read from a metadata file as the hook reads it.
   fn lead_of(profile: TaskProfile) -> String {
     let temp = tempfile::tempdir().unwrap();
-    let meta = metadata::SessionMetadata::new("session-a", "synthetic", profile);
+    let meta = SessionMetadata::new("session-a", "synthetic", profile);
     std::fs::write(layout::metadata_path(temp.path()), meta.to_json_string(&[], false)).unwrap();
     lead(temp.path()).unwrap()
   }

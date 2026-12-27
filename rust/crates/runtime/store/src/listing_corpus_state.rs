@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::timefmt;
 
 use crate::metadata::SessionMetadata;
+use crate::read_memos::stamped_signature_of;
 
 pub(crate) const METADATA_CACHE_TTL: Duration = Duration::from_secs(30);
 
@@ -34,6 +35,16 @@ pub(crate) fn stat_signature(path: &Path) -> Option<(i64, i64)> {
     timefmt::file_time_ns(metadata.mtime(), metadata.mtime_nsec()) as i64,
     metadata.size() as i64,
   ))
+}
+
+/// [`stat_signature`] for a caller that keeps what it reads under the signature: `None` also while the mtime is inside
+/// the clock window, where a later change can leave the signature as it is. A kept `None` matches no stat.
+pub(crate) fn settled_signature(path: &Path) -> Option<(i64, i64)> {
+  let stamp = stamped_signature_of(path).ok()?;
+  let signature = stamp.signature;
+  signature
+    .is_settled(stamp.observed_ns)
+    .then_some((signature.mtime_ns as i64, signature.size as i64))
 }
 
 #[cfg(test)]

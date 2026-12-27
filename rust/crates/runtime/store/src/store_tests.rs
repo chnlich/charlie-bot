@@ -89,6 +89,26 @@ async fn expired_cache_entries_revalidate_the_disk_signature() {
   assert_eq!(store.get_session(&meta.id).await.unwrap().unwrap().name, "fresh metadata");
 }
 
+#[tokio::test]
+async fn a_same_size_edit_in_the_tick_of_a_cached_read_is_read_again() {
+  let home = tempfile::tempdir().unwrap();
+  let store = TestStoreBuilder::new(home.path()).build().unwrap();
+  let mut meta =
+    SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
+  let path = store.metadata_path(&meta.id);
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(&path, meta.to_json_string(&[], true)).unwrap();
+  let tick = fs::metadata(&path).unwrap().modified().unwrap();
+  assert_eq!(store.get_session(&meta.id).await.unwrap().unwrap().name, "seed");
+
+  meta.name = "edit".to_string();
+  fs::write(&path, meta.to_json_string(&[], true)).unwrap();
+  fs::File::options().write(true).open(&path).unwrap().set_modified(tick).unwrap();
+  store.metadata_cache.lock().unwrap().get_mut(&meta.id).unwrap().at =
+    Instant::now() - METADATA_CACHE_TTL - Duration::from_secs(1);
+  assert_eq!(store.get_session(&meta.id).await.unwrap().unwrap().name, "edit");
+}
+
 #[test]
 fn cached_metadata_reads_share_the_cache_allocation() {
   let home = tempfile::tempdir().unwrap();

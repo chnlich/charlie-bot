@@ -29,7 +29,7 @@ use crate::held_run_lists::HeldRunLists;
 use crate::hooks::{EventRenderer, RuntimeEventHooks};
 use crate::layout;
 use crate::listing_corpus_state::{
-  CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, stat_signature,
+  CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, settled_signature, stat_signature,
 };
 use crate::loading_marks::LoadingMarks;
 use crate::lock::lock;
@@ -780,7 +780,7 @@ impl Store {
       return Ok(Some(meta.as_ref().clone()));
     }
     let path = self.metadata_path(session_id);
-    let signature = stat_signature(&path);
+    let signature = settled_signature(&path);
     let meta = self.read_metadata_path(&path)?;
     let mut cache = self.metadata_cache.lock().expect("metadata cache mutex is not poisoned");
     if let Some(entry) = cache.get(session_id) {
@@ -819,7 +819,7 @@ impl Store {
       return Ok(Some(meta));
     }
     let path = self.metadata_path(session_id);
-    let signature = stat_signature(&path);
+    let signature = settled_signature(&path);
     let meta = self.read_metadata_path(&path)?;
     let mut cache = self.metadata_cache.lock().expect("metadata cache mutex is not poisoned");
     if let Some(entry) = cache.get(session_id) {
@@ -1005,7 +1005,7 @@ impl Store {
       .map_err(|error| crate::path_error(&path, error))?;
     let parsed =
       Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
-    let signature = stat_signature(&path);
+    let signature = settled_signature(&path);
     self.write_listing_entry(&meta.id, true, |cache| {
       cache.insert(
         meta.id.clone(),

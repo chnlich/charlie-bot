@@ -823,22 +823,37 @@ mod tests {
     assert_eq!(store.listing_corpus.checks.load(Ordering::Relaxed), 2, "one build, one check");
   }
 
-  /// The directory is listed again only after the root signature moves.
+  /// The directory is listed again only after the root signature moves. A signature inside the clock window is not kept:
+  /// a change in the same tick leaves it as it was.
   #[tokio::test]
   async fn a_check_re_reads_the_directory_only_after_the_root_signature_moves() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
-    store.load_session_metas(None).unwrap();
-    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 1);
-    store.listing_corpus.make_check_due();
-    store.load_session_metas(None).unwrap();
-    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 1);
-
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
+    let root = std::fs::File::open(store.cfg.sessions_dir()).unwrap();
+    let tick = root.metadata().unwrap().modified().unwrap();
+    assert_eq!(ids(&store), ["alpha", "beta"]);
+
+    // Another process swaps one session for another within the tick: the root's mtime and size stay.
+    std::fs::remove_dir_all(store.session_dir("beta")).unwrap();
+    write_metadata(&store, "zeta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
+    root.set_modified(tick).unwrap();
     store.listing_corpus.make_check_due();
-    assert_eq!(store.load_session_metas(None).unwrap().len(), 2);
-    assert_eq!(store.directory_scans.load(Ordering::Relaxed), 2);
+    assert_eq!(ids(&store), ["alpha", "zeta"]);
+
+    root.set_modified(tick - Duration::from_secs(60)).unwrap();
+    store.listing_corpus.make_check_due();
+    store.load_session_metas(None).unwrap();
+    let scans = store.directory_scans.load(Ordering::Relaxed);
+    store.listing_corpus.make_check_due();
+    store.load_session_metas(None).unwrap();
+    assert_eq!(store.directory_scans.load(Ordering::Relaxed), scans);
+
+    write_metadata(&store, "gamma", SessionStatus::Active, "2025-02-03T00:00:00Z", None);
+    store.listing_corpus.make_check_due();
+    assert_eq!(ids(&store), ["alpha", "gamma", "zeta"]);
+    assert_eq!(store.directory_scans.load(Ordering::Relaxed), scans + 1);
   }
 
   /// A listing's newest-first order is kept while its corpus holds. A write that moves a row must reach the next

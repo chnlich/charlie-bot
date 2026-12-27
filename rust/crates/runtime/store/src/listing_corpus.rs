@@ -23,7 +23,8 @@ use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 
 use crate::listing_corpus_state::{
-  CHECK_INTERVAL, CachedMetadata, CheckFlight, Listed, METADATA_CACHE_TTL, claim, stat_signature,
+  CHECK_INTERVAL, CachedMetadata, CheckFlight, Listed, METADATA_CACHE_TTL, claim,
+  settled_signature, stat_signature,
 };
 use crate::metadata::{SessionMetadata, SessionStatus};
 use crate::request_probe::{self, Lap, RequestProbe};
@@ -206,12 +207,12 @@ impl Store {
   }
 
   /// The sessions directory's entry names. The listing is kept while the root's `(mtime_ns, size)` holds: a create or
-  /// delete moves it. A root that is gone is an empty home before any session was known, and a failure after.
+  /// delete moves a settled one (see [`settled_signature`]). A root that is gone is an empty home before any session was known, and a failure after.
   fn list_session_dirs(&self) -> StoreResult<Arc<Vec<String>>> {
     let _lap = Lap::start(|probe| &mut probe.metas_dir_list);
     let root = self.cfg.sessions_dir();
     // Read before the listing, so a directory created during it moves the signature past the kept one.
-    let signature = stat_signature(&root);
+    let signature = settled_signature(&root);
     if let Some(signature) = signature
       && let Some(listed) = self.listing_corpus.lock().listed.as_ref()
       && listed.signature == signature
@@ -308,7 +309,7 @@ impl Store {
   fn read_listed_entry(&self, session_id: &str) -> Option<CachedMetadata> {
     let _lap = Lap::start(|probe| &mut probe.metas_read);
     let path = self.session_dir(session_id).join(METADATA_FILE_NAME);
-    let signature = stat_signature(&path);
+    let signature = settled_signature(&path);
     match self.read_metadata_path(&path) {
       Ok(Some(meta)) => Some(CachedMetadata {
         value: Arc::new(meta),

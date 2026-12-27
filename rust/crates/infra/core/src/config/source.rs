@@ -8,7 +8,7 @@ use std::sync::Once;
 use serde_yaml::Value;
 
 use super::error::ConfigError;
-use super::gate;
+use super::gate::{self, View};
 use crate::home::charliebot_home_dir;
 use crate::paths;
 
@@ -71,7 +71,7 @@ pub fn name_config_file(message: String, config_path: &Path) -> String {
 }
 
 /// The home whose `config.star` `path` names, when this process holds it.
-pub(crate) fn held_view(path: &Path) -> Option<gate::View> {
+pub(crate) fn held_view(path: &Path) -> Option<View> {
   if path.file_name().is_some_and(|name| name == CONFIG_STAR_FILENAME) {
     gate::view(path.parent()?)
   } else {

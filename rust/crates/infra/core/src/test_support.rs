@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -18,12 +19,16 @@ use tokio::net::TcpSocket;
 use tracing::Event;
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
+use crate::accounts::AccountsConfig;
 use crate::config::{
-  BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendsConfig, CallsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig, Sections,
+  ServerConfig, TelegramConfig, UiConfig,
 };
+use crate::linear_config::LinearConfig;
 
 thread_local! {
   /// The capture this thread installed. One thread holds one capture at a time; a thread without one logs nowhere.
@@ -95,7 +100,7 @@ impl EventSink for RecordedEvents {
 struct FieldText<'a>(&'a mut BTreeMap<String, String>);
 
 impl Visit for FieldText<'_> {
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     self.0.insert(field.name().to_string(), format!("{value:?}"));
   }
 }
@@ -112,7 +117,7 @@ fn install_capture(capture: Capture) -> CaptureGuard {
         tracing_subscriber::fmt::layer()
           .with_ansi(false)
           .with_writer(ThreadText)
-          .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+          .with_filter(LevelFilter::INFO),
       )
       .with(EventDispatch);
     tracing::subscriber::set_global_default(subscriber)
@@ -224,14 +229,14 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
       routing: None,
       options: Vec::new(),
       pools: Vec::new(),
-      calls: crate::config::CallsConfig::default(),
+      calls: CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
-    remote_run: crate::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
-    linear: crate::linear_config::LinearConfig::default(),
-    accounts: crate::accounts::AccountsConfig::default(),
+    linear: LinearConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }

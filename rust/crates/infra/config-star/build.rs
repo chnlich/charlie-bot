@@ -3,9 +3,11 @@
 
 use std::path::PathBuf;
 
+use protox::Compiler;
+
 fn main() {
   println!("cargo:rerun-if-changed=proto");
-  let mut compiler = protox::Compiler::new(["proto"]).expect("the proto directory is readable");
+  let mut compiler = Compiler::new(["proto"]).expect("the proto directory is readable");
   compiler.include_imports(true);
   compiler.open_file("config.proto").unwrap_or_else(|error| panic!("{error:?}"));
   let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));

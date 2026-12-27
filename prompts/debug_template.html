@@ -63,7 +63,6 @@
   details.details-layer[open] summary{color:var(--tx);border-bottom:1px solid var(--bd)}
   details.details-layer > :not(summary):not(ul){margin:10px 15px 13px}
   details.details-layer > table{width:calc(100% - 30px)}
-  details.details-layer > .tscroll > table{margin:10px 15px 13px;width:calc(100% - 30px)}
   details.details-layer ul{margin:0;padding:10px 16px 13px 34px}
   .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
   .foot p{margin:0}
@@ -84,13 +83,12 @@
   .lb.inf{background:#f1ecfb;border:1px solid #d7c9f2;color:#5a32a8}
   .lb.guess{background:#fbf8ef;border:1px solid #ead9a6;color:#7a5600}
   .lb.unk{background:#f4f6f9;border:1px solid #c3ccd6;color:#3d4753}
-  .tscroll{display:contents}
+  .tscroll{overflow-x:auto;margin:6px 0 0}
+  .tscroll > table{margin:0}
+  details.details-layer > .tscroll > table{width:100%!important;margin:0!important}
+  /* Room for two CJK characters beside the padding and border: it widens only a column that would hold fewer. */
+  .tscroll [data-w]{min-width:calc(2em + 21px)}
   @media(max-width:858px){
-    .tscroll{display:block;overflow-x:auto;margin:6px 0 0}
-    .tscroll > table{margin:0}
-    details.details-layer > .tscroll > table{width:100%;margin:0}
-    .tscroll [data-w="2"]{min-width:2em}
-    .tscroll [data-w="3"]{min-width:3em}
     .tscroll [data-w="4"]{min-width:4em}
     .tscroll [data-w="5"]{min-width:5em}
     .tscroll [data-w="6"]{min-width:6em}

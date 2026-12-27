@@ -1,14 +1,14 @@
 //! The scroll box of each table on a page that `charliebot artifact wrap` writes, and each cell's minimum width. The
-//! genre templates style both below 859 px: a column keeps a readable width, and a table that no longer fits scrolls
-//! inside its box while the page does not. From 859 px up the box is `display:contents`, so it changes no layout.
+//! genre templates style both: a table that no longer fits scrolls inside its box while the page does not, and at every
+//! width a cell that carries a minimum keeps room for two CJK characters. Below 859 px a column also grows toward the
+//! width of its text.
 
 use charliebot_core::str_methods;
 use charliebot_html::dom::{element_text, parse_dom};
 use charliebot_html::{EventKind, parse_with};
 
-/// A cell's `data-w` names its minimum width in em: the width of its text, at most this. A column of short text so
-/// keeps its own width, and only a column narrower than its text needs grows. The templates carry one rule per value
-/// from 2 up to this.
+/// A cell's `data-w` names the width of its text in em, at most this. The templates carry one narrow-window minimum
+/// width per value from 4 up to this; a smaller one is under the floor every `data-w` cell has.
 const MAX_CELL_EM: usize = 8;
 
 /// The fragment with each `table` inside a `div.tscroll` and a `data-w` on each cell of two or more characters.

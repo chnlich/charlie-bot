@@ -755,6 +755,7 @@ async fn delegate_bound_round(
       format!("scheduled task {bound_task}: {reason}"),
     ));
   }
+  lap("binding");
   let note = Some(request.description.as_str()).filter(|note| !note.is_empty());
   if note.is_some() && !binding.has_repo {
     return Err(DelegateError::Refused(
@@ -771,12 +772,14 @@ async fn delegate_bound_round(
   {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
+  lap("round_in_flight");
   let mut round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
     ScheduledRoundStart::Ready(round) => round,
     ScheduledRoundStart::Refused(message) => {
       return Err(DelegateError::Refused(StatusCode::CONFLICT, message));
     }
   };
+  lap("round_start");
   let cfg = features.config.get().map_err(|error| DelegateError::Internal(error.to_string()))?;
   crate::retired_branches::check(
     &cfg.github.retired_branches,
@@ -821,8 +824,10 @@ async fn delegate_bound_round(
   {
     return Err(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  lap("spec_checks");
   let dispatcher = (&*features.store, request.session_id.as_str());
   expected_outputs_pushable::check(&round_spec, Some(dispatcher)).await?;
+  lap("push_check");
   let create_request = CreateTask {
     request_id: round.request_id.clone(),
     task_parent_id: Some(request.session_id.clone()),
@@ -835,12 +840,15 @@ async fn delegate_bound_round(
   };
   let caller = caller_identity.task_caller();
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
+  lap("prepare");
   let guard = features.store.control_lock_after_tree_index()?.await?;
+  lap("lock");
   if let Some(worker) =
     (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
   {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
+  lap("recheck_in_flight");
   let child = features
     .store
     .create_prepared_task_locked(&guard, create_request, caller, Default::default(), prepared)
@@ -894,7 +902,9 @@ async fn delegate_bound_round(
   features.store.register_run_locked(&guard, &child.id, record, task_spec_text.as_deref()).await?;
   guard.release().await?;
   let adapter = Arc::clone(&runtime.adapter);
+  lap("store_write");
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
+  lap("launch");
   let mut task_event = json!({
     "type": event_types::TASK_DELEGATED,
     "thread_id": run_id,
@@ -908,6 +918,7 @@ async fn delegate_bound_round(
     task_event[event_types::POOL] = json!(pool);
   }
   features.store.persist_and_broadcast(&request.session_id, task_event).await?;
+  lap("announce");
   tracing::info!(target: "charliebot_tasks", session = %request.session_id, child = %child.id, run_id, bound_task, "task_delegated_bound_round");
   Ok(json!({
     "session_id": child.id,

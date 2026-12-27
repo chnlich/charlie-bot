@@ -16,7 +16,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::request_probe;
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
 use charliebot_store::{StoreError, StoreResult};
-use charliebot_triggers::triggers::list_session_triggers_sync;
+use charliebot_triggers::triggers::list_unended_session_triggers_sync;
 use serde_json::{Map, Value};
 
 use crate::page_phases::PagePhases;
@@ -60,7 +60,7 @@ pub fn live_state(
   let (usage, _active_run_id) = session_usage(usage_owner, &features.store, meta)?;
   let triggers = request_probe::timed(
     |p| &mut p.live_triggers,
-    || list_session_triggers_sync(features, &meta.id),
+    || list_unended_session_triggers_sync(features, &meta.id),
   )
   .map_err(|error| StoreError::new(format!("{error:#}")))?;
   Ok(LiveState {

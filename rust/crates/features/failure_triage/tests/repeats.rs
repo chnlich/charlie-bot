@@ -110,6 +110,22 @@ fn a_call_refused_in_ten_runs_is_one_row_and_in_nine_runs_none() {
   assert!(rows[0].example_error.starts_with("19 calls in 10 runs: <cmd> is refused"), "{rows:?}");
 }
 
+#[test]
+fn shell_output_without_an_exit_line_groups_by_its_report_line() {
+  let home = Home::new();
+  for index in 0..10 {
+    let call = json!({"type": "tool_use", "id": "call-1", "input": {"command": "ls a b"}});
+    let text = format!("/data/synthetic/{index}\nls: cannot access 'b': No such file or directory");
+    let result =
+      json!({"type": "tool_result", "tool_use_id": "call-1", "is_error": true, "content": text});
+    home.run("s", &format!("run-{index}"), &[call, result], "");
+  }
+
+  let rows = home.rows(&home.day(), Source::Call);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert!(rows[0].signature.starts_with("call:ls: cannot access"), "{rows:?}");
+}
+
 /// Groups every blocker it is given under one cause, and calls every signature a decision.
 struct GroupAll {
   answer: Result<String, String>,

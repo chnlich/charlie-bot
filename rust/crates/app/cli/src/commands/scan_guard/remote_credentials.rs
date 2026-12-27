@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 use std::ops::ControlFlow;
 
-use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::config::{CREDENTIALS_DIR_NAME, CREDENTIALS_FILENAME};
 use charliebot_core::home::{
   CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME, default_charliebot_home, explicit_charliebot_home,
   process_home_dir,
@@ -22,9 +22,6 @@ use super::command::{self as words, Invocation, base_name};
 use super::tmp_env::{self, normalize, operands};
 use super::wildcard::wildcard_matches;
 use crate::commands::shell_lexer::{Command, SUBSTITUTION};
-
-/// The name of the credential directory under the profile home.
-const CREDENTIALS_DIR_NAME: &str = "credentials";
 
 /// The commands whose stdout can carry a file's contents into a pipe: the text readers, plus archivers,
 /// compressors and encoders. A credential operand on one of them upstream of ssh or `scp -` feeds the remote side.

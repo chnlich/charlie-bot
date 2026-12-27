@@ -1061,6 +1061,12 @@ pub const BACKENDS_ROUTING_COMMAND_PATH: &str = "backends.routing.command";
 /// The config field whose command line lists the outside references. The config check and the disk sweep name it.
 pub const DISK_SWEEP_REFERENCE_COMMAND_PATH: &str = "disk_sweep.reference_command";
 
+/// The config path of the id of the transcription backend that serves a request naming none.
+pub const VOICE_DEFAULT_BACKEND_PATH: &str = "voice.default_backend";
+
+/// The config path of the transcription backend entries, one mapping key per backend id.
+pub const VOICE_BACKENDS_PATH: &str = "voice.backends";
+
 /// The config field that names the credential of the Talk voice model. The voice credential check reports it on a
 /// `config.yaml` home, and the server's `--check-config` on a `config.star` home.
 pub const VOICE_TALK_CREDENTIAL_PATH: &str = "voice.talk.credential";

@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use charliebot_core::config::{
-  CREDENTIAL_KEY, ConfigSection, SectionError, SectionValue, parse_section_value,
+  CREDENTIAL_KEY, ConfigSection, SectionError, SectionValue, VOICE_BACKENDS_PATH,
+  VOICE_DEFAULT_BACKEND_PATH, parse_section_value,
 };
 use charliebot_core::credentials::Credentials;
 use charliebot_core::text_repr;
@@ -78,7 +79,7 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
       raw.default_backend.as_deref().filter(|id| transcription::protocol_spec(id).is_none())
     {
       return Err(format!(
-        "voice.default_backend {} is not a transcription backend; known: {}",
+        "{VOICE_DEFAULT_BACKEND_PATH} {} is not a transcription backend; known: {}",
         text_repr::str_repr(id),
         transcription::known_ids()
       ));
@@ -112,12 +113,12 @@ impl TryFrom<RawVoiceSettings> for VoiceSettings {
 fn backend_entry(id: &str, raw: RawBackendEntry) -> Result<BackendEntry, String> {
   let protocol = transcription::protocol_spec(id).ok_or_else(|| {
     format!(
-      "voice.backends.{id} is not a transcription backend; known: {}",
+      "{VOICE_BACKENDS_PATH}.{id} is not a transcription backend; known: {}",
       transcription::known_ids()
     )
   })?;
   let required = |field: &str, value: Option<String>| {
-    value.ok_or_else(|| format!("voice.backends.{id}.{field} is not set in config.yaml"))
+    value.ok_or_else(|| format!("{VOICE_BACKENDS_PATH}.{id}.{field} is not set in config.yaml"))
   };
   let label = required("label", raw.label)?;
   let model = required("model", raw.model)?;
@@ -125,7 +126,7 @@ fn backend_entry(id: &str, raw: RawBackendEntry) -> Result<BackendEntry, String>
   let credential = required(CREDENTIAL_KEY, raw.credential)?;
   let credential = CredentialRef::parse(&credential).ok_or_else(|| {
     format!(
-      "voice.backends.{id}.credential must be section.field, got {}",
+      "{VOICE_BACKENDS_PATH}.{id}.credential must be section.field, got {}",
       text_repr::str_repr(&credential)
     )
   })?;
@@ -138,7 +139,7 @@ impl VoiceSettings {
     self
       .backends
       .get(id)
-      .ok_or_else(|| format!("voice.backends.{id} is not configured in config.yaml"))
+      .ok_or_else(|| format!("{VOICE_BACKENDS_PATH}.{id} is not configured in config.yaml"))
   }
 
   /// The id a request names none of. Unset, the request fails with the key named.
@@ -146,7 +147,7 @@ impl VoiceSettings {
     self
       .default_backend
       .as_deref()
-      .ok_or_else(|| "voice.default_backend is not set in config.yaml".to_string())
+      .ok_or_else(|| format!("{VOICE_DEFAULT_BACKEND_PATH} is not set in config.yaml"))
   }
 
   /// One row per configured backend, in catalog order: the rows the chat page's voice menu reads. A protocol with no

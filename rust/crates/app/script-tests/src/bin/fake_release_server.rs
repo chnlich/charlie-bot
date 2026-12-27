@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd};
@@ -20,6 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::append_line::append_line;
 use crate::shared::{
   Behavior, PARENT_SESSION, PROBE_SESSION, ProbeMessage, RunRecord, Server, State,
 };
@@ -57,6 +58,8 @@ use serde_json::{Value, json};
 #[path = "../port_reservation.rs"]
 mod port_reservation;
 
+#[path = "fake_release_server/append_line.rs"]
+mod append_line;
 #[path = "fake_release_server/ready_actions.rs"]
 mod ready_actions;
 #[path = "fake_release_server/shared.rs"]
@@ -472,8 +475,7 @@ impl Server {
     let checks = request
       .get(event_types::STATUS_CHECKS)
       .map_or(String::new(), |value| format!(" {}={value}", event_types::STATUS_CHECKS));
-    let mut log = OpenOptions::new().create(true).append(true).open(self.dir.join("bodies.log"))?;
-    writeln!(log, "{kind} {backend}{checks}")
+    append_line(&self.dir.join("bodies.log"), format_args!("{kind} {backend}{checks}"))
   }
 
   /// The request's `request_id`, appended to `request_ids.log`, one per line. The probe's turn-end checks stand down
@@ -481,9 +483,7 @@ impl Server {
   fn log_request_id(&self, request: &Value) -> io::Result<()> {
     let request_id =
       request.get(event_types::REQUEST_ID).and_then(Value::as_str).unwrap_or("unset");
-    let mut log =
-      OpenOptions::new().create(true).append(true).open(self.dir.join("request_ids.log"))?;
-    writeln!(log, "{request_id}")
+    append_line(&self.dir.join("request_ids.log"), request_id)
   }
 
   /// Whether the behavior leaves this request unanswered. The first `unanswered_count` requests to its route are, and
@@ -501,9 +501,7 @@ impl Server {
   }
 
   fn log_call(&self, method: &str, path: &str) -> io::Result<()> {
-    let mut calls =
-      OpenOptions::new().create(true).append(true).open(self.dir.join("calls.log"))?;
-    writeln!(calls, "{method} {path}")
+    append_line(&self.dir.join("calls.log"), format_args!("{method} {path}"))
   }
 
   /// Whether the caller session's runs listing answers the run that `caller_run_kind` gives. The switch's caller check
@@ -831,8 +829,7 @@ fn config_names_key(home: &Path, key: &str) -> io::Result<bool> {
 
 /// A top-level section named `key`, appended to config.yaml as an edit another session makes to the shared config.
 fn append_config_key(home: &Path, key: &str) -> io::Result<()> {
-  let mut config = OpenOptions::new().append(true).open(home.join(CONFIG_FILENAME))?;
-  writeln!(config, "{key}:\n  enabled: true")
+  append_line(&home.join(CONFIG_FILENAME), format_args!("{key}:\n  enabled: true"))
 }
 
 /// The event lines of the stand-in's delegated run, in the dialect `shape` writes them. `claude` opens with the

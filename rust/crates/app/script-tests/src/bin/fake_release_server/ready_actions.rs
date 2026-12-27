@@ -24,6 +24,7 @@ use charliebot_voice::UPLOAD_PATH as VOICE_UPLOAD_PATH;
 use http::StatusCode;
 use serde_json::{Value, json};
 
+use crate::append_line::append_line;
 use crate::shared::{ActionState, PARENT_SESSION, PROBE_SESSION, Server};
 
 /// The check sessions of the switch's five ready actions.
@@ -94,12 +95,9 @@ impl Server {
       let name = request["name"].as_str().unwrap_or_default().to_string();
       // The create's cron and timezone fields, one JSON object per line beside calls.log, so a test can hold them to
       // the instance's zone and the check's wall time.
-      let mut tasks =
-        fs::OpenOptions::new().create(true).append(true).open(self.dir.join("cron_tasks.log"))?;
-      writeln!(
-        tasks,
-        "{}",
-        json!({"name": name, "cron": request["cron"], "timezone": request["timezone"]})
+      append_line(
+        &self.dir.join("cron_tasks.log"),
+        json!({"name": name, "cron": request["cron"], "timezone": request["timezone"]}),
       )?;
       let fires = self.behavior.actions.cron_fire != "refused";
       {
@@ -127,9 +125,7 @@ impl Server {
       let message = request["message"].as_str().unwrap_or_default().to_string();
       // The registration's message, one JSON string per line beside calls.log, so a test can hold what the woken
       // model reads.
-      let mut triggers =
-        fs::OpenOptions::new().create(true).append(true).open(self.dir.join("triggers.log"))?;
-      writeln!(triggers, "{}", json!(message))?;
+      append_line(&self.dir.join("triggers.log"), json!(message))?;
       let fires = self.behavior.actions.wake_fire != "never";
       {
         let mut state = self.lock();

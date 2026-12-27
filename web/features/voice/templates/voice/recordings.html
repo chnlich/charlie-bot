@@ -2,137 +2,85 @@
 <title>Recent recordings</title>
 <style>
   {% include 'partials/standalone_base_styles.html' %}
-  .sub { color:var(--mut); margin:0 0 16px; font-size:13.5px; max-width:90ch }
-  table { width:100%; border-collapse:collapse; background:var(--panel);
-    border:1px solid var(--bd); border-radius:12px; overflow:hidden }
-  th { text-align:left; font-size:11.5px; font-weight:620; color:var(--mut); text-transform:uppercase;
-    letter-spacing:.4px; padding:10px 14px; background:var(--panel2); border-bottom:1px solid var(--bd) }
-  td { padding:12px 14px; border-bottom:1px solid var(--bd); vertical-align:top; font-size:13px;
-    overflow-wrap:anywhere }
-  tr:last-child td { border-bottom:0 }
-  .when { font-variant-numeric:tabular-nums; font-weight:600 }
-  .when .stamp { display:block; white-space:nowrap }
-  .when .session { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 6px; min-width:0; margin-top:4px;
-    font-weight:400 }
-  .when .session a { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-    color:var(--acc); text-decoration:none }
-  .when .session a:hover { text-decoration:underline }
-  .when .session .none { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
-  /* The session id shows whole: it wraps under the title when the two do not fit one line. */
-  .when .id { min-width:0; font-family:var(--mono); font-size:11px; color:var(--mut) }
-  .levels { font-variant-numeric:tabular-nums; white-space:nowrap }
-  .mono { font-family:var(--mono); font-size:11.5px }
-  .fail { color:#c2342b; font-weight:600 }
-  .fail .stage { font-weight:400; font-family:var(--mono); font-size:11px; text-transform:uppercase }
-  .startup { color:var(--mut); font-size:12px; line-height:1.5 }
-  .startup .bad { color:#c2342b }
-  .startup .ok { color:#1b7f4d }
-  .run .backend { display:block }
-  .run .startup { display:block; margin-top:3px }
-  .run .device { display:block; margin-top:3px }
-  .playback { display:flex; align-items:center; gap:6px; white-space:nowrap }
+  :root { --bad:light-dark(#c2342b, #ff8a80); --ok:light-dark(#1b7f4d, #62c690) }
+  .sub { color:var(--mut); margin:0 0 16px; font-size:13.5px }
+  .recordings { list-style:none; margin:0; padding:0; background:var(--panel); border:1px solid var(--bd);
+    border-radius:12px }
+  .rec { padding:12px 16px; border-bottom:1px solid var(--bd); overflow-wrap:anywhere }
+  .rec:last-child { border-bottom:0 }
+  .head { display:flex; flex-wrap:wrap; gap:0 10px; align-items:baseline; font-size:13px }
+  .stamp { font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums }
+  .head a { min-width:0; color:var(--acc); text-decoration:none }
+  .head a:hover { text-decoration:underline }
+  .id { font-family:var(--mono); font-size:11px; color:var(--mut) }
+  .said { margin:6px 0 8px; font-size:15px; line-height:1.6; max-width:92ch }
+  .said .raw { margin-left:8px; font-family:var(--mono); font-size:11px; font-weight:400; color:var(--mut) }
+  .foot { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; justify-content:space-between;
+    font-size:12px; color:var(--mut) }
+  .run { flex:1 1 320px; min-width:0 }
+  .mono { font-family:var(--mono) }
+  .fail { color:var(--bad); font-weight:600 }
+  .bad { color:var(--bad) }
+  .ok { color:var(--ok) }
+  .none { color:var(--mut) }
+  .play { display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center; min-width:0;
+    font-variant-numeric:tabular-nums }
   /* Chrome's native player drops the total time and shrinks the seek bar to a dot at 175 px once a run has loaded.
      280 px shows both times and a seek bar. */
-  .playback audio { width:280px; flex:none }
-  .playback .duration { font-variant-numeric:tabular-nums }
-  .playback + .levels { display:block; margin-top:3px }
-  audio { width:180px; height:32px; vertical-align:middle }
-  /* Every cell that states a missing value is read, not decoration. On the white card, --mut2 draws
-     3.70:1, under the 4.5:1 floor for this 13 px text. The body muted tone draws 5.77:1 there. */
-  .none { color:var(--mut) }
+  .play audio { width:280px; max-width:100%; height:32px }
+  .num { white-space:nowrap }
   .cap { color:var(--mut); font-size:12.5px; max-width:96ch; margin:12px 0 0 }
-  /* From 1151 px up the page column has its full 1080 px. Fixed column widths keep the table inside it whatever the
-     rows hold, and the transcript column takes the rest, the largest share. 308 px is the 280 px player plus the cell
-     padding, so the duration goes on its own line above the player. Titles wrap here: the stacked layout below has a
-     whole row for each, so it keeps them on one line. */
-  @media (min-width:1151px) {
-    table.data { table-layout:fixed }
-    th:nth-child(1) { width:230px }
-    th:nth-child(3) { width:160px }
-    th:nth-child(4) { width:308px }
-    .when .session { display:block }
-    .when .session a, .when .session .none { display:block; white-space:normal }
-    .when .id { display:block }
-    .playback { display:block }
-    .playback .duration { display:block }
-  }
-  /* The table stacks up to 1150 px, where the page column is narrower than the columns above need. */
-  @media (max-width:1150px) {
-    table.data, table.data tbody, table.data tr, table.data td { display:block; width:100% }
-    thead { display:none }
-    .playback audio { flex:0 1 auto; min-width:0 }
-    table.data td { border-bottom:1px solid var(--bd) }
-    table.data td::before { content:attr(data-l); display:block; min-width:118px; color:var(--mut);
-      font-size:11.5px; text-transform:uppercase; letter-spacing:.4px; margin-bottom:2px }
-  }
 </style>
 </head>
 <body>
 {% include 'partials/concurrency_badge.html' %}
 <div class="wrap">
   <h1>Recent recordings</h1>
-  <p class="sub">One row per voice input recording run, across every session, newest first.</p>
-  <table class="data">
-    {% if recordings %}
-    <thead>
-      <tr>
-        <th>Recorded</th><th>Transcript or failure</th><th>Run / Input device</th><th>Playback / Peak / RMS</th>
-      </tr>
-    </thead>
-    {% endif %}
-    <tbody>
-      {% for row in recordings %}
-      <tr>
-        <td data-l="Recorded" class="when">
-          <span class="stamp" data-time="{{ row.recorded_at }}" title="{{ row.recorded_at }}">{{ row.recorded_at }}</span>
-          <span class="session">{% if row.session_name %}<a href="/?session={{ row.session_id }}">{{ row.session_name }}</a>
-          {% else %}<span class="none">unnamed</span>{% endif %}
-          <span class="id">{{ row.session_id }}</span>
-          </span>
-        </td>
-        <td data-l="Transcript or failure">
-          {% if row.failure %}
-            <span class="fail"><span class="stage">{{ row.failure.stage }}</span>
-              {{ row.failure.error }}</span>
-          {% elif row.transcript %}{{ row.transcript }}
-          {% elif row.startup_error %}<span class="fail">{{ row.startup_error }}</span>
-          {% else %}<span class="none">no transcript</span>{% endif %}
-        </td>
-        <td data-l="Run / Input device" class="run">
-          <span class="backend">{% if row.backend %}<span class="mono">{{ row.backend }}</span>
-          {% else %}<span class="none">—</span>{% endif %}</span>
-          <span class="startup">
-            {% if row.reached %}
-              <span class="{{ 'bad' if row.startup_error else 'ok' }}">{{ row.reached }}</span>
-              · end {{ row.end }}
-              {% if row.mic_permission %}· mic {{ row.mic_permission }}{% endif %}
-              {% if row.startup_error %}<br>{{ row.startup_error }}{% endif %}
-            {% else %}<span class="none">—</span>{% endif %}
-          </span>
-          <span class="device">{% if row.input_device %}{{ row.input_device }}
-          {% elif row.startup_error %}<span class="none">—</span>
-          {% else %}<span class="none">not recorded</span>{% endif %}</span>
-        </td>
-        <td data-l="Playback / Peak / RMS">
-          <span class="playback">
-            <span class="duration">{% if row.duration_s is not none %}{{ "%.1f"|format(row.duration_s) }} s
-            {% else %}<span class="none">no audio</span>{% endif %}</span>
-            {% if row.audio_url %}<audio controls preload="none" src="{{ row.audio_url }}"></audio>
-            {% else %}<span class="none">no player</span>{% endif %}
-          </span>
-          <span class="levels">
-            {% if row.digital_silence %}<span class="fail">digital silence</span>
-            {% elif row.peak_dbfs is not none %}{{ "%.1f"|format(row.peak_dbfs) }} / {{ "%.1f"|format(row.rms_dbfs) }} dBFS
-            {% else %}<span class="none">—</span>{% endif %}
-          </span>
-        </td>
-      </tr>
+  <p class="sub">Newest first, across every session.</p>
+  <ul class="recordings">
+    {% for row in recordings %}
+    <li class="rec">
+      <div class="head">
+        <span class="stamp" data-time="{{ row.recorded_at }}" title="{{ row.recorded_at }}">{{ row.recorded_at }}</span>
+        {% if row.session_name %}<a href="/?session={{ row.session_id }}">{{ row.session_name }}</a>
+        {% else %}<span class="none">unnamed</span>{% endif %}
+        <span class="id">{{ row.session_id }}</span>
+      </div>
+      {% if row.failure %}
+      <p class="said fail">{{ row.failure_sentence }} <span class="raw">{{ row.failure.stage }}: {{ row.failure.error }}</span></p>
+      {% elif row.transcript %}
+      <p class="said">{{ row.transcript }}</p>
+      {% elif row.startup_error %}
+      <p class="said fail">{{ row.startup_sentence }} <span class="raw">startup: {{ row.startup_error }}</span></p>
       {% else %}
-      <tr><td colspan="4" class="none">No recordings yet. Record one with the microphone button in
-        a chat session.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+      <p class="said none">no transcript</p>
+      {% endif %}
+      <div class="foot">
+        <div class="run">
+          {% if row.backend %}<span class="mono">{{ row.backend }}</span>{% else %}—{% endif %} ·
+          {% if row.reached %}
+            <span class="{{ 'bad' if row.startup_error else 'ok' }}">{{ row.reached }}</span>
+            · end {{ row.end }}
+            {% if row.mic_permission %}· mic {{ row.mic_permission }}{% endif %}
+            {# The entry's main line already says the sentence when the startup error is all it has to report. #}
+            {% if row.startup_error %}· <span class="bad">{% if row.failure or row.transcript %}{{ row.startup_sentence }} {% endif %}{{ row.startup_error }}</span>{% endif %}
+          {% else %}—{% endif %}
+          · {% if row.input_device %}{{ row.input_device }}{% elif row.startup_error %}—{% else %}not recorded{% endif %}
+        </div>
+        <div class="play">
+          {% if row.audio_url %}<audio controls preload="none" src="{{ row.audio_url }}"></audio>
+          {% else %}<span>no player</span>{% endif %}
+          <span class="num">{% if row.duration_s is not none %}{{ "%.1f"|format(row.duration_s) }} s{% else %}no audio{% endif %}</span>
+          <span class="num">{% if row.digital_silence %}<span class="fail">digital silence</span>
+          {% elif row.peak_dbfs is not none %}peak {{ "%.1f"|format(row.peak_dbfs) }} / RMS {{ "%.1f"|format(row.rms_dbfs) }} dBFS
+          {% else %}—{% endif %}</span>
+        </div>
+      </div>
+    </li>
+    {% else %}
+    <li class="rec none">No recordings yet. Record one with the microphone button in a chat session.</li>
+    {% endfor %}
+  </ul>
   <p class="cap">Levels are measured on the stored WAV, after the browser's echo cancellation, noise suppression
     and gain control — they are the levels the transcription backend heard, not the room's. Runs without audio
     have no player; a run whose samples are all zero shows as digital silence.</p>

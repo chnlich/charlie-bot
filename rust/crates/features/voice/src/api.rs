@@ -37,6 +37,7 @@ use serde_json::{Map, Value, json};
 use crate::audio::{MAX_RECORDING_SAMPLES, SAMPLE_RATE};
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::device_fields::DEVICE_CAPTURE_SETTINGS_FIELD;
+use crate::failure_text;
 use crate::recording::{self, OnlineBackendFactory, RecordingBackendFactory, RecordingError};
 use crate::recordings;
 use crate::talk;
@@ -643,7 +644,8 @@ async fn list_voice_recordings(
   }
 }
 
-/// The Recent recordings page at `GET /voice-recordings`: the same rows as the list route, rendered as HTML.
+/// The Recent recordings page at `GET /voice-recordings`: the list route's rows, each failure with its plain sentence,
+/// rendered as HTML.
 async fn recordings_page(State(features): State<Arc<FeatureContext>>, parts: Parts) -> Response {
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
@@ -652,6 +654,7 @@ async fn recordings_page(State(features): State<Arc<FeatureContext>>, parts: Par
   let rendered = tokio::task::spawn_blocking(move || {
     let rows = recordings::list_recordings(&cfg, recordings::DEFAULT_LIST_LIMIT)
       .map_err(|error| ("OSError".to_string(), error.to_string()))?;
+    let rows: Vec<Value> = rows.into_iter().map(failure_text::add_sentences).collect();
     let templating = Arc::clone(&features.services.templating);
     let asset_version = templating
       .static_asset_version()

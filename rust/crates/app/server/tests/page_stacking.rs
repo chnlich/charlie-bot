@@ -1,4 +1,4 @@
-//! The stacked tables of the token-usage and voice-recordings pages at the Fold 8 Ultra's inner-screen widths. The server
+//! The stacked tables of the token-usage page and the entries of the voice-recordings page at the Fold 8 Ultra's inner-screen widths. The server
 //! runs on a mock home with usage ledger rows and voice recordings. Headless Chrome loads each page at 859x826 and at
 //! 954x730, both touch sizes of dev/window-sizes.json. A page passes when its tables are stacked, it has no sideways
 //! scroll, and each of its links, buttons and audio players lies inside the window's width.
@@ -32,13 +32,12 @@ const FOLD_SIZES: [(u32, u32); 2] = [(859, 826), (954, 730)];
 /// The pages whose tables stack at these widths, with their paths.
 const PAGES: [(&str, &str); 2] =
   [("token-usage", "/token-usage"), ("voice-recordings", "/voice-recordings")];
-/// The title of each session that holds voice recordings. The recordings page shows a session's name on one unwrapped
-/// line, which sets the minimum width of the table's first column, and a live session's title runs longer than the
-/// generator's names.
+/// The title of each session that holds voice recordings: a live session's title runs longer than the generator's
+/// names.
 const RECORDING_TITLE: &str =
   "Voice input on the Fold 8 Ultra: recordings, transcripts and playback check";
 
-/// The page's sideways scroll, its window's width, its table rows and audio players, the number of its tables that still
+/// The page's sideways scroll, its window's width, its table rows or recording entries, its audio players, the number of its tables that still
 /// show their header (a stacked table hides it), and each visible link, button and audio player that lies past the
 /// window's left or right edge.
 const MEASURE: &str = r#"(() => {
@@ -52,7 +51,7 @@ const MEASURE: &str = r#"(() => {
   return {
     overflow: root.scrollWidth - root.clientWidth,
     width,
-    rows: document.querySelectorAll('table.data tbody tr').length,
+    rows: document.querySelectorAll('table.data tbody tr, .recordings .rec').length,
     audio: document.querySelectorAll('audio').length,
     unstacked: unstacked.length,
     controls: controls.length,
@@ -119,7 +118,7 @@ fn add_recordings_to_reach(sessions: &Path, count: usize) {
 
 #[test]
 #[ignore = "integration"]
-fn the_usage_and_recordings_tables_stack_within_the_window_at_the_fold_inner_screen() {
+fn the_usage_and_recordings_pages_fit_the_window_at_the_fold_inner_screen() {
   let chrome = chrome_binary();
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
@@ -168,7 +167,7 @@ fn the_usage_and_recordings_tables_stack_within_the_window_at_the_fold_inner_scr
       browser.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })");
       let measured = browser.evaluate(MEASURE);
       let at = format!("{name} at {width}x{height}");
-      assert!(measured["rows"].as_u64() > Some(0), "{at} shows no table rows: {measured}");
+      assert!(measured["rows"].as_u64() > Some(0), "{at} shows no rows: {measured}");
       if name == "voice-recordings" {
         assert_eq!(
           measured["audio"].as_u64(),

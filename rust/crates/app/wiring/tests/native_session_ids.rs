@@ -1,6 +1,6 @@
 //! A resumed run of every backend type that can resume names the conversation it was attached to.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -10,6 +10,7 @@ use charliebot_services::{FeatureContext, test_home};
 use charliebot_tasks::native_session::native_session_id;
 use serde_json::{Value, json};
 use serde_yaml::Mapping;
+use tokio::runtime::Runtime;
 
 const HELD: &str = "held-conversation";
 
@@ -48,7 +49,7 @@ fn stub_backend_clis(dir: &Path) {
   for name in ["agy", "charlie-code", "claude", "codex", "devin", "gemini", "opencode"] {
     let path = dir.join(name);
     fs::write(&path, "#!/bin/sh\n").expect("the stub writes");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+    fs::set_permissions(&path, Permissions::from_mode(0o755)).expect("the stub is executable");
   }
   // SAFETY: this binary holds one test, which calls this before it starts any thread.
   unsafe { std::env::set_var("PATH", dir) };
@@ -58,9 +59,7 @@ fn stub_backend_clis(dir: &Path) {
 fn a_resumed_run_names_the_conversation_it_was_attached_to() {
   let home = tempfile::tempdir().expect("a temporary home is available");
   stub_backend_clis(home.path());
-  tokio::runtime::Runtime::new()
-    .expect("the runtime starts")
-    .block_on(check_every_type(home.path()));
+  Runtime::new().expect("the runtime starts").block_on(check_every_type(home.path()));
 }
 
 async fn check_every_type(home: &Path) {

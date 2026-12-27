@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 
 use charliebot_shell_harness::{self as harness, Run, Sandbox};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The flags a healthy `charlie-code --help` prints, in the order the contract check requires.
 const HELP_TEXT: &str = "usage: charlie-code [--json] [--model MODEL] [--api-base URL] [--resume ID] [--context-window N] \
@@ -76,7 +76,7 @@ fn run_preflight(sandbox: &Sandbox, home: &Path, backend_id: &str) -> Run {
 }
 
 /// Serves `body` as one JSON `GET` answer on a loopback port, on a background thread.
-fn serve_models(body: &serde_json::Value) -> String {
+fn serve_models(body: &Value) -> String {
   let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback endpoint");
   let port = listener.local_addr().expect("the bound port").port();
   let body = body.to_string();
@@ -94,7 +94,7 @@ fn serve_models(body: &serde_json::Value) -> String {
 }
 
 /// Serves `body` as one JSON `GET` answer only to a request bearing `Bearer key`; any other request gets 401.
-fn serve_models_requiring_key(key: &str, body: &serde_json::Value) -> String {
+fn serve_models_requiring_key(key: &str, body: &Value) -> String {
   let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback endpoint");
   let port = listener.local_addr().expect("the bound port").port();
   let expected = format!("authorization: bearer {key}");

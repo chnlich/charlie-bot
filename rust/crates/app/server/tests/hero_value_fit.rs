@@ -9,11 +9,13 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::usage_ledger::copy_seed_ledger;
 use charliebot_mock_home::{DataVersion, Language, Shape};
 use serde_json::Value;
+use tempfile::Builder;
 
 #[allow(dead_code)] // Each check uses part of the shared server and browser modules.
 mod support;
@@ -156,7 +158,7 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("hero-value-fit-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -200,7 +202,7 @@ fn each_hero_value_keeps_34_px_when_it_fits_and_shrinks_only_when_it_overflows()
     browser.open(&server.base(), "/token-usage", ACCESS_KEY);
     // The hero cards lie in a closed section. Opening it lays them out, and the fit's resize observer then runs.
     browser.evaluate("document.getElementById('all-figures').open = true");
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(500));
     let measured = browser.evaluate(MEASURE);
     let cards = measured.as_array().expect("the page's hero cards are read as a list");
     assert_eq!(cards.len(), 5, "{window} shows {} hero cards: {measured}", cards.len());

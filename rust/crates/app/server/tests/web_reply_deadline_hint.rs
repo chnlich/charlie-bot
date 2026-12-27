@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_shell_harness::built_binary;
-use serde_json::json;
+use serde_json::{Value, json};
+use tempfile::Builder;
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -28,7 +29,7 @@ fn a_reply_naming_a_future_date_prints_the_deadline_hint_once() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   let cli = built_binary("charliebot");
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("reply-deadline-hint-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");
@@ -53,7 +54,7 @@ fn a_reply_naming_a_future_date_prints_the_deadline_hint_once() {
     String::from_utf8_lossy(&posted.stderr),
   );
   // The hint goes to stderr, so stdout stays the readback's JSON.
-  serde_json::from_slice::<serde_json::Value>(&posted.stdout).expect("stdout is JSON");
+  serde_json::from_slice::<Value>(&posted.stdout).expect("stdout is JSON");
   let stderr = String::from_utf8_lossy(&posted.stderr);
   assert_eq!(stderr.matches("note:").count(), 1, "{stderr}");
   assert!(stderr.contains(FAR_DATE), "{stderr}");

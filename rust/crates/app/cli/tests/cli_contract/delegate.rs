@@ -268,7 +268,7 @@ fn a_retired_base_branch_is_refused_before_the_request_is_sent() {
   for args in
     [&["init", "-q"][..], &["config", "remote.origin.url", "git@github.com:acme/widget.git"]]
   {
-    let status = std::process::Command::new("git").args(args).current_dir(&repo).status();
+    let status = Command::new("git").args(args).current_dir(&repo).status();
     assert!(status.expect("git runs").success());
   }
   sandbox.configure(

@@ -4,7 +4,7 @@
 //! each request it reads, so a test can check what the CLI sent after the process has exited.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -100,7 +100,7 @@ pub fn start_stub(responses: &[Value]) -> StubServer {
             }
           }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {
           if thread_stop.load(Ordering::Relaxed) {
             break;
           }

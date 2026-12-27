@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tempfile::TempDir;
 
 /// How long one CLI process may run before the test kills it and fails.
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -19,7 +20,7 @@ const PROCESS_TIMEOUT: Duration = Duration::from_secs(20);
 pub const CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..");
 
 pub struct Sandbox {
-  temp: tempfile::TempDir,
+  temp: TempDir,
 }
 
 impl Sandbox {

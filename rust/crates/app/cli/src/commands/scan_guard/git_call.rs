@@ -1,16 +1,13 @@
 //! One `git` invocation's working directory, explicit repository paths, lock option, and subcommand. The rules that
 //! read git calls share it.
 
-use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::git::{GIT_DIR_OPTION, GIT_PROGRAM, GLOBAL_VALUE_OPTIONS, WORK_TREE_OPTION};
 
 use super::command::base_name;
 use super::tmp_env;
 
-/// The global options of `git` that take the next word as a value and do not name a location.
-const VALUE_OPTIONS: &[&str] = &["-c", "--config-env", "--namespace", "--super-prefix"];
-
 /// The global options of `git` that take the next word as the repository's location.
-const LOCATION_OPTIONS: &[&str] = &["-C", "--git-dir", "--work-tree"];
+const LOCATION_OPTIONS: &[&str] = &["-C", GIT_DIR_OPTION, WORK_TREE_OPTION];
 
 /// The `--no-optional-locks` flag: a read-only git command given it takes no optional index lock.
 const NO_OPTIONAL_LOCKS: &str = "--no-optional-locks";
@@ -41,8 +38,8 @@ pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
       let value = argv.get(index + 1)?;
       match word.as_str() {
         "-C" => dir = tmp_env::cd_target(Some(value), &dir),
-        "--git-dir" => git_dir = Some(value.clone()),
-        "--work-tree" => work_tree = Some(value.clone()),
+        GIT_DIR_OPTION => git_dir = Some(value.clone()),
+        WORK_TREE_OPTION => work_tree = Some(value.clone()),
         _ => unreachable!(),
       }
       index += 2;
@@ -52,12 +49,12 @@ pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
     {
       match option {
         "-C" => dir = tmp_env::cd_target(Some(value), &dir),
-        "--git-dir" => git_dir = Some(value.to_string()),
-        "--work-tree" => work_tree = Some(value.to_string()),
+        GIT_DIR_OPTION => git_dir = Some(value.to_string()),
+        WORK_TREE_OPTION => work_tree = Some(value.to_string()),
         _ => unreachable!(),
       }
       index += 1;
-    } else if VALUE_OPTIONS.contains(&word.as_str()) {
+    } else if GLOBAL_VALUE_OPTIONS.contains(&word.as_str()) {
       index += 2;
     } else if word.starts_with('-') {
       no_optional_locks |= word == NO_OPTIONAL_LOCKS;

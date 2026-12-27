@@ -7,7 +7,7 @@
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
 //! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
 //! its optional locks off, the names of the git hooks that the commit and push gates read, and the git executable's name
-//! with the git URL scheme.
+//! with the git URL scheme and the global options of a git command line that take a value.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt as _;
@@ -119,6 +119,15 @@ pub fn remote_url_key() -> String {
 /// The git executable's name. Every spawn of this module runs it unless a test overrides it, and each other crate that
 /// spawns git runs this name too.
 pub const GIT_PROGRAM: &str = "git";
+
+/// The global option that names a repository's git directory, as in `git --git-dir <path> log`.
+pub const GIT_DIR_OPTION: &str = "--git-dir";
+/// The global option that names a repository's work tree, as in `git --work-tree <path> status`.
+pub const WORK_TREE_OPTION: &str = "--work-tree";
+/// The global options that take the next word as their value, so a parser that looks for the subcommand skips both
+/// words. Every reader of a git command line takes this list.
+pub const GLOBAL_VALUE_OPTIONS: &[&str] =
+  &["-C", "-c", "--config-env", GIT_DIR_OPTION, "--namespace", "--super-prefix", WORK_TREE_OPTION];
 
 /// The URL scheme of a git remote that names a network location, as in `git://host/path`.
 pub const GIT_SCHEME: &str = "git";

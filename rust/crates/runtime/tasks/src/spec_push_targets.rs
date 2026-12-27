@@ -4,12 +4,9 @@
 //! command to another remote, a placeholder destination, a ref outside `refs/heads/` and the `## Out of Scope` section,
 //! which forbids what it names, give no branch.
 
-use charliebot_core::git::{GIT_PROGRAM, HEADS_REF_PREFIX, REMOTE_NAME};
+use charliebot_core::git::{GIT_PROGRAM, GLOBAL_VALUE_OPTIONS, HEADS_REF_PREFIX, REMOTE_NAME};
 
 const OUT_OF_SCOPE_HEADING: &str = "## Out of Scope";
-/// The global git options that take their value as the next word.
-const GLOBAL_OPTIONS_WITH_VALUE: [&str; 5] =
-  ["-c", "-C", "--git-dir", "--work-tree", "--namespace"];
 /// The push options that take their value as the next word.
 const PUSH_OPTIONS_WITH_VALUE: [&str; 2] = ["-o", "--push-option"];
 /// The quoting and sentence punctuation that may surround a word of a command and is no part of it.
@@ -81,7 +78,7 @@ fn command_branches(words: &[&str], found: &mut Vec<String>) {
     match words.next() {
       Some("push") => break,
       Some(option) if option.starts_with('-') => {
-        if GLOBAL_OPTIONS_WITH_VALUE.contains(&option) {
+        if GLOBAL_VALUE_OPTIONS.contains(&option) {
           words.next();
         }
       }

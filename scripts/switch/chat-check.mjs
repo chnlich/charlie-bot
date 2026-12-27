@@ -1,7 +1,7 @@
 // The chat action of the switch's ready checks: one message typed in the page's composer and the session's web reply
 // read back from the page, in headless Chrome over the DevTools pipe.
 //
-//   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <mark> <out file>
+//   CHARLIEBOT_ACCESS_KEY=<key> node scripts/switch/chat-check.mjs <base url> <session id> <message> <mark> <out file> <deadline ms>
 //
 // The page is the one a person uses. The browser is signed in the way the user's browser is: a bearer request earns
 // the server's own login cookie, which Chrome keeps for the origin, and the access key is put in the page origin's
@@ -10,8 +10,13 @@
 // that holds <mark>, a web reply bubble (`charliebot web reply`) whose text holds HELLO, compared without case. No other row counts: not the turn's output,
 // its thinking, an error row or the sent message. It writes {"answer": "<text>"} to the out file and prints the
 // answer's first line. A page that raises an uncaught script error, shows the access-key login page, or shows no such
-// reply within the timeout fails with a reason on stderr and exits 1. The timeout's reason names the host's load
-// average, what the page held, and the output of a refused `web reply` command when the session recorded one.
+// reply by the deadline fails with a reason on stderr and exits 1.
+//
+// <deadline ms> is the time, in epoch milliseconds, by which the check ends itself (scripts/action-deadline.mjs),
+// whatever it is doing then: starting Chrome, waiting on a page that does not answer, or reading the reply. The wait
+// for the reply ends 1.5 s earlier, which leaves time to read why none came. The reason names the check's last step, the
+// host's load average, what the page held, and the output of a refused `web reply` command when the session recorded
+// one.
 //
 // An earlier switch's reply in a reopened session sits above that message, so it does not count.
 //
@@ -19,30 +24,28 @@
 // server sends the turn no web follow-up prompt and leaves the reply without an unread mark.
 //
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright, then
-// `chromium`, `chromium-browser` and `google-chrome`. CHAT_CHECK_TIMEOUT_MS sets the wait for the answer, 90000 by
-// default. The key travels in the environment, as it does for scripts/live-shot.mjs.
+// `chromium`, `chromium-browser` and `google-chrome`. The key travels in the environment, as it does for scripts/live-shot.mjs.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const [baseUrl, sessionId, message, mark, outFile] = process.argv.slice(2);
+import { armDeadline, msUntil, parseDeadline, trackBrowser } from '../action-deadline.mjs';
+
+const [baseUrl, sessionId, message, mark, outFile, deadlineText] = process.argv.slice(2);
 const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
-if (!baseUrl || !sessionId || !message || !mark || !outFile) {
-  console.error('usage: chat-check.mjs <base url> <session id> <message> <mark> <out file>');
+if (!baseUrl || !sessionId || !message || !mark || !outFile || !deadlineText) {
+  console.error('usage: chat-check.mjs <base url> <session id> <message> <mark> <out file> <deadline ms>');
   process.exit(2);
 }
 if (!key) {
   console.error('chat-check: CHARLIEBOT_ACCESS_KEY is not set');
   process.exit(1);
 }
-const timeoutText = process.env.CHAT_CHECK_TIMEOUT_MS ?? '90000';
-if (!/^[1-9][0-9]*$/.test(timeoutText)) {
-  console.error(`chat-check: CHAT_CHECK_TIMEOUT_MS is '${timeoutText}', not a whole number of milliseconds`);
-  process.exit(2);
-}
-const TIMEOUT_MS = Number(timeoutText);
+const DEADLINE = parseDeadline(deadlineText);
+const REPLY_DEADLINE = DEADLINE - 1500;
+const STARTED = Date.now();
 const EXPECTED_WORD = 'hello';
 
 function chromeBinary() {
@@ -65,7 +68,8 @@ function chromeBinary() {
   }
   for (const candidate of candidates.reverse()) {
     if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
-      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
+      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8', timeout: msUntil(DEADLINE) });
+      if (version.error?.code === 'ETIMEDOUT') throw new Error(noReply());
       if (version.status === 0) return candidate;
     }
   }
@@ -147,6 +151,18 @@ function loadAverage() {
   }
 }
 
+// What the check is doing, and what its last read of the page held; a missing reply's reason names both.
+let step = 'starting Chrome';
+let lastPoll = '';
+const navigations = [];
+
+function noReply(refused = '') {
+  return `the page showed no web reply holding HELLO within ${Date.now() - STARTED} ms`
+    + ` (step: ${step}, loadavg ${loadAverage()}) (${lastPoll || 'no page state'})`
+    + ` navigations=${JSON.stringify(navigations.slice(-4))}`
+    + (refused ? ` refused reply: ${refused}` : '');
+}
+
 async function launch(binary) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-check-'));
   const child = spawn(binary, [
@@ -161,6 +177,7 @@ async function launch(binary) {
     child.once('exit', resolve);
     child.once('error', resolve);
   });
+  trackBrowser(child.pid, profile);
   const cdp = new Cdp(child.stdio[3], child.stdio[4]);
   const failed = new Promise((_, reject) => {
     child.once('exit', (code, signal) => reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`)));
@@ -217,10 +234,16 @@ async function readPage(cdp, cdpSessionId) {
   return evaluated.result.value;
 }
 
+function fail(error) {
+  console.error(`chat-check: ${error.message}`);
+  process.exitCode = 1;
+}
+
 async function main() {
   const browser = await launch(chromeBinary());
   const pageErrors = [];
   try {
+    step = 'signing in';
     const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank' });
     const attached = await browser.cdp.send('Target.attachToTarget', { targetId, flatten: true });
     const cdpSessionId = attached.sessionId;
@@ -228,7 +251,6 @@ async function main() {
     for (const method of ['Page.enable', 'Runtime.enable', 'Network.enable', 'Log.enable']) {
       await page.send(method);
     }
-    const navigations = [];
     browser.cdp.on('Page.frameNavigated', (event) => {
       if (event.sessionId === cdpSessionId && event.params.frame.parentId === undefined) {
         navigations.push(event.params.frame.url);
@@ -271,14 +293,13 @@ async function main() {
         localStorage.setItem('charliebot_access_key', ${JSON.stringify(key)});
       }`,
     });
+    step = 'opening the page';
     await page.send('Page.navigate', { url: `${baseUrl}/?session=${encodeURIComponent(sessionId)}` });
-    const started = Date.now();
-    const deadline = started + TIMEOUT_MS;
     let sent = false;
     let lastSend = '';
-    let lastPoll = '';
     let answer = '';
-    while (Date.now() <= deadline) {
+    step = 'waiting for the reply';
+    while (Date.now() <= REPLY_DEADLINE) {
       const pageState = await readPage(browser.cdp, cdpSessionId);
       if (pageState.login) {
         throw new Error('the page shows the access-key login page');
@@ -326,13 +347,8 @@ async function main() {
       await sleep(500);
     }
     if (!answer) {
-      const refused = await refusedReply(page);
-      throw new Error(
-        `the page showed no web reply holding HELLO within ${TIMEOUT_MS} ms (loadavg ${loadAverage()})`
-          + ` (${lastPoll || 'no page state'})`
-          + ` navigations=${JSON.stringify(navigations.slice(-4))}`
-          + (refused ? ` refused reply: ${refused}` : ''),
-      );
+      step = 'reading why no reply came';
+      throw new Error(noReply(await refusedReply(page)));
     }
     if (pageErrors.length > 0) {
       const first = pageErrors[0];
@@ -342,14 +358,19 @@ async function main() {
     fs.mkdirSync(path.dirname(outFile), { recursive: true });
     fs.writeFileSync(outFile, JSON.stringify({ answer }));
     console.log(`chat-check: the page shows the web reply: ${answer.split('\n')[0].slice(0, 80)}`);
+  } catch (error) {
+    // The reason is written before the browser closes, which a busy host can make slow.
+    fail(error);
   } finally {
+    disarm();
     await browser.close();
   }
 }
 
+const disarm = armDeadline(DEADLINE, () => console.error(`chat-check: ${noReply()}`));
 try {
   await main();
 } catch (error) {
-  console.error(`chat-check: ${error.message}`);
-  process.exitCode = 1;
+  disarm();
+  fail(error);
 }

@@ -14,6 +14,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::tool_less_pool::ToolLessCall;
 use charliebot_core::config::{CallClass, CharlieBotConfig};
+use charliebot_core::github_rest::WEB_BASE;
 use charliebot_core::home::SLACK_AUTO_REPLY_FILE_NAME;
 use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_services::RuntimeHooks;
@@ -578,7 +579,7 @@ impl<'a> Pipeline<'a> {
         material.admit(Item {
           kind: SourceKind::GithubCode,
           text: format!("{head}{passages}"),
-          link: Some(format!("https://github.com/{full_name}/blob/{commit}/{path}")),
+          link: Some(format!("{WEB_BASE}{full_name}/blob/{commit}/{path}")),
           time: lookup.as_of,
           context_only: false,
           host: None,

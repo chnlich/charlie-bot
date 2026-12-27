@@ -1,5 +1,12 @@
-//! The GitHub REST API: its base, the media types and headers that each call sends, and the rate-limit headers of a
-//! reply. The GitHub feature, the Slack auto-reply reader and the landing all read them from here.
+//! GitHub's addresses and REST API: the web host, the API base, the media types and headers that each call sends, and
+//! the rate-limit headers of a reply. The GitHub feature, the Slack auto-reply reader and the landing all read them from
+//! here.
+
+/// The GitHub web host, as `origin` URLs, links and `gh --hostname` name it.
+pub const WEB_HOST: &str = "github.com";
+
+/// The base of a GitHub web page, on `WEB_HOST`, with its trailing slash.
+pub const WEB_BASE: &str = "https://github.com/";
 
 /// The GitHub REST API base, with its trailing slash. A caller appends the request path to it, and a caller that reads
 /// an API URL strips it to get the path.

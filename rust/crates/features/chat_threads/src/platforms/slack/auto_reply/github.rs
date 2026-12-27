@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::github_rest;
+use charliebot_core::github_rest::{self, WEB_BASE};
 use chrono::{DateTime, NaiveDate};
 use http::StatusCode;
 use regex::Regex;
@@ -290,8 +290,11 @@ impl GithubReader {
 pub fn linked_issues(text: &str) -> Vec<(String, String, u64)> {
   static LINK: OnceLock<Regex> = OnceLock::new();
   let pattern = LINK.get_or_init(|| {
-    Regex::new(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pull|issues)/([0-9]+)")
-      .expect("the link pattern is valid")
+    Regex::new(&format!(
+      r"{}([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pull|issues)/([0-9]+)",
+      regex::escape(WEB_BASE)
+    ))
+    .expect("the link pattern is valid")
   });
   pattern
     .captures_iter(text)

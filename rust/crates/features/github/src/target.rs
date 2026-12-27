@@ -4,10 +4,9 @@
 //! target again when it writes the event. Both sides share one rule: `Target::parse` reads the object once and names
 //! the kind, so the label and the HTTP request work from the named kind.
 
+use charliebot_core::github_rest::WEB_BASE;
 use charliebot_services::draft::{DraftDisplay, DraftPart};
 use serde_json::{Value, json};
-
-const WEB_BASE: &str = "https://github.com/";
 
 /// The target object's field names. The CLI builds the object, the event carries it, and the HTTP request reads it,
 /// so every site names the field through these constants.

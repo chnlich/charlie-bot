@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use charliebot_core::gh::GH_PROGRAM;
+use charliebot_core::github_rest::WEB_HOST;
 use charliebot_services::RuntimeHooks;
 use tokio::process::Command;
 
@@ -107,7 +108,7 @@ pub(super) async fn write_token(commands: &TokenCommands, repo: &str) -> anyhow:
 async fn gh_login_token() -> anyhow::Result<String> {
   let lacks = "this host has no GitHub token: github.user_token_command is unset and `gh` holds no login to read \
                (set the key or run `gh auth login`)";
-  let output = run_token_command(GH_PROGRAM, &["auth", "token", "--hostname", "github.com"])
+  let output = run_token_command(GH_PROGRAM, &["auth", "token", "--hostname", WEB_HOST])
     .await
     .context(lacks)?;
   anyhow::ensure!(output.status.success(), "{lacks}: `gh auth token` exited {}", output.status);

@@ -7,6 +7,7 @@ use std::path::Path;
 use charliebot_core::git::{
   REMOTE_NAME, merge_base_args, output_within, remote_url_key, strip_remote_ref,
 };
+use charliebot_core::github_rest::WEB_HOST;
 
 use super::{
   SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_fetch, git_proc_bytes, git_stdout, repo_from_remote_url,
@@ -243,7 +244,7 @@ pub fn remote_url_is_github(url: &str) -> bool {
   };
   let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
   let host = host_and_port.split(':').next().unwrap_or_default();
-  host.eq_ignore_ascii_case("github.com")
+  host.eq_ignore_ascii_case(WEB_HOST)
 }
 
 /// The `owner/repo` path and whether `origin` is on GitHub, read from the configured `remote.origin.url` rather than

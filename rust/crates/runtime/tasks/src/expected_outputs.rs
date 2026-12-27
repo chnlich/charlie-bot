@@ -449,6 +449,10 @@ pub async fn assess_additional_outputs(
         continue;
       }
     };
+    // A conditions check changes no file and pins no spec of its own, so it declares no output.
+    if run.kind == RunKind::ConditionsCheck {
+      continue;
+    }
     match check_expected_outputs(store, meta, &run).await {
       Ok(check) => {
         if check.declaration_missing {

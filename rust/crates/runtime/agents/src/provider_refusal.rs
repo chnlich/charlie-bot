@@ -44,6 +44,7 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "429",
   "out of token",
   "out-of-token",
+  "out of credits",
   "insufficient tokens",
   "insufficient balance",
   "tokens exhausted",
@@ -478,6 +479,7 @@ mod tests {
       "Reached free model rate limit. Resets in 2h",
       "quota reached for this account",
       "HTTP 429 too many requests",
+      "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
     ] {
       assert_eq!(classify(text, None, now()).failure, MemberFailure::Quota, "{text}");
     }

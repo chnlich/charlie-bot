@@ -140,13 +140,14 @@ impl TaskExecutionAdapter {
     if later_run_follows_in_store(&self.features.store, session_id, &work_run, &[RunKind::Work])? {
       return Ok(());
     }
-    let conclusion = if durable_outcome == RunOutcomeKind::Success.as_str() {
+    let succeeded = durable_outcome == RunOutcomeKind::Success.as_str();
+    let conclusion = if succeeded {
       let events_log = self.features.store.run_dir(session_id, &check_run.id).join(RUN_EVENTS_NAME);
       super::support::read_worker_summary_file(&events_log).await?
     } else {
       None
     };
-    let judgment = match (durable_outcome == RunOutcomeKind::Success.as_str(), conclusion) {
+    let judgment = match (succeeded, conclusion) {
       (true, Some(conclusion)) => match conditions_check::verdict_of(&conclusion) {
         Some(verdict) => Ok((verdict, conclusion)),
         None => Err(
@@ -166,19 +167,21 @@ impl TaskExecutionAdapter {
     let judgment =
       judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
     let summary = conditions_check::delivery(judgment, fallback.as_deref());
-    self.complete_work(meta, &work_run, Some(check_run), &summary, source).await
+    // A `review:` ref names a successful run, so a check that ended any other way is cited as a plain run.
+    let check_ref = if succeeded { review_ref(&check_run.id) } else { run_ref(&check_run.id) };
+    self.complete_work(meta, &work_run, Some((check_run, check_ref)), &summary, source).await
   }
 
   /// Delivers the work run's result through the completion path: the check's summary leads the report, and the
   /// completion's own gates still apply — a missing expected output reports the task blocked, and a trigger or an
   /// input that is pending by now pauses the delivery. The delivery names the work run and, when a check ran, the
-  /// check run among its result refs. A recovered end whose work run the parent already heard about sends nothing
+  /// check run among its result refs: `review:` for a successful check, `run:` otherwise. A recovered end whose work run the parent already heard about sends nothing
   /// more: an older server's blocked report stands, and the task is archived as that report left it.
   async fn complete_work(
     &self,
     meta: &SessionMetadata,
     work_run: &RunRecord,
-    check_run: Option<&RunRecord>,
+    check: Option<(&RunRecord, String)>,
     summary: &str,
     source: EndSource,
   ) -> anyhow::Result<()> {
@@ -189,12 +192,12 @@ impl TaskExecutionAdapter {
     if source == EndSource::Recovered
       && run_reported_in_store(&self.features.store, meta, work_run)?
     {
-      let archive_run = check_run.unwrap_or(work_run);
+      let archive_run = check.as_ref().map_or(work_run, |(run, _)| run);
       self.completion.archive_unsuccessful_worker(session_id, &archive_run.id, "blocked").await?;
       return Ok(());
     }
     let mut refs = vec![run_ref(&work_run.id)];
-    refs.extend(check_run.map(|run| review_ref(&run.id)));
+    refs.extend(check.map(|(_, check_ref)| check_ref));
     match self
       .completion
       .evaluate_automatic_completion(

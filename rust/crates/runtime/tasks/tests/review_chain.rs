@@ -31,6 +31,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
+use charliebot_tasks::conditions_check;
 use charliebot_tasks::land::{
   LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED,
   read_landing_record,
@@ -5048,6 +5049,103 @@ async fn startup_recovery_checks_a_finished_script_run_only_without_a_pending_tr
   let reports = wait_for_child_reports(&stack, &manager, 1).await?;
   let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
   assert!(summary.starts_with(MATCHING), "{summary}");
+  Ok(())
+}
+
+/// The text a Codex login without credits answers, in the `error` event that the driver gives a failed turn.
+const OUT_OF_CREDITS: &str =
+  "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+
+/// The one report of a script-run whose check run `check_run_id` failed: completed as not checked.
+fn assert_not_checked_report(reports: &[Value], check_run_id: &str) -> anyhow::Result<()> {
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with(conditions_check::NOT_CHECKED), "{summary}");
+  assert!(summary.contains("the check run ended failed"), "{summary}");
+  assert!(
+    !summary.contains(&format!("run {check_run_id}:")),
+    "the check declares no outputs: {summary}"
+  );
+  let refs = reports[0]["result_refs"].as_array().context("the report has refs")?;
+  assert!(refs.contains(&json!(format!("run:{check_run_id}"))), "{refs:?}");
+  assert!(!refs.contains(&json!(format!("review:{check_run_id}"))), "{refs:?}");
+  Ok(())
+}
+
+/// A check that fails on a login out of credits completes its script-run as not checked, and the next check of the pool
+/// runs on the other member.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_check_completes_the_script_run_and_its_spent_member_is_skipped()
+-> anyhow::Result<()> {
+  let failing =
+    format!("printf '%s\\n' '{}'; exit 1", json!({"type": "error", "message": OUT_OF_CREDITS}));
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("scripts ran")),
+      script_option("fake2", &failing),
+      script_option("fake3", &result_script(MATCHING)),
+    ],
+    vec!["fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  let spec = format!("{LISTED_SPEC}\n## Expected Outputs\n- (none)\n");
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  stack.dispatch.set_executor(None);
+  let guard = ProcessGroupGuard::new();
+  let mut checks = Vec::new();
+  for (worker_id, run_id) in [("worker", "run-work"), ("next-worker", "run-next")] {
+    let script_run =
+      TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(&spec, None) };
+    let worker =
+      stack.node(worker_id, Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+    queue_and_launch_work(&stack, &worker.id, run_id, &spec).await?;
+    assert_eq!(wait_for_run(&stack, &guard, &worker.id, run_id).await?, RunOutcomeKind::Success);
+    wait_for_task_state(&stack, &worker.id, "completed").await?;
+    checks.extend(check_runs(&stack, &worker.id)?);
+  }
+  let backends: Vec<_> = checks.iter().map(|run| run.backend.as_deref()).collect();
+  assert_eq!(backends, [Some("fake2"), Some("fake3")]);
+  let reports = wait_for_child_reports(&stack, &manager.id, 2).await?;
+  assert_not_checked_report(&reports[..1], &checks[0].id)?;
+  Ok(())
+}
+
+/// A server start completes an open script-run whose check already failed, and reports it once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn startup_recovery_completes_a_script_run_with_a_failed_check_once() -> anyhow::Result<()> {
+  let (stack, manager, worker) =
+    listed_script_run(&result_script("unused"), &result_script("unused")).await?;
+  stack.dispatch.set_executor(None);
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  let check = RunRecord {
+    backend: Some("fake2".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(&worker, "run-check", RunKind::ConditionsCheck)
+  };
+  stack.register(check).await?;
+  let path = events_file(&stack, &worker, "run-work");
+  fs::create_dir_all(path.parent().context("run directory exists")?)?;
+  write_events(&path, &[json!({"type":"result","result":"scripts ran"})])?;
+  for (run_id, kind) in
+    [("run-work", RunOutcomeKind::Success), ("run-check", RunOutcomeKind::Failed)]
+  {
+    let guard = stack.store().control_lock().await;
+    let outcome = run_records::RunOutcome::new(kind);
+    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+  }
+  for _ in 0..2 {
+    stack.node_pass(&worker).await?;
+    wait_for_task_state(&stack, &worker, "completed").await?;
+    assert_not_checked_report(&wait_for_child_reports(&stack, &manager, 1).await?, "run-check")?;
+  }
   Ok(())
 }
 

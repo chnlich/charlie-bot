@@ -43,7 +43,7 @@ impl TaskCompletion {
       }
     } else if let Some(review_id) = result_ref.strip_prefix(REVIEW_REF_PREFIX) {
       match records.get(review_id) {
-        // A conditions check is the review ref of a script-run that its check ran; a review ref names either run kind.
+        // A successful conditions check is the review ref of its script-run; a review ref names either run kind.
         Some(run)
           if matches!(run.kind, RunKind::Review | RunKind::ConditionsCheck)
             && run.session_id == meta.id =>

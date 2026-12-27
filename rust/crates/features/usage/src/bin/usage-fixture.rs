@@ -88,6 +88,7 @@ fn register_fixture_sources(registry: &mut RuntimeHooks) -> Result<(), HookError
 }
 
 fn main() -> anyhow::Result<()> {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let mut args = env::args_os().skip(1);
   let command = args
     .next()

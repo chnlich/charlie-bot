@@ -3,7 +3,7 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 
 use serde_yaml::Value;
 
@@ -16,6 +16,18 @@ use crate::paths;
 pub const CONFIG_FILENAME: &str = "config.yaml";
 /// The Starlark form of the host configuration. `charliebot-config-star` evaluates it and checks its value.
 pub const CONFIG_STAR_FILENAME: &str = "config.star";
+
+/// Evaluates the text of a `config.star` into its checked value: `charliebot_config_star::evaluate`.
+pub type ConfigStarEvaluator = fn(&str, String) -> Result<serde_json::Value, String>;
+
+static CONFIG_STAR_EVALUATOR: OnceLock<ConfigStarEvaluator> = OnceLock::new();
+
+/// Gives this process the evaluator of `config.star`. A program that reads a configuration calls this first in `main`.
+/// The evaluator comes from the caller so that this crate, and so most test binaries, link no Starlark. A later call
+/// changes nothing.
+pub fn set_config_star_evaluator(evaluate: ConfigStarEvaluator) {
+  CONFIG_STAR_EVALUATOR.get_or_init(|| evaluate);
+}
 
 /// The configuration file in use by the profile home `home`. A `config.star` that cannot be examined counts as
 /// present, so its read reports why and `config.yaml` never stands in for it. With both files, one warning per process
@@ -106,7 +118,13 @@ pub fn read_config_document(path: &Path) -> Result<Value, ConfigError> {
 /// The value of the `config.star` text `text`, read from `path`.
 pub fn evaluate_config_text(path: &Path, text: String) -> Result<Value, ConfigError> {
   let path_text = paths::display(path);
-  let value = charliebot_config_star::evaluate(&path_text, text).map_err(ConfigError)?;
+  let evaluate = CONFIG_STAR_EVALUATOR.get().ok_or_else(|| {
+    ConfigError(format!(
+      "{path_text}: this program cannot evaluate config.star: its main must first call \
+       charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate)"
+    ))
+  })?;
+  let value = evaluate(&path_text, text).map_err(ConfigError)?;
   serde_yaml::to_value(value).map_err(|error| ConfigError(format!("{path_text}: {error}")))
 }
 

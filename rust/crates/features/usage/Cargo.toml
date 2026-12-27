@@ -11,6 +11,7 @@ axum.workspace = true
 caseless.workspace = true
 charliebot-agents.workspace = true
 charliebot-compat.workspace = true
+charliebot-config-star.workspace = true
 charliebot-core.workspace = true
 charliebot-html.workspace = true
 charliebot-services.workspace = true

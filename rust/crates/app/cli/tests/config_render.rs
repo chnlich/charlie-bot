@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use charliebot_core::config::source::read_config_document;
+use charliebot_core::config::source::{read_config_document, set_config_star_evaluator};
 
 const FULL_SAMPLE: &str = include_str!("../../wiring/tests/fixtures/config_star/full.star");
 
@@ -24,6 +24,7 @@ fn document(path: &Path) -> String {
 
 #[test]
 fn the_rendered_yaml_loads_to_the_same_document_and_configuration() {
+  set_config_star_evaluator(charliebot_config_star::evaluate);
   let strings =
     r#"["on", "off", "yes", "1e3", "0123", "0x1A", "2026-12-26", "null", "~", "true", "1.0", ""]"#;
   let sample = FULL_SAMPLE

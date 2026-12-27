@@ -51,6 +51,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
 fn main() -> anyhow::Result<()> {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let args: Vec<String> = std::env::args().collect();
   match args.get(1).map(String::as_str) {
     Some("check") if args.len() == 5 => check(&args[2], &args[3], &args[4]),

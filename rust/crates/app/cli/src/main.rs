@@ -76,6 +76,7 @@ fn public_commands() -> impl Iterator<Item = &'static str> {
 }
 
 fn main() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let mut argv = std::env::args_os();
   let program =
     argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| "charliebot".to_string());

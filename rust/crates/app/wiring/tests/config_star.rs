@@ -7,14 +7,17 @@ use std::path::Path;
 
 use charliebot_artifacts::cli::publish::check_publish_config;
 use charliebot_config_star::{Kind, MessageDescriptor};
-use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::config::source::read_config_document;
+use charliebot_core::config::source::{read_config_document, set_config_star_evaluator};
+use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
+use charliebot_core::home_init::init_charliebot_home;
+use charliebot_core::hot_reload::HotReload;
 use charliebot_services::RuntimeHooks;
 use serde_json::Value;
 
 const FULL_SAMPLE: &str = include_str!("fixtures/config_star/full.star");
 
 fn registry() -> std::sync::Arc<RuntimeHooks> {
+  set_config_star_evaluator(charliebot_config_star::evaluate);
   charliebot_wiring::hooks().unwrap()
 }
 
@@ -201,4 +204,55 @@ fn a_broken_config_star_is_refused_with_the_place_of_the_fault() {
   // A syntax error states its source line.
   let error = load(&registry, home.path(), "config.star", "x = 1\n{\"a\": }\n").unwrap_err();
   assert!(error.contains("config.star:2:"), "{error}");
+}
+
+fn load_core(home: &Path) -> Result<CharlieBotConfig, charliebot_core::config::ConfigError> {
+  let schema =
+    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec![] };
+  load_config(home, &schema)
+}
+
+fn config_cache(home: &Path) -> HotReload<CharlieBotConfig> {
+  let owned = home.to_path_buf();
+  HotReload::for_config(home.to_path_buf(), "reload_failed", Box::new(move || load_core(&owned)))
+}
+
+#[test]
+fn hot_reload_follows_config_star_and_keeps_the_old_value_on_a_broken_edit() {
+  set_config_star_evaluator(charliebot_config_star::evaluate);
+  let home = tempfile::tempdir().unwrap();
+  let yaml = home.path().join("config.yaml");
+  let star = home.path().join("config.star");
+  fs::write(&yaml, "server:\n  port: 1001\n").unwrap();
+  let cache = config_cache(home.path());
+  assert_eq!(cache.get().unwrap().server.port, 1001);
+
+  fs::write(&star, "{\"server\": {\"port\": 1002}}\n").unwrap();
+  load_core(home.path()).unwrap();
+  assert_eq!(cache.get().unwrap().server.port, 1002, "config.star appearing is followed");
+  fs::write(&star, "{\"server\": {\"port\": 10030}}\n").unwrap();
+  assert_eq!(cache.get().unwrap().server.port, 10030);
+  fs::write(&star, "{\"server\": {\"port\": \"1\"}}\n").unwrap();
+  assert_eq!(cache.get().unwrap().server.port, 10030, "a broken edit keeps the old value");
+  // A size no earlier write had: two writes within one mtime tick differ by size alone.
+  fs::write(&star, "{\"server\": {\"port\": 1004}}\n\n\n\n").unwrap();
+  assert_eq!(cache.get().unwrap().server.port, 1004);
+  fs::remove_file(&star).unwrap();
+  assert_eq!(cache.get().unwrap().server.port, 1001, "config.star disappearing is followed");
+}
+
+#[test]
+fn a_home_with_only_config_star_gains_no_config_yaml() {
+  set_config_star_evaluator(charliebot_config_star::evaluate);
+  let root = tempfile::tempdir().unwrap();
+  let home = root.path().join("home");
+  let repo = root.path().join("repo");
+  fs::create_dir_all(&home).unwrap();
+  fs::create_dir_all(repo.join("configs")).unwrap();
+  fs::write(repo.join("configs/config.example.yaml"), "server:\n  port: 1\n").unwrap();
+  fs::write(repo.join("configs/credentials.example.yaml"), "{}\n").unwrap();
+  fs::write(home.join("config.star"), "{}\n").unwrap();
+  init_charliebot_home(&load_core(&home).unwrap(), &repo).unwrap();
+  assert!(!home.join("config.yaml").exists());
+  assert!(home.join("credentials.yaml").exists());
 }

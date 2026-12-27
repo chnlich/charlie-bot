@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::CONFIG_FILENAME;
-use charliebot_core::config::source::CONFIG_STAR_FILENAME;
+use charliebot_core::config::source::{CONFIG_STAR_FILENAME, set_config_star_evaluator};
 use charliebot_cron::backup::config::{ResticAuth, ResticSettings};
 use charliebot_services::test_home;
 use charliebot_services::{FeatureContext, RuntimeHooks};
@@ -48,6 +48,7 @@ fn write_backup_config(home: &Path, body: &str) {
 #[test]
 #[ignore = "integration"]
 fn the_handler_dms_the_owner_only_when_it_fails() {
+  set_config_star_evaluator(charliebot_config_star::evaluate);
   let root = tempfile::tempdir().unwrap();
   let home = root.path().join("home");
   fs::create_dir(&home).unwrap();

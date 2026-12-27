@@ -23,6 +23,7 @@ charliebot-backends.workspace = true
 charliebot-backend-check.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
+charliebot-config-star.workspace = true
 charliebot-core.workspace = true
 charliebot-cron.workspace = true
 charliebot-diag.workspace = true

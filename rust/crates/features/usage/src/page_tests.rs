@@ -564,6 +564,7 @@ fn in_unsplit_carries_into_the_payload_row() {
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_footnote_names_the_configuration_file_in_use() {
+  charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   for (file, text) in [("config.yaml", ""), ("config.star", "{}\n")] {
     let home = tempfile::tempdir().expect("a temporary home");
     std::fs::write(home.path().join(file), text).expect("write the config");

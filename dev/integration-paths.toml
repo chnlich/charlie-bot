@@ -91,6 +91,7 @@ paths = [
   "web/static/js/chat/**",
   "scripts/switch/fixtures/**",
   "scripts/live-shot.mjs",
+  "scripts/action-deadline.mjs",
   "dev/window-sizes.json",
   "web/features/voice/templates/voice/page_head.html",
 ]
@@ -146,6 +147,7 @@ rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot
 [[entry]]
 paths = [
   "scripts/live-shot.mjs",
+  "scripts/action-deadline.mjs",
   "scripts/live-capture.sh",
   "dev/improve/live-read-guard.mjs",
   "dev/improve/live-page-facts.mjs",

@@ -206,6 +206,7 @@ impl World {
     // The switch's live capture stage runs beside it, and the stage calls the page capture beside itself.
     copy_repo_file("scripts/live-capture.sh", &scripts.join("live-capture.sh"));
     copy_repo_file("scripts/live-shot.mjs", &scripts.join("live-shot.mjs"));
+    copy_repo_file("scripts/action-deadline.mjs", &scripts.join("action-deadline.mjs"));
     // The switch's skill sync runs the clone's copy once a release stays serving.
     copy_repo_file("scripts/sync-skills.sh", &scripts.join("sync-skills.sh"));
     // The page capture imports the request guard, the page facts and the input profile from the checkout's dev/improve,

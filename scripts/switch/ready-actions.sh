@@ -87,6 +87,10 @@ remaining_s() {
   echo $(( (remaining + 999999) / 1000000 ))
 }
 
+# check_deadline_ms: the epoch milliseconds by which a node check ends itself with its reason, 1.5 s before END, where
+# the outer `timeout` kills it. The time is absolute, so a late start of node or Chrome does not move it.
+check_deadline_ms() { echo $(( END / 1000 - 1500 )); }
+
 BASE=""
 HOME_DIR=""
 KEY_FILE=""
@@ -532,7 +536,7 @@ action_usage() {
   }
   CHARLIEBOT_ACCESS_KEY="$KEY" LIVE_SHOT_FAIL_ON_PAGE_ERROR=1 \
     timeout "$timeout_s" node "$SCRIPT_DIR/../live-shot.mjs" "$BASE" /token-usage \
-    "$width" "$height" "$ACT_WORK/token-usage.png" > "$ACT_WORK/out" 2>&1
+    "$width" "$height" "$ACT_WORK/token-usage.png" "$(check_deadline_ms)" > "$ACT_WORK/out" 2>&1
   rc=$?
   [ "$rc" = 0 ] || {
     timed=
@@ -557,10 +561,9 @@ action_chat() {
     close_session chat "$session" 0
     return 1
   }
-  # The check's own deadline ends a few seconds before the outer timeout, so its reason reaches the log.
-  CHARLIEBOT_ACCESS_KEY="$KEY" CHAT_CHECK_TIMEOUT_MS=$(( (timeout_s - 3) * 1000 )) \
+  CHARLIEBOT_ACCESS_KEY="$KEY" \
     timeout "$timeout_s" node "$SCRIPT_DIR/chat-check.mjs" "$BASE" "$session" "$message" "$MARK" \
-    "$ACT_WORK/chat.json" > "$ACT_WORK/out" 2>&1
+    "$ACT_WORK/chat.json" "$(check_deadline_ms)" > "$ACT_WORK/out" 2>&1
   rc=$?
   if [ "$rc" != 0 ]; then
     timed=

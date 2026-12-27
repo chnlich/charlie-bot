@@ -2,6 +2,10 @@
 //
 //   node scripts/live-shot.mjs --preflight  (start Chrome and check its DevTools pipe)
 //   CHARLIEBOT_ACCESS_KEY=<key> node scripts/live-shot.mjs <base url> <view path> <width> <height> <out file>
+//     [<deadline ms>]
+//
+// <deadline ms> is the time, in epoch milliseconds, by which the capture ends itself (scripts/action-deadline.mjs),
+// whatever it is doing then; its reason names the step it was on and the host's load average.
 //
 // The key travels in the environment: a command line is readable from every process, and the server serves the
 // page only to a caller that carries the key. The key reaches the CharlieBot origin only. A script that runs before
@@ -59,15 +63,16 @@ import {
   InputProfileRefused,
   WINDOW_SIZES,
 } from '../dev/improve/ux-input-profile.mjs';
+import { armDeadline, msUntil, parseDeadline, trackBrowser } from './action-deadline.mjs';
 
-const [baseUrl, view, widthArg, heightArg, outFile] = process.argv.slice(2);
+const [baseUrl, view, widthArg, heightArg, outFile, deadlineText] = process.argv.slice(2);
 const width = Number(widthArg);
 const height = Number(heightArg);
 const key = process.env.CHARLIEBOT_ACCESS_KEY || '';
 const size = { width, height };
 function validateCapture() {
   if (!baseUrl || !view || !Number.isInteger(width) || !Number.isInteger(height) || !outFile) {
-    console.error('usage: live-shot.mjs <base url> <view path> <width> <height> <out file>');
+    console.error('usage: live-shot.mjs <base url> <view path> <width> <height> <out file> [<deadline ms>]');
     process.exit(2);
   }
   if (!WINDOW_SIZES.some((window) => window.width === width && window.height === height)) {
@@ -87,6 +92,14 @@ if (!/^[1-9][0-9]*$/.test(loadTimeoutText)) {
 }
 const LOAD_TIMEOUT_MS = Number(loadTimeoutText);
 const FAIL_ON_PAGE_ERROR = process.env.LIVE_SHOT_FAIL_ON_PAGE_ERROR === '1';
+const DEADLINE = deadlineText === undefined ? undefined : parseDeadline(deadlineText);
+// What the capture is doing, which the deadline's reason names.
+let step = 'starting Chrome';
+
+function deadlineReason() {
+  return `live-shot: ${view} at ${width}×${height}: not captured by the deadline (step: ${step},`
+    + ` loadavg ${loadAverage()})`;
+}
 
 function chromeBinary() {
   const candidates = [];
@@ -108,7 +121,9 @@ function chromeBinary() {
   }
   for (const candidate of candidates.reverse()) {
     if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
-      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
+      const timeout = DEADLINE === undefined ? undefined : msUntil(DEADLINE);
+      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8', timeout });
+      if (version.error?.code === 'ETIMEDOUT') throw new Error(deadlineReason());
       if (version.status === 0) return candidate;
     }
   }
@@ -206,6 +221,7 @@ async function launch(binary) {
     child.once('exit', resolve);
     child.once('error', resolve);
   });
+  trackBrowser(child.pid, profile);
   const cdp = new Cdp(child.stdio[3], child.stdio[4]);
   const failed = new Promise((_, reject) => {
     child.once('exit', (code, signal) => reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`)));
@@ -228,6 +244,7 @@ async function launch(binary) {
 }
 
 async function capture(browser, url) {
+  step = 'opening the tab';
   const { targetId } = await browser.cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const page = { send: (method, params = {}) => browser.cdp.send(method, params, sessionId) };
@@ -276,6 +293,7 @@ async function capture(browser, url) {
       pending.finally(() => pendingInterceptions.delete(pending));
     });
     await applyInputProfile(page.send, size);
+    step = 'loading the page';
     const { loaderId, errorText } = await page.send('Page.navigate', { url });
     if (errorText) throw new Error(`the navigation failed: ${errorText}`);
     const started = Date.now();
@@ -291,6 +309,7 @@ async function capture(browser, url) {
       }
       await sleep(50);
     }
+    step = 'checking and capturing the loaded page';
     await sleep(1000);
     const gateStatus = await gateProbeStatus(url);
     refuseNonAppPage(statuses.get(loaderId), await renderedPageFacts(page.send), gateStatus);
@@ -329,6 +348,7 @@ if (baseUrl === '--preflight' && process.argv.length === 3) {
 }
 
 validateCapture();
+const disarm = DEADLINE === undefined ? () => {} : armDeadline(DEADLINE, () => console.error(deadlineReason()));
 const browser = await launch(chromeBinary());
 try {
   const { png, readings } = await capture(browser, `${baseUrl}${view}`);
@@ -345,5 +365,6 @@ try {
   console.error(`live-shot: ${view} at ${width}×${height}: ${reason}`);
   process.exitCode = 1;
 } finally {
+  disarm();
   await browser.close();
 }

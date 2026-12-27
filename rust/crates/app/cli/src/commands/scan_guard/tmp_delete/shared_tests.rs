@@ -1,3 +1,5 @@
+use std::fs::{File, Permissions};
+
 use super::shared::{HostFolders, with_parents};
 use super::*;
 
@@ -215,8 +217,8 @@ fn unreadable_and_non_text_scripts_pass() {
   assert!(!check());
   std::fs::write(&script, text).unwrap();
   assert!(check());
-  std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o000)).unwrap();
-  if std::fs::File::open(&script).is_err() {
+  std::fs::set_permissions(&script, Permissions::from_mode(0o000)).unwrap();
+  if File::open(&script).is_err() {
     assert!(!check());
   }
 }

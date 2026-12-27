@@ -818,6 +818,7 @@ mod path_tests;
 mod tests {
   use charliebot_core::config;
   use charliebot_store::layout;
+  use tempfile::{Builder, TempDir};
 
   use super::*;
 
@@ -886,7 +887,7 @@ mod tests {
   #[test]
   fn a_task_spec_file_outside_the_profile_home_on_tmpfs_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    let outside = tempfile::Builder::new().prefix("task-spec-").tempdir().unwrap();
+    let outside = Builder::new().prefix("task-spec-").tempdir().unwrap();
     assert!(
       charliebot_core::paths::tmpfs_outside(outside.path(), &[]),
       "TMPDIR must resolve under a tmpfs root"
@@ -910,7 +911,7 @@ mod tests {
   }
 
   /// A home whose session `session_id` has a live chat log holding `bytes`.
-  fn home_with_chat_log(session_id: &str, bytes: &[u8]) -> tempfile::TempDir {
+  fn home_with_chat_log(session_id: &str, bytes: &[u8]) -> TempDir {
     let home = tempfile::tempdir().expect("a temp home");
     let session_dir = config::sessions_dir_in(home.path()).join(session_id);
     std::fs::create_dir_all(layout::data_dir(&session_dir)).expect("the data directory is created");

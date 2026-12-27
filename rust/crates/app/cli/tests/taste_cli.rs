@@ -1,7 +1,7 @@
 //! The `charliebot taste` binary surface: the help lists the six verbs and a row round-trips through the store.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
@@ -282,7 +282,7 @@ fn not_a_question_pick_entry_candidates_and_records_one_choice_row_in_temp_home(
 }
 
 /// Runs git in `repo` with a fixed identity and commit moment.
-fn git(repo: &std::path::Path, moment: &str, args: &[&str]) {
+fn git(repo: &Path, moment: &str, args: &[&str]) {
   let output = Command::new("git")
     .arg("-C")
     .arg(repo)
@@ -304,7 +304,7 @@ fn git(repo: &std::path::Path, moment: &str, args: &[&str]) {
   assert!(output.status.success(), "{}", stderr(&output));
 }
 
-fn write(path: &std::path::Path, text: &str) {
+fn write(path: &Path, text: &str) {
   fs::create_dir_all(path.parent().expect("a parent")).expect("directories are created");
   fs::write(path, text).expect("the file is written");
 }

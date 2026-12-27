@@ -24,7 +24,8 @@
 # facts (round-memory.sh). An OOM kill in the scope makes the wrapper's record name the candidate command of the kill.
 # Preflight scratch stays in this launch's directory. The review's login is written into
 # the launch's review directory once the round has its scope, and the review's `charliebot backend run` reads it from
-# there. No round environment holds either login. The probe answer that the launcher shipped is the file
+# there; the launcher replaces a subscription review's login when its token is renewed (review-login.sh). No round
+# environment holds either login. The probe answer that the launcher shipped is the file
 # CHARLIEBOT_TRIAL_PROBE_ANSWER names in the round's environment: a serve trial reads the probe member from it, since
 # this host runs no server.
 #
@@ -544,11 +545,11 @@ sweep_launch_files() {
       rm -f -- "$member"
     fi
   done
-  for review in "$HOME_DIR"/improve/launch/*/review/login; do
+  for review in "$HOME_DIR"/improve/launch/*/review/login*; do
     [[ -f $review ]] || continue
     launch=$(basename -- "$(dirname -- "$(dirname -- "$review")")")
     if ! launch_is_referenced "$launch"; then
-      rm -f -- "$review"
+      review_login_remove "$HOME_DIR/improve/launch/$launch"
     fi
   done
   if ! round_is_live "$direction"; then
@@ -1264,12 +1265,13 @@ keep_round_facts() {
 # login records go at once: a kept directory needs none of them.
 release_launch_dir() {
   if [[ -e $LAUNCH_DIR/started ]] && ! keep_round_facts; then
-    rm -f -- "$LAUNCH_DIR/member-credential" "$LAUNCH_DIR/review/login"
+    rm -f -- "$LAUNCH_DIR/member-credential"
+    review_login_remove "$LAUNCH_DIR"
     printf '%s the launch directory %s is kept: the round facts are not all in the evidence directory\n' \
       "$STDERR_PREFIX" "$LAUNCH_DIR" >&2
     return 0
   fi
-  [[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] && rm -rf -- "$LAUNCH_DIR"
+  [[ $LAUNCH_DIR == "$HOME_DIR"/improve/launch/* ]] && review_login_locked "$LAUNCH_DIR" rm -rf -- "$LAUNCH_DIR"
   return 0
 }
 
@@ -1323,6 +1325,8 @@ source "$LAUNCH_DIR/round-tmpdir.sh"
 source "$LAUNCH_DIR/round-cgroup.sh"
 [[ -r $LAUNCH_DIR/round-heartbeat.sh ]] || fail 1 "the heartbeat module is missing: $LAUNCH_DIR/round-heartbeat.sh"
 source "$LAUNCH_DIR/round-heartbeat.sh"
+[[ -r $LAUNCH_DIR/review-login.sh ]] || fail 1 "the review login module is missing: $LAUNCH_DIR/review-login.sh"
+source "$LAUNCH_DIR/review-login.sh"
 [[ -r $LAUNCH_DIR/round-memory.sh ]] || fail 1 "the round memory module is missing: $LAUNCH_DIR/round-memory.sh"
 source "$LAUNCH_DIR/round-memory.sh"
 [[ -r $LAUNCH_DIR/round-merge.sh ]] || fail 1 "the round-merge module is missing: $LAUNCH_DIR/round-merge.sh"

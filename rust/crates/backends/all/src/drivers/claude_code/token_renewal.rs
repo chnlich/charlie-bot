@@ -15,7 +15,9 @@
 //!
 //! A keyed placement renews the short logins that no live keyed round uses. A renewal publishes a
 //! new access token and revokes the former one, so a login whose token a live keyed round holds is
-//! left alone until that round ends.
+//! left alone until that round ends. The login of a round's review is not in that set, so a
+//! renewal can revoke the review token that a round holds; the round's launcher sends it the new
+//! one (`dev/improve/review-login.sh`).
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

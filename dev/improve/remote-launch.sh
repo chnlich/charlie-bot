@@ -76,6 +76,8 @@
 # member-credential file (mode 600), which the runner removes when the round ends. CHARLIEBOT_RUN_TOKEN stays here:
 # the remote host has no server that it could call. The review backend's login travels the same way, and the runner
 # writes it into the launch's review directory for the review's own process; the round's environment never holds it.
+# A subscription review's token can be renewed on this host while the round runs, so this launcher follows the
+# account's credentials file until the round ends and replaces the host's login (review-login.sh).
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve launch:'
@@ -518,6 +520,9 @@ review_id=$(jq -er '.option.id' <<<"$review_answer") \
 review_type=$(jq -er '.option.type' <<<"$review_answer") \
   || fail 7 "the resolve answer of backends.calls.improve_review names no option type: $review_answer"
 review_account_dir=$(jq -r '.claude_config_dir // empty' <<<"$review_answer")
+# A subscription review's credentials file, which the watch of section 4 follows, and the token that the launch sends.
+review_login_file=
+review_token=
 case $review_type in
   cc-anthropic-compatible)
     # The gateway key is the review's login. The host's round reads it from its credentials file, which the runner
@@ -537,6 +542,8 @@ case $review_type in
     read_subscription_login "$review_account_dir/.credentials.json"
     check_token_life "$subscription_seconds_left" "$review_account_dir/.credentials.json" 7 'review claude'
     review_record="REVIEW_CLAUDE_CODE_OAUTH_TOKEN=$subscription_token"
+    review_login_file=$review_account_dir/.credentials.json
+    review_token=$subscription_token
     ;;
   codex)
     review_kind=codex
@@ -673,8 +680,16 @@ launch_steps_header >"$payload/launch-steps.log"
 # The round's standard output as this launch passed it on. A reattach resumes from its size.
 round_stream=$failure_dir/round.stdout
 prompt_copy=
+review_watch_pid=
+stop_review_login_watch() {
+  [[ -n $review_watch_pid ]] || return 0
+  kill "$review_watch_pid" 2>/dev/null || true
+  wait "$review_watch_pid" 2>/dev/null || true
+  review_watch_pid=
+}
 cleanup_payload() {
   local status=$?
+  stop_review_login_watch
   if (( status != 0 && launch_failed == 0 )); then
     printf '%s exited %s during %s\n' "$STDERR_PREFIX" "$status" "$launch_step" >&2
   fi
@@ -768,6 +783,8 @@ cp -- "$SCRIPT_DIR/round-cgroup.sh" "$payload/round-cgroup.sh"
 # The round's wrapper sources the launcher watch from this copy: it stops the round once the launcher's heartbeat has
 # stayed absent (round-heartbeat.sh).
 cp -- "$SCRIPT_DIR/round-heartbeat.sh" "$payload/round-heartbeat.sh"
+# The host's side of the review login: the watch of this launcher runs this copy, and the runner sources it.
+cp -- "$SCRIPT_DIR/review-login.sh" "$payload/review-login.sh"
 # The runner sources the memory facts and the failure record of the round's scope from this copy.
 cp -- "$SCRIPT_DIR/round-memory.sh" "$payload/round-memory.sh"
 # The runner sources the round's agent turns from this copy: a round ends with its final report, and the turns
@@ -902,6 +919,14 @@ if (( prepare_status != 0 )); then
   fail 1 "the runner could not write the round's credentials on $REMOTE_HOST"
 fi
 
+# The watch runs until the round's end (section 5).
+if [[ -n $review_login_file ]]; then
+  source "$SCRIPT_DIR/review-login.sh"
+  review_watch_command="bash \$HOME/improve/launch/$launch_id/review-login.sh \$HOME/improve/launch/$launch_id"
+  review_login_watch "$review_login_file" "$review_token" "$REMOTE_HOST" "$review_watch_command" </dev/null 3>&- &
+  review_watch_pid=$!
+fi
+
 # When ENABLE_LIVE_SAMPLE is 1, forward the current access key over ssh stdin to the remote host (live-sample.sh).
 launch_step='the live sample access key'
 key_status=0
@@ -933,6 +958,7 @@ set -e
 if (( run_status == 255 )); then
   reattach_round
 fi
+stop_review_login_watch
 release_host_record
 
 # ---------- 6. End ----------

@@ -1465,6 +1465,139 @@ fn a_subscription_review_gets_its_account_login_in_its_own_process_only() {
   );
 }
 
+/// A round with a subscription review, held before the review starts until [`RenewalRound::finish`].
+struct RenewalRound {
+  world: World,
+  launcher: std::thread::JoinHandle<Run>,
+  /// The host's `review/login` of the launch.
+  login: PathBuf,
+}
+
+impl RenewalRound {
+  fn start(fail_first_delivery: bool) -> Self {
+    let world = World::new();
+    world.write_review_answer(SUBSCRIPTION_REVIEW_TYPE, expiry_ms(10));
+    let task = world.sandbox.root().join("review-task.md");
+    fs::write(&task, "Review the diff.\nPR: 1 https://example.invalid/pull/1\n")
+      .expect("the review task file");
+    let scratch = world.sandbox.dir("review-scratch");
+    let mut env = world.env();
+    for (name, value) in [
+      ("FAKE_CLAUDE_REVIEW_TASK", &task),
+      ("FAKE_CLAUDE_REVIEW_DIR", &scratch),
+      ("FAKE_CLAUDE_WAIT_FOR", &world.round_release),
+      ("FAKE_REVIEW_LOGIN", &world.sandbox.root().join("review-login.txt")),
+    ] {
+      env.insert(name.to_string(), value.display().to_string());
+    }
+    if fail_first_delivery {
+      let marker = world.sandbox.root().join("login-delivery-failed");
+      env.insert("SSH_LOGIN_DELIVERY_FAILED".to_string(), marker.display().to_string());
+    }
+    let mut command = world.launcher_command(&env);
+    command.stdin(Stdio::null());
+    let launcher = std::thread::spawn(move || harness::run(&mut command));
+    let written = wait_until(Duration::from_secs(30), || {
+      world.launch_directory().is_some_and(|launch| launch.join("review/login").is_file())
+    });
+    assert!(written, "the round wrote no review login:\n{}", world.ssh_arguments());
+    let login = world.launch_directory().expect("the launch directory").join("review/login");
+    Self { world, launcher, login }
+  }
+
+  /// Replace the review account's credentials file, as a renewal on the launching host does.
+  fn write_credentials(&self, text: &str) {
+    let file = self.world.sandbox.root().join("login/review-account/.credentials.json");
+    fs::write(file, text).expect("the review account's credentials");
+  }
+
+  fn write_token(&self, token: &str, expires_at_ms: i64) {
+    let login = json!({"claudeAiOauth": {"accessToken": token, "expiresAt": expires_at_ms}});
+    self.write_credentials(&login.to_string());
+  }
+
+  /// Wait until the host's login holds `token`, within the minute the launcher has for it.
+  fn assert_delivered(&self, token: &str) {
+    let expected = format!("CLAUDE_CODE_OAUTH_TOKEN={token}\n");
+    let delivered = wait_until(Duration::from_secs(50), || {
+      fs::read_to_string(&self.login).is_ok_and(|text| text == expected)
+    });
+    assert!(
+      delivered,
+      "the renewed login did not reach review/login:\n{}",
+      self.world.ssh_arguments()
+    );
+    let mode = fs::metadata(&self.login).expect("the review login").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+  }
+
+  /// Let the review run and the round end, and check that the review ran with `token` and that nothing is left.
+  fn finish(self, token: &str) -> (World, Run) {
+    fs::write(&self.world.round_release, "").expect("release the round");
+    let run = self.launcher.join().expect("the launcher's thread");
+    assert_eq!(run.code, 0, "{}", run.describe());
+    let record = fs::read_to_string(self.world.sandbox.root().join("review-login.txt"))
+      .expect("the review's login record");
+    assert!(
+      record.contains(&format!("CLAUDE_CODE_OAUTH_TOKEN={}\n", digest(token))),
+      "the review ran with another token:\n{record}"
+    );
+    assert!(!run.stderr.contains(token), "stderr names the token: {}", run.describe());
+    assert!(!self.world.ssh_arguments().contains(token), "an ssh argument names the token");
+    assert_eq!(self.world.launch_directory(), None, "the launch directory stayed");
+    // Every process of the launch inherits this variable, the watch and its pauses included.
+    let marker = format!("SSH_ARG_LOG={}", self.world.ssh_args.display());
+    let left: Vec<String> = fs::read_dir("/proc")
+      .expect("the process table")
+      .flatten()
+      .filter(|entry| {
+        fs::read(entry.path().join("environ")).is_ok_and(|environ| {
+          environ.split(|byte| *byte == 0).any(|item| item == marker.as_bytes())
+        })
+      })
+      .map(|entry| fs::read_to_string(entry.path().join("cmdline")).unwrap_or_default())
+      .collect();
+    assert!(left.is_empty(), "processes of the launch are left: {left:?}");
+    (self.world, run)
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_review_login_renewed_during_the_round_reaches_the_review_and_an_expired_or_partial_file_does_not()
+ {
+  let round = RenewalRound::start(false);
+  round.write_token("synthetic-renewed-token", expiry_ms(10));
+  round.assert_delivered("synthetic-renewed-token");
+  // Between its writes, a renewal can leave the former token marked as expired, or a half-written file.
+  for text in [
+    json!({"claudeAiOauth": {"accessToken": REVIEW_LOGIN_TOKEN, "expiresAt": expiry_ms(-1)}})
+      .to_string(),
+    "{\"claudeAiOauth\": {\"accessTok".to_string(),
+  ] {
+    round.write_credentials(&text);
+    // Longer than the watch's pause between two reads.
+    std::thread::sleep(Duration::from_secs(7));
+    round.assert_delivered("synthetic-renewed-token");
+  }
+  round.finish("synthetic-renewed-token");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_failed_delivery_of_a_renewed_review_login_is_tried_again_and_leaves_the_round_unchanged() {
+  let round = RenewalRound::start(true);
+  round.write_token("synthetic-renewed-token", expiry_ms(10));
+  round.assert_delivered("synthetic-renewed-token");
+  let (_world, run) = round.finish("synthetic-renewed-token");
+  assert_eq!(
+    run.stderr.matches("cannot send the renewed review login").count(),
+    1,
+    "{}",
+    run.describe()
+  );
+}
+
 #[test]
 #[ignore = "integration"]
 fn an_unset_improve_review_exits_7_before_ssh_and_names_the_key() {

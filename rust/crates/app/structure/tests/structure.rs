@@ -2163,6 +2163,12 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "item.completed",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::CODEX_ITEM_COMPLETED`; the Codex translator and the usage waste scan read \
+           the same `codex exec --json` log.",
+  },
+  OwnerRow {
     name: "demo",
     owner: "infra/html",
     hint: "Use `charliebot_html::fork_options::DEMO_CLASS`.",

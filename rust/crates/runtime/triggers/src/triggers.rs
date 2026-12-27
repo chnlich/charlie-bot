@@ -86,6 +86,15 @@ pub fn list_session_triggers_sync(
   trigger_list::list(&layout::triggers_dir(&features.store.session_dir(session_id)))
 }
 
+/// [`list_session_triggers_sync`] without the ended records, for a reader that shows live waits. The result can still
+/// hold an ended record that is not moved yet, so the caller checks the status.
+pub fn list_unended_session_triggers_sync(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Vec<PendingTrigger>> {
+  trigger_list::list_unended(&layout::triggers_dir(&features.store.session_dir(session_id)))
+}
+
 /// The paragraph a successor's first prompt gains for the pending triggers of the session it
 /// replaces: each trigger's message, what it waited for, and its latest fire time. Empty when the
 /// session has no pending trigger. Internal idle checks stay out: they are the server's own
@@ -371,6 +380,18 @@ impl TriggerManager {
   /// One session's trigger files, in newest-first creation order.
   pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<PendingTrigger>> {
     list_session_triggers(&self.features, session_id).await
+  }
+
+  /// [`list_unended_session_triggers_sync`] on a blocking thread.
+  pub async fn list_unended_triggers(
+    &self,
+    session_id: &str,
+  ) -> anyhow::Result<Vec<PendingTrigger>> {
+    let features = Arc::clone(&self.features);
+    let session_id = session_id.to_string();
+    tokio::task::spawn_blocking(move || list_unended_session_triggers_sync(&features, &session_id))
+      .await
+      .context("trigger-file list task failed")?
   }
 
   /// One pending trigger cancelled, with its waiter stopped, and its `--cmd` command ended. Returns

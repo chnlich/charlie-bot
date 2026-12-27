@@ -42,7 +42,7 @@ pub struct RequestProbe {
   pub live_usage_resolver: Option<Duration>,
   /// Finding the backend option whose declared window the usage reads.
   pub live_usage_window: Option<Duration>,
-  /// Listing the session's trigger files.
+  /// Listing the session's trigger files that have not ended.
   pub live_triggers: Option<Duration>,
   // The phases of the session list and the live count. No two of them cover the same time, so their sum is
   // comparable with the request's total.

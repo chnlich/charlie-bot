@@ -147,7 +147,7 @@ async fn pending_triggers(
     return store_error(error);
   }
   let manager = Arc::clone(&handles.0.triggers);
-  let triggers = match manager.list_triggers(&session_id).await {
+  let triggers = match manager.list_unended_triggers(&session_id).await {
     Ok(triggers) => triggers,
     Err(error) => return responses::internal_error("RuntimeError", format!("{error:#}")),
   };

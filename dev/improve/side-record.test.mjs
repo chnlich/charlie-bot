@@ -81,9 +81,9 @@ const STUB_KIT_SIDE = kitWithTrial(STUB_TRIAL);
 fs.writeFileSync(MEASURE, '#!/usr/bin/env bash\nprintf \'%s\\n\' "$1" >"$IMPROVE_SIDE_OUTPUT/raw.txt"\nexit "$2"\n', {
   mode: 0o755,
 });
-// The stub gh logs each call. It answers the draft-state and body reads of pr-merge from STUB_BODY_FILE, and it answers
-// the head and the verdict reads from HEAD_FILE, which names the scratch clone's main tip, so a merge reaches the side
-// record check. Its files read prints no path.
+// The stub gh logs each call. It answers the REST reads that pr-merge makes of pull request 7: the draft state and the
+// body from STUB_BODY_FILE, and the head and the verdict from HEAD_FILE, which names the scratch clone's main tip, so a
+// merge reaches the side record check. Its files read prints no path.
 fs.mkdirSync(STUB_BIN);
 fs.mkdirSync(SKILLS);
 // A round's pr-merge runs its holder job in place: this test host's user has no round cgroup for the job to move into,
@@ -97,14 +97,16 @@ fs.writeFileSync(
   [
     '#!/usr/bin/env bash',
     'printf \'%s\\n\' "$*" >>"$GH_LOG"',
-    'if [[ "$*" == *"--json isDraft"* ]]; then',
+    'if [[ "$*" == *"/pulls/7 --jq .draft" ]]; then',
     "  printf 'false\\n'",
-    'elif [[ "$*" == *"--json body"* ]]; then',
+    'elif [[ "$*" == *"/pulls/7 --jq .number" ]]; then',
+    "  printf '7\\n'",
+    'elif [[ "$*" == *"/pulls/7 --jq .body"* ]]; then',
     '  cat -- "$STUB_BODY_FILE"',
-    'elif [[ "$*" == *"--json headRefOid"* ]]; then',
+    'elif [[ "$*" == *"/pulls/7 --jq .head.sha" ]]; then',
     '  cat -- "$HEAD_FILE"',
-    'elif [[ "$*" == *"--json comments"* ]]; then',
-    '  printf \'Review verdict on %s\\n\\nCode review: no issues found.\\n\' "$(cat -- "$HEAD_FILE")"',
+    'elif [[ "$*" == *"/issues/7/comments"* ]]; then',
+    '  printf \'"Review verdict on %s\\\\n\\\\nCode review: no issues found."\\n\' "$(cat -- "$HEAD_FILE")"',
     'fi',
     '',
   ].join('\n'),

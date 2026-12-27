@@ -6,6 +6,7 @@
 use std::sync::OnceLock;
 
 use anyhow::Result;
+use charliebot_core::github_rest::WEB_BASE;
 use regex::Regex;
 
 use super::decision::{Source, SourceKind};
@@ -176,7 +177,7 @@ fn joins_to(words: &[String], wanted: &str) -> bool {
 fn repository_links(text: &str) -> Vec<(String, String)> {
   static LINK: OnceLock<Regex> = OnceLock::new();
   let pattern = LINK.get_or_init(|| {
-    Regex::new(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+    Regex::new(&format!(r"{}([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", regex::escape(WEB_BASE)))
       .expect("the link pattern is valid")
   });
   pattern

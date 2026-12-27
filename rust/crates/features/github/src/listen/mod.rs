@@ -4,6 +4,7 @@
 //! pull request, `listeners/github/<owner>.<repo>.<number>.json`, is the only state. The platform has no reply command
 //! and no connection; `turn` states its rules to a session's turns.
 
+use charliebot_core::github_rest::WEB_HOST;
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -49,7 +50,7 @@ impl PullRequestRef {
   pub fn from_link(link: &str) -> Option<Self> {
     let link = link.trim();
     let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"))?;
-    let path = rest.strip_prefix("github.com/")?;
+    let path = rest.strip_prefix(WEB_HOST)?.strip_prefix('/')?;
     let path = path.split(['?', '#']).next()?;
     let mut parts = path.split('/');
     let (owner, repo, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);

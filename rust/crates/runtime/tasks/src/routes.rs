@@ -1,5 +1,7 @@
 //! Chat message, chat cancel, retry, and run cancel routes.
 
+mod delegation;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,7 +21,7 @@ use charliebot_compat::routing::post_only;
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
-use charliebot_core::step_laps::{lap, time_steps};
+use charliebot_core::step_laps::{lap, lap_with, time_steps};
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -411,19 +413,9 @@ async fn delegate_task(
   if let Err(error) = features.store.check_task_authorization(&request.session_id) {
     return task_http_error(error);
   }
-  // Detach post-auth delegation from the connection future so a client timeout or disconnect cannot abort an
-  // in-flight delegation between child creation and run launch.
-  let handle =
-    tokio::spawn(
-      async move { run_delegation(runtime, request, caller_identity, session_meta).await },
-    );
-  match handle.await {
-    Ok(response) => response,
-    Err(error) => {
-      tracing::error!(target: "charliebot_tasks", error = %error, "delegate_task_panicked");
-      responses::internal_error("RuntimeError", format!("delegate task failed: {error}"))
-    }
-  }
+  let session = request.session_id.clone();
+  delegation::run_detached(session, run_delegation(runtime, request, caller_identity, session_meta))
+    .await
 }
 
 async fn run_delegation(
@@ -474,6 +466,7 @@ async fn run_delegation(
       return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
     }
   }
+  lap("branch_policy");
   let mut allowed = vec![cfg.charliebot_home.as_path()];
   if let Some(repo_path) = task_spec.repo_path.as_deref() {
     allowed.push(std::path::Path::new(repo_path));
@@ -502,6 +495,7 @@ async fn run_delegation(
   ) {
     return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
   }
+  lap("spec_checks");
   // The CLI runs the same two checks before it posts, so a request that skips the CLI meets them here. Both block on
   // git and filesystem reads, so they run off the async workers.
   let source_check = delegate_sources::check_off_runtime(
@@ -512,16 +506,21 @@ async fn run_delegation(
     request.repo_path.is_none() && request.task_type == TaskType::Implement,
   )
   .await;
-  if let Err(error) = source_check {
-    return delegate_error_response(DelegateError::Refused(
-      StatusCode::BAD_REQUEST,
-      error.to_string(),
-    ));
-  }
+  let base_tip = match source_check {
+    Ok(base_tip) => base_tip,
+    Err(error) => {
+      return delegate_error_response(DelegateError::Refused(
+        StatusCode::BAD_REQUEST,
+        error.to_string(),
+      ));
+    }
+  };
+  lap("source_check");
   let dispatcher = (&*features.store, request.session_id.as_str());
   if let Err(error) = expected_outputs_pushable::check(&task_spec, Some(dispatcher)).await {
     return delegate_error_response(error.into());
   }
+  lap("push_check");
   // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
   let child_session_id =
     control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
@@ -529,14 +528,20 @@ async fn run_delegation(
   match features.store.get_session(&child_session_id).await {
     Ok(Some(_)) => {}
     Ok(None) => {
-      if let Err(refusal) =
-        crate::base_branch_check::check(&features.store, &request.session_id, &task_spec).await
-      {
+      let judged = crate::base_branch_check::check(
+        &features.store,
+        &request.session_id,
+        &task_spec,
+        base_tip.as_deref(),
+      )
+      .await;
+      if let Err(refusal) = judged {
         return delegate_error_response(DelegateError::Refused(StatusCode::BAD_REQUEST, refusal));
       }
     }
     Err(error) => return task_http_error(error),
   }
+  lap("base_check");
   let pool = Arc::clone(&runtime.pool);
   // An explicit --backend names the backend. Otherwise the router chooses when backends.routing is set, and the pool
   // path runs when routing is unset or the router gives no answer.
@@ -603,6 +608,7 @@ async fn run_delegation(
   } else {
     None
   };
+  lap("route");
   let resolved = if let Some(routed_backend) = routed_backend {
     crate::spawner_backends::resolve_requested_subagent_backend_model(
       &cfg,
@@ -663,6 +669,7 @@ async fn run_delegation(
       return responses::json(StatusCode::BAD_REQUEST, &json!({ "detail": error.to_string() }));
     }
   };
+  lap("backend");
   match delegate_task_tree(
     &runtime,
     &request,
@@ -959,7 +966,10 @@ async fn delegate_task_tree(
   };
   features.store.runtime_gate(&create_request, &caller)?;
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
+  lap("prepare");
+  let lock_holder = features.store.control_lock_holder();
   let guard = features.store.control_lock_after_tree_index()?.await?;
+  lap_with("lock", lock_holder);
   let child = features
     .store
     .create_prepared_task_locked(&guard, create_request, caller, Default::default(), prepared)
@@ -1061,7 +1071,9 @@ async fn delegate_task_tree(
       .register_run_locked(&guard, &child.id, record, task_spec_text.as_deref())
       .await?;
   }
+  lap("store_write");
   guard.release().await?;
+  lap("sync");
   let adapter = Arc::clone(&runtime.adapter);
   adapter.launch_created_at(&child.id, &run_id, created_at)?;
   let mut task_event = json!({
@@ -1079,6 +1091,7 @@ async fn delegate_task_tree(
     task_event[event_types::POOL] = json!(subagent.session_backend);
   }
   features.store.persist_and_broadcast(&request.session_id, task_event).await?;
+  lap("announce");
   tracing::info!(target: "charliebot_tasks", session = %request.session_id, child = %child.id, run_id, "task_delegated_task_tree");
   Ok(json!({
     "session_id": child.id,

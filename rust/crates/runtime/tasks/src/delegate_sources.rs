@@ -101,19 +101,24 @@ fn check_with_refs(
 /// on git and filesystem reads, the remote calls among them bounded by the remote limit.
 /// `repo_less_implement` runs [`check_repo_less_implement`] after [`check_source_files`], as the
 /// route does for a repo-less implement. A panic of the blocking task is a failure of the check.
+/// A passed check returns origin's tip of the task base branch when it read one, so the base check
+/// after it does not ask origin again.
 pub async fn check_off_runtime(
   spec: String,
   repo: Option<(PathBuf, String)>,
   allowed: Vec<PathBuf>,
   workspace_dirs: Vec<String>,
   repo_less_implement: bool,
-) -> Result<(), SourceCheckError> {
+) -> Result<Option<String>, SourceCheckError> {
   tokio::task::spawn_blocking(move || {
     let repo = repo.as_ref().map(|(path, base)| (path.as_path(), base.as_str()));
     let allowed: Vec<&Path> = allowed.iter().map(PathBuf::as_path).collect();
-    check_source_files(&spec, repo, &allowed).and_then(|()| {
-      if repo_less_implement { check_repo_less_implement(&spec, &workspace_dirs) } else { Ok(()) }
-    })
+    let mut refs = Refs::default();
+    check_with_refs(&spec, repo, &allowed, &mut refs)?;
+    if repo_less_implement {
+      check_repo_less_implement(&spec, &workspace_dirs)?;
+    }
+    Ok(refs.base_tip)
   })
   .await
   .unwrap_or_else(|error| Err(SourceCheckError::Failed(format!("source check failed: {error}"))))

@@ -52,7 +52,7 @@ fn newest_in(path: &Path) -> anyhow::Result<Option<Newest>> {
         Some(event_types::ASSISTANT)
           if row["isSidechain"] != Value::Bool(true) && has_input_tokens(&row) =>
         {
-          Some(text("/message/model")?.to_string())
+          Some(text(event_types::MESSAGE_MODEL_POINTER)?.to_string())
         }
         _ => return None,
       };

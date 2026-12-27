@@ -1303,11 +1303,22 @@ async fn queued_landing_in<R: LandRemote>(
     retries: prev.rebase_retries,
   };
 
+  // A replacement binary rechecks the head before it starts heartbeats. Free the entry
+  // during that check so a rate limit cannot strand the first waiter until pruning.
+  let token = owner.token()?;
+  let resumed = if gated && let Some(key) = &prev.queue_ref {
+    let entry = EntryName::parse(key)?;
+    anyhow::ensure!(entry.pr == pr && entry.owner == token, "unexpected queue entry {key}");
+    land_queue::merge::release_entered(&site, &token, pr, start_sha, Ok(())).await?;
+    Some(entry)
+  } else {
+    None
+  };
   let order_ms = match entry_checks::queue_order(&lane, &round, remote).await? {
     Ok(order_ms) => order_ms,
     Err(end) => return Ok(end),
   };
-  let name = EntryName::from_order(order_ms, pr, &owner.token()?);
+  let name = resumed.unwrap_or_else(|| EntryName::from_order(order_ms, pr, &token));
   held.entering = Some((site.clone(), name.pr, name.owner.clone()));
   // The enter and the turn share one bound. A failed queue read that the wait can retry keeps the entry.
   let started = Instant::now();

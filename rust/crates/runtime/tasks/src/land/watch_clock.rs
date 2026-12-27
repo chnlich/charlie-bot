@@ -205,6 +205,8 @@ impl WatchClock {
   pub(crate) async fn wait_out(&mut self, reset: i64) -> bool {
     match self.plan(reset) {
       Some(wait) => {
+        let at = until(reset).expect("a reset within the allowance is a representable time");
+        eprintln!("{}", wait_notice("this watch's reads", wait, &at));
         tokio::time::sleep(wait).await;
         true
       }
@@ -355,14 +357,25 @@ impl ReadWait {
   /// Waits until the rate limit that holds `read` lifts at `reset`, an epoch second, and at least one second on. The
   /// `RateLimited` error when the waits so far with this one would pass `RATE_LIMIT_WAIT`.
   pub(crate) async fn wait_out(&mut self, read: &str, reset: i64) -> anyhow::Result<()> {
-    let wait = Duration::from_secs(u64::try_from((reset - now_secs()).max(1))?);
+    let wait = time_to(reset);
     if self.waited + wait > RATE_LIMIT_WAIT {
       return Err(RateLimited::new(read.to_string(), reset)?.into());
     }
     self.waited += wait;
+    eprintln!("{}", wait_notice(read, wait, &until(reset)?));
     tokio::time::sleep(wait).await;
     Ok(())
   }
+}
+
+/// The time from now to `reset`, an epoch second, and at least one second.
+pub(crate) fn time_to(reset: i64) -> Duration {
+  Duration::from_secs(reset.saturating_sub(now_secs()).max(1).unsigned_abs())
+}
+
+/// The line that announces a rate-limit wait: the read the limit holds, the wait, and the RFC 3339 reset time `at`.
+pub(crate) fn wait_notice(read: &str, wait: Duration, at: &str) -> String {
+  format!("waiting {}s for GitHub's rate limit on {read}, which resets at {at}", wait.as_secs())
 }
 
 /// The epoch second that a rate-limit wait reads as now. A test that pauses tokio time with `pause_clock_at` reads that
@@ -504,6 +517,15 @@ mod tests {
     assert_eq!(clock.ci_elapsed_at(at(300)), 200);
     // No read sees the span after 200 s, so the 800 s after that read count: 900 s of CI time at 1000 s.
     assert_eq!(clock.ci_elapsed_at(at(1000)), 900);
+  }
+
+  #[test]
+  fn a_wait_notice_names_the_read_the_wait_and_the_reset_time() {
+    let at = until(1_800_000_000).expect("the reset is a time");
+    let line = wait_notice("the checks of abc", Duration::from_secs(90), &at);
+    for part in ["the checks of abc", "90s", "2027-01-15T08:00:00Z"] {
+      assert!(line.contains(part), "{line}");
+    }
   }
 
   #[tokio::test]

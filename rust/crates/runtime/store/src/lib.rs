@@ -120,6 +120,7 @@ mod scan_flight;
 mod scan_flight_tests;
 mod scan_memo;
 mod scanned_facts;
+mod sealed_node_state;
 mod session_events;
 pub mod session_fork;
 pub mod session_history;

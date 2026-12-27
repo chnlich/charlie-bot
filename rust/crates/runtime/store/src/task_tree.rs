@@ -839,22 +839,17 @@ impl Store {
           let (generation, list_identity, live) = self.live_events_with_generation(session_id)?;
           return self.node_state_of(session_id, generation, list_identity, &live);
         };
-        if let Some(version) = self.sealed_state_version(session_id, identity, archived) {
-          let Some(facts) = self.node_facts_until(session_id, &mut || false)? else {
-            unreachable!("the no-stop facts lookup completes")
-          };
-          return Ok((version, self.node_state_view(session_id, facts)?));
+        if let Some((version, facts, runs)) = self.sealed_node_state(session_id, identity, archived)
+        {
+          return Ok((version, self.node_state_from(session_id, facts, runs)?));
         }
         // The checkpoint answers the fold the whole log answers, and memoizes it under the log's identity, so the
-        // state and run facts below need no history read. A checkpoint that is absent, torn or stale folds nothing,
-        // and the scan below answers.
-        if let Some(facts) =
-          self.checkpoint_facts_until(session_id, identity, archived, &mut || false)?
+        // answer needs no history read. A checkpoint that is absent, torn or stale folds nothing, and the scan below
+        // answers.
+        if let Some((version, facts, runs)) =
+          self.checkpoint_state(session_id, identity, archived)?
         {
-          let version = self
-            .sealed_state_version(session_id, identity, archived)
-            .expect("the checkpoint fold memoizes its state under the log identity");
-          return Ok((version, self.node_state_view(session_id, facts)?));
+          return Ok((version, self.node_state_from(session_id, facts, runs)?));
         }
         // The scan folds the log's snapshot and its seal memoizes the state, so a later read answers without a scan.
         return self.cold_node_state(session_id);

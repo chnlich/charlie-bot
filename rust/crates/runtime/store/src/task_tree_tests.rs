@@ -3162,6 +3162,30 @@ async fn a_probe_of_a_checkpointed_session_reads_under_a_byte_cap() {
   assert!(read < CAP, "the probe read {read} bytes of a log above 2 MiB");
 }
 
+/// A cold read stores its checkpoint fold, then answers. Another thread removes the stored state in between.
+#[tokio::test]
+async fn a_state_read_answers_when_its_memo_entry_is_removed_under_it() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "raced-state", None, TaskProfile::Manager).await;
+  append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
+  assert!(store.scan_live_facts(&node.id).unwrap().is_some());
+  drop(store);
+  let store = make_store(home.path());
+
+  std::thread::scope(|scope| {
+    // The fold takes this lock after it stores the state, so the reader waits here with the entry stored.
+    let held = store.sealed_prompt_changes.lock().unwrap();
+    let reader = scope.spawn(|| store.task_state(&node.id));
+    while store.node_state_cache.lock().unwrap().remove(&node.id).is_none() {
+      assert!(!reader.is_finished(), "the read stores its state through the checkpoint fold");
+      std::thread::yield_now();
+    }
+    drop(held);
+    assert_eq!(reader.join().unwrap().unwrap(), "completed");
+  });
+}
+
 /// A sealed fold whose task facts failed still lets the activity's lifecycle gate walk the tail, so the
 /// row answers as it always did.
 #[tokio::test]

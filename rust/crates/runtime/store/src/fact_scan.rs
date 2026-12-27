@@ -146,6 +146,9 @@ pub(crate) enum ColdSnapshot {
   Warm(LiveEventSnapshot),
 }
 
+/// A node state's version, and the facts and run facts of the history that version names.
+pub(crate) type VersionedFacts = (u64, Arc<NodeFacts>, Arc<RunFacts>);
+
 /// One node's fold, ready to memoize: the facts, the run facts, the newest prompt fact of each scope and the history
 /// they cover.
 pub(crate) struct FoldedNodeFacts {
@@ -155,7 +158,7 @@ pub(crate) struct FoldedNodeFacts {
   covered: usize,
   booking: FoldBooking,
   pub(crate) facts: Arc<NodeFacts>,
-  runs: Arc<RunFacts>,
+  pub(crate) runs: Arc<RunFacts>,
   prompt_changes: LivePromptChanges,
 }
 
@@ -585,8 +588,9 @@ impl Store {
     }))
   }
 
-  /// Memoize one node's folded facts, run facts and newest prompt facts under the log identity they cover.
-  fn insert_facts(&self, folded: FoldedNodeFacts) {
+  /// Memoize one node's folded facts, run facts and newest prompt facts under the log identity they cover. Returns the
+  /// version of the node state it stored.
+  pub(crate) fn insert_facts(&self, folded: FoldedNodeFacts) -> u64 {
     let FoldedNodeFacts {
       session_id,
       identity,
@@ -623,6 +627,7 @@ impl Store {
       .lock()
       .expect("sealed prompt changes mutex is not poisoned")
       .insert(session_id.to_string(), SealedPromptChanges { identity, changes: prompt_changes });
+    version
   }
 }
 

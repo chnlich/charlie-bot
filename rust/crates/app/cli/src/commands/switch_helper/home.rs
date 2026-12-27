@@ -185,8 +185,8 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
 ///
 /// The readback and check A of the switch both apply this rule to a run that ended during the switch. It reads only the
 /// run's recorded facts. The outcome must be `failed`. [`refusal_kind`] names the refusal. The successor is the one run
-/// of the session that names the run as its retry and has started. A conditions check is never retried, since its end
-/// completes its task, so its successor is `none`. Any other run with no successor, and any run with no refusal, is
+/// of the session that names the run as its retry and has started. A conditions check is never retried: its end completes
+/// its task or starts another check that does not name it as a retry, so its successor is `none`. Any other run with no successor, and any run with no refusal, is
 /// empty, and the switch counts it as died. A run with no record of its own has no recorded failure either, so it is
 /// empty too.
 fn own_failure(args: &[OsString]) -> Result<(), CliExit> {

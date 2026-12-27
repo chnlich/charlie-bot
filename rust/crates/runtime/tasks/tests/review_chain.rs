@@ -5073,18 +5073,20 @@ fn assert_not_checked_report(reports: &[Value], check_run_id: &str) -> anyhow::R
   Ok(())
 }
 
-/// A check that fails on a login out of credits completes its script-run as not checked, and the next check of the pool
-/// runs on the other member.
+/// A script that fails as a login out of credits does.
+fn out_of_credits_script() -> String {
+  format!("printf '%s\\n' '{}'; exit 1", json!({"type": "error", "message": OUT_OF_CREDITS}))
+}
+
+/// A check that fails on a login out of credits is followed by a check on the other member, which decides the delivery.
+/// The spent member is skipped by the next script-run's check.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failed_check_completes_the_script_run_and_its_spent_member_is_skipped()
--> anyhow::Result<()> {
-  let failing =
-    format!("printf '%s\\n' '{}'; exit 1", json!({"type": "error", "message": OUT_OF_CREDITS}));
+async fn a_check_out_of_credits_runs_again_on_the_next_backend() -> anyhow::Result<()> {
   let stack = Stack::start_with(
     vec![
       script_option("fake", &result_script("scripts ran")),
-      script_option("fake2", &failing),
+      script_option("fake2", &out_of_credits_script()),
       script_option("fake3", &result_script(MATCHING)),
     ],
     vec!["fake2".to_string(), "fake3".to_string()],
@@ -5103,12 +5105,120 @@ async fn a_failed_check_completes_the_script_run_and_its_spent_member_is_skipped
     queue_and_launch_work(&stack, &worker.id, run_id, &spec).await?;
     assert_eq!(wait_for_run(&stack, &guard, &worker.id, run_id).await?, RunOutcomeKind::Success);
     wait_for_task_state(&stack, &worker.id, "completed").await?;
-    checks.extend(check_runs(&stack, &worker.id)?);
+    let mut runs = check_runs(&stack, &worker.id)?;
+    runs.sort_by_key(|run| run.started_at);
+    checks.push(runs);
   }
-  let backends: Vec<_> = checks.iter().map(|run| run.backend.as_deref()).collect();
-  assert_eq!(backends, [Some("fake2"), Some("fake3")]);
+  let backends = |runs: &[RunRecord]| {
+    runs.iter().map(|run| run.backend.clone().unwrap_or_default()).collect::<Vec<_>>()
+  };
+  assert_eq!(backends(&checks[0]), ["fake2", "fake3"]);
+  assert_eq!(backends(&checks[1]), ["fake3"]);
   let reports = wait_for_child_reports(&stack, &manager.id, 2).await?;
-  assert_not_checked_report(&reports[..1], &checks[0].id)?;
+  assert_eq!(reports.len(), 2, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "completed");
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with(MATCHING), "{summary}");
+  let refs = reports[0]["result_refs"].as_array().context("the report has refs")?;
+  assert!(refs.contains(&json!(format!("review:{}", checks[0][1].id))), "{refs:?}");
+  assert!(!refs.contains(&json!(format!("run:{}", checks[0][0].id))), "{refs:?}");
+  Ok(())
+}
+
+/// With every selectable backend out of credits, each takes one check and the task completes once, naming the last
+/// failure.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_check_that_every_backend_refuses_completes_the_script_run_as_not_checked_once()
+-> anyhow::Result<()> {
+  // The work run's backend is the last one the chain falls back to: its second run is that check.
+  let control = tempfile::tempdir()?;
+  let work_then_refused = format!(
+    "if mkdir '{}' 2>/dev/null; then {}; else {}; fi",
+    control.path().join("work-ran").display(),
+    result_script("scripts ran"),
+    out_of_credits_script()
+  );
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &work_then_refused),
+      script_option("fake2", &out_of_credits_script()),
+      script_option("fake3", &out_of_credits_script()),
+    ],
+    vec!["fake2".to_string(), "fake3".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run =
+    TaskSpec { task_type: Some(TaskType::ScriptRun), ..implement_task(LISTED_SPEC, None) };
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  queue_and_launch_work(&stack, &worker.id, "run-work", LISTED_SPEC).await?;
+  wait_for_task_state(&stack, &worker.id, "completed").await?;
+  let reports = wait_for_child_reports(&stack, &manager.id, 1).await?;
+  let mut checks = check_runs(&stack, &worker.id)?;
+  checks.sort_by_key(|run| run.started_at);
+  let backends: Vec<_> = checks.iter().map(|run| run.backend.as_deref()).collect();
+  assert_eq!(backends, [Some("fake2"), Some("fake3"), Some("fake")]);
+  let last = &checks[2];
+  assert_not_checked_report(&reports, &last.id)?;
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.contains("backend fake: "), "{summary}");
+  assert!(summary.contains(OUT_OF_CREDITS), "{summary}");
+  Ok(())
+}
+
+/// A replay of a failed check completes nothing while the check that follows it is live, and a replay of one that no
+/// check follows yet, as after a restart, starts that check.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replayed_failed_check_leaves_the_delivery_to_the_check_that_follows()
+-> anyhow::Result<()> {
+  let control = tempfile::tempdir()?;
+  let (stack, manager, worker) =
+    listed_script_run(&result_script("unused"), &gate_script(control.path(), MATCHING)).await?;
+  stack.dispatch.set_executor(None);
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    ..synthetic_run(&worker, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  // The failed check ran on a backend that is not the gated one, and its end is recorded with its error only.
+  let check = RunRecord {
+    backend: Some("fake".to_string()),
+    review_of_run_id: Some("run-work".to_string()),
+    ..synthetic_run(&worker, "run-check", RunKind::ConditionsCheck)
+  };
+  stack.register(check).await?;
+  let path = events_file(&stack, &worker, "run-work");
+  fs::create_dir_all(path.parent().context("run directory exists")?)?;
+  write_events(&path, &[json!({"type":"result","result":"scripts ran"})])?;
+  for (run_id, kind, error) in [
+    ("run-work", RunOutcomeKind::Success, None),
+    ("run-check", RunOutcomeKind::Failed, Some(OUT_OF_CREDITS)),
+  ] {
+    let guard = stack.store().control_lock().await;
+    let mut outcome = run_records::RunOutcome::new(kind);
+    outcome.error = error.map(str::to_string);
+    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+  }
+
+  stack.node_pass(&worker).await?;
+  wait_for_file(&control.path().join("started-1"), "the next check's start marker").await?;
+  stack.node_pass(&worker).await?;
+  assert_eq!(stack.store().task_state(&worker)?, "open");
+  assert!(child_reports(&stack, &manager)?.is_empty());
+  assert_eq!(check_runs(&stack, &worker)?.len(), 2);
+
+  fs::write(control.path().join("release-1"), "release")?;
+  wait_for_task_state(&stack, &worker, "completed").await?;
+  let reports = wait_for_child_reports(&stack, &manager, 1).await?;
+  let summary = reports[0]["summary"].as_str().context("the report has a summary")?;
+  assert!(summary.starts_with(MATCHING), "{summary}");
+  stack.node_pass(&worker).await?;
+  assert_eq!(child_reports(&stack, &manager)?.len(), 1);
   Ok(())
 }
 

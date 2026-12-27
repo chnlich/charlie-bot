@@ -5,8 +5,10 @@
 //! answered 304 is `NotModified`; GitHub does not count it against the primary rate limit. A 403 or 429 whose
 //! `X-RateLimit-Remaining` is 0 is `RateLimited` at the epoch second its `X-RateLimit-Reset` names, the primary quota's
 //! return. A 403 or 429 with a `Retry-After` is `RateLimited` too, a secondary limit that lifts that many seconds after
-//! the reply. Every other failure is an error. The caller decides what a rate limit means: a poller waits until the
-//! reset, a one-shot read ends its turn as waiting.
+//! the reply. A GraphQL query can also be refused inside a 200 reply, by the error type `RATE_LIMITED` or `RATE_LIMIT`.
+//! Its retry time is the `X-RateLimit-Reset` when no quota remains; otherwise the headers do not describe the refused
+//! quota, so it is at most `UNNAMED_QUOTA_WAIT_SECONDS` away. Every other failure is an error. The caller decides what a
+//! rate limit means: a poller waits until the reset, a one-shot read ends its turn as waiting.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -26,6 +28,9 @@ use tokio::process::Command;
 
 /// The longest one `gh` process may run before it is killed.
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest wait after a GraphQL refusal whose headers do not show the quota as spent.
+const UNNAMED_QUOTA_WAIT_SECONDS: i64 = 5 * 60;
 
 /// One finished `gh` process: whether it exited 0, and its stdout and stderr.
 pub struct GhOutput {
@@ -137,17 +142,31 @@ where
   let mut reply: Value =
     serde_json::from_slice(body).context("gh api graphql printed a body that is not JSON")?;
   let errors = reply["errors"].as_array().cloned().unwrap_or_default();
-  if errors.iter().any(|error| error["type"] == "RATE_LIMITED") {
-    let reset = header(head, RATE_LIMIT_RESET_HEADER)
-      .and_then(|reset| reset.parse().ok())
-      .context("gh api graphql answered a rate limit with no X-RateLimit-Reset")?;
-    return Ok(GraphOutcome::RateLimited { reset });
+  if errors.iter().any(|error| error["type"] == "RATE_LIMITED" || error["type"] == "RATE_LIMIT") {
+    return Ok(GraphOutcome::RateLimited { reset: refused_query_reset(head)? });
   }
   let data = reply["data"].take();
   if !data.is_object() {
     bail!("gh api graphql answered no data: {}", Value::Array(errors));
   }
   Ok(GraphOutcome::Body { data, errors })
+}
+
+/// The retry time of a GraphQL query refused inside a 200 reply, never before now.
+fn refused_query_reset(head: &str) -> anyhow::Result<i64> {
+  let named =
+    header(head, RATE_LIMIT_RESET_HEADER)
+      .map(|reset| reset.parse::<i64>())
+      .transpose()
+      .context("gh api graphql answered an X-RateLimit-Reset that is not an epoch second")?;
+  let now = OffsetDateTime::now_utc().unix_timestamp();
+  let reset = if header(head, RATE_LIMIT_REMAINING_HEADER).as_deref() == Some("0") {
+    named.context("gh api graphql answered a rate limit with no X-RateLimit-Reset")?
+  } else {
+    let soon = now + UNNAMED_QUOTA_WAIT_SECONDS;
+    named.map_or(soon, |named| named.min(soon))
+  };
+  Ok(reset.max(now))
 }
 
 /// The reset time of a rate-limit reply, primary or secondary; None for any other reply.
@@ -458,6 +477,59 @@ mod tests {
     )
     .await;
     assert!(outcome.unwrap_err().to_string().contains("no X-RateLimit-Reset"));
+  }
+
+  async fn scripted_graphql(headers: &[&str], error_type: &str) -> anyhow::Result<GraphOutcome> {
+    let body = json!({"errors": [{
+      "type": error_type,
+      "code": "graphql_rate_limit",
+      "message": "API rate limit already exceeded for user ID 1."
+    }]})
+    .to_string();
+    let run = |_args: Vec<String>| {
+      std::future::ready(Ok(reply("HTTP/2.0 200 OK", headers, &body, "", false)))
+    };
+    graphql(&run, "query { viewer { login } }").await
+  }
+
+  async fn refused_reset(headers: &[&str], error_type: &str) -> i64 {
+    match scripted_graphql(headers, error_type).await.unwrap() {
+      GraphOutcome::RateLimited { reset } => reset,
+      other => panic!("not a rate limit: {other:?}"),
+    }
+  }
+
+  #[tokio::test]
+  async fn a_graphql_refusal_with_quota_left_in_the_headers_retries_within_five_minutes() {
+    let far = format!("X-RateLimit-Reset: {}", epoch_now() + 3600);
+    for error_type in ["RATE_LIMIT", "RATE_LIMITED"] {
+      let before = epoch_now();
+      let reset = refused_reset(&["X-RateLimit-Remaining: 3800", &far], error_type).await;
+      assert!((before + 300..=epoch_now() + 300).contains(&reset), "{error_type}: {reset}");
+    }
+    let near = epoch_now() + 60;
+    let headers = ["X-RateLimit-Remaining: 3800", &format!("X-RateLimit-Reset: {near}")];
+    assert_eq!(refused_reset(&headers, "RATE_LIMIT").await, near);
+  }
+
+  #[tokio::test]
+  async fn a_graphql_refusal_with_no_quota_left_retries_at_the_header_reset() {
+    let far = epoch_now() + 3600;
+    let headers = ["X-RateLimit-Remaining: 0", &format!("X-RateLimit-Reset: {far}")];
+    assert_eq!(refused_reset(&headers, "RATE_LIMIT").await, far);
+  }
+
+  #[tokio::test]
+  async fn a_graphql_refusal_with_no_quota_headers_retries_in_five_minutes() {
+    let before = epoch_now();
+    let reset = refused_reset(&[], "RATE_LIMIT").await;
+    assert!((before + 300..=epoch_now() + 300).contains(&reset), "{reset}");
+  }
+
+  #[tokio::test]
+  async fn another_graphql_error_type_with_no_data_is_an_error() {
+    let error = scripted_graphql(&[], "INTERNAL").await.unwrap_err().to_string();
+    assert!(error.contains("answered no data"), "{error}");
   }
 
   #[tokio::test]

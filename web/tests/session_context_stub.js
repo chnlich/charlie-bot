@@ -166,7 +166,6 @@ function baseSessionContext(overrides = {}) {
     JSON_HEADERS: {'Content-Type': 'application/json'},
     // config.js's freshness labels (sidebar/last-state.js and the panels paint them). The offline
     // mark is config.js's function, so the sandbox carries the fixed HTML it returns.
-    NOT_CURRENT_LABEL: 'Not current',
     NO_LOCAL_COPY_LABEL: 'No local copy',
     OFFLINE_PANEL_LABEL: 'Offline, loads after reconnect',
     offlinePanelMark: () => OFFLINE_PANEL_MARK_HTML,

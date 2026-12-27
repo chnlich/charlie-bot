@@ -2,7 +2,8 @@
 //! curl and the live release's `charliebot`. The commits carry stub release.sh and switch-server.sh, which record
 //! each call and write the logs the real ones write. Nothing reaches a live server.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
@@ -339,7 +340,7 @@ exit 0
   fn write_runs(&self) {
     self.set("ci.yml", &Value::from(self.runs.clone()).to_string());
     // gh run list --commit answers the commit's newest-first push and manual runs as id, status, conclusion.
-    let mut by_commit: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut by_commit: BTreeMap<String, Vec<String>> = Default::default();
     for run in self.runs.iter().rev() {
       let event = run["event"].as_str().unwrap_or_default();
       if event != "push" && event != "workflow_dispatch" {
@@ -383,7 +384,7 @@ exit 0
 
   pub fn start(&self, name: &str, args: &[&str]) -> Follower {
     let out = self.sandbox.root().join(format!("{name}.out"));
-    let file = fs::File::create(&out).expect("the output file");
+    let file = File::create(&out).expect("the output file");
     let mut command = harness::command("bash", &self.env);
     command.arg(&self.script).args(args).stdin(Stdio::null());
     command.stdout(file.try_clone().expect("the output file")).stderr(file);

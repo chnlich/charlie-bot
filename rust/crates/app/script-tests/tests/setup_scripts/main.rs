@@ -1,7 +1,7 @@
 //! The setup-adjacent shell scripts, run for real against stub commands: the release selection they share
 //! (`$CHARLIEBOT_RELEASES_DIR/current`) and the `charliebot` calls they make through it.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
@@ -447,7 +447,7 @@ fn setup_sh_pins_absolute_hooks_path_and_validates_hooks() {
   assert_eq!(configured.stdout.trim(), repo.join("dev/git-hooks").display().to_string());
 
   let pre_push = repo.join("dev/git-hooks/pre-push");
-  fs::set_permissions(&pre_push, fs::Permissions::from_mode(0o644)).expect("strip execute bit");
+  fs::set_permissions(&pre_push, Permissions::from_mode(0o644)).expect("strip execute bit");
   let refused = run_repo_script(&env, &repo, "scripts/setup.sh", &[]);
   assert_ne!(refused.code, 0, "{}", refused.describe());
   assert!(refused.stderr.contains("pre-push"), "{}", refused.stderr);

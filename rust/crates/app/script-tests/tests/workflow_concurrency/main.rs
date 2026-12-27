@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use charliebot_shell_harness as harness;
+use charliebot_shell_harness::{self as harness, Sandbox};
 use serde_yaml::Value;
 
 /// A value of a GitHub expression: null, a boolean, or text. A number is its text.
@@ -514,7 +514,7 @@ esac
 /// Runs the choice of run 10 over the successive lists `reads`: how many lists it read, and whether it cancelled its
 /// run. A `None` list is a read that fails.
 fn choose_place(reads: &[Option<&[u32]>]) -> (usize, bool) {
-  let sandbox = harness::Sandbox::new();
+  let sandbox = Sandbox::new();
   let state = sandbox.dir("state");
   for (index, runs) in reads.iter().enumerate() {
     if let Some(runs) = runs {

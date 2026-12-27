@@ -76,7 +76,7 @@ async function withPage(replies, check) {
   const page = `<!DOCTYPE html><meta charset="utf-8"><style>${between('{% include \'partials/standalone_base_styles.html\' %}', '</style>')}</style>
 <body data-session="s" data-register-path="/register" data-seen-path="/seen" data-rules-path="/rules"
   data-remove-path="/remove" data-send-template="/send/{draft_id}">
-<p id="status" hidden></p>${draftRow()}<div id="remembered"></div>
+${draftRow()}<div id="remembered"></div>
 <script>${between('<script>', '</script>')}</script>`;
   const server = http.createServer((req, res) => {
     const answer = (status, type, body) => res.writeHead(status, {'Content-Type': type}).end(body);
@@ -128,7 +128,7 @@ for (const [name, reply] of [['an unknown outcome', unknown], ['no answer from t
       assert.deepEqual(await visible(tab, '.row > .st'), ['May have been sent']);
       assert.deepEqual(await visible(tab, '.row > .unknown'),
           ['Slack did not answer. Check the conversation before you send again.']);
-      assert.deepEqual(await visible(tab, '#status'), [], 'the error detail is not shown');
+      assert.deepEqual(await visible(tab, '.row > .failed'), [], 'the error detail is not shown');
     });
   });
 }
@@ -136,8 +136,8 @@ for (const [name, reply] of [['an unknown outcome', unknown], ['no answer from t
 test('a refused send keeps the plain Send and shows the error', async () => {
   await withPage([refused], async (tab) => {
     await pointerClick(tab, SEND);
-    await until(async () => (await visible(tab, '#status')).length > 0, 'the error');
-    assert.deepEqual(await visible(tab, '#status'), ['not_in_channel']);
+    await until(async () => (await visible(tab, '.row > .failed')).length > 0, 'the error in its row');
+    assert.deepEqual(await visible(tab, '.row > .failed'), ['not_in_channel']);
     assert.deepEqual(await actions(tab), ['Send', 'Correct', 'Done']);
     assert.deepEqual(await visible(tab, '.row > .st'), ['Waiting for your click']);
   });

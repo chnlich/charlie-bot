@@ -32,9 +32,8 @@
   .correct { margin-top:8px }
   .unknown { margin:8px 0 0; font-size:13px }
   .row:not(.maybe-sent) .if-maybe, .row.maybe-sent .if-unsent { display:none }
-  .result { margin:8px 0 0; font-size:13px }
-  .result.bad, #status.bad { color:var(--red) }
-  #status { margin:12px 0 0; font-size:13px }
+  .result, .failed { margin:8px 0 0; font-size:13px }
+  .result.bad, .failed { color:var(--red) }
   .empty { color:var(--mut) }
 </style>
 </head>
@@ -44,7 +43,6 @@
 <main class="list">
   <div class="top"><h1>Slack replies</h1>
     <span class="mut">{% if automatic.on %}On · {% if automatic.places %}sends by itself in {{ automatic.places|join(', ') }}{% else %}no reply goes out by itself{% endif %}{% else %}Off · no automatic replies{% endif %}</span></div>
-  <p id="status" role="alert" hidden></p>
 
   {% macro row(item, group) %}
   <div class="row{% if item.send and item.may_be_out %} maybe-sent{% endif %}" data-channel="{{ item.channel }}"
@@ -134,7 +132,6 @@
     remove: body.dataset.removePath,
     sendTemplate: body.dataset.sendTemplate,
   };
-  const status = document.getElementById('status');
   const remembered = document.getElementById('remembered');
 
   async function post(url, payload) {
@@ -169,10 +166,18 @@
     throw new Error(data.detail || response.statusText);
   }
 
-  function setStatus(message) {
-    status.textContent = message;
-    status.classList.add('bad');
-    status.hidden = false;
+  // The line of the last failed click. It stands in that click's row, where the reader is looking: a line at the top
+  // of the page is out of view from a row further down.
+  let failure = null;
+
+  function showFailure(row, message) {
+    // Done and Remove stay enabled in flight, so a second failure can arrive with the first one's line still up.
+    failure?.remove();
+    failure = document.createElement('p');
+    failure.className = 'failed';
+    failure.setAttribute('role', 'alert');
+    failure.textContent = message;
+    row.append(failure);
   }
 
   function setResult(row, message, failed) {
@@ -254,8 +259,8 @@
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const row = button.closest('.row');
-    status.hidden = true;
-    status.classList.remove('bad');
+    failure?.remove();
+    failure = null;
     try {
       switch (button.dataset.action) {
         case 'toggle-correct': {
@@ -287,7 +292,7 @@
       }
     } catch (error) {
       if (button.dataset.action === 'correct') setResult(row, error.message, true);
-      else setStatus(error.message);
+      else showFailure(row, error.message);
     }
   });
 })();

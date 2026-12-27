@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::config::ConfigError;
-use crate::config::source::config_path;
+use crate::config::source::{config_path, held_view};
 
 /// The `(mtime, size)` reload key; a file that fails to stat keys as zeros.
 ///
@@ -26,6 +26,10 @@ pub(crate) struct Fingerprint {
 impl Fingerprint {
   pub(crate) fn of(path: &Path) -> Fingerprint {
     use std::os::unix::fs::MetadataExt;
+    // A held `config.star` moves when the process accepts a version, whatever the file does.
+    if let Some(view) = held_view(path) {
+      return Fingerprint { mtime_seconds: view.generation as i64, mtime_nanoseconds: -1, size: 0 };
+    }
     match std::fs::metadata(path) {
       Ok(metadata) => Fingerprint {
         mtime_seconds: metadata.mtime(),

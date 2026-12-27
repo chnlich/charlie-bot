@@ -396,6 +396,34 @@ fn check_config_accepts_the_visibility_field_and_refuses_a_non_boolean() {
   );
 }
 
+#[test]
+#[ignore = "integration"]
+fn check_config_asks_a_config_star_for_its_credentials_and_programs() {
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  fs::create_dir_all(&home).unwrap();
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::write(home.join("credentials.yaml"), "").unwrap();
+  write_run_log_compaction_task(&home);
+  // JSON is both YAML and Starlark, so one text serves both files.
+  let config = r#"{"backends": {"options": [{"id": "claude-synthetic", "label": "Synthetic", "type": "cc-claude",
+    "model": "claude-fable-5-1"}, {"id": "claude-upstream", "label": "Upstream", "type": "cc-anthropic-compatible",
+    "model": "synthetic-model", "api_base": "http://localhost:1/api", "context_window": 100000, "credential": "upstream"}],
+    "calls": {"new_session": "claude-synthetic"}},
+    "publish": {"command": ["synthetic-missing-program"]}}"#;
+
+  fs::write(home.join("config.yaml"), config).unwrap();
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+
+  fs::write(home.join("config.star"), config).unwrap();
+  let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(output.status.code(), Some(1), "{stderr}");
+  assert!(stderr.contains("backends.options[1].credential: credentials.upstream"), "{stderr}");
+  assert!(stderr.contains("publish.command[0]: program \"synthetic-missing-program\""), "{stderr}");
+}
+
 /// A check-config command whose launch path, `argv[0]`, the test chooses.
 fn release_server_command(server: &Path, argv0: &OsStr, temporary: &Path) -> Command {
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");

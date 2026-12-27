@@ -34,7 +34,8 @@ fn hot_reload_follows_config_star_and_keeps_the_old_value_on_a_broken_edit() {
   assert_eq!(cache.get().unwrap().server.port, 10030);
   fs::write(&star, "{\"server\": {\"port\": \"1\"}}\n").unwrap();
   assert_eq!(cache.get().unwrap().server.port, 10030, "a broken edit keeps the old value");
-  fs::write(&star, "{\"server\": {\"port\": 1004}}\n\n").unwrap();
+  // A size no earlier write had: two writes within one mtime tick differ by size alone.
+  fs::write(&star, "{\"server\": {\"port\": 1004}}\n\n\n\n").unwrap();
   assert_eq!(cache.get().unwrap().server.port, 1004);
   fs::remove_file(&star).unwrap();
   assert_eq!(cache.get().unwrap().server.port, 1001, "config.star disappearing is followed");

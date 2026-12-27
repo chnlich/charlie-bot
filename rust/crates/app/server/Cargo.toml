@@ -39,6 +39,7 @@ charliebot-wiring.workspace = true
 charliebot-services.workspace = true
 charliebot-store.workspace = true
 charliebot-session-api.workspace = true
+charliebot-tasks.workspace = true
 futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
@@ -48,7 +49,9 @@ nix.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 sha2.workspace = true
+shlex.workspace = true
 subtle.workspace = true
 tokio.workspace = true
 tower.workspace = true
@@ -77,11 +80,6 @@ charliebot-core = { workspace = true, features = ["test-support"] }
 # The minified inline script check builds its home with the mock home generator.
 charliebot-mock-home.workspace = true
 charliebot-shell-harness.workspace = true
-# The thread-rule test assembles a turn through the prompt builder; no server module outside `#[cfg(test)]` names a
-# task type, so this crate's own code does not use the tasks runtime.
-charliebot-tasks.workspace = true
-# The example-config check reads the shipped config as YAML to list the voice backends it names.
-serde_yaml.workspace = true
 # The gzip tests decode the server's gzip answers; no server module outside `#[cfg(test)]` names flate2.
 flate2.workspace = true
 # The switch-actions check stands in for the voice provider with a WebSocket server.

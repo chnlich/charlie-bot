@@ -1,0 +1,243 @@
+//! The check that a `config.star` version must pass before the server takes it, and the check of the credentials and
+//! programs it names. `charliebot-server --check-config`, the server start and the running server share them.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use charliebot_agents::local_work_guard;
+use charliebot_core::config::source::{
+  CONFIG_STAR_FILENAME, config_path, is_star, name_config_file, read_config_document,
+};
+use charliebot_core::config::{
+  self, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig,
+  HEADLESS_CHROME_BIN_KEY,
+};
+use charliebot_core::credentials::{Credentials, load_credentials};
+use charliebot_core::secret_mask::SecretMask;
+use charliebot_core::{home, paths};
+use charliebot_services::RuntimeHooks;
+use charliebot_store::v1_sessions;
+use serde_yaml::Value;
+
+/// The checks that the start and the running server share, beside the credentials load.
+fn startup_checks(
+  registry: &RuntimeHooks,
+  repo_root: &Path,
+  cfg: &CharlieBotConfig,
+) -> Result<(), String> {
+  config::require_backends(cfg).map_err(|error| error.to_string())?;
+  local_work_guard::check(repo_root, &cfg.server, &cfg.remote_run)?;
+  v1_sessions::require_no_v1_sessions(cfg)?;
+  for (_, check) in registry.startup_checks() {
+    check(registry, cfg)?;
+  }
+  Ok(())
+}
+
+/// The checks of the configuration that a start loaded. A `config.yaml` home is asked for the credentials of its
+/// startup checks; a `config.star` home for the cron check, while its credentials do not stop the start.
+pub fn checks_at_start(
+  registry: &RuntimeHooks,
+  repo_root: &Path,
+  cfg: &CharlieBotConfig,
+) -> Result<(), String> {
+  startup_checks(registry, repo_root, cfg)?;
+  let path = cfg.config_file();
+  if is_star(&path) {
+    return charliebot_cron::must_schedule::check(registry, cfg)
+      .map_err(|message| name_config_file(message, &path));
+  }
+  for (_, check) in registry.credential_checks() {
+    check(registry, cfg)?;
+  }
+  Ok(())
+}
+
+/// What `--check-config` asks beyond a start. A `config.yaml` home gets the cron check, which the start of a
+/// `config.star` home already ran. The credentials and programs that a `config.star` names must exist.
+pub fn preflight_checks(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
+  let path = cfg.config_file();
+  if !is_star(&path) {
+    return charliebot_cron::must_schedule::check(registry, cfg);
+  }
+  let document = read_config_document(&path).map_err(|error| error.to_string())?;
+  let lacking = missing(&cfg.charliebot_home, &document, std::env::var_os("PATH").as_deref());
+  if lacking.is_empty() {
+    return Ok(());
+  }
+  Err(format!("{}:\n{}", paths::display(&path), lacking.join("\n")))
+}
+
+/// [`mask`] for an error of a `config.star` home; the error of a `config.yaml` home stays as written.
+pub fn mask_for_star_home(message: String) -> String {
+  match home::charliebot_home_dir() {
+    Ok(home) if is_star(&config_path(&home)) => mask(&home, message),
+    _ => message,
+  }
+}
+
+/// The complete check of `document`, a `config.star` value of `home` that is not in use: everything
+/// `--check-config` runs but the credentials and programs of [`missing`]. It changes nothing in the process.
+pub fn check_document(
+  registry: &RuntimeHooks,
+  repo_root: &Path,
+  home: &Path,
+  document: &Value,
+) -> Result<(), String> {
+  let cfg = registry.load_config_document(home, document).map_err(|error| error.to_string())?;
+  let star = home.join(CONFIG_STAR_FILENAME);
+  startup_checks(registry, repo_root, &cfg)
+    .and_then(|()| charliebot_cron::must_schedule::check(registry, &cfg))
+    .map_err(|message| name_config_file(message, &star))
+}
+
+/// One line per credential that `document` names and `<home>/credentials.yaml` lacks, and per program that it names
+/// for this host and that is missing or not executable. Each line starts with the field's path. No line holds a
+/// credential's value. A `credentials.yaml` that does not load is one line.
+pub fn missing(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Vec<String> {
+  let mut lines = Vec::new();
+  match load_credentials(home) {
+    Ok(credentials) => missing_credentials(document, &credentials, &mut lines),
+    // The parser's message can quote the file's content.
+    Err(_) => {
+      lines.push(format!("{} does not load", paths::display(&home.join(CREDENTIALS_FILENAME))))
+    }
+  }
+  missing_programs(document, search_path, &mut lines);
+  lines
+}
+
+/// `text` with every secret of `<home>/credentials.yaml` masked.
+pub fn mask(home: &Path, text: String) -> String {
+  // A file that does not load has no value to mask, and the checks quote none of it.
+  let Ok(mask) = SecretMask::load(home) else { return text };
+  match mask.mask_bytes(text.as_bytes()) {
+    Some(masked) => String::from_utf8_lossy(&masked).into_owned(),
+    None => text,
+  }
+}
+
+/// The value at `path`, a dot-separated chain of mapping keys.
+fn at<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
+  path.split('.').try_fold(document, |value, key| value.get(key))
+}
+
+/// The non-empty text at `path`; an unset or empty value names nothing.
+fn text<'a>(document: &'a Value, path: &str) -> Option<&'a str> {
+  at(document, path).and_then(Value::as_str).filter(|text| !text.is_empty())
+}
+
+fn list<'a>(document: &'a Value, path: &str) -> impl Iterator<Item = (usize, &'a Value)> {
+  at(document, path).and_then(Value::as_sequence).into_iter().flatten().enumerate()
+}
+
+fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut Vec<String>) {
+  // `backends.options[].credential` names a section, whose `api_key` the entry authenticates with.
+  let options = format!("{BACKENDS_KEY}.{BACKENDS_OPTIONS_KEY}");
+  for (index, option) in list(document, &options) {
+    if let Some(section) = text(option, CREDENTIAL_KEY)
+      && let Err(error) = credentials.require_api_key(section)
+    {
+      lines.push(format!("{options}[{index}].{CREDENTIAL_KEY}: {error}"));
+    }
+  }
+  // The voice fields are written `section.field`.
+  let mut fields: Vec<String> = at(document, "voice.backends")
+    .and_then(Value::as_mapping)
+    .into_iter()
+    .flatten()
+    .filter_map(|(name, _)| name.as_str())
+    .map(|name| format!("voice.backends.{name}.credential"))
+    .collect();
+  fields.extend(["voice.talk.credential".to_string(), "voice.talk.trial.credential".to_string()]);
+  for field in fields {
+    let Some((section, key)) = text(document, &field).and_then(|named| named.split_once('.'))
+    else {
+      continue;
+    };
+    if !credentials.get(section, key).is_some_and(|value| value.is_truthy()) {
+      lines.push(format!(
+        "{field}: credentials.{section}.{key} is not set in {}",
+        paths::display(&credentials.path)
+      ));
+    }
+  }
+}
+
+/// Each field that names a program of this host; an argv names it first.
+fn missing_programs(document: &Value, search_path: Option<&OsStr>, lines: &mut Vec<String>) {
+  let mut programs: Vec<(String, String)> = Vec::new();
+  let mut named = |field: String, program: Option<String>| {
+    if let Some(program) = program.filter(|program| !program.is_empty()) {
+      programs.push((field, program));
+    }
+  };
+  let owned = |path: &str| text(document, path).map(str::to_string);
+  let first = |value: &Value, path: &str| {
+    list(value, path).next().and_then(|(_, item)| item.as_str()).map(str::to_string)
+  };
+
+  named(HEADLESS_CHROME_BIN_KEY.into(), owned(HEADLESS_CHROME_BIN_KEY));
+  named("code_server.bin".into(), owned("code_server.bin").map(|bin| paths::expanduser(&bin)));
+  named("publish.command[0]".into(), first(document, "publish.command"));
+  named("backends.routing.command[0]".into(), first(document, "backends.routing.command"));
+  // These two are command lines that run without a shell; the load expands a leading `~`.
+  for field in ["github.user_token_command", "github.app_token_command"] {
+    if let Some(line) = owned(field) {
+      match shlex::split(&paths::expanduser(&line)).and_then(|words| words.into_iter().next()) {
+        Some(program) => named(field.into(), Some(program)),
+        None => lines.push(format!("{field}: is not a valid command line")),
+      }
+    }
+  }
+  for (index, login) in list(document, "host_auth.browser_logins") {
+    for key in ["login_command", "readback_command"] {
+      named(format!("host_auth.browser_logins[{index}].{key}[0]"), first(login, key));
+    }
+  }
+  // A `sh -c` line.
+  named(
+    "disk_sweep.reference_command".into(),
+    owned("disk_sweep.reference_command").and_then(|line| shell_program(&line)),
+  );
+
+  for (field, program) in programs {
+    let found = if program.contains('/') {
+      paths::is_executable(Path::new(&program)) && !Path::new(&program).is_dir()
+    } else {
+      search_path.and_then(|path| paths::executable_on_path(&program, path)).is_some()
+    };
+    if !found {
+      let place = if program.contains('/') {
+        "does not exist or is not executable"
+      } else {
+        "is not on the server's PATH"
+      };
+      lines.push(format!("{field}: program {program:?} {place}"));
+    }
+  }
+}
+
+/// The program that a shell command line starts with, or `None` when the line starts with something only the shell
+/// can resolve: a builtin, a keyword, an expansion or a group.
+fn shell_program(line: &str) -> Option<String> {
+  const SHELL_WORDS: [&str; 16] = [
+    "!", ".", ":", "[", "case", "cd", "command", "exec", "export", "for", "if", "set", "source",
+    "test", "until", "while",
+  ];
+  let program = line.split_whitespace().find(|word| !word.contains('='))?;
+  if SHELL_WORDS.contains(&program)
+    || program.contains(['$', '`', '(', '{', ';', '|', '&', '<', '>', '"', '\''])
+  {
+    return None;
+  }
+  Some(match program.strip_prefix("~/") {
+    Some(_) => paths::expanduser(program),
+    None => program.to_string(),
+  })
+}
+
+/// The home's `config.star`.
+pub fn star_path(home: &Path) -> PathBuf {
+  home.join(CONFIG_STAR_FILENAME)
+}

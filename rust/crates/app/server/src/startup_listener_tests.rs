@@ -56,7 +56,7 @@ fn agent_cli_stub_dir(home: &Path) -> PathBuf {
 
 /// The checkout this test builds from, the root `REPO_ROOT_ENV` names in production. The startup reads its wrapper
 /// scripts and templates from there.
-fn checkout_root() -> PathBuf {
+pub(crate) fn checkout_root() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR"))
     .ancestors()
     .nth(4)
@@ -65,7 +65,12 @@ fn checkout_root() -> PathBuf {
 }
 
 /// The feature context over the synthetic home `home`, assembled as `run_server` assembles it.
-fn features_over(home: &Path) -> Arc<FeatureContext> {
+pub(crate) fn features_over(home: &Path) -> Arc<FeatureContext> {
+  wired_over(home).0
+}
+
+/// [`features_over`] with the task runtime that the wiring builds over it.
+pub(crate) fn wired_over(home: &Path) -> (Arc<FeatureContext>, charliebot_wiring::Wired) {
   let wired = charliebot_wiring::register_all().expect("the listed packages register");
   let registry = Arc::clone(&wired.hooks);
   let cfg = registry.load_config(home).expect("the synthetic config loads");
@@ -95,7 +100,7 @@ fn features_over(home: &Path) -> Arc<FeatureContext> {
   ));
   charliebot_wiring::build_objects(Arc::clone(&features), &wired.late)
     .expect("the task objects build");
-  features
+  (features, wired)
 }
 
 /// One Slack thread session per place, each holding its origin.

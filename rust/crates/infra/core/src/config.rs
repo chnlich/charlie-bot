@@ -954,6 +954,12 @@ pub struct TelegramConfig {
   pub chat_id: Option<String>,
 }
 
+/// The `config.yaml` path of [`GithubConfig::user_token_command`], as the config check and the errors name it.
+pub const GITHUB_USER_TOKEN_COMMAND_PATH: &str = "github.user_token_command";
+
+/// The `config.yaml` path of [`GithubConfig::app_token_command`], as the config check and the errors name it.
+pub const GITHUB_APP_TOKEN_COMMAND_PATH: &str = "github.app_token_command";
+
 /// `github:` section: the operator's own GitHub token command and the agent `gh` wrapper's App token command, `~`
 /// expanded.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]

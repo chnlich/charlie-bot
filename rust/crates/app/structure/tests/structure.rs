@@ -2845,6 +2845,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::HOST_AUTH_BROWSER_LOGINS_PATH`.",
   },
   OwnerRow {
+    name: "github.user_token_command",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::GITHUB_USER_TOKEN_COMMAND_PATH`.",
+  },
+  OwnerRow {
+    name: "github.app_token_command",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::config::GITHUB_APP_TOKEN_COMMAND_PATH`.",
+  },
+  OwnerRow {
     name: "voice.talk.credential",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::VOICE_TALK_CREDENTIAL_PATH`.",

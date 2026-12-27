@@ -27,15 +27,19 @@ pub enum ResolveError {
 /// that member out first, and falls back to it only when no other member in the target is selectable. A review call
 /// resolves only to a member whose review runs can read images, as the reviewer selection does. An `improve_review`
 /// call resolves only to a member whose backend type has a member kind the improve launcher accepts, as a keyed
-/// round's member selection does, so the launcher never receives a review backend it cannot run.
+/// round's member selection does, so the launcher never receives a review backend it cannot run. It also resolves only
+/// to a login with a keyed round's token life, which the launcher checks on the review login too.
 pub fn resolve_call(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
   class: CallClass,
   author: Option<&str>,
 ) -> Result<Choice, ResolveError> {
-  let images = matches!(class, CallClass::Review | CallClass::ImproveReview);
-  let require_member_kind = class == CallClass::ImproveReview;
+  let improve_review = class == CallClass::ImproveReview;
+  let ctx = SelectionContext::new(UtcDateTime::now())
+    .with_image_reads(improve_review || class == CallClass::Review)
+    .with_member_kind(improve_review)
+    .with_keyed(improve_review);
   let id = match cfg.backends.calls.get(class) {
     None => {
       return Err(ResolveError::Refused(format!(
@@ -52,17 +56,17 @@ pub fn resolve_call(
           class.key()
         ))
       })?;
-      return select(selector, member, &[], images, require_member_kind);
+      return select(selector, member, &ctx);
     }
   };
-  if class == CallClass::ImproveReview
+  if improve_review
     && let Some(author) = author
     && let Some(choice) =
-      select_choice(selector, id, &[author.to_string()], images, require_member_kind)?
+      select_choice(selector, id, &ctx.clone().excluding(&[author.to_string()]))?
   {
     return Ok(choice);
   }
-  select(selector, id, &[], images, require_member_kind)
+  select(selector, id, &ctx)
 }
 
 /// The target id and ordered member ids that `backends.calls.<class>` names: the members of the pool it names, in
@@ -103,43 +107,27 @@ pub fn resolve_backend(
   id: &str,
 ) -> Result<Choice, ResolveError> {
   cfg.backends.check_backend_id(id).map_err(ResolveError::Refused)?;
-  select(selector, id, &[], false, false)
+  select(selector, id, &SelectionContext::new(UtcDateTime::now()))
 }
 
 /// The first slot of `id` that is selectable, or `None` when none is. Failures of the selection itself are errors.
 fn select_choice(
   selector: &SlotSelector<'_>,
   id: &str,
-  excluded: &[String],
-  images: bool,
-  require_member_kind: bool,
+  ctx: &SelectionContext,
 ) -> Result<Option<Choice>, ResolveError> {
-  let mut ctx = SelectionContext::new(UtcDateTime::now())
-    .with_image_reads(images)
-    .with_member_kind(require_member_kind);
-  ctx.excluded_options = excluded.to_vec();
-  Ok(selector.select(id, &ctx).map_err(ResolveError::Failed)?.choice)
+  Ok(selector.select(id, ctx).map_err(ResolveError::Failed)?.choice)
 }
 
 fn select(
   selector: &SlotSelector<'_>,
   id: &str,
-  excluded: &[String],
-  images: bool,
-  require_member_kind: bool,
+  ctx: &SelectionContext,
 ) -> Result<Choice, ResolveError> {
-  match select_choice(selector, id, excluded, images, require_member_kind)? {
+  match select_choice(selector, id, ctx)? {
     Some(choice) => Ok(choice),
     None => {
-      let message = selector
-        .exhausted_message(
-          id,
-          &SelectionContext::new(UtcDateTime::now())
-            .with_image_reads(images)
-            .with_member_kind(require_member_kind),
-        )
-        .map_err(ResolveError::Failed)?;
-      Err(ResolveError::Refused(message))
+      Err(ResolveError::Refused(selector.exhausted_message(id, ctx).map_err(ResolveError::Failed)?))
     }
   }
 }
@@ -159,17 +147,19 @@ mod tests {
 
   use charliebot_core::config::{BackendOption, ConfigSchema, load_config};
   use charliebot_services::RuntimeHooks;
+  use charliebot_services::account_usage::{AccountProvider, AccountUsageReading, ProviderAccount};
   use charliebot_services::backend::{
-    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
-    ReviewImageReads,
+    AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
+    ResumeStyle, ReviewImageReads,
   };
+  use charliebot_store::metadata::SessionMetadata;
 
   use super::*;
   use charliebot_core::slot::QuotaBucketKey;
 
   use crate::quota_ledger::{CooldownReason, QuotaLedger};
   use crate::slot_reservation::ReservationTable;
-  use crate::slot_selector::RotationPositions;
+  use crate::slot_selector::{KEYED_MIN_TOKEN_TTL_SECONDS, RotationPositions};
 
   /// The factory of the test types, which no test launches.
   struct Unlaunched;
@@ -197,6 +187,7 @@ mod tests {
       "gemini",
       "devin",
       charliebot_core::backend_types::CC_OPENAI_COMPATIBLE,
+      charliebot_core::backend_types::CC_ANTHROPIC_COMPATIBLE,
     ] {
       hooks
         .backend_type(BackendTypeRegistration {
@@ -220,6 +211,139 @@ mod tests {
         .expect("the test type registers");
     }
     hooks
+  }
+
+  /// One login per option, named as the option is. A login whose name starts with `short` has a minute of access-token
+  /// life; every other login has a keyed round's.
+  struct OneLogin;
+
+  impl AccountProvider for OneLogin {
+    fn provider_id(&self) -> &'static str {
+      "claude"
+    }
+
+    fn recorded_label(&self, _meta: &SessionMetadata) -> Option<String> {
+      None
+    }
+
+    fn accounts_for_option(
+      &self,
+      _cfg: &CharlieBotConfig,
+      option: &BackendOption,
+    ) -> anyhow::Result<Vec<ProviderAccount>> {
+      Ok(vec![ProviderAccount { label: option.id.clone(), config_dir: None }])
+    }
+
+    fn quota_buckets(
+      &self,
+      _cfg: &CharlieBotConfig,
+      _option: &BackendOption,
+      label: Option<&str>,
+    ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+      Ok(vec![QuotaBucketKey::Account {
+        provider: "claude".to_string(),
+        account: label.unwrap_or_default().to_string(),
+        scope: "*".to_string(),
+      }])
+    }
+
+    fn read_usage(
+      &self,
+      _cfg: &CharlieBotConfig,
+      _option: &BackendOption,
+      label: &str,
+      _now: UtcDateTime,
+    ) -> anyhow::Result<Option<AccountUsageReading>> {
+      let life = if label.starts_with("short") { 60 } else { KEYED_MIN_TOKEN_TTL_SECONDS };
+      Ok(Some(AccountUsageReading {
+        sampled_at: None,
+        windows: Vec::new(),
+        last_event_at: None,
+        credentials_present: true,
+        token_ttl_seconds: Some(life),
+      }))
+    }
+
+    fn reserves_five_hour_headroom(&self) -> bool {
+      false
+    }
+
+    fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+      Ok(Env::new())
+    }
+  }
+
+  /// A pool `rev` of `members` that both review classes name. An id that starts with `gateway` draws on no login; every
+  /// other id draws on its [`OneLogin`].
+  fn review_pool(members: &[&str]) -> (tempfile::TempDir, CharlieBotConfig) {
+    let options = members
+      .iter()
+      .map(|id| {
+        let kind = if id.starts_with("gateway") {
+          charliebot_core::backend_types::CC_ANTHROPIC_COMPATIBLE
+        } else {
+          "cc-claude"
+        };
+        format!("    - {{id: {id}, label: L, type: {kind}, model: m}}\n")
+      })
+      .collect::<String>();
+    load(&format!(
+      "backends:\n  options:\n{options}  pools:\n    - {{id: rev, label: Rev, rule: rotate, members: [{}]}}\n  calls:\n    review: rev\n    improve_review: rev\n",
+      members.join(", ")
+    ))
+  }
+
+  /// The id that a `class` call on `members` resolves to, or the refusal, on a fresh selector whose cc-claude logins are
+  /// [`OneLogin`]'s.
+  fn pick_with_logins(
+    members: &[&str],
+    class: CallClass,
+    author: Option<&str>,
+  ) -> Result<String, String> {
+    let (home, cfg) = review_pool(members);
+    let mut registry = synthetic_registry();
+    registry
+      .account_provider(charliebot_core::backend_types::CC_CLAUDE, Arc::new(OneLogin))
+      .expect("the test provider registers");
+    let selector = SlotSelector::new(
+      &cfg,
+      Arc::new(registry),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
+    );
+    resolve_call(&cfg, &selector, class, author)
+      .map(|choice| choice.option.id)
+      .map_err(|error| error.to_string())
+  }
+
+  #[test]
+  fn improve_review_alone_leaves_out_a_login_short_of_a_keyed_rounds_token_life() {
+    let members = ["short-a", "long-b"];
+    assert_eq!(pick_with_logins(&members, CallClass::ImproveReview, None).unwrap(), "long-b");
+    assert_eq!(pick_with_logins(&members, CallClass::Review, None).unwrap(), "short-a");
+  }
+
+  /// The floor holds in the pass that leaves the author out and in the fallback that returns the author.
+  #[test]
+  fn improve_review_returns_to_the_author_when_every_other_login_is_short() {
+    let picked = pick_with_logins(&["long-a", "short-b"], CallClass::ImproveReview, Some("long-a"));
+    assert_eq!(picked.unwrap(), "long-a");
+  }
+
+  #[test]
+  fn improve_review_with_only_short_logins_takes_the_gateway_member_or_names_the_token_life() {
+    let picked = pick_with_logins(
+      &["short-a", "short-b", "gateway-c"],
+      CallClass::ImproveReview,
+      Some("short-a"),
+    );
+    assert_eq!(picked.unwrap(), "gateway-c");
+
+    let refusal =
+      pick_with_logins(&["short-a", "short-b"], CallClass::ImproveReview, None).unwrap_err();
+    let cause = format!("token life 60s is under {KEYED_MIN_TOKEN_TTL_SECONDS}s");
+    assert!(refusal.contains(&cause), "{refusal}");
   }
 
   /// The selector over `cfg`, with an empty reservation table and the given ledger.
@@ -264,6 +388,7 @@ mod tests {
         "gemini",
         "devin",
         charliebot_core::backend_types::CC_OPENAI_COMPATIBLE,
+        charliebot_core::backend_types::CC_ANTHROPIC_COMPATIBLE,
       ],
     };
     let cfg = load_config(home.path(), &schema).unwrap();

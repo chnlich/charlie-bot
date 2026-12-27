@@ -250,15 +250,18 @@ fn run_server() -> ExitCode {
   logging::init();
   let runtime = Builder::new_multi_thread().enable_all().build().expect("the tokio runtime builds");
   driver_handover::start(runtime.handle(), driver_handover::INTERVAL);
-  runtime.block_on(run(
-    repo_root,
-    web_root,
-    agent_base,
-    use_inherited_listener,
-    memory_accounting_log,
-    runtime_lag_probe_log,
-    lazy_highlight,
-  ))
+  stop_budget::block_on_to_exit(
+    runtime,
+    run(
+      repo_root,
+      web_root,
+      agent_base,
+      use_inherited_listener,
+      memory_accounting_log,
+      runtime_lag_probe_log,
+      lazy_highlight,
+    ),
+  )
 }
 
 async fn run(

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::runs::run_alive_probe;
+use charliebot_agents::transport::run_gate;
 use charliebot_agents::transport::{identity, recovery as transport_recovery};
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -548,6 +549,7 @@ pub(super) async fn resume_run_checked(
   if store.run_has_terminal_outcome(session_id, run_id)? {
     return Ok(false);
   }
+  let recorded_start = pid_start.clone();
   let is_alive = match is_alive {
     Some(is_alive) => is_alive,
     None => {
@@ -588,6 +590,11 @@ pub(super) async fn resume_run_checked(
       return Ok(false);
     }
   };
+  // A server that ended mid-launch left the process stopped at the spawn gate, and only this re-attach can resume it.
+  if live {
+    run_gate::resume_if_held(pid, &recorded_start)
+      .with_context(|| format!("resuming the held process of run {run_id}"))?;
+  }
   if meta.profile == TaskProfile::Worker
     && crate::prompts::WORKER_KINDS.contains(&run.kind.as_str())
   {

@@ -580,6 +580,49 @@ async fn restart_after_launch_reattaches_live_process() -> anyhow::Result<()> {
   reattach_live_worker_run(&stack, &guard).await
 }
 
+/// A server that ends between recording a launch and resuming the spawn gate leaves the process stopped. The next boot's
+/// re-attach resumes it, for a worker run and a manager turn, and the run completes once.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattach_resumes_a_process_the_spawn_gate_still_holds() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let stack = Stack::start(&recovery_support::result_script("report noted")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "done"});
+
+  for (node, kind) in [(&worker, RunKind::Work), (&manager, RunKind::ManagerTurn)] {
+    stack.queue_run(&node.id, "run-held", kind).await?;
+    let run_dir = stack.store().run_dir(&node.id, "run-held");
+    std::fs::create_dir_all(&run_dir)?;
+    let raw = run_dir.join(RAW_LOG_NAME);
+    std::fs::write(&raw, "")?;
+    let mut held = Command::new("/bin/sh")
+      .args(["-c", r#"kill -STOP $$; printf '%s\n' "$1" >> "$2""#, "held", &result.to_string()])
+      .arg(&raw)
+      .env(CHARLIEBOT_HOME_ENV, stack.home.path())
+      .process_group(0)
+      .spawn()?;
+    guard.track(held.id());
+    settle_until(|| Ok(identity::read_pid_stat(held.id()).is_some_and(|stat| stat.state == "T")))
+      .await?;
+    let pid_start = identity::pin_process_identity(held.id())
+      .pid_start
+      .context("the held process has a stat line")?;
+    stack.launch(&node.id, "run-held", held.id(), &pid_start).await?;
+
+    assert_eq!(stack.node_pass(&node.id).await?.resumed, 1);
+    settle_until(|| Ok(held.try_wait()?.is_some())).await?;
+    stack.wait_terminal(&node.id, "run-held").await?;
+    assert_eq!(
+      run_records::terminal_outcome(&stack.run_events(&node.id)?, "run-held")?,
+      Some(RunOutcomeKind::Success)
+    );
+    assert_eq!(run_finished_count(&stack, &node.id, "run-held")?, 1);
+  }
+  Ok(())
+}
+
 /// A live run re-attaches on a host with no access key. The re-attach gives its processes no run-token environment, so
 /// the missing key does not stop the follow.
 #[tokio::test]

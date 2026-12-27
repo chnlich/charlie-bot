@@ -5,14 +5,26 @@
 //! signal even when a part never ends, and no part starts a bound that runs past the deadline. Let-go steps are not
 //! bounded by it.
 
+use std::future::Future;
 use std::io;
+use std::process::ExitCode;
 use std::time::Duration;
 
 use charliebot_core::event_types::STOP_STEP_SLOW_EVENT;
 use charliebot_services::lifespan::{SLOW_STOP_STEP, STOP_BUDGET, bounded_by};
 use nix::sys::signal::Signal;
+use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout_at};
+
+/// Runs the server to its exit status and leaves the runtime running for the process exit to end. A drop would shut the
+/// blocking pool down under a run follow that a worker thread still polls, and the follow would take the failed file
+/// read for its run's failure and end the live agent.
+pub fn block_on_to_exit(runtime: Runtime, server: impl Future<Output = ExitCode>) -> ExitCode {
+  let status = runtime.block_on(server);
+  std::mem::forget(runtime);
+  status
+}
 
 /// How long in-flight HTTP requests get after a stop signal before the server task is aborted.
 pub const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -140,5 +152,32 @@ mod tests {
       "the socket, the drain and the services share one deadline"
     );
     assert!(shutdown.error.is_some(), "the stuck services are an error");
+  }
+
+  /// The server's exit leaves a task that a worker is still polling its blocking pool, which file reads run on.
+  #[test]
+  fn the_server_exit_keeps_the_blocking_pool_for_a_task_still_being_polled() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("raw.ndjson");
+    std::fs::write(&file, "").unwrap();
+    let runtime =
+      tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let (entered, at_hold) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let (report, read) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+      entered.send(()).unwrap();
+      held.recv().unwrap();
+      report.send(tokio::fs::read(file).await.map_err(|error| error.to_string())).unwrap();
+    });
+    at_hold.recv().unwrap();
+    // A runtime drop would wait for the held poll, so the release comes from another thread.
+    let releaser = std::thread::spawn(move || {
+      std::thread::sleep(Duration::from_millis(20));
+      release.send(()).unwrap();
+    });
+    block_on_to_exit(runtime, async { ExitCode::SUCCESS });
+    releaser.join().unwrap();
+    assert_eq!(read.recv_timeout(Duration::from_secs(30)).unwrap(), Ok(Vec::new()));
   }
 }

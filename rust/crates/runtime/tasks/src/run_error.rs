@@ -20,6 +20,10 @@ use crate::run_support::read_stderr_tail;
 /// The most characters of error text a run record keeps.
 const RUN_ERROR_MAX_CHARS: usize = 2000;
 
+/// The opening of the error that `unwatched_end_error` writes. A reader tells by it that the text states how the run
+/// was found, not why its process ended.
+pub const UNWATCHED_END: &str = "The agent process ended while no server watched it";
+
 /// The error text of a worker run that ended with `process_error` and `exit_code`. The error that raised the end is
 /// the text; otherwise a non-zero exit takes the failure its events and stderr name. A clean exit records none. A
 /// `drained` run, one whose process a recovery pass found already dead, may take `unwatched_end_error` instead.
@@ -67,9 +71,7 @@ pub(crate) fn unwatched_end_error(
     Some(moment) => format!("it last wrote output at {}", timefmt::isoformat(moment)),
     None => "it left no output to date its end".to_string(),
   };
-  let sentence = format!(
-    "The agent process ended while no server watched it, so its exit status is unknown; {last_output}."
-  );
+  let sentence = format!("{UNWATCHED_END}, so its exit status is unknown; {last_output}.");
   Ok(Some(clip(&match select_error_hint(&[], stderr) {
     Some(hint) => format!("{sentence} {hint}"),
     None => sentence,

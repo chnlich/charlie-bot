@@ -156,6 +156,7 @@ mod worker_processes;
 pub mod worktree_target;
 
 pub use entry::register;
+pub use run_error::UNWATCHED_END;
 
 #[cfg(test)]
 mod test_fixtures;

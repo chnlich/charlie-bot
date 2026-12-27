@@ -939,6 +939,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_store::RECEIVED_INDEX`.",
   },
   OwnerRow {
+    name: "ended_trigger_move_failed",
+    owner: "runtime/store",
+    hint: "Log `charliebot_store::trigger_files::ENDED_MOVE_FAILED_EVENT`.",
+  },
+  OwnerRow {
     name: "force_push_start_sha",
     owner: "runtime/store",
     hint: "Use `charliebot_store::metadata::OBSERVATION_FORCE_PUSH_START_SHA`.",

@@ -149,6 +149,10 @@ fn read_records(
   files.iter().map(|(path, _)| read_trigger(path)).collect()
 }
 
+/// The log event of a failed move into `ended`: of one file after the write that ended it, or of one directory in the
+/// startup move.
+pub const ENDED_MOVE_FAILED_EVENT: &str = "ended_trigger_move_failed";
+
 /// Move one ended trigger file into the `ended` directory beside it.
 fn move_to_ended(path: &Path) -> std::io::Result<()> {
   let ended = path.parent().expect("trigger file path has a parent").join(ENDED_DIR_NAME);
@@ -413,7 +417,7 @@ pub fn write_trigger(session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Re
     && !trigger.id.starts_with(IDLE_CHECK_PREFIX)
     && let Err(error) = move_to_ended(&path)
   {
-    tracing::warn!(path = %path.display(), error = %error, "ended_trigger_move_failed");
+    tracing::warn!(path = %path.display(), error = %error, "{ENDED_MOVE_FAILED_EVENT}");
   }
   crate::sidebar_state::mark_sidebar_dirty(&trigger.session_id);
   Ok(())

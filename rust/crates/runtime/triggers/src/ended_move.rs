@@ -35,7 +35,7 @@ pub(crate) async fn move_after_first_list(features: Arc<FeatureContext>) -> anyh
       match trigger_files::move_ended_triggers(&directory) {
         Ok(count) => moved += count,
         Err(error) => {
-          tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %directory.display(), error = %error, "ended_trigger_move_failed")
+          tracing::warn!(target: TRIGGERS_LOG_TARGET, path = %directory.display(), error = %error, "{}", trigger_files::ENDED_MOVE_FAILED_EVENT)
         }
       }
     }

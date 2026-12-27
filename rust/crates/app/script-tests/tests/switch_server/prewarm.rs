@@ -146,8 +146,10 @@ fn test_a_cut_prewarm_is_read_again_before_the_stop() {
 #[test]
 #[ignore = "integration"]
 fn test_a_prewarm_still_cut_at_the_bound_refuses_the_stop() {
-  for repeated in ["sleep 1\n  exit 3", "exec sleep 50"] {
+  let cases = [("600", "sleep 1\n  exit 3"), ("600", "exec sleep 50"), ("0", "sleep 4\n  exit 0")];
+  for (limit, repeated) in cases {
     let mut world = World::new();
+    world.env.insert(PREWARM_WAIT.to_string(), limit.to_string());
     world.seed_live_run("run-cold", Some("claude-opus"));
     let pid = world.live[0].id();
     counted_prewarm(&world, &format!("  [ \"$pass\" != 1 ] || exit 3\n  {repeated}"));
@@ -164,6 +166,23 @@ fn test_a_prewarm_still_cut_at_the_bound_refuses_the_stop() {
     std::fs::write(&switch_log, &run.stdout).expect("the refused switch's log");
     assert_eq!(follower_reads(&world, &switch_log), "the root disk stayed busy", "{log}");
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_repeat_that_hits_only_the_pass_timeout_goes_on() {
+  let mut world = World::new();
+  world.seed_live_run("run-short", Some("claude-opus"));
+  world.record_outcome("run-short", "success");
+  let pid = world.live[0].id();
+  world.env.insert(PREWARM_WAIT.to_string(), "1".to_string());
+  world.disk_stub = "PREWARM_REPEAT_S=5\n".to_string();
+  counted_prewarm(&world, "  [ \"$pass\" != 1 ] || exit 3\n  exec sleep 10");
+
+  let run = world.switch_forward(pid, &drain_line("run-short"), ":");
+
+  assert_eq!(run.code, 0, "{}", world.report(&run));
+  assert_eq!(passes(&world), 2);
 }
 
 #[test]

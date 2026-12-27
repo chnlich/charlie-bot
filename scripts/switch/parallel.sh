@@ -19,11 +19,14 @@ stop_background() {
 # starts it, so it runs beside the checks. A back run only builds the checkpoints. LIMIT_S shortens the pass's bound.
 prewarm_start() {
   [ -z "$PREWARM_PID" ] || return 0
-  local limit=${1:-$PREWARM_WAIT_S}
-  [ "$limit" -le "$PREWARM_WAIT_S" ] || limit=$PREWARM_WAIT_S
+  local -a timer=(timeout "$PREWARM_WAIT_S")
+  # A zero pass timeout disables only that timer. Keep the helper in the outer timer's process group.
+  if [ -n "${1:-}" ]; then
+    timer=(timeout "$1" timeout --foreground "$PREWARM_WAIT_S")
+  fi
   helper_binary
   PREWARM_OUT="$(mktemp)" || die "cannot make a file for the prewarm's output"
-  timeout "$limit" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" > "$PREWARM_OUT" 2>&1 &
+  "${timer[@]}" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" > "$PREWARM_OUT" 2>&1 &
   PREWARM_PID=$!
 }
 
@@ -50,8 +53,8 @@ prewarm_checkpoints() {
         [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || return 0
         ;;
       124)
-        # A repeated pass that ran into its bound leaves the group as cut as before.
-        if [ -z "$repeat_end" ]; then
+        # Only the total deadline refuses the stop. A shorter pass timeout still lets it proceed.
+        if [ -z "$repeat_end" ] || (( SECONDS < repeat_end )); then
           log "prewarm checkpoints: no finish within ${PREWARM_WAIT_S}s; the switch goes on"
           return
         fi

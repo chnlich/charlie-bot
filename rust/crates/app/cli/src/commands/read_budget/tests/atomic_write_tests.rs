@@ -1,5 +1,7 @@
 use std::io::Cursor;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 
 use charliebot_core::secret_mask::SecretMask;
 
@@ -34,7 +36,7 @@ fn a_failed_state_write_keeps_the_previous_state() {
   result.unwrap();
   let state_path = home.run_dir.join(STATE_FILE_NAME);
   let before = std::fs::read(&state_path).unwrap();
-  let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+  let mut command = Command::new(std::env::current_exe().unwrap());
   command
     .args([
       "--exact",
@@ -46,7 +48,7 @@ fn a_failed_state_write_keeps_the_previous_state() {
   // SAFETY: the closure runs in the forked child before exec, captures nothing, and calls only
   // setrlimit and signal, which allocate nothing.
   unsafe {
-    std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+    CommandExt::pre_exec(&mut command, || {
       let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
       if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
         return Err(std::io::Error::last_os_error());

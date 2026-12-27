@@ -282,10 +282,12 @@ fn option_field_json(raw: &serde_yaml::Value, kind: OptionFieldKind) -> Result<V
 mod tests {
   use std::sync::Arc;
 
+  use tempfile::TempDir;
+
   use super::*;
 
   /// A profile home holding the committed synthetic `config.yaml`.
-  fn fixture_home() -> tempfile::TempDir {
+  fn fixture_home() -> TempDir {
     let home = tempfile::tempdir().expect("a temp dir");
     std::fs::write(
       home.path().join(config::CONFIG_FILENAME),
@@ -375,7 +377,7 @@ mod tests {
     get(key, &cfg, &registry)
   }
 
-  fn load_yaml(yaml: &str) -> (tempfile::TempDir, Arc<RuntimeHooks>, CharlieBotConfig) {
+  fn load_yaml(yaml: &str) -> (TempDir, Arc<RuntimeHooks>, CharlieBotConfig) {
     let home = tempfile::tempdir().expect("a temp dir");
     std::fs::write(home.path().join(config::CONFIG_FILENAME), yaml).expect("write the config");
     let registry = charliebot_wiring::hooks().expect("the packages register");

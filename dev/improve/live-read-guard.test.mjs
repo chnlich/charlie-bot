@@ -285,6 +285,17 @@ test('a write to the events page document is refused', async () => {
   assert.equal(guard.refused, 4);
 });
 
+test('the home page document is read with GET and HEAD, and each write method is refused', async () => {
+  const url = `${ORIGIN}/home`;
+  const methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH'];
+  const { guard, answered } = await answerAll(methods.map((m) => paused(m, url)));
+  assert.deepEqual(answered.map((call) => call.method), [
+    ...Array(2).fill('Fetch.continueRequest'),
+    ...Array(4).fill('Fetch.failRequest'),
+  ]);
+  assert.equal(guard.refused, 4);
+});
+
 test("an artifact page's sent answers are read with GET, and other methods are refused", async () => {
   const url = `${ORIGIN}/api/artifacts/page-answers?page=%2Fsrv%2Fartifacts%2Fpage.html`;
   const methods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];

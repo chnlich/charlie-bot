@@ -1,47 +1,78 @@
-//! A session's history from a point in time, for a reader that needs only what happened since then. It parses no archive
-//! file that was last written before that point.
+//! A session's facts since its context window began, read newest first, so that a long log costs only the bytes back to
+//! the window's start.
 
-use std::fs;
-use std::time::SystemTime;
+use std::ops::ControlFlow;
+use std::path::Path;
 
 use charliebot_core::off_worker::off_worker;
-use charliebot_core::utc_datetime::UtcDateTime;
+use memchr::memmem::Finder;
 
-use crate::events::ChatEventHistory;
-use crate::{Store, StoreResult, path_error};
+use crate::compact::CompactValue;
+use crate::event_types::ChatEvent;
+use crate::events::{ReverseFactLines, visit_line_facts};
+use crate::{Store, StoreResult, ndjson, path_error, request_probe, run_logs};
 
 impl Store {
-  /// The live log's events, after the events of each archive file written at or after `since`, in history order. `None`
-  /// reads the whole history.
+  /// The events whose type is in `types` from the current context window's start to the log's end, in log order, and
+  /// whether the walk found a window start.
   ///
-  /// A recycle archives only timestamped events older than its cutoff, which has passed when it writes the file. A file
-  /// written before `since` therefore holds no event from `since` on. The result can start with events older than
-  /// `since`. A recycle that runs during the read can put an event in it twice, so the reader must tolerate both.
-  pub fn load_facts_since_sync(
+  /// The log's append order decides the window: it starts at `first_input`, the id of the first input of the run that
+  /// began the model's current conversation. Events before that place belong to an earlier window and events after it to
+  /// this one, whatever their timestamps say or lack. The walk goes newest first and stops there, or at a newer event
+  /// that `starts_window` accepts (included). Without either it goes on to the beginning.
+  pub fn load_window_facts_sync(
     &self,
     session_id: &str,
-    since: Option<UtcDateTime>,
-  ) -> StoreResult<ChatEventHistory> {
-    let Some(since) = since else { return self.load_all_facts_view_sync(session_id) };
-    let since = SystemTime::from(since.into_inner());
-    // The live events come first: a recycle after this read leaves a second copy in an archive, and loses nothing.
-    let (live, archive_offset) = self.live_events_with_archive_offset(session_id)?;
-    let mut archived = Vec::new();
-    if archive_offset > 0 {
-      off_worker(|| -> StoreResult<()> {
-        for path in self.archive_paths(session_id)?.iter() {
-          let written = fs::metadata(path)
-            .and_then(|metadata| metadata.modified())
-            .map_err(|error| path_error(path, error))?;
-          if written >= since {
-            archived.extend(self.read_archive_file(path, session_id).iter().cloned());
+    types: &[&str],
+    first_input: Option<&str>,
+    mut starts_window: impl FnMut(&ChatEvent) -> bool,
+  ) -> StoreResult<(Vec<ChatEvent>, bool)> {
+    request_probe::note(|probe| probe.history_reads += 1);
+    let finder = first_input.map(|id| (Finder::new(id.as_bytes()), id));
+    let mut events = Vec::new();
+    let mut walk = |path: &Path| -> StoreResult<ControlFlow<()>> {
+      let Some(map) = run_logs::read_bytes(path).map_err(|error| path_error(path, error))? else {
+        return Ok(ControlFlow::Continue(()));
+      };
+      let mut lines = ReverseFactLines::new(&map, 0, u64::MAX);
+      while let Some(line) = lines.next_line() {
+        if let Some(event) = visit_line_facts(line, types, &mut Some) {
+          let start = starts_window(&event);
+          events.push(event);
+          if start {
+            return Ok(ControlFlow::Break(()));
           }
         }
-        Ok(())
-      })?;
-    }
-    Ok(ChatEventHistory { archived, live })
+        if finder
+          .as_ref()
+          .is_some_and(|(finder, id)| finder.find(line).is_some() && is_event(line, id))
+        {
+          return Ok(ControlFlow::Break(()));
+        }
+      }
+      Ok(ControlFlow::Continue(()))
+    };
+    let stopped = off_worker(|| -> StoreResult<bool> {
+      // The live log comes first: a recycle after it is mapped leaves a second copy in an archive, and loses nothing.
+      if walk(&self.chat_events_path(session_id))?.is_break() {
+        return Ok(true);
+      }
+      for path in self.archive_paths(session_id)?.iter().rev() {
+        if walk(path)?.is_break() {
+          return Ok(true);
+        }
+      }
+      Ok(false)
+    })?;
+    events.reverse();
+    Ok((events, stopped))
   }
+}
+
+/// Whether `line` is the event `id` itself. A line that only names the id, such as a delivery record, is not.
+fn is_event(line: &[u8], id: &str) -> bool {
+  ndjson::parse_line_compact(line)
+    .is_some_and(|event| event.get("id").and_then(CompactValue::as_str) == Some(id))
 }
 
 #[cfg(test)]

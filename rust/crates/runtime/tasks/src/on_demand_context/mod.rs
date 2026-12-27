@@ -18,6 +18,8 @@ mod store_tests;
 #[cfg(test)]
 mod tests;
 mod triggers;
+#[cfg(test)]
+mod window_read_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -149,10 +151,14 @@ fn recorded(
   let native_started = meta.cc_session_started_at;
   let native_id = meta.cc_session_id.as_deref();
   let runs = store.list_run_records_sync(&meta.id)?;
-  let loaded = store
-    .load_facts_since_sync(&meta.id, state::earliest_read(native_started, native_id, &runs))?;
-  let history: Vec<&ChatEvent> = loaded.iter().collect();
-  let window = state::window(&history, native_started, native_id, runs)?;
+  let (history, from_window_start) = store.load_window_facts_sync(
+    &meta.id,
+    &state::WINDOW_TYPES,
+    state::first_window_input(native_started, native_id, &runs).as_deref(),
+    state::is_boundary,
+  )?;
+  let history: Vec<&ChatEvent> = history.iter().collect();
+  let window = state::window(&history, from_window_start, native_started, native_id, runs)?;
   let mut forms = BTreeMap::new();
   for (key, form) in state::launch_deliveries(store, &meta.id, &window.runs)? {
     record(&mut forms, key, form);

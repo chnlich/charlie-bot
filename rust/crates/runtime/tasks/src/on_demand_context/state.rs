@@ -1,8 +1,8 @@
-//! The session state that bounds one turn's already-delivered sources. The window starts at the latest compaction or
-//! reset boundary and at the native session's start, whichever is later. Inside the window, the launch prompts of the
-//! manager runs carry the markers of every delivery, turn-start and mid-turn alike, and the tool reads show what the
-//! model opened. Nothing here is stored beyond those launch prompts: each read derives the state from the history that
-//! the server already keeps.
+//! The session state that bounds one turn's already-delivered sources. The window starts at the first input of the run
+//! that began the model's current conversation, or at a later compaction or reset boundary, by place in the log. Inside
+//! the window, the launch prompts of the manager runs carry the markers of every delivery, turn-start and mid-turn
+//! alike, and the tool reads show what the model opened. Nothing here is stored beyond those launch prompts: each read
+//! derives the state from the history that the server already keeps.
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -104,6 +104,10 @@ pub fn is_boundary(event: &ChatEvent) -> bool {
   }
 }
 
+/// The event types a window read needs: the tool reads' events and every type that can be a boundary.
+pub const WINDOW_TYPES: [&str; 6] =
+  [ASSISTANT, SYSTEM, CONTEXT_COMPACTED, RESUME_CONTEXT_DROPPED, BACKEND_SWITCHED, QUOTA_FAILOVER];
+
 /// The time of an event, or `None` when it carries no timestamp. A timestamp that does not parse is an error.
 fn event_time(event: &ChatEvent) -> anyhow::Result<Option<UtcDateTime>> {
   let Some(text) = event.get("timestamp").and_then(CompactValue::as_str) else { return Ok(None) };
@@ -114,34 +118,39 @@ fn event_time(event: &ChatEvent) -> anyhow::Result<Option<UtcDateTime>> {
 
 /// The events and the manager runs of one native session's window.
 pub struct Window<'a> {
-  /// The events after the latest boundary whose time is at or after the window's start, in history order.
+  /// The window's events, in log order.
   pub events: Vec<&'a ChatEvent>,
   /// The manager runs that belong to the window, in the order the store lists them.
   pub runs: Vec<RunRecord>,
 }
 
-/// The time from which [`window`] needs the history: the native session's start, or the start of an earlier run that can
-/// belong to the window. An older boundary changes neither the window's runs nor its events. `None` without a native
-/// start, when the window can reach the history's beginning.
-pub fn earliest_read(
+/// The id of the first input of the run that began the current native conversation, the earliest run that can belong to
+/// its window. The window starts at that input's place in the log. `None` when the window can reach the history's
+/// beginning or no such run exists.
+pub fn first_window_input(
   native_started: Option<UtcDateTime>,
   native_id: Option<&str>,
   runs: &[RunRecord],
-) -> Option<UtcDateTime> {
-  let native_started = native_started?;
-  runs
+) -> Option<String> {
+  native_started?;
+  let run = runs
     .iter()
-    .filter(|run| in_window(run, None, Some(native_started), native_id))
-    .filter_map(|run| run.started_at)
-    .chain([native_started])
-    .min()
+    .filter(|run| in_window(run, None, native_started, native_id))
+    .filter(|run| run.started_at.is_some())
+    .min_by_key(|run| run.started_at)?;
+  run.input_event_ids.first().cloned()
 }
 
-/// The window of `history`, the session history in order from [`earliest_read`] or before, and of the manager runs in `runs`. The current native
-/// session is the one named `native_id` and stamped at `native_started`. A boundary without a timestamp is an error,
-/// because the window could not be placed.
+/// The window of `history`, which holds in order the session's [`WINDOW_TYPES`] events, and of the manager runs in
+/// `runs`. The current native session is the one named `native_id` and stamped at `native_started`.
+///
+/// `from_window_start` says that `history` begins at [`first_window_input`] or at the latest boundary. Then, and without
+/// a native start, the window holds every event after the latest boundary, whatever its timestamp says or lacks.
+/// Otherwise the events' timestamps place the window. A boundary in `history` without a timestamp is an
+/// error, because the window's runs could not be placed.
 pub fn window<'a>(
   history: &[&'a ChatEvent],
+  from_window_start: bool,
   native_started: Option<UtcDateTime>,
   native_id: Option<&str>,
   runs: Vec<RunRecord>,
@@ -158,18 +167,17 @@ pub fn window<'a>(
   }
   let runs: Vec<RunRecord> =
     runs.into_iter().filter(|run| in_window(run, boundary_at, native_started, native_id)).collect();
-  let reset_at = match (native_started, boundary_at) {
-    (Some(started), Some(boundary)) => Some(started.max(boundary)),
-    (started, boundary) => started.or(boundary),
+  let Some(native_started) = native_started.filter(|_| !from_window_start) else {
+    return Ok(Window { events: history[start..].to_vec(), runs });
   };
+  let reset_at = boundary_at.map_or(native_started, |boundary| native_started.max(boundary));
   // The window's events begin with its first run. The run that creates a native session usually stamps the session's
   // start before it ends, but a resumed run can end before its stamp, so the reads it made can precede the start.
-  let cutoff =
-    reset_at.map(|reset| runs.iter().filter_map(|run| run.started_at).min().unwrap_or(reset));
+  let cutoff = runs.iter().filter_map(|run| run.started_at).min().unwrap_or(reset_at);
   let mut events = Vec::new();
   for event in &history[start..] {
     let at = event_time(event)?;
-    if cutoff.is_none_or(|cutoff| at.is_none_or(|at| at >= cutoff)) {
+    if at.is_none_or(|at| at >= cutoff) {
       events.push(*event);
     }
   }

@@ -69,3 +69,4 @@ charliebot-tasks = { path = ".", features = ["test-hooks", "test-fixtures", "tes
 charliebot-voice.workspace = true
 charliebot-web-reply.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+zstd.workspace = true

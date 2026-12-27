@@ -910,7 +910,7 @@ fn visit_file_facts_from_end_with_span<T>(
 }
 
 /// Visit one line when its type is in `types`. A line whose first bytes prove another type is skipped unparsed.
-fn visit_line_facts<T>(
+pub(crate) fn visit_line_facts<T>(
   line: &[u8],
   types: &[&str],
   visit: &mut impl FnMut(ChatEvent) -> Option<T>,

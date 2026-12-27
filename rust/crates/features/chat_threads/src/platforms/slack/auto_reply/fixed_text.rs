@@ -29,7 +29,7 @@ pub fn language_of(text: &str) -> Language {
 /// The sentence that hands a message to the operator.
 pub fn hand_over(language: Language, operator: &str) -> String {
   match language {
-    Language::Chinese => format!("这件事需要 {operator} 来定，我已经转给 {operator} 了。"),
+    Language::Chinese => format!("这件事需要 {operator} 处理，我已经转给 {operator} 了。"),
     Language::English => format!("This needs {operator}. I have passed it on."),
   }
 }
@@ -37,7 +37,7 @@ pub fn hand_over(language: Language, operator: &str) -> String {
 /// The sentence that hands the rest of a message to the operator, after an answer to one part of it.
 pub fn rest_over(language: Language, operator: &str) -> String {
   match language {
-    Language::Chinese => format!("其余的需要 {operator} 来定，我已经转给 {operator} 了。"),
+    Language::Chinese => format!("其余的需要 {operator} 处理，我已经转给 {operator} 了。"),
     Language::English => format!("The rest needs {operator}. I have passed it on."),
   }
 }
@@ -73,7 +73,7 @@ fn is_kana_or_hangul(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{Language, checking, hand_over, is_ai_reply, language_of, marked};
+  use super::{Language, checking, hand_over, is_ai_reply, language_of, marked, rest_over};
 
   #[test]
   fn a_message_is_chinese_only_with_han_and_no_kana_or_hangul() {
@@ -88,9 +88,13 @@ mod tests {
   fn each_fixed_sentence_is_written_in_the_language_it_answers() {
     assert_eq!(
       hand_over(Language::Chinese, "Op Test"),
-      "这件事需要 Op Test 来定，我已经转给 Op Test 了。"
+      "这件事需要 Op Test 处理，我已经转给 Op Test 了。"
     );
     assert_eq!(hand_over(Language::English, "Op Test"), "This needs Op Test. I have passed it on.");
+    assert_eq!(
+      rest_over(Language::Chinese, "Op Test"),
+      "其余的需要 Op Test 处理，我已经转给 Op Test 了。"
+    );
     assert_eq!(checking(Language::Chinese), "我在查，查到了会在这里回复。");
     assert_eq!(checking(Language::English), "I am looking into it and will post the answer here.");
   }

@@ -49,6 +49,7 @@ use charliebot_store::run_records::{
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{CreateTask, PatchTask, TaskCaller, control_events};
+use charliebot_tasks::UNWATCHED_END;
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::execution::{TaskExecutionAdapter, is_out_of_space_error};
 use charliebot_tasks::master_state::{
@@ -1648,9 +1649,6 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
   );
   Ok(())
 }
-
-/// The opening of the error a drained run records when it left no exit status, result or failure message.
-const UNWATCHED_END: &str = "The agent process ended while no server watched it";
 
 /// A dead work run and a dead manager turn whose raw logs end without a result record that their process ended unseen,
 /// ahead of the stderr tail, and the work run's parent hears the same text.

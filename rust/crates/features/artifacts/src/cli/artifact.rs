@@ -30,9 +30,9 @@ use charliebot_store::metadata::{
 };
 use charliebot_tasks::cold_read::{self, ColdReadOutcome};
 use charliebot_tasks::cold_read_reread::{self, ReadBudget};
-use charliebot_tasks::expected_outputs;
 use charliebot_tasks::routes as task_routes;
 use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
+use charliebot_tasks::{delegate_response, expected_outputs};
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -469,15 +469,8 @@ fn delegate_cold_read(
     ))
   };
   let result = client::post(task_routes::DELEGATE_PATH, payload, Some(Box::new(readback)), &[])?;
-  let child = result
-    .get("session_id")
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::error("the delegate response carries no session_id"))?;
-  let run = result
-    .get(event_types::RUN_ID)
-    .and_then(Value::as_str)
-    .ok_or_else(|| CliExit::error("the delegate response carries no run_id"))?;
-  Ok(format!("cold read started: session {child} run {run}\n"))
+  let worker = delegate_response::read(&result).map_err(CliExit::error)?;
+  Ok(format!("cold read started: session {} run {}\n", worker.session_id, worker.run_id))
 }
 
 /// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times, and within the cold read's

@@ -21,6 +21,7 @@ use charliebot_store::requester_quotes::{
   RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
 };
 use charliebot_store::test_conditions;
+use charliebot_tasks::delegate_response;
 use charliebot_tasks::delivery_mode;
 use charliebot_tasks::expected_outputs_pushable::{self, Unpushable};
 use charliebot_tasks::retired_branches;
@@ -479,24 +480,15 @@ fn profile_config(home: &Path) -> Result<CharlieBotConfig, CliExit> {
   registry.load_config(home).map_err(|error| CliExit::error(error.to_string()))
 }
 
-fn required_non_empty_id<'a>(result: &'a Value, field: &str) -> Result<&'a str, CliExit> {
-  result
-    .get(field)
-    .and_then(Value::as_str)
-    .filter(|id| !id.is_empty())
-    .ok_or_else(|| CliExit::error(format!("the delegate response carries no {field}")))
-}
-
 /// Report a started worker: its session and run ids, after validating both are non-empty strings.
 fn print_spawned(result: &Value) -> Result<(), CliExit> {
-  let session_id = required_non_empty_id(result, "session_id")?;
-  let run_id = required_non_empty_id(result, event_types::RUN_ID)?;
+  let worker = delegate_response::read(result).map_err(CliExit::error)?;
   eprintln!(
     "Worker spawned in the background; the completion summary arrives as an async wake-up."
   );
   let mut output = Map::new();
-  output.insert("session_id".to_string(), json!(session_id));
-  output.insert(event_types::RUN_ID.to_string(), json!(run_id));
+  output.insert("session_id".to_string(), json!(worker.session_id));
+  output.insert(event_types::RUN_ID.to_string(), json!(worker.run_id));
   json_out::print_result(&Value::Object(output));
   Ok(())
 }

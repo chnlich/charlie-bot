@@ -12,10 +12,10 @@ use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_core::{RepoRoot, event_types, paths, text_repr, timefmt};
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
-use charliebot_tasks::expected_outputs;
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::routes as task_routes;
-use serde_json::{Value, json};
+use charliebot_tasks::{delegate_response, expected_outputs};
+use serde_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -84,15 +84,8 @@ pub fn spawn(
   };
   let result = client::post(task_routes::DELEGATE_PATH, payload, Some(Box::new(readback)), &[])
     .map_err(cli_error)?;
-  let child = result
-    .get("session_id")
-    .and_then(Value::as_str)
-    .ok_or_else(|| anyhow!("the delegate response carries no session_id"))?;
-  let run = result
-    .get(event_types::RUN_ID)
-    .and_then(Value::as_str)
-    .ok_or_else(|| anyhow!("the delegate response carries no run_id"))?;
-  Ok(format!("taste check started: session {child} run {run}\n"))
+  let worker = delegate_response::read(&result).map_err(|error| anyhow!(error))?;
+  Ok(format!("taste check started: session {} run {}\n", worker.session_id, worker.run_id))
 }
 
 /// The open decisions and settled lines of the page that a new taste-match check must list: each one with no usable
@@ -273,7 +266,7 @@ mod listing_tests {
   use super::*;
   use crate::check_history::session_events;
   use crate::test_support::{Home, SESSION, active_row, delegation, registry, report, report_at};
-  use serde_json::json;
+  use serde_json::{Value, json};
 
   const BOTH: [&str; 2] = ["Which store?", "Which label?"];
   const UNCOVERED: &str = "uncovered; none | no active precedent matches";

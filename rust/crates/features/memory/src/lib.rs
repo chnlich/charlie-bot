@@ -2,6 +2,9 @@
 //! memory each run's instructions take, and exposes the store root to the diff view. The `memory` CLI lives in
 //! this crate beside it.
 
+#[macro_use(print, println, eprintln)]
+extern crate charliebot_core;
+
 pub mod cli;
 mod commit_gate;
 mod entry;

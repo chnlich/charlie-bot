@@ -1,5 +1,8 @@
 //! Manager turns and task execution adapters.
 
+#[macro_use(println, eprintln)]
+extern crate charliebot_core;
+
 pub mod archive_gate;
 pub mod archive_scanner;
 pub mod auto_switch;

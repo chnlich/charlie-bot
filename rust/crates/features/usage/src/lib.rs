@@ -1,6 +1,9 @@
 //! The usage crate: the quota panel, the usage ledger capture, the token usage page and the `backend_ids` startup
 //! check. The home card stays registered.
 
+#[macro_use(eprintln)]
+extern crate charliebot_core;
+
 mod acp_capture;
 mod api;
 mod backend_ids;

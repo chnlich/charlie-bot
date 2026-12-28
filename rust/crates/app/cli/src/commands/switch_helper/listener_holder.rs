@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -79,7 +79,7 @@ fn serve(
   fs::set_permissions(socket, Permissions::from_mode(0o600))?;
   handoff.set_nonblocking(true)?;
   println!("holding {}", socket.display());
-  io::stdout().flush()?;
+  charliebot_core::cli_output::flush()?;
   let deadline = Instant::now() + bound;
   while Instant::now() < deadline {
     match handoff.accept() {
@@ -122,7 +122,7 @@ pub(super) fn take(args: &[OsString]) -> Result<(), CliExit> {
       println!("launcher: listener handoff: no socket ({error}); the server binds the port itself");
     }
   }
-  io::stdout().flush().map_err(failed)?;
+  charliebot_core::cli_output::flush().map_err(failed)?;
   Err(failed(format!("cannot start {}: {}", program.display(), command.exec())))
 }
 

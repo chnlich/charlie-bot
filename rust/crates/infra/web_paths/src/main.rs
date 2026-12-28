@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode};
 use std::task::{Context, Poll, Waker};
 
 use charliebot_web_paths::{
-  GitRead, parse_changed_paths, print_protected, print_undecided, print_web_change, web_page_paths,
+  GitRead, parse_changed_paths, protected_lines, undecided_lines, web_change_lines, web_page_paths,
 };
 
 /// Git in the working directory, run to completion inside the call.
@@ -52,11 +52,13 @@ fn main() -> ExitCode {
   let Poll::Ready(pages) = decision.poll(&mut Context::from_waker(Waker::noop())) else {
     unreachable!("a read of LocalGit is never pending");
   };
-  print_undecided(&pages);
+  eprint!("{}", undecided_lines(&pages));
   if !pages.is_empty() {
-    print_web_change(&pages, false);
+    print!("{}", web_change_lines(&pages, false));
   }
-  if print_protected(&changed) {
+  let protected = protected_lines(&changed);
+  print!("{protected}");
+  if !protected.is_empty() {
     ExitCode::from(3)
   } else if pages.is_empty() {
     ExitCode::SUCCESS

@@ -108,33 +108,35 @@ pub fn parse_changed_paths(input: &str) -> Vec<String> {
   input.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
 }
 
-/// Names on stderr why each path that counts by fail-safe counts.
-pub fn print_undecided(pages: &[WebPagePath]) {
-  for page in pages {
-    if let Some(reason) = &page.undecided {
-      eprintln!("{} counts as a web page change: {reason}", page.path);
-    }
-  }
+/// The stderr lines that name why each path that counts by fail-safe counts. The callers print these lines and the ones
+/// below, so each binary handles its own closed pipe.
+pub fn undecided_lines(pages: &[WebPagePath]) -> String {
+  let reasons = pages.iter().filter_map(|page| Some((&page.path, page.undecided.as_ref()?)));
+  reasons.map(|(path, reason)| format!("{path} counts as a web page change: {reason}\n")).collect()
 }
 
-/// Prints the web page line of a change that alters a web page. An exempt change also prints the logging-only line, which
-/// says that it needs no screenshots and no View line; the scripts that merge a change read that line.
-pub fn print_web_change(pages: &[WebPagePath], exempt: bool) {
-  println!("web page change: {} path(s)", pages.len());
+/// The web page line of a change that alters a web page. An exempt change also gets the logging-only line, which says
+/// that it needs no screenshots and no View line; the scripts that merge a change read that line.
+pub fn web_change_lines(pages: &[WebPagePath], exempt: bool) -> String {
+  let mut lines = format!("web page change: {} path(s)\n", pages.len());
   if exempt {
-    println!("logging-only web page change: {} path(s), which needs no screenshots", pages.len());
+    lines += &format!(
+      "logging-only web page change: {} path(s), which needs no screenshots\n",
+      pages.len()
+    );
   }
+  lines
 }
 
-/// Prints the protected lines of a change, and returns whether the protected list covers any of its paths.
-pub fn print_protected(changed: &[String]) -> bool {
+/// The protected lines of a change; empty when the protected list covers none of its paths.
+pub fn protected_lines(changed: &[String]) -> String {
   let protected = protected::protected_paths(changed);
   if protected.is_empty() {
-    return false;
+    return String::new();
   }
-  println!("protected path: {} path(s)", protected.len());
+  let mut lines = format!("protected path: {} path(s)\n", protected.len());
   for path in &protected {
-    println!("{path}");
+    lines += &format!("{path}\n");
   }
-  true
+  lines
 }

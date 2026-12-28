@@ -1,5 +1,8 @@
 //! Scheduled tasks in `config.d/cron.d`: routes, file loading, scheduling and sequence recovery.
 
+#[macro_use(println)]
+extern crate charliebot_core;
+
 mod agent_binding;
 mod api;
 mod auto_bind;

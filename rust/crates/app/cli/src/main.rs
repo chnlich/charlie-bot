@@ -4,6 +4,9 @@
 //! usage block and exits 0; an unknown name exits 2; a vocabulary name with no dispatch arm prints
 //! the not-ported JSON error and exits 1.
 
+#[macro_use(println, eprint, eprintln)]
+extern crate charliebot_core;
+
 use charliebot_cli::{commands, exit_note, host};
 
 use std::ffi::OsString;
@@ -97,6 +100,11 @@ fn main() {
         exit(1);
       }
     }
+  }
+
+  // The internal commands stay unarmed: `foreground-call` relays its command's output.
+  if !args.first().is_some_and(|arg| INTERNAL_COMMANDS.iter().any(|name| arg == *name)) {
+    charliebot_core::cli_output::enable();
   }
 
   if args.is_empty() || args[0] == "-h" || args[0] == "--help" {

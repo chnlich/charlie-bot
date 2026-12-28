@@ -2,6 +2,9 @@
 //! and keeps the result in `<home>/host_auth.json`. The feature serves that result at `/host-auth` and
 //! `/api/host-auth/*`, with the browser logins on that same page.
 
+#[macro_use(print, eprintln)]
+extern crate charliebot_core;
+
 mod already_signed_in;
 mod api;
 mod attention;

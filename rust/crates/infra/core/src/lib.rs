@@ -9,6 +9,7 @@ pub mod auto_reply_row;
 pub mod backend_types;
 pub mod cgroup;
 pub mod claude_credentials;
+pub mod cli_output;
 pub mod config;
 pub mod config_section;
 pub mod continued_text;

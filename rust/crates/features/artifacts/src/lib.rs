@@ -3,6 +3,9 @@
 //! contribution. It holds the search of delivered pages behind the composer's page picker, and the `plan`,
 //! `artifact check` and `artifact chart` subcommands.
 
+#[macro_use(print, println, eprintln)]
+extern crate charliebot_core;
+
 mod api;
 pub mod artifact_check;
 mod artifact_view;

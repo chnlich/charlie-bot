@@ -11,9 +11,15 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
+use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_agents::test_final_stdout;
 use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::config::CallClass;
+use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
   Sections, ServerConfig, TelegramConfig, UiConfig,
@@ -24,7 +30,9 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_token::{RunTokenClaims, SESSION_ID_ENV, sign_run_token};
 use charliebot_core::test_support::LogCapture;
+use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::ReviewImageReads;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
   FallbackDetector, LaunchArgs, ResumeStyle, Translate, TransportKind,
@@ -38,6 +46,8 @@ use charliebot_services::templating::Templating;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_services::{RuntimeServices, StartupStop};
 use charliebot_shell_harness::write_executable;
+use charliebot_store::ChatEvent;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
   NATIVE_BACKEND, SessionMetadata, TaskProfile, TaskSpec, UtcDateTime,
 };
@@ -47,6 +57,7 @@ use charliebot_store::{
   RunOutcomeKind, RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
   Store, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
 };
+use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_queue::{
   MarkUnreadFn, PersistAccountLabelFn, PersistAndBroadcastFn, PersistNativeIdFn, SessionCallbacks,
 };
@@ -56,11 +67,13 @@ use charliebot_tasks::master_state::{
 };
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
-use charliebot_tasks::{master_queue, routes, task_sessions};
+use charliebot_tasks::{routes, task_sessions};
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as YamlValue};
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
@@ -217,7 +230,7 @@ impl AgentBackend for ScriptBackend {
 
   fn build_command(&self, prompt: &str) -> anyhow::Result<Vec<String>> {
     if let Some(path) = &self.prompt_capture {
-      let mut capture = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+      let mut capture = OpenOptions::new().create(true).append(true).open(path)?;
       writeln!(capture, "{}", serde_json::to_string(prompt)?)?;
     }
     Ok(vec!["/bin/sh".to_string(), "-c".to_string(), self.script.clone()])
@@ -244,7 +257,7 @@ impl AgentBackend for ScriptBackend {
     base_env: &'a Env,
     _prompt: &'a str,
     _system: &'a str,
-    _timeout: Option<std::time::Duration>,
+    _timeout: Option<Duration>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
     // `$session` in the answer is the session that the call's environment names.
     let session = base_env.get(SESSION_ID_ENV).map_or("no session", String::as_str);
@@ -283,9 +296,7 @@ impl BackendLifecycle for FallbackLifecycle {
   }
 }
 
-fn register_scripted_backend(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   for (type_name, restart_reattach, lifecycle) in [
     ("codex", false, None),
     ("covered_script", true, None),
@@ -309,7 +320,7 @@ fn register_scripted_backend(
         compact_hint: None,
         resume_reloads_instructions: true,
         worker_resume_reloads_instructions: false,
-        review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+        review_image_reads: ReviewImageReads::None,
       },
       option_model: |_| Ok(()),
       factory: Arc::new(ScriptFactory),
@@ -421,7 +432,7 @@ fn registry_with_gate() -> Arc<RuntimeHooks> {
   Arc::new(registry)
 }
 
-fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let host = DEVIN_HOST
     .with(|cell| cell.borrow_mut().take().expect("the fake Devin host is set before registration"));
   charliebot_backends::drivers::devin::register_with_host(registry, host)
@@ -496,7 +507,7 @@ async fn run_fake_devin_manager_turn(
   fake_bin: &Path,
   session_id: &str,
   native_session_id: Option<&str>,
-) -> anyhow::Result<(Option<String>, Arc<FeatureContext>, Vec<charliebot_store::ChatEvent>)> {
+) -> anyhow::Result<(Option<String>, Arc<FeatureContext>, Vec<ChatEvent>)> {
   test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
   let option = devin_option();
   let registry = registry_with_devin(fake_bin, home);
@@ -557,10 +568,10 @@ fn config(home: &Path, option: Option<BackendOption>) -> CharlieBotConfig {
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
@@ -786,7 +797,7 @@ async fn run_fresh_case(
   temp: &TempDir,
   index: usize,
   registry: Arc<RuntimeHooks>,
-) -> anyhow::Result<(Vec<charliebot_store::ChatEvent>, Vec<String>)> {
+) -> anyhow::Result<(Vec<ChatEvent>, Vec<String>)> {
   let configured_option = if case.mode == "unknown_id" {
     Some(backend_option(String::new()))
   } else if case.mode == "refused" {
@@ -846,7 +857,7 @@ async fn run_resume_case(
   temp: &TempDir,
   index: usize,
   registry: Arc<RuntimeHooks>,
-) -> anyhow::Result<(Vec<charliebot_store::ChatEvent>, Vec<String>)> {
+) -> anyhow::Result<(Vec<ChatEvent>, Vec<String>)> {
   let option = backend_option(String::new());
   let home = temp.path().join(format!("home-{index}"));
   let slots = registry.metadata_slots();
@@ -931,7 +942,7 @@ fn noop_task_finish() -> TaskFinishCallback {
 }
 
 async fn run_turn(
-  queue: Arc<master_queue::MasterQueue>,
+  queue: Arc<MasterQueue>,
   cfg: Arc<CharlieBotConfig>,
   meta: SessionMetadata,
   callbacks: SessionCallbacks,
@@ -944,7 +955,7 @@ async fn run_turn(
 /// Runs one manager turn. `backend_option` is the turn's member; `None` is the item of a re-attached run, which names
 /// no option and reads the session's member.
 async fn run_turn_with_spawn(
-  queue: Arc<master_queue::MasterQueue>,
+  queue: Arc<MasterQueue>,
   cfg: Arc<CharlieBotConfig>,
   meta: SessionMetadata,
   callbacks: SessionCallbacks,
@@ -1022,7 +1033,7 @@ async fn manager_turn_matches_recorded_event_stream_matrix() -> anyhow::Result<(
 
 /// Runs one manager turn of `run_id` on `queue`, with `on_task_spawn` as its spawn gate.
 async fn run_manager_turn_for(
-  queue: &Arc<master_queue::MasterQueue>,
+  queue: &Arc<MasterQueue>,
   cfg: Arc<CharlieBotConfig>,
   meta: &SessionMetadata,
   callbacks: SessionCallbacks,
@@ -2663,13 +2674,11 @@ fn has_process_for_home_and_session(home: &Path, session_id: &str) -> anyhow::Re
     let environment = match std::fs::read(entry.path().join("environ")) {
       Ok(environment) => environment,
       Err(error)
-        if matches!(
-          error.kind(),
-          std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-        ) || matches!(
-          error.raw_os_error(),
-          Some(libc::ENOENT) | Some(libc::ESRCH) | Some(libc::EACCES) | Some(libc::EPERM)
-        ) =>
+        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied)
+          || matches!(
+            error.raw_os_error(),
+            Some(libc::ENOENT) | Some(libc::ESRCH) | Some(libc::EACCES) | Some(libc::EPERM)
+          ) =>
       {
         continue;
       }
@@ -2997,7 +3006,7 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
     option,
   ));
   // The second enqueue joins the busy interval the first opened; there is no queue-depth reader to wait on.
-  tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  tokio::time::sleep(Duration::from_millis(50)).await;
   assert!(tasks.queue.session_is_busy(&meta.id), "the queued turn keeps the session busy");
   first.await??;
   second.await??;
@@ -3008,16 +3017,13 @@ async fn queue_serializes_enqueues_and_reports_the_session_busy() -> anyhow::Res
 }
 
 /// Wait until the master queue reports the session busy, or fail at the file's deadline.
-async fn wait_until_busy(
-  queue: &master_queue::MasterQueue,
-  session_id: &str,
-) -> anyhow::Result<()> {
+async fn wait_until_busy(queue: &MasterQueue, session_id: &str) -> anyhow::Result<()> {
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
       if queue.session_is_busy(session_id) {
         break anyhow::Ok(());
       }
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+      tokio::time::sleep(Duration::from_millis(10)).await;
     }
   })
   .await
@@ -3272,7 +3278,7 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
     next_option,
   ));
   // The second enqueue joins the busy interval the first opened; there is no queue-depth reader to wait on.
-  tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+  tokio::time::sleep(Duration::from_millis(50)).await;
   std::fs::write(gate, b"release")?;
   tokio::time::timeout(TEST_DEADLINE, first)
     .await
@@ -3286,8 +3292,7 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   let error_events = events
     .iter()
     .filter(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::ASSISTANT_ERROR)
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::ASSISTANT_ERROR)
     })
     .collect::<Vec<_>>();
   assert_eq!(error_events.len(), 1);
@@ -3298,9 +3303,7 @@ async fn translation_failure_reports_the_turn_and_keeps_the_session_consumer_ali
   let event_values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
   let assistant_text = event_values
     .iter()
-    .filter_map(|event| {
-      event.pointer("/message/content/0/text").and_then(serde_json::Value::as_str)
-    })
+    .filter_map(|event| event.pointer("/message/content/0/text").and_then(Value::as_str))
     .collect::<Vec<_>>();
   assert_eq!(assistant_text, ["next turn answer"]);
   assert_eq!(
@@ -3387,33 +3390,21 @@ cat <<'CB_RESULT'
   let events = features.store.load_chat_events_sync(&meta.id)?;
   let environment = events
     .iter()
-    .find(|event| {
-      event.get("subtype").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some("environment_probe")
-    })
+    .find(|event| event.get("subtype").and_then(CompactValue::as_str) == Some("environment_probe"))
     .context("scripted backend did not report its child environment")?;
   assert_eq!(
-    environment.get("session").and_then(charliebot_store::compact::CompactValue::as_str),
+    environment.get("session").and_then(CompactValue::as_str),
     Some("environment-session")
   );
   // The child inherits the agent environment's PATH unchanged; no session-specific directory is prepended.
   let inherited_path = tasks.features.services.agent_base.values["PATH"].clone();
+  assert_eq!(environment.get("path").and_then(CompactValue::as_str), Some(inherited_path.as_str()));
   assert_eq!(
-    environment.get("path").and_then(charliebot_store::compact::CompactValue::as_str),
-    Some(inherited_path.as_str())
-  );
-  assert_eq!(
-    environment.get("ceiling").and_then(charliebot_store::compact::CompactValue::as_str),
+    environment.get("ceiling").and_then(CompactValue::as_str),
     Some(home.to_string_lossy().as_ref())
   );
-  assert_eq!(
-    environment.get("claudecode").and_then(charliebot_store::compact::CompactValue::as_str),
-    Some("unset")
-  );
-  assert_eq!(
-    environment.get("auto_memory").and_then(charliebot_store::compact::CompactValue::as_str),
-    Some("1")
-  );
+  assert_eq!(environment.get("claudecode").and_then(CompactValue::as_str), Some("unset"));
+  assert_eq!(environment.get("auto_memory").and_then(CompactValue::as_str), Some("1"));
   Ok(())
 }
 
@@ -3474,7 +3465,7 @@ async fn after_round_names_default_session_and_reuses_group_case() -> anyhow::Re
       {
         break anyhow::Ok(());
       }
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+      tokio::time::sleep(Duration::from_millis(10)).await;
     }
   })
   .await
@@ -3498,15 +3489,15 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
   let home = tempfile::tempdir().unwrap();
   let pool = Arc::new(BackendPool::new(
     Arc::new(RuntimeHooks::new()),
-    Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-    Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-    Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+    Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+    Arc::new(RotationPositions::default()),
   ));
   let selected = charliebot_agents::backend_pool::one_shot_members(
     &cfg,
     pool,
     "autoname",
-    cfg.backends.calls.get(charliebot_core::config::CallClass::Autoname),
+    cfg.backends.calls.get(CallClass::Autoname),
   )
   .collect::<anyhow::Result<Vec<_>>>()?
   .into_iter()
@@ -3595,22 +3586,21 @@ async fn shutdown_detaches_covered_turns_and_terminates_uncovered_turns() -> any
       .await
       .context("scripted manager process did not spawn")?
       .context("manager process spawn signal was dropped")?;
-    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
     queue.shutdown().await?;
     assert!(turn.await?.is_err(), "shutdown should cancel the waiting turn");
     let events = features.store.load_chat_events_sync(&meta.id)?;
     assert!(
       events
         .iter()
-        .all(|event| event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-          != Some("master_done"))
+        .all(|event| event.get("type").and_then(CompactValue::as_str) != Some("master_done"))
     );
     assert_eq!(
       !unread.lock().expect("golden unread mutex is not poisoned").is_empty(),
       expected_unread
     );
     if !expected_unread {
-      tokio::time::sleep(std::time::Duration::from_millis(1_050)).await;
+      tokio::time::sleep(Duration::from_millis(1_050)).await;
     }
   }
   Ok(())
@@ -3751,8 +3741,7 @@ async fn assert_task_run_shutdown_shape(
   tokio::time::timeout(TEST_DEADLINE, async {
     loop {
       if features.store.load_chat_events_sync(&meta.id)?.iter().any(|event| {
-        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(event_types::ASSISTANT)
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::ASSISTANT)
       }) {
         break anyhow::Ok(());
       }
@@ -3805,7 +3794,7 @@ async fn assert_task_run_shutdown_shape(
   );
   assert!(events.iter().all(|event| {
     !matches!(
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str),
+      event.get("type").and_then(CompactValue::as_str),
       Some(event_types::MASTER_DONE | event_types::ASSISTANT_ERROR | event_types::RUN_FINISHED)
     )
   }));
@@ -3849,7 +3838,7 @@ fn fallback_option(events: &[Value], tail: &str) -> anyhow::Result<BackendOption
 }
 
 /// The `model_fallback_notice` facts of a session's stored chat events.
-fn fallback_notices(events: &[charliebot_store::ChatEvent]) -> Vec<Value> {
+fn fallback_notices(events: &[ChatEvent]) -> Vec<Value> {
   events
     .iter()
     .map(|event| event.to_value())

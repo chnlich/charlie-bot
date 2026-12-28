@@ -1,10 +1,16 @@
+use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_backends::drivers::claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
-use charliebot_backends::drivers::claude_code::claude_compaction;
-use charliebot_backends::drivers::claude_code::claude_idle_compaction;
+use charliebot_backends::drivers::claude_code::claude_compaction::{
+  CompactionOutcome, CompactionRun,
+};
+use charliebot_backends::drivers::claude_code::claude_idle_compaction::IdleCompaction;
 use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
 use charliebot_backends::drivers::claude_code::claude_metadata;
 use charliebot_backends::drivers::claude_code::login_dirs;
 use charliebot_core::config::BackendOption;
+use serde_yaml::Mapping;
 
 use charliebot_services::backend::Env;
 use charliebot_services::backend::UsageResolver;
@@ -16,7 +22,10 @@ use charliebot_store::{
   CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel,
 };
 use serde_json::{Map, json};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::*;
@@ -50,9 +59,9 @@ pub(crate) fn test_pool() -> Arc<BackendPool> {
   let home = tempfile::tempdir().unwrap();
   Arc::new(BackendPool::new(
     Arc::new(RuntimeHooks::new()),
-    Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-    Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-    Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+    Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+    Arc::new(RotationPositions::default()),
   ))
 }
 
@@ -69,7 +78,7 @@ fn context_features(home: &Path) -> Arc<FeatureContext> {
     prompt_overlay: None,
     billing: None,
     backend_type: "synthetic_usage".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   });
   crate::test_fixtures::write_checkout(home);
@@ -452,9 +461,9 @@ fn busy_at_finish(
 
 /// Whether the session's busy interval closes within one second. A consumer that never retires keeps it open.
 async fn busy_interval_closes(features: &FeatureContext, session_id: &str) -> bool {
-  tokio::time::timeout(std::time::Duration::from_secs(1), async {
+  tokio::time::timeout(Duration::from_secs(1), async {
     while features.store.busy_since(session_id).is_some() {
-      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+      tokio::time::sleep(Duration::from_millis(5)).await;
     }
   })
   .await
@@ -467,19 +476,19 @@ async fn retirement_runs_task_tree_activity_without_the_queue_mutex() {
   let features = context_features(home.path());
   let queue = Arc::new(MasterQueue::new(test_pool(), usage_of(&features)));
   let queue_ref = Arc::downgrade(&queue);
-  let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let calls = Arc::new(AtomicUsize::new(0));
   let activity_calls = Arc::clone(&calls);
   let activity: TaskTreeActivityFn = Arc::new(move |_session_id| {
     let queue = queue_ref.upgrade().unwrap();
     let _state = queue.state.try_lock().expect("activity callback runs outside the queue mutex");
-    activity_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    activity_calls.fetch_add(1, Ordering::Relaxed);
     Ok((false, String::new()))
   });
   let turn = queue.session_callbacks(Arc::clone(&features), completion_of(&features), activity);
 
   let (callbacks, active) = queue.retire("synthetic-retire", &turn);
 
-  assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(calls.load(Ordering::Relaxed), 1);
   assert!(!active.unwrap());
   assert_eq!(callbacks.features.store.busy_since("synthetic-retire"), None);
 }
@@ -571,7 +580,7 @@ pub(crate) fn recording_runner(runs: Arc<Mutex<Vec<RecordedRun>>>) -> Compaction
       family: run.family.to_string(),
     });
     Box::pin(async {
-      Ok(claude_compaction::CompactionOutcome {
+      Ok(CompactionOutcome {
         ok: true,
         error: None,
         models: Vec::new(),
@@ -585,9 +594,7 @@ pub(crate) fn recording_runner(runs: Arc<Mutex<Vec<RecordedRun>>>) -> Compaction
 /// Wrap a closure as a compaction runner; the bound gives the closure its lifetime-generic signature.
 fn runner<F>(run: F) -> CompactionRunFn
 where
-  F: for<'a> Fn(
-      claude_compaction::CompactionRun<'a>,
-    ) -> BoxFuture<'a, anyhow::Result<claude_compaction::CompactionOutcome>>
+  F: for<'a> Fn(CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>>
     + Send
     + Sync
     + 'static,
@@ -705,12 +712,11 @@ async fn a_turn_queued_before_the_trigger_registers_makes_it_skip() {
   let queued = test_fixtures::work_item(&queue, &features, meta.clone());
   queue.state.lock().unwrap().session_queues.entry(meta.id.clone()).or_default().push_back(queued);
 
-  let started =
-    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, UtcDateTime::now()).unwrap();
+  let started = IdleCompaction::shared().fire_at(&meta.id, UtcDateTime::now()).unwrap();
 
   assert!(started.is_none());
   assert!(runs.lock().unwrap().is_empty());
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -740,7 +746,7 @@ async fn the_trigger_path_starts_one_idle_run_on_the_sessions_own_command_line()
   ));
   arm_round(&queue, &features, &meta.id, "fable").await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
+  let started = IdleCompaction::shared()
     .fire_at(&meta.id, UtcDateTime::now())
     .unwrap()
     .expect("every idle condition holds");
@@ -759,7 +765,7 @@ async fn the_trigger_path_starts_one_idle_run_on_the_sessions_own_command_line()
   assert_eq!(run.pre_tokens, Some(120_000));
   assert_eq!((run.trigger.as_str(), run.failure_trigger.as_deref()), ("idle", Some("idle")));
   assert_eq!((run.model.as_str(), run.family.as_str()), ("claude-fable-5-1", "fable"));
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -788,7 +794,7 @@ async fn an_unpooled_session_uses_its_default_login_directory() {
   ));
   arm_round(&queue, &features, &meta.id, "fable").await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
+  let started = IdleCompaction::shared()
     .fire_at(&meta.id, UtcDateTime::now())
     .unwrap()
     .expect("every idle condition holds");
@@ -804,9 +810,7 @@ async fn an_unpooled_session_uses_its_default_login_directory() {
   assert_eq!(run.account_label, "default");
 }
 
-fn panicking_run<'a>(
-  _run: claude_compaction::CompactionRun<'a>,
-) -> BoxFuture<'a, anyhow::Result<claude_compaction::CompactionOutcome>> {
+fn panicking_run<'a>(_run: CompactionRun<'a>) -> BoxFuture<'a, anyhow::Result<CompactionOutcome>> {
   panic!("synthetic compaction panic")
 }
 
@@ -836,14 +840,14 @@ async fn a_panicking_idle_run_leaves_no_running_entry_and_no_start_reservation()
   ));
   arm_round(&queue, &features, &meta.id, "fable").await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
+  let started = IdleCompaction::shared()
     .fire_at(&meta.id, UtcDateTime::now())
     .unwrap()
     .expect("every idle condition holds");
   let finished = started.await;
 
   assert!(finished.is_ok(), "the compaction task ends normally: {finished:?}");
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
   assert!(queue.reserve_idle_compaction(&meta.id), "the start reservation is released");
 }
 
@@ -923,7 +927,7 @@ async fn a_login_pool_session_passes_the_backend_check_and_compacts_after_54_min
   let item = test_fixtures::work_item(&queue, &features, meta.clone());
   arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
+  let started = IdleCompaction::shared()
     .fire_at(&meta.id, idle_fire_instant(request))
     .unwrap()
     .expect("a login-pool session still on its recorded member passes every idle condition");
@@ -933,7 +937,7 @@ async fn a_login_pool_session_passes_the_backend_check_and_compacts_after_54_min
   assert_eq!(run.session_id, CC_SESSION_ID);
   assert_eq!(run.account_label, "acct-a");
   assert_eq!(run.trigger, "idle");
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -958,13 +962,11 @@ async fn a_backend_switch_that_lands_during_the_round_blocks_the_compaction_the_
   );
   arm_idle_after_round(&queue, &turn_start, &meta.id, Some(POOL_MEMBER.to_string())).await;
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
-    .fire_at(&meta.id, idle_fire_instant(request))
-    .unwrap();
+  let started = IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
 
   assert!(started.is_none(), "a session that switched backend during the round is not compacted");
   assert!(runs.lock().unwrap().is_empty());
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 /// Arms a login-pool round, switches the session's backend to `target` after arming, and checks the idle fire is
@@ -978,13 +980,11 @@ async fn a_switch_after_arming_is_intercepted(request_id: &str, target: &str) {
   arm_idle_after_round(&queue, &item, &meta.id, Some(POOL_MEMBER.to_string())).await;
   features.store.switch_backend(&meta.id, target).await.unwrap().expect("the session exists");
 
-  let started = claude_idle_compaction::IdleCompaction::shared()
-    .fire_at(&meta.id, idle_fire_instant(request))
-    .unwrap();
+  let started = IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request)).unwrap();
 
   assert!(started.is_none(), "a session switched to {target} after arming is not compacted");
   assert!(runs.lock().unwrap().is_empty());
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1025,12 +1025,11 @@ async fn a_missing_pool_member_at_fire_time_is_an_error_and_runs_nothing() {
     .await
     .unwrap();
 
-  let fired =
-    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+  let fired = IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
 
   assert!(fired.is_err(), "a pool session with no recorded member refuses the idle check");
   assert!(runs.lock().unwrap().is_empty());
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1056,18 +1055,17 @@ async fn a_recorded_member_the_config_drops_at_fire_time_is_an_error_and_runs_no
     "the reload dropped the member"
   );
 
-  let fired =
-    claude_idle_compaction::IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
+  let fired = IdleCompaction::shared().fire_at(&meta.id, idle_fire_instant(request));
 
   assert!(fired.is_err(), "a recorded member the config no longer lists refuses the idle check");
   assert!(runs.lock().unwrap().is_empty());
-  assert!(!claude_idle_compaction::IdleCompaction::shared().is_running(&meta.id));
+  assert!(!IdleCompaction::shared().is_running(&meta.id));
 }
 
 /// Sets `CLAUDE_CONFIG_DIR` for one test: the trigger path reads the process login directory from it.
 struct ClaudeConfigDirGuard {
-  _lock: std::sync::MutexGuard<'static, ()>,
-  previous: Option<std::ffi::OsString>,
+  _lock: MutexGuard<'static, ()>,
+  previous: Option<OsString>,
 }
 
 static CLAUDE_CONFIG_DIR_LOCK: Mutex<()> = Mutex::new(());
@@ -1203,7 +1201,7 @@ async fn a_reattached_turn_that_exits_cleanly_records_its_option_and_arms_idle_c
 
   let finish_extras = extras.lock().unwrap().clone().expect("the resumed turn finished");
   assert_eq!(finish_extras.get(NATIVE_BACKEND).and_then(Value::as_str), Some("fable"));
-  assert!(claude_idle_compaction::IdleCompaction::shared().has_timer(&meta.id));
+  assert!(IdleCompaction::shared().has_timer(&meta.id));
 }
 
 async fn check_turn_switch(initial: &str, recorded: Option<&str>, target: &str) {

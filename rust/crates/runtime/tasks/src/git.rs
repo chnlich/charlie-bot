@@ -5,6 +5,7 @@
 //! timeout policy and error text.
 
 use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::{Command, Output};
@@ -867,7 +868,7 @@ pub async fn git_worktree_remove(
   // the same name, which this removal then deletes.
   let _lock = match repo_worktree_lock::lock(Path::new(repo_path)).await {
     Ok(lock) => lock,
-    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return Err(error.into()),
+    Err(error) if error.kind() == ErrorKind::TimedOut => return Err(error.into()),
     // Git would refuse a repository that the lock cannot be found in, so the removal reports failure as for git's own.
     Err(error) => {
       tracing::warn!(target: "charliebot_tasks", thread_id, %error, "worktree_remove_failed");

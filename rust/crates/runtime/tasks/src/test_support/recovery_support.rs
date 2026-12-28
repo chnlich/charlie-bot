@@ -2,7 +2,8 @@
 //! Fixtures of the startup-recovery tests (`tests/recovery.rs`): the task-execution stack over a temporary home, the
 //! scripted `/bin/sh` backend, a fault seam on the run-finish completion, and a capture of the node pass's log events.
 
-use super::process_guard;
+use super::file_triggers::FilePendingTriggers;
+use super::process_guard::ProcessGroupGuard;
 pub use super::synthetic_outputs::task_spec_markdown;
 use super::synthetic_outputs::write_synthetic_conclusion;
 
@@ -10,12 +11,14 @@ use charliebot_core::git::{REMOTE_NAME, remote_ref};
 pub use charliebot_core::test_support::LogCapture;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::Context;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::completion::{PendingTriggerCancel, TaskCompletion};
 use crate::dispatch::{Dispatcher, RunFinishedCompletion};
@@ -23,12 +26,16 @@ use crate::execution::{FreeDiskProbe, TaskExecutionAdapter, free_disk_gib};
 use crate::master_queue::MasterQueue;
 use crate::recovery::{self, PassCounters};
 use crate::task_runtime::TaskRuntime;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use charliebot_agents::backend_pool::{BackendPool, build_pool};
 use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
+use charliebot_compat::responses::Failure;
+use charliebot_core::accounts::AccountsConfig;
+use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig,
   CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
@@ -45,6 +52,9 @@ use charliebot_core::run_token::{CALLER_SESSION_HEADER, SESSION_ID_ENV};
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::RuntimeServices;
+use charliebot_services::StartupStop;
+use charliebot_services::backend::FinalStdoutOutcome;
+use charliebot_services::backend::ReviewImageReads;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
   LaunchArgs, ResumeStyle, Translate, TransportKind,
@@ -56,7 +66,10 @@ use charliebot_services::sequence::{
 };
 use charliebot_services::templating::Templating;
 use charliebot_store::ChatEvent;
+use charliebot_store::RuntimeEventHooks;
 use charliebot_store::control_events::REPORT_TO_FIELD;
+use charliebot_store::metadata::ColdReadSpec;
+use charliebot_store::metadata::TaskType;
 use charliebot_store::metadata::{
   COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TASK_TYPE_FIELD, TaskProfile, TaskSpec, UtcDateTime,
 };
@@ -355,13 +368,13 @@ impl AgentBackend for ScriptBackend {
     stdout: &str,
     _stderr: &str,
     exit_code: i32,
-  ) -> charliebot_services::backend::FinalStdoutOutcome {
+  ) -> FinalStdoutOutcome {
     let events = if exit_code == 0 {
       serde_json::from_str(stdout).expect("a scripted success writes its events as a JSON array")
     } else {
       vec![serde_json::json!({"type": "error", "message": format!("scripted exited {exit_code}")})]
     };
-    charliebot_services::backend::FinalStdoutOutcome { events, exit_code, guard_error: None }
+    FinalStdoutOutcome { events, exit_code, guard_error: None }
   }
 }
 
@@ -375,9 +388,7 @@ impl Translate for IdentityTranslate {
 
 /// Registers the scripted backend types. Their review runs read images unless an option sets
 /// `enable_review_image_reads: false` (`script_option_without_image_reads`).
-pub fn register_scripted_backend(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+pub fn register_scripted_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   for (type_name, resume_reloads_instructions, worker_resume_reloads_instructions) in [
     (BACKEND_TYPE, true, false),
     (FIXED_INSTRUCTIONS_BACKEND_TYPE, false, false),
@@ -387,9 +398,7 @@ pub fn register_scripted_backend(
     registry.backend_type(BackendTypeRegistration {
       type_name,
       traits: BackendTraits {
-        review_image_reads: charliebot_services::backend::ReviewImageReads::ReadTool {
-          per_option: true,
-        },
+        review_image_reads: ReviewImageReads::ReadTool { per_option: true },
         resume: ResumeStyle::CliFlag,
         restart_reattach: false,
         preassigned_session_id: false,
@@ -564,10 +573,10 @@ fn config(
     backends: BackendsConfig { routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
@@ -619,7 +628,7 @@ pub struct Stack {
   /// The free GiB every headroom check reads once a test sets it (`set_free_disk_gib`). Unset, the check reads the
   /// disk.
   free_gib: Arc<Mutex<Option<f64>>>,
-  process_guard: process_guard::ProcessGroupGuard,
+  process_guard: ProcessGroupGuard,
 }
 
 impl Drop for Stack {
@@ -641,7 +650,7 @@ impl Drop for Stack {
 }
 
 fn track_processes_for_sessions(
-  guard: &process_guard::ProcessGroupGuard,
+  guard: &ProcessGroupGuard,
   home: &Path,
   session_ids: &HashSet<String>,
 ) {
@@ -681,7 +690,7 @@ fn track_processes_for_sessions(
       Ok(environment) => environment,
       // Processes can exit during this scan, and other users' /proc entries are not readable.
       Err(error)
-        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
+        if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied)
           || matches!(
             error.raw_os_error(),
             Some(libc::ENOENT) | Some(libc::ESRCH) | Some(libc::EACCES) | Some(libc::EPERM)
@@ -787,7 +796,7 @@ impl Stack {
       cfg,
       Arc::new(registry(None)?),
       Arc::new(EmptyRuntimeEventHooks),
-      charliebot_services::StartupStop::default(),
+      StartupStop::default(),
     )
     .await
   }
@@ -806,7 +815,7 @@ impl Stack {
 
   /// A stack whose `backends` section is `backends`, written to `config.yaml` and read back through the config loader
   /// as the server reads it. The other sections are this stack's own.
-  pub async fn start_with_backends_file(backends: &serde_json::Value) -> anyhow::Result<Stack> {
+  pub async fn start_with_backends_file(backends: &Value) -> anyhow::Result<Stack> {
     let home = tempfile::tempdir()?;
     let file = serde_json::json!({ "backends": backends });
     std::fs::write(home.path().join(CONFIG_FILENAME), serde_json::to_string_pretty(&file)?)?;
@@ -866,7 +875,7 @@ impl Stack {
     cfg: CharlieBotConfig,
     registry: RuntimeHooks,
   ) -> anyhow::Result<Stack> {
-    let startup = charliebot_services::StartupStop::default();
+    let startup = StartupStop::default();
     startup.mark_ready();
     Stack::assemble_with_hooks(
       home,
@@ -882,8 +891,8 @@ impl Stack {
     home: Arc<TempDir>,
     cfg: CharlieBotConfig,
     registry: Arc<RuntimeHooks>,
-    runtime_events: Arc<dyn charliebot_store::RuntimeEventHooks>,
-    startup: charliebot_services::StartupStop,
+    runtime_events: Arc<dyn RuntimeEventHooks>,
+    startup: StartupStop,
   ) -> anyhow::Result<Stack> {
     // Run-token signing reads the access key, and every agent launch of a stack signs one, so each stack has it.
     super::write_access_key_file(&cfg)?;
@@ -961,7 +970,7 @@ impl Stack {
     ));
     completion.set_dispatcher(Arc::clone(&dispatch));
     let pending_triggers: Arc<dyn PendingTriggerCancel> =
-      Arc::new(super::file_triggers::FilePendingTriggers(Arc::clone(&features)));
+      Arc::new(FilePendingTriggers(Arc::clone(&features)));
     completion.set_trigger_owner(pending_triggers);
     let free_gib: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
     let probe_gib = Arc::clone(&free_gib);
@@ -1002,7 +1011,7 @@ impl Stack {
       completion,
       fault,
       free_gib,
-      process_guard: process_guard::ProcessGroupGuard::new(),
+      process_guard: ProcessGroupGuard::new(),
     })
   }
 
@@ -1383,8 +1392,8 @@ pub fn last_child_report(stack: &Stack, manager_id: &str) -> anyhow::Result<Valu
 pub fn cold_read_spec(page: &Path) -> TaskSpec {
   TaskSpec {
     goal: task_spec_markdown("synthetic cold read"),
-    task_type: Some(charliebot_store::metadata::TaskType::ColdRead),
-    cold_read: Some(charliebot_store::metadata::ColdReadSpec {
+    task_type: Some(TaskType::ColdRead),
+    cold_read: Some(ColdReadSpec {
       page_path: page.display().to_string(),
       genre: "sitrep".to_string(),
       trigger: "where are we?".to_string(),
@@ -1399,7 +1408,7 @@ pub fn implement_spec(repo: &Path) -> TaskSpec {
     goal: task_spec_markdown("synthetic implement"),
     repo_path: Some(repo.display().to_string()),
     base_branch: Some("main".to_string()),
-    task_type: Some(charliebot_store::metadata::TaskType::Implement),
+    task_type: Some(TaskType::Implement),
     ..TaskSpec::default()
   }
 }
@@ -1504,9 +1513,9 @@ impl Stack {
 /// whose process died unseen leaves it. The log's write time is `age` before now, and the function returns that time.
 pub fn stage_raw_error(
   run_dir: &Path,
-  result: &serde_json::Value,
-  age: std::time::Duration,
-) -> anyhow::Result<std::time::SystemTime> {
+  result: &Value,
+  age: Duration,
+) -> anyhow::Result<SystemTime> {
   std::fs::create_dir_all(run_dir)?;
   let prefix = format!(
     "{}\n",
@@ -1515,8 +1524,8 @@ pub fn stage_raw_error(
   let raw = run_dir.join(run_records::RAW_LOG_NAME);
   std::fs::write(&raw, format!("{prefix}{result}\n"))?;
   std::fs::write(run_dir.join(run_records::CURSOR_NAME), prefix.len().to_string())?;
-  let stamped = std::time::SystemTime::now() - age;
-  std::fs::OpenOptions::new().write(true).open(&raw)?.set_modified(stamped)?;
+  let stamped = SystemTime::now() - age;
+  OpenOptions::new().write(true).open(&raw)?.set_modified(stamped)?;
   Ok(stamped)
 }
 
@@ -1524,13 +1533,10 @@ pub fn stage_raw_error(
 pub async fn settle_until(
   mut condition: impl FnMut() -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  let deadline = Instant::now() + Duration::from_secs(10);
   while !condition()? {
-    anyhow::ensure!(
-      std::time::Instant::now() < deadline,
-      "the condition did not hold within ten seconds"
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    anyhow::ensure!(Instant::now() < deadline, "the condition did not hold within ten seconds");
+    tokio::time::sleep(Duration::from_millis(20)).await;
   }
   Ok(())
 }
@@ -1619,17 +1625,14 @@ pub fn synthetic_git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
 }
 
 /// One JSON request to the delegated-worker route, authenticated as the synthetic operator.
-pub async fn post_delegate(
-  router: &axum::Router,
-  body: Value,
-) -> anyhow::Result<(StatusCode, Value)> {
+pub async fn post_delegate(router: &Router, body: Value) -> anyhow::Result<(StatusCode, Value)> {
   post_delegate_as(router, body, "Bearer synthetic-access-key").await
 }
 
 /// One JSON request to the delegated-worker route under the given `Authorization` header: the operator key, or a run
 /// token signed with it.
 pub async fn post_delegate_as(
-  router: &axum::Router,
+  router: &Router,
   body: Value,
   authorization: &str,
 ) -> anyhow::Result<(StatusCode, Value)> {
@@ -1638,7 +1641,7 @@ pub async fn post_delegate_as(
 
 /// One JSON POST to the internal route `path` under the given `Authorization` header.
 pub async fn post_internal(
-  router: &axum::Router,
+  router: &Router,
   path: &str,
   body: Value,
   authorization: &str,
@@ -1649,7 +1652,7 @@ pub async fn post_internal(
 /// One JSON POST to the internal route `path` under the access key. With `caller_session` the call comes from a process
 /// of that session; without it the call is the user's.
 pub async fn post_internal_with_key(
-  router: &axum::Router,
+  router: &Router,
   path: &str,
   body: Value,
   caller_session: Option<&str>,
@@ -1658,7 +1661,7 @@ pub async fn post_internal_with_key(
 }
 
 async fn post_json(
-  router: &axum::Router,
+  router: &Router,
   path: &str,
   body: Value,
   authorization: &str,
@@ -1678,7 +1681,7 @@ async fn post_json(
   // A plain-text failure carries its kind and detail as an extension (`responses::internal_error`).
   let failure = response
     .extensions()
-    .get::<charliebot_compat::responses::Failure>()
+    .get::<Failure>()
     .map(|failure| format!(" ({}: {})", failure.kind, failure.detail))
     .unwrap_or_default();
   let bytes = to_bytes(response.into_body(), usize::MAX).await?;

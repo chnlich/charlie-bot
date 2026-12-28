@@ -1909,6 +1909,10 @@ struct QueueRemote {
   ready_error: Mutex<Option<String>>,
   /// The jobs that every jobs read lists.
   jobs: Mutex<Vec<serde_json::Value>>,
+  /// The status line and body that a merge request answers, and the bare origin that a 200 answer squashes onto.
+  merge_reply: Option<(&'static str, &'static str, PathBuf)>,
+  /// The arguments of each merge request.
+  merge_requests: Mutex<Vec<Vec<String>>>,
 }
 
 /// The runs of a commit whose checks are all still running: every synthetic run with no conclusion.
@@ -1940,6 +1944,8 @@ impl QueueRemote {
       ready_prs: Mutex::new(Vec::new()),
       ready_error: Mutex::new(None),
       jobs: Mutex::new(Vec::new()),
+      merge_reply: None,
+      merge_requests: Mutex::new(Vec::new()),
     }
   }
 
@@ -2066,6 +2072,35 @@ impl LandRemote for QueueRemote {
       anyhow::bail!("{error}");
     }
     Ok(())
+  }
+
+  async fn merge_pr(
+    &self,
+    _ctx: &TaskLanding,
+    _pr_url: &str,
+    sha: &str,
+    text: &super::shared::CommitText,
+  ) -> anyhow::Result<super::shared::PrMerge> {
+    let (status, body, origin) = self.merge_reply.as_ref().context("no merge reply is scripted")?;
+    let run = |args: Vec<String>| {
+      let answer = if args.iter().any(|arg| arg == "PUT") {
+        self.merge_requests.lock().expect("the merge lock").push(args);
+        let merged =
+          if status.starts_with("200") { squash_on_origin(origin, sha) } else { String::new() };
+        format!("HTTP/2.0 {status}\r\n\r\n{}", body.replace("MERGED", &merged))
+      } else {
+        "HTTP/2.0 200 OK\r\n\r\n{\"base\":{\"ref\":\"main\"},\"merged\":false,\"mergeable\":true}"
+          .to_string()
+      };
+      async move {
+        Ok(crate::github_api::GhOutput {
+          success: true,
+          stdout: answer.into_bytes(),
+          stderr: String::new(),
+        })
+      }
+    };
+    crate::land::pr_merge::merge_once(&run, "synthetic/repo", 701, "main", sha, text).await
   }
 
   async fn job_annotations(
@@ -2361,6 +2396,8 @@ const SESSION_STOPPED_AFTER_WRITE: &str = "00000000-0000-4000-8000-000000000022"
 const SESSION_STOPPED_BEFORE_WRITE: &str = "00000000-0000-4000-8000-000000000023";
 const SESSION_ERROR_EXIT: &str = "00000000-0000-4000-8000-000000000024";
 const SESSION_STALE_AHEAD: &str = "00000000-0000-4000-8000-000000000025";
+const SESSION_RULE_MERGED: &str = "00000000-0000-4000-8000-0000000000a1";
+const SESSION_RULE_REFUSED: &str = "00000000-0000-4000-8000-0000000000a2";
 const SESSION_DRIFTED_REPEAT: &str = "00000000-0000-4000-8000-000000000028";
 /// The environment that hands `queued_landing_child` its paths: the profile home, the queued sha, the remote's work
 /// clone, and the file the child writes its outcome to. A set `CHILD_ORIGIN_GITHUB_ENV` makes the child's origin
@@ -8162,4 +8199,100 @@ async fn a_reverted_web_head_still_requires_screenshot_review_before_replay() {
     .await
     .expect_err("the replay needs a review run's token");
   assert!(format!("{error:#}").contains("carries no token"), "{error:#}");
+}
+
+/// Squashes `sha` onto origin's main inside the bare origin, past its hooks, as GitHub's merge does.
+fn squash_on_origin(origin: &Path, sha: &str) -> String {
+  let git = |args: &[&str]| {
+    let output = Command::new("git").arg("-C").arg(origin).args(args).output().expect("git runs");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+  };
+  let tree = git(&["merge-tree", "--write-tree", "refs/heads/main", sha]);
+  let merged = git(&[
+    "-c",
+    "user.name=GitHub",
+    "-c",
+    "user.email=github@example.test",
+    "commit-tree",
+    &tree,
+    "-p",
+    "refs/heads/main",
+    "-m",
+    "squash merge",
+  ]);
+  git(&["update-ref", "refs/heads/main", &merged]);
+  merged
+}
+
+/// Runs a queued landing against an origin whose rule refuses every push to main, with the merge request answered by
+/// `status` and `body`. Main moves first, so the round rewrites the queued head. Returns the record, the queued sha and
+/// the remote, after checking that origin holds no queue ref.
+async fn land_past_a_rule(
+  session_id: &str,
+  status: &'static str,
+  body: &'static str,
+) -> (LandingRecord, String, QueueRemote, String) {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), session_id).await;
+  let ctx = TaskLanding::load(&home, session_id, &test_config(&home))
+    .await
+    .expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  push_main_commit(&outside).await.expect("another landing moves main");
+  let origin = root.path().join("origin.git");
+  let scanner = origin.join("hooks/pre-receive.scan");
+  fs::rename(origin.join("hooks/pre-receive"), &scanner).expect("the scanner hook is moved aside");
+  write_executable(
+    &origin.join("hooks/pre-receive"),
+    format!(
+      "#!/bin/sh\ninput=$(cat)\ncase \"$input\" in\n  *' refs/heads/main'*)\n    echo 'error: GH013: Repository rule \
+       violations found for refs/heads/main' >&2\n    exit 1 ;;\nesac\nprintf '%s\\n' \"$input\" | '{}'\n",
+      scanner.display()
+    ),
+  );
+  let mut remote = QueueRemote::new(&outside);
+  remote.merge_reply = Some((status, body, origin));
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  let left =
+    git_async(&outside, &["ls-remote", "origin", land_queue::TURN_REF, "refs/land-queue/*"])
+      .await
+      .expect("ls-remote runs");
+  assert!(left.is_empty(), "origin holds no queue refs: {left}");
+  let main =
+    git_async(&outside, &["ls-remote", "origin", "refs/heads/main"]).await.expect("main reads");
+  let main = main.split_whitespace().next().expect("main has a tip").to_string();
+  assert_eq!(remote.ready_prs().len(), 1, "a rewritten head's PR is marked ready before the merge");
+  let requests = remote.merge_requests.lock().expect("the merge lock").clone();
+  assert_eq!(requests.len(), 1, "{requests:?}");
+  for field in [format!("sha={sha}"), "merge_method=squash".to_string()] {
+    assert!(requests[0].contains(&field), "{field}: {requests:?}");
+  }
+  (record, sha, remote, main)
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_push_that_a_repository_rule_refuses_lands_by_merging_the_pull_request() {
+  let (record, sha, _remote, main) =
+    land_past_a_rule(SESSION_RULE_MERGED, "200 OK", r#"{"merged":true,"sha":"MERGED"}"#).await;
+  assert_eq!(record.state, STATE_LANDED, "{record:?}");
+  assert_eq!(record.sha, main, "the record names the merge commit");
+  assert_ne!(record.sha, sha);
+  assert!(record.pushed_at.is_some(), "{record:?}");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_merge_that_github_refuses_leaves_the_pull_request_to_be_merged() {
+  let (record, _sha, remote, _main) = land_past_a_rule(
+    SESSION_RULE_REFUSED,
+    "405 Method Not Allowed",
+    r#"{"message":"Required status check \"rust-test\" is expected."}"#,
+  )
+  .await;
+  assert_eq!(record.state, STATE_PR_MERGE_REQUIRED, "{record:?}");
+  assert!(record.error.as_deref().is_some_and(|error| error.contains("rust-test")), "{record:?}");
+  assert_eq!(record.pushed_at, None);
+  assert!(remote.closed_prs().is_empty(), "the pull request stays open");
 }

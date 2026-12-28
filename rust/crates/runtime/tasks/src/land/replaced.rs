@@ -220,6 +220,16 @@ mod tests {
       unreachable!("the verdict walk closes no PR")
     }
 
+    async fn merge_pr(
+      &self,
+      _ctx: &TaskLanding,
+      _pr_url: &str,
+      _sha: &str,
+      _text: &crate::land::shared::CommitText,
+    ) -> anyhow::Result<crate::land::shared::PrMerge> {
+      anyhow::bail!("this remote merges no pull request")
+    }
+
     async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
       unreachable!("the verdict walk marks no PR ready")
     }

@@ -278,6 +278,19 @@ pub(super) async fn charliebot_repo() -> anyhow::Result<Option<String>> {
   Ok(Some(repo))
 }
 
+/// The title and body of the squash commit; `None` leaves GitHub the pull request's own.
+pub(crate) type CommitText = Option<(String, String)>;
+
+/// What one merge request came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PrMerge {
+  /// The base holds this commit.
+  Merged(String),
+  /// GitHub cannot merge yet: the base just moved, or it still computes whether the head merges.
+  Busy(String),
+  Refused(String),
+}
+
 /// The GitHub calls of a queued landing: CI reads, task PR updates, and the close of a landed branch's PRs. The queued
 /// command takes its GitHub through this seam, so its queue protocol runs against a bare repository in tests.
 pub(crate) trait LandRemote {
@@ -333,6 +346,14 @@ pub(crate) trait LandRemote {
   ) -> impl Future<Output = anyhow::Result<()>>;
   /// Mark the landing PR ready before the main write when GitHub has it in draft.
   fn ready_pr(&self, ctx: &TaskLanding, pr_url: &str) -> impl Future<Output = anyhow::Result<()>>;
+  /// One request to squash-merge the landing PR at head `sha` (`pr_merge::merge_once`).
+  fn merge_pr(
+    &self,
+    ctx: &TaskLanding,
+    pr_url: &str,
+    sha: &str,
+    text: &CommitText,
+  ) -> impl Future<Output = anyhow::Result<PrMerge>>;
   /// The title and body of a draft PR: the squash text of a queued head that holds several commits.
   fn pr_text(
     &self,

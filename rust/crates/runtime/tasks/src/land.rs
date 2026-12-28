@@ -128,6 +128,7 @@ mod main_verdict_tests;
 mod merge_check;
 mod notice;
 mod open_pr;
+mod pr_merge;
 mod pre_land;
 mod queue_round;
 mod rebase_conflict;
@@ -1165,6 +1166,16 @@ impl LandRemote for GitHub {
     shared::ready_pr_before_write(ctx, pr_url).await
   }
 
+  async fn merge_pr(
+    &self,
+    ctx: &TaskLanding,
+    pr_url: &str,
+    sha: &str,
+    text: &shared::CommitText,
+  ) -> anyhow::Result<shared::PrMerge> {
+    pr_merge::merge_on_github(ctx, pr_url, sha, text).await
+  }
+
   async fn pr_text(&self, ctx: &TaskLanding, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
     squash::read_pr_text(&ctx.worktree, pr_url).await
   }
@@ -1463,6 +1474,14 @@ async fn hold_and_publish<R: LandRemote>(
       }
       Pushed::Refused(err) => {
         if push_rejection_kind(&err) == PushRejection::RepositoryRules {
+          if lane.gated
+            && let Some(pr_url) = lane.prev.pr_url.as_deref()
+          {
+            return match pr_merge::finish(lane, remote, claim, round, pr_url, &tested_base).await? {
+              Ok(base) => settle_written(lane, remote, round, &base, record_sha, &route).await,
+              Err(end) => Ok(end),
+            };
+          }
           claim.release().await?;
           let record = stopped_record(lane, round, STATE_PR_MERGE_REQUIRED);
           if !write_queued_record(&ctx.session_dir, lane.queued, &record)? {

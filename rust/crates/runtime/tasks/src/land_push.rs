@@ -83,8 +83,8 @@ pub(crate) async fn push_task_branch(
   )
 }
 
-/// The push-to-base rejection class: repository rules (GH013) answer `pr-merge-required` with the
-/// green PR kept open. Only git's own non-fast-forward report can start a verification; every other
+/// The push-to-base rejection class: a repository rule (GH013) or branch protection (GH006) makes a gated landing merge
+/// its pull request (`land::pr_merge`), and an ungated one answers `pr-merge-required`. Only git's own non-fast-forward report can start a verification; every other
 /// refusal — a local or remote hook included — ends the landing at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PushRejection {
@@ -133,6 +133,8 @@ pub(crate) fn push_rejection_kind(stderr: &str) -> PushRejection {
   if lowered.contains("gh013")
     || lowered.contains("repository rule")
     || lowered.contains("rule violations")
+    || lowered.contains("gh006")
+    || lowered.contains("protected branch hook declined")
   {
     PushRejection::RepositoryRules
   } else if NON_FAST_FORWARD_MARKERS.iter().any(|marker| lowered.contains(marker))
@@ -159,7 +161,20 @@ mod tests {
 
   use charliebot_shell_harness::write_executable;
 
-  use super::{TRANSPORT_ATTEMPTS, push_task_branch, retry_dead_transport};
+  use super::{
+    PushRejection, TRANSPORT_ATTEMPTS, push_rejection_kind, push_task_branch, retry_dead_transport,
+  };
+
+  #[test]
+  fn a_ruleset_and_a_branch_protection_refusal_are_both_repository_rules() {
+    for stderr in [
+      "remote: error: GH013: Repository rule violations found for refs/heads/main",
+      "remote: error: GH006: Protected branch update failed for refs/heads/main.",
+      "! [remote rejected] main -> main (protected branch hook declined)",
+    ] {
+      assert_eq!(push_rejection_kind(stderr), PushRejection::RepositoryRules, "{stderr}");
+    }
+  }
 
   /// A call that fails with *stderr* on each of its first *failures* tries, then succeeds; returns the result and
   /// the number of tries.

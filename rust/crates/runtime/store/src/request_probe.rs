@@ -33,6 +33,8 @@ pub struct RequestProbe {
   /// only there, so the `page_*` fields stay parts of `page_compute`.
   pub page_compute_open: bool,
   pub held_run_reasons: Option<Duration>,
+  /// Waiting for a session's event-cache lock in a status read, which another reader or an append held.
+  pub status_lock_wait: Option<Duration>,
   // The parts of one session's live state.
   /// Reading a worker's transcript.
   pub live_transcript: Option<Duration>,

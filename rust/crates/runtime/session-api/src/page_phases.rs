@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use charliebot_core::timefmt::duration_millis;
-use charliebot_store::request_probe::RequestProbe;
+use charliebot_store::request_probe::{self, RequestProbe};
 
 /// The lap times, byte counts, memo states and the negotiated encoding of one chat-page build.
 ///
@@ -40,6 +40,8 @@ pub struct PagePhases {
   pub live_triggers_ms: Option<u64>,
   /// The bootstrap inputs evaluation before its memo is consulted.
   pub bootstrap_inputs_ms: Option<u64>,
+  /// The part of that evaluation its status read spent waiting for the session's event-cache lock.
+  pub bootstrap_status_lock_wait_ms: Option<u64>,
   /// The bootstrap memo mutex wait.
   pub bootstrap_memo_wait_ms: Option<u64>,
   /// Whether the bootstrap memo served the kept payload.
@@ -121,6 +123,21 @@ impl PagePhases {
     self.sidebar_rows_probed = probe.sidebar_rows_probed.map(|rows| rows as u64);
     self.sidebar_history_bytes = probe.sidebar_history_bytes;
     self.sidebar_probe = probe;
+  }
+
+  /// Runs the bootstrap inputs evaluation, recording its lap and its status read's lock wait into the phases a
+  /// caller carries.
+  pub(crate) fn time_bootstrap_inputs<T>(
+    phases: Option<&mut Self>,
+    evaluate: impl FnOnce() -> T,
+  ) -> T {
+    let started = Instant::now();
+    let (inputs, probe) = request_probe::collect(evaluate);
+    if let Some(p) = phases {
+      Self::record(&mut p.bootstrap_inputs_ms, started);
+      p.bootstrap_status_lock_wait_ms = probe.status_lock_wait.map(duration_millis);
+    }
+    inputs
   }
 
   /// [`record`] against the phases a caller carries, when it carries them.

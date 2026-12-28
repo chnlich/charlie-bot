@@ -4182,6 +4182,7 @@ impl RoundHost {
       "kit-skills.sh",
       "github-repo.sh",
       "github-read.sh",
+      "git-remote.sh",
       "fresh-claims.sh",
     ] {
       std::os::unix::fs::symlink(

@@ -28,6 +28,7 @@
 # head does not contain, and each commit's changed paths are its diff against its first parent, so a merge commit's own
 # change counts.
 # Renames read as a deletion and an addition, so a file that either side renamed names both paths.
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 MAIN_MOVED_EXIT=77
 
 # check_main_movement <head rev> <changed paths file>: see the header. The fetched ref is deleted on every return.
@@ -47,7 +48,7 @@ check_main_movement() {
 main_movement_scan() {
   local head=$1 changed=$2 ref=$3 error main_commit head_commit log line sha found=0
   local -A changed_paths=()
-  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$ref" 2>&1); then
+  if ! error=$(git_read fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$ref" 2>&1); then
     printf 'cannot fetch origin/main for the main-movement check: %s\n' "${error//$'\n'/ }" >&2
     return 2
   fi
@@ -130,7 +131,7 @@ freshness_rebase_scan() {
   local pr_list main_log rest
   local -A pr_paths=()
   # --refmap= stops git from also moving refs/remotes/origin/main, which the configured refspec would do.
-  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head --refmap= origin "+refs/heads/main:$ref" 2>&1); then
+  if ! error=$(git_read fetch --quiet --no-tags --no-write-fetch-head --refmap= origin "+refs/heads/main:$ref" 2>&1); then
     printf 'cannot fetch origin/main for the freshness check: %s\n' "${error//$'\n'/ }" >&2
     return 2
   fi

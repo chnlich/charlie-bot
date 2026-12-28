@@ -190,7 +190,7 @@ grep -qF 'round merges are off' "$TMP_ROOT/stderr" && fail_case "the switch refu
 bare=$TMP_ROOT/bare-home
 kit=$bare/improve/runner/bin/0123456789abcdef0123456789abcdef01234567/kit/dev/improve
 mkdir -p -- "$kit"
-for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh fresh-claims.sh; do
+for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh git-remote.sh fresh-claims.sh; do
   ln -s -- "$SCRIPT_DIR/$name" "$kit/$name"
 done
 got=0
@@ -271,7 +271,7 @@ EOF
   chmod 755 -- "$runner/bin/$rev/kit/dev/improve/github-post.sh"
   # The kit runs its own merge script, which sources the repository's files beside it.
   local name
-  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh fresh-claims.sh; do
+  for name in merge-outside-round.sh outside-round.sh side-env.sh kit-skills.sh github-repo.sh github-read.sh git-remote.sh fresh-claims.sh; do
     ln -s -- "$SCRIPT_DIR/$name" "$runner/bin/$rev/kit/dev/improve/$name"
   done
 
@@ -405,7 +405,7 @@ fresh_world() {
   cp -- "$SCRIPT_DIR/merge-outside-round-fresh.sh" "$SCRIPT_DIR/create-outside-round-fresh.sh" \
     "$SCRIPT_DIR/fresh-claims.sh" "$SCRIPT_DIR/inflight-files.sh" "$SCRIPT_DIR/inflight-owners.sh" \
     "$SCRIPT_DIR/github-repo.sh" "$SCRIPT_DIR/github-read.sh" "$SCRIPT_DIR/launch-parallel.sh" "$SCRIPT_DIR/open-tasks.sh" \
-    "$SCRIPT_DIR/tree-read.sh" "$host/dev/improve/"
+    "$SCRIPT_DIR/tree-read.sh" "$SCRIPT_DIR/git-remote.sh" "$host/dev/improve/"
   test_commit "$host" base
   git -C "$host" remote add origin https://github.com/chnlich/charlie-bot
   git -C "$host" push -q "$root/origin.git" main

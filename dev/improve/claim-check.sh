@@ -42,6 +42,7 @@
 # The round's repository and the pull request reads, which claim_merged_pull uses. Both files only define.
 source "$(dirname -- "${BASH_SOURCE[0]}")/github-repo.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/github-read.sh"
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 
 # one_line <text>: print the text on one line, so a git error names its cause within one refusal line.
 one_line() {
@@ -53,7 +54,7 @@ one_line() {
 # writes only refs/improve/claims/, so no other reader's ref moves.
 claim_tip() {
   local branch=$1 error tip
-  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head origin \
+  if ! error=$(git_read fetch --quiet --no-tags --no-write-fetch-head origin \
     "+refs/heads/$branch:refs/improve/claims/$branch" 2>&1); then
     printf 'cannot read the claimant ref %s from origin: %s\n' "$branch" "$(one_line "$error")"
     return 1
@@ -117,7 +118,7 @@ claim_local_tip() {
     printf 'the objects of claimant commit %s did not arrive: no pack %s\n' "$tip" "$pack"
     return 1
   fi
-  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head --prune origin \
+  if ! error=$(git_read fetch --quiet --no-tags --no-write-fetch-head --prune origin \
     '+refs/heads/*:refs/improve/origin-heads/*' 2>&1); then
     printf 'cannot read the heads of origin for claimant commit %s: %s\n' "$tip" "$(one_line "$error")"
     return 1

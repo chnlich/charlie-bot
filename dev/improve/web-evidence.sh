@@ -3,7 +3,9 @@
 # screenshot check. pr-create runs it before the review, and pr-merge runs the layout check at the merge.
 # landing.md (Web page evidence) states the layout; this file enforces it.
 #
-# This file defines functions only. A caller sources it.
+# This file defines functions and constants. A caller sources it.
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 
 # The first line of a pre-review record, which pr-create writes for its screenshot check before any review has run.
 # pr-merge refuses a review record that holds this line (web_evidence_refuse_pre_review). A review's event stream never
@@ -158,7 +160,7 @@ web_evidence_merge_read() {
 # caller deletes the ref when it exits. A failed fetch prints its cause and returns 2.
 web_evidence_fetch_main() {
   local ref=$1 error
-  if ! error=$(git fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$ref" 2>&1); then
+  if ! error=$(git_read fetch --quiet --no-tags --no-write-fetch-head origin "+refs/heads/main:$ref" 2>&1); then
     printf 'cannot fetch origin/main for the screenshot check: %s\n' "${error//$'\n'/ }" >&2
     return 2
   fi

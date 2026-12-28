@@ -5,8 +5,10 @@
 # bin lacks, and it never removes or replaces a part that exists. remote-runner.sh sources this file from the launch
 # directory and calls install_commit_bin from ensure_cli, under the runner's build lock.
 #
-# Sourced, not run: this file defines KIT_FILES and functions and runs nothing. It relies on the runner's fail() and
+# Sourced, not run: this file sources git-remote.sh from beside it, defines KIT_FILES and functions and runs nothing. It relies on the runner's fail() and
 # RUNNER_ROOT.
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 
 readonly KIT_FILES=(
   scripts/home-paths.sh
@@ -27,7 +29,7 @@ install_commit_bin() {
     return 0
   fi
   ensure_runner_checkout "$origin"
-  git -C "$checkout" fetch --quiet "$origin" "$commit" \
+  git_read -C "$checkout" fetch --quiet "$origin" "$commit" \
     || fail 1 "cannot fetch commit $commit from the launcher's origin into $checkout"
   [[ -f $commit_bin/gh ]] || install_commit_file "$commit" dev/improve/gh-shim.sh "$commit_bin/gh" 755
   [[ -f $commit_bin/check-skills-host-leak.sh ]] \
@@ -50,7 +52,7 @@ install_commit_bin() {
 # the commit objects that the install reads.
 ensure_runner_checkout() {  # <origin>
   if [[ ! -d $RUNNER_ROOT/charlie-bot/.git ]]; then
-    git -C "$RUNNER_ROOT" clone --quiet -- "$1" "$RUNNER_ROOT/charlie-bot" \
+    git_read -C "$RUNNER_ROOT" clone --quiet -- "$1" "$RUNNER_ROOT/charlie-bot" \
       || fail 1 "cannot clone the runner's checkout: $RUNNER_ROOT/charlie-bot"
   fi
 }

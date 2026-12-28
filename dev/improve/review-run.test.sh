@@ -164,6 +164,10 @@ count=0
 [[ -f $GIT_COUNT_FILE ]] && count=$(<"$GIT_COUNT_FILE")
 count=$((count + 1))
 printf '%s\n' "$count" >"$GIT_COUNT_FILE"
+if [[ -n ${FAKE_REMOTE_ERROR:-} ]]; then
+  printf '%s\n' "$FAKE_REMOTE_ERROR" >&2
+  exit 128
+fi
 branch=
 pull=
 for pattern in "${args[@]:2}"; do
@@ -559,6 +563,18 @@ start_review
 wait_review 1
 rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
 grep -q 'no rollout was found' "$case_dir/wait.err" || die "wait.err lacks missing rollout cause: $(<"$case_dir/wait.err")"
+
+for attempts in 1 3; do
+  case_name="a failed head read stops after $attempts attempts"
+  new_case "heads-error-$attempts" verdict
+  error='Permission denied (publickey).'
+  if (( attempts == 3 )); then error='ssh: connect to host github.com port 22: Connection timed out'; fi
+  status=0
+  FAKE_REMOTE_ERROR=$error "$SCRIPT_DIR/review-run.sh" start "$scratch" 7 "$evidence" \
+    >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
+  [[ $status == 1 && $(<"$case_dir/git.count") == "$attempts" ]] || die "unexpected status or attempt count"
+  grep -qF "$error" "$case_dir/start.err" || die 'missing git error'
+done
 
 case_name='the three head readings agree at once, with no re-read'
 new_case heads-agree verdict

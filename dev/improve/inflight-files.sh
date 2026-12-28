@@ -72,6 +72,7 @@ set -euo pipefail
 # the launch payload).
 source "$(dirname "${BASH_SOURCE[0]}")/github-repo.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/github-read.sh"
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 # The task owners of each worktree: the lookup that resolves a candidate worktree to its owning task, and the runner's
 # clone scan calls it through this file.
 source "$(dirname "${BASH_SOURCE[0]}")/inflight-owners.sh"
@@ -218,7 +219,7 @@ read_round_origin() {
       named+=("$branch")
     fi
   done
-  if ! listing=$(git -C "$repo" ls-remote --heads "$origin"); then
+  if ! listing=$(git_read -C "$repo" ls-remote --heads "$origin"); then
     printf 'cannot read the branch heads of origin %s for %s\n' "$origin" "$repo" >&2
     exit 1
   fi
@@ -230,7 +231,7 @@ read_round_origin() {
       refspecs+=("+refs/heads/$branch:$prefix/heads/$branch")
     fi
   done
-  if ! git -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$origin" "${refspecs[@]}"; then
+  if ! git_read -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$origin" "${refspecs[@]}"; then
     printf 'cannot fetch origin/main and the named branch heads of %s into %s\n' "$origin" "$repo" >&2
     exit 1
   fi
@@ -292,7 +293,7 @@ branch_local_only() {
     fetch_from=$round_origin_repo
     fetch_ref=$round_origin_prefix/heads/$branch
   else
-    if ! listing=$(git -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
+    if ! listing=$(git_read -C "$root" ls-remote --heads origin "refs/heads/$branch"); then
       printf 'cannot read branch %s on origin from %s\n' "$branch" "$root" >&2
       exit 1
     fi
@@ -314,7 +315,7 @@ branch_local_only() {
     return
   fi
   remote_ref="refs/improve/inflight-origin/$BASHPID/$branch"
-  if ! git -C "$root" fetch --quiet --no-tags --no-write-fetch-head "$fetch_from" \
+  if ! git_read -C "$root" fetch --quiet --no-tags --no-write-fetch-head "$fetch_from" \
     "+$fetch_ref:$remote_ref"; then
     printf 'cannot fetch branch %s from %s in %s\n' "$branch" "$fetch_from" "$root" >&2
     exit 1
@@ -851,7 +852,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   # The fetch names the URL instead of the remote, because a named remote's fetch
   # also updates the remote's tracking ref, and that update is the shared write
   # this fetch must not make.
-  if ! git -C "$main_root" fetch --quiet --no-tags --no-write-fetch-head "$origin_url" \
+  if ! git_read -C "$main_root" fetch --quiet --no-tags --no-write-fetch-head "$origin_url" \
     +refs/heads/main:"$main_ref"; then
     printf 'cannot fetch origin/main in %s\n' "$main_root" >&2
     exit 1

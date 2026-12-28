@@ -96,9 +96,7 @@ The bench's lock files are the ones `lock.sh` names, under the account's home fr
 chooses another. A trial replaces `HOME` for the bench it runs, so a lock named from `$HOME` would be a
 private file that no other holder shares. The bench checks the served home against the mock home (`mock-home check`)
 after the trial starts and before its first take of the lock, so a mismatch fails at once and not after a lock wait.
-The remote-wake bench takes the same
-lock for its container's whole run, because each start and stop of that container adds or removes a veth interface,
-which Chrome reports as a network change and drops the page in transfer. Each improve trial side that keeps the lock
+Each improve trial side that keeps the lock
 (`dev/improve/trial-side.sh`: every improve-perf side and each improve-ux side that reports a timing) takes it from its
 trial's start to its stop, waiting at most 15 minutes; when the wait runs out, the side runs nothing and exits 75. A
 serve side's server binary needs `<binary>.source-commit` beside it, a single line holding the full sha of the commit
@@ -208,7 +206,7 @@ Each scenario's median and 90th percentile go in the table, with the raw median 
 
 Runs that measure side by side share the host: overlapping trials put a mode of about 3 s into the switch and send
 timings, while byte counts stay the same. Bench runs on a host never overlap: every side holds the host's
-one bench lock, which the remote-wake bench also holds while its container runs and each improve trial side holds too. Every repetition also records its start, its end and the other serve trials on the host
+one bench lock, which each improve trial side holds too. Every repetition also records its start, its end and the other serve trials on the host
 during it (`trials.mjs`, a sample every 30 s), and the summary prints them.
 
 The background rows (`background-rows.mjs`) split scenario 1's bytes around the install. An install transfer is a

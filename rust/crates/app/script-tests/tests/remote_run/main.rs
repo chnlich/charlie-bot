@@ -6023,20 +6023,6 @@ fn a_poor_network_bench_run_that_names_no_build_host_is_refused_before_any_remot
   assert_eq!(run.code, 0, "a command that is not a bench needs no pin: {}", run.describe());
 }
 
-#[test]
-#[ignore = "integration"]
-fn a_remote_wake_bench_run_needs_a_named_build_host() {
-  let sandbox = Sandbox::new();
-  sandbox.stub("ssh", FAKE_SSH);
-  sandbox.stub("rsync", FAKE_RSYNC);
-  install_cli(&sandbox);
-  let project = committed_project(&sandbox, &[("dev/remote-wake/run.sh", "exit 0\n")]);
-  let command = ["bash", "dev/remote-wake/run.sh", "--before", "a"];
-  assert_unnamed_host_is_refused(&sandbox, &project, &command);
-  let run = run_runner(&bench_run_env(&sandbox), &project, &command);
-  assert_eq!(run.code, 0, "{}", run.describe());
-}
-
 /// A bench run that host3 refuses for disk after cleaning: it exits 87 with the bench reason and the stop text, prints no
 /// rerun line, and makes no call to host0. The `cargo` word in the command makes the runner check room for it.
 #[test]

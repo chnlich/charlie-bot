@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The host's bench lock orders each bench step against the improve sides: a poor-network step, the remote-wake bench's
-# container run and each improve trial side that holds the lock hold this one file while they measure. The run lock
-# below excludes another poor-network run. No other file but the cleaner below names either file or calls flock on it.
+# The host's bench lock orders each bench step against the improve sides: a poor-network step and each improve trial side
+# that holds the lock hold this one file while they measure. The run lock below excludes another poor-network run. No
+# other file but the cleaner below names either file or calls flock on it.
 #
-# The holders of the bench lock are the poor-network bench (bench.mjs, which takes the lock for one step at a time), the
-# remote-wake bench's container run (dev/remote-wake/lock.sh) and each improve trial side that holds the lock
-# (dev/improve/trial-side.sh). The build host's cleaner (dev/remote-run/remote-exec.room.pl) takes it too, for each
-# build directory or tree it removes; it is synced without this file, so it names the lock file a second time.
+# The holders of the bench lock are the poor-network bench (bench.mjs, which takes the lock for one step at a time) and
+# each improve trial side that holds the lock (dev/improve/trial-side.sh). The build host's cleaner
+# (dev/remote-run/remote-exec.room.pl) takes it too, for each build directory or tree it removes; it is synced without
+# this file, so it names the lock file a second time.
 #
 # A holder that owns its descriptor (bench.mjs) takes the lock with bench_lock_fd_take and releases it with
 # bench_lock_fd_release. It finds the waiters with bench_lock_waiter_pids and the holder with bench_lock_hold_pid. A
@@ -76,14 +76,6 @@ bench_run_lock_run() {
   done
   trap - TERM INT HUP
   return "$status"
-}
-
-# bench_lock_hold <wait seconds>: hold the bench lock on this shell's file descriptor 9 until the shell exits, so every
-# process the shell starts lives under it. Returns flock's status: BENCH_LOCK_TIMEOUT_EXIT when the wait runs out.
-bench_lock_hold() {
-  mkdir -p "$(dirname "$BENCH_LOCK_FILE")" || return $?
-  exec 9>"$BENCH_LOCK_FILE"
-  bench_lock_fd_take 9 "$1"
 }
 
 # bench_lock_path: print the lock file's path, creating its directory. A holder that opens the file itself (bench.mjs)

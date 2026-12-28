@@ -217,10 +217,6 @@ paths = ["dev/opening-coldread/**"]
 rust = "binary_id(charliebot-script-tests::opening_coldread)"
 
 [[entry]]
-paths = ["dev/week-review/**"]
-rust = "binary_id(charliebot-script-tests::week_review)"
-
-[[entry]]
 paths = ["dev/stress-tests.sh"]
 rust = "binary_id(charliebot-script-tests::setup_scripts)"
 

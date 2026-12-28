@@ -5419,9 +5419,9 @@ fn test_trial_oomd_preflight_passes_on_one_and_refuses_any_other_value() {
 }
 
 /// A serve trial whose server ignores SIGTERM. The trial waits its bounded time, sends SIGKILL and fails the side,
-/// naming the server's pid. The trial runs under a lock held on fd 9 the way dev/poor-network/lock.sh's bench_lock_hold
-/// holds it, so every process the trial starts inherits the lock: a process that survives the trial keeps it held. The
-/// next side of the round then serves on the same port, which the killed server has left free.
+/// naming the server's pid. The trial runs under a lock held on fd 9, so every process the trial starts inherits the
+/// lock: a process that survives the trial keeps it held. The next side of the round then serves on the same port, which
+/// the killed server has left free.
 #[test]
 #[ignore = "integration"]
 fn test_trial_serve_names_a_server_that_ignores_sigterm_and_releases_the_bench_lock() {

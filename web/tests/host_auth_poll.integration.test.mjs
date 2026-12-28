@@ -133,7 +133,8 @@ function loginRow(id, fields) {
     name: id,
     alias: null,
     hostname: null,
-    label: id,
+    label_name: id,
+    label_note: '',
     state: 'ok',
     state_label: 'Renewed',
     detail: '',
@@ -163,11 +164,12 @@ function loginRow(id, fields) {
   };
 }
 
-// The text fields below are as long as the longest the live rows show, so the captures fill each view with the most
-// content a row can carry. Each string's length is the live maximum: the label 219, the detail and the output 300,
-// the input prompt 92, the last attempt 61, and the next line 61 characters.
+// The text fields below are as long as the longest the live rows show, so the captures fill each view with
+// the most content a row can carry. Each string's length is the live maximum: the label (name and note) 219,
+// the detail and the output 300, the input prompt 92, the last attempt 61, and the next line 61 characters.
 const ACTIVE_LOGIN = loginRow('gh', {
-  label: 'GitHub SSH certificate for the build pipeline, issued by the internal certificate authority and ' +
+  label_name: 'GitHub SSH certificate for the build pipeline',
+  label_note: 'issued by the internal certificate authority and ' +
     'renewed each morning before the working day begins so every job can clone the private ' +
     'repositories GitHub SSH certificate..',
   state: 'needs_user',
@@ -196,7 +198,7 @@ const ACTIVE_LOGIN = loginRow('gh', {
 const IDLE_LOGIN_NAME = 'gpu-cluster-sso-renewal-login-001';
 const IDLE_LOGIN = loginRow('aws', {
   name: IDLE_LOGIN_NAME,
-  label: 'AWS CLI SSO',
+  label_name: 'AWS CLI SSO',
   position: 1,
   checked_text: 'Checked Nov 21, 2026 9:00 AM',
   approved_text: 'Nov 21, 2026 10:00\n0 min ago, live',
@@ -209,7 +211,7 @@ const HOST_ROW = loginRow(HOST_ID, {
   kind: 'host',
   name: 'gpu-login-node-03',
   alias: 'gpu-login-node-03',
-  label: 'gpu-login-node-03',
+  label_name: 'gpu-login-node-03',
   start_url: null,
 });
 const HOST_GONE = {status: 404, detail: 'host alias "gpu-login-node-03" is not in the ssh config'};
@@ -223,8 +225,8 @@ const LINK_TARGET = 'idle&11';
 const LINK_ROWS = [
   ACTIVE_LOGIN,
   ...Array.from({length: 10}, (_, index) =>
-    loginRow(`idle-${index + 1}`, {label: `Idle login ${index + 1}`, position: index + 1})),
-  loginRow(LINK_TARGET, {label: 'Idle login 11', position: 11}),
+    loginRow(`idle-${index + 1}`, {label_name: `Idle login ${index + 1}`, position: index + 1})),
+  loginRow(LINK_TARGET, {label_name: 'Idle login 11', position: 11}),
 ];
 
 const SUDO_PENDING = {

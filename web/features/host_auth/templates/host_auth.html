@@ -103,6 +103,8 @@
   .next { order:1 } .busy { order:2 } .live { order:3; min-width:0 } form.input { order:4; flex:1 0 100% }
   [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } .debug { order:7 } .last { order:8 }
   .live .k { display:none }
+  /* The rest of a label follows the controls, so a long one delays no button. */
+  .label-note { flex:1 0 100%; order:9; font-size:12px; line-height:1.4; color:var(--mut); overflow-wrap:anywhere }
   .last pre { margin:2px 0 0 }
   /* Rows that need attention: a coloured edge, the request in bold, one large action. */
   tbody tr:is([data-state="needs_user"],[data-state="broken"]) {
@@ -257,7 +259,7 @@
       <tr{% if row.kind == "login" %} id="login:{{ row.name }}"{% endif %}{% if row.kind == "host" %} id="host:{{ row.name }}"{% endif %} data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"
         data-expires="{% if row.expires_unix %}{{ row.expires_unix }}{% endif %}" data-position="{{ row.position }}" data-busy="{{ row.busy }}">
         <td data-l="Row">
-          <span class="alias">{{ row.label }}</span>
+          <span class="alias">{{ row.label_name }}</span>
           {% if row.kind == "login" %}<span class="fqdn">{{ row.name }}</span>{% endif %}
           {% if row.hostname %}<span class="fqdn">{{ row.hostname }}</span>{% endif %}
           {% if row.kind == "login" and row.alias %}<span class="fqdn">via {{ row.alias }}</span>{% endif %}
@@ -274,6 +276,7 @@
           <div class="when{% if row.expiry_soon %} amber{% endif %}" data-f="expires_text" data-amber="expiry_soon">{{ row.expires_text }}</div>
         </td>
         <td data-l="Next step">
+          {% if row.label_note %}<div class="label-note">{{ row.label_note }}</div>{% endif %}
           <div class="busy" data-f="busy_text">{{ row.busy_text }}</div>
           <div class="next" data-f="next">{{ row.next }}</div>
           <div class="live" data-show="live"{% if not row.live %} hidden{% endif %}>

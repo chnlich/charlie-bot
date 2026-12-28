@@ -52,10 +52,6 @@
 set -euo pipefail
 
 readonly STDERR_PREFIX='improve review:'
-# The review's git transport ends a stalled fetch. ssh gets the connect timeout and keepalive that the kit's ssh calls
-# already use (remote-launch.sh's ConnectTimeout, and the agent ssh guard's ServerAliveInterval and
-# ServerAliveCountMax), and an https transfer that moves under 1000 bytes a second for 60 seconds ends.
-readonly REVIEW_GIT_SSH='ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3'
 # A stop waits this many 0.1 s polls for the child's group to end before it sends KILL to the group.
 readonly STOP_POLLS=50
 
@@ -78,6 +74,7 @@ self=$script_dir/${BASH_SOURCE[0]##*/}
 # round_repository reads the round's repository. github-repo.sh only defines functions.
 source "$script_dir/github-repo.sh"
 source "$script_dir/github-read.sh"
+source "$script_dir/git-remote.sh"
 # review-record.sh defines review_order, record_job_exit, record_job_end and
 # utc_now, which write review records.
 source "$script_dir/review-record.sh"
@@ -162,7 +159,7 @@ run_review() {
   printf '%s\n' "$$" >"$scratch/review.pid"
   cd -- "$scratch"
   oom_before=$(oom_kills)
-  export GIT_SSH_COMMAND=$REVIEW_GIT_SSH GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+  git_limits_export
   # Monitor mode gives the child a process group of its own, so a stop reaches every process the review started.
   set -m
   charliebot backend run --launch "$IMPROVE_LAUNCH_DIR/review" --task-file "$scratch/task.md" \
@@ -258,8 +255,8 @@ head_readings() {
   refspecs+=("refs/pull/$pr/head")
   remaining=$(( deadline - SECONDS ))
   (( remaining > 0 )) || return 1
-  if listing=$(GIT_TERMINAL_PROMPT=0 timeout -k 2 "$remaining" git -C "$CHARLIEBOT_REPO_ROOT" \
-      ls-remote origin "${refspecs[@]}" 2>/dev/null); then
+  if listing=$(GIT_TERMINAL_PROMPT=0 git_read_until "$deadline" -C "$CHARLIEBOT_REPO_ROOT" \
+      ls-remote origin "${refspecs[@]}" 2>&1); then
     while IFS=$'\t' read -r sha ref; do
       [[ $sha =~ ^[0-9a-f]{40}$ ]] || continue
       case $ref in
@@ -267,6 +264,8 @@ head_readings() {
         "refs/pull/$pr/head") head_pull=$sha ;;
       esac
     done <<<"$listing"
+  else
+    fail "cannot read the head of PR $pr; no review started; last git error: ${listing:-agreement deadline reached}"
   fi
   [[ -n $head_pr && -n $head_branch && -n $head_pull \
     && $head_pr == "$head_branch" && $head_pr == "$head_pull" ]]

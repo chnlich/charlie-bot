@@ -42,6 +42,7 @@ source "$script_dir/outside-round.sh"
 source "$script_dir/kit-skills.sh"
 source "$script_dir/github-repo.sh"
 source "$script_dir/github-read.sh"
+source "$script_dir/git-remote.sh"
 source "$script_dir/fresh-claims.sh"
 
 usage() {
@@ -119,6 +120,7 @@ parse_github_origin "$origin" \
   || refuse "the clone's origin names no GitHub repository, so the queue's push has no SSH URL"
 push_identity "$gh_hostname"
 set_push_url "$gh_hostname" "$gh_repository_path"
+git_limits_export
 
 # The claim check reads the pull request's head from this clone, and a clone without that head refuses the merge as a
 # missing object. GitHub keeps the head at refs/pull/<number>/head; gh gives the number for a number or a URL. The head
@@ -126,7 +128,7 @@ set_push_url "$gh_hostname" "$gh_repository_path"
 repository=$(round_repository pr-merge "$evidence_dir") || exit 2
 pr_number=$(pull_read "$pr" "$repository" .number) \
   || refuse "cannot read the number of PR $pr from GitHub"
-fetch_error=$(git fetch --quiet --no-tags --no-write-fetch-head origin \
+fetch_error=$(git_read fetch --quiet --no-tags --no-write-fetch-head origin \
   "+refs/pull/$pr_number/head:refs/improve/pr-heads/$pr_number" 2>&1) \
   || refuse "cannot fetch the head of PR $pr_number from origin into $PWD: $(tr '\n' ' ' <<<"$fetch_error")"
 

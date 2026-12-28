@@ -54,6 +54,8 @@
 #
 # Sourced, not run: this file defines functions and constants and runs nothing.
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
+
 # The round's home and runner root come from the side environment's one owner, which the round runner sources too.
 readonly OUTSIDE_ROUND_KIT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$OUTSIDE_ROUND_KIT_DIR/side-env.sh" \
@@ -184,16 +186,16 @@ outside_round_side_tree() {
     || outside_round_fail "cannot make the outside-round trees directory under $OUTSIDE_ROUND_ROOT"
   if [[ ! -d $mirror ]]; then
     free_floor_check "$TARGET_FREE_FLOOR_MIB" "$OUTSIDE_ROUND_ROOT" "the bare mirror clone"
-    git clone --quiet --bare -- "$origin" "$mirror" \
+    git_read clone --quiet --bare -- "$origin" "$mirror" \
       || outside_round_fail "cannot clone the origin $origin into $mirror; check the origin and the network"
   fi
   if ! git -C "$mirror" cat-file -e "${commit}^{commit}" 2>/dev/null; then
-    git -C "$mirror" fetch --quiet -- "$origin" "$commit" \
+    git_read -C "$mirror" fetch --quiet -- "$origin" "$commit" \
       || refuse "the origin $origin does not hold the tree commit $commit"
   fi
   # scripts/release/trial.sh reads the commit's merge base with origin/main, so the mirror keeps that ref even though it
   # is bare: the launcher's clone names it the same way.
-  git -C "$mirror" fetch --quiet -- "$origin" "+refs/heads/main:refs/remotes/origin/main" \
+  git_read -C "$mirror" fetch --quiet -- "$origin" "+refs/heads/main:refs/remotes/origin/main" \
     || outside_round_fail "cannot fetch origin/main from $origin into $mirror, which the serve trial reads the merge" \
       "base with"
   if [[ ! -d $tree ]]; then

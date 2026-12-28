@@ -131,6 +131,9 @@ source "$repo_root/dev/improve/round-merge.sh"
 source "$repo_root/dev/improve/merge-turn.sh"
 source "$repo_root/dev/improve/main-movement.sh"
 source "$repo_root/dev/improve/pr-open.sh"
+source "$repo_root/dev/improve/git-remote.sh"
+# The push and the landing queue's push take the transport limits, with no retry.
+git_limits_export
 
 tmp_dir=$(mktemp -d)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, deletes the

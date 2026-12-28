@@ -1071,6 +1071,7 @@ impl World {
       "tree-read.sh",
       "github-repo.sh",
       "github-read.sh",
+      "git-remote.sh",
       "clone-check.sh",
       "profile-home.sh",
       "codex-skill-roots.sh",
@@ -1890,6 +1891,7 @@ impl World {
       &self.repo.join("dev/improve/github-read.sh"),
       &launch.join("github-read.sh"),
     );
+    harness::copy_file(&self.repo.join("dev/improve/git-remote.sh"), &launch.join("git-remote.sh"));
     harness::copy_file(
       &self.repo.join("dev/improve/launch-parallel.sh"),
       &launch.join("launch-parallel.sh"),

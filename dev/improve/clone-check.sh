@@ -18,6 +18,8 @@
 #
 # check_clone requires the pre-push hook in the clone's tree, because the round's pushes run it.
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
+
 # Exit 4 unless the clone is this protocol's clone: present, with core.hooksPath at dev/git-hooks or unset, and with an
 # origin whose repository is charlie-bot.
 check_clone_identity() {
@@ -111,7 +113,7 @@ sync_clone() {
     fail 5 "the previous round still runs, so the direction clone keeps its checkout: $clone"
   fi
   clear_stale_index_lock
-  git -C "$clone" fetch --quiet --no-tags origin main \
+  git_read -C "$clone" fetch --quiet --no-tags origin main \
     || fail 1 "cannot fetch origin/main into the direction clone: $clone"
   stash_uncommitted_work
   git -C "$clone" -c advice.detachedHead=false checkout --quiet --detach origin/main \

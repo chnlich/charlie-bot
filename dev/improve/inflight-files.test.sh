@@ -152,10 +152,10 @@ new_case() {
   cp -- "$KIT_DIR/inflight-files.sh" "$KIT_DIR/inflight-owners.sh" "$KIT_DIR/github-repo.sh" \
     "$KIT_DIR/github-read.sh" \
     "$KIT_DIR/launch-parallel.sh" "$KIT_DIR/open-tasks.sh" \
-    "$KIT_DIR/tree-read.sh" "$seed/dev/improve/"
+    "$KIT_DIR/tree-read.sh" "$KIT_DIR/git-remote.sh" "$seed/dev/improve/"
   commit_at "$seed" 2026-12-09T12:00:00Z "seed main" dev/improve/inflight-files.sh dev/improve/inflight-owners.sh \
     dev/improve/github-repo.sh dev/improve/github-read.sh dev/improve/launch-parallel.sh dev/improve/open-tasks.sh \
-    dev/improve/tree-read.sh
+    dev/improve/tree-read.sh dev/improve/git-remote.sh
   git clone -q --bare "$seed" "$origin"
   git clone -q "$origin" "$CASE_REPO"
   git -C "$CASE_REPO" remote set-url origin "$GITHUB_URL"
@@ -955,5 +955,39 @@ direct_state=$(bash -c '
   worktree_process_state /tmp/wt
 ' _ "$KIT_DIR/inflight-files.sh") || fail "worktree_process_state exited $?"
 [[ $direct_state == $'yes\nyes\nno\nno' ]] || fail "worktree_process_state answers: $direct_state"
+
+# The reads of an ssh origin. The ssh stand-in answers as $SSH_MODE says: `timeout-once` times out on its first call and
+# then serves the bare origin, `timeout` always times out, and `refused` refuses the login. It logs one line per call.
+mkdir -p -- "$TMP_ROOT/ssh-bin"
+cat >"$TMP_ROOT/ssh-bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+printf 'call\n' >>"$SSH_STATE/calls"
+if [[ $SSH_MODE == refused ]]; then
+  printf 'git@github.com: Permission denied (publickey).\n' >&2
+  exit 255
+fi
+if [[ $SSH_MODE == timeout || $(wc -l <"$SSH_STATE/calls") == 1 ]]; then
+  printf 'ssh: connect to host github.com port 22: Connection timed out\n' >&2
+  exit 255
+fi
+exec git upload-pack "$SSH_ORIGIN"
+EOF
+chmod +x "$TMP_ROOT/ssh-bin/ssh"
+
+# ssh_case <mode>: run the list of a fixture whose origin is reached through the ssh stand-in.
+ssh_case() {
+  new_case "ssh-$1"
+  git -C "$CASE_REPO" remote set-url origin git@github.com:chnlich/charlie-bot.git
+  SSH_MODE=$1 SSH_STATE=$CASE_DIR SSH_ORIGIN=$CASE_DIR/origin.git PATH="$TMP_ROOT/ssh-bin:$PATH" run_list_standalone
+  SSH_CALLS=$(wc -l <"$CASE_DIR/calls")
+}
+
+ssh_case timeout-once
+[[ $RUN_STATUS == 0 ]] || fail "the list exited $RUN_STATUS"
+ssh_case timeout
+[[ $RUN_STATUS != 0 && $SSH_CALLS == 3 ]] || fail "exit $RUN_STATUS after $SSH_CALLS ssh calls"
+expect_notice 'last git error: ssh: connect to host github.com port 22: Connection timed out'
+ssh_case refused
+[[ $RUN_STATUS != 0 && $SSH_CALLS == 1 ]] || fail "exit $RUN_STATUS after $SSH_CALLS ssh calls"
 
 printf 'inflight-files tests passed\n'

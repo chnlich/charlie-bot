@@ -767,6 +767,9 @@ cp -- "$SCRIPT_DIR/launch-parallel.sh" "$payload/launch-parallel.sh"
 cp -- "$SCRIPT_DIR/launch-steps.sh" "$payload/launch-steps.sh"
 cp -- "$SCRIPT_DIR/open-tasks.sh" "$payload/open-tasks.sh"
 cp -- "$SCRIPT_DIR/tree-read.sh" "$payload/tree-read.sh"
+# The in-flight rule, the commit bin and the clone check source the git transport limits and read retry from this copy.
+cp -- "$SCRIPT_DIR/git-remote.sh" "$payload/git-remote.sh" \
+  || fail 1 'cannot copy the git transport module into the launch directory'
 # The runner sources the clone's sync and check from this copy.
 cp -- "$SCRIPT_DIR/clone-check.sh" "$payload/clone-check.sh"
 # The runner reads the round's repository through this copy, and the in-flight rule sources the origin parser from it.

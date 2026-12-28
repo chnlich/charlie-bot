@@ -585,7 +585,7 @@ ensure_cli() {
   mkdir -p -- "$bin_dir" "$RUNNER_ROOT/cargo-home" "$RUNNER_ROOT/tmp"
   if [[ ! -x $cli || ! -x $sandbox || ! -x $mock_home ]]; then
     ensure_runner_checkout "$(cat -- "$LAUNCH_DIR/origin")"
-    git -C "$checkout" fetch --quiet origin "$commit" || fail 1 "cannot fetch commit $commit into $checkout"
+    git_read -C "$checkout" fetch --quiet origin "$commit" || fail 1 "cannot fetch commit $commit into $checkout"
     git -C "$checkout" -c advice.detachedHead=false checkout --quiet --detach "$commit" \
       || fail 1 "cannot check out commit $commit in $checkout"
     ( cd "$checkout/rust" &&

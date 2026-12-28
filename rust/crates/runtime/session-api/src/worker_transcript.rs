@@ -701,6 +701,7 @@ mod tests {
       visible: true,
     };
     let backends = BackendsConfig {
+      entries: Default::default(),
       routing: None,
       options: vec![option("member-a", "CC · Member A"), option("single-a", "CC · Single A")],
       pools: vec![PoolConfig {

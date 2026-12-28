@@ -104,6 +104,7 @@ impl Fixture {
         scratch_dir: "/synthetic/scripts".to_string(),
       },
       backends: BackendsConfig {
+        entries: Default::default(),
         routing: None,
         options: Vec::new(),
         pools: Vec::new(),

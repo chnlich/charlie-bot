@@ -626,6 +626,7 @@ pub fn config(home: &Path) -> CharlieBotConfig {
       scratch_dir: "/synthetic/scripts".to_string(),
     },
     backends: BackendsConfig {
+      entries: Default::default(),
       pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
         BACKEND_ID.to_string(),
       ])

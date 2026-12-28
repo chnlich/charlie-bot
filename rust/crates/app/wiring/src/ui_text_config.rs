@@ -15,11 +15,22 @@ pub(crate) fn register_claude_code(
 /// The labels of the backend options and pools, then the labels each feature owns: the browser logins and the
 /// Claude accounts. Each feature's rule lives beside its section.
 fn check_ui_labels(cfg: &CharlieBotConfig) -> Result<(), String> {
-  for option in &cfg.backends.options {
+  // An expanded option's label joins its entry's label, checked on the entry's pool, and a login label, checked with
+  // the Claude accounts.
+  let options = cfg
+    .backends
+    .options
+    .iter()
+    .filter(|option| !cfg.backends.entries.is_expanded_option(&option.id));
+  for option in options {
     check_label(&format!("backends.options[{}].label", option.id), &option.label)?;
   }
   for pool in &cfg.backends.pools {
-    check_label(&format!("backends.pools[{}].label", pool.id), &pool.label)?;
+    let path = match cfg.backends.entries.location(&pool.id) {
+      Some(entry) => format!("{entry}.label"),
+      None => format!("backends.pools[{}].label", pool.id),
+    };
+    check_label(&path, &pool.label)?;
   }
   charliebot_host_auth::check_labels(cfg)?;
   charliebot_backends::drivers::claude_code::account_labels::check_labels(cfg)

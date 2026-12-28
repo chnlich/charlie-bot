@@ -219,7 +219,7 @@ mod tests {
 
   fn with_option(accounts_yaml: &str) -> String {
     format!(
-      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n{accounts_yaml}"
+      "backends:\n  options:\n    - id: fable\n      label: Fable\n      type: cc-claude\n      model: claude-fable-5-1\n      billing: payg\n{accounts_yaml}"
     )
   }
 

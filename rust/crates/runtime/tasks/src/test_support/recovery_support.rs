@@ -570,7 +570,7 @@ fn config(
       worktree_dir: home.join("worktrees").display().to_string(),
       scratch_dir: home.join("scripts").display().to_string(),
     },
-    backends: BackendsConfig { routing: None, options, pools, calls },
+    backends: BackendsConfig { entries: Default::default(), routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
     remote_run: RemoteRunConfig::default(),

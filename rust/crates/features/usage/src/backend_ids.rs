@@ -15,17 +15,19 @@ use charliebot_services::usage::UsageSource;
 pub fn check_backend_ids(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), String> {
   let config_file = paths::display(&cfg.config_file());
   let mut problems = Vec::new();
-  let options = cfg.backends.options.iter().enumerate();
-  for (index, option) in options {
+  for option in &cfg.backends.options {
+    let entry = cfg
+      .backends
+      .entries
+      .location(&option.id)
+      .unwrap_or_else(|| format!("backends.options id '{}'", option.id));
     match registry.usage_source_for(&option.backend_type).map_err(|error| error.to_string())? {
       None => problems.push(format!(
-        "{config_file}: backends.options[{index}] id '{}' type '{}' attributes to no usage source",
-        option.id, option.backend_type
+        "{config_file}: {entry} type '{}' attributes to no usage source",
+        option.backend_type
       )),
       Some(source) if !accepts_id(source, &option.id) => problems.push(format!(
-        "{config_file}: backends.options[{index}] id '{}' type '{}' starts with none of the id prefixes {} \
-           registers {}",
-        option.id,
+        "{config_file}: {entry} type '{}' starts with none of the id prefixes {} registers {}",
         option.backend_type,
         source.name,
         tuple_repr(source.id_prefixes)
@@ -33,6 +35,8 @@ pub fn check_backend_ids(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Res
       Some(_) => {}
     }
   }
+  // The options of one expanded entry share its fault.
+  problems.dedup();
   if problems.is_empty() {
     return Ok(());
   }

@@ -125,8 +125,8 @@ message Pool {
   string id = 1 [(buf.validate.field).required = true];
   // The name the pickers show.
   string label = 2 [(buf.validate.field).required = true];
-  // How a call picks a member.
-  string rule = 3 [(buf.validate.field) = {required: true, string: {in: ["priority", "ordered", "rotate"]}}];
+  // How a call picks a member; a pool without it is a priority pool.
+  string rule = 3 [(buf.validate.field).string = {in: ["priority", "ordered", "rotate"]}];
   // The option ids, in order.
   repeated string members = 4 [(buf.validate.field) = {required: true, repeated: {min_items: 1}}];
   // The option ids used after every member.
@@ -136,7 +136,8 @@ message Pool {
 }
 
 message Option {
-  // The id that pools, calls and sessions name.
+  // The id that pools, calls and sessions name. On a cc-claude entry without account, on a host whose accounts.claude
+  // lists logins, it names a priority pool of one option per login, each with the id <id>-<login label>.
   string id = 1 [(buf.validate.field).required = true];
   // The name the pickers show.
   string label = 2 [(buf.validate.field).required = true];
@@ -150,7 +151,8 @@ message Option {
   string billing = 6 [(buf.validate.field).string = {in: ["subscription", "payg"]}];
   // Whether the web pickers list the entry.
   bool visible = 7;
-  // The accounts.claude or accounts.codex login label.
+  // The accounts.claude or accounts.codex login label. A cc-claude entry without it runs on every login of
+  // accounts.claude as one hidden option per login, with the id and the pool that `id` describes.
   string account = 8;
   // The Claude Code effort level.
   string effort = 9 [(buf.validate.field).string = {in: ["low", "medium", "high", "xhigh", "max"]}];

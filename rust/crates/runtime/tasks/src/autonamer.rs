@@ -417,6 +417,7 @@ mod tests {
         scratch_dir: "/synthetic/scripts".to_string(),
       },
       backends: BackendsConfig {
+        entries: Default::default(),
         routing,
         options,
         pools: crate::test_support::recovery_support::rotation_pools(

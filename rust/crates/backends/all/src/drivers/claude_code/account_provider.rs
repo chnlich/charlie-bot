@@ -27,8 +27,9 @@ use crate::drivers::claude_code::login_windows::{account_bucket, login_windows};
 use crate::drivers::claude_code::usage_quota::QuotaAccounts;
 use crate::drivers::claude_code::{login_dirs, options};
 
-/// The config check that pins each `cc-claude` option to one login. With `accounts.claude` listing logins, every
-/// option names one of them; with none listed, no option names one. The error names the option id and the label.
+/// The config check that an `account` of a `cc-claude` option names a login of `accounts.claude`; with none listed, no
+/// option names one. The error names the option id and the label. The loader has already given every option one login
+/// when logins are listed.
 pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   let logins = cfg.accounts.claude.iter().map(|account| account.label.as_str()).collect::<Vec<_>>();
   let claude_options =
@@ -36,13 +37,6 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
   for option in claude_options {
     let label = options::account(&option.type_fields)?;
     match (label, logins.is_empty()) {
-      (None, false) => {
-        return Err(format!(
-          "backends.options: backend {:?} names no account; a cc-claude option names one of accounts.claude: {}",
-          option.id,
-          logins.join(", ")
-        ));
-      }
       (Some(label), true) => {
         return Err(format!(
           "backends.options: backend {:?} names account {label:?}, but accounts.claude lists no login",
@@ -55,7 +49,7 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
           option.id
         ));
       }
-      (None, true) | (Some(_), false) => {}
+      (None, _) | (Some(_), false) => {}
     }
   }
   Ok(())
@@ -255,12 +249,14 @@ mod tests {
   }
 
   #[test]
-  fn a_cc_claude_option_without_an_account_fails_the_config_check_by_its_id() {
-    let options = "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1}\n";
-    let error =
-      load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap_err();
-    assert!(error.0.contains("\"fable\"") && error.0.contains("names no account"), "{error}");
-    assert!(error.0.contains("main"), "the message names the logins: {error}");
+  fn an_entry_without_an_account_passes_the_check_as_one_option_per_login() {
+    let options =
+      "    - {id: fable, label: Fable, type: cc-claude, model: claude-fable-5-1, billing: payg}\n";
+    let cfg =
+      load(options, "  claude:\n    - {label: main, config_dir: /synthetic/main}\n").unwrap();
+    let (provider, _) = provider();
+    let expanded = cfg.get_backend_option("fable-main").unwrap();
+    assert_eq!(provider.accounts_for_option(&cfg, expanded).unwrap()[0].label, "main");
   }
 
   #[test]

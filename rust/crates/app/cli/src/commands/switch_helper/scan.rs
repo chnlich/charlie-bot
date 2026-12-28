@@ -210,6 +210,10 @@ fn backend_types(home: &Path) -> Result<HashMap<String, String>, CliExit> {
       .ok_or_else(|| CliExit::error("a backend option has no type"))?;
     types.insert(id.to_string(), backend_type.to_string());
   }
+  for (id, entry_id) in config::expanded_ids_of_document(&document) {
+    let backend_type = types[&entry_id].clone();
+    types.insert(id, backend_type);
+  }
   Ok(types)
 }
 

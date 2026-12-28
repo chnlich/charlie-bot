@@ -144,12 +144,22 @@ test('both Ask aside buttons follow the current member of a mixed pool', async (
       syncAskAside();
       return ['ask-aside', 'ask-aside-selection'].map(id => document.getElementById(id).offsetWidth > 0);
     })()`);
-    assert.deepEqual(await buttons(null), [false, false]);
+    // The row button stays for a manager session; the label says it cannot be used.
+    const first = await buttons(null);
+    await saveProofScreenshot(page);
+    assert.deepEqual(first, [true, false]);
     await page.evaluate("getSelection().selectAllChildren(document.querySelector('.prose-msg'))");
     assert.deepEqual(await buttons('forkable'), [true, true]);
-    assert.deepEqual(await buttons('other'), [false, false]);
+    assert.deepEqual(await buttons('other'), [true, false]);
+    // A model that cannot fork leaves the button in place, disabled, with the reason as visible text.
+    const row = () => page.evaluate(`(({disabled, textContent}) => [disabled, textContent])(
+      document.getElementById('ask-aside'))`);
+    const [disabled, text] = await row();
+    assert.equal(disabled, true);
+    assert.match(text, /not on this model/);
     assert.deepEqual(await buttons('forkable'), [true, true]);
-    assert.deepEqual(await buttons(null), [false, false]);
+    assert.deepEqual(await row(), [false, 'Ask aside']);
+    assert.deepEqual(await buttons(null), [true, false]);
   });
 });
 

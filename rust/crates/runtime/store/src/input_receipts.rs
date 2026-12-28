@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 
 use crate::event_text::event_str;
 
+/// The JSON key of the moment a run took a user message.
+pub const PICKED_UP_AT: &str = "picked_up_at";
+
 /// The JSON key of a user message's receipt: the log index of the `input_delivered` row that a turn received the
 /// message at. Only a message that a turn has received carries it.
 pub const RECEIVED_INDEX: &str = "received_index";
@@ -88,6 +91,9 @@ pub(crate) fn receipt_frames<E: EventFields>(
   };
   let HeldInput { mut message, .. } = held.messages.remove(position);
   message[RECEIVED_INDEX] = json!(index);
+  if let Some(at) = event.field("timestamp") {
+    message[PICKED_UP_AT] = at.to_owned_value();
+  }
   vec![json!({"type": MESSAGE_UPDATE, "message": message})]
 }
 

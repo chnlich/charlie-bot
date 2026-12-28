@@ -659,6 +659,7 @@
         }
       });
       this.offsetsDirty = true;
+      this.markLateInputs();
       this.scheduleIdle();
       this.ensureOffsets();
 
@@ -709,6 +710,7 @@
         this.stats.derivations++;
       }
       this.offsetsDirty = true;
+      this.markLateInputs();
       // The reader's own send forces the follow and leaves the open's divider, ahead of the projections that would
       // put the list back there.
       if (forceScroll) this.releaseNewSinceScroll();
@@ -741,6 +743,34 @@
         }
       });
       this.offsetsDirty = true;
+      this.markLateInputs();
+    },
+    // ---- the pick-up mark -----------------------------------------------------
+    // A user message drawn below a row that was logged later than it (`drawn_late`) names on its time line when a run
+    // took it. The rows are read in drawing order, the older For-you rows first, so both views give one mark.
+    markLateInputs() {
+      let newest = -1;
+      const visit = (entry, seg) => {
+        const at = eventIndexOf(entry.msg);
+        if (at === null) return;
+        const late = newest > at;
+        newest = Math.max(newest, at);
+        if (entry.msg.role !== 'user' || late === Boolean(entry.msg.drawn_late)) return;
+        entry.msg.drawn_late = late;
+        if (!entry.msg.picked_up_at || !entry.ready) return;
+        this.renderAtom(entry, true);
+        if (seg) seg.cachedSig = null;
+      };
+      this.forYouHead.forEach((entry) => visit(entry, null));
+      this.segments.forEach((seg) => seg.entries.forEach((entry) => visit(entry, seg)));
+    },
+    // A message_pickup frame: a run took the message when it started. The earliest such run counts.
+    pickUpMessage(id, at) {
+      const holds = (entry) => entry.msg.id === id && entry.msg.role === 'user' && !entry.msg.picked_up_at;
+      const stored = this.entries.findLast(holds);
+      const head = stored ? null : this.forYouHead.findLast(holds);
+      if (stored) this.replaceMessage(Object.assign({}, stored.msg, {picked_up_at: at}));
+      else if (head) this.replaceForYouHeadMessage(Object.assign({}, head.msg, {picked_up_at: at}));
     },
     // ---- ingest: a committed message again -------------------------------------
     // A message_update frame names a committed message by id, as the store's
@@ -782,9 +812,10 @@
         }
       }
       this.offsetsDirty = true;
-      // For you lists no tool rows, so its projection has nothing to redraw. A switch back to Everything
-      // projects the replaced entry.
-      if (this.view === VIEW_EVERYTHING) this.reproject('replace');
+      this.markLateInputs();
+      // For you lists no tool rows, so only a user message gives its projection something to redraw. A switch back to
+      // Everything projects the replaced entry.
+      if (this.view === VIEW_EVERYTHING || msg.role === 'user') this.reproject('replace');
     },
     // Older For-you rows have cached nodes but no segment to invalidate.
     replaceForYouHeadMessage(msg) {
@@ -792,6 +823,7 @@
       if (!entry) return false;
       entry.msg = msg;
       this.renderAtom(entry, true);
+      this.markLateInputs();
       this.reproject('replace');
       return true;
     },

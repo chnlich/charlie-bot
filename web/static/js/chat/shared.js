@@ -537,6 +537,7 @@ const GLOBALS = {
   placeMessageEntries,
   receivedAfterSeparator,
   receivedIndexOf,
+  eventIndexOf,
   shouldAutoScroll,
   captureReadingPosition,
   restoreReadingPosition,

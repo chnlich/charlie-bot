@@ -453,7 +453,8 @@ function renderMessage(msg, sessionId) {
   if (msg.role === 'user') {
     return openMessageWrapper('flex justify-end', msg)
       + renderUserMessageBubble(
-          msg.content, msg.input_mode, msg.timestamp, msg.uploaded_files, msg.request_id, msg.delivery_status) + '</div>';
+          msg.content, msg.input_mode, msg.timestamp, msg.uploaded_files, msg.request_id, msg.delivery_status,
+          msg.drawn_late ? msg.picked_up_at : null) + '</div>';
   }
   if (msg.role === 'assistant') {
     const content = msg.content || '';

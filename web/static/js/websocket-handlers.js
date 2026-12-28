@@ -160,6 +160,12 @@ registerWsMessageHandler('message', (ev) => {
 }, {advancesCursor: true});
 registerWsMessageHandler('message_update', (ev) => _replaceCommittedMessage(ev.message), {advancesCursor: false});
 
+// A run took a user message when it started (the store's pickups). A message the list does not hold gets its time from
+// the page read that loads it.
+registerWsMessageHandler('message_pickup', (ev) => {
+  Chat.activeTurnEngineFor(document.getElementById('messages'))?.pickUpMessage(ev.id, ev.picked_up_at);
+}, {advancesCursor: false});
+
 // A user message that its attached run ended without receiving moves to the end of the list, where a page load draws
 // it. The frame names the message by id and carries no event index, so the cursor stays where it is.
 function _moveCommittedMessage(id) {

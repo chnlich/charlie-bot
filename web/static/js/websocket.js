@@ -4,7 +4,7 @@
 // Wire format: the server feeds raw chat events through MessageAggregator and
 // broadcasts `message` and `stream` deltas in addition to non-aggregated
 // events. A `message_update` delta replaces a committed message by its id, and a `message_move` delta moves it to the
-// end of the list.
+// end of the list. A `message_pickup` delta gives a user message the time a run took it.
 // Rendering is fully driven by deltas; raw assistant/user/
 // scheduled_trigger events are not sent. Other raw events (master_done,
 // task_delegated, …) flow but only for state side-effects (stopThinking,

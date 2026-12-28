@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 
 use crate::chat_event_type::ChatEventType;
 use crate::compact::CompactValue;
+use crate::pickups;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -992,7 +993,8 @@ impl Store {
         "run {run_id} has a stop request; refusing new process"
       )));
     }
-    if run.started_at.is_none() {
+    let first_launch = run.started_at.is_none();
+    if first_launch {
       run.started_at = Some(UtcDateTime::now());
     }
     run.pid = Some(pid);
@@ -1000,6 +1002,11 @@ impl Store {
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
     guard.release().await?;
+    if first_launch {
+      for frame in pickups::pickup_frames_of(&run) {
+        self.broadcast_only(session_id, frame).await?;
+      }
+    }
     Ok(run)
   }
 

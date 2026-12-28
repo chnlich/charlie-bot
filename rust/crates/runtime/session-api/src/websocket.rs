@@ -22,6 +22,7 @@ use crate::route_support::blocking_store;
 use catchup_batch::send_catchup_frames;
 
 mod catchup_batch;
+mod catchup_pickups;
 mod window_catchup;
 
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -230,7 +231,9 @@ async fn prepare_catchup(
     })
     .await?;
     let total = events.len();
-    let frames = replay_events(&store, events, None, cursor, 0).await?;
+    let seen = catchup_pickups::seen_in(&events, cursor);
+    let mut frames = replay_events(&store, events, None, cursor, 0).await?;
+    frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
     return Ok(Catchup { frames, total });
   }
 
@@ -245,9 +248,10 @@ async fn prepare_catchup(
         None
       }
     };
+  let seen = catchup_pickups::seen_in_log(&store, &session_id, cursor, event_count).await?;
   if event_count.is_some_and(|total| cursor >= total as i128) {
     return Ok(Catchup {
-      frames: Vec::new(),
+      frames: catchup_pickups::missed(&store, &session_id, seen).await?,
       total: event_count.expect("the event count was checked above"),
     });
   }
@@ -256,8 +260,9 @@ async fn prepare_catchup(
     && let Some((events, indices)) =
       window_catchup::load_window(&store, &session_id, cursor, count).await?
   {
-    let frames =
+    let mut frames =
       replay_events(&store, Arc::new(events), Some(&indices), cursor, event_index_offset).await?;
+    frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
     return Ok(Catchup { frames, total: count });
   }
 
@@ -268,8 +273,9 @@ async fn prepare_catchup(
   })
   .await?;
   // The frames are built from this snapshot, so its stamped extent is the replay's end: physical lines, gaps included.
-  let frames =
+  let mut frames =
     replay_events(&store, events, Some(indices.as_slice()), cursor, event_index_offset).await?;
+  frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
   Ok(Catchup { frames, total })
 }
 
@@ -710,7 +716,7 @@ async fn close_with_code(
 mod worker_switch_tests;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use std::io::Read;
   use std::net::SocketAddr;
   use std::sync::Arc;
@@ -766,7 +772,11 @@ mod tests {
       .expect("session metadata");
   }
 
-  async fn seed_manager_session(features: &FeatureContext, session_id: &str, archive_offset: i64) {
+  pub(super) async fn seed_manager_session(
+    features: &FeatureContext,
+    session_id: &str,
+    archive_offset: i64,
+  ) {
     write_session(features, session_id, TaskProfile::Manager, archive_offset);
     features
       .store

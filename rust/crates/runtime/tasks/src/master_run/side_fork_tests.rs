@@ -2,13 +2,18 @@
 
 use charliebot_agents::foreground::SESSION_CGROUP_ENV;
 use charliebot_agents::launch_loop::ChildEnvPolicy;
-use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
+use charliebot_backends::drivers::claude_code::claude_lifecycle::{
+  ClaudeCliLifecycle, ClaudeCodeLifecycle,
+};
+use charliebot_backends::drivers::{anthropic_compatible, openai_compatible};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_services::backend::{BackendLifecycle, SideForkRequest};
+use charliebot_services::{RuntimeHooks, test_home};
 
 use super::*;
 use crate::master_state::MasterResumeRecord;
+use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
 
 const CC_SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -27,7 +32,6 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
     &test_fixtures::claude_config(Some(account_dir.as_path())),
   );
   let features = &tasks.features;
-  let queue = Arc::clone(&tasks.queue);
   let meta = test_fixtures::manager_session(
     features,
     "side_fork_matches_the_manager_turn",
@@ -36,8 +40,75 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
     CC_SESSION_ID,
   )
   .await;
+  let lifecycle = ClaudeCodeLifecycle::new();
+  lifecycle.bind_pool(Arc::clone(&tasks.pool)).unwrap();
+  assert_fork_matches_turn(root.path(), &tasks, meta, "fable", &lifecycle).await;
+}
+
+/// The options that name their own endpoint launch the fork the same way, and no Claude login reaches it.
+#[tokio::test]
+async fn an_endpoint_side_fork_launches_as_its_manager_turn_does_without_a_claude_login() {
+  for option_id in ["cc-anthropic-compatible", "cc-openai-compatible"] {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let config = "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n\
+      \x20   - {id: cc-anthropic-compatible, label: A, type: cc-anthropic-compatible, model: synthetic-model, \
+      api_base: 'http://127.0.0.1:9', credential: endpoint, context_window: 200000, effort: high, \
+      headers: {x-synthetic: 'on'}, extra_body: {synthetic: true}}\n\
+      \x20   - {id: cc-openai-compatible, label: O, type: cc-openai-compatible, model: synthetic-model, \
+      api_base: 'http://127.0.0.1:9', credential: endpoint}\n";
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.yaml"), config).unwrap();
+    std::fs::write(
+      home.join("credentials.yaml"),
+      "charliebot:\n  access_key: synthetic-access-key\nendpoint:\n  api_key: synthetic-endpoint-key\n",
+    )
+    .unwrap();
+    test_fixtures::write_transcript(&root.path().join(".claude"), CC_SESSION_ID);
+    let env = Env::from([
+      ("PATH".to_string(), "/usr/bin".to_string()),
+      ("HOME".to_string(), root.path().display().to_string()),
+      ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "synthetic-login".to_string()),
+      ("ANTHROPIC_API_KEY".to_string(), "synthetic-login".to_string()),
+    ]);
+    let mut hooks = RuntimeHooks::new();
+    crate::test_support::empty_memory::register(&mut hooks).unwrap();
+    crate::test_support::plan_registry::register(&mut hooks).unwrap();
+    anthropic_compatible::register(&mut hooks).unwrap();
+    openai_compatible::register(&mut hooks).unwrap();
+    let features = test_home::features_at(&home, &home, env, Arc::new(hooks));
+    let tasks = crate::test_support::task_runtime_over(features);
+    let meta = test_fixtures::manager_session(
+      &tasks.features,
+      &format!("side_fork_{option_id}"),
+      option_id,
+      None,
+      CC_SESSION_ID,
+    )
+    .await;
+
+    let env =
+      assert_fork_matches_turn(root.path(), &tasks, meta, option_id, &ClaudeCliLifecycle).await;
+
+    for name in ["CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+      assert!(!env.contains_key(name), "{option_id}: {name}");
+    }
+  }
+}
+
+/// Checks the fork of the conversation on `option_id` against that option's manager turn, and returns the fork's
+/// environment.
+async fn assert_fork_matches_turn(
+  root: &Path,
+  tasks: &TaskRuntime,
+  meta: SessionMetadata,
+  option_id: &str,
+  lifecycle: &dyn BackendLifecycle,
+) -> Env {
+  let features = &tasks.features;
+  let queue = Arc::clone(&tasks.queue);
   let cfg = features.config.get().unwrap();
-  let option = cfg.get_backend_option("fable").unwrap().clone();
+  let option = cfg.get_backend_option(option_id).unwrap().clone();
   let mut item = test_fixtures::work_item(&queue, features, meta.clone());
   item.extra_env = Some(Env::from([
     (launch_loop::SESSION_ID_ENV.to_string(), meta.id.clone()),
@@ -49,13 +120,13 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
     Arc::clone(&queue) as Arc<dyn RunTracking>,
     &item,
     option.clone(),
-    root.path().join("session"),
+    root.join("session"),
     Some(CC_SESSION_ID.to_string()),
   )
   .unwrap();
-  let lifecycle = ClaudeCodeLifecycle::new();
-  lifecycle.bind_pool(Arc::clone(&tasks.pool)).unwrap();
-  let launch = lifecycle.place(&ctx).await.unwrap();
+  let mut launch = lifecycle.place(&ctx).await.unwrap();
+  // Both launches resume the conversation; the placement of an endpoint option looks for it in the real HOME.
+  launch.resume_id = Some(CC_SESSION_ID.to_string());
   let (extra_flags, resume_session_id) =
     build_extra_flags(features, &option, &launch, &item).unwrap();
   let launch_args = LaunchArgs {
@@ -64,7 +135,7 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
     instructions_content: item.task_instructions.clone(),
     instructions_file: None,
     resume_session_id,
-    log_dir: Some(root.path().join("run")),
+    log_dir: Some(root.join("run")),
     cgroup_session_id: Some(meta.id.clone()),
     remote_launch: None,
     backend_kwargs: launch
@@ -77,7 +148,7 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
   };
   let mut turn =
     backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args).unwrap();
-  turn.backend.prepare_transport(&root.path().join("run")).unwrap();
+  turn.backend.prepare_transport(&root.join("run")).unwrap();
   let base = agent_environment::spawn_base_environment(features).unwrap().values;
   let turn_env = turn
     .backend
@@ -136,6 +207,7 @@ async fn the_side_fork_launches_as_the_manager_turn_does_except_for_the_named_di
   expected_env.remove(RUN_TOKEN_ENV);
   expected_env.remove(SESSION_CGROUP_ENV);
   assert_eq!(side.env, expected_env);
+  side.env
 }
 
 /// A restarted server follows a turn that may make no event for a long time. A side question beside it needs the

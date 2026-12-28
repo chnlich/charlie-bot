@@ -121,6 +121,10 @@ fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map
 }
 
 impl BackendLifecycle for ClaudeCliLifecycle {
+  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
+    Some(Arc::new(ClaudeSideFork::Endpoint))
+  }
+
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
     Box::pin(async move {
       let resume_id =
@@ -385,7 +389,7 @@ impl Default for ClaudeCodeLifecycle {
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
   fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    Some(Arc::new(ClaudeSideFork))
+    Some(Arc::new(ClaudeSideFork::Login))
   }
 
   fn holds_native_conversation(

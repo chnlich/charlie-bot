@@ -858,11 +858,12 @@ impl AgentBackend for AnthropicEndpointBackend {
         Value::Object(self.extra_body.clone()).to_string(),
       );
     }
+    // The endpoint has its own token, so no Claude login variable reaches it.
+    env.remove(claude_launch::ANTHROPIC_API_KEY_ENV);
+    env.remove(claude_launch::CLAUDE_CODE_OAUTH_TOKEN_ENV);
     if let Some(context_window) = self.backend.context_window {
       env.insert(claude_launch::MAX_CONTEXT_TOKENS_ENV.to_string(), context_window.to_string());
       env.remove(claude_launch::AUTOCOMPACT_PCT_OVERRIDE_ENV);
-      env.remove(claude_launch::ANTHROPIC_API_KEY_ENV);
-      env.remove(claude_launch::CLAUDE_CODE_OAUTH_TOKEN_ENV);
       env.insert(claude_launch::THINKING_DISPLAY_UPDATES_ENV.to_string(), "0".to_string());
     }
     Ok(env)

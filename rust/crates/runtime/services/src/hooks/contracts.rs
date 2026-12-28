@@ -639,8 +639,8 @@ pub enum SideRefusal {
 
 /// The newest model request of a conversation, as the backend's own files prove it.
 pub struct RecordedRequest {
-  /// The login the request ran on.
-  pub account_label: String,
+  /// The login the request ran on, or `None` for a backend option without a login.
+  pub account_label: Option<String>,
   pub model: String,
   pub at: UtcDateTime,
 }
@@ -678,12 +678,13 @@ pub trait SideFork: Send + Sync {
   /// The login `option` pins its conversations to, or `None` when it runs on whichever login holds them.
   fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>>;
   /// The newest model request of the conversation `native_id` that `option` runs, read from disk. `None` when the
-  /// files cannot prove its login or its model.
+  /// files cannot prove its login or its model. `base_env` is the environment an agent process starts from.
   fn recorded_request(
     &self,
     cfg: &CharlieBotConfig,
     option: &BackendOption,
     native_id: &str,
+    base_env: &Env,
   ) -> anyhow::Result<Option<RecordedRequest>>;
   /// Whether a prompt cache whose last request ran at `last_request_at` has expired.
   fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool;

@@ -32,7 +32,7 @@ pub(crate) fn routes(tasks: Arc<TaskRuntime>) -> Router {
 }
 
 /// The ids of the options whose backend can fork a conversation for a side question.
-fn side_question_options(features: &FeatureContext) -> Result<TemplateValue, String> {
+pub(crate) fn side_question_options(features: &FeatureContext) -> Result<TemplateValue, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   let mut ids = Vec::new();
   for option in &cfg.backends.options {

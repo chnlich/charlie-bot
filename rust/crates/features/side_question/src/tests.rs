@@ -56,6 +56,7 @@ impl SideFork for Fake {
     _cfg: &CharlieBotConfig,
     _option: &BackendOption,
     _native_id: &str,
+    _base_env: &Env,
   ) -> anyhow::Result<Option<RecordedRequest>> {
     Ok(None)
   }

@@ -1,10 +1,11 @@
-//! The route after a restart: the queue's record is empty, so the Claude backend's transcripts prove the last request.
+//! The route after a restart: the queue's record is empty, so the Claude Code transcripts prove the last request.
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
+use charliebot_backends::drivers::{anthropic_compatible, openai_compatible};
 use charliebot_services::backend::{CLAUDE_ACCOUNT_FIELD, Env};
 use charliebot_services::{RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -34,7 +35,11 @@ fn compaction_row(minutes: i64) -> String {
   json!({"type": "system", "subtype": "compact_boundary", "timestamp": ago(minutes)}).to_string()
 }
 
-/// A home, with two listed logins or none, and a `claude` that answers every side question.
+/// The option types that run Claude Code against their own endpoint.
+const ENDPOINT_TYPES: [&str; 2] = ["cc-anthropic-compatible", "cc-openai-compatible"];
+
+/// A home, with two listed logins or none, and a `claude` that answers every side question. It holds the `fable`
+/// option and one option per endpoint type, named by its type.
 struct Home {
   dir: TempDir,
   tasks: Arc<TaskRuntime>,
@@ -66,13 +71,23 @@ impl Home {
     };
     let config = format!(
       "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n    - {{id: fable, label: Fable, \
-       type: cc-claude, model: {MODEL}{account}}}\n{accounts}"
+       type: cc-claude, model: {MODEL}{account}}}\n\
+       \x20   - {{id: cc-anthropic-compatible, label: A, type: cc-anthropic-compatible, model: {MODEL}, \
+       api_base: 'http://127.0.0.1:9', context_window: 200000}}\n\
+       \x20   - {{id: cc-openai-compatible, label: O, type: cc-openai-compatible, model: {MODEL}, \
+       api_base: 'http://127.0.0.1:9'}}\n{accounts}"
     );
     fs::write(root.join("config.yaml"), config).unwrap();
-    let env =
-      Env::from([("PATH".to_string(), format!("{}:/bin:/usr/bin", root.join("bin").display()))]);
+    fs::write(root.join("credentials.yaml"), "charliebot:\n  access_key: synthetic-access-key\n")
+      .unwrap();
+    let env = Env::from([
+      ("PATH".to_string(), format!("{}:/bin:/usr/bin", root.join("bin").display())),
+      ("HOME".to_string(), root.display().to_string()),
+    ]);
     let mut registry = RuntimeHooks::new();
     let claude_driver = charliebot_backends::drivers::claude_code::register(&mut registry).unwrap();
+    anthropic_compatible::register(&mut registry).unwrap();
+    openai_compatible::register(&mut registry).unwrap();
     let features = test_home::features_at(root, root, env, Arc::new(registry));
     let tasks = task_runtime_over(features);
     claude_driver.bind_pool(Arc::clone(&tasks.pool)).unwrap();
@@ -81,9 +96,13 @@ impl Home {
 
   /// An idle manager session that sits on login `a`, whose log's last request is `minutes` old.
   async fn session(&self, minutes: i64) {
+    self.session_on("fable", minutes).await;
+  }
+
+  async fn session_on(&self, backend: &str, minutes: i64) {
     let mut meta = SessionMetadata::new("s", "S", TaskProfile::Manager);
-    meta.backend = "fable".to_string();
-    meta.native_backend = Some("fable".to_string());
+    meta.backend = backend.to_string();
+    meta.native_backend = Some(backend.to_string());
     meta.cc_session_id = Some(NATIVE_ID.to_string());
     meta.set_extra(CLAUDE_ACCOUNT_FIELD, json!("a"));
     let slots = self.tasks.features.hooks.metadata_slots();
@@ -176,4 +195,35 @@ async fn a_run_without_a_model_request_is_not_the_last_request() {
     after_restart(true, 1, &[&request_row(120, MODEL, 100), &error], &[]).await,
     "cache_expired"
   );
+}
+
+/// An endpoint option has no login to compare: its transcript, in the CLI's own directory, proves the model.
+#[tokio::test]
+async fn an_endpoint_option_is_refused_only_for_what_its_transcript_shows() {
+  for backend in ENDPOINT_TYPES {
+    for (rows, logged, want) in [
+      (vec![request_row(5, MODEL, 100)], 5, "answered"),
+      (vec![request_row(5, "other-model", 100)], 5, "account_or_model_changed"),
+      (vec![request_row(5, MODEL, 100), compaction_row(1)], 5, "request_unverified"),
+      (vec![], 5, "request_unverified"),
+      (vec![request_row(120, MODEL, 100)], 120, "cache_expired"),
+    ] {
+      // A login pool beside the option changes nothing for it.
+      let home = Home::new(true);
+      home.session_on(backend, logged).await;
+      if !rows.is_empty() {
+        let rows = rows.iter().map(String::as_str).collect::<Vec<_>>();
+        home.transcript(".claude", &rows);
+      }
+      assert_eq!(home.ask().await, want, "{backend}: {rows:?}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn the_button_shows_for_the_endpoint_options() {
+  let home = Home::new(false);
+  let ids = crate::entry::side_question_options(&home.tasks.features).unwrap();
+  let ids = serde_json::to_value(ids).unwrap();
+  assert_eq!(ids, json!(["fable", ENDPOINT_TYPES[0], ENDPOINT_TYPES[1]]));
 }

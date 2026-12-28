@@ -20,6 +20,7 @@ pub mod fsutil;
 pub mod gemini_implicit_cache;
 pub mod gh;
 pub mod git;
+pub mod git_dirs;
 pub mod github_rest;
 pub mod headers;
 pub mod home;

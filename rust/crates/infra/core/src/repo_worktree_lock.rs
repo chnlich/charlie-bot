@@ -8,13 +8,13 @@
 //! takes tens of milliseconds in a repository with a large config. A caller holds the guard around its git commands alone, and takes no second one while it
 //! holds one: that second wait would last to its bound.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::git::GIT_DIR_NAME;
+use crate::git_dirs::{common_dir_of, git_dir_at};
 
 /// The lock file's name in the common git directory.
 pub const LOCK_FILE_NAME: &str = "charliebot-worktree.lock";
@@ -78,25 +78,10 @@ fn lock_path(repo: &Path) -> io::Result<PathBuf> {
   };
   let start = repo.canonicalize().map_err(|error| failed(error.to_string()))?;
   for directory in start.ancestors() {
-    let entry = directory.join(GIT_DIR_NAME);
-    let git_dir = if entry.is_dir() {
-      entry
-    } else if entry.is_file() {
-      let text = fs::read_to_string(&entry).map_err(|error| failed(error.to_string()))?;
-      let named = text
-        .strip_prefix("gitdir: ")
-        .ok_or_else(|| failed(format!("{} names no gitdir", entry.display())))?;
-      directory.join(named.trim_end_matches('\n'))
-    } else if directory.join("HEAD").is_file() && directory.join("objects").is_dir() {
-      directory.to_path_buf()
-    } else {
+    let Some(git_dir) = git_dir_at(directory).map_err(|error| failed(error.to_string()))? else {
       continue;
     };
-    let common = match fs::read_to_string(git_dir.join("commondir")) {
-      Ok(text) => git_dir.join(text.trim_end_matches('\n')),
-      Err(error) if error.kind() == ErrorKind::NotFound => git_dir,
-      Err(error) => return Err(failed(error.to_string())),
-    };
+    let common = common_dir_of(&git_dir).map_err(|error| failed(error.to_string()))?;
     return Ok(common.join(LOCK_FILE_NAME));
   }
   Err(failed("it is in no git repository".to_string()))

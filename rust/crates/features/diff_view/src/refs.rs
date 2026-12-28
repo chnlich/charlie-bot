@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git_dirs::{common_dir_of, git_dir_at};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -54,31 +55,15 @@ pub(crate) fn signature(repo: &Path) -> io::Result<Signature> {
   Ok(sig)
 }
 
-/// The git dir and the common dir, following a worktree's `.git` file and its `commondir` link.
+/// The git dir and the common dir of the checkout at `repo`, in canonical form.
 fn git_dirs(repo: &Path) -> io::Result<(PathBuf, PathBuf)> {
-  let dot_git = repo.join(GIT_DIR_NAME);
-  let git_dir = if dot_git.is_file() {
-    let text = std::fs::read_to_string(&dot_git)?;
-    let line = text.trim();
-    let Some(target) = line.strip_prefix("gitdir:") else {
-      return Err(io::Error::new(
-        ErrorKind::InvalidData,
-        format!("unreadable .git file: {}", paths::display(&dot_git)),
-      ));
-    };
-    let target = PathBuf::from(target.trim());
-    if target.is_absolute() { target } else { paths::realpath(&repo.join(target)) }
-  } else {
-    dot_git
-  };
-  let rel = match std::fs::read_to_string(git_dir.join("commondir")) {
-    Ok(text) => text,
+  let git_dir = git_dir_at(repo)?.unwrap_or_else(|| repo.join(GIT_DIR_NAME));
+  let common_dir = match common_dir_of(&git_dir) {
     Err(error) if error.kind() == ErrorKind::InvalidData => return Err(error),
-    Err(_) => return Ok((git_dir.clone(), git_dir)),
+    // The signature's directory listing reports a git dir that cannot be read.
+    found => found.unwrap_or_else(|_| git_dir.clone()),
   };
-  let rel = PathBuf::from(rel.trim());
-  let common_dir = if rel.is_absolute() { rel } else { paths::realpath(&git_dir.join(&rel)) };
-  Ok((git_dir, common_dir))
+  Ok((paths::realpath(&git_dir), paths::realpath(&common_dir)))
 }
 
 /// The signature entry for `path` when it exists. `stat` follows symbolic links.

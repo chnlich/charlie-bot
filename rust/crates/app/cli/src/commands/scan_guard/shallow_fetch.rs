@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::git::{GIT_DIR_ENV, GIT_DIR_NAME};
+use charliebot_core::git_dirs::{common_dir_of, git_dir_at};
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::paths;
 
@@ -71,26 +72,10 @@ fn common_dir(call: &GitCall, env: &[(String, String)], homes: &Homes) -> Option
   });
   let git_dir = match explicit {
     Some(word) => PathBuf::from(absolute(word, Some(&dir), &homes.user)?),
-    None => Path::new(&dir).ancestors().find_map(git_dir_at)?,
+    None => Path::new(&dir).ancestors().find_map(|top| git_dir_at(top).ok().flatten())?,
   };
-  let common = match fs::read_to_string(git_dir.join("commondir")) {
-    Ok(text) => git_dir.join(text.trim()),
-    Err(_) => git_dir,
-  };
+  let common = common_dir_of(&git_dir).unwrap_or(git_dir);
   fs::canonicalize(common).ok()
-}
-
-/// The git directory of the repository whose top is `dir`: its `.git` directory, the directory that its `.git` file
-/// names, or `dir` itself when it is a bare repository.
-fn git_dir_at(dir: &Path) -> Option<PathBuf> {
-  let dot_git = dir.join(GIT_DIR_NAME);
-  if dot_git.is_dir() {
-    return Some(dot_git);
-  }
-  if let Ok(text) = fs::read_to_string(&dot_git) {
-    return text.strip_prefix("gitdir:").map(|named| dir.join(named.trim()));
-  }
-  (dir.join("HEAD").is_file() && dir.join("objects").is_dir()).then(|| dir.to_path_buf())
 }
 
 /// Whether the clone whose git directory is `common` is shared: it lies under a workspace dir and is not a clone inside

@@ -874,6 +874,16 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "commondir",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git_dirs::common_dir_of`.",
+  },
+  OwnerRow {
+    name: "gitdir: ",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git_dirs::git_dir_at` or `linked_git_dir`.",
+  },
+  OwnerRow {
     name: "--!>",
     owner: "infra/html",
     hint: "Use `charliebot_html::comment_close`, which closes a comment where the browser does.",

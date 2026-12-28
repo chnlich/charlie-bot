@@ -7,6 +7,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git_dirs::linked_git_dir;
 use charliebot_core::release_start::releases_dir;
 
 use super::command::{self as words, base_name};
@@ -109,8 +110,7 @@ impl Reviewed {
 /// Git registers a linked worktree under the main checkout. Check its backlink before trusting
 /// a path supplied by a script's own directory.
 fn linked_repository(git: &Path) -> Option<PathBuf> {
-  let pointer = std::fs::read_to_string(git).ok()?;
-  let admin = git.parent()?.join(pointer.trim().strip_prefix("gitdir: ")?).canonicalize().ok()?;
+  let admin = linked_git_dir(git).ok()?.canonicalize().ok()?;
   let backlink = std::fs::read_to_string(admin.join("gitdir")).ok()?;
   if admin.join(backlink.trim()).canonicalize().ok()? != git
     || admin.parent()?.file_name()? != "worktrees"

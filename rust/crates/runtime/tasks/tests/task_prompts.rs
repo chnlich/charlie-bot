@@ -645,12 +645,17 @@ async fn a_script_run_that_lists_a_test_condition_gets_the_test_conditions_rule(
     .expect("worker sections")[charliebot_tasks::spawner_prompt::TEST_CONDITIONS_SECTION]
     .trim()
     .to_string();
+  // The request ids give both sessions ids outside the short half (`prompts/short_rules.rs`), so both read `worker.md`,
+  // the file `rule` comes from.
   let listed =
     script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- timeout of 30 seconds | own\n");
-  let listed =
-    harness.node("w-listed", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL").await;
+  let listed = harness
+    .node("w-listed-condition", Some(&tree.low), TaskProfile::Worker, Some(listed), "WL")
+    .await;
   let none = script_run_task("## Goal\n\nRun.\n\n## Test Conditions\n\n- (none)\n");
-  let none = harness.node("w-none", Some(&tree.low), TaskProfile::Worker, Some(none), "WN").await;
+  let none = harness
+    .node("w-without-conditions", Some(&tree.low), TaskProfile::Worker, Some(none), "WN")
+    .await;
   assert!(harness.snapshot_for(&listed.id, "work").await.instructions_text().contains(&rule));
   assert!(!harness.snapshot_for(&none.id, "work").await.instructions_text().contains(&rule));
 }

@@ -126,15 +126,19 @@ async fn remote_tip(repo: &Path, branch: &str) -> anyhow::Result<String> {
   Ok(ABSENT_TIP.to_string())
 }
 
-/// The grant clause of the worker prompt for `task`, or `None` when the task holds no grant. The clause names the one
-/// force push the grant allows, so the prompt does not contradict the grant.
-pub fn prompt_clause(repo: &RepoRoot, task: Option<&TaskSpec>) -> anyhow::Result<Option<String>> {
+/// The grant clause for `task` from the worker prompt at `worker_path`, or `None` when the task holds no grant. The
+/// clause names the one force push the grant allows, so the prompt does not contradict the grant.
+pub fn prompt_clause(
+  repo: &RepoRoot,
+  worker_path: &str,
+  task: Option<&TaskSpec>,
+) -> anyhow::Result<Option<String>> {
   let Some(branch) = task.and_then(|task| task.force_push_branch.as_deref()) else {
     return Ok(None);
   };
   let sections = spawner_prompt::load_marker_sections(
     repo,
-    spawner_prompt::WORKER_PROMPT_PATH,
+    worker_path,
     &[FORCE_PUSH_GRANT_SECTION],
     spawner_prompt::WORKER_PROMPT_EXTRACTION,
   )?;

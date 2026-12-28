@@ -22,6 +22,7 @@ use super::{
   HOST_SUPPLEMENT_FILENAME, MANAGER_KINDS, MANAGER_WORKFLOWS_PROMPT_FILE, MASTER_PROMPT_FILE,
   MODEL_OVERLAYS_DIR_NAME, PROMPTS_DIR_NAME, PromptEnv, PromptSource, RuleSegment,
   TASK_MANAGER_PROMPT_FILE, TaskPromptError, VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
+  short_rules,
 };
 use crate::session_archive::ArchiveMode;
 use crate::spawner_prompt::{self, TextReadError};
@@ -141,7 +142,7 @@ pub(super) fn build_for_run(
         None,
       ));
     }
-    worker_kind_rule_segments(repo, kind, meta.task.as_ref(), review_diff)?
+    worker_kind_rule_segments(repo, kind, meta, review_diff)?
   } else {
     return Err(
       TaskPromptError::new(format!(
@@ -354,20 +355,22 @@ pub(super) async fn review_diff(run: &RunRecord) -> Option<bool> {
 }
 
 /// The worker contract: the review rules, the verify contract, or the role and the task's workflow.
-fn worker_kind_rule_segments(
+pub(super) fn worker_kind_rule_segments(
   repo: &RepoRoot,
   kind: &str,
-  task: Option<&TaskSpec>,
+  meta: &SessionMetadata,
   review_diff: Option<bool>,
 ) -> anyhow::Result<Vec<RuleSegment>> {
+  let task = meta.task.as_ref();
+  let files = short_rules::rule_files(kind, prompt_task_type(task), &meta.id);
   let spec_matches = || task.is_some_and(|task| crate::model_text::mentions_path(&task.goal));
   let model_text = match RunKind::parse(kind) {
     Some(RunKind::Work) => spec_matches(),
     Some(RunKind::Review) => review_diff.unwrap_or_else(spec_matches),
     _ => false,
   };
-  let base = sections_text(repo, spawner_prompt::TASK_BASE_PROMPT_FILE, &WORKER_BASE_SECTIONS)?;
-  let mut segments = vec![segment(base, vec![base_source(spawner_prompt::TASK_BASE_PROMPT_PATH)])];
+  let base = sections_text(repo, files.base, &WORKER_BASE_SECTIONS)?;
+  let mut segments = vec![segment(base, vec![base_source(&prompt_doc_path(files.base))])];
   if kind == RunKind::ConditionsCheck.as_str() {
     segments.push(segment(
       review_text::conditions_check_rules_text(),
@@ -389,30 +392,23 @@ fn worker_kind_rule_segments(
       spawner_prompt::substitute_tokens(&contract, &spawner_prompt::verify_contract_tokens(repo)?);
     segments.push(segment(contract, vec![base_source(&prompt_doc_path(VERIFY_PROMPT_FILE))]));
   } else {
-    let worker =
-      sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &[spawner_prompt::ROLE_SECTION])?;
+    let worker_path = prompt_doc_path(files.worker);
+    let worker = sections_text(repo, files.worker, &[spawner_prompt::ROLE_SECTION])?;
     // The repo contract drops the bindings section, which renders per run. A repo-less task selects the repo-less
     // workflow and its source-files rule.
     let repo_less =
       !task.and_then(|task| task.repo_path.as_deref()).is_some_and(|path| !path.is_empty());
     let ids = spawner_prompt::workflow_rule_section_ids(task, repo_less)?;
-    let workflow = sections_text(repo, spawner_prompt::WORKER_PROMPT_FILE, &ids)?;
-    segments.push(segment(
-      format!("{worker}\n{workflow}"),
-      vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)],
-    ));
-    if let Some(clause) = crate::force_push_grant::prompt_clause(repo, task)? {
-      segments.push(segment(clause, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+    let workflow = sections_text(repo, files.worker, &ids)?;
+    segments.push(segment(format!("{worker}\n{workflow}"), vec![base_source(&worker_path)]));
+    if let Some(clause) = crate::force_push_grant::prompt_clause(repo, &worker_path, task)? {
+      segments.push(segment(clause, vec![base_source(&worker_path)]));
     }
     // A spec that carries Requester Words also gives its worker the decisions rule; every other worker's contract
     // stays as it was.
     if task.is_some_and(|task| requester_words_heading_line(&task.goal).is_some()) {
-      let decisions = sections_text(
-        repo,
-        spawner_prompt::WORKER_PROMPT_FILE,
-        &[spawner_prompt::USER_DECISIONS_SECTION],
-      )?;
-      segments.push(segment(decisions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+      let decisions = sections_text(repo, files.worker, &[spawner_prompt::USER_DECISIONS_SECTION])?;
+      segments.push(segment(decisions, vec![base_source(&worker_path)]));
     }
     // A script-run spec that lists a test condition gives its worker the rule that runs and reports the listed
     // conditions; every other worker's contract stays as it was.
@@ -420,12 +416,9 @@ fn worker_kind_rule_segments(
       && prompt_task_type(Some(task)) == TaskType::ScriptRun
       && test_conditions::lists_conditions(&task.goal).map_err(anyhow::Error::msg)?
     {
-      let conditions = sections_text(
-        repo,
-        spawner_prompt::WORKER_PROMPT_FILE,
-        &[spawner_prompt::TEST_CONDITIONS_SECTION],
-      )?;
-      segments.push(segment(conditions, vec![base_source(spawner_prompt::WORKER_PROMPT_PATH)]));
+      let conditions =
+        sections_text(repo, files.worker, &[spawner_prompt::TEST_CONDITIONS_SECTION])?;
+      segments.push(segment(conditions, vec![base_source(&worker_path)]));
     }
   }
   if model_text {
@@ -510,8 +503,9 @@ mod tests {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
     let repo = RepoRoot::new(Some(path.into_os_string()))?;
     let rules = |kind, goal: &str, diff| {
-      let task = TaskSpec { goal: goal.into(), ..Default::default() };
-      worker_kind_rule_segments(&repo, kind, Some(&task), diff).unwrap()
+      let mut meta = SessionMetadata::new("worker", "worker", TaskProfile::Worker);
+      meta.task = Some(TaskSpec { goal: goal.into(), ..Default::default() });
+      worker_kind_rule_segments(&repo, kind, &meta, diff).unwrap()
     };
     let injected = |segments: &[RuleSegment]| {
       segments.iter().flat_map(|s| &s.sources).any(|source| source.source_ref == FILE)

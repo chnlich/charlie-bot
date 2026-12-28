@@ -279,6 +279,7 @@ fn key_text(key: &Value) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::fs::Permissions;
 
   fn load(text: &str) -> Result<Credentials, ConfigError> {
     let home = tempfile::tempdir().unwrap();
@@ -431,7 +432,7 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(CREDENTIALS_FILENAME);
     std::fs::write(&path, TOKENS).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+    std::fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
 
     write_credentials(home.path(), b"feishu:\n  user_access_token: new-access\n").unwrap();
 

@@ -85,7 +85,7 @@ mod tests {
     let mut not_object = json!("guild");
     assert!(!valid_origin(&mut not_object, &["guild_id"], &[]));
 
-    let mut null = serde_json::Value::Null;
+    let mut null = Value::Null;
     assert!(valid_origin(&mut null, &["guild_id"], &[]));
 
     let mut origin = json!({"guild_id": "g", "thread_id": "t", "extra": "x"});

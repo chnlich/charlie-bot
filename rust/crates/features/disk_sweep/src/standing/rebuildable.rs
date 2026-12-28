@@ -12,7 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION};
+use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION, HEADS_REF_PREFIX};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -122,8 +122,9 @@ fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
 }
 
 /// Whether git proves the clone at `repo` rebuildable from its remote: nothing uncommitted, untracked or ignored, no
-/// stash, a checked-out branch, and every local branch at the commit of its upstream branch. Ignored entries count,
-/// because git cannot restore them. A `repo` whose `.git` is gone is not a clone to prove, so it is not a candidate.
+/// stash, a checked-out branch, every local branch at the commit of its remote-tracking branch, and no commit of any ref
+/// outside the remote-tracking branches. Ignored entries count, because git cannot restore them. A `repo` whose `.git`
+/// is gone is not a clone to prove, so it is not a candidate.
 pub(super) fn clean_clone(repo: &Path) -> Result<bool> {
   if !observed::present(&repo.join(GIT_DIR_NAME))? {
     return Ok(false);
@@ -138,6 +139,11 @@ pub(super) fn clean_clone(repo: &Path) -> Result<bool> {
   if !on_a_branch(repo)? {
     return Ok(false);
   }
+  // Tags and the detached HEADs of linked worktrees hold commits that no branch names.
+  if !git_stdout(repo, &["rev-list", "--max-count=1", "--all", "--not", "--remotes"])?.is_empty() {
+    return Ok(false);
+  }
+  let remote_names = git_stdout(repo, &["remote"])?;
   let remotes = remote_branches(repo)?;
   let heads = git_stdout(
     repo,
@@ -145,14 +151,38 @@ pub(super) fn clean_clone(repo: &Path) -> Result<bool> {
   )?;
   for line in heads.lines() {
     let mut fields = line.splitn(3, ' ');
-    let (Some(_), Some(sha), Some(upstream)) = (fields.next(), fields.next(), fields.next()) else {
+    let (Some(name), Some(sha), Some(upstream)) = (fields.next(), fields.next(), fields.next())
+    else {
       bail!("unexpected branch line in {}: {line}", repo.display());
     };
-    if upstream.is_empty() || remotes.get(upstream).map(String::as_str) != Some(sha) {
+    let pushed = if upstream.is_empty() {
+      same_name_matches(name, sha, &remote_names, &remotes)?
+    } else {
+      remotes.get(upstream).map(String::as_str) == Some(sha)
+    };
+    if !pushed {
       return Ok(false);
     }
   }
   Ok(true)
+}
+
+/// Whether the local branch `refname`, which has no upstream, is on a remote: at least one remote has a tracking branch
+/// of the same name, and every such branch is at `sha`.
+fn same_name_matches(
+  refname: &str,
+  sha: &str,
+  remote_names: &str,
+  remotes: &HashMap<String, String>,
+) -> Result<bool> {
+  let branch = refname
+    .strip_prefix(HEADS_REF_PREFIX)
+    .with_context(|| format!("unexpected local branch name: {refname}"))?;
+  let mut tracked = remote_names
+    .lines()
+    .filter_map(|remote| remotes.get(&format!("refs/remotes/{remote}/{branch}")))
+    .peekable();
+  Ok(tracked.peek().is_some() && tracked.all(|commit| commit == sha))
 }
 
 /// Whether `HEAD` names a branch. `symbolic-ref -q` exits 1 for a detached HEAD, and prints nothing.

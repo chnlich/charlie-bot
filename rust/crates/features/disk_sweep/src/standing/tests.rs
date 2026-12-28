@@ -834,6 +834,13 @@ fn clone_of(origin: &Path, path: &Path) {
   git(origin.parent().unwrap(), &["clone", "-q", origin.to_str().unwrap(), path.to_str().unwrap()]);
 }
 
+/// Puts a new commit on the new branch `branch` of the clone at `repo` and pushes it, recording no upstream.
+fn push_without_upstream(repo: &Path, branch: &str) {
+  git(repo, &["checkout", "-q", "--no-track", "-b", branch]);
+  git(repo, &["commit", "-q", "--allow-empty", "-m", branch]);
+  git(repo, &["push", "-q", "origin", branch]);
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_clone_is_selected_only_when_git_proves_it_rebuildable() {
@@ -841,7 +848,7 @@ async fn test_a_clone_is_selected_only_when_git_proves_it_rebuildable() {
   let origin = origin_with_one_commit(base.path());
   // Each case is a clone changed one way, then aged past the line. Only the clean clone is rebuildable.
   type Change = fn(&Path);
-  let cases: [(&str, Change, bool); 8] = [
+  let cases: [(&str, Change, bool); 12] = [
     ("clean", |_| {}, true),
     ("edited", |repo| fs::write(repo.join("README.md"), b"edited").unwrap(), false),
     ("untracked", |repo| fs::write(repo.join("notes.txt"), b"notes").unwrap(), false),
@@ -875,6 +882,34 @@ async fn test_a_clone_is_selected_only_when_git_proves_it_rebuildable() {
     ),
     ("branch-without-upstream", |repo| git(repo, &["branch", "-q", "feature"]), false),
     ("detached", |repo| git(repo, &["checkout", "-q", "--detach"]), false),
+    ("pushed-without-upstream", |repo| push_without_upstream(repo, "pushed"), true),
+    (
+      "ahead-without-upstream",
+      |repo| {
+        push_without_upstream(repo, "ahead");
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "ahead"]);
+      },
+      false,
+    ),
+    (
+      "remotes-disagree",
+      |repo| {
+        push_without_upstream(repo, "split");
+        git(repo, &["update-ref", "refs/remotes/fork/split", "main"]);
+        git(repo, &["config", "remote.fork.url", "unused"]);
+      },
+      false,
+    ),
+    (
+      "unpushed-tag",
+      |repo| {
+        git(repo, &["checkout", "-q", "--detach"]);
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "tagged"]);
+        git(repo, &["tag", "local"]);
+        git(repo, &["checkout", "-q", "main"]);
+      },
+      false,
+    ),
   ];
   for (name, change, _) in cases {
     let repo = root.join(name);

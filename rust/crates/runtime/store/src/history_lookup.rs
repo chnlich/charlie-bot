@@ -608,29 +608,6 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn history_version_append_serializes_the_replay_check_with_the_append() {
-    let home = tempfile::tempdir().unwrap();
-    let store = make_store(home.path());
-    let node = create_node(&store, "history-append", None, TaskProfile::Manager).await;
-    let version = store.chat_history_version_sync(&node.id).unwrap();
-
-    let (first, second) = tokio::join!(
-      store.append_chat_event_if_history_version(
-        &node.id,
-        json!({"id": "request-one", "type": "web_reply"}),
-        &version,
-      ),
-      store.append_chat_event_if_history_version(
-        &node.id,
-        json!({"id": "request-two", "type": "web_reply"}),
-        &version,
-      ),
-    );
-
-    assert_eq!(usize::from(first.unwrap().is_some()) + usize::from(second.unwrap().is_some()), 1);
-  }
-
-  #[tokio::test]
   async fn live_events_from_end_sync_returns_the_kept_tail_in_log_order() {
     let home = tempfile::tempdir().unwrap();
     let store = make_store(home.path());

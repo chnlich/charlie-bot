@@ -246,26 +246,29 @@ mod tests {
     let version = store.chat_history_version_sync(&node.id).unwrap();
     store.append_chat_event(&node.id, json!({"type": "tool_progress"})).await.unwrap();
 
+    let guard = store.control_lock().await;
     let appended = store
-      .append_chat_event_if_history_unchanged(
+      .append_chat_event_if_history_unchanged_locked(
+        &guard,
         &node.id,
         json!({"type": "web_reply"}),
         &version,
         user_only,
       )
-      .await
       .unwrap();
+    guard.release().await.unwrap();
     assert!(appended.is_some(), "only ignorable events landed");
 
     store.append_chat_event(&node.id, json!({"type": "user", "content": "wait"})).await.unwrap();
+    let guard = store.control_lock().await;
     let refused = store
-      .append_chat_event_if_history_unchanged(
+      .append_chat_event_if_history_unchanged_locked(
+        &guard,
         &node.id,
         json!({"type": "web_reply"}),
         &version,
         user_only,
       )
-      .await
       .unwrap();
     assert!(refused.is_none(), "a relevant event landed");
   }

@@ -18,41 +18,13 @@ use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
-/// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator.
+/// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator. The caller
+/// holds the control lock: the append's data sync defers to the guard's [`crate::ControlGuard::release`], so the lock is
+/// not held across the fsync.
 ///
 /// Without a live aggregator, the event's own frames go to the session's subscribers and a build starts in the
 /// background, so the caller does not wait for a cold build. A subscriber can then receive the message twice, and the
 /// page keeps the first one of each message id.
-pub async fn append_and_announce_if_history_unchanged<F>(
-  store: &Arc<Store>,
-  session_id: &str,
-  event: Value,
-  expected: &ChatHistoryVersion,
-  is_relevant: F,
-) -> StoreResult<Option<ChatEvent>>
-where
-  F: FnMut(&ChatEvent) -> bool,
-{
-  let _event_guard = store.event_lock(session_id).await;
-  let Some(mut event) =
-    store.append_chat_event_if_history_unchanged(session_id, event, expected, is_relevant).await?
-  else {
-    return Ok(None);
-  };
-  store.stamp_event_index(session_id, &mut event)?;
-  match store.live_aggregator(session_id) {
-    Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => {
-      // The build may read the event from the log as history, which it publishes to no one.
-      store.broadcast_alone(session_id, &event).await?;
-      start_aggregator_build(store, session_id);
-    }
-  }
-  Ok(Some(event))
-}
-
-/// [`append_and_announce_if_history_unchanged`] while the caller holds the control lock: the append's data sync
-/// defers to the guard's [`crate::ControlGuard::release`], so the lock is not held across the fsync.
 pub async fn append_and_announce_if_history_unchanged_locked<F>(
   store: &Arc<Store>,
   guard: &ControlGuard,
@@ -212,7 +184,7 @@ mod tests {
 
   use serde_json::json;
 
-  use super::{announce_without_cold_build, append_and_announce_if_history_unchanged};
+  use super::{announce_without_cold_build, append_and_announce_if_history_unchanged_locked};
   use crate::hooks::{EventRenderer, RuntimeEventHooks};
   use crate::store::test_support::make_test_store_with_runtime;
   use crate::streaming::session_channel;
@@ -282,14 +254,22 @@ mod tests {
     Gated { store: Arc::new(store), _home: home, reached, release, counted }
   }
 
+  /// Append `event` to the session `cold` under the control lock, with no history change since the version read.
+  async fn append_unchanged(store: &Arc<Store>, event: serde_json::Value) {
+    let guard = store.control_lock().await;
+    let version = store.chat_history_version_sync("cold").unwrap();
+    append_and_announce_if_history_unchanged_locked(store, &guard, "cold", event, &version, |_| {
+      true
+    })
+    .await
+    .unwrap()
+    .expect("the append lands while nothing else changed the history");
+    guard.release().await.unwrap();
+  }
+
   /// Append one `counted_event` to the session `cold` through the live append path, as a reply post does.
   async fn append_counted(store: &Arc<Store>) {
-    let version = store.chat_history_version_sync("cold").unwrap();
-    let event = json!({"type": "counted_event"});
-    append_and_announce_if_history_unchanged(store, "cold", event, &version, |_| true)
-      .await
-      .unwrap()
-      .expect("the append lands while nothing else changed the history");
+    append_unchanged(store, json!({"type": "counted_event"})).await;
   }
 
   /// Start the cold build of `cold` and wait until it is held at the gate event.
@@ -330,12 +310,7 @@ mod tests {
     // The build stays held at the gate event, so only the append itself can send the frame.
     let mut subscriber = store.subscribe(&session_channel("cold"));
     assert!(!store.holds_cached_history("cold"));
-    let version = store.chat_history_version_sync("cold").unwrap();
-    let reply = json!({"type": "user", "content": "reply words"});
-    append_and_announce_if_history_unchanged(store, "cold", reply, &version, |_| true)
-      .await
-      .unwrap()
-      .expect("the append lands while nothing else changed the history");
+    append_unchanged(store, json!({"type": "user", "content": "reply words"})).await;
 
     let frame = tokio::time::timeout(Duration::from_secs(5), subscriber.recv())
       .await

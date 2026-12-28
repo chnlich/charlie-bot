@@ -247,6 +247,7 @@ mod tests {
   use charliebot_core::list_price::{self, TokenCounts};
   use charliebot_usage_page::{Count, LedgerRow};
   use chrono::NaiveDate;
+  use rusqlite::Connection;
 
   use super::*;
   use crate::generate::generate;
@@ -385,7 +386,7 @@ mod tests {
     let path = dir.path().join("ledger.sqlite3");
     write_shifted_to(&path, 0, DataVersion::V19).expect("the version 19 ledger");
 
-    let connection = rusqlite::Connection::open(&path).expect("the ledger opens");
+    let connection = Connection::open(&path).expect("the ledger opens");
     let mut statement =
       connection.prepare("SELECT record_id FROM usage ORDER BY record_id").expect("the ids query");
     let ids: Vec<String> = statement

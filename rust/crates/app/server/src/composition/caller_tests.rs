@@ -14,6 +14,7 @@ use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_US
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, RunOutcome, RunOutcomeKind, TaskCaller};
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::{ComposedApp, PAGE_STATE, composed_app};
@@ -43,7 +44,7 @@ fn a_process_of(session_id: &str) -> Vec<SenderHeader> {
 }
 
 struct Server {
-  home: tempfile::TempDir,
+  home: TempDir,
   app: ComposedApp,
 }
 

@@ -291,6 +291,7 @@ mod tests {
   use axum::body::Body;
   use axum::http::{Request, StatusCode};
 
+  use charliebot_services::Late;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::test_home;
 
@@ -318,9 +319,7 @@ mod tests {
   async fn listed_rows(home: &Path) -> Vec<Value> {
     let mut registry = RuntimeHooks::new();
     registry
-      .install_package("features.voice", |hooks| {
-        charliebot_voice::register(hooks, &charliebot_services::Late::new())
-      })
+      .install_package("features.voice", |hooks| charliebot_voice::register(hooks, &Late::new()))
       .unwrap();
     let features = test_home::features_over(home, Arc::new(registry));
     let route =

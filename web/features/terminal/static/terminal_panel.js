@@ -15,6 +15,11 @@
     return document.getElementById('tab-terminal');
   }
 
+  // The tab label carries an outage: a line written into the grid takes a row of the user's output.
+  function setOffline(offline) {
+    document.getElementById('btn-terminal').textContent = offline ? 'Terminal (offline)' : 'Terminal';
+  }
+
   function sendJson(obj) {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     try {
@@ -77,6 +82,7 @@
           return;
         case 'pty_output':
           if (!term) return;
+          setOffline(false);
           try {
             term.write(decodeB64ToBytes(data.data || ''));
           } catch (err) {
@@ -93,6 +99,8 @@
     socket.onclose = () => {
       socket = null;
       if (!terminalOpen) return;
+      // Keys typed with no socket are dropped, and a first connect that fails leaves the pane empty.
+      setOffline(true);
       reconnectTimer = setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
     };
@@ -114,6 +122,8 @@
     terminalOpen = false;
     const container = getContainer();
     if (container) container.classList.add('hidden');
+    // A hidden tab stops retrying, so its label would report an outage that may have ended.
+    setOffline(false);
   }
 
   registerTab({

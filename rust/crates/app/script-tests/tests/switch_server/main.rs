@@ -27,12 +27,13 @@ mod skills;
 mod star;
 mod world;
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,6 +43,7 @@ use charliebot_core::logline;
 use charliebot_core::proc_identity::is_process_gone;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use charliebot_tasks::UNWATCHED_END;
+use chrono::Utc;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -2479,7 +2481,7 @@ fn test_a_run_that_starts_after_the_first_scan_is_recorded_before_the_stop_and_t
   // The server the switch's stop led to reattached both runs, and the record of the switch is the log and runs file
   // above. Check A of the next switch must account for both.
   // The switch reads the clock as UTC (`World` pins TZ), so the stamp the server log carries is UTC too.
-  let server_started = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+  let server_started = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
   world.seed_server_log_launched_at(
     &server_started,
     &[("task_recovery_resume", "run-first"), ("task_recovery_resume", "run-gap")],
@@ -2933,7 +2935,7 @@ fn test_a_switch_to_a_release_whose_checkout_predates_the_slice_install_owner_in
   // the preflight and again beside the verdict.
   let log = world.report(&run);
   // The report repeats the log's lines, so the stamped lines count once each.
-  let lines: std::collections::BTreeSet<&str> = log
+  let lines: BTreeSet<&str> = log
     .lines()
     .filter(|line| line.contains("missing settings: the read failed (exit 1)"))
     .collect();
@@ -3419,7 +3421,7 @@ fn test_switch_to_a_release_with_only_web_files_and_back_both_succeed() {
 
 /// Runs `git` in `clone` with a fixed test identity, and returns its stdout. The command must succeed.
 fn git_in(clone: &Path, args: &[&str]) -> String {
-  let output = std::process::Command::new("git")
+  let output = Command::new("git")
     .arg("-C")
     .arg(clone)
     .args([

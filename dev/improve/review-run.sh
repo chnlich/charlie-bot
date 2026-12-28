@@ -68,6 +68,8 @@ head_pr=
 head_branch=
 head_pull=
 head_branch_name=
+# git's error from the last ls-remote of the agreement loop, empty when that read succeeded.
+head_git_error=
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 self=$script_dir/${BASH_SOURCE[0]##*/}
@@ -235,7 +237,8 @@ keep_review() {
 # to its headRefOid, head_branch to the tip of refs/heads/<headRefName> and head_pull to refs/pull/<PR>/head, each
 # empty when its read failed, timed out or answered no full sha, and head_branch_name to the head branch. One
 # ls-remote of the round clone's origin reads the two git refs. Each network read is bounded by the time left before
-# <deadline>, so a hung read cannot outlive the agreement window. Returns 0 when the three readings name one commit.
+# <deadline>, so a hung read cannot outlive the agreement window. A failed ls-remote sets head_git_error and names no
+# head. Returns 0 when the three readings name one commit.
 head_readings() {
   local pr=$1 repo=$2 deadline=$3 remaining view_json listing sha ref branch
   local -a refspecs=()
@@ -264,8 +267,9 @@ head_readings() {
         "refs/pull/$pr/head") head_pull=$sha ;;
       esac
     done <<<"$listing"
+    head_git_error=
   else
-    fail "cannot read the head of PR $pr; no review started; last git error: ${listing:-agreement deadline reached}"
+    head_git_error=${listing:-agreement deadline reached}
   fi
   [[ -n $head_pr && -n $head_branch && -n $head_pull \
     && $head_pr == "$head_branch" && $head_pr == "$head_pull" ]]
@@ -295,7 +299,7 @@ start_review() {
     (( SECONDS + HEAD_AGREE_PAUSE_SECONDS < head_deadline )) || fail "the head of PR $pr did not settle within" \
       "$HEAD_AGREE_SECONDS s: headRefOid=${head_pr:-unread}," \
       "refs/heads/${head_branch_name:-unread}=${head_branch:-unread}," \
-      "refs/pull/$pr/head=${head_pull:-unread}; no review started"
+      "refs/pull/$pr/head=${head_pull:-unread}; no review started${head_git_error:+; last git error: $head_git_error}"
     sleep "$HEAD_AGREE_PAUSE_SECONDS"
   done
   view=$head_view

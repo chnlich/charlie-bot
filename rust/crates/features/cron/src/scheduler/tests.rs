@@ -1431,7 +1431,8 @@ async fn assert_repo_fire_prepares_a_worktree() {
   install_execution(&tasks).await;
   let checkout_home = tempfile::tempdir().unwrap();
   let repo = checkout_home.path().join("repo");
-  std::fs::create_dir(&repo).unwrap();
+  // The worktree lock finds the repository from the files git keeps, which the fake git does not write.
+  std::fs::create_dir_all(repo.join(".git")).unwrap();
   let node = manager(&features, "synthetic-worktree-node").await.unwrap();
   let task = worker_task("synthetic-worktree-task", &node.id, Some(&repo));
 

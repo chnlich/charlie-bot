@@ -14,6 +14,7 @@ use charliebot_core::git::{
   worktree_add_detached_args, worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::home::state_dir;
+use charliebot_core::repo_worktree_lock;
 use uuid::Uuid;
 
 use crate::git;
@@ -21,14 +22,17 @@ use crate::git;
 /// The directory under the home's state directory that holds the scratch worktrees.
 const LANDING_WORKTREE_DIR_NAME: &str = "land-worktrees";
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a drop waits for the worktree lock. A drop blocks its thread, so this stays short.
+const DROP_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// The directory that holds every scratch worktree of the home.
 pub fn root_in(home: &Path) -> PathBuf {
   state_dir(home).join(LANDING_WORKTREE_DIR_NAME)
 }
 
-/// A detached worktree of `repo` at one commit. Dropping the guard removes the worktree on every exit path, a panic
-/// included; a removal that fails is logged, because a drop cannot return an error.
+/// A detached worktree of `repo` at one commit. A caller that reaches its end calls [`LandingWorktree::remove`].
+/// Dropping the guard removes the worktree on every other exit path, a panic included; a removal that fails is logged,
+/// because a drop cannot return an error.
 #[derive(Debug)]
 pub struct LandingWorktree {
   repo: PathBuf,
@@ -42,6 +46,7 @@ impl LandingWorktree {
       .with_context(|| format!("could not create {}", root.display()))?;
     let path = root.join(Uuid::new_v4().to_string());
     let path_text = path.display().to_string();
+    let _lock = repo_worktree_lock::lock(repo).await?;
     let (ok, _, err) = git::git_stdout(
       repo,
       &worktree_add_detached_args(&path_text, commit),
@@ -61,10 +66,20 @@ impl LandingWorktree {
   pub fn path(&self) -> &Path {
     &self.path
   }
-}
 
-impl Drop for LandingWorktree {
-  fn drop(&mut self) {
+  /// Removes the worktree, waiting for the worktree lock without blocking the runtime. A lock that stays held leaves
+  /// the removal to the drop.
+  pub async fn remove(self) {
+    match repo_worktree_lock::lock(&self.repo).await {
+      Ok(_lock) => self.remove_registered(),
+      Err(error) => {
+        tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_lock_failed");
+      }
+    }
+  }
+
+  /// The git commands of the removal, for a caller that holds the worktree lock.
+  fn remove_registered(&self) {
     let path = self.path.display().to_string();
     if let Err(error) = git_sync(&self.repo, &worktree_remove_forced_args(&path)) {
       tracing::error!(target: "charliebot_tasks", path = %path, error = %error, "landing_worktree_remove_failed");
@@ -85,10 +100,30 @@ impl Drop for LandingWorktree {
   }
 }
 
+impl Drop for LandingWorktree {
+  fn drop(&mut self) {
+    if !self.path.exists() {
+      return;
+    }
+    match repo_worktree_lock::lock_blocking(&self.repo, DROP_LOCK_WAIT) {
+      Ok(_lock) => self.remove_registered(),
+      Err(error) => {
+        // The files go without git. The next prune of the repository drops the record that stays.
+        tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_lock_failed");
+        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+          tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_dir_remove_failed");
+        }
+      }
+    }
+  }
+}
+
 /// Runs `git -C <repo> <args>` and returns git's stderr when it fails. A drop cannot await, so this is the synchronous
 /// form of the call.
 fn git_sync(repo: &Path, args: &[&str]) -> Result<(), String> {
-  let output = charliebot_core::git::output(repo, args, &[]).map_err(|error| error.to_string())?;
+  let output = charliebot_core::git::output_bounded(repo, args, &[], WRITE_TIMEOUT)
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| format!("git timed out after {} s", WRITE_TIMEOUT.as_secs()))?;
   if output.status.success() {
     Ok(())
   } else {

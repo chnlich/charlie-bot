@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{ancestry_args, common_dir_args, worktree_add_existing_branch_args};
+use charliebot_core::repo_worktree_lock;
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
 use clap::{Args, Parser, Subcommand};
 use tar::Archive;
@@ -225,6 +226,8 @@ fn ensure_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
     let worktree_path = worktree.to_str().ok_or_else(|| {
       ProposalError::Cli(CliExit::error("the proposal worktree path is not UTF-8"))
     })?;
+    let _lock = repo_worktree_lock::lock_blocking(memory_dir, repo_worktree_lock::WAIT)
+      .map_err(|error| ProposalError::Cli(CliExit::error(error.to_string())))?;
     git(memory_dir, &worktree_add_existing_branch_args(worktree_path, PROPOSAL_BRANCH))?;
   }
   Ok(())

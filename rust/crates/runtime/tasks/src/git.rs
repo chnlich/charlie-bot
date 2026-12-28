@@ -4,7 +4,6 @@
 //! (`git_proc_bytes`, over `charliebot_core::git::output_within`) serves the whole module; every caller keeps its own
 //! timeout policy and error text.
 
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -18,6 +17,7 @@ use charliebot_core::git::{
   worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::paths;
+use charliebot_core::repo_worktree_lock;
 use charliebot_core::text_repr;
 use charliebot_services::worktree_removal::WorktreeRemoval;
 use futures_util::future::BoxFuture;
@@ -654,17 +654,6 @@ pub(crate) fn is_commit_rev(commit: &str) -> bool {
     && commit.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-/// The per-repository `git worktree add` locks: concurrent adds in one
-/// repository race on shared git state, so this process runs the adds of one repository one at a time.
-static WORKTREE_ADD_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
-  Mutex::new(None);
-
-fn worktree_add_lock(repo_path: &Path) -> Arc<tokio::sync::Mutex<()>> {
-  let resolved = repo_path.canonicalize().unwrap_or_else(|_| repo_path.to_path_buf());
-  let mut locks = WORKTREE_ADD_LOCKS.lock().expect("worktree add locks are not poisoned");
-  locks.get_or_insert_with(HashMap::new).entry(resolved).or_default().clone()
-}
-
 /// The backoff before the retry after *attempt* (1-based), doubled per retry.
 fn worktree_retry_backoff(attempt: usize) -> Duration {
   Duration::from_secs_f64(WORKTREE_RETRY_BACKOFF_S * 2f64.powi(attempt as i32 - 1))
@@ -680,7 +669,7 @@ pub fn test_worktree_retry_backoff(attempt: usize) -> Duration {
 /// to interleave.
 #[cfg(feature = "test-hooks")]
 pub fn test_worktree_add_is_locked(repo_path: &Path) -> bool {
-  worktree_add_lock(repo_path).try_lock().is_err()
+  repo_worktree_lock::lock_blocking(repo_path, Duration::ZERO).is_err()
 }
 
 /// Whether the path exists, counting a broken symlink.
@@ -876,8 +865,15 @@ pub async fn git_worktree_remove(
   }
   // Held until git has dropped the registration. Git deletes the directory first, and an add in between registers under
   // the same name, which this removal then deletes.
-  let add_lock = worktree_add_lock(Path::new(repo_path));
-  let _permit = add_lock.lock().await;
+  let _lock = match repo_worktree_lock::lock(Path::new(repo_path)).await {
+    Ok(lock) => lock,
+    Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return Err(error.into()),
+    // Git would refuse a repository that the lock cannot be found in, so the removal reports failure as for git's own.
+    Err(error) => {
+      tracing::warn!(target: "charliebot_tasks", thread_id, %error, "worktree_remove_failed");
+      return Ok(false);
+    }
+  };
   let proc = match git_proc_bytes(
     Path::new(repo_path),
     &worktree_remove_forced_args(&wt_path.display().to_string()),
@@ -1013,6 +1009,13 @@ pub fn remove_worktree_hook(request: WorktreeRemoval<'_>) -> BoxFuture<'_, Optio
 
 /// Prune stale worktree refs.
 pub async fn git_worktree_prune(repo_path: &str, thread_id: &str) {
+  let _lock = match repo_worktree_lock::lock(Path::new(repo_path)).await {
+    Ok(lock) => lock,
+    Err(error) => {
+      tracing::warn!(target: "charliebot_tasks", thread_id, %error, "worktree_prune_lock_failed");
+      return;
+    }
+  };
   match git_proc_bytes(
     Path::new(repo_path),
     &worktree_prune_args(),

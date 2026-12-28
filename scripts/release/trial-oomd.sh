@@ -17,7 +17,6 @@ readonly OOMD_AVOID_XATTR=user.oomd_avoid
 #   improve-<direction>.scope a round's scope, which runs the round's agent and browser check (ux's is improve-ux)
 #   charliebot-sess-*         an agent's session cgroup directory under charliebot.slice/charliebot-agents.slice
 #   charliebot-fg-*.service   a foreground call's guard unit
-#   release-lab-*.scope       the release lab's scope, which runs its flow, readers and stand-in live processes
 
 # OOMD_PROBE_COMMAND runs inside a probe scope as `bash -c`, with the helper CLI, the cgroup root and the attribute name
 # as its arguments. It finds the scope's own cgroup in /proc/self/cgroup, reads the attribute there

@@ -7,10 +7,8 @@ the original directory. Before a command that needs room starts, its build host 
 build directories until the free space reaches `remote_run.min_free_gib` plus the growth of running builds; a host that
 stays short hands the run to the next listed host (see "Build hosts").
 
-The release lab's caller entry is `dev/release-lab/remote.sh`: it sends its whole measurement here, pinned to one
-listed build host, so the lab starts no server on the caller host. `dev/readme-screenshots/capture.sh` starts its trial
-server only inside this runner's execution environment or on a CLI-less build host: the script refuses a direct run on
-a host with the charliebot CLI.
+`dev/readme-screenshots/capture.sh` starts its trial server only inside this runner's execution environment or on a
+CLI-less build host: the script refuses a direct run on a host with the charliebot CLI.
 
 ## Invoke
 

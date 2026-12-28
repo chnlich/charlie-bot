@@ -143,6 +143,7 @@ pub struct RuntimeHooks {
   /// them, and a missing credential does not stop the start.
   pub(crate) credential_checks: HookTable<StartupCheckFn>,
   pub(crate) config_checks: HookTable<CheckFn>,
+  pub(crate) config_notices: HookTable<ConfigNoticeFn>,
   pub(crate) config_sections: HookTable<ConfigSection>,
   /// Every retired top-level key that packages registered, keyed by the retired name: the keys of
   /// registered sections and the keys registered on their own.
@@ -933,6 +934,10 @@ pub trait FileView: Send + Sync {
 /// A startup check (`wiring.register_startup_check`) runs once before the server serves. It reads the registry, so it
 /// can resolve the usage sources and backend attributions the packages registered. It fails with its message.
 pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), String>;
+
+/// A config notice: one line for the operator about a config that loads and needs an edit, or `None`. The server
+/// start and `--check-config` print it.
+pub type ConfigNoticeFn = fn(&CharlieBotConfig) -> Option<String>;
 
 /// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it with the
 /// task's `handler_args` (an empty map when the task sets none). The `Ok` string is the fire's summary; an empty summary

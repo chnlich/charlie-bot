@@ -964,11 +964,8 @@ pub const VOICE_DEFAULT_BACKEND_PATH: &str = "voice.default_backend";
 /// The config path of the transcription backend entries, one mapping key per backend id.
 pub const VOICE_BACKENDS_PATH: &str = "voice.backends";
 
-/// The config field that names the credential of the Talk voice model. The voice credential check reports it on a
+/// The config field that names the credential of the Talk model. The voice credential check reports it on a
 /// `config.yaml` home, and the server's `--check-config` on a `config.star` home.
-pub const VOICE_TALK_CREDENTIAL_PATH: &str = "voice.talk.credential";
-
-/// The config field that names the credential of the Talk trial model, reported by the same checks.
 pub const VOICE_TALK_TRIAL_CREDENTIAL_PATH: &str = "voice.talk.trial.credential";
 
 /// The `host_auth:` section: the host-auth panel's browser logins and Slack DM notification settings.

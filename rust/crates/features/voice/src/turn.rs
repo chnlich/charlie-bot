@@ -92,7 +92,7 @@ mod tests {
     let home = tempfile::tempdir().expect("make a synthetic home");
     std::fs::write(
       home.path().join("config.yaml"),
-      "voice:\n  talk:\n    model: m\n    endpoint: https://synthetic.invalid/v1\n    credential: a.b\n    trial:\n      session: talk-session\n      model: m\n      endpoint: wss://synthetic.invalid/live\n      credential: a.b\n",
+      "voice:\n  talk:\n    trial:\n      session: talk-session\n      model: m\n      endpoint: wss://synthetic.invalid/live\n      credential: a.b\n",
     )
     .expect("write the synthetic config");
     let mut hooks = RuntimeHooks::new();

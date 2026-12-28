@@ -18,7 +18,6 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry
     .router(move |features| talk::look::routes(features, tasks.clone()), talk::look::matches)?;
   registry.websocket("/ws/voice/*", relay::handler)?;
-  registry.websocket(talk::RELAY_PATH, talk::relay_handler)?;
   registry.websocket(talk::trial::TRIAL_RELAY_PATH, talk::trial::relay_handler)?;
   registry.turn_contribution("voice", Arc::new(VoiceTurnContribution))?;
   registry.template_global_stable("voice_backends", config::voice_backends)?;
@@ -26,9 +25,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.template_global_stable("voice_config_file_name", config::voice_config_file_name)?;
   registry.config_section(config::section())?;
   registry.credential_check("voice_talk", talk::check_talk_credential)?;
-  registry.template_global_stable("talk_table", talk::talk_table_global)?;
-  registry.template_global_stable("talk_enabled", talk::talk_enabled_global)?;
-  registry.template_global_stable("talk_session", talk::talk_session_global)?;
+  registry.config_notice("voice_talk", talk::old_keys_notice)?;
   registry.template_global_stable("talk_trial", talk::talk_trial_global)?;
   registry.home_card(HomeCard {
     name: "Recent recordings",
@@ -58,48 +55,6 @@ mod tests {
     for phase in [Phase::Early, Phase::Ready] {
       assert!(registry.services_in(phase).iter().all(|service| service.name() != "speech"));
     }
-  }
-
-  #[test]
-  #[ignore = "integration"]
-  fn the_talk_tab_renders_only_when_the_talk_block_is_configured() {
-    use std::path::Path;
-
-    use axum::http::Request;
-    use charliebot_services::child_env::Env;
-    use charliebot_services::test_home;
-    use serde_json::json;
-
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    let render = |config: &str| {
-      let home = tempfile::tempdir().expect("a temporary home");
-      std::fs::write(home.path().join("config.yaml"), config).expect("write the config");
-      let mut hooks = RuntimeHooks::new();
-      hooks.install_package("features.voice", register_alone).expect("register voice");
-      // The talk tree's templates are listed by its own package.
-      hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
-      let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
-      let (request, ()) = Request::new(()).into_parts();
-      features
-        .services
-        .templating
-        .render_page_html(&features, "talk/page_tab_buttons.html", &json!({}), &request, &[])
-        .expect("the tab button part renders")
-    };
-
-    let configured = render(
-      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n    speech_model: synthetic-speech\n",
-    );
-    assert!(configured.contains("btn-talk"), "{configured}");
-    let no_session = render(
-      "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n",
-    );
-    assert!(
-      !no_session.contains("btn-talk"),
-      "a talk block without a default session shows no tab: {no_session:?}"
-    );
-    let plain = render("");
-    assert!(!plain.contains("btn-talk"), "a host without the talk block shows no tab: {plain:?}");
   }
 
   #[test]
@@ -152,33 +107,29 @@ mod tests {
       hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
       let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
       let (request, ()) = Request::new(()).into_parts();
-      let page = ["talk/page_scripts.html", "talk/page_tab_panels.html"]
-        .map(|part| {
-          features
-            .services
-            .templating
-            .render_page_html(&features, part, &json!({}), &request, &[])
-            .expect("the talk part renders")
-        })
-        .concat();
+      let page =
+        ["talk/page_tab_buttons.html", "talk/page_scripts.html", "talk/page_tab_panels.html"]
+          .map(|part| {
+            features
+              .services
+              .templating
+              .render_page_html(&features, part, &json!({}), &request, &[])
+              .expect("the talk part renders")
+          })
+          .concat();
       let status = talk::trial::create_session(State(features)).await.status();
       (page, status)
     };
-    let talk = "voice:\n  talk:\n    model: synthetic-live\n    endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    session: session-1\n    speech_model: synthetic-speech\n";
-    let trial = format!(
-      "{talk}    trial:\n      session: session-2\n      model: synthetic-live\n      endpoint: wss://synthetic.invalid/live\n      credential: gemini.api_key\n"
-    );
+    let without = "voice:\n  talk:\n    model: synthetic-live\n    session: session-1\n";
+    let trial = "voice:\n  talk:\n    model: synthetic-live\n    session: session-1\n    trial:\n      session: session-2\n      model: synthetic-live\n      endpoint: wss://synthetic.invalid/live\n      credential: gemini.api_key\n";
 
-    let (page, status) = serve(talk).await;
-    // The scripts read `window.TALK_TRIAL_SESSION` either way; only a trial sets it.
-    assert!(
-      !page.contains("talk-trial") && !page.contains("window.TALK_TRIAL_SESSION ="),
-      "{page}"
-    );
+    let (page, status) = serve(without).await;
+    assert!(!page.contains("talk-trial") && !page.contains("btn-talk"), "{page}");
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (page, status) = serve(&trial).await;
-    assert!(page.contains("talk-trial") && page.contains("window.TALK_TRIAL_SESSION ="), "{page}");
+    let (page, status) = serve(trial).await;
+    assert!(page.contains("talk-trial") && page.contains("btn-talk"), "{page}");
+    assert!(page.contains("window.TALK_TRIAL_SESSION ="), "{page}");
     assert_eq!(status, StatusCode::OK);
   }
 

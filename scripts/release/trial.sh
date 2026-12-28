@@ -87,13 +87,8 @@
 # template; the seed stays unchanged (trial-synthetic-rewrap.sh). Without it the copy keeps the seed's pages.
 # --in-caller-scope keeps the server in the caller's cgroup, which must already cap memory, and skips the scope probe
 # and the scope start and stop.
-# ENABLE_TRIAL_TALK=1 (with --seed-home) appends a synthetic voice.talk block to the trial's config.yaml — a
-# synthetic-live model and synthetic-speech speech model, an https endpoint under the reserved .invalid domain,
-# use_relay as the live default has it, a trial_talk.api_key credential whose synthetic value the trial's own
-# credentials.yaml holds, the seed's first cron-bound session, else its first, and a complete trial key naming the
-# seed manifest's first session other than voice.talk.session whose directory the seed holds — so the Talk tab
-# shows, the Talk page opens and that session's free-chat Talk page opens with no reach to an outside service. A seed
-# with no second session refuses the run. Any other value, and 1 without --seed-home, refuses the run. Unset or 0
+# ENABLE_TRIAL_TALK=1 (with --seed-home) appends a synthetic voice.talk block to the trial's config.yaml, so the Talk
+# tab shows and the Talk page of a seed session opens with no reach to an outside service (trial-talk.sh). Unset or 0
 # leaves config.yaml and credentials.yaml byte-identical.
 # Split rule: --helper-cli (default: the charliebot beside <server binary>) runs each kit-role verb, whose input is the
 # host, the live profile home or plain text: xattr, endpoint-option, session-weights, credential-key, free-port,
@@ -174,7 +169,6 @@ TREE_ROOT=
 SEED_HOME=
 ENABLE_REWRAP_SYNTHETIC=0
 ENABLE_TRIAL_TALK=${ENABLE_TRIAL_TALK:-0}
-TALK_SESSION=
 TALK_TRIAL_SESSION=
 FREE_FLOOR_MIB=0
 BINARY=

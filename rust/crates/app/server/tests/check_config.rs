@@ -197,6 +197,69 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   drop(home_fence);
 }
 
+/// A `voice.talk` block that an older release wrote loads in both file formats, and one line names its keys. Every
+/// value is valid JSON and Starlark, so one block text serves `config.yaml` and `config.star`.
+#[test]
+#[ignore = "integration"]
+fn check_config_loads_an_older_talk_block_and_names_its_keys_to_remove() {
+  const OLD: &str = r#""model": "synthetic-live", "endpoint": "https://synthetic.invalid/v1beta",
+    "credential": "absent.api_key", "use_relay": True, "session": "s-1", "speech_model": "synthetic-speech""#;
+  const TRIAL: &str = r#""trial": {"session": "s-2", "model": "synthetic-live",
+    "endpoint": "wss://synthetic.invalid/live", "credential": "gemini.api_key"}"#;
+  const KEYS: &str = "remove the unread keys voice.talk.credential, voice.talk.endpoint, voice.talk.model, \
+    voice.talk.session, voice.talk.speech_model, voice.talk.use_relay";
+  const NEEDS: &str = "Talk needs voice.talk.trial with session, model, endpoint and credential";
+  let temporary = tempfile::tempdir().unwrap();
+  let home = temporary.path().join("home");
+  let server_bin_dir = prepare_server_bin_dir(temporary.path(), true);
+  fs::create_dir_all(&home).unwrap();
+  fs::write(home.join("credentials.yaml"), "gemini:\n  api_key: synthetic-key\n").unwrap();
+  write_run_log_compaction_task(&home);
+
+  let incomplete = TRIAL.replace(r#""model": "synthetic-live","#, "");
+  let absent = TRIAL.replace("gemini.api_key", "absent.api_key");
+  for file in ["config.yaml", "config.star"] {
+    let check = |talk: &str| {
+      let mut text = format!(
+        r#"{{"server": {{"enable_local_work_guard": False}},
+          "backends": {{"options": [{{"id": "claude-synthetic", "label": "Synthetic", "type": "cc-claude",
+            "model": "claude-fable-5-1"}}], "calls": {{"new_session": "claude-synthetic"}}}},
+          "voice": {{"talk": {{{talk}}}}}}}"#
+      );
+      if file == "config.yaml" {
+        text = text.replace("False", "false").replace("True", "true");
+      }
+      fs::write(home.join(file), text).unwrap();
+      let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
+      let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+      let notices: Vec<String> =
+        stderr.lines().filter(|line| line.contains("unread keys")).map(str::to_string).collect();
+      (output.status.code(), notices, stderr)
+    };
+
+    let (code, notices, stderr) = check(OLD);
+    assert_eq!(code, Some(0), "{file}: {stderr}");
+    assert_eq!(notices, [format!("charliebot-server: {file}: {KEYS}; {NEEDS}")], "{stderr}");
+
+    let (code, notices, stderr) = check(&format!("{OLD}, {TRIAL}"));
+    assert_eq!(code, Some(0), "{file}: {stderr}");
+    assert_eq!(notices, [format!("charliebot-server: {file}: {KEYS}")], "{stderr}");
+
+    let (code, notices, stderr) = check(TRIAL);
+    assert_eq!(code, Some(0), "{file}: {stderr}");
+    assert!(notices.is_empty(), "{stderr}");
+
+    let (code, _, stderr) = check(&incomplete);
+    assert_ne!(code, Some(0), "{file}: {stderr}");
+    assert!(stderr.contains("voice.talk.trial.model"), "{stderr}");
+
+    let (code, _, stderr) = check(&absent);
+    assert_ne!(code, Some(0), "{file}: {stderr}");
+    assert!(stderr.contains("voice.talk.trial.credential"), "{stderr}");
+    fs::remove_file(home.join(file)).unwrap();
+  }
+}
+
 /// The launcher runs the check while no server answers, so the check must not read sessions: a v1 session and a
 /// metadata path that cannot be read as a file both pass it.
 #[test]

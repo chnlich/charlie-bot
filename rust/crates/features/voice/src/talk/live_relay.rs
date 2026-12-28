@@ -1,49 +1,39 @@
-//! The talk page's socket relay, `/ws/talk/relay`. With `voice.talk.use_relay` set, the page opens this socket in place of
-//! the live service's. The server opens the live socket with the gateway key in its `Authorization` header and copies
-//! frames both ways, unchanged, until one side closes; a close passes its code on to the other side. The server has one
-//! login, so one relay is open at a time: a new relay closes the open one on both sides, then opens its own. Each relay
-//! ends `TOKEN_LIFETIME` after it opens. The two directions are copied independently, and each send and close has a
-//! time bound, so a side that reads nothing cannot hold the relay open. The key leaves through no frame, close reason or log line: refusals carry
-//! fixed reasons, and error text is scrubbed before it is logged.
+//! The talk's socket relay. The server opens the live service's socket with the key in its `x-goog-api-key` header and
+//! copies frames both ways, unchanged, until one side closes; a close passes its code on to the other side. The server
+//! has one login, so one relay is open at a time: a new relay closes the open one on both sides, then opens its own.
+//! Each relay ends `RELAY_LIFETIME` after it opens. The two directions are copied independently, and each send and close
+//! has a time bound, so a side that reads nothing cannot hold the relay open. The key leaves through no frame, close
+//! reason or log line: refusals carry fixed reasons, and error text is scrubbed before it is logged.
 
 use std::fmt::Display;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use axum::response::Response;
 use charliebot_compat::http_client::Settings;
 use charliebot_compat::ws_client::{
   self, CloseFrame as LiveClose, Message as LiveMessage, Options, Receiver, Sender,
   WEBSOCKETS_16_DEFAULTS,
 };
-use charliebot_core::headers::{AUTHORIZATION, X_GOOG_API_KEY, bearer_value};
+use charliebot_core::headers::X_GOOG_API_KEY;
 use charliebot_core::logging::VOICE_LOG_TARGET;
-use charliebot_services::{FeatureContext, WebSocketRequest};
-use futures_util::future::BoxFuture;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use super::live_shared::{TOKEN_LIFETIME, live_url, scrub, talk_key};
-use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 #[cfg(test)]
 use hooks::SendMark;
 
-/// The path the page opens the relay at.
-pub(crate) const RELAY_PATH: &str = "/ws/talk/relay";
+/// How long a relay stays open.
+pub(super) const RELAY_LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// The gateway's frame cap. A larger frame closes the live socket with 1009, so the relay takes no larger frame either.
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const LIVE_OPTIONS: Options =
-  Options { max_size: Some(MAX_FRAME_BYTES), ..WEBSOCKETS_16_DEFAULTS };
+const LIVE_OPTIONS: Options = Options { max_size: Some(MAX_FRAME_BYTES), ..WEBSOCKETS_16_DEFAULTS };
 const CLOSE_NORMAL: u16 = 1000;
-const CLOSE_POLICY: u16 = 1008;
 const CLOSE_INTERNAL: u16 = 1011;
 /// Codes a close frame cannot carry (RFC 6455, section 7.4.1). A close that has one of them sends no code.
 const RESERVED_CODES: [u16; 3] = [1005, 1006, 1015];
-const REFUSED_UNAVAILABLE: &str = "the talk relay is not available";
-pub(super) const REPLACED: &str = "a newer talk relay replaced this one";
+const REPLACED: &str = "a newer talk relay replaced this one";
 const LIVE_FAILED: &str = "the live service did not open";
 const LIVE_LOST: &str = "the live service failed";
 const TIME_UP: &str = "the relay time is up";
@@ -98,35 +88,16 @@ impl RelaySlot {
   }
 }
 
-/// The one relay slot of the server: today's relay and the trial's share it, so one relay is open at a time.
+/// The one relay slot of the server.
 static OPEN_RELAY: RelaySlot = RelaySlot::new();
 
-/// The one relay slot, which today's relay and the trial's share.
 pub(super) fn open_relay() -> &'static RelaySlot {
   &OPEN_RELAY
 }
 
-/// How a relay proves itself to the live service: the key it holds, and the header that carries it.
-pub(crate) enum LiveAuth {
-  /// `Authorization: Bearer <key>`, the gateway's form.
-  Bearer(String),
-  /// `x-goog-api-key: <key>`, the live service's own form.
-  ApiKey(String),
-}
-
-impl LiveAuth {
-  fn key(&self) -> &str {
-    match self {
-      Self::Bearer(key) | Self::ApiKey(key) => key,
-    }
-  }
-
-  fn header(&self) -> (&'static str, String) {
-    match self {
-      Self::Bearer(key) => (AUTHORIZATION, bearer_value(key)),
-      Self::ApiKey(key) => (X_GOOG_API_KEY, key.clone()),
-    }
-  }
+/// The text with the key replaced, so no error the page or the log receives holds the key.
+fn scrub(text: &str, key: &str) -> String {
+  text.replace(key, "***")
 }
 
 /// A close the relay passes on: its code, when the code can be sent, and its reason.
@@ -154,47 +125,6 @@ impl Close {
   }
 }
 
-/// `GET /ws/talk/relay`: the page's socket to the live service. The settings and the key are read as the page connects.
-pub(crate) fn handler(
-  features: Arc<FeatureContext>,
-  request: WebSocketRequest,
-) -> BoxFuture<'static, Response> {
-  Box::pin(async move {
-    let target = relay_target(&features);
-    request.upgrade.max_message_size(MAX_FRAME_BYTES).max_frame_size(MAX_FRAME_BYTES).on_upgrade(
-      move |socket| async move {
-        match target {
-          Ok((url, key)) => {
-            bridge(socket, &url, &LiveAuth::Bearer(key), &OPEN_RELAY, TOKEN_LIFETIME).await
-          }
-          Err(reason) => refuse(socket, reason).await,
-        }
-      },
-    )
-  })
-}
-
-/// The live socket's URL and the key it opens with. A refusal gives a fixed reason; the cause goes to the log.
-fn relay_target(features: &FeatureContext) -> Result<(String, String), &'static str> {
-  let config = features.config.get().map_err(|error| {
-    tracing::error!(target: VOICE_LOG_TARGET, error = %error, "talk_relay_config_unreadable");
-    REFUSED_UNAVAILABLE
-  })?;
-  let settings = config.section::<VoiceSettings>(VOICE_SECTION_KEY);
-  let talk = match &settings.talk {
-    Some(talk) if talk.use_relay => talk.clone(),
-    _ => {
-      tracing::warn!(target: VOICE_LOG_TARGET, "talk_relay_refused_switch_off");
-      return Err(REFUSED_UNAVAILABLE);
-    }
-  };
-  let key = talk_key(features, &talk).map_err(|(_, message)| {
-    tracing::error!(target: VOICE_LOG_TARGET, error = %message, "talk_relay_refused_no_key");
-    REFUSED_UNAVAILABLE
-  })?;
-  Ok((live_url(talk.endpoint.trim_end_matches('/')), key))
-}
-
 /// Relays one page socket to one live socket at `url`, opened with `key`, until one side closes, `lifetime` passes or a
 /// newer relay replaces it. The relay opens its live socket only once the open relay has closed both its sockets, and
 /// it closes its page at once when a newer relay replaces it while it waits. The turn is released after both closes,
@@ -202,11 +132,10 @@ fn relay_target(features: &FeatureContext) -> Result<(String, String), &'static 
 pub(crate) async fn bridge(
   socket: WebSocket,
   url: &str,
-  auth: &LiveAuth,
+  key: &str,
   slot: &'static RelaySlot,
   lifetime: Duration,
 ) {
-  let key = auth.key();
   let mut replaced = slot.take_over();
   let (mut out, mut incoming) = socket.split();
   let turn = tokio::select! {
@@ -214,10 +143,9 @@ pub(crate) async fn bridge(
     _ = &mut replaced => return close_phone(&mut out, &Close::new(CLOSE_NORMAL, REPLACED)).await,
     turn = slot.turn.lock() => turn,
   };
-  let (header, value) = auth.header();
   let live = ws_client::connect_with_headers(
     url,
-    &[(header, value.as_str())],
+    &[(X_GOOG_API_KEY, key)],
     &LIVE_OPTIONS,
     &Settings::from_env(),
   )
@@ -351,12 +279,6 @@ async fn copy_to_phone(
   }
 }
 
-/// A refused page socket: it is accepted, then closed with the fixed reason, so the page sees the close.
-async fn refuse(socket: WebSocket, reason: &str) {
-  let (mut out, _) = socket.split();
-  close_phone(&mut out, &Close::new(CLOSE_POLICY, reason)).await;
-}
-
 async fn close_phone(out: &mut SplitSink<WebSocket, Message>, close: &Close) {
   match timeout(close_bound(), out.send(close.to_phone())).await {
     Ok(Ok(())) => {}
@@ -458,6 +380,8 @@ mod hooks {
 #[cfg(test)]
 mod tests {
   use axum::Router;
+  use std::sync::Arc;
+
   use axum::extract::ws::WebSocketUpgrade;
   use axum::routing::get;
   use charliebot_core::test_support::LogCapture;
@@ -486,26 +410,15 @@ mod tests {
   /// Serves the relay at `/relay`: each page socket is bridged to `live`, with the key and the lifetime given. Returns the
   /// page's URL.
   async fn start_relay(live: String, slot: &'static RelaySlot, lifetime: Duration) -> String {
-    start_relay_with(live, slot, lifetime, LiveAuth::Bearer(KEY.to_string())).await
-  }
-
-  async fn start_relay_with(
-    live: String,
-    slot: &'static RelaySlot,
-    lifetime: Duration,
-    auth: LiveAuth,
-  ) -> String {
-    let auth = Arc::new(auth);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the relay server");
     let address = listener.local_addr().expect("the relay address");
     let app = Router::new().route(
       "/relay",
       get(move |upgrade: WebSocketUpgrade| {
         let live = live.clone();
-        let auth = auth.clone();
         async move {
           upgrade.on_upgrade(move |socket| async move {
-            bridge(socket, &live, &auth, slot, lifetime).await;
+            bridge(socket, &live, KEY, slot, lifetime).await;
           })
         }
       }),
@@ -536,7 +449,7 @@ mod tests {
     (listener, url)
   }
 
-  /// Accepts the relay's live connection. Returns the socket and the Authorization header the relay sent.
+  /// Accepts the relay's live connection. Returns the socket and the key header the relay sent.
   // `accept_hdr_async` fixes its callback error to `ErrorResponse`, an HTTP response object.
   #[allow(clippy::result_large_err)]
   async fn accept_live(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
@@ -546,7 +459,7 @@ mod tests {
     let record = move |request: &Request,
                        response: HandshakeResponse|
           -> Result<HandshakeResponse, ErrorResponse> {
-      let value = request.headers().get("authorization").and_then(|v| v.to_str().ok());
+      let value = request.headers().get("x-goog-api-key").and_then(|v| v.to_str().ok());
       *seen.lock().expect("the header lock") = value.unwrap_or_default().to_string();
       Ok(response)
     };
@@ -582,10 +495,10 @@ mod tests {
   #[tokio::test]
   async fn frames_are_copied_both_ways_and_the_key_goes_only_in_the_live_header() {
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (mut phone, phone_answer) = timeout(connect_async(page)).await.expect("the page connects");
     let (mut live_socket, header) = accept_live(&listener).await;
-    assert_eq!(header, format!("Bearer {KEY}"));
+    assert_eq!(header, KEY);
 
     phone.send(TestMessage::Text("to the model".into())).await.expect("the page sends text");
     let received = timeout(live_socket.next()).await.expect("a frame").expect("a frame");
@@ -612,10 +525,9 @@ mod tests {
   #[tokio::test]
   // `accept_hdr_async` fixes its callback error to `ErrorResponse`, an HTTP response object.
   #[allow(clippy::result_large_err)]
-  async fn an_api_key_relay_sends_the_key_in_its_own_header_only() {
+  async fn the_key_is_in_its_own_header_only() {
     let (listener, live) = live_server().await;
-    let auth = LiveAuth::ApiKey(KEY.to_string());
-    let page = start_relay_with(live, own_slot(), TOKEN_LIFETIME, auth).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (_phone, _) = timeout(connect_async(page)).await.expect("the page connects");
     let (stream, _) = timeout(listener.accept()).await.expect("the relay opens the live socket");
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -646,7 +558,7 @@ mod tests {
   #[tokio::test]
   async fn a_close_code_passes_on_from_the_live_side_and_from_the_page() {
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (mut phone, _) = timeout(connect_async(&page)).await.expect("the page connects");
     let (mut live_socket, _) = accept_live(&listener).await;
     let moved = TestClose { code: 1012u16.into(), reason: "moved".into() };
@@ -664,7 +576,7 @@ mod tests {
   #[tokio::test]
   async fn a_new_relay_replaces_the_open_one_on_both_sides_and_then_works() {
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (mut first, _) = timeout(connect_async(&page)).await.expect("the first page connects");
     let (mut first_live, _) = accept_live(&listener).await;
 
@@ -672,7 +584,7 @@ mod tests {
     assert_eq!(close_of(&mut first).await.0, Some(CLOSE_NORMAL));
     assert_eq!(close_of(&mut first_live).await.0, Some(CLOSE_NORMAL));
     let (mut second_live, header) = accept_live(&listener).await;
-    assert_eq!(header, format!("Bearer {KEY}"));
+    assert_eq!(header, KEY);
     second.send(TestMessage::Text("second".into())).await.expect("the second page sends");
     let received = timeout(second_live.next()).await.expect("a frame").expect("a frame");
     assert_eq!(received, TestMessage::Text("second".into()));
@@ -689,7 +601,7 @@ mod tests {
   #[tokio::test]
   async fn a_relay_replaced_while_it_waits_opens_no_live_socket() {
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (mut first, _) = timeout(connect_async(&page)).await.expect("the first page connects");
     let (mut first_live, _) = accept_live(&listener).await;
 
@@ -740,7 +652,7 @@ mod tests {
     }
 
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (phone, _) = timeout(connect_async(page)).await.expect("the page connects");
     let (live_socket, _) = accept_live(&listener).await;
     timeout(async { tokio::join!(exchange(phone), exchange(live_socket)) }).await;
@@ -776,7 +688,7 @@ mod tests {
     let log = LogCapture::default();
     let _capture = log.install();
     let (listener, live) = live_server().await;
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let socket = TcpSocket::new_v4().expect("a socket");
     socket.set_recv_buffer_size(STUCK_BUFFER).expect("set the receive buffer");
     let address = page["ws://".len()..].split('/').next().expect("the relay address");
@@ -799,7 +711,7 @@ mod tests {
     let log = LogCapture::default();
     let _capture = log.install();
     let (listener, live) = small_buffer_live_server();
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (phone, _) = timeout(connect_async(&page)).await.expect("the first page connects");
     let _stuck_live = accept_live(&listener).await;
     flood(phone);
@@ -842,7 +754,7 @@ mod tests {
         };
       let _ = accept_hdr_async(stream, refusal).await;
     });
-    let page = start_relay(live, own_slot(), TOKEN_LIFETIME).await;
+    let page = start_relay(live, own_slot(), RELAY_LIFETIME).await;
     let (mut phone, _) = timeout(connect_async(page)).await.expect("the page connects");
     let (code, reason) = close_of(&mut phone).await;
     assert_eq!(code, Some(CLOSE_INTERNAL));

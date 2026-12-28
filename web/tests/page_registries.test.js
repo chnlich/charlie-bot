@@ -205,13 +205,9 @@ function talkPageDom() {
 }
 
 test('the talk package registers its tab', () => {
-  const {tabs} = loadPackageScripts('talk', ['talk-text.js', 'talk-page.js'], {
+  const {tabs} = loadPackageScripts('talk', ['talk-trial-page.js'], {
     ...talkPageDom(),
-    localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
-    SESSION_ID: 'session-a',
-    location: {href: 'https://app.test/?session=session-a', search: '?session=session-a', pathname: '/'},
-    history: {state: null, replaceState() {}},
-    navigator: {},
+    loadPageStyles: () => Promise.resolve(),
   });
 
   assert.deepEqual(tabLayouts(tabs), [{id: 'talk', showsChat: false, fullScreenOnMobile: false, keepOnSessionSwitch: true}]);

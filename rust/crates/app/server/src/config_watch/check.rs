@@ -13,7 +13,7 @@ use charliebot_core::config::{
   CREDENTIAL_KEY, CREDENTIALS_FILENAME, CharlieBotConfig, DISK_SWEEP_REFERENCE_COMMAND_PATH,
   GITHUB_APP_TOKEN_COMMAND_PATH, GITHUB_USER_TOKEN_COMMAND_PATH, HEADLESS_CHROME_BIN_KEY,
   HOST_AUTH_BROWSER_LOGINS_PATH, PUBLISH_COMMAND_PATH, VOICE_BACKENDS_PATH,
-  VOICE_DEFAULT_BACKEND_PATH, VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
+  VOICE_DEFAULT_BACKEND_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
 use charliebot_core::credentials::{Credentials, load_credentials};
 use charliebot_core::secret_mask::SecretMask;
@@ -173,8 +173,8 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
   // which is a normal state for every entry but the default one.
   let default_backend = text(document, VOICE_DEFAULT_BACKEND_PATH)
     .map(|name| format!("{VOICE_BACKENDS_PATH}.{name}.{CREDENTIAL_KEY}"));
-  let talk = [VOICE_TALK_CREDENTIAL_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH].map(str::to_string);
-  for field in default_backend.into_iter().chain(talk) {
+  let talk = VOICE_TALK_TRIAL_CREDENTIAL_PATH.to_string();
+  for field in default_backend.into_iter().chain([talk]) {
     let Some((section, key)) = text(document, &field).and_then(|named| named.split_once('.'))
     else {
       continue;

@@ -34,7 +34,7 @@ pub(crate) struct VoiceSettings {
   /// with its `voice.backends` key named. An entry that lacks a field fails the section's parse, and the error names
   /// that field.
   pub(crate) backends: BTreeMap<String, BackendEntry>,
-  /// The `voice.talk` block the talk page's live session runs on, or `None` when the config holds none.
+  /// The `voice.talk` block, or `None` when the config holds none.
   pub(crate) talk: Option<TalkSettings>,
 }
 

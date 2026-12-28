@@ -1,5 +1,5 @@
 // The page's audio: the microphone's samples in the form the live socket takes, the model's audio in the form the
-// speaker plays, the page's own speech detector, and the short buffer that keeps the first words across a reconnect.
+// speaker plays, and the page's own speech detector.
 const TALK_MIC_RATE = 16000;
 const TALK_OUT_RATE = 24000;
 // The speech detector follows the noise floor. A chunk is speech when its root-mean-square level (samples in [-1, 1])
@@ -8,7 +8,7 @@ const TALK_OUT_RATE = 24000;
 const TALK_SPEECH_RATIO = 2;
 // The noise is known once the level has stayed within TALK_SPEECH_RATIO for this many samples (one second). Running
 // speech varies by more than that in a second, so a person who speaks from the first chunk on is not taken for noise.
-// Until then the floor is the quietest chunk so far, and no audio counts as silence.
+// Until then the floor is the quietest chunk so far.
 const TALK_NOISE_KNOW_SAMPLES = TALK_MIC_RATE;
 // The floor's weight for each new quiet chunk, once the average has more than 1 / TALK_FLOOR_WEIGHT chunks: about two
 // seconds of chunks.
@@ -17,13 +17,6 @@ const TALK_FLOOR_WEIGHT = 0.05;
 const TALK_MIN_RMS = 0.001;
 // Loud chunks with no quiet one for this long mean that the noise rose: the floor is taken again from them.
 const TALK_NOISE_RISE_MS = 3000;
-// Speech ends after this many quiet milliseconds.
-const TALK_SPEECH_END_MS = 700;
-// The silence kept while the socket is down and no speech is buffered: the lead-in of the words that may follow.
-const TALK_LEAD_MS = 1500;
-// Model audio below this RMS is silence (about -66 dBFS). The model holds its line with zeros between turns; those
-// zeros are not speech, so they neither play nor keep a reading or a quiet connection open.
-const TALK_SILENCE_RMS = 0.0005;
 
 function talkBase64FromBytes(bytes) {
   let binary = '';
@@ -50,14 +43,6 @@ function talkFloatToPcm16Base64(samples) {
 }
 
 // Base64 of little-endian PCM16 to float samples in [-1, 1].
-// True when a block of the model's audio is silence.
-function talkIsSilent(pcm16Base64) {
-  const samples = talkPcm16Base64ToFloat(pcm16Base64);
-  let sum = 0;
-  for (const sample of samples) sum += sample * sample;
-  return Math.sqrt(sum / samples.length) < TALK_SILENCE_RMS;
-}
-
 function talkPcm16Base64ToFloat(text) {
   const bytes = talkBytesFromBase64(text);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -86,10 +71,8 @@ function talkResample(samples, fromRate, toRate) {
 }
 
 // The speech detector. `feed` takes one chunk of microphone samples and the time it arrived, and answers 'start' when
-// speech begins, 'end' when it has been quiet for TALK_SPEECH_END_MS, and null otherwise. `silent` says whether the
-// last chunk can be taken for silence: the noise is known and nobody is speaking.
-// `endMs` is how long it must be quiet before speech ends; today's talk takes the default.
-function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
+// speech begins, 'end' when it has been quiet for `endMs`, and null otherwise.
+function talkSpeechDetector(endMs) {
   let speaking = false;
   let floor = Infinity;
   let noiseKnown = false;
@@ -98,7 +81,6 @@ function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
   let recentSamples = 0;
   let quietCount = 0;
   let lastLoud = -Infinity;
-  let startedAt = null;
   let loudSince = null;
   let loudMin = Infinity;
 
@@ -149,52 +131,18 @@ function talkSpeechDetector(endMs = TALK_SPEECH_END_MS) {
       }
       if (!speaking) {
         speaking = true;
-        startedAt = nowMs;
         return 'start';
       }
       return null;
     },
-    speaking() {
-      return speaking;
-    },
     // Takes over speech that was judged elsewhere and was last heard at `atMs`: its end is judged here.
     resume(atMs) {
       speaking = true;
-      startedAt = atMs;
       lastLoud = atMs;
       loudSince = null;
     },
     // When the newest loud chunk arrived.
     lastLoudAt: () => lastLoud,
-    silent() {
-      return noiseKnown && !speaking;
-    },
-    // How long the speech now heard has been loud, from its first loud chunk to its last.
-    loudMs() {
-      return speaking ? lastLoud - startedAt : 0;
-    },
-  };
-}
-
-// The microphone frames kept while no socket is open, in arrival order: the newest `speechKeepMs` of them while they
-// hold speech, else the newest TALK_LEAD_MS. A quiet wait then sends no long silence ahead of the next words.
-function talkPreBuffer(speechKeepMs) {
-  let frames = [];
-  let totalMs = 0;
-  return {
-    push(frame, durationMs, speech) {
-      frames.push({frame, durationMs, speech});
-      totalMs += durationMs;
-      while (frames.length > 1 && totalMs > (frames.some((item) => item.speech) ? speechKeepMs : TALK_LEAD_MS)) {
-        totalMs -= frames.shift().durationMs;
-      }
-    },
-    drain() {
-      const drained = frames.map((item) => item.frame);
-      frames = [];
-      totalMs = 0;
-      return drained;
-    },
   };
 }
 

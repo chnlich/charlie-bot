@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// The browser-side fakes the talk tab harnesses inject before the page's own scripts run: a voice endpoint that
-// answers the token request, a live socket the harness answers frame by frame on the fake.invalid URL only, a
-// silent microphone, the trial talk's front, the task tree and the events of the sessions the test holds, and the chat route's send. The
+// The browser-side fakes the talk tab's browser tests inject before the page's own scripts run: the talk's routes, a
+// live socket on the fake.invalid URL only, a silent microphone, the talk's front, the events of the sessions the test
+// holds, and the chat route's send. The
 // page's code is the real code; only the voice network, the voice socket and the microphone are fake — the session
 // page's own socket and fetches run for real. The harness reads `window.__fake` and drives `window.__emit`.
 // ---------------------------------------------------------------------------
@@ -12,8 +12,7 @@ module.exports = `
   // The target opens on about:blank first, which has no media devices; the fakes apply to the talk page's document.
   if (!location.href.startsWith('http')) return;
   const state = window.__fake = {
-    socket: null, sockets: 0, sent: [], spoken: [], micGain: null, chat: [], tokens: 0, tokenFails: 0, lastTalkBody: null, reads: [], sessions: [],
-    micPermission: 'granted', micBlocked: false, micStreams: [], chatDown: false, pageSession: null,
+    socket: null, sockets: 0, sent: [], micGain: null, chat: [], sessions: [], micBlocked: false, micStreams: [],
     // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio in 200 ms
     // parts, so a noise can land inside the answer. It tells words from a bare noise by the audio's zero crossings:
     // the harness's speech is a tone near 900 a second, a noise burst thousands. Words that follow a pause
@@ -163,15 +162,6 @@ module.exports = `
   window.fetch = async (path, init = {}) => {
     const url = new URL(String(path), location.href);
     const method = (init.method || 'GET').toUpperCase();
-    if (url.pathname === '/api/voice/talk') {
-      state.tokens += 1;
-      state.lastTalkBody = JSON.parse(init.body);
-      if (state.tokenFails > 0) {
-        state.tokenFails -= 1;
-        return json({detail: 'synthetic token failure'}, 503);
-      }
-      return json({id: 'synthetic-interaction-' + state.tokens, url: 'wss://fake.invalid/live', token: 'synthetic-token'});
-    }
     if (url.pathname === '/api/voice/talk/trial') {
       state.trialOpens += 1;
       return json({url: '/fake.invalid/trial', setup: {setup: {}}, user_name: ${JSON.stringify(userName())}});
@@ -188,25 +178,11 @@ module.exports = `
       }
       return json({waiting: [], handed: []});
     }
-    if (url.pathname === '/api/voice/talk/speak') {
-      state.spoken.push(JSON.parse(init.body).text);
-      // Half a second of audible 24 kHz PCM16: a square wave.
-      const samples = new Int16Array(12000);
-      for (let i = 0; i < samples.length; i++) samples[i] = i % 100 < 50 ? 3000 : -3000;
-      return new Response(samples.buffer, {status: 200});
-    }
-    if (url.pathname === '/api/sessions/tree') {
-      const items = state.sessions.map((s) => ({
-        id: s.id, name: s.name, task_state: 'open', has_unread: s.unread, child_count: 0,
-      }));
-      return json({items, next_cursor: null});
-    }
     const events = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/events$/);
     if (events) {
       const s = state.sessions.find((x) => x.id === decodeURIComponent(events[1]));
       // A session the page itself has open is real; its reads pass through to the server.
       if (!s) return realFetch(path, init);
-      if (state.eventsFail === s.id) return json({detail: 'synthetic read failure'}, 500);
       const limit = Number(url.searchParams.get('limit') || 40);
       const before = url.searchParams.get('before');
       if (before === null) return json({detail: [{type: 'missing', loc: ['query', 'before'], msg: 'Field required'}]}, 422);
@@ -214,18 +190,8 @@ module.exports = `
       const page = all.slice(-limit);
       return json({messages: page, has_more: page.length < all.length, next_before: page.length ? page[0].event_index : 0});
     }
-    const read = url.pathname.match(/^\\/api\\/sessions\\/([^/]+)\\/read$/);
-    if (read && method === 'POST') {
-      const s = state.sessions.find((x) => x.id === decodeURIComponent(read[1]));
-      if (!s) return realFetch(path, init);
-      s.unread = false;
-      // The session page marks its own open session read; the harness's reads list counts the talk's marks only.
-      if (s.id !== state.pageSession) state.reads.push(s.id);
-      return json({ok: true});
-    }
     const chat = url.pathname.match(/^\\/api\\/chat\\/([^/]+)\\/message$/);
     if (chat && method === 'POST') {
-      if (state.chatDown) throw new TypeError('synthetic network failure');
       const body = JSON.parse(init.body);
       state.chat.push({session: decodeURIComponent(chat[1]), body});
       // As the server and the back do: the talk's lines show in the session, and their turn ends with a dash.
@@ -279,14 +245,6 @@ module.exports = `
     }
   }
   window.WebSocket = FakeSocket;
-  // The person speaks: the microphone is loud for a moment, then quiet long enough for the page to hear the speech end.
-  window.__voice = async () => {
-    if (!state.micGain) return;
-    state.micGain.value = 0.5;
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    state.micGain.value = 0;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  };
   // A burst of noise into the microphone for ms, as a bump or a horn would sound: loud, and nothing like the
   // tone the harness's speech is.
   window.__noise = (ms) => {
@@ -307,7 +265,6 @@ module.exports = `
   };
   window.__emit = (frame) => state.socket.emit(frame);
 
-  navigator.permissions.query = async () => ({state: state.micPermission});
   navigator.mediaDevices.getUserMedia = async () => {
     if (state.micBlocked) throw new DOMException('the synthetic microphone is blocked', 'NotAllowedError');
     const context = new AudioContext();

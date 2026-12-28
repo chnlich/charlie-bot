@@ -1,20 +1,14 @@
-{%- if talk_enabled() %}
+{%- if talk_trial() %}
 <script>
-  // The talk tab's screen text comes from the server's language table, once, as the standalone page set it.
-  window.TALK_TABLE = {{ talk_table()|tojson }};
-  // The session the talk opens and sends to: the server's configured default, fixed for the page's run.
-  window.TALK_SESSION = {{ talk_session()|tojson }};
-  {%- if talk_trial() %}
-  // With `voice.talk.trial` configured, every entry opens this session and the trial's screen instead.
+  // The session the talk opens and works with, fixed for the page's run: `voice.talk.trial.session`.
   window.TALK_TRIAL_SESSION = {{ talk_trial()|tojson }};
-  {%- endif %}
 
   // A shell boot (`?session=` empty) with `talk=1` names no session: the talk's session fills the empty
   // parameter before the page's own boot reads it, so the open that follows lands on it.
   (function () {
     const params = new URLSearchParams(location.search);
     if (params.get('talk') === '1' && params.get('session') === '') {
-      params.set('session', window.TALK_TRIAL_SESSION || window.TALK_SESSION);
+      params.set('session', window.TALK_TRIAL_SESSION);
       history.replaceState(history.state, '', location.pathname + '?' + params.toString());
     }
   })();
@@ -22,7 +16,6 @@
   // The talk surface loads on the first entry, as the terminal tab does: its modules and stylesheet cost nothing to a
   // reader who never opens it. The order is the one the modules' load-time reads depend on; the last script registers
   // the tab, so the switch that follows finds it.
-  {%- if talk_trial() %}
   const TALK_SCRIPTS = [
     '/static/features/talk/talk-address.js',
     '/static/features/talk/talk-api.js',
@@ -40,29 +33,12 @@
     '/static/features/talk/talk-trial-side.js',
     '/static/features/talk/talk-trial-page.js',
   ];
-  {%- else %}
-  const TALK_SCRIPTS = [
-    '/static/features/talk/talk-address.js',
-    '/static/features/talk/talk-text.js',
-    '/static/features/talk/talk-approval.js',
-    '/static/features/talk/talk-message.js',
-    '/static/features/talk/talk-replies.js',
-    '/static/features/talk/talk-api.js',
-    '/static/features/talk/talk-send.js',
-    '/static/features/talk/talk-live.js',
-    '/static/features/talk/talk-audio.js',
-    '/static/features/talk/talk-readback.js',
-    '/static/features/talk/talk-sessions.js',
-    '/static/features/talk/talk-controller.js',
-    '/static/features/talk/talk-page.js',
-  ];
-  {%- endif %}
 
   // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
-  // carries #tab-talk. A kept early tap (`kept`), and every entry of the trial talk, yields to a tab the person picked
-  // while its modules loaded: the entry ends here, before the switch, microphone off.
-  function landTalkTab(source, kept) {
-    if ((kept || window.TALK_TRIAL_SESSION) && window.talkEntryCancelled) return;
+  // carries #tab-talk. An entry yields to a tab the person picked while its modules loaded: it ends here, before the
+  // switch, microphone off.
+  function landTalkTab(source) {
+    if (window.talkEntryCancelled) return;
     if (document.getElementById('tab-talk')) {
       switchTab('talk');
       if (typeof window.talkEnter === 'function') window.talkEnter(source);
@@ -71,7 +47,7 @@
     const again = () => {
       document.removeEventListener('charliebot:session-rendered', again);
       document.removeEventListener('charliebot:session-switched', again);
-      landTalkTab(source, kept);
+      landTalkTab(source);
     };
     document.addEventListener('charliebot:session-rendered', again);
     document.addEventListener('charliebot:session-switched', again);
@@ -82,7 +58,7 @@
   globalThis.openTalkTab = function (source, kept) {
     unlockTalkAudio();
     // The kept tap's boot pass owns these flags itself.
-    const marks = window.TALK_TRIAL_SESSION && !kept;
+    const marks = !kept;
     if (marks) {
       window.talkEntryCancelled = false;
       window.talkEntryFlying = true;
@@ -90,7 +66,7 @@
     return Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
       loadPageScripts('talk', TALK_SCRIPTS),
-    ]).then(() => landTalkTab(source, kept)).catch((error) => {
+    ]).then(() => landTalkTab(source)).catch((error) => {
       console.error(error);
       showToast('The Talk tab did not open.', true, {aboveComposer: true});
     })

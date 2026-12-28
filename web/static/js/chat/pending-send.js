@@ -2,15 +2,14 @@
 // The pending-send store: the texts this browser has not proved the server holds
 // ---------------------------------------------------------------------------
 // This file owns the store's key and entry format. Its readers and writers are the chat page's composer
-// (chat/input.js), Talk (talk-send.js) and the comment posts of diff pages, artifact pages and the Status panel
-// (comment_post.js). A sender takes the send lock of its request id, records the text and the id under
-// charliebot-pending-send-<session>, and only then posts. The entry leaves the list on the first proof the
-// server holds the message: the POST response, the socket echo of its request id, or a loaded history that
-// carries the id. The chat page also reads the server's newest events for the id before it returns a text to its
-// composer (chat/input.js dropTakenSends). A comment post or a Talk send also removes it when the server refuses the message, since its
-// page shows the refusal. Until then the record is the only copy the browser keeps: the composer, the bubble
-// and the comment tray live in the page, so a reload, a closed tab or a crash loses the text they hold. The
-// chat page returns the record to its composer once the sending page is gone.
+// (chat/input.js) and the comment posts of diff pages, artifact pages and the Status panel (comment_post.js). A sender
+// takes the send lock of its request id, records the text and the id under charliebot-pending-send-<session>, and only
+// then posts. The entry leaves the list on the first proof the server holds the message: the POST response, the socket
+// echo of its request id, or a loaded history that carries the id. The chat page also reads the server's newest events
+// for the id before it returns a text to its composer (chat/input.js dropTakenSends). A comment post also removes it
+// when the server refuses the message, since its page shows the refusal. Until then the record is the only copy the
+// browser keeps: the composer, the bubble and the comment tray live in the page, so a reload, a closed tab or a crash
+// loses the text they hold. The chat page returns the record to its composer once the sending page is gone.
 //
 // A stored value that cannot be read (not a JSON list, or an item that is not {request_id, content}) is
 // never overwritten. Reads leave it in place. A write first appends its unreadable text to the session's

@@ -144,6 +144,7 @@ function loginRow(id, fields) {
     expiry_soon: false,
     position: 0,
     next: '',
+    copy_command: '',
     live: false,
     live_text: '',
     live_link: '',
@@ -664,6 +665,27 @@ test('a link to a login row opens the page with that row in view at each window 
   }, {rows: LINK_ROWS});
 });
 
+test('a host row shows its copy button only while its state asks for the command', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await awaitLoadCheck(page, fixture.state, 0);
+    const button = `document.querySelector('[data-row="${HOST_ID}"] [data-copy]')`;
+    const check = `document.querySelector('[data-row="${HOST_ID}"] form[data-check] button').click()`;
+    assert.equal(await page.evaluate(`${button}.hidden`), true, 'an available host offers no command');
+
+    fixture.state.rows.set(HOST_ID, {...HOST_ROW, state: 'needs_user', copy_command: 'ssh gpu-login-node-03 true'});
+    await page.evaluate(check);
+    await until(() => page.evaluate(`!${button}.hidden`), 'the button to appear');
+    assert.equal(await page.evaluate(`${button}.dataset.copy`), 'ssh gpu-login-node-03 true');
+
+    fixture.state.rows.set(HOST_ID, HOST_ROW);
+    await until(() => page.evaluate(`!document.querySelector('[data-row="${HOST_ID}"] form[data-check] button')
+      .disabled`), 'the first check to end');
+    await page.evaluate(check);
+    await until(() => page.evaluate(`${button}.hidden`), 'the button to disappear');
+  }, {rows: [ACTIVE_LOGIN, IDLE_LOGIN, HOST_ROW]});
+});
+
 test('a login row keeps its id when a check or a poll updates it', async () => {
   await withPage({checkMs: 50}, async (page, state) => {
     const rowIds = () => page.evaluate(
@@ -836,4 +858,18 @@ test('an approved sudo request that ends shows its result', async () => {
     await until(async () => page.evaluate(`!document.querySelector('#sudo-list > *')`), 'the finished request');
     assert.equal(await page.evaluate(`document.querySelector('#sudo-history-list pre').checkVisibility()`), true);
   }, {sudo: [SUDO_PENDING]});
+});
+
+test('the longest status clears the check time at the narrowest desktop layout', async () => {
+  const host = {...HOST_ROW, state: 'unchecked', state_label: 'Not checked yet',
+    checked_text: 'Checked 2026-12-28 06:43 PST'};
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1200, height: 900});
+    const gap = await page.evaluate(`(() => {
+      const row = document.querySelector('[data-row="${HOST_ID}"]');
+      return row.querySelector('.at').getBoundingClientRect().left -
+        row.querySelector('.st').getBoundingClientRect().right;
+    })()`);
+    assert.ok(gap > 0, `status and check time need a gap, got ${gap}px`);
+  }, {rows: [ACTIVE_LOGIN, IDLE_LOGIN, host]});
 });

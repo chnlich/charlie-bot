@@ -6,12 +6,17 @@
 // its own errand. The first telling also drops what the front has already told from the status list. A result handed
 // over `again` was cut off, and with that the front would take the cut telling for a complete one. The `rest` of one
 // is asked for when the front's telling stopped by itself (talk-trial-telling.js).
+// The rules of the front (prompts/talk_front.md) and the notes below name the person `{user_name}`. `name` is the
+// host's `ui.user_name`; without one the text says 「用户」, with no space around it. trial.rs fills the rules the same way.
+const talkTrialFillName = (text, name) => (name
+  ? text.replaceAll('{user_name}', () => name)
+  : text.replaceAll(/ ?\{user_name\} ?/g, '用户'));
 const TALK_TRIAL_HIS_ERRANDS = '要做的事都得他自己做，你别说你去做';
 const TALK_TRIAL_FIRST = '（你刚才已经讲过的部分别再讲，只讲没讲过的；全都讲过了，就只说一句没有别的新消息。'
-  + `里面的“你”是 Chao，${TALK_TRIAL_HIS_ERRANDS}）`;
+  + `里面的“你”是 {user_name}，${TALK_TRIAL_HIS_ERRANDS}）`;
 const TALK_TRIAL_REST = '（下面这段你刚才讲到一半就停了。接着把还没讲到的讲完，讲过的别重复。'
-  + `里面的“你”是 Chao，${TALK_TRIAL_HIS_ERRANDS}）`;
-const TALK_TRIAL_AGAIN = `（把下面这段讲给 Chao 听。里面的“你”是他，${TALK_TRIAL_HIS_ERRANDS}）`;
+  + `里面的“你”是 {user_name}，${TALK_TRIAL_HIS_ERRANDS}）`;
+const TALK_TRIAL_AGAIN = `（把下面这段讲给 {user_name} 听。里面的“你”是他，${TALK_TRIAL_HIS_ERRANDS}）`;
 
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
@@ -20,9 +25,11 @@ const talkTrialFrames = {
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
   activityEnd: () => JSON.stringify({realtimeInput: {activityEnd: {}}}),
   // `texts` are one handover, oldest first, each under its own mark; `form` is 'first', 'again' or 'rest'.
-  result: (texts, form) => JSON.stringify({realtimeInput: {
-    text: `[回音]${{first: TALK_TRIAL_FIRST, again: TALK_TRIAL_AGAIN, rest: TALK_TRIAL_REST}[form]}`
-      + texts.join('\n[回音]')}}),
+  result: (texts, form, userName) => {
+    const note = {first: TALK_TRIAL_FIRST, again: TALK_TRIAL_AGAIN, rest: TALK_TRIAL_REST}[form];
+    return JSON.stringify({realtimeInput: {
+      text: `[回音]${talkTrialFillName(note, userName)}` + texts.join('\n[回音]')}});
+  },
 };
 
 // One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page

@@ -159,7 +159,7 @@
   #tab-talk .trial-actions button { width: 760px; }
 }
 
-/* The side column beside the talk: what the talk handed to other sessions and what needs Chao on the screen, from
+/* The side column beside the talk: what the talk handed to other sessions and what needs the user on the screen, from
    the look route's answer. Wide windows put it beside the log; a phone stacks it under the log, which keeps the
    scroll. The sizes and colors follow the approved demo. */
 #tab-talk .trial-body {

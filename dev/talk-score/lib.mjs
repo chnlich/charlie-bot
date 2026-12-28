@@ -5,54 +5,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {execFile, execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import hostConfig from '../talk-page/host-config.js';
+
+const {configText, yamlGet} = hostConfig;
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-const CONFIG_HOME = process.env.CHARLIEBOT_HOME || path.join(os.homedir(), '.charliebot');
-// The page's own frames, so the set hands the front a result in the form the page sends.
-const talkTrialFrames = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
-  'static', 'talk-trial-frames.js'), 'utf8')}\ntalkTrialFrames`);
+// The page's own frames and name filling, so the set hands the front the texts the server and the page send.
+const {talkTrialFrames, talkTrialFillName} = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web',
+  'features', 'talk', 'static', 'talk-trial-frames.js'), 'utf8')}\n({talkTrialFrames, talkTrialFillName})`);
+export const userName = hostConfig.userName();
+export const fillName = (text) => talkTrialFillName(text, userName);
 
 // The page's own drop rule: a turn of the front it drops is one he never hears.
 const talkTrialEndVerdict = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
   'static', 'talk-trial-drop.js'), 'utf8')}\ntalkTrialEndVerdict`);
-
-// The smallest YAML reader the score set needs: nested `key:` maps down to a scalar, for the dotted paths of the
-// host configuration. Lists and comments are not walked.
-function yamlGet(text, dotted) {
-  const root = {};
-  const stack = [{indent: -1, node: root}];
-  for (const raw of text.split('\n')) {
-    const line = raw.replace(/#.*$/, '');
-    const m = line.match(/^(\s*)([A-Za-z0-9_.-]+):\s*(.*)$/);
-    if (!m) continue;
-    const indent = m[1].length;
-    const [, , key, value] = m;
-    while (stack.length > 1 && stack[stack.length - 1].indent >= indent) stack.pop();
-    const parent = stack[stack.length - 1].node;
-    if (value === '') {
-      parent[key] = {};
-      stack.push({indent, node: parent[key]});
-    } else {
-      parent[key] = value.trim().replace(/^(['"])(.*)\1$/, '$2');
-    }
-  }
-  let node = root;
-  for (const seg of dotted.split('.')) {
-    if (node == null || typeof node !== 'object') return null;
-    node = node[seg];
-  }
-  return typeof node === 'string' ? node : null;
-}
-
-// The host configuration as YAML: config.yaml as it is, or the evaluated config.star when the home has one.
-function configText() {
-  const star = path.join(CONFIG_HOME, 'config.star');
-  if (fs.existsSync(star)) return execFileSync('charliebot', ['release-helper', 'config-render', star], {encoding: 'utf8'});
-  return fs.readFileSync(path.join(CONFIG_HOME, 'config.yaml'), 'utf8');
-}
 
 // The trial front's voice service, from `voice.talk.trial` of the host configuration: its model, its websocket endpoint and
 // the credential reference (`section.field` of credentials.yaml) its key sits under.
@@ -466,7 +435,7 @@ export class VoiceSession {
 
   // Results the back would hand the front together, as the page sends them; `form` is one talkTrialFrames.result takes.
   result(texts, form = 'first') {
-    this.send(JSON.parse(talkTrialFrames.result([texts].flat(), form)));
+    this.send(JSON.parse(talkTrialFrames.result([texts].flat(), form, userName)));
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

@@ -23,13 +23,15 @@ none of them.
   the server uses for its own voice (`voice.talk.speech_model` at `voice.talk.endpoint`, the
   `streamGenerateContent` path `speak.rs` calls; the key is read from credentials.yaml and never printed). Each
   clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to remake it.
-- `lib.mjs` — the shared pieces: credential and host-configuration (`config.yaml` or `config.star`) parsing (Node, no interpreter), the voice service's
+- `lib.mjs` — the shared pieces: credential parsing, the host configuration (`config.star` or `config.yaml`, read by
+  `dev/talk-page/host-config.js`), the rules and notes filled with its `ui.user_name` as the server and the page fill
+  them, the voice service's
   websocket with the page's own speech-hold rule (`TALK_TRIAL_FIRST_MSG_MS` = 1000 ms: after an end mark, frames
   wait for the service's first message about the ended speech), the setup frame as `trial.rs` builds it, `say()`
   which sends a clip at real speed then the ~450 ms of quiet the page's detector sends before its end mark, a
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
-  endpoint and key all come from `voice.talk.trial` of config.yaml, so the set follows the configured voice.
+  endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
 - `scenarios.mjs` — the voice scripts `v1` to `v21`, the transcription hints and the invented open-session status they run against.
 - `handover.mjs` — how many of the back's texts, handed over together, the front tells whole. Its conversations are
   voice conversations. With `prompts/talk_front.md` as of 2026-12-25 it told 8 texts, 745 characters, whole in every

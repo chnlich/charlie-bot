@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
-import {HERE} from './lib.mjs';
+import {HERE, userName} from './lib.mjs';
 
 const require = createRequire(import.meta.url);
 const {readPackageStatic} = require('../../web/tests/lib/static_sources');
@@ -62,7 +62,7 @@ function rig(messages = [], {voice, firstMs = 100, answerMs = 1000} = {}) {
   if (v) voices.push(v);
   const client = context.createTalkTrialClient({
     storage: storage(),
-    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}, user_name: userName}
       : {messages: [...messages], has_more: false}),
     openSocket: () => {
       const ws = {sent: [], voice: v, send: (frame) => {

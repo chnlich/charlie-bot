@@ -15,7 +15,7 @@
     button.type = 'button';
     button.id = id;
     button.className = 'hidden';
-    button.innerHTML = ICON + 'Ask aside';
+    button.innerHTML = ICON + '<span>Ask aside</span>';
     return button;
   }
 
@@ -23,20 +23,28 @@
   const selectionButton = make('ask-aside-selection');
   let selectedQuote = '';
 
-  // A manager session shows the Status view's button (for-you.js), and the current option is one whose backend forks.
-  function available() {
+  // A manager session shows the Status view's button (for-you.js).
+  function offered() {
     const status = document.querySelector('[data-chat-view-option="status"]');
+    return Boolean(SESSION_ID) && Boolean(status) && !status.classList.contains('hidden');
+  }
+
+  // The current option is one whose backend forks.
+  function forks() {
     const backend = getActiveSessionBackend() || globalThis.ACTIVE_BACKEND_ID;
     const option = isPoolBackend(backend) ? globalThis.ACTIVE_POOL_MEMBER : globalThis.ACTIVE_BACKEND_ID;
-    return Boolean(SESSION_ID) && Boolean(status) && !status.classList.contains('hidden')
-      && SIDE_QUESTION_OPTIONS.includes(option);
+    return SIDE_QUESTION_OPTIONS.includes(option);
   }
 
   function sync() {
-    const shown = available();
-    if (shown && rowButton.classList.contains('hidden')) placeSelectionButton();
+    const shown = offered();
+    const usable = shown && forks();
+    const was = !rowButton.classList.contains('hidden') && !rowButton.disabled;
     rowButton.classList.toggle('hidden', !shown);
-    if (!shown) selectionButton.classList.add('hidden');
+    rowButton.disabled = shown && !usable;
+    rowButton.querySelector('span').textContent = rowButton.disabled ? 'Ask aside · not on this model' : 'Ask aside';
+    if (!usable) selectionButton.classList.add('hidden');
+    else if (!was) placeSelectionButton();
   }
 
   function open(quote) {
@@ -63,7 +71,7 @@
 
   function placeSelectionButton() {
     const selection = window.getSelection();
-    selectedQuote = available() ? quoteOf(selection) : '';
+    selectedQuote = offered() && forks() ? quoteOf(selection) : '';
     selectionButton.classList.toggle('hidden', !selectedQuote);
     if (!selectedQuote) return;
     const rects = selection.getRangeAt(0).getClientRects();

@@ -29,6 +29,14 @@ function relativeTime(isoStr) {
   return formatTimeLabel(isoStr);
 }
 
+// The label of an instant that follows another on one line: the clock alone on the same day, else the whole label.
+function formatLaterTimeLabel(isoStr, earlierIsoStr) {
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toDateString() === new Date(earlierIsoStr).toDateString() ? TIME_LABEL_CLOCK.format(d)
+    : formatTimeLabel(isoStr);
+}
+
 // The inside of a sidebar row's time item: the date, then the clock, each in a span of its own. styles.css drops them
 // one at a time when the row's line is short, and a touch layout always hides the clock. The clock starts at the last
 // ", " of the label. A label with no ", " is all date: "Disabled", or the empty label of a row with no time.

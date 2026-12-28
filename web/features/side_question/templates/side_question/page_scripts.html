@@ -7,6 +7,7 @@
   #ask-aside { margin-left: auto; align-self: center; flex: none; font-size: 12px; padding: 4px 10px; border-radius: 6px; }
   #ask-aside-selection { position: fixed; z-index: 60; font-size: 13px; padding: 7px 12px; border-radius: 8px;
     border-color: #64748b; background: #1e293b; color: #f1f5f9; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+  #ask-aside:disabled { border-color: #334155; color: #64748b; cursor: default; }
   #ask-aside.hidden, #ask-aside-selection.hidden { display: none; }
 </style>
 <script>const SIDE_QUESTION_OPTIONS = {{ side_question_options()|tojson }};</script>

@@ -183,12 +183,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }).observe(list, {childList: true, subtree: true});
 });
 
-function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, requestId, deliveryStatus) {
+function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, requestId, deliveryStatus, pickedUpAt) {
   const normalized = normalizeUserMessage(content, uploadedFiles);
   // On blue-600, slate-100 holds about 4.7:1 for the time and delivery lines, quieter than
   // the message text. The darker assistant bubble's translucent slate would read at about
   // 1.5:1 here.
-  const timeHtml = timestamp ? '<div class="text-[10px] text-slate-100 mt-1">' + formatBubbleTime(timestamp) + '</div>' : '';
+  const pickedUp = pickedUpAt ? ' · picked up ' + formatLaterTimeLabel(pickedUpAt, timestamp) : '';
+  const timeHtml = timestamp
+    ? '<div class="text-[10px] text-slate-100 mt-1">' + formatBubbleTime(timestamp) + pickedUp + '</div>' : '';
   const deliveryHtml = requestId && deliveryStatus
     ? '<div class="text-[10px] mt-1"><span id="message-delivery-' + escapeHtmlAttr(requestId)
       + '" class="text-slate-100">' + escapeHtml(deliveryStatus) + '</span></div>'

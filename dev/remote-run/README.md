@@ -322,10 +322,10 @@ and reports that the command needs a scope from the user service manager (see "B
 other status stops the run with exit 2, after it prints its message. The checks come from the runner's own checkout, not from
 the synced tree, so an older tree meets the current check.
 
-Three checks run now: poor-network, remote-wake and improve. The improve check exits 4 for a cargo test run that includes
+Two checks run now: poor-network and improve. The improve check exits 4 for a cargo test run that includes
 the ignored `improve_remote` tests and for `dev/improve/round-memory.test.sh`; its header gives the rule. The poor-network check refuses a `dev/poor-network/run.sh` whose tree's `lock.sh` lacks the run
 lock, which `e9ba1d6535` added, and it names that tree's commit and that commit. It reads `lock.sh` from the sync root,
-which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. The poor-network and remote-wake checks refuse a bench run that does not pin the run to a named host (see "Benches").
+which the upload copies unchanged, so a `lock.sh` that cannot be read stops the run. The poor-network check refuses a bench run that does not pin the run to a named host (see "Benches").
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
@@ -445,9 +445,9 @@ A server's scan also removes unfinished temp files, which can cost another serve
 
 ## Benches
 
-The perf benches hold the bench lock of the host their caller names, so their runs must not move off it.
-`dev/poor-network/run.sh` and `dev/remote-wake/run.sh` need `REMOTE_RUN_BUILD_HOST` and `ENABLE_BUILD_HOST_FAILOVER=0`;
-their module checks refuse a run without both. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
+The poor-network bench holds the bench lock of the host its caller names, so its runs must not move off it.
+`dev/poor-network/run.sh` needs `REMOTE_RUN_BUILD_HOST` and `ENABLE_BUILD_HOST_FAILOVER=0`; its module check refuses a
+run without both. `dev/opening-coldread/run.sh` picks its host with `--pick-host` under failover, then exports
 `ENABLE_BUILD_HOST_FAILOVER=0` with that host, because its ssh, scp and rsync staging must reach the host that runs the
 command. The improve rounds run their checks on the improve host itself, without the runner, so this
 list does not reach them (`dev/improve/landing.md`, Step 4).
@@ -455,7 +455,7 @@ list does not reach them (`dev/improve/landing.md`, Step 4).
 A bench run that the runner refuses for disk gets no rerun line. A command with a `cargo` word in it is room-checked, and
 when the bench host stays below its free-space floor after cleaning, the stop text says so: the bench host is below its
 free-space floor and the bench must run on that host. It names no other host, because the bench lock lives on that host
-alone. The runs that hold the bench lock are the poor-network and remote-wake benches, which their module checks mark with
+alone. The runs that hold the bench lock are the poor-network bench runs, which its module check marks with
 exit 3. `dev/opening-coldread/run.sh` takes no bench lock, so its pinned runs keep the rerun line.
 
 ### Timing pairs
@@ -472,9 +472,9 @@ REMOTE_RUN_BUILD_HOST=$host ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh <
 
 Do not turn failover off for the whole task: the task's other runs keep moving to a host that has room. If a pinned run
 of the pair is refused, its output names the other listed host that passes its floor. Rerun both the base and the head
-there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network and remote-wake benches keep
-their own rule even as one side of a pair: they run on their named host only, with its bench lock, and a refusal of
-theirs names no other host.
+there with the same pin, so the pair stays on one host (see "Build hosts"). The poor-network bench keeps
+its own rule even as one side of a pair: it runs on its named host only, with its bench lock, and a refusal of its run
+names no other host.
 
 ## The hourly sweep
 

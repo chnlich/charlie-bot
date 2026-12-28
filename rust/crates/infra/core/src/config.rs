@@ -539,8 +539,7 @@ pub enum CallClass {
   Compaction,
   /// The web search tool; one option with an endpoint and a credential.
   WebSearch,
-  /// The model or pool that week labelling and week review run on. A caller
-  /// that reads a gateway call, such as `dev/week-review`, needs the resolved option's endpoint and credential.
+  /// The model or pool that the plan-close check and the taste run's repeated-wish call run on.
   Judge,
 }
 
@@ -1585,9 +1584,8 @@ fn parse_calls(
 
 /// The shape each call class takes, checked where the key is read. `improve_review` and `judge` take an option or a
 /// pool. `compaction` takes one `cc-claude` option and `web_search` one option with `api_base` and `credential`, so a
-/// pool id or another option type refuses the file and names the key. A caller that reads a gateway call, such as
-/// `dev/week-review`, still needs those fields on the option the call resolves to. `id` names a configured option or
-/// pool: the caller has checked it.
+/// pool id or another option type refuses the file and names the key. `id` names a configured option or pool: the
+/// caller has checked it.
 fn check_call_shape(
   config_path: &str,
   class: CallClass,

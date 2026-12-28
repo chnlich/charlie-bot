@@ -6,17 +6,20 @@ nothing, so act on its findings and submit again.
 
 ## When to reply
 
-- Each user message gets one answer as soon as the answer, or a settled part of it (The reply), is ready, ahead of the
-  status, the memo and every step that the answer does not rest on. The reply command has a Bash call of its own, sent
-  first: calls run in order, and each starts once its whole text is written. When the answer is that work starts, the
-  reply names the work and its owner and goes out before the task text is written; creating the session may come first,
-  so that the reply can link it. Any other wake gets a reply for a new or changed Waiting on you item, a blocker only
-  the user can clear, harm to something the user uses, the end or a result of what the user asked for, or a correction
-  that changes the main answer or a step that the user takes. A smaller correction is still submitted, and the command
-  stores it for the digest. A Waiting on you item an earlier reply told gets no second reply while its question,
-  recommendation and deadline stay the same. Another state of a problem that the user already heard about (better,
-  worse, measured again) goes into **Now** until the problem is solved. Other progress goes into **Now**. The reply
-  command stores a reply outside these cases for the daily digest, without an unread mark.
+- Each user message gets one answer as soon as it is ready, ahead of the status, the memo and every step that the answer
+  does not rest on. An answer with a page (an explanation, or another page that answers the question) is ready when the
+  page is, and one reply gives its conclusion and link, also when another session builds the page. When a message asks
+  several things, an answer to one of them that is settled (The reply) and stands on its own may go first. The reply
+  command has a Bash call of its own, sent first: calls run in order, and each starts once its whole text is written.
+  When the answer is that work starts, the reply names the work and its owner and goes out before the task text is
+  written; creating the session may come first, so that the reply can link it. Any other wake gets a reply for a new or
+  changed Waiting on you item, a blocker only the user can clear, harm to something the user uses, the end or a result
+  of what the user asked for, or a correction that changes the main answer or a step that the user takes. A smaller
+  correction is still submitted, and the command stores it for the digest. A Waiting on you item an earlier reply told
+  gets no second reply while its question, recommendation and deadline stay the same. Another state of a problem that
+  the user already heard about (better, worse, measured again) goes into **Now** until the problem is solved. Other
+  progress goes into **Now**. The reply command stores a reply outside these cases for the daily digest, without an
+  unread mark.
 - A user message takes effect before any later step that changes something outside this session, and one short notice names each
   such step before it runs.
 - An external thread gets its reply through its platform command, as `prompts/thread_reply_format.md` states.

@@ -1240,8 +1240,9 @@ async fn queued_landing<R: LandRemote>(
     _ = interrupt.recv() => Err(anyhow::anyhow!("the queued landing of {start_sha} was stopped by SIGINT")),
   };
   // A queue step found this process on a replaced binary. The re-executed command resumes the entry that `held` names,
-  // so this end writes no record and releases nothing; the scratch worktree drops on return.
+  // so this end writes no record and releases nothing.
   if end.as_ref().is_err_and(|error| error.is::<ReleaseReplaced>()) {
+    scratch.remove().await;
     return end;
   }
   let end = match held.claim.as_mut() {
@@ -1253,7 +1254,7 @@ async fn queued_landing<R: LandRemote>(
       None => end,
     },
   };
-  drop(scratch);
+  scratch.remove().await;
   record::end_queued(&ctx.session_dir, &held.sha, end)
 }
 

@@ -65,6 +65,7 @@ pub mod remote_run_config;
 pub mod reply;
 pub mod reply_to;
 pub mod repo_root;
+pub mod repo_worktree_lock;
 pub mod run_kind;
 pub mod run_token;
 pub mod running_release;

@@ -1,7 +1,7 @@
 //! Adding a worktree at a resolved start point. Both entry points live here, so `git.rs` only re-exports them: it
 //! never calls either by name, and the module-cycle rule holds. `git_create_worktree` resolves and adds in one call; a
 //! caller that must judge the resolution before the worktree exists resolves it with `resolve_base_branch`, then calls
-//! `git_add_worktree`. The retry and lock helpers stay in `git.rs`.
+//! `git_add_worktree`. The retry helpers stay in `git.rs`.
 
 use std::path::Path;
 
@@ -32,8 +32,7 @@ pub async fn git_attach_worktree(
   branch_name: &str,
   wt_path: &Path,
 ) -> anyhow::Result<()> {
-  let add_lock = worktree_add_lock(repo_path);
-  let _permit = add_lock.lock().await;
+  let _lock = repo_worktree_lock::lock(repo_path).await?;
   run_worktree_git(
     repo_path,
     &worktree_prune_args(),
@@ -53,9 +52,8 @@ pub async fn git_add_detached_worktree(
   wt_path: &Path,
 ) -> anyhow::Result<()> {
   let wt_text = wt_path.display().to_string();
-  git_remove_detached_worktree(repo_path, wt_path).await?;
-  let add_lock = worktree_add_lock(repo_path);
-  let _permit = add_lock.lock().await;
+  let _lock = repo_worktree_lock::lock(repo_path).await?;
+  remove_detached(repo_path, wt_path).await?;
   run_worktree_git(
     repo_path,
     &["worktree", "add", "--detach", &wt_text, rev],
@@ -66,9 +64,13 @@ pub async fn git_add_detached_worktree(
 
 /// Remove a throwaway worktree with everything in it. An absent one is left as it is.
 pub async fn git_remove_detached_worktree(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
+  let _lock = repo_worktree_lock::lock(repo_path).await?;
+  remove_detached(repo_path, wt_path).await
+}
+
+/// [`git_remove_detached_worktree`] for a caller that holds the repository's worktree lock.
+async fn remove_detached(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
   let wt_text = wt_path.display().to_string();
-  let add_lock = worktree_add_lock(repo_path);
-  let _permit = add_lock.lock().await;
   if wt_path.exists() {
     run_worktree_git(
       repo_path,
@@ -137,9 +139,8 @@ pub async fn git_add_worktree(
 ) -> anyhow::Result<()> {
   let base_branch = resolution.canonical.as_str();
   let start_point = resolution.start_point.clone();
-  let add_lock = worktree_add_lock(repo_path);
-  // Held across the retries, so no other add of this process creates the branch between two attempts.
-  let _permit = add_lock.lock().await;
+  // Held across the retries, so no other add that CharlieBot runs creates the branch between two attempts.
+  let _lock = repo_worktree_lock::lock(repo_path).await?;
   // The tip of a branch that an attempt of this call creates; `None` when the branch exists already.
   let created_tip = if local_branch_exists(repo_path, branch_name).await? {
     None

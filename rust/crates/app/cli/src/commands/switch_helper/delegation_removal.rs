@@ -9,6 +9,7 @@ use std::process::{Command, Stdio, exit};
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git::{GIT_PROGRAM, heads_ref};
+use charliebot_core::repo_worktree_lock;
 
 use super::common::exact;
 
@@ -28,6 +29,7 @@ pub fn remove(args: &[OsString]) -> Result<(), CliExit> {
 /// The first git step that failed, named as the log names it, or `None` when both steps passed.
 fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Result<Option<String>> {
   if !worktree.is_empty() && Path::new(worktree).exists() {
+    let _lock = repo_worktree_lock::lock_blocking(Path::new(repo), repo_worktree_lock::WAIT)?;
     let status = Command::new(GIT_PROGRAM)
       .args(["-C", repo, "worktree", "remove", "--force", worktree])
       .status()

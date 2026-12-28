@@ -198,8 +198,10 @@ outside_round_side_tree() {
       "base with"
   if [[ ! -d $tree ]]; then
     free_floor_check "$TARGET_FREE_FLOOR_MIB" "$OUTSIDE_ROUND_ROOT/trees" "the tree checkout of $commit"
-    git -C "$mirror" worktree add --quiet --detach "$tree" "$commit" \
-      || outside_round_fail "cannot check out the tree commit $commit at $tree"
+    # The repository's worktree lock (repo_worktree_lock.rs in charliebot-core). -o keeps it from git's children.
+    flock -o -w 120 "$mirror/charliebot-worktree.lock" \
+      git -C "$mirror" worktree add --quiet --detach "$tree" "$commit" \
+      || outside_round_fail "cannot check out the tree commit $commit at $tree under $mirror/charliebot-worktree.lock"
   else
     head=$(git -C "$tree" rev-parse HEAD 2>/dev/null) || head=
     [[ $head == "$commit" ]] \

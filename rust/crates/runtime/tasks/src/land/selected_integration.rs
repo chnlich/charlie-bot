@@ -16,8 +16,8 @@
 //! a time. The base round's tree comes from a smaller set of slots; a run that finds none free leaves the script its
 //! temporary tree. One more lock in the session directory lets one run of the session go at a time, so a second asker
 //! waits for the first one's verdict. The script process inherits these locks, so they last as long as it does, also
-//! when the process that started it exits first. Making a slot takes one more lock of the pool: git fails when a
-//! `git worktree prune` or `add` of the same repository runs beside another.
+//! when the process that started it exits first. Making a slot also takes the repository's worktree lock
+//! (`charliebot_core::repo_worktree_lock`), which the script does not inherit.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write as _};
@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
 use charliebot_core::home::state_dir;
+use charliebot_core::repo_worktree_lock;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
@@ -49,8 +50,6 @@ const ERROR_LOG_NAME: &str = "selected-integration-last-error.log";
 /// How much of the log's end a warning about an `error` result quotes.
 const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
-/// The lock in the pool that one run at a time holds while it prunes and adds worktrees.
-const WORKTREE_LOCK_NAME: &str = "worktree-admin.lock";
 /// The directory under the home's state directory that holds every repository's pool.
 const POOL_DIR_NAME: &str = "selected-integration";
 const HEAD_SLOTS: usize = 4;
@@ -362,9 +361,9 @@ async fn take_slot(
 
 /// Puts the slot at `tree` on the head with no untracked file left, and keeps the ignored ones. `git checkout` rewrites
 /// only the files that differ, so the build host rebuilds only those. A slot that cannot be moved is made again. `false`
-/// when another run still holds the lock for that at `deadline`.
+/// when the repository's worktree lock is still held at `deadline`.
 async fn check_out(target: &Target, tree: &Path, deadline: Instant) -> anyhow::Result<bool> {
-  let Target { repo, sha, pool_dir, .. } = target;
+  let Target { repo, sha, .. } = target;
   if tree.join(GIT_DIR_NAME).exists() {
     let checkout = ["checkout", "-q", "--force", "--detach", sha];
     let (moved, _, err) = git::git_stdout(tree, &checkout, GIT_WRITE_TIMEOUT, "git checkout").await;
@@ -376,12 +375,13 @@ async fn check_out(target: &Target, tree: &Path, deadline: Instant) -> anyhow::R
     tracing::warn!(target: "charliebot_tasks", tree = %tree.display(), error = %err,
       "selected_integration_tree_remade");
   }
-  let Some(_worktree_lock) = lock(&pool_dir.join(WORKTREE_LOCK_NAME), deadline).await? else {
-    return Ok(false);
-  };
+  // The slot's lock guards its files, so removing them needs no worktree lock.
   if tree.exists() {
     std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
   }
+  let Some(_lock) = repo_worktree_lock::lock_by(repo, deadline).await? else {
+    return Ok(false);
+  };
   let (ok, _, err) =
     git::git_stdout(repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune").await;
   anyhow::ensure!(ok, "git worktree prune failed in {}: {err}", repo.display());

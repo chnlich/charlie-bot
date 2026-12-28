@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
+use charliebot_core::repo_worktree_lock;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::process::{Child, Command};
@@ -242,6 +243,7 @@ async fn check_out(repo: &Path, tree: &Path, sha: &str) -> anyhow::Result<()> {
   if tree.exists() {
     std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
   }
+  let _lock = repo_worktree_lock::lock(repo).await?;
   let (ok, _, err) =
     git::git_stdout(repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune").await;
   anyhow::ensure!(ok, "git worktree prune failed in {}: {err}", repo.display());
@@ -309,6 +311,7 @@ fn tail(output: &str) -> String {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::io::{BufRead as _, BufReader};
   use std::path::PathBuf;
   use std::process::Command as StdCommand;
 
@@ -425,6 +428,33 @@ remote-exec: build slot acquired after 7.9 s
       assert!(matches!(check(&repo, BOUND).await, Some(Verdict::Passed)));
     }
     assert!(root.path().join("session").join(TREE_NAME).join("left.txt").exists());
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_checkout_waits_while_another_process_holds_the_repositorys_worktree_lock() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
+    // The holder keeps the lock until its stdin closes.
+    let mut holder = StdCommand::new("flock")
+      .arg("-o")
+      .arg(repo.join(".git/charliebot-worktree.lock"))
+      .args(["sh", "-c", "echo held; cat"])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .spawn()
+      .expect("flock runs");
+    let mut held = String::new();
+    BufReader::new(holder.stdout.take().expect("stdout is piped"))
+      .read_line(&mut held)
+      .expect("the holder reports");
+
+    let mut landing = std::pin::pin!(check(&repo, BOUND));
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut landing).await;
+    assert!(early.is_err(), "the check ran while the lock was held: {early:?}");
+    drop(holder.stdin.take());
+    assert!(matches!(landing.await, Some(Verdict::Passed)));
+    assert!(holder.wait().expect("the holder ends").success());
   }
 
   #[tokio::test]

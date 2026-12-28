@@ -67,6 +67,17 @@ function recordFirstWorkerRows() {
   requestAnimationFrame(() => setTimeout(frame, 0));
 }
 
+// Holds the page's 500 ms wait for the card module, so the module's answer ends the wait however slow the machine is.
+function holdCardWait() {
+  const pageSetTimeout = window.setTimeout.bind(window);
+  window.heldCardWaits = 0;
+  window.setTimeout = (callback, ms, ...args) => {
+    if (ms !== 500) return pageSetTimeout(callback, ms, ...args);
+    window.heldCardWaits += 1;
+    return 0;
+  };
+}
+
 let server = null;
 let chrome = null;
 let profileDir = null;
@@ -129,7 +140,8 @@ test('a mid-turn session paints its first rows with the Thinking bar and the lis
 });
 
 // Opens the worker session with an empty HTTP cache, so each case's card module request reaches the server.
-async function openWorkerSession(run) {
+// Each of pageScripts runs in the page before the document's own scripts.
+async function openWorkerSession(run, pageScripts = []) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   try {
@@ -140,7 +152,9 @@ async function openWorkerSession(run) {
     await page.send('Network.enable');
     await page.send('Network.setCacheDisabled', {cacheDisabled: true});
     await page.send('Emulation.setDeviceMetricsOverride', {...SIZE, deviceScaleFactor: 1, mobile: true});
-    await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${recordFirstWorkerRows.toString()})();`});
+    for (const script of [recordFirstWorkerRows, ...pageScripts]) {
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(${script.toString()})();`});
+    }
     await page.send('Page.navigate',
       {url: `http://127.0.0.1:${server.address().port}/?session=${workerStore.sessionId}`});
     await until(() => page.evaluate('window.firstRows !== undefined'), 'the first row to paint', WAIT_MS);
@@ -154,11 +168,13 @@ test('a worker session whose card module takes 200 ms paints once, with the card
   cardModuleDelayMs = 200;
   await openWorkerSession(async (page, firstRows) => {
     assert.match(firstRows.card, /Done\./);
+    // A wait of another length was not held, and the result would again depend on the machine's speed.
+    assert.equal(await page.evaluate('window.heldCardWaits'), 1);
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const top = await page.evaluate(
       "document.querySelector('#messages [data-message-role]').getBoundingClientRect().top");
     assert.equal(top, firstRows.top);
-  });
+  }, [holdCardWait]);
 });
 
 test('a worker session whose card module never answers paints its messages within a second', async () => {

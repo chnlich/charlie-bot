@@ -6,6 +6,7 @@
 //! `cold_read_answer::parse_readings` splits the answer into the raw readings of its eight questions. This module judges
 //! question 5 and renders the judgment lines that the cold-read report carries.
 
+use std::fmt::Display;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -58,6 +59,12 @@ pub fn reader_fault(answer: &str) -> Option<String> {
     Judgment::ReaderFault(reason) => Some(reason),
     Judgment::Read { .. } => None,
   }
+}
+
+/// The message of a check that ends on a reader fault after `tries` reads; `reason` is the last read's fault. Every
+/// check words that end here.
+pub fn reader_fault_message(tries: usize, reason: impl Display) -> String {
+  format!("cold-read reader fault after {tries} reads: {reason}")
 }
 
 /// Reads with `read` until its answer reads. `fault` gives the reason that an answer is a reader fault, or `None` when

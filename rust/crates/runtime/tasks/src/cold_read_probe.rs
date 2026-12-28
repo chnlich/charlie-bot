@@ -188,7 +188,7 @@ pub struct ReaderFaultSpent {
 
 impl Display for ReaderFaultSpent {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    write!(formatter, "cold-read reader fault after {} reads: {}", self.tries, self.reason)
+    formatter.write_str(&cold_read_reread::reader_fault_message(self.tries, &self.reason))
   }
 }
 

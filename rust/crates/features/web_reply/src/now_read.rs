@@ -103,7 +103,7 @@ pub(crate) fn read_probe(
     cold_read::COLD_READ_TOTAL_TIMEOUT,
     |budget| run(budget, probe_prompt, system_prompt),
     |probe| cold_read_reread::answer_fault(probe.answer.as_deref(), judge),
-    |tries, reason| CliExit::error(format!("cold-read reader fault after {tries} reads: {reason}")),
+    |tries, reason| CliExit::error(cold_read_reread::reader_fault_message(tries, reason)),
   )?;
   match probe.answer {
     Some(answer) => {

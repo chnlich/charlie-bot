@@ -492,7 +492,8 @@ fn read_until_readable(
     |probe| probe.answer.as_deref().and_then(cold_read_reread::reader_fault),
     |tries, reason| {
       CliExit::error(format!(
-        "cold-read reader fault after {tries} reads: {reason}; the page got no verdict, so run the check again"
+        "{}; the page got no verdict, so run the check again",
+        cold_read_reread::reader_fault_message(tries, reason)
       ))
     },
   )

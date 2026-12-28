@@ -865,6 +865,12 @@ test('the longest status clears the check time at the narrowest desktop layout',
     checked_text: 'Checked 2026-12-28 06:43 PST'};
   await withChrome(async (chrome, fixture) => {
     const page = await openPage(chrome.cdp, fixture.url, {width: 1200, height: 900});
+    // The navigation returns before the page is parsed. A login check leaves the host row as served.
+    await until(
+      () => page.evaluate(`document.readyState === 'complete' &&
+        document.querySelector('[data-row="${HOST_ID}"] .st')?.textContent.trim() === '${host.state_label}'`),
+      'the unchecked host row',
+    );
     const gap = await page.evaluate(`(() => {
       const row = document.querySelector('[data-row="${HOST_ID}"]');
       return row.querySelector('.at').getBoundingClientRect().left -

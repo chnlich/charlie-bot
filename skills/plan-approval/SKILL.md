@@ -33,9 +33,8 @@ the work's size.
 Before settling the design, walk through the result from start to finish as the operator and as each person who
 sees or uses what the work produces. Address each difficulty in the design or put it to the approver.
 
-The judgment, conclusions and text of an understanding page or a plan are the line lead's own, never a worker's:
-large-material reading goes to read-only workers, which return their conclusions in small material for
-the lead to write the page from.
+Direct Work in `prompts/master.md` states who writes an understanding page and a plan and who does large reading;
+the workers that read large material for them are read-only.
 
 - The page is `artifacts/understanding_<slug>_v<n>.html`, on the style of `prompts/plan_template.html`; the file-server
   skill sets its opening and folding. Its `main` holds the goal with its why, the deliverable through one worked
@@ -86,10 +85,10 @@ the lead to write the page from.
 
 ## Plan
 
-- The plan is written under the authorship rule of the Understanding section, from a read of the codebase, as a
-  decision surface on the template block kit: numbered Trade-offs for the questions that Action Boundaries in
-  `prompts/master.md` asks the user about, and each other reversible design choice as an Other Details entry with its
-  reason.
+- The plan is written under the authorship rule of Direct Work in `prompts/master.md`, from a read of the
+  codebase, as a decision surface on the template block kit: numbered Trade-offs for the questions that Action
+  Boundaries in `prompts/master.md` asks the user about, and each other reversible design choice as an Other Details
+  entry with its reason.
 - Contract text (rule sentences the plan lands verbatim in prompt docs, skills, or task specs) is in the
   standing-reality form before presentation and passes the four prompt-admission criteria in
   skill writing-style, genre model-text. A plan whose task specs guide worker implementation checks its design

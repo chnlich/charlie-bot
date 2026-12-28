@@ -33,7 +33,7 @@ cd <project directory>
 dev/remote-run/run.sh node --test
 
 cd /tmp/<any project>
-~/workspace/charlie-bot/dev/remote-run/run.sh cargo test
+$CHARLIEBOT_REPO_ROOT/dev/remote-run/run.sh cargo test
 ```
 
 ## Build hosts
@@ -329,7 +329,7 @@ which the upload copies unchanged, so a `lock.sh` that cannot be read stops the 
 
 A check runs only in the runner that carries it. A run through an older checkout's own `dev/remote-run/run.sh` has no
 check, so start a run of a tree that predates `e9ba1d6535` with the runner of a current checkout, such as
-`~/workspace/charlie-bot/dev/remote-run/run.sh`.
+`$CHARLIEBOT_REPO_ROOT/dev/remote-run/run.sh`.
 
 ## What one run does
 

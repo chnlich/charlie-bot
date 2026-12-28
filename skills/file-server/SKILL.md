@@ -170,9 +170,10 @@ answers the eight questions of `prompts/cold_read.md`.
 
 ### Source Check
 
-The Source Check judges the facts the user may rely on; the cold read judges readability. `prompts/source_check.md`
-is the task spec for the fact-check worker, and a plan page takes the verify round of the
-plan-approval skill in place of this check.
+The Source Check judges the facts the user may rely on; the cold read judges readability. A plan page takes the verify
+round of the plan-approval skill in place of this check. The fact-check worker reads
+`$CHARLIEBOT_REPO_ROOT/prompts/source_check.md` itself: its task spec holds only the page, the hand-over message and the
+sources, and its other sections point to that file.
 
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
   separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or give its

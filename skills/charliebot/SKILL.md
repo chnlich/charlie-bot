@@ -44,7 +44,7 @@ release's commit contains it. Only a release switch or the rollback in README.md
 checkout, so keep it at its current commit.
 
 To put each green version of main live without starting each switch by hand, hold the follower with
-`charliebot session trigger --cwd ~/workspace/charlie-bot --max-wait 604800 --message "release follower" --cmd "scripts/release-follow.sh --min-gap 0"`.
+`charliebot session trigger --cwd "$CHARLIEBOT_REPO_ROOT" --max-wait 604800 --message "release follower" --cmd "scripts/release-follow.sh --min-gap 0"`.
 It stops and wakes you with one sentence when something needs you; its header holds the contract. Stop it to pause;
 to switch to one chosen commit, stop it and run the two scripts above.
 
@@ -68,9 +68,6 @@ A Codex-backed run that ends with `failed to record rollout items` succeeded whe
 
 ### Delegation
 
-- Before a spec is sent, each choice it makes is precedent-checked against the matching taste rows and the line's
-  earlier user answers (the taste rule of `prompts/master.md`); a choice that conflicts with them goes to the user
-  first, not into the spec. The check is a step of authoring; `charliebot delegate` carries no gate.
 - Include code in a task spec only after verifying it (red, green, patch applies) in an isolated copy outside the
   repository; otherwise describe the check or point to prior art.
 - Some backends cap output below their advertised limit, so splitting a task does not remove the cap. Attach the
@@ -203,7 +200,7 @@ stay YAML.
   server checkout. The command prints `config ok` on success or reports the error and exits nonzero.
 
   ```bash
-  ~/tools/charliebot-releases/current/charliebot-server --check-config
+  "${CHARLIEBOT_RELEASES_DIR:-$HOME/tools/charliebot-releases}/current/charliebot-server" --check-config
   ```
 
   Beyond an ordinary configuration read, this runs the startup checks and checks required schedules in the cron

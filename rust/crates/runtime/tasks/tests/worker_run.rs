@@ -10,14 +10,16 @@ mod process_guard;
 mod recovery_support;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_agents::backend_pool;
-use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::model_pool;
 use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
@@ -25,6 +27,8 @@ use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
+use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
+use charliebot_backends::drivers::codex::{CodexBackend, CodexOptions};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
@@ -32,9 +36,13 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
-use charliebot_services::RuntimeHooks;
-use charliebot_services::backend::{AgentBackend, LaunchArgs};
+use charliebot_services::backend::{
+  AgentBackend, BackendLifecycle, BackendTraits, FallbackDetector, Launch, LaunchArgs,
+  LaunchContext, LaunchRefused, MemberFailure, ResumeStyle, ReviewImageReads,
+};
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::sequence::SequenceExecutor;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{
   SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
@@ -42,16 +50,22 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{
   self, RunDisplayState, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
 };
-use charliebot_store::run_records::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
+use charliebot_store::run_records::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME, SequenceRef};
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
 use charliebot_store::write_faults::{self, Hit};
-use charliebot_store::{ChatEvent, CreateTask, PatchTask, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, PatchTask, Store, StoreResult, TaskCaller};
+use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_tasks::dispatch::DispatchExecutor;
+use charliebot_tasks::execution::{RunEndPoint, TaskExecutionAdapter};
+use charliebot_tasks::handoff::HandoffSource;
 use charliebot_tasks::prompts::HANDOFF_NOTE_FILENAME;
 
 use charliebot_tasks::{
-  cold_read, cold_read_shorthand, completion, handoff, reader_vocabulary, routes, spawner_backends,
+  cold_read, cold_read_shorthand, handoff, reader_vocabulary, routes, spawner_backends,
   task_sessions,
 };
+use futures_util::future::BoxFuture;
+use nix::sys::signal::Signal;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
@@ -61,7 +75,10 @@ use recovery_support::{
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
+use tempfile::{Builder, TempDir};
 use time::{Duration as TimeDuration, OffsetDateTime};
+use tokio::sync::Notify;
+use uuid::Uuid;
 
 /// The id of the priority pool that the Auto sessions of the failover tests run on.
 const AUTO_POOL_ID: &str = "auto";
@@ -74,10 +91,7 @@ const TASK_BRANCH: &str = "charliebot/task-1797030682-5aa9e482";
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The members of the pool `pool_id`, in config order.
-fn member_ids<'a>(
-  cfg: &'a charliebot_core::config::CharlieBotConfig,
-  pool_id: &str,
-) -> Vec<&'a str> {
+fn member_ids<'a>(cfg: &'a CharlieBotConfig, pool_id: &str) -> Vec<&'a str> {
   cfg
     .backends
     .pool(pool_id)
@@ -199,10 +213,7 @@ async fn scripted_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
   Ok(stack)
 }
 
-async fn scripted_stack_on_home(
-  scripts: &Scripts,
-  home: Arc<tempfile::TempDir>,
-) -> anyhow::Result<Stack> {
+async fn scripted_stack_on_home(scripts: &Scripts, home: Arc<TempDir>) -> anyhow::Result<Stack> {
   let stack = Stack::start_on_home(
     home,
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -1974,7 +1985,7 @@ async fn disk_headroom_holds_an_awaited_run_launched_without_text() -> anyhow::R
   let record = RunRecord {
     backend: Some(BACKEND_ID.to_string()),
     model: Some(format!("{BACKEND_ID}-model")),
-    sequence_ref: Some(charliebot_store::run_records::SequenceRef {
+    sequence_ref: Some(SequenceRef {
       kind: "improve".to_string(),
       owner_ref: "synthetic-owner".to_string(),
       position: 0,
@@ -2168,8 +2179,7 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   let scripts = Scripts::new(script_entries);
   let test_binary = std::env::current_exe()?;
   let target_dir = test_binary.parent().context("the test binary has a target directory")?;
-  let home =
-    Arc::new(tempfile::Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
+  let home = Arc::new(Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
   let stack = Stack::start_on_home_with_min_free_disk_gib(
     home,
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
@@ -2327,7 +2337,7 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
   // The new launch runs the held pass in its own admission, so the older run starts without the timer's pass. The
   // order of the two runs' recorded starts is not asserted: each launch task records its start after its own
   // preparation, so the records can interleave by milliseconds.
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+  let deadline = Instant::now() + Duration::from_secs(30);
   while stack
     .store()
     .read_run_sync(&older.id, &older_run_id)?
@@ -2335,11 +2345,8 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
     .started_at
     .is_none()
   {
-    anyhow::ensure!(
-      std::time::Instant::now() < deadline,
-      "the older held run waited for the timer"
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    anyhow::ensure!(Instant::now() < deadline, "the older held run waited for the timer");
+    tokio::time::sleep(Duration::from_millis(10)).await;
   }
   assert_eq!(stack.wait_terminal(&newer.id, &newer_run_id).await?, RunOutcomeKind::Success);
   assert_eq!(stack.wait_terminal(&older.id, &older_run_id).await?, RunOutcomeKind::Success);
@@ -2641,22 +2648,22 @@ async fn disk_headroom_held_run_of_a_closed_task_does_not_start() -> anyhow::Res
 /// A dispatch executor whose launch of one session hangs before it reaches the adapter, as a launch that never spawns
 /// would. Every other session launches through the adapter. Once released, the stuck launch goes on through it.
 struct StuckLaunch {
-  inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor>,
+  inner: Arc<dyn DispatchExecutor>,
   stuck_session_id: String,
-  entered: Arc<std::sync::atomic::AtomicBool>,
-  release: Arc<tokio::sync::Notify>,
+  entered: Arc<AtomicBool>,
+  release: Arc<Notify>,
 }
 
-impl charliebot_tasks::dispatch::DispatchExecutor for StuckLaunch {
+impl DispatchExecutor for StuckLaunch {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
     pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
-  ) -> futures_util::future::BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
       if session_id == self.stuck_session_id {
-        self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.entered.store(true, Ordering::SeqCst);
         self.release.notified().await;
       }
       self.inner.launch(session_id, pending_inputs, launch_run_id).await
@@ -2701,9 +2708,9 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
   let other_run_id = hold_worker_run(&stack, &other.id).await?;
 
   // From here on the stuck session's launch hangs before the adapter.
-  let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let release = Arc::new(tokio::sync::Notify::new());
-  let inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor> = stack.adapter.clone();
+  let entered = Arc::new(AtomicBool::new(false));
+  let release = Arc::new(Notify::new());
+  let inner: Arc<dyn DispatchExecutor> = stack.adapter.clone();
   stack.dispatch.set_executor(Some(Arc::new(StuckLaunch {
     inner,
     stuck_session_id: stuck.id.clone(),
@@ -2719,7 +2726,7 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
     .await
     .map_err(|_| anyhow::anyhow!("the held pass waited on the launch that never spawns"))??;
   tokio::time::timeout(TEST_DEADLINE, async {
-    while !entered.load(std::sync::atomic::Ordering::SeqCst) {
+    while !entered.load(Ordering::SeqCst) {
       tokio::task::yield_now().await;
     }
   })
@@ -2850,23 +2857,21 @@ const UNUSED_PID: u32 = (1 << 22) + 95;
 /// A dispatch executor whose first launch in `live`'s session registers `live` with a process and then declines, as a
 /// dispatch does when a process starts in its session while the dispatch runs. Every other launch goes through `inner`.
 struct ProcessStartsMidDispatch {
-  inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor>,
-  store: Arc<charliebot_store::Store>,
+  inner: Arc<dyn DispatchExecutor>,
+  store: Arc<Store>,
   live: RunRecord,
-  fired: std::sync::atomic::AtomicBool,
+  fired: AtomicBool,
 }
 
-impl charliebot_tasks::dispatch::DispatchExecutor for ProcessStartsMidDispatch {
+impl DispatchExecutor for ProcessStartsMidDispatch {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
     pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
-  ) -> futures_util::future::BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
-      if session_id != self.live.session_id.as_str()
-        || self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
-      {
+      if session_id != self.live.session_id.as_str() || self.fired.swap(true, Ordering::SeqCst) {
         return self.inner.launch(session_id, pending_inputs, launch_run_id).await;
       }
       let guard = self.store.control_lock().await;
@@ -2908,12 +2913,12 @@ async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds
     .await?;
 
   // Space returns. From here on, the held run's dispatch finds a process started in its session.
-  let inner: Arc<dyn charliebot_tasks::dispatch::DispatchExecutor> = stack.adapter.clone();
+  let inner: Arc<dyn DispatchExecutor> = stack.adapter.clone();
   stack.dispatch.set_executor(Some(Arc::new(ProcessStartsMidDispatch {
     inner,
     store: Arc::clone(&stack.features.store),
     live: synthetic_run(&busy.id, "run-live", RunKind::Work),
-    fired: std::sync::atomic::AtomicBool::new(false),
+    fired: AtomicBool::new(false),
   })));
   let floor = free_gib(&stack)?.floor() as i64 - 1;
   stack.set_min_free_disk_gib(floor)?;
@@ -2987,20 +2992,20 @@ fn started_by_pass(stack: &Stack, held: &[(String, String)]) -> Vec<bool> {
 /// launches after the pass returns, so the queue is counted only once those admissions have settled.
 async fn settle_held_queue(stack: &Stack, held: &[(String, String)]) -> anyhow::Result<()> {
   const QUIET: Duration = Duration::from_secs(1);
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   let mut state = started_by_pass(stack, held);
-  let mut quiet_since = std::time::Instant::now();
+  let mut quiet_since = Instant::now();
   loop {
     tokio::time::sleep(Duration::from_millis(20)).await;
     let now_state = started_by_pass(stack, held);
     if now_state != state {
       state = now_state;
-      quiet_since = std::time::Instant::now();
+      quiet_since = Instant::now();
     } else if quiet_since.elapsed() >= QUIET {
       return Ok(());
     }
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "the held queue kept changing before the test deadline"
     );
   }
@@ -3687,7 +3692,7 @@ async fn wait_for_review_of(
   session_id: &str,
   work_run_id: &str,
 ) -> anyhow::Result<RunRecord> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     let review = stack.run_records(session_id)?.into_iter().find(|run| {
       run.kind == RunKind::Review && run.review_of_run_id.as_deref() == Some(work_run_id)
@@ -3696,7 +3701,7 @@ async fn wait_for_review_of(
       return Ok(review);
     }
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "work run {work_run_id} did not register its review"
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4479,7 +4484,7 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
   let manager = stack.node("route-failover-parent", None, TaskProfile::Manager, None).await?;
   let (worker, run) =
     interrupted_worker_run(&stack, &manager.id, TaskType::ScriptRun, WorkerForm::Pool).await?;
-  let route = backend_pool::BackendRoute {
+  let route = BackendRoute {
     backends: vec!["fake".to_string(), "fake3".to_string()],
     reason: "route before pool".to_string(),
   };
@@ -4561,10 +4566,8 @@ async fn single_model_worker_with_failed_run(
   manager: &str,
 ) -> anyhow::Result<String> {
   let worker = worker_on(stack, manager, "fake3", TaskType::Implement).await?;
-  let route = backend_pool::BackendRoute {
-    backends: vec!["fake3".to_string()],
-    reason: "design p=0.9".to_string(),
-  };
+  let route =
+    BackendRoute { backends: vec!["fake3".to_string()], reason: "design p=0.9".to_string() };
   let guard = stack.store().control_lock().await;
   stack
     .store()
@@ -5328,7 +5331,7 @@ struct ErrorEventRun {
   first_backend: String,
   failed: RunRecord,
   outcome: RunOutcomeKind,
-  _root: tempfile::TempDir,
+  _root: TempDir,
 }
 
 /// A script that prints each event as one JSON line, then exits with `code`, as a worker process does.
@@ -5538,13 +5541,13 @@ async fn wait_for_retry(
   session_id: &str,
   run_id: &str,
 ) -> anyhow::Result<Option<RunRecord>> {
-  let deadline = std::time::Instant::now() + Duration::from_secs(10);
+  let deadline = Instant::now() + Duration::from_secs(10);
   loop {
     let retry = stack
       .run_records(session_id)?
       .into_iter()
       .find(|run| run.retry_of_run_id.as_deref() == Some(run_id));
-    if retry.is_some() || std::time::Instant::now() >= deadline {
+    if retry.is_some() || Instant::now() >= deadline {
       return Ok(retry);
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -5862,23 +5865,17 @@ const REFUSED_RECOVERY: &str = "2999-01-02T03:04:05Z";
 
 /// A backend type whose every launch refuses, as the Claude login layer does when no login is usable.
 struct RefusedLaunchLifecycle {
-  failure: charliebot_services::backend::MemberFailure,
+  failure: MemberFailure,
   resets_at: Option<UtcDateTime>,
 }
 
-impl charliebot_services::backend::BackendLifecycle for RefusedLaunchLifecycle {
+impl BackendLifecycle for RefusedLaunchLifecycle {
   fn place<'a>(
     &'a self,
-    _ctx: &'a charliebot_services::backend::LaunchContext,
-  ) -> futures_util::future::BoxFuture<
-    'a,
-    anyhow::Result<
-      charliebot_services::backend::Launch,
-      charliebot_services::backend::LaunchRefused,
-    >,
-  > {
+    _ctx: &'a LaunchContext,
+  ) -> BoxFuture<'a, anyhow::Result<Launch, LaunchRefused>> {
     Box::pin(async move {
-      Err(charliebot_services::backend::LaunchRefused {
+      Err(LaunchRefused {
         message: "Claude account pool has no available account (main: auth-failure cooldown until 10:15 UTC); this \
                   run did not complete."
           .to_string(),
@@ -5889,9 +5886,9 @@ impl charliebot_services::backend::BackendLifecycle for RefusedLaunchLifecycle {
   }
 }
 
-fn refused_traits() -> charliebot_services::backend::BackendTraits {
-  charliebot_services::backend::BackendTraits {
-    resume: charliebot_services::backend::ResumeStyle::CliFlag,
+fn refused_traits() -> BackendTraits {
+  BackendTraits {
+    resume: ResumeStyle::CliFlag,
     restart_reattach: false,
     preassigned_session_id: false,
     family_prefix: None,
@@ -5899,26 +5896,20 @@ fn refused_traits() -> charliebot_services::backend::BackendTraits {
     compact_hint: None,
     resume_reloads_instructions: true,
     worker_resume_reloads_instructions: false,
-    review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+    review_image_reads: ReviewImageReads::None,
   }
 }
 
 /// Register the refusing types: an authentication failure with a stated recovery, a missing login recovering at once,
 /// and a quota refusal with a stated reset.
-fn register_refused_launch(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_refused_launch(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let fixed = UtcDateTime::parse(REFUSED_RECOVERY).expect("the fixed recovery time parses");
   for (type_name, failure, resets_at) in [
-    ("refused-launch", charliebot_services::backend::MemberFailure::AccessRefused, Some(fixed)),
-    (
-      "refused-missing-credentials",
-      charliebot_services::backend::MemberFailure::AccessRefused,
-      Some(UtcDateTime::now()),
-    ),
-    ("refused-quota", charliebot_services::backend::MemberFailure::Quota, Some(fixed)),
+    ("refused-launch", MemberFailure::AccessRefused, Some(fixed)),
+    ("refused-missing-credentials", MemberFailure::AccessRefused, Some(UtcDateTime::now())),
+    ("refused-quota", MemberFailure::Quota, Some(fixed)),
   ] {
-    let lifecycle: Arc<dyn charliebot_services::backend::BackendLifecycle> =
+    let lifecycle: Arc<dyn BackendLifecycle> =
       Arc::new(RefusedLaunchLifecycle { failure, resets_at });
     registry.backend_type(scripted_type(type_name, refused_traits(), Some(lifecycle)))?;
   }
@@ -6465,7 +6456,7 @@ async fn cold_read_run_instructions_hold_only_the_system_prompt_and_the_input_is
   let page_text = std::fs::read_to_string(&page)?;
   // The stack's taste hooks judge no library id, so the page's SHORTHAND RULE block names none in its CHECKED line.
   let checkout = RepoRoot::new(Some(repo_checkout()?.as_os_str().to_os_string()))?;
-  let rule = cold_read_shorthand::rule_block(&checkout, &std::collections::BTreeSet::new())?;
+  let rule = cold_read_shorthand::rule_block(&checkout, &BTreeSet::new())?;
   let vocabulary = reader_vocabulary::load(&checkout, None, &[])?.opening_block;
   assert_eq!(
     launch_text,
@@ -6751,7 +6742,7 @@ thread_local! {
   static DEVIN_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
 }
 
-fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   let host = DEVIN_HOST
     .with(|cell| cell.borrow_mut().take())
     .expect("the test sets the fake Devin host before registering");
@@ -6814,7 +6805,7 @@ struct DevinErrorRun {
   fake_bin: PathBuf,
   first: RunRecord,
   outcome: RunOutcomeKind,
-  _root: tempfile::TempDir,
+  _root: TempDir,
 }
 
 /// One staged devin call: the ACP error it answers its prompt with (empty for none), its exit code and, on `succeeded`,
@@ -6946,7 +6937,7 @@ async fn launch_error_worker_on(
     .await?;
   // The mid-turn registry is process-wide and keyed by run id, and the tests of this binary share their stable ids,
   // so each launch names its first run with a fresh id.
-  let run_id = format!("run-initial-{}", uuid::Uuid::new_v4());
+  let run_id = format!("run-initial-{}", Uuid::new_v4());
   let record = RunRecord {
     backend: Some(first_backend),
     model: Some("fake-model".to_string()),
@@ -7373,7 +7364,7 @@ async fn a_pending_trigger_on_an_archived_task_leaves_the_target_removable() -> 
       "close with the trigger still pending",
       &[],
       &[],
-      &completion::ArchiveAuthority::Operator,
+      &ArchiveAuthority::Operator,
     )
     .await?;
   assert_eq!(archived, vec![session.id.clone()]);
@@ -7743,10 +7734,10 @@ async fn a_queued_manager_turn_without_input_under_a_closed_ancestor_settles_on_
   let decision = stack.dispatch.dispatch_pending(&child.id).await?;
 
   assert_eq!(decision["launch"], false);
-  let deadline = std::time::Instant::now() + Duration::from_secs(10);
+  let deadline = Instant::now() + Duration::from_secs(10);
   while !stack.store().node_state(&child.id)?.runs.stop_requested("queued", None) {
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "the queued manager turn settles under the closed ancestor"
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -7867,7 +7858,7 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
   let note = handoff::handoff(
     &stack.features,
     &worker,
-    handoff::HandoffSource::WorkerRun { run: &previous },
+    HandoffSource::WorkerRun { run: &previous },
     "the previous run ended on a CI wake",
   )?
   .note;
@@ -7877,11 +7868,11 @@ async fn a_resumed_run_after_919_commands_sends_its_prompt_on_codex_stdin() -> a
 
   let launch =
     LaunchArgs { resume_session_id: Some(CODEX_CONVERSATION.to_string()), ..LaunchArgs::default() };
-  let backend = charliebot_backends::drivers::codex::CodexBackend::from_launch(
+  let backend = CodexBackend::from_launch(
     PathBuf::from("/synthetic/bin/codex"),
     Path::new("/synthetic/home/.local/bin"),
     "gpt-5.5",
-    &charliebot_backends::drivers::codex::CodexOptions::default(),
+    &CodexOptions::default(),
     None,
     launch,
     SessionCgroupConfig::disabled(),
@@ -8404,9 +8395,7 @@ async fn a_stop_recorded_between_a_run_end_and_its_finish_starts_no_continuation
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::BeforeFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::BeforeFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -8451,9 +8440,7 @@ async fn a_stop_recorded_after_the_finish_and_before_the_continuation_starts_no_
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -8494,22 +8481,14 @@ async fn a_second_driver_of_a_live_run_waits_for_its_outside_stop_continuation()
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
   let adapter = Arc::clone(&stack.adapter);
   let session_id = worker.id.clone();
   let driver = tokio::spawn(async move {
-    charliebot_services::sequence::SequenceExecutor::launch_and_settle(
-      adapter.as_ref(),
-      &session_id,
-      "run-work",
-      None,
-    )
-    .await
+    SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None).await
   });
   sigterm_from_outside(pid);
   tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
@@ -8548,9 +8527,7 @@ async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuat
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -8560,13 +8537,7 @@ async fn a_driver_entering_after_the_finish_waits_for_the_outside_stop_continuat
   let adapter = Arc::clone(&stack.adapter);
   let session_id = worker.id.clone();
   let driver = tokio::spawn(async move {
-    charliebot_services::sequence::SequenceExecutor::launch_and_settle(
-      adapter.as_ref(),
-      &session_id,
-      "run-work",
-      None,
-    )
-    .await
+    SequenceExecutor::launch_and_settle(adapter.as_ref(), &session_id, "run-work", None).await
   });
   tokio::time::sleep(Duration::from_secs(2)).await;
   assert!(!driver.is_finished(), "the late driver returned before the run's end settled");
@@ -8601,9 +8572,7 @@ async fn a_chat_cancel_after_the_finish_and_before_the_continuation_starts_no_co
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -8647,9 +8616,7 @@ async fn an_operator_retry_before_the_continuation_starts_no_continuation() -> a
     .await?;
   register_run(&stack, work_run(&worker.id, "run-work", None), "ship it").await?;
 
-  let gate = stack
-    .adapter
-    .hold_run_end_for_test("run-work", charliebot_tasks::execution::RunEndPoint::AfterFinish);
+  let gate = stack.adapter.hold_run_end_for_test("run-work", RunEndPoint::AfterFinish);
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
@@ -8680,10 +8647,7 @@ async fn an_operator_retry_before_the_continuation_starts_no_continuation() -> a
     1,
     "the operator's retry is the one retry"
   );
-  let continuation =
-    charliebot_tasks::execution::TaskExecutionAdapter::outside_stop_continuation_id(
-      &worker.id, "run-work",
-    );
+  let continuation = TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-work");
   assert!(
     stack.store().read_run_sync(&worker.id, &continuation)?.is_none(),
     "no continuation beside it"
@@ -8726,10 +8690,7 @@ async fn a_sigterm_the_runtime_sends_starts_no_continuation() -> anyhow::Result<
   stack.adapter.launch(&worker.id, "run-work")?;
   let pid = launched_pid(&stack, &worker.id, "run-work").await?;
   guard.track_run(&worker.id, "run-work").await?;
-  assert!(charliebot_agents::transport::kill::kill_process_group(
-    pid,
-    nix::sys::signal::Signal::SIGTERM
-  ));
+  assert!(charliebot_agents::transport::kill::kill_process_group(pid, Signal::SIGTERM));
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Failed);
 
   settle_until(|| Ok(!stack.child_reports(&manager.id)?.is_empty())).await?;
@@ -9015,23 +8976,18 @@ const FALLBACK_EVENTS: &str = include_str!("fixtures/cli_fallback_events.ndjson"
 /// process's events do.
 struct FallbackLifecycle;
 
-impl charliebot_services::backend::BackendLifecycle for FallbackLifecycle {
-  fn fallback_detector(
-    &self,
-    option: &BackendOption,
-  ) -> Option<Box<dyn charliebot_services::backend::FallbackDetector>> {
-    charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector::new(option)
-      .map(|detector| Box::new(detector) as Box<dyn charliebot_services::backend::FallbackDetector>)
+impl BackendLifecycle for FallbackLifecycle {
+  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
+    ClaudeFallbackDetector::new(option)
+      .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
   }
 }
 
-fn register_fallback_backend(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_fallback_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(scripted_type(
     FALLBACK_BACKEND_TYPE,
-    charliebot_services::backend::BackendTraits {
-      resume: charliebot_services::backend::ResumeStyle::CliFlag,
+    BackendTraits {
+      resume: ResumeStyle::CliFlag,
       restart_reattach: false,
       preassigned_session_id: false,
       family_prefix: None,
@@ -9039,7 +8995,7 @@ fn register_fallback_backend(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     Some(Arc::new(FallbackLifecycle)),
   ))

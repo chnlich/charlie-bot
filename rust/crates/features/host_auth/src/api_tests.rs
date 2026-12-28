@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
@@ -870,7 +871,7 @@ async fn a_login_bound_to_a_second_name_of_a_host_line_is_checked_under_it_and_a
   }))
   .expect("the login config parses");
   let logins = [login];
-  let probed = std::sync::Mutex::new(Vec::new());
+  let probed = Mutex::new(Vec::new());
   host_auth::run_round_with(true, &state_path, &config_path, &logins, &Borrow::new(&[]), |alias| {
     probed.lock().expect("the probe log").push(alias);
     async { Ok((0, String::new())) }

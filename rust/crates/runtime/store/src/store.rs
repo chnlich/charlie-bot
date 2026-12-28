@@ -535,6 +535,8 @@ pub struct Store {
   pub(crate) task_tree_index: StdMutex<TreeIndexSlot>,
   /// Whether a single-session mutation patches the cached index, as the switch set when the store opened.
   pub(crate) incremental_tree_index: bool,
+  /// Whether a recycle finds its split before it takes the event cache lock ([`crate::recycle_split`]).
+  pub(crate) use_recycle_scout: bool,
   pub(crate) task_tree_index_builds: AtomicU64,
   /// The identity the next task-tree index build takes, so a reader can tell two builds apart.
   pub(crate) next_tree_index_build_id: AtomicU64,
@@ -687,6 +689,7 @@ impl Store {
       thinking_state: ThinkingState::default(),
       task_tree_index: StdMutex::new(TreeIndexSlot::default()),
       incremental_tree_index: incremental_tree_index_on(),
+      use_recycle_scout: true,
       task_tree_index_builds: AtomicU64::new(0),
       next_tree_index_build_id: AtomicU64::new(0),
       reported_v1_sessions: AtomicUsize::new(0),

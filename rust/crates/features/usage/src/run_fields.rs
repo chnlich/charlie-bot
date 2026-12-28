@@ -10,6 +10,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
+use charliebot_services::acp_update::USAGE_UPDATE;
 use charliebot_services::usage::{
   CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split,
 };
@@ -33,7 +34,7 @@ pub(crate) fn run_markers() -> [String; 7] {
     format!("\"{CODEX_TURN_COMPLETED}\""),
     "\"session_id\"".to_string(),
     "\"id\"".to_string(),
-    "\"usage_update\"".to_string(),
+    format!("\"{USAGE_UPDATE}\""),
     format!("\"{CODEX_THREAD_STARTED}\""),
   ]
 }

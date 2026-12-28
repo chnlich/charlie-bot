@@ -39,6 +39,7 @@ use crate::event_builders::{
 };
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
+use charliebot_services::acp_update::update_kind;
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
 use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed};
 use charliebot_store::run_records::RAW_LOG_NAME;
@@ -385,7 +386,7 @@ impl AcpCodec {
   fn update(&mut self, update: &Value) -> Vec<Value> {
     // A tool call ends the text before it: the result carries only the answer after the turn's last tool call, as a
     // cc-* result does. The check runs before a dialect that claims the update reads it.
-    if update.get("sessionUpdate").and_then(Value::as_str) == Some("tool_call")
+    if update_kind(update) == Some("tool_call")
       && let Some(latest) = self.latest_prompt()
     {
       self.texts.remove(&latest);
@@ -396,7 +397,7 @@ impl AcpCodec {
       self.usage.add(&output.usage);
       return self.after_text(output.events);
     }
-    let events = match update.get("sessionUpdate").and_then(Value::as_str) {
+    let events = match update_kind(update) {
       Some("agent_message_chunk") => {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         if let Some(latest) = self.latest_prompt() {

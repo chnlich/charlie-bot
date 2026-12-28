@@ -914,6 +914,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_agents::acp::tool_call_raw_output`.",
   },
   OwnerRow {
+    name: "sessionUpdate",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::acp_update::update_kind`.",
+  },
+  OwnerRow {
+    name: "usage_update",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::acp_update::USAGE_UPDATE`.",
+  },
+  OwnerRow {
     name: "params/update",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::acp::session_update`.",

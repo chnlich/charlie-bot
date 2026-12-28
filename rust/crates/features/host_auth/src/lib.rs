@@ -7,6 +7,7 @@ extern crate charliebot_core;
 
 mod already_signed_in;
 mod api;
+mod ask_dm;
 mod attention;
 mod attention_rows;
 mod browser_login;

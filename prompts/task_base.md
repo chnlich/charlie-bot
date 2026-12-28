@@ -57,10 +57,13 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 <!-- section: manager_login_watch -->
 ## Browser Login Watch
 - **Browser login**: when work waits on a `host_auth.browser_logins` row, register
-  `charliebot session trigger --watch login:<name> --max-wait 604800 --message "<what the login unblocks, in the user's language>"`
-  and file no Waiting on you item for it: the open watches give the user one ask per row. A registration refused because
-  the login works means the read that failed needs repair. Register again if the watch ends while the row still needs the
-  user; when the row is gone, report the blocker. Never send the user a device code.
+  `charliebot session trigger --watch login:<name> --max-wait 604800 --message "<what the login unblocks, in the user's language>"`.
+  The server shows the ask as a Waiting on you item of the watching session, so file no item yourself.
+  With `host_auth.enable_slack_dm` on, the server sends one direct message per login, so leave that notification to the
+  server. The user reads the `--message` text in the ask and the notification. It says what
+  the login unblocks and makes sense with no other context. A registration refused because the login works means the read
+  that failed needs repair. Register again if the watch ends while the row still needs the user; when the row is gone,
+  report the blocker. Never send the user a device code.
 
 <!-- section: lessons -->
 ## Lessons

@@ -124,7 +124,7 @@ fn fold_probe(
     }
     if verdict.0 == ProbeStatus::Ok {
       login_state::clear_broken(state, name)?;
-      login_state::clear_link_match(state, name)?;
+      login_state::clear_after_host_ok(state, name)?;
     }
   }
   Ok(())

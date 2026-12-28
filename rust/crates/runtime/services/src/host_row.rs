@@ -136,3 +136,13 @@ pub struct HostLoginRow {
   pub detail: String,
   pub approved_at: Option<String>,
 }
+
+/// One login row that open sessions watch, whatever its state: the row's name, and the session that holds its ask with
+/// that session's name and watch message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoginWait {
+  pub login: String,
+  pub session_id: String,
+  pub session_name: String,
+  pub message: String,
+}

@@ -8,11 +8,11 @@ A row's state comes from a fresh check of that row (`POST /api/host-auth/rows/{i
 
 ## Contract and Boundaries
 
-- Keep one trigger watching every `needs_user` row (`charliebot session trigger --watch login:<a> login:<b> ... --max-wait 604800 --message "<what the rows serve>"`), replacing it when the set of rows changes and registering it again when it ends while rows still need the user. The user's ask for a row derives from the open watches, so file no Waiting on you item for a login; a host with no `browser_logins` rows holds no watch.
+- Keep one trigger watching every `needs_user` row (`charliebot session trigger --watch login:<a> login:<b> ... --max-wait 604800 --message "<what the logins unblock, in the user's language>"`), replacing it when the set of rows changes and registering it again when it ends while rows still need the user. The user's ask for a row derives from the open watches, so file no Waiting on you item for a login; a host with no `browser_logins` rows holds no watch.
 - A login on demand (`on_demand`) is outside this watch: `needs_user` leaves it out, and a session that needs it watches it itself.
 - A `broken` row is a defect in its `host_auth.browser_logins` entry: repair it as an agent and keep it out of `Waiting on you`.
 - Read `rows` for hosts whose `state` is `unreachable`. Neither summary list includes them. Investigate them as an agent and make no login ask.
-- Post no chat reply; the user learns the result only through the derived login asks.
+- Post no chat reply; the user learns the result only through the derived login asks and, with `host_auth.enable_slack_dm` on, one server direct message per login.
 - Never approve a login. Only the check route’s link probe may start a login or mint a device code. Never expose a device code, a token, or an approval URL that carries a code.
 - Do not print values from the host config, which holds secrets. Leave `charlie-bot` and the server untouched. Send no direct or external messages.
 

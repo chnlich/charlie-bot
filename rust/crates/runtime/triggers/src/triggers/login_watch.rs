@@ -24,7 +24,7 @@ use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::host_row::{
-  Finding, HostLoginRow, ProbeStatus, READBACK_TIMEOUT_SEC, RowState,
+  Finding, HostLoginRow, LoginWait, ProbeStatus, READBACK_TIMEOUT_SEC, RowState,
 };
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, WatchTarget};
@@ -285,19 +285,32 @@ async fn session_info(
   }))
 }
 
-/// One item per `needs_user` row with an open watcher. The watchers of a row rank a single-login watch before a
-/// multi-login watch, and equals by registration time; the first open watcher holds the item.
-async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
-  let read_rows = features.hooks.host_row_readers()?.rows;
-  let catalog = read_rows(features)?;
-  let needs_user: HashMap<&str, &HostLoginRow> = catalog
-    .iter()
-    .filter(|row| row.state == RowState::NeedsUser)
-    .map(|row| (row.name.as_str(), row))
-    .collect();
-  if needs_user.is_empty() {
-    return Ok(Vec::new());
-  }
+/// The login rows that open sessions watch, in any row state (`registry.login_waits`), each with the session that holds
+/// its ask.
+pub(crate) fn login_waits(
+  features: &FeatureContext,
+) -> BoxFuture<'_, anyhow::Result<Vec<LoginWait>>> {
+  Box::pin(async move {
+    let watched = open_watchers(features, |_| true).await?;
+    Ok(
+      watched
+        .into_iter()
+        .map(|(login, mut open)| {
+          let (holder, session_name) = open.swap_remove(0);
+          LoginWait { login, session_id: holder.session_id, session_name, message: holder.message }
+        })
+        .collect(),
+    )
+  })
+}
+
+/// The open watchers of each login that `wanted` names, with their session names. A login with none is absent. The
+/// watchers of a row rank a single-login watch before a multi-login watch, and equals by registration time, so the
+/// first one holds the row's ask.
+async fn open_watchers(
+  features: &FeatureContext,
+  wanted: impl Fn(&str) -> bool,
+) -> anyhow::Result<HashMap<String, Vec<(Watcher, String)>>> {
   let sessions_root = features.config.get()?.sessions_dir();
   let pending =
     tokio::task::spawn_blocking(move || pending_in_listed_sessions(&sessions_root)).await??;
@@ -306,7 +319,7 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     let names = login_names(&trigger.watch_targets);
     let login_count = names.len();
     for name in names {
-      if needs_user.contains_key(name.as_str()) {
+      if wanted(&name) {
         watchers.entry(name).or_default().push(Watcher {
           session_id: trigger.session_id.clone(),
           login_count,
@@ -316,14 +329,11 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
       }
     }
   }
-  if watchers.is_empty() {
-    return Ok(Vec::new());
-  }
   let mut infos: HashMap<String, Option<SessionInfo>> = HashMap::new();
-  let mut rows = Vec::new();
-  for (name, mut candidates) in watchers {
+  let mut watched = HashMap::new();
+  for (name, candidates) in watchers {
     let mut open = Vec::new();
-    for watcher in candidates.drain(..) {
+    for watcher in candidates {
       if !infos.contains_key(&watcher.session_id) {
         infos
           .insert(watcher.session_id.clone(), session_info(features, &watcher.session_id).await?);
@@ -341,6 +351,25 @@ async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaiti
     open.sort_by(|(a, _), (b, _)| {
       (a.login_count > 1).cmp(&(b.login_count > 1)).then_with(|| a.created_at.cmp(&b.created_at))
     });
+    watched.insert(name, open);
+  }
+  Ok(watched)
+}
+
+/// One item per `needs_user` row with an open watcher, held by the first of its ranked watchers.
+async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
+  let read_rows = features.hooks.host_row_readers()?.rows;
+  let catalog = read_rows(features)?;
+  let needs_user: HashMap<&str, &HostLoginRow> = catalog
+    .iter()
+    .filter(|row| row.state == RowState::NeedsUser)
+    .map(|row| (row.name.as_str(), row))
+    .collect();
+  if needs_user.is_empty() {
+    return Ok(Vec::new());
+  }
+  let mut rows = Vec::new();
+  for (name, open) in open_watchers(features, |name| needs_user.contains_key(name)).await? {
     let (holder, _) = &open[0];
     let mut others: Vec<&(Watcher, String)> = open[1..].iter().collect();
     others.sort_by_key(|(watcher, _)| watcher.created_at);

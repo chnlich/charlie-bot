@@ -164,7 +164,7 @@ count=0
 [[ -f $GIT_COUNT_FILE ]] && count=$(<"$GIT_COUNT_FILE")
 count=$((count + 1))
 printf '%s\n' "$count" >"$GIT_COUNT_FILE"
-if [[ -n ${FAKE_REMOTE_ERROR:-} ]]; then
+if [[ -n ${FAKE_REMOTE_ERROR:-} ]] && (( count <= ${FAKE_REMOTE_ERROR_CALLS:-count} )); then
   printf '%s\n' "$FAKE_REMOTE_ERROR" >&2
   exit 128
 fi
@@ -228,12 +228,20 @@ new_case() {
     FAKE_GIT_SSH=$case_dir/git-ssh FAKE_STUB_PID=$case_dir/stub.pid FAKE_GRANDCHILD=$case_dir/grandchild.pid \
     GH_COUNT_FILE=$case_dir/gh.count GIT_COUNT_FILE=$case_dir/git.count \
     GH_HEAD_SEQ= GH_BODY_SEQ= GIT_BRANCH_SEQ= GIT_PULL_SEQ= GIT_BRANCH_FILE= GIT_PULL_FILE=
+  unset FAKE_REMOTE_ERROR FAKE_REMOTE_ERROR_CALLS
 }
 
 # start_review: start the case's review. start returns once the review's job has written its pid.
 start_review() {
   "$LAUNCHER" start "$scratch" 7 "$evidence" >"$case_dir/start.out" 2>"$case_dir/start.err" \
     || die "start exited $?: $(cat -- "$case_dir/start.err")"
+}
+
+# short_window_kit: a copy of the kit with a short agreement window, so a refusal does not wait the real one.
+short_window_kit() {
+  cp -r -- "$SCRIPT_DIR" "$case_dir/kit"
+  sed -i 's/^readonly HEAD_AGREE_SECONDS=60$/readonly HEAD_AGREE_SECONDS=4/' "$case_dir/kit/review-run.sh"
+  grep -qx 'readonly HEAD_AGREE_SECONDS=4' "$case_dir/kit/review-run.sh" || die 'the agreement window was not shortened'
 }
 
 # wait_review <exit status wanted>: run wait for the case, and check its exit status.
@@ -564,18 +572,6 @@ wait_review 1
 rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
 grep -q 'no rollout was found' "$case_dir/wait.err" || die "wait.err lacks missing rollout cause: $(<"$case_dir/wait.err")"
 
-for attempts in 1 3; do
-  case_name="a failed head read stops after $attempts attempts"
-  new_case "heads-error-$attempts" verdict
-  error='Permission denied (publickey).'
-  if (( attempts == 3 )); then error='ssh: connect to host github.com port 22: Connection timed out'; fi
-  status=0
-  FAKE_REMOTE_ERROR=$error "$SCRIPT_DIR/review-run.sh" start "$scratch" 7 "$evidence" \
-    >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
-  [[ $status == 1 && $(<"$case_dir/git.count") == "$attempts" ]] || die "unexpected status or attempt count"
-  grep -qF "$error" "$case_dir/start.err" || die 'missing git error'
-done
-
 case_name='the three head readings agree at once, with no re-read'
 new_case heads-agree verdict
 start_review
@@ -615,10 +611,7 @@ case_name='the readings never agree: start fails, names the three values and wri
 new_case heads-never-agree verdict
 printf '%s\n' "$HEAD_C" >"$case_dir/git-pull"
 export GIT_PULL_FILE=$case_dir/git-pull
-# A copy of the kit with a short agreement window, so the refusal does not wait the real one.
-cp -r -- "$SCRIPT_DIR" "$case_dir/kit"
-sed -i 's/^readonly HEAD_AGREE_SECONDS=60$/readonly HEAD_AGREE_SECONDS=4/' "$case_dir/kit/review-run.sh"
-grep -qx 'readonly HEAD_AGREE_SECONDS=4' "$case_dir/kit/review-run.sh" || die 'the agreement window was not shortened'
+short_window_kit
 status=0
 "$case_dir/kit/review-run.sh" start "$scratch" 7 "$evidence" \
   >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
@@ -633,5 +626,28 @@ grep -q 'no review started' "$case_dir/start.err" || die 'the refusal does not s
 [[ ! -e $scratch/review.pid && ! -e $scratch/review.start && ! -e $scratch/task.md \
   && ! -e $scratch/body.md && ! -e $evidence/review-1.status && ! -e $evidence/review.status ]] \
   || die 'a refused start wrote a record'
+
+SERVER_ERROR="fatal: unable to access 'https://github.com/example/charlie-bot/': The requested URL returned error: 500"
+
+case_name='a head read fails with a server error, then the next one answers'
+new_case heads-error-once verdict
+export FAKE_REMOTE_ERROR=$SERVER_ERROR FAKE_REMOTE_ERROR_CALLS=1
+start_review
+wait_review 0
+record_has "$evidence/review-1.status" "head=$HEAD_A"
+[[ $(<"$case_dir/git.count") == 2 ]] || die "the failed head read was not re-read: git $(<"$case_dir/git.count")"
+
+case_name='every head read fails: start reads to the end of the window and names the git error'
+new_case heads-error-always verdict
+export FAKE_REMOTE_ERROR=$SERVER_ERROR
+short_window_kit
+status=0
+"$case_dir/kit/review-run.sh" start "$scratch" 7 "$evidence" \
+  >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
+(( status == 1 )) || die "start exited $status, want 1"
+(( $(<"$case_dir/git.count") > 1 )) || die 'the failed head read was not re-read'
+grep -qF 'did not settle within 4 s' "$case_dir/start.err" || die "start ended early: $(<"$case_dir/start.err")"
+grep -qF "$SERVER_ERROR" "$case_dir/start.err" || die "the refusal lacks the git error: $(<"$case_dir/start.err")"
+[[ ! -e $scratch/review.start ]] || die 'a refused start wrote a record'
 
 printf 'review-run tests: all cases pass\n'

@@ -126,9 +126,8 @@ async fn an_unknown_key_is_refused_on_a_forbidding_model_and_ignored_elsewhere()
 fn a_query_parameter_is_required_and_parsed_at_its_name() {
   let params: HashMap<String, String> = HashMap::from([("upto".to_string(), "x".to_string())]);
 
-  let missing = extract::QueryParam::<i64>::required(&HashMap::new(), "upto")
-    .err()
-    .expect("an absent name refuses");
+  let missing =
+    QueryParam::<i64>::required(&HashMap::new(), "upto").err().expect("an absent name refuses");
   assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
   let bad = QueryParam::<i64>::required(&params, "upto").err().expect("a non-integer refuses");
   assert_eq!(bad.status(), StatusCode::UNPROCESSABLE_ENTITY);

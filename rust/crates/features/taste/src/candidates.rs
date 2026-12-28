@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_compat::session_links::session_page_path;
-use charliebot_core::event_types;
+use charliebot_core::{event_types, page_answer_message};
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{layout, metadata};
@@ -24,7 +24,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::store::SourceRef;
 
 /// The comment-batch prefixes a user event starts with.
-const COMMENT_PREFIXES: [&str; 2] = ["[Artifact comments", "[Diff comments"];
+const COMMENT_PREFIXES: [&str; 2] = [page_answer_message::HEADER_PREFIX, "[Diff comments"];
 
 /// One source of candidates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

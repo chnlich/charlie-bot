@@ -1,7 +1,7 @@
 use super::local_copy::{
   SourceCheckError, git, git_objects, git_remote, local_source, output_text,
 };
-use crate::task_spec_headings::is_heading;
+use crate::task_spec_headings::{SOURCE_FILES, is_heading};
 use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
 use charliebot_core::paths;
 use std::collections::HashMap;
@@ -311,7 +311,7 @@ pub(super) fn rewrite(
   for raw in spec.split_inclusive('\n') {
     let line = raw.trim_end();
     if line.starts_with("## ") {
-      sources = is_heading(line, "Source Files");
+      sources = is_heading(line, SOURCE_FILES);
       outputs = is_heading(line, "Expected Outputs");
       if sources && listed {
         return Err(refused(line));
@@ -319,7 +319,7 @@ pub(super) fn rewrite(
       listed |= sources;
     }
     let Some(entry) = line.trim_start().strip_prefix("- ").map(str::trim) else {
-      if sources && !line.is_empty() && !is_heading(line, "Source Files") {
+      if sources && !line.is_empty() && !is_heading(line, SOURCE_FILES) {
         return Err(refused(line));
       }
       text.push_str(raw);

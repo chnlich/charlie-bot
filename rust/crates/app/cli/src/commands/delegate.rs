@@ -36,7 +36,10 @@ mod delegate_delivery;
 mod delegate_origin_check;
 
 use charliebot_tasks::delegate_sources::{self, SourceCheckError};
-use charliebot_tasks::task_spec_headings::{is_heading, is_next_heading};
+use charliebot_tasks::task_spec_headings::{
+  ACCEPTANCE_TESTS, REQUIRED_BEHAVIOR, REVIEWER_CHECKLIST, SOURCE_FILES, is_heading,
+  is_next_heading,
+};
 
 use crate::commands::delegate_dispatch_read::{self, Dispatch};
 use crate::commands::delegate_request::{BoundTaskRequest, DelegateInvocation, SpawnRequest};
@@ -170,7 +173,7 @@ const LONG_OPTIONS: [&str; 12] = [
 ];
 
 const TASK_SPEC_REQUIRED_HEADINGS: [&str; 5] =
-  ["Goal", "Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist"];
+  ["Goal", SOURCE_FILES, REQUIRED_BEHAVIOR, ACCEPTANCE_TESTS, REVIEWER_CHECKLIST];
 
 #[derive(Parser)]
 #[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = delegate_epilog())]
@@ -583,7 +586,7 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
     .iter()
     .copied()
     .filter(|heading| {
-      *heading != "Reviewer Checklist" || task_type == StoreTaskType::Implement.as_str()
+      *heading != REVIEWER_CHECKLIST || task_type == StoreTaskType::Implement.as_str()
     })
     .filter(|heading| !lines.iter().any(|line| is_heading(line, heading)))
     .collect();
@@ -596,7 +599,7 @@ fn validate_task_spec_markdown(content: &str, task_type: &str) -> Result<(), Cli
 
   let source_start = lines
     .iter()
-    .position(|line| is_heading(line, "Source Files"))
+    .position(|line| is_heading(line, SOURCE_FILES))
     .expect("the required Source Files heading was found");
   let mut saw_source_entry = false;
   let source_entries =

@@ -2972,6 +2972,31 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_tasks::expected_outputs`: `HEADING`, `NONE_SECTION` or `with_output`.",
   },
   OwnerRow {
+    name: "## Source Files",
+    owner: "runtime/tasks",
+    hint: "Use the section name consts in `charliebot_tasks::task_spec_headings`.",
+  },
+  OwnerRow {
+    name: "Source Files",
+    owner: "runtime/tasks",
+    hint: "Use the section name consts in `charliebot_tasks::task_spec_headings`.",
+  },
+  OwnerRow {
+    name: "Required Behavior",
+    owner: "runtime/tasks",
+    hint: "Use the section name consts in `charliebot_tasks::task_spec_headings`.",
+  },
+  OwnerRow {
+    name: "Acceptance Tests",
+    owner: "runtime/tasks",
+    hint: "Use the section name consts in `charliebot_tasks::task_spec_headings`.",
+  },
+  OwnerRow {
+    name: "Reviewer Checklist",
+    owner: "runtime/tasks",
+    hint: "Use the section name consts in `charliebot_tasks::task_spec_headings`.",
+  },
+  OwnerRow {
     name: "- (none)",
     owner: "runtime/store",
     hint: "Use `charliebot_store::test_conditions::NONE_LINE`, or `charliebot_store::task_spec_none_line!()` in a \

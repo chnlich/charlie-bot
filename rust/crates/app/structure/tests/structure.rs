@@ -2987,6 +2987,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "[Artifact comments",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::page_answer_message::HEADER_PREFIX`.",
+  },
+  OwnerRow {
     name: "[AI auto reply]",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::AI_AUTO_REPLY_PREFIX`.",

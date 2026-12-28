@@ -20,7 +20,7 @@ use charliebot_store::run_conclusion::{
 use charliebot_store::run_records::RUN_METADATA_NAME;
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::age::TreeScan;
+use super::age::{Scan, TreeScan};
 use super::closed;
 use super::deadline::Deadline;
 use super::roots::{Vanished, children_of};
@@ -91,7 +91,7 @@ pub(super) fn select(
           continue;
         }
         let own = check_entry(&real_root, &entry.path, protected, Some(&parents))?;
-        let Some(scan) = TreeScan::of(&own)? else {
+        let Scan::Tree(scan) = TreeScan::of(&own)? else {
           continue;
         };
         if scan.has_ipc_entry() {

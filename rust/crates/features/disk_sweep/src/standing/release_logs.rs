@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 use charliebot_core::home::release_logs_dir;
 use charliebot_core::paths;
 
-use super::age::{self, TreeScan};
+use super::age::{self, Scan, TreeScan};
 use super::deadline::Deadline;
 use super::observed;
 use super::roots::{Child, Vanished, children_of, expanded};
@@ -122,7 +122,7 @@ fn logs_newest_first(
     if child.metadata.file_type().is_symlink() {
       continue;
     }
-    let Some(scan) = TreeScan::of(&own)? else {
+    let Scan::Tree(scan) = TreeScan::of(&own)? else {
       continue;
     };
     let name = own

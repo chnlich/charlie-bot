@@ -2,7 +2,8 @@
 //!
 //! `select` runs each enabled standing class over its roots. It admits the entries the class names, runs the guards on
 //! each admitted entry, and keeps the entries the class can prove it may select. It removes nothing; `apply` removes
-//! what a selection names, after it rechecks each path. A list run calls `split_in_use` on the selection, which moves
+//! what a selection names, after it rechecks each path. A tree with an entry the sweep is refused
+//! (`PermissionDenied`) is never selected or removed, and does not stop the run. A list run calls `split_in_use` on the selection, which moves
 //! each candidate a live process holds to its `in_use` list; the delete stage makes the same check per path. A guard
 //! that cannot run, an entry that resolves outside its root or overlaps a protected path, or a configured class that
 //! lacks a key it reads or sets a key it does not read fails the whole selection, so the caller uses no part of it. The
@@ -57,9 +58,9 @@ use anyhow::{Context, Result, bail};
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::paths;
 
-pub(crate) use age::TreeScan;
 #[cfg(test)]
 pub(crate) use age::VANISH_WHEN_LISTED;
+pub(crate) use age::{Scan, TreeScan};
 pub(crate) use apply::apply_with_ledger;
 pub use apply::{ApplyContext, ApplyOutcome, apply};
 pub(crate) use closed::latest_closed_at;
@@ -378,7 +379,7 @@ fn children_candidates(
         ClassName::Publish => publish::check_entry(&real_root, &child.path, protected, None)?,
         _ => guards::check_entry(&real_root, &child.path, protected, None)?,
       };
-      let Some(scan) = TreeScan::of(&own)? else {
+      let Scan::Tree(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_ipc_entry()

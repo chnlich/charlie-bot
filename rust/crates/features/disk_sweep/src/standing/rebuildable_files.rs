@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -17,11 +18,11 @@ use charliebot_core::{paths, proc_identity};
 use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
-use super::age::{self, TreeScan};
+use super::age::{self, Scan, Step, TreeScan};
 use super::deadline::Deadline;
 use super::kept::{Guard, Kept};
 use super::roots::{Vanished, children_of, expanded, root_is_present};
-use super::types::{Candidate, ClassScan, Inputs};
+use super::types::{Candidate, ClassScan, Inputs, SkippedRoot};
 use super::{guards, keys, uv_lock};
 use crate::config::{ClassConfig, ClassName};
 use crate::git::{decode_error, run_git};
@@ -54,6 +55,7 @@ pub(super) fn select(
   let hours = keys::idle_hours(class, settings)?;
   let mut candidates = Vec::new();
   let mut kept = Vec::new();
+  let mut skipped = Vec::new();
   for configured in keys::roots(class, settings)? {
     let root = expanded(configured);
     if !root_is_present(&root)? {
@@ -64,7 +66,7 @@ pub(super) fn select(
     trees(&root, 1, &mut found)?;
     for path in found {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
+        return Ok(ClassScan { candidates, kept, skipped, expired: true });
       }
       let own = guards::check_entry(&real_root, &path, protected, None)?;
       candidates.extend(aged(own, &real_root, hours, inputs.now)?);
@@ -77,9 +79,17 @@ pub(super) fn select(
     // named, and no file of the cache is a candidate.
     let holders = uv_lock::holders(&real_uv_root)?;
     if holders.is_empty() {
-      for path in unlinked_uv_entries(&uv_root)? {
+      let entries = unlinked_uv_entries(&uv_root)?;
+      if entries.is_none() {
+        skipped.push(SkippedRoot {
+          root: real_uv_root.clone(),
+          reason: "an entry of the cache is unreadable, so a link into an entry may be unseen"
+            .to_string(),
+        });
+      }
+      for path in entries.unwrap_or_default() {
         if deadline.expired() {
-          return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
+          return Ok(ClassScan { candidates, kept, skipped, expired: true });
         }
         let own = guards::check_entry(&real_uv_root, &path, protected, None)?;
         candidates.extend(
@@ -100,13 +110,13 @@ pub(super) fn select(
     let real_chrome_root = paths::realpath(&chrome_root);
     for child in children.into_iter().filter(|child| child.metadata.is_dir()) {
       if deadline.expired() {
-        return Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: true });
+        return Ok(ClassScan { candidates, kept, skipped, expired: true });
       }
       let own = guards::check_entry(&real_chrome_root, &child.path, protected, None)?;
       candidates.extend(aged(own, &real_chrome_root, hours, inputs.now)?);
     }
   }
-  Ok(ClassScan { candidates, kept, skipped: Vec::new(), expired: false })
+  Ok(ClassScan { candidates, kept, skipped, expired: false })
 }
 
 /// The `cmdline` file of process `pid`, which names the process that holds a uv cache's lock.
@@ -117,8 +127,16 @@ fn cmdline_of(pid: u32) -> PathBuf {
 /// Collects the pixi environments and build outputs under `dir` that git ignores and that hold no tracked file. A
 /// candidate is not descended into; any other directory is, up to `MAX_DEPTH`.
 fn trees(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<()> {
-  let Some(children) = children_of(dir, Vanished::Skip)? else {
-    return Ok(());
+  let children = match children_of(dir, Vanished::Skip) {
+    Ok(Some(children)) => children,
+    Ok(None) => return Ok(()),
+    // Below the root (depth 1), an unreadable directory is passed over: nothing in it can be judged.
+    Err(error)
+      if depth > 1 && error.downcast_ref::<io::Error>().is_some_and(age::is_unreadable) =>
+    {
+      return Ok(());
+    }
+    Err(error) => return Err(error),
   };
   for child in children.into_iter().filter(|child| child.metadata.is_dir()) {
     let Some(name) = child.path.file_name().and_then(|name| name.to_str()) else {
@@ -163,20 +181,24 @@ fn git_ignored_untracked(dir: &Path, name: &str) -> Result<bool> {
 /// What no environment links under the uv cache `root`. Outside `UV_ARCHIVE_DIR`, a file with one hard link; the
 /// directories in `UV_SKIPPED_DIRS` give none, and the root files in `UV_ROOT_FILE_NAMES` are never candidates:
 /// removing uv's lock would let a later `uv` lock a different file. Of `UV_ARCHIVE_DIR`, each child that no symbolic
-/// link in the cache reaches from outside that child, and that holds no file with a second hard link.
-fn unlinked_uv_entries(root: &Path) -> Result<Vec<PathBuf>> {
+/// link in the cache reaches from outside that child, and that holds no file with a second hard link. `None` when the
+/// walk is refused an entry: an unseen link may reach an archive child, so nothing of the cache is proved unlinked.
+fn unlinked_uv_entries(root: &Path) -> Result<Option<Vec<PathBuf>>> {
   let archive = root.join(UV_ARCHIVE_DIR);
   let real_archive = paths::realpath(&archive);
   let mut reached: HashSet<OsString> = HashSet::new();
   let mut found = Vec::new();
   for entry in WalkDir::new(root).min_depth(1) {
-    let Some(entry) = age::walked(entry)? else {
-      continue;
+    let entry = match age::walked(entry)? {
+      Step::Read(entry) => entry,
+      Step::Gone => continue,
+      Step::Unreadable => return Ok(None),
     };
     if entry.path_is_symlink() {
       let target = match fs::canonicalize(entry.path()) {
         Ok(target) => target,
         Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        Err(error) if age::is_unreadable(&error) => return Ok(None),
         Err(error) => {
           return Err(error).with_context(|| format!("resolving {}", entry.path().display()));
         }
@@ -197,7 +219,7 @@ fn unlinked_uv_entries(root: &Path) -> Result<Vec<PathBuf>> {
     if !entry.file_type().is_file() || is_root_file || is_skipped || top == UV_ARCHIVE_DIR {
       continue;
     }
-    if uv_lock::has_second_link(entry.path())? == Some(false) {
+    if matches!(uv_lock::has_second_link(entry.path())?, Step::Read(false)) {
       found.push(entry.into_path());
     }
   }
@@ -206,12 +228,12 @@ fn unlinked_uv_entries(root: &Path) -> Result<Vec<PathBuf>> {
     let in_use = child.path.file_name().is_some_and(|name| reached.contains(name));
     if !in_use
       && !child.metadata.is_symlink()
-      && uv_lock::has_second_link(&child.path)? == Some(false)
+      && matches!(uv_lock::has_second_link(&child.path)?, Step::Read(false))
     {
       found.push(child.path);
     }
   }
-  Ok(found)
+  Ok(Some(found))
 }
 
 /// The name of the entry of `dir` that `path` is or lies in, or `None` when `path` is not below `dir`.
@@ -220,9 +242,9 @@ fn first_name_under(path: &Path, dir: &Path) -> Option<OsString> {
 }
 
 /// The candidate `own` is when its tree holds no socket or named pipe and is unchanged for `hours` at `now`. A tree that
-/// changed under its scan has no settled age, so it is not a candidate.
+/// changed under its scan or cannot be read has no settled age, so it is not a candidate.
 fn aged(own: PathBuf, root: &Path, hours: u64, now: DateTime<Utc>) -> Result<Option<Candidate>> {
-  let Some(scan) = TreeScan::of(&own)? else {
+  let Scan::Tree(scan) = TreeScan::of(&own)? else {
     return Ok(None);
   };
   if scan.has_ipc_entry() || !age::unchanged_longer_than(now, hours, scan.newest_nanos) {

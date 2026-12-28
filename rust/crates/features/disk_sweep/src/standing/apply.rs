@@ -1,7 +1,7 @@
 //! The delete stage of the standing classes. Each selected path gets one outcome. Before the first delete, every path's
 //! root and protected checks run, so one bad path stops the run with nothing removed. Then, largest candidates first,
 //! the run stops at the deadline, rechecks each path, and removes it. A process-held path (see `process_snapshot`), a
-//! path with a socket or named pipe, a path that changed after the scan, a tree that holds another user's directory (unless
+//! path with a socket or named pipe, a path with an entry that cannot be read, a path that changed after the scan, a tree that holds another user's directory (unless
 //! the sweep runs as root), and a path that a guard of the session path removal hook refuses are kept. An unlinked uv
 //! cache entry is removed only under the cache's lock, which is never waited for: a held lock keeps the entry, and an entry
 //! with a file hard-linked since the scan is kept. A failed delete is recorded and the run goes on. A path whose entries vanish before or during its
@@ -21,7 +21,7 @@ use walkdir::WalkDir;
 
 use charliebot_services::session_path_removal::{SessionPathRemoval, SessionPathRemovalFn};
 
-use super::age::TreeScan;
+use super::age::{Scan, TreeScan};
 use super::deadline::Deadline;
 use super::devin::{self, Owners};
 use super::priority::{self, Planned};
@@ -122,14 +122,19 @@ fn remove(
     return Ok((PathResult::Kept("in-use".to_string()), 0));
   }
   // The tree scan does not follow links, so a link is aged, and checked for IPC entries, as the link itself. A tree
-  // that vanished before the walk is gone; one that changed under the walk stays, and is kept as changed.
-  let Some(scan) = TreeScan::of(path)? else {
-    let result = match fs::symlink_metadata(path) {
-      Ok(_) => PathResult::Kept("changed".to_string()),
-      Err(error) if age::is_gone(&error) => PathResult::Gone,
-      Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
-    };
-    return Ok((result, 0));
+  // that vanished before the walk is gone; one that changed under the walk stays, and is kept as changed. One with an
+  // entry the walk cannot read is kept, since nothing below can be checked.
+  let scan = match TreeScan::of(path)? {
+    Scan::Tree(scan) => scan,
+    Scan::Unreadable => return Ok((PathResult::Kept("unreadable".to_string()), 0)),
+    Scan::Changed => {
+      let result = match fs::symlink_metadata(path) {
+        Ok(_) => PathResult::Kept("changed".to_string()),
+        Err(error) if age::is_gone(&error) => PathResult::Gone,
+        Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
+      };
+      return Ok((result, 0));
+    }
   };
   if scan.has_socket {
     return Ok((PathResult::Kept("socket".to_string()), 0));
@@ -157,6 +162,7 @@ fn remove(
       Admit::LockHeld => return Ok((PathResult::Kept("uv-lock-held".to_string()), 0)),
       Admit::Linked => return Ok((PathResult::Kept("linked".to_string()), 0)),
       Admit::Gone => return Ok((PathResult::Gone, 0)),
+      Admit::Unreadable => return Ok((PathResult::Kept("unreadable".to_string()), 0)),
     },
   };
   let removal = if item.class.uses_session_remover() {

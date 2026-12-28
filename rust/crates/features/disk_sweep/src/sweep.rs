@@ -25,7 +25,7 @@ use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
 use crate::standing::{
-  ApplyContext, ClassSelection, HostServices, Inputs, SessionFilesReport, TreeScan,
+  ApplyContext, ClassSelection, HostServices, Inputs, Scan, SessionFilesReport, TreeScan,
 };
 use crate::{archive, git, process, references, standing};
 
@@ -199,8 +199,15 @@ impl SweepRow {
         }
       }
       // A worktree that vanished, or changed under its scan, has no inode count here, so its removal counts no
-      // freed bytes.
-      let tree = TreeScan::of(&self.path)?.map(|scan| scan.tree).unwrap_or_default();
+      // freed bytes. One with an entry that cannot be read stays.
+      let tree = match TreeScan::of(&self.path)? {
+        Scan::Tree(scan) => scan.tree,
+        Scan::Changed => Default::default(),
+        Scan::Unreadable => {
+          self.mark_skipped("unreadable");
+          return Ok(PreparedApply::Skip(self));
+        }
+      };
       Ok(PreparedApply::RemoveWorktree(self, tree))
     })();
     (result, unreadable)
@@ -539,9 +546,17 @@ fn scan_worktrees(
   let mut ledger = Ledger::default();
   let eligible_rows = rows.iter_mut().filter(|row| row.action != SweepAction::Skip);
   for row in eligible_rows {
-    let scan = TreeScan::of(&row.path)?;
-    row.listed_bytes = scan.as_ref().map_or(0, |scan| scan.bytes);
-    row.freed_bytes = scan.map_or(0, |scan| ledger.remove(&scan.tree));
+    match TreeScan::of(&row.path)? {
+      Scan::Tree(scan) => {
+        row.listed_bytes = scan.bytes;
+        row.freed_bytes = ledger.remove(&scan.tree);
+      }
+      Scan::Changed => {
+        row.listed_bytes = 0;
+        row.freed_bytes = 0;
+      }
+      Scan::Unreadable => row.mark_skipped("unreadable"),
+    }
   }
   Ok(WorktreeScan { rows, unreadable, expired: false })
 }

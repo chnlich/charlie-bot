@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -16,7 +17,7 @@ use charliebot_core::home::{
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
-use super::age::{self, TreeScan};
+use super::age::{self, Scan, TreeScan};
 use super::closed::ClosedSessions;
 use super::deadline::Deadline;
 use super::devin;
@@ -211,7 +212,14 @@ fn unit_members(
         if !cwd.is_dir {
           continue;
         }
-        let members = children(&cwd.path)?;
+        // An unreadable project directory holds no unit this run.
+        let members = match children(&cwd.path) {
+          Ok(members) => members,
+          Err(error) if error.downcast_ref::<io::Error>().is_some_and(age::is_unreadable) => {
+            continue;
+          }
+          Err(error) => return Err(error),
+        };
         let transcripts = file_stems(&members, ".jsonl");
         for member in members {
           let stem = if member.is_dir {
@@ -240,10 +248,16 @@ fn unit_members(
       }
     }
     Layout::Codex => {
+      // An unreadable root fails the run; an unreadable directory below it holds no unit this run.
+      fs::read_dir(root).with_context(|| format!("reading transcript root {}", root.display()))?;
       for entry in WalkDir::new(root) {
         let entry = match entry {
           Ok(entry) => entry,
-          Err(error) if error.io_error().is_some_and(age::is_gone) => continue,
+          Err(error)
+            if error.io_error().is_some_and(|e| age::is_gone(e) || age::is_unreadable(e)) =>
+          {
+            continue;
+          }
           Err(error) => {
             return Err(error)
               .with_context(|| format!("walking transcript root {}", root.display()));
@@ -298,8 +312,8 @@ pub(super) fn admit(
     if metadata.file_type().is_symlink() {
       return Ok(None);
     }
-    // A member that changed under its scan has no settled age, so the unit stays.
-    let Some(scan) = TreeScan::of(&own)? else {
+    // A member that changed under its scan or cannot be read has no settled age, so the unit stays.
+    let Scan::Tree(scan) = TreeScan::of(&own)? else {
       return Ok(None);
     };
     if scan.has_ipc_entry() {

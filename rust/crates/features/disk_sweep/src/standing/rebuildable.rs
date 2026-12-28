@@ -16,7 +16,7 @@ use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
-use super::age::TreeScan;
+use super::age::{Scan, Step, TreeScan};
 use super::deadline::Deadline;
 use super::observed;
 use super::roots::{expanded, root_is_present};
@@ -48,7 +48,7 @@ pub(super) fn select(
         return Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: true });
       }
       let own = guards::check_entry(&real_root, &marked.path, protected, None)?;
-      let Some(scan) = TreeScan::of(&own)? else {
+      let Scan::Tree(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_ipc_entry()
@@ -84,9 +84,11 @@ fn marked_dirs(root: &Path, markers: &[Marker]) -> Result<Vec<Marked>> {
   let venv = markers.contains(&Marker::PyvenvCfg);
   let git = markers.contains(&Marker::Git);
   let mut found = Vec::new();
+  // An unreadable root fails the run; an unreadable directory below it is passed over.
+  fs::read_dir(root).with_context(|| format!("reading {}", root.display()))?;
   let mut walk = WalkDir::new(root).min_depth(1).follow_links(false).into_iter();
   while let Some(entry) = walk.next() {
-    let Some(entry) = age::walked(entry)? else {
+    let Step::Read(entry) = age::walked(entry)? else {
       continue;
     };
     if !entry.file_type().is_dir() {
@@ -110,11 +112,11 @@ fn marked_dirs(root: &Path, markers: &[Marker]) -> Result<Vec<Marked>> {
 }
 
 /// Whether `path` exists as the kind of entry `is_wanted` names. An absent path holds nothing, and any other read
-/// failure fails the run. A symbolic link is judged by its own metadata, so a link is never a marker.
+/// failure but a refused one, under which no marker is seen, fails the run. A symbolic link is judged by its own metadata, so a link is never a marker.
 fn holds(path: &Path, is_wanted: fn(&Metadata) -> bool) -> Result<bool> {
   match fs::symlink_metadata(path) {
     Ok(metadata) => Ok(is_wanted(&metadata)),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound || age::is_unreadable(&error) => Ok(false),
     Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
   }
 }

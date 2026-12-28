@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 
 use walkdir::WalkDir;
 
-use super::age::{self, is_gone};
+use super::age::{self, Step, is_gone};
 
 /// The lock file uv keeps in its cache directory. It is uv's lock, never a cache file, so no class selects it.
 pub(super) const LOCK_FILE_NAME: &str = ".lock";
@@ -36,6 +36,8 @@ pub(super) enum Admit {
   Linked,
   /// The entry is gone.
   Gone,
+  /// A part of the entry cannot be read, so its link counts are unknown.
+  Unreadable,
 }
 
 /// Takes the lock of the uv cache `cache_root` exclusively without waiting, then reads the link counts of `path` under it.
@@ -58,33 +60,40 @@ pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
     return Err(error).with_context(|| format!("locking {}", lock_path.display()));
   }
   Ok(match has_second_link(path)? {
-    Some(false) => Admit::Admitted(Hold { _file: file }),
-    Some(true) => Admit::Linked,
-    None => Admit::Gone,
+    Step::Read(false) => Admit::Admitted(Hold { _file: file }),
+    Step::Read(true) => Admit::Linked,
+    Step::Gone => Admit::Gone,
+    Step::Unreadable => Admit::Unreadable,
   })
 }
 
-/// Whether a file at or under `path` has a second hard link, or `None` when nothing is at `path`. Symbolic links are not
-/// followed. A directory's own link count counts its subdirectories, so it is not read.
-pub(super) fn has_second_link(path: &Path) -> Result<Option<bool>> {
+/// Whether a file at or under `path` has a second hard link. `Gone` when nothing is at `path`, and `Unreadable` when
+/// an entry that could not be read may be that file. Symbolic links are not followed. A directory's own link count
+/// counts its subdirectories, so it is not read.
+pub(super) fn has_second_link(path: &Path) -> Result<Step<bool>> {
   match fs::symlink_metadata(path) {
-    Ok(metadata) if !metadata.is_dir() => return Ok(Some(metadata.nlink() > 1)),
+    Ok(metadata) if !metadata.is_dir() => return Ok(Step::Read(metadata.nlink() > 1)),
     Ok(_) => {}
-    Err(error) if is_gone(&error) => return Ok(None),
+    Err(error) if is_gone(&error) => return Ok(Step::Gone),
+    Err(error) if age::is_unreadable(&error) => return Ok(Step::Unreadable),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", path.display())),
   }
+  let mut unreadable = false;
   for entry in WalkDir::new(path).min_depth(1) {
-    let Some(entry) = age::walked(entry)? else {
-      continue;
+    let metadata = match age::walked(entry)? {
+      Step::Read(entry) => age::own_metadata(&entry)?,
+      Step::Gone => Step::Gone,
+      Step::Unreadable => Step::Unreadable,
     };
-    let Some(metadata) = age::own_metadata(&entry)? else {
-      continue;
-    };
-    if !metadata.is_dir() && metadata.nlink() > 1 {
-      return Ok(Some(true));
+    match metadata {
+      Step::Read(metadata) if !metadata.is_dir() && metadata.nlink() > 1 => {
+        return Ok(Step::Read(true));
+      }
+      Step::Read(_) | Step::Gone => {}
+      Step::Unreadable => unreadable = true,
     }
   }
-  Ok(Some(false))
+  Ok(if unreadable { Step::Unreadable } else { Step::Read(false) })
 }
 
 /// The pids that hold the lock of the uv cache `cache_root`, read from the kernel's lock table. The list is empty when the

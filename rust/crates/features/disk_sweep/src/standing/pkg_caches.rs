@@ -8,14 +8,15 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
-use super::age::TreeScan;
+use super::age::{Scan, Step, TreeScan};
 use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan};
@@ -49,14 +50,18 @@ pub(super) fn select(
     let mut groups = HashSet::new();
     let mut unit_set = HashSet::new();
     let mut linked = Vec::new();
+    // An unreadable root fails the run; an unreadable directory below it only leaves its unit's scan unreadable.
+    fs::read_dir(&root).with_context(|| format!("reading {}", root.display()))?;
     // The walk covers the environment stores as well: their links are what keep a unit.
     for entry in WalkDir::new(&root).min_depth(1).follow_links(false) {
-      let Some(entry) = age::walked(entry)? else {
+      let Step::Read(entry) = age::walked(entry)? else {
         continue;
       };
       let path = entry.path();
       if entry.file_type().is_file() {
-        if age::own_metadata(&entry)?.is_some_and(|metadata| metadata.nlink() > 1) {
+        if let Step::Read(metadata) = age::own_metadata(&entry)?
+          && metadata.nlink() > 1
+        {
           linked.push(path.to_path_buf());
         }
         continue;
@@ -86,7 +91,7 @@ pub(super) fn select(
         continue;
       }
       let own = guards::check_entry(&real_root, unit, protected, None)?;
-      let Some(scan) = TreeScan::of(&own)? else {
+      let Scan::Tree(scan) = TreeScan::of(&own)? else {
         continue;
       };
       if scan.has_ipc_entry() {

@@ -18,6 +18,26 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::freed::TreeInodes;
 
+/// The outcome of a walk of a candidate's tree. Only `Tree` may be selected or removed.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Scan {
+  Tree(TreeScan),
+  /// The tree changed under the walk: its root vanished before the walk reached it, or an entry vanished after the
+  /// walk listed it. It has no settled age, since the vanished entry may be the newest.
+  Changed,
+  /// The kernel refused the read of an entry, so the tree's age, sockets, pipes and directory owners are unknown.
+  Unreadable,
+}
+
+/// One read inside a walk that goes on past an entry it cannot have.
+pub(super) enum Step<T> {
+  Read(T),
+  /// The entry vanished after the walk listed it.
+  Gone,
+  /// The kernel refused the read (`PermissionDenied`).
+  Unreadable,
+}
+
 /// What one walk of a candidate's tree finds. The walk does not follow symbolic links.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TreeScan {
@@ -36,11 +56,9 @@ pub(crate) struct TreeScan {
 }
 
 impl TreeScan {
-  /// Walks the tree at `path`, or returns `None` when the tree changed under the walk: its root vanished before
-  /// the walk reached it, or an entry vanished after the walk listed it. A tree whose entry vanishes has no settled
-  /// age, since the vanished entry may be the newest, so no caller may select it in that run. Any other read failure
-  /// is an error for the whole run.
-  pub(crate) fn of(path: &Path) -> Result<Option<Self>> {
+  /// Walks the tree at `path` without changing it. A read failure other than a vanished or refused entry is an error
+  /// for the whole run.
+  pub(crate) fn of(path: &Path) -> Result<Scan> {
     let mut newest: Option<i128> = None;
     let mut has_socket = false;
     let mut has_fifo = false;
@@ -49,7 +67,8 @@ impl TreeScan {
     for entry in WalkDir::new(path) {
       let entry = match entry {
         Ok(entry) => entry,
-        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(None),
+        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(Scan::Changed),
+        Err(error) if error.io_error().is_some_and(is_unreadable) => return Ok(Scan::Unreadable),
         Err(error) => {
           return Err(error).with_context(|| format!("walking {}", path.display()));
         }
@@ -58,7 +77,8 @@ impl TreeScan {
       vanish_if_armed(entry.path());
       let metadata = match entry.metadata() {
         Ok(metadata) => metadata,
-        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(None),
+        Err(error) if error.io_error().is_some_and(is_gone) => return Ok(Scan::Changed),
+        Err(error) if error.io_error().is_some_and(is_unreadable) => return Ok(Scan::Unreadable),
         Err(error) => {
           return Err(error).with_context(|| format!("inspecting {}", entry.path().display()));
         }
@@ -72,9 +92,9 @@ impl TreeScan {
       }
       tree.record(&metadata);
     }
-    Ok(newest.map(|newest_nanos| {
+    Ok(newest.map_or(Scan::Changed, |newest_nanos| {
       let bytes = tree.listed_bytes();
-      TreeScan { newest_nanos, bytes, has_socket, has_fifo, dir_owners, tree }
+      Scan::Tree(TreeScan { newest_nanos, bytes, has_socket, has_fifo, dir_owners, tree })
     }))
   }
 
@@ -124,22 +144,27 @@ pub(super) fn is_gone(error: &io::Error) -> bool {
   error.kind() == ErrorKind::NotFound
 }
 
-/// One step of a walk: the entry it yields, or `None` when the entry vanished after the walk listed it. Any other walk
-/// error fails the run.
-pub(super) fn walked(entry: walkdir::Result<DirEntry>) -> Result<Option<DirEntry>> {
+/// Whether a read error says the kernel refused the read.
+pub(super) fn is_unreadable(error: &io::Error) -> bool {
+  error.kind() == ErrorKind::PermissionDenied
+}
+
+/// One step of a walk: the entry it yields, or why there is none. Any other walk error fails the run.
+pub(super) fn walked(entry: walkdir::Result<DirEntry>) -> Result<Step<DirEntry>> {
   match entry {
-    Ok(entry) => Ok(Some(entry)),
-    Err(error) if error.io_error().is_some_and(is_gone) => Ok(None),
+    Ok(entry) => Ok(Step::Read(entry)),
+    Err(error) if error.io_error().is_some_and(is_gone) => Ok(Step::Gone),
+    Err(error) if error.io_error().is_some_and(is_unreadable) => Ok(Step::Unreadable),
     Err(error) => Err(error).context("walking a standing class tree"),
   }
 }
 
-/// The entry's own metadata, which describes a symbolic link rather than its target, or `None` when the entry vanished
-/// after the walk listed it.
-pub(super) fn own_metadata(entry: &DirEntry) -> Result<Option<Metadata>> {
+/// The entry's own metadata, which describes a symbolic link rather than its target.
+pub(super) fn own_metadata(entry: &DirEntry) -> Result<Step<Metadata>> {
   match entry.metadata() {
-    Ok(metadata) => Ok(Some(metadata)),
-    Err(error) if error.io_error().is_some_and(is_gone) => Ok(None),
+    Ok(metadata) => Ok(Step::Read(metadata)),
+    Err(error) if error.io_error().is_some_and(is_gone) => Ok(Step::Gone),
+    Err(error) if error.io_error().is_some_and(is_unreadable) => Ok(Step::Unreadable),
     Err(error) => Err(error).with_context(|| format!("inspecting {}", entry.path().display())),
   }
 }

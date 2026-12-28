@@ -424,15 +424,23 @@ fn test_the_section_dump_carries_each_class_with_its_unchanged_hours() {
 }
 
 #[test]
-fn test_an_unreadable_tree_fails_the_whole_run() {
+fn test_an_unreadable_tree_is_not_selected_and_its_sibling_still_is() {
   assert_ne!(current_uid(), 0, "an unreadable tree needs a non-root test user");
   let (_base, root) = temp_root();
   let locked = make_tree(&root.join("locked"));
-  fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
+  let normal = make_tree(&root.join("normal"));
+  set_tree_mtime(&root, days_before_now(5));
+  let _restore = lock(&locked.join("inner"));
 
-  let result = select(&section_for("scripts_dirs", &[&root], 72), fixed_inputs());
-  fs::set_permissions(&locked, Permissions::from_mode(0o755)).unwrap();
-  assert!(result.is_err());
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+
+  assert_eq!(candidate_paths(&selections, ClassName::Tmp), vec![normal]);
+}
+
+/// Makes the directory `path` unreadable until the guard drops.
+fn lock(path: &Path) -> RestorePermissions {
+  fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap();
+  RestorePermissions(path.to_path_buf())
 }
 
 #[test]
@@ -1401,6 +1409,41 @@ fn test_a_read_only_tree_is_removed_and_the_outside_link_target_keeps_its_mode()
   assert_eq!(outcome_results(&outcome.outcomes), vec![(tree.clone(), PathResult::Deleted)]);
   assert!(!tree.exists());
   assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o640);
+}
+
+#[test]
+fn test_apply_keeps_a_tree_that_became_unreadable_and_removes_the_next() {
+  assert_ne!(current_uid(), 0, "an unreadable tree needs a non-root test user");
+  let (base, root) = temp_root();
+  let locked = make_tree(&root.join("locked"));
+  // The larger candidate goes first, so the unreadable one comes before the other.
+  fs::write(locked.join("big"), vec![1_u8; 1 << 20]).unwrap();
+  let normal = make_tree(&root.join("normal"));
+  set_tree_mtime(&root, days_before_now(5));
+  let proc_root = base.path().join("proc");
+  fs::create_dir_all(&proc_root).unwrap();
+  let deadline = never_expires();
+  let selections = select(&section_for("tmp", &[&root], 24), fixed_inputs()).unwrap();
+  let _restore = lock(&locked.join("inner"));
+
+  let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
+
+  assert_eq!(outcome.stopped, None);
+  assert_eq!(
+    outcome_results(&outcome.outcomes),
+    vec![
+      (locked.clone(), PathResult::Kept("unreadable".to_string())),
+      (normal.clone(), PathResult::Deleted),
+    ]
+  );
+  assert_eq!(freed_of(&outcome.outcomes, &locked), 0);
+  assert!(locked.join("big").exists() && !normal.exists());
+
+  // The delete itself cannot walk a `000` directory, and then removes nothing.
+  let _restore_again = lock(&locked.join("inner"));
+  let metadata = fs::symlink_metadata(&locked).unwrap();
+  assert!(super::apply::delete(&locked, &metadata).is_err());
+  assert!(locked.join("big").exists());
 }
 
 #[test]

@@ -15,10 +15,12 @@
   }
   :root { --col:1500px }
   body { padding:16px 20px 32px }
-  h1 { font-size:20px; margin:0 0 8px }
+  /* The title keeps clear of the concurrency badge on its line. */
+  .head { margin:0 0 8px }
+  .head h1 { font-size:20px; margin:0 0 4px; padding-right:108px }
   [hidden] { display:none !important }
-  .sub { color:var(--mut); margin:14px 0 4px; font-size:13.5px; max-width:82ch }
-  .facts { color:var(--mut); font-size:12px; margin:0 0 20px }
+  .sub { color:var(--mut); margin:0 0 4px; font-size:13.5px; line-height:1.45; max-width:82ch }
+  .facts { color:var(--mut); font-size:12px; line-height:1.45; margin:0 }
   /* A phone breaks the caption only between two facts, never inside one. */
   .facts span { white-space:nowrap }
   .bar { display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between;
@@ -166,7 +168,14 @@
   .history-item:last-child { border-bottom:0 }
   .history-item pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; word-break:break-all;
     margin:6px 0 0 }
-  @media (min-width: 1200px) { .sudo .facts-list { grid-template-columns:max-content 1fr max-content 1fr } }
+  @media (min-width: 1200px) {
+    .sudo .facts-list { grid-template-columns:max-content 1fr max-content 1fr }
+    /* The explanation and the probe facts sit beside the title, and the block ends before the badge. */
+    .head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 20px; padding-right:108px }
+    .head h1, .head .sub { margin:0 }
+    .head h1 { padding:0 }
+    tbody tr[data-state="needs_user"] { padding-block:6px }
+  }
   @media (max-width: 1199px) {
     tbody tr, tbody tr:is([data-state="needs_user"],[data-state="broken"]) {
       grid-template-columns:200px minmax(0,1fr) minmax(0,1fr); grid-template-rows:auto auto auto 1fr }
@@ -181,7 +190,10 @@
   }
   @media (max-width: 599px) {
     body { padding:10px 10px 24px }
-    h1 { font-size:18px; margin:0 0 6px; padding-right:96px }
+    .head { margin:0 0 6px }
+    .head h1 { font-size:18px; padding-right:96px }
+    .sub { font-size:12.5px; line-height:1.4 }
+    .facts { font-size:11.5px; line-height:1.4 }
     .bar { padding:8px 10px; margin:0 0 8px; gap:6px }
     .bar .line { flex-basis:100%; font-size:13px; line-height:1.45 }
     .bar-actions { gap:6px; width:100%; flex-wrap:nowrap; justify-content:space-between }
@@ -208,7 +220,13 @@
 {% set defer_concurrency_badge_poll = true %}
 {% include 'partials/concurrency_badge.html' %}
 <div class="wrap">
+  <div class="head">
   <h1>Host login authorization</h1>
+  <p class="sub">One row per browser login, and one per ssh host that no login renews. Each row shows the state its
+  latest check left, and a check refreshes that row alone.</p>
+  <p class="facts"><span>last probe &middot; {{ last_probe or "not yet" }}</span> &middot;
+  <span>probe every &middot; {{ interval_label }} ({{ backoff_label }} once blocked)</span></p>
+  </div>
   <div class="bar">
     <div class="line" id="header-line"></div>
     <div class="bar-actions">
@@ -298,10 +316,6 @@
     </tbody>
   </table>
 
-  <p class="sub">One row per browser login, and one per ssh host that no login renews. Each row shows the state its
-  latest check left, and a check refreshes that row alone.</p>
-  <p class="facts"><span>last probe &middot; {{ last_probe or "not yet" }}</span> &middot;
-  <span>probe every &middot; {{ interval_label }} ({{ backoff_label }} once blocked)</span></p>
   <p class="cap">A row needs you when its check asks for a human step. It is broken when the login itself cannot run.
   A host that a login renews takes its state from that host's probe. An expiry counts from the last approval, when the
   login sets a lifetime.</p>

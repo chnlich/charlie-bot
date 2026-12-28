@@ -154,8 +154,10 @@ mod tests {
   use super::*;
   use std::path::PathBuf;
 
+  use tempfile::TempDir;
+
   struct Layout {
-    root: tempfile::TempDir,
+    root: TempDir,
     sessions_dir: PathBuf,
   }
 

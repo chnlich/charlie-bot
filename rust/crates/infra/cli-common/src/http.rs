@@ -93,6 +93,7 @@ mod tests {
   use super::*;
   use std::io::{Read, Write};
   use std::net::TcpListener;
+  use std::time::Duration;
 
   /// One accept that reads the whole request and closes without an answer. The listener lives
   /// until the acceptor has served the one connection.
@@ -114,7 +115,7 @@ mod tests {
       url: format!("http://localhost:{port}{path}"),
       headers: Vec::new(),
       body: None,
-      timeout: std::time::Duration::from_secs(5),
+      timeout: Duration::from_secs(5),
     }
   }
 

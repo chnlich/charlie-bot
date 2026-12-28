@@ -833,8 +833,8 @@ case "$*" in
     printf 'ref: refs/heads/main\tHEAD\n{tip}\tHEAD\n{tip}\trefs/heads/main\n' ;;
   "rev-parse --verify --quiet refs/remotes/origin/main")
     echo '{tip}' ;;
-  "worktree add -b "*)
-    mkdir -p "$5" ;;
+  "worktree add --no-track -b "*)
+    mkdir -p "$6" ;;
   "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard" | \
   "ls-files -z --stage" | "diff --binary HEAD")
     : ;;

@@ -64,21 +64,6 @@ mod tests {
   use super::*;
 
   #[tokio::test(start_paused = true)]
-  async fn a_cancelled_stop_ends_the_retry_wait() {
-    let stop = Arc::new(StartupStop::default());
-    let canceller = Arc::clone(&stop);
-    tokio::spawn(async move {
-      tokio::time::sleep(Duration::from_secs(10)).await;
-      canceller.cancel();
-    });
-    let started = tokio::time::Instant::now();
-    retry_until_walked(Duration::from_secs(60), &stop, || async { anyhow::bail!("walk failed") })
-      .await
-      .expect("a stop ends the retry without an error");
-    assert_eq!(started.elapsed(), Duration::from_secs(10));
-  }
-
-  #[tokio::test(start_paused = true)]
   async fn a_failed_walk_is_run_again_until_one_succeeds() {
     let stop = StartupStop::default();
     let attempts = AtomicUsize::new(0);

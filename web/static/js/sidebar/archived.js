@@ -180,7 +180,10 @@ async function fetchArchivedPage() {
     renderArchivedFoot();
   } catch (err) {
     console.error('Archived fetch failed:', err);
-    if (epoch === archivedState.epoch && currentFilter === 'archived') showArchivedFetchFailure(err);
+    // A search owns the list while its box has text, and clearing it loads the Archive again.
+    if (epoch === archivedState.epoch && currentFilter === 'archived' && !searchBoxHasText()) {
+      showArchivedFetchFailure(err);
+    }
   } finally {
     if (epoch === archivedState.epoch) {
       archivedState.loading = false;
@@ -195,7 +198,6 @@ function showArchivedFetchFailure(err) {
     showToast(`Could not load more of the Archive: ${err.message}`, true, {aboveComposer: true});
     return;
   }
-  Sidebar.forgetListPaint();
   archivedState.rowsEl.innerHTML = Sidebar.sidebarLoadErrorHtml(Sidebar.listingFailureText('Archive', err));
 }
 
@@ -288,8 +290,8 @@ function resetArchivedList() {
   archivedState.refreshPending = false;
   const nav = document.getElementById('session-list');
   if (!nav) return;
-  // The reset replaces the list, so rows an earlier search still has to append are dropped (search-rows.js).
-  cancelSearchRowsPaint();
+  // The reset replaces the list, so no later repaint or appended search row draws an earlier view's rows into it.
+  Sidebar.forgetListPaint();
   nav.innerHTML = '';
   archivedState.pillsEl = document.createElement('div');
   archivedState.pillsEl.className = 'flex flex-wrap gap-1 px-2 py-1';

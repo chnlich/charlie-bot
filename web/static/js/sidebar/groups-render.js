@@ -103,7 +103,8 @@ function repaintRenderedRows() {
 }
 
 function sidebarLoadErrorHtml(text) {
-  return `<div class="mx-3 my-2 px-3 py-2 rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs">${escapeHtml(text)}</div>`;
+  const cls = 'mx-3 my-2 px-3 py-2 rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs';
+  return `<div class="${cls}">${escapeHtml(text)}</div>`;
 }
 
 function listingFailureText(label, err) {
@@ -115,6 +116,11 @@ function forgetListPaint() {
   cancelSearchRowsPaint();
   groupsState.lastListPaint = null;
   groupsState.lastGroupedRenderArgs = null;
+  groupsState.listedView = null;
+}
+
+function listedView() {
+  return groupsState.listedView;
 }
 
 // The clear's paint of the Workspace: the rows its last paint drew, from memory and with no fetch. renderSessionList
@@ -615,6 +621,7 @@ function renderSessionItem(s, filter, options = {}) {
 // an earlier search still has to append are dropped (search-rows.js).
 function renderSearchNote(text) {
   groupsState.searchListPainted = true;
+  groupsState.listedView = 'search';
   cancelSearchRowsPaint();
   const nav = document.getElementById('session-list');
   if (nav) {
@@ -627,6 +634,7 @@ function renderSessionList(sessions, filter, options = {}) {
   globalThis.sidebarSearchCounters.render += 1;
   if ((filter === 'search') !== searchBoxHasText()) globalThis.sidebarSearchCounters.stale_paints += 1;
   groupsState.lastListPaint = {sessions, filter, options};
+  groupsState.listedView = filter;
   groupsState.searchListPainted = (filter === 'search');
   // Any paint of the list replaces its rows, so rows an earlier search still has to append are dropped.
   cancelSearchRowsPaint();
@@ -741,6 +749,7 @@ const GLOBALS = {
   paintWorkspaceBadges,
   repaintRenderedRows,
   forgetListPaint,
+  listedView,
   sidebarLoadErrorHtml,
   listingFailureText,
   resetGroupLimitState,

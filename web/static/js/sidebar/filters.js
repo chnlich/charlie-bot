@@ -123,13 +123,13 @@ function listingMayPaint(generation) {
   return generation === searchGeneration && !searchBoxHasText();
 }
 
-// A switch that fails shows the failure in the list's place, which still holds the view the reader left. A refresh of the
-// view on screen keeps its rows.
-function listingFailed(err, filter, switched, generation) {
+// A failed listing shows in the list's place when the list holds another view's rows or none. A list that already holds
+// this view's rows keeps them, so a failed refresh or a late failure of an earlier request changes nothing.
+function listingFailed(err, filter, generation) {
   // A request the search start aborted ends here without a message.
   if (err.name === 'AbortError') return;
   console.error('Filter fetch failed:', err);
-  if (!switched || filter !== currentFilter || !listingMayPaint(generation)) return;
+  if (filter !== currentFilter || !listingMayPaint(generation) || Sidebar.listedView() === filter) return;
   Sidebar.forgetListPaint();
   renderSidebarLoadErrors([Sidebar.listingFailureText(getSidebarFilter(filter).label, err)]);
 }
@@ -137,7 +137,6 @@ function listingFailed(err, filter, switched, generation) {
 function switchSidebarFilter(filter) {
   // The rows the page polls move with the view, so the next status poll asks for the whole set.
   resetSessionStatusPoll();
-  const switched = filter !== currentFilter;
   setSidebarFilterPill(filter);
   if (filter === 'archived') {
     // The archived view owns its fetch: keyset pagination with a group filter
@@ -159,7 +158,7 @@ function switchSidebarFilter(filter) {
         workspaceBadgesStale = false;
         paintListing(listing, filter, {workspaceBadges});
       })
-      .catch(err => listingFailed(err, filter, switched, generation));
+      .catch(err => listingFailed(err, filter, generation));
     return;
   }
   fetchFilterListing(filter, {networkOnly: false, signal})
@@ -167,7 +166,7 @@ function switchSidebarFilter(filter) {
       if (!listingMayPaint(generation)) return;
       paintListing(listing, filter);
     })
-    .catch(err => listingFailed(err, filter, switched, generation));
+    .catch(err => listingFailed(err, filter, generation));
 }
 
 // One view's listing from its list route: `rows` and `stored`, which says a stored copy answered it. Rows the page

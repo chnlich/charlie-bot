@@ -342,6 +342,8 @@ function renderEmptyNote(text) {
 
   const groupsState = {
     lastGroupedRenderArgs: null,
+    // The view whose rows the sidebar's list holds, or null when it holds no view's rows.
+    listedView: null,
     // The preview limit the last paint of the sidebar's list used, and the group count it shared that limit over. The
     // observer below repaints only when the list's height moves the limit, so a resize inside one row's band costs no
     // paint.

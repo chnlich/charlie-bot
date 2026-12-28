@@ -44,6 +44,7 @@ use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 
+mod cargo_slot;
 mod sweep_owner_lock;
 mod sweep_shares;
 mod user_manager;

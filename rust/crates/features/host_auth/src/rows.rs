@@ -22,7 +22,7 @@ use crate::checking::{self, CheckGuard};
 use crate::claude_row;
 use crate::config::BrowserLoginConfig;
 use crate::debug_message;
-use crate::host_auth::{self, ProbeAnswer, State};
+use crate::host_auth::{self, AliasNotInConfig, ProbeAnswer, State};
 use crate::label_parts::split_label;
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
 use crate::probe::ProbeStatus;
@@ -157,7 +157,7 @@ fn login_row<'a>(
   if let (Some(alias), Some(ssh_hosts)) = (&login.host, ssh_hosts)
     && ssh_hosts.position(alias).is_none()
   {
-    let missing = host_auth::AliasNotInConfig { alias: alias.clone() };
+    let missing = AliasNotInConfig { alias: alias.clone() };
     row.state = RowState::Broken;
     row.detail = format!("browser login {:?}: {missing}", login.name);
     row.checked_at = None;

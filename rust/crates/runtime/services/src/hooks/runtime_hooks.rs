@@ -16,7 +16,7 @@ use crate::auto_reply::AutomaticState;
 use crate::child_env::Env;
 use crate::draft::{DraftPlatform, DraftPlatformFactory, NewDraft, Origin, SendOutcome};
 use crate::held_run_hooks::HeldRunsReader;
-use crate::host_row::{AttentionRow, Finding, HostLoginRow, RowState};
+use crate::host_row::{AttentionRow, Finding, HostLoginRow, LoginWait, RowState};
 use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
 use crate::runtime_services::RuntimeServices;
@@ -196,6 +196,8 @@ pub struct RuntimeHooks {
   pub(crate) host_probes: HookTable<HostProbeFn>,
   /// The one set of host row readers, which `features/host_auth` registers.
   pub(crate) host_rows: HookTable<HostRowReaders>,
+  /// The one reader of the login rows that open sessions watch, which the triggers package registers.
+  pub(crate) login_waits: HookTable<LoginWaitsFn>,
   /// The one set of sudo request readers, which `features/host_auth` registers.
   pub(crate) sudo_requests: HookTable<SudoRequestReaders>,
   /// The one set of readers that a bound delegate reads a scheduled task through, which `features/cron` registers.
@@ -487,6 +489,10 @@ pub struct BackendTypeRegistration {
 /// The reader of the derived Waiting on you items, the whole home's list (`derived_waiting_items`).
 pub type OpenWaitingItemsFn =
   for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<OpenWaitingRow>>>;
+
+/// The reader of the login rows that open sessions watch, one per row (`login_waits`).
+pub type LoginWaitsFn =
+  for<'a> fn(&'a FeatureContext) -> BoxFuture<'a, anyhow::Result<Vec<LoginWait>>>;
 
 /// The reader of the sessions that an enabled scheduled task binds with a valid cron, at the given time
 /// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.

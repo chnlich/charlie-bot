@@ -129,6 +129,9 @@ pub struct LoginState {
   pub last_attempt: Option<AttemptRecord>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub link_match: Option<LinkMatch>,
+  /// Present while the login's open ask has been told: the last time a round found an open session waiting on it.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ask_waited_at: Option<String>,
 }
 
 /// The record of `name` in the state, or the empty record when none is stored.
@@ -151,7 +154,11 @@ pub fn change_login(
   change: impl FnOnce(&mut LoginState),
 ) -> anyhow::Result<()> {
   let mut record = login_state(state, name)?;
+  let previous = record.status;
   change(&mut record);
+  if record.status == Some(LoginStatus::Ok) && previous != record.status {
+    record.ask_waited_at = None;
+  }
   let logins = state
     .entry(LOGINS_KEY)
     .or_insert_with(|| json!({}))
@@ -233,11 +240,14 @@ fn settle_check(record: &mut LoginState, status: LoginStatus, detail: String, ch
   }
 }
 
-/// The clearing of the stored link result of `name`, when one is stored. A passing host probe of the login's host calls
-/// it.
-pub fn clear_link_match(state: &mut State, name: &str) -> anyhow::Result<()> {
-  if login_state(state, name)?.link_match.is_some() {
-    change_login(state, name, |record| record.link_match = None)?;
+/// A passing host probe ends the ask and clears the stored link result even between poller rounds.
+pub fn clear_after_host_ok(state: &mut State, name: &str) -> anyhow::Result<()> {
+  let record = login_state(state, name)?;
+  if record.link_match.is_some() || record.ask_waited_at.is_some() {
+    change_login(state, name, |record| {
+      record.link_match = None;
+      record.ask_waited_at = None;
+    })?;
   }
   Ok(())
 }
@@ -367,6 +377,7 @@ mod tests {
       last_approved_at: Some("2026-11-18T08:16:29.928976+00:00".to_string()),
       last_attempt: None,
       link_match: None,
+      ask_waited_at: None,
     };
     change_login(&mut state, "aws-sso", |record| *record = approved.clone()).unwrap();
     assert_eq!(login_state(&state, "aws-sso").unwrap(), approved);
@@ -409,6 +420,7 @@ mod tests {
       last_approved_at: Some("2026-11-18T08:16:29+00:00".to_string()),
       last_attempt: None,
       link_match: None,
+      ask_waited_at: None,
     };
     assert_eq!(
       serde_json::to_value(&record).unwrap(),
@@ -425,6 +437,7 @@ mod tests {
       last_approved_at: None,
       last_attempt: None,
       link_match: Some(LinkMatch::Fail),
+      ask_waited_at: None,
     };
     settle_check(
       &mut record,
@@ -448,7 +461,7 @@ mod tests {
     let mut state = state_file::empty_state();
     change_login(&mut state, "aws-sso", |record| record.link_match = Some(LinkMatch::Fail))
       .unwrap();
-    clear_link_match(&mut state, "aws-sso").unwrap();
+    clear_after_host_ok(&mut state, "aws-sso").unwrap();
     assert_eq!(login_state(&state, "aws-sso").unwrap(), LoginState::default());
   }
 

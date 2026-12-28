@@ -1,5 +1,6 @@
 //! The `host_auth` service: one round at start, then one per standing wake period (60 s).
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
+use crate::ask_dm::{self, HOST_TOLD_BY_ASK};
 use crate::attention::RowState;
 use crate::browser_login;
 use crate::config::{HostAuthConfig, browser_logins};
@@ -142,7 +144,7 @@ async fn first_round_gate(stop: &StartupStop) -> bool {
   true
 }
 
-/// One scheduled round: claims RoundSlot, probes due hosts, runs the DM step, and writes each state change through
+/// One scheduled round: claims RoundSlot, probes due hosts, runs the login-ask and host DM steps, and writes each state change through
 /// `update_state` as it happens.
 pub async fn poller_round(features: &FeatureContext) -> anyhow::Result<()> {
   let (state_path, config_path) = host_auth::default_paths()?;
@@ -187,19 +189,22 @@ where
   let cfg = features.config.get()?;
   let logins = browser_logins(&cfg)?;
   let borrow = Borrow::new(&host_auth::check_mode_hosts(&cfg, config_path));
-  let state =
-    host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe)
-      .await?;
-  dm_step(features, &state, state_path).await?;
+  host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe)
+    .await?;
+  // The login asks go first: when an ask and its bound host are both due, the ask's message stands for both.
+  let covered = ask_dm::ask_step(features, state_path, config_path, now).await?;
+  dm_step(features, &host_auth::read_state(state_path)?, state_path, &covered).await?;
   Ok(())
 }
 
-/// The DM step: finds every host whose status awaits approval and differs from dm_status.
+/// The host DM step: finds every host outside `covered` whose status awaits approval, differs from dm_status, and was
+/// not told by a login ask.
 /// Sends one Slack bot DM naming every listed host and status, and on success sets dm_status.
 pub async fn dm_step(
   features: &FeatureContext,
   state: &State,
   state_path: &Path,
+  covered: &HashSet<String>,
 ) -> anyhow::Result<()> {
   let cfg = features.config.get()?;
   let host_auth_cfg = cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY);
@@ -225,7 +230,8 @@ pub async fn dm_step(
       continue;
     }
     let dm_status = host_auth::opt_str(entry, "dm_status")?;
-    if dm_status != Some(status) {
+    if !covered.contains(alias) && dm_status != Some(status) && dm_status != Some(HOST_TOLD_BY_ASK)
+    {
       awaiting.push((alias.to_string(), status.to_string()));
     }
   }

@@ -12,7 +12,7 @@ use super::{
   TriggerManager, TriggerStatus, UtcDateTime, WaitReason, WatchTarget, add_session, add_task_node,
   archive_task, manager_over, manager_value_over, near_future, pending_trigger, sleep, timeout,
 };
-use crate::triggers::login_watch::derived_waiting_rows;
+use crate::triggers::login_watch::{derived_waiting_rows, login_waits};
 
 /// The login rows the stub catalog serves, each with the profile home it belongs to.
 static LOGIN_ROWS: StdMutex<Vec<(PathBuf, HostLoginRow)>> = StdMutex::new(Vec::new());
@@ -521,6 +521,18 @@ async fn the_derived_reader_skips_a_closed_session_and_a_row_that_is_not_needs_u
   let context = rancher.context.as_deref().unwrap();
   assert!(context.starts_with("Readback: Synthetic readback"), "{context}");
   assert!(!context.contains("Also waiting"), "{context}");
+
+  // The waits, which the login message reads, keep a watched row that is not needs_user: its session still waits.
+  let mut waits = login_waits(&features).await.expect("the login waits read");
+  waits.sort_by(|a, b| a.login.cmp(&b.login));
+  let held: Vec<(&str, &str, &str)> = waits
+    .iter()
+    .map(|wait| (wait.login.as_str(), wait.session_name.as_str(), wait.message.as_str()))
+    .collect();
+  assert_eq!(
+    held,
+    [("okta", "Session B", "synthetic wake"), ("rancher", "Session B", "synthetic wake")]
+  );
 }
 
 #[tokio::test]

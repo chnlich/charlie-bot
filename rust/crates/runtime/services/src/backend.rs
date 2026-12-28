@@ -101,6 +101,7 @@ impl RuntimeHooks {
       host_logins: HookTable::new("host login reader"),
       host_probes: HookTable::new("host probe"),
       host_rows: HookTable::new("host row readers"),
+      login_waits: HookTable::new("login waits reader"),
       sudo_requests: HookTable::new("sudo request readers"),
       bound_rounds: HookTable::new("bound round readers"),
       lost_triggers: HookTable::new("lost trigger owner"),

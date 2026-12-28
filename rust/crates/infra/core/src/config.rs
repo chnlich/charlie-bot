@@ -978,8 +978,8 @@ pub struct HostAuthConfig {
   /// The logins that the `/host-auth` page starts with one click each, in config order.
   #[serde(default)]
   pub browser_logins: Vec<BrowserLoginConfig>,
-  /// When true, the server sends a Slack DM to `slack_dm_user` as a host's login starts to wait for approval. The
-  /// config refuses to load while this is true and `slack_dm_user` is unset.
+  /// When true, the server sends a Slack DM to `slack_dm_user` as a host's login starts to wait for approval, and as a
+  /// session starts to wait for a browser login. The config refuses to load while this is true and `slack_dm_user` is unset.
   #[serde(default)]
   pub enable_slack_dm: bool,
   /// The Slack user that receives the approval DMs. Required when `enable_slack_dm` is true.

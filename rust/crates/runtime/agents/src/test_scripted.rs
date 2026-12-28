@@ -86,6 +86,7 @@ pub fn scripted_config(
 ) -> CharlieBotConfig {
   let mut cfg = charliebot_core::test_support::synthetic_config(PathBuf::from(home));
   cfg.backends = BackendsConfig {
+    entries: Default::default(),
     routing: None,
     options: options
       .iter()

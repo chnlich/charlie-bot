@@ -9,7 +9,7 @@
 //! and their messages follow `load_config`.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Debug, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,12 +19,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use serde_yaml::{Mapping, Value};
 
+mod account_expansion;
 mod direct_land_repos;
 mod error;
 pub mod gate;
 mod retired_branches;
 mod section_error;
 mod server_port;
+use account_expansion::expand;
+pub use account_expansion::{BackendEntries, expanded_ids_of_document};
 pub use error::ConfigError;
 pub use retired_branches::RetiredBranches;
 pub use section_error::{SectionError, parse_section_value};
@@ -37,7 +40,8 @@ use self::source::{
   config_file_name, config_path, is_star, name_config_file, read_config_document,
 };
 use crate::accounts::{
-  ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, CodexAccount, check_accounts, parse_accounts,
+  ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, ClaudeAccount, CodexAccount, check_accounts,
+  parse_accounts,
 };
 use crate::backend_types;
 pub use crate::instance_zone::TIMEZONE_KEY;
@@ -81,41 +85,6 @@ pub const PROXY_URL_KEY: &str = "proxy_url";
 /// every request it sends. The option schemas import this name instead of each spelling it.
 pub const EXTRA_BODY_KEY: &str = "extra_body";
 
-// The shared keys of a `backends.options[]` entry: every key each entry carries beside its backend type's own fields.
-// The entry's writer and reader and the CLI's `config get backends` renderer import these names instead of each
-// spelling them.
-
-/// The `id` key of a `backends.options[]` entry: the name a `backends.calls` key and a pool member name the entry by.
-pub const OPTION_ID_KEY: &str = "id";
-
-/// The `label` key of a `backends.options[]` entry: the name a picker and a row show the entry under.
-pub const OPTION_LABEL_KEY: &str = "label";
-
-/// The `model` key of a `backends.options[]` entry: the model the entry runs.
-pub const OPTION_MODEL_KEY: &str = "model";
-
-/// The `type` key of a `backends.options[]` entry: the registered backend type that reads the entry's other keys.
-pub const OPTION_TYPE_KEY: &str = "type";
-
-/// The `prompt_overlay` key of a `backends.options[]` entry: the overlay text a run composes its prompt with.
-pub const OPTION_PROMPT_OVERLAY_KEY: &str = "prompt_overlay";
-
-/// Priority and ordered pools require `billing` on each member option.
-pub const OPTION_BILLING_KEY: &str = "billing";
-
-/// The `visible` key of a `backends.options[]` entry: whether the web pickers list the entry, true by default.
-pub const OPTION_VISIBLE_KEY: &str = "visible";
-
-/// The `rule` and `members` keys of a `backends.pools[]` entry.
-pub const POOL_RULE_KEY: &str = "rule";
-pub const POOL_MEMBERS_KEY: &str = "members";
-
-/// The keys of the `backends:` mapping: `routing`, `options`, `pools`, `calls`.
-pub const BACKENDS_ROUTING_KEY: &str = "routing";
-pub const BACKENDS_OPTIONS_KEY: &str = "options";
-pub const BACKENDS_POOLS_KEY: &str = "pools";
-pub const BACKENDS_CALLS_KEY: &str = "calls";
-
 /// Retired keys under `backends:`, replaced by `backends.pools` and `backends.calls`.
 const RETIRED_BACKENDS_KEYS: &[&str] = &["preference", "worker_default", "auto", "pool"];
 
@@ -124,7 +93,6 @@ pub const CHARLIEBOT_HOME_KEY: &str = "charliebot_home";
 pub const HEADLESS_CHROME_BIN_KEY: &str = "headless_chrome_bin";
 pub const SERVER_KEY: &str = "server";
 pub const PATHS_KEY: &str = "paths";
-pub const BACKENDS_KEY: &str = "backends";
 pub const UI_KEY: &str = "ui";
 pub const TELEGRAM_KEY: &str = "telegram";
 pub const GITHUB_KEY: &str = "github";
@@ -463,66 +431,6 @@ fn default_scratch_dir() -> String {
   "~/scripts".to_string()
 }
 
-/// One `backends.options[]` entry: the fields every backend type shares, plus its type's own fields.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BackendOption {
-  /// The name that a `backends.calls` target, a pool member and a session's backend use for this entry. Options and
-  /// pools share one id space, so a `backends.calls` target may name either.
-  pub id: String,
-  /// The name that the web pickers and the rows show for this entry. Changing it changes only that name. Calls and
-  /// pools still name the entry by its id.
-  pub label: String,
-  /// The model that this entry's runs use. When it is empty, a run that needs a default model is refused with
-  /// `<subject> '<id>' has no default model`.
-  pub model: String,
-  /// The name of the prompt overlay that this entry's runs compose their prompt with. `none` composes the prompt with
-  /// no overlay.
-  pub prompt_overlay: Option<String>,
-  /// How this option is paid for, required in priority and ordered pools.
-  pub billing: Option<PoolBilling>,
-  /// The registered backend type, one of [`ConfigSchema::backend_types`].
-  pub backend_type: String,
-  /// The type-specific keys, raw until the backend package parses them.
-  pub type_fields: Mapping,
-  /// Whether the web pickers list the entry (`visible: true`, the default). A hidden entry keeps its
-  /// label everywhere a label renders and still serves pool membership, `backends.calls` targets and
-  /// the switch route; only what a picker offers changes.
-  pub visible: bool,
-}
-
-impl BackendOption {
-  /// The option's configured model, or the refusal for an option that leaves it empty.
-  ///
-  /// `subject` names what needs the model, and the refusal reads `<subject> '<id>' has no default model`.
-  pub fn required_model(&self, subject: &str) -> Result<String, String> {
-    if self.model.is_empty() {
-      return Err(format!("{subject} '{}' has no default model", self.id));
-    }
-    Ok(self.model.clone())
-  }
-
-  /// The entry as `backends.options` writes it: the shared keys, then the type's own keys. The type's keys hold a
-  /// credential's name, never its key, so the record can be printed. [`parse_backend_record`] reads it back.
-  pub fn record(&self) -> Mapping {
-    let mut record = Mapping::new();
-    record.insert(OPTION_ID_KEY.into(), self.id.clone().into());
-    record.insert(OPTION_LABEL_KEY.into(), self.label.clone().into());
-    record.insert(OPTION_TYPE_KEY.into(), self.backend_type.clone().into());
-    record.insert(OPTION_MODEL_KEY.into(), self.model.clone().into());
-    if let Some(overlay) = &self.prompt_overlay {
-      record.insert(OPTION_PROMPT_OVERLAY_KEY.into(), overlay.clone().into());
-    }
-    if let Some(billing) = self.billing {
-      record.insert(OPTION_BILLING_KEY.into(), billing.key().into());
-    }
-    record.insert(OPTION_VISIBLE_KEY.into(), self.visible.into());
-    for (key, value) in &self.type_fields {
-      record.insert(key.clone(), value.clone());
-    }
-    record
-  }
-}
-
 /// One backend entry given as a record, such as `charliebot backend resolve` prints. It is the loader's own option
 /// parse, so a record refuses for the reasons a `backends.options` entry does.
 pub fn parse_backend_record(
@@ -542,32 +450,16 @@ pub struct RoutingConfig {
   pub command: Vec<String>,
 }
 
-/// The word a `backends.calls` key takes to mean the session that starts the call. It shares the id namespace with
-/// `backends.options` and `backends.pools`, so neither may use it as an id.
-pub const SESSION_CALL_TARGET: &str = "session";
-
+mod option;
+pub use option::{
+  BACKENDS_CALLS_KEY, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY, BACKENDS_ROUTING_KEY,
+  BackendOption, OPTION_BILLING_KEY, OPTION_ID_KEY, OPTION_LABEL_KEY, OPTION_MODEL_KEY,
+  OPTION_PROMPT_OVERLAY_KEY, OPTION_TYPE_KEY, OPTION_VISIBLE_KEY, POOL_MEMBERS_KEY, POOL_RULE_KEY,
+  PoolBilling, SESSION_CALL_TARGET,
+};
 mod pool;
 pub use pool::{PoolConfig, PoolMember, PoolRule};
-
-/// How a `backends.options` entry is paid for: `billing: subscription | payg`.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum PoolBilling {
-  /// A subscription seat with quota windows.
-  Subscription,
-  /// Pay-as-you-go credit.
-  Payg,
-}
-
-impl PoolBilling {
-  /// The value the config writes for this billing.
-  pub const fn key(self) -> &'static str {
-    match self {
-      PoolBilling::Subscription => "subscription",
-      PoolBilling::Payg => "payg",
-    }
-  }
-}
+use pool::{check_option_ids, check_pools};
 
 /// The form a session model label takes: see [`BackendsConfig::session_model_label`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,6 +637,8 @@ pub struct BackendsConfig {
   pub options: Vec<BackendOption>,
   pub pools: Vec<PoolConfig>,
   pub calls: CallsConfig,
+  /// The written `backends.options` entry behind each option and automatic pool that the loader read.
+  pub entries: BackendEntries,
 }
 
 impl BackendsConfig {
@@ -1373,13 +1267,18 @@ fn load_document(
   github.user_token_command = github.user_token_command.as_deref().map(paths::expanduser);
   github.app_token_command = github.app_token_command.as_deref().map(paths::expanduser);
 
-  let backends = parse_backends(&config_path_text, section(BACKENDS_KEY), &schema.backend_types)?;
   let accounts_raw =
     section(ACCOUNTS_SECTION_KEY).unwrap_or_else(|| Value::Mapping(Mapping::new()));
   let accounts = parse_accounts(&accounts_raw).map_err(|error| {
     ConfigError(format!("{config_path_text}: {}", error.at(ACCOUNTS_SECTION_KEY)))
   })?;
   check_accounts(&accounts).map_err(ConfigError)?;
+  let backends = parse_backends(
+    &config_path_text,
+    section(BACKENDS_KEY),
+    &schema.backend_types,
+    &accounts.claude,
+  )?;
   let ui = typed_section(&config_path_text, UI_KEY, section(UI_KEY), || UiConfig {
     home_services: Vec::new(),
     user_name: None,
@@ -1508,15 +1407,11 @@ fn parse_backends(
   config_path: &str,
   value: Option<Value>,
   backend_types: &[&str],
+  claude_logins: &[ClaudeAccount],
 ) -> Result<BackendsConfig, ConfigError> {
   let mapping = match value {
     None => {
-      return Ok(BackendsConfig {
-        routing: None,
-        options: Vec::new(),
-        pools: Vec::new(),
-        calls: CallsConfig::default(),
-      });
+      return Ok(BackendsConfig::default());
     }
     Some(Value::Mapping(mapping)) => mapping,
     Some(other) => {
@@ -1548,7 +1443,10 @@ fn parse_backends(
     Some(Value::Sequence(entries)) => entries
       .iter()
       .enumerate()
-      .map(|(index, entry)| parse_option(config_path, index, entry, backend_types))
+      .map(|(index, entry)| {
+        parse_option(config_path, index, entry, backend_types)
+          .map_err(|error| name_entry(error, entry))
+      })
       .collect::<Result<_, _>>()?,
     Some(other) => {
       return Err(ConfigError(format!(
@@ -1558,8 +1456,17 @@ fn parse_backends(
     }
   };
   let pools = parse_pools(config_path, mapping.get(BACKENDS_POOLS_KEY))?;
-  check_pools(config_path, &pools, &options)?;
-  let mut backends = BackendsConfig { routing, options, pools, calls: CallsConfig::default() };
+  check_option_ids(config_path, &options)?;
+  let expansion = expand(config_path, options, &pools, claude_logins)?;
+  let mut pools = check_pools(config_path, &pools, &expansion.options, &expansion.groups)?;
+  pools.extend(expansion.pools);
+  let mut backends = BackendsConfig {
+    routing,
+    options: expansion.options,
+    pools,
+    calls: CallsConfig::default(),
+    entries: expansion.entries,
+  };
   backends.calls = parse_calls(config_path, mapping.get(BACKENDS_CALLS_KEY), &backends)?;
   Ok(backends)
 }
@@ -1585,6 +1492,7 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
   struct PoolEntry {
     id: String,
     label: String,
+    #[serde(default)]
     rule: PoolRule,
     members: Vec<Value>,
     #[serde(default)]
@@ -1617,92 +1525,6 @@ fn parse_pool(config_path: &str, index: usize, entry: &Value) -> Result<PoolConf
   let members = parse("members", &members)?;
   let fallback = parse("fallback", &fallback)?;
   Ok(PoolConfig { id, label, rule, members, fallback, visible })
-}
-
-/// Check the shared namespace of options, pools and `session`, then validate each member
-/// against the pool's rule. Errors name the entry.
-fn check_pools(
-  config_path: &str,
-  pools: &[PoolConfig],
-  options: &[BackendOption],
-) -> Result<(), ConfigError> {
-  let mut names = HashSet::new();
-  let indexed_options = options.iter().enumerate();
-  for (index, option) in indexed_options {
-    if option.id == SESSION_CALL_TARGET {
-      return Err(ConfigError(format!(
-        "{config_path}: backends.options[{index}] uses the reserved id '{SESSION_CALL_TARGET}'; it names the session \
-         that starts a call, not a backend"
-      )));
-    }
-    if !names.insert(option.id.as_str()) {
-      return Err(ConfigError(format!(
-        "{config_path}: backends.options[{index}] repeats id '{}'",
-        option.id
-      )));
-    }
-  }
-  let indexed_pools = pools.iter().enumerate();
-  for (index, pool) in indexed_pools {
-    let location = format!("{config_path}: backends.pools[{index}]");
-    if pool.id == SESSION_CALL_TARGET {
-      return Err(ConfigError(format!(
-        "{location}: id '{SESSION_CALL_TARGET}' is reserved for the session that starts a call"
-      )));
-    }
-    if !names.insert(pool.id.as_str()) {
-      let kind = if options.iter().any(|option| option.id == pool.id) {
-        "a backends.options id"
-      } else {
-        "another pool id"
-      };
-      return Err(ConfigError(format!("{location}: id '{}' is already {kind}", pool.id)));
-    }
-    if pool.members.is_empty() {
-      return Err(ConfigError(format!("{location}.members lists no member")));
-    }
-    let mut seen = HashSet::new();
-    let indexed_members = pool.all_members().enumerate();
-    for (member_index, member) in indexed_members {
-      let fallback = member_index >= pool.members.len();
-      let member_location = if fallback {
-        format!("{location}.fallback[{}]", member_index - pool.members.len())
-      } else {
-        format!("{location}.members[{member_index}]")
-      };
-      if pools.iter().any(|other| other.id == member.backend) {
-        return Err(ConfigError(format!(
-          "{member_location}: '{}' is a pool; a pool member must be a backends.options id",
-          member.backend
-        )));
-      }
-      let Some(option) = options.iter().find(|option| option.id == member.backend) else {
-        return Err(ConfigError(format!(
-          "{member_location}: backend '{}' is not a backends.options id",
-          member.backend
-        )));
-      };
-      let billed = match pool.rule {
-        PoolRule::Rotate => false,
-        PoolRule::Priority | PoolRule::Ordered => true,
-      };
-      let rule = pool.rule.key();
-      if billed && option.billing.is_none() {
-        return Err(ConfigError(format!(
-          "{member_location}: backend '{}' has no billing; {rule} pool '{}' needs billing: subscription or payg on \
-           its backends.options entry",
-          member.backend, pool.id
-        )));
-      }
-      if !seen.insert(member.backend.as_str()) && (fallback || billed) {
-        return Err(ConfigError(format!(
-          "{member_location}: backend '{}' appears twice in {rule} pool '{}'",
-          member.backend, pool.id
-        )));
-      }
-    }
-  }
-  Ok(())
 }
 
 /// The `backends.calls` table: each key names a call class, and each value names a model or pool, or `session` on a
@@ -1805,6 +1627,16 @@ fn check_call_shape(
       None => Err(refuse(format!("'{id}' is a pool; this call takes one option, not a pool"))),
     },
     _ => Ok(()),
+  }
+}
+
+/// A fault inside one entry, with the entry's id when it writes one.
+fn name_entry(error: ConfigError, entry: &Value) -> ConfigError {
+  match entry.get(OPTION_ID_KEY).and_then(Value::as_str) {
+    Some(id) if !error.0.contains(&format!("backend '{id}'")) => {
+      ConfigError(format!("{} (entry id '{id}')", error.0))
+    }
+    _ => error,
   }
 }
 

@@ -46,8 +46,21 @@ pub fn evaluate(file: &str, text: String) -> Result<Value, String> {
   // The evaluator panics on some values, such as a string over 4 GiB; a panic would poison the reload of the caller.
   let value = std::panic::catch_unwind(|| run(file, text, MAX_TICKS, MAX_HEAP_BYTES))
     .map_err(|_| format!("{file}: the Starlark evaluator failed on this file"))??;
-  schema().check(CONFIG_MESSAGE, &value).map_err(|error| format!("{file}: {error}"))?;
+  schema()
+    .check(CONFIG_MESSAGE, &value)
+    .map_err(|error| format!("{file}: {}", name_entry(error, &value)))?;
   Ok(value)
+}
+
+/// A fault inside one `backends.options` entry, with the entry's id when it writes one.
+fn name_entry(error: String, value: &Value) -> String {
+  let id = error.strip_prefix("backends.options[").and_then(|rest| rest.split_once(']')).and_then(
+    |(index, _)| value["backends"]["options"][index.parse::<usize>().ok()?]["id"].as_str(),
+  );
+  match id {
+    Some(id) => format!("{error} (entry id '{id}')"),
+    None => error,
+  }
 }
 
 /// The last expression of the Starlark `text`, as a plain value.

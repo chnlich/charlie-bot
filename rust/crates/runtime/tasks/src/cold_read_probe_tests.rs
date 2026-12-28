@@ -273,6 +273,7 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
       scratch_dir: "/synthetic/scripts".to_string(),
     },
     backends: BackendsConfig {
+      entries: Default::default(),
       routing: None,
       options,
       pools: crate::test_support::recovery_support::rotation_pools(

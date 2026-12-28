@@ -990,6 +990,7 @@ mod tests {
         scratch_dir: "/synthetic/scripts".to_string(),
       },
       backends: BackendsConfig {
+        entries: Default::default(),
         routing: None,
         options: vec![BackendOption {
           id: "claude-opus-5".to_string(),

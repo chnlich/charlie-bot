@@ -623,6 +623,7 @@ mod tests {
         scratch_dir: "/synthetic".to_string(),
       },
       backends: BackendsConfig {
+        entries: Default::default(),
         pools: vec![PoolConfig {
           fallback: Vec::new(),
           id: "light".to_string(),

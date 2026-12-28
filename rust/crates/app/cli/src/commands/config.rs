@@ -325,6 +325,21 @@ mod tests {
   }
 
   #[test]
+  fn backends_prints_the_options_and_pool_of_an_entry_without_an_account() {
+    let yaml = "backends:\n  options:\n    - {id: claude-opus, label: Opus, type: cc-claude, model: m, billing: payg}\n\
+                accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n    - {label: b, config_dir: /synthetic/b}\n";
+    let (_home, registry, cfg) = load_yaml(yaml);
+    let stdout = get("backends", &cfg, &registry).expect("backends prints");
+    let printed: Value = serde_json::from_str(stdout.trim_end()).expect("one JSON value");
+    let ids = |key: &str| -> Vec<Value> {
+      printed[key].as_array().expect("a list").iter().map(|item| item["id"].clone()).collect()
+    };
+    assert_eq!(ids("options"), ["claude-opus-a", "claude-opus-b"]);
+    assert_eq!(ids("pools"), ["claude-opus"]);
+    assert_eq!(printed["pools"][0]["members"], json!(["claude-opus-a", "claude-opus-b"]));
+  }
+
+  #[test]
   fn a_scalar_prints_as_str_prints_it() {
     let stdout = run("headless_chrome_bin").expect("the scalar prints");
     assert_eq!(

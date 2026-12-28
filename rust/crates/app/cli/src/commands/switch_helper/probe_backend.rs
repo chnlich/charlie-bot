@@ -10,7 +10,7 @@ use std::process::exit;
 use anyhow::Result;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::source::config_path;
-use charliebot_core::config::{BACKENDS_CALLS_KEY, CallClass};
+use charliebot_core::config::{self, BACKENDS_CALLS_KEY, CallClass};
 use serde_json::Value;
 
 use super::common::{exact, failed, read_config};
@@ -46,6 +46,7 @@ fn probe_backend(config: &Value, config_path: &str) -> std::result::Result<Strin
       "backends.calls.probe is unset in {config_path}; the switch check sessions need it"
     ));
   };
+  let expanded = config::expanded_ids_of_document(config);
   let mut ids = BTreeSet::new();
   if let Some(Value::Object(entries)) = backends {
     for (key, value) in entries {
@@ -54,6 +55,7 @@ fn probe_backend(config: &Value, config_path: &str) -> std::result::Result<Strin
       }
     }
   }
+  ids.extend(expanded.iter().map(|(id, _)| id.as_str()));
   if !ids.contains(probe) {
     return Err(format!(
       "backends.calls.probe names {probe}, which is no backends.options or backends.pools id in {config_path}"
@@ -98,6 +100,10 @@ mod tests {
       "calls": {"probe": "claude-code-probe"},
     }});
     assert_eq!(probe_backend(&config, "home/config.yaml"), Ok("claude-code-probe".to_string()));
+    // An id that only the loader makes: the switch reads the raw file, which holds the entry alone.
+    let entry = json!({"backends": {"options": [{"id": "opus", "type": "cc-claude"}], "calls": {"probe": "opus-a"}},
+      "accounts": {"claude": [{"label": "a"}]}});
+    assert_eq!(probe_backend(&entry, "home/config.yaml"), Ok("opus-a".to_string()));
 
     let unknown =
       json!({"backends": {"options": [{"id": "other"}], "calls": {"probe": "missing"}}});

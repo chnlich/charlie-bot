@@ -715,6 +715,7 @@ mod tests {
         scratch_dir: "/synthetic/scripts".to_string(),
       },
       backends: BackendsConfig {
+        entries: Default::default(),
         pools: Vec::new(),
         calls: charliebot_core::config::CallsConfig::default(),
         routing: None,

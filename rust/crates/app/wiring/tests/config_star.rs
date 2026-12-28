@@ -257,3 +257,43 @@ fn a_home_with_only_config_star_gains_no_config_yaml() {
   assert!(!home.join("config.yaml").exists());
   assert!(home.join("credentials.yaml").exists());
 }
+
+#[test]
+fn an_entry_without_an_account_expands_alike_in_both_formats() {
+  const YAML: &str = r#"
+backends:
+  options:
+    - {id: claude-opus, label: Opus, type: cc-claude, model: m, billing: subscription}
+  pools:
+    - {id: both, label: Both, members: [claude-opus]}
+  calls:
+    new_session: claude-opus
+accounts:
+  claude:
+    - {label: a, config_dir: /synthetic/a}
+    - {label: b, config_dir: /synthetic/b}
+"#;
+  const STAR: &str = r#"
+{
+  "backends": {
+    "options": [{"id": "claude-opus", "label": "Opus", "type": "cc-claude", "model": "m", "billing": "subscription"}],
+    "pools": [{"id": "both", "label": "Both", "members": ["claude-opus"]}],
+    "calls": {"new_session": "claude-opus"},
+  },
+  "accounts": {"claude": [{"label": n, "config_dir": "/synthetic/" + n} for n in ["a", "b"]]},
+}
+"#;
+  let registry = registry();
+  let (star_home, yaml_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+  let star = load(&registry, star_home.path(), "config.star", STAR).unwrap();
+  let yaml = load(&registry, yaml_home.path(), "config.yaml", YAML).unwrap();
+  assert_equal_configs(&registry, &star, &yaml);
+  assert_eq!(star.backends.options.len(), 2);
+
+  let wrong = STAR.replace("\"billing\": \"subscription\"", "\"billing\": \"free\"");
+  let error = load(&registry, star_home.path(), "config.star", &wrong).unwrap_err();
+  assert!(
+    error.contains("backends.options[0].billing") && error.contains("(entry id 'claude-opus')"),
+    "{error}"
+  );
+}

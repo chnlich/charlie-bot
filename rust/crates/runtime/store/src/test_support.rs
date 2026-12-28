@@ -150,6 +150,7 @@ pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfi
     visible: true,
   };
   charliebot_core::config::BackendsConfig {
+    entries: Default::default(),
     routing: None,
     options: vec![
       option("opus", "CC · Opus · product", "claude-opus-5-6"),

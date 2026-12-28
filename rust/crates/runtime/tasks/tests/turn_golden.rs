@@ -561,6 +561,7 @@ fn config(home: &Path, option: Option<BackendOption>) -> CharlieBotConfig {
       scratch_dir: "/synthetic/scripts".to_string(),
     },
     backends: BackendsConfig {
+      entries: Default::default(),
       routing: None,
       options,
       pools: charliebot_tasks::test_support::recovery_support::rotation_pools(pool.clone()).0,

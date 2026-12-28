@@ -193,7 +193,10 @@ is handed over.
 stay YAML.
 
 - `config.star` is Starlark without `load()`, files, environment or clock. The value of its last expression is the
-  configuration. Write repeated entries once through a function or a loop, so a new account or model is one change.
+  configuration. Write repeated entries once through a function or a loop.
+- One Claude setting is one `cc-claude` entry of `backends.options` without `account`. With logins in `accounts.claude`,
+  the server loads it as one hidden option per login (`<id>-<login label>`) and a priority pool under the entry's id, so
+  a new login is one change. Such an entry needs `billing`. `charliebot config get backends` prints the loaded lists.
 - `rust/crates/infra/config-star/proto/config.proto` defines every field and its allowed values. A new key goes there in
   the same change as its Rust section.
 - Run this right after each edit. Agents inherit `CHARLIEBOT_REPO_ROOT`. In a shell, export it with the path to the

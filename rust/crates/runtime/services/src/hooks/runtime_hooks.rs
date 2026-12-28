@@ -333,7 +333,12 @@ impl RuntimeHooks {
         .get(&option.backend_type)
         .expect("the loader accepts only registered backend types");
       (registration.option_model)(&option.type_fields).map_err(|message| {
-        ConfigError(format!("{config_file}: backends.options: backend {:?}: {message}", option.id))
+        let entry = cfg
+          .backends
+          .entries
+          .location(&option.id)
+          .unwrap_or_else(|| format!("backends.options: backend {:?}", option.id));
+        ConfigError(format!("{config_file}: {entry}: {message}"))
       })?;
     }
     for (_, check) in self.config_checks.pairs() {

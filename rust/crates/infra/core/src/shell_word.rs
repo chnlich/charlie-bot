@@ -14,6 +14,8 @@ pub fn quoted_if_needed(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+  use std::process::Command;
+
   use super::{quoted, quoted_if_needed};
 
   #[test]
@@ -28,7 +30,7 @@ mod tests {
   #[ignore = "integration"]
   fn a_shell_reads_a_quoted_word_back() {
     let word = "a'b;$(touch x)";
-    let out = std::process::Command::new("sh")
+    let out = Command::new("sh")
       .arg("-c")
       .arg(format!("printf %s {}", quoted(word)))
       .output()

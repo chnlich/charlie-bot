@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tempfile::TempDir;
+
 /// The kernel release and the active security modules, so a failure names the kernel it ran on.
 fn kernel_summary() -> String {
   let release = fs::read_to_string("/proc/sys/kernel/osrelease").expect("the kernel release");
@@ -27,7 +29,7 @@ fn remove_tmp_directories(direction: &str) {
 
 /// The scratch HOME of one direction's round. The round's protocol makes the clone before the round starts, so the
 /// scratch HOME holds one too: the program refuses a direction without its clone.
-fn scratch_home_with_clone(direction: &str) -> tempfile::TempDir {
+fn scratch_home_with_clone(direction: &str) -> TempDir {
   let home = tempfile::tempdir_in("/tmp").expect("the scratch HOME");
   fs::create_dir_all(home.path().join("improve").join(direction).join("charlie-bot"))
     .expect("the direction clone");

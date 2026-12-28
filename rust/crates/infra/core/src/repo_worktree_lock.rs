@@ -9,7 +9,7 @@
 //! holds one: that second wait would last to its bound.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -94,7 +94,7 @@ fn lock_path(repo: &Path) -> io::Result<PathBuf> {
     };
     let common = match fs::read_to_string(git_dir.join("commondir")) {
       Ok(text) => git_dir.join(text.trim_end_matches('\n')),
-      Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir,
+      Err(error) if error.kind() == ErrorKind::NotFound => git_dir,
       Err(error) => return Err(failed(error.to_string())),
     };
     return Ok(common.join(LOCK_FILE_NAME));
@@ -125,7 +125,7 @@ fn try_take(file: &File, path: &Path) -> io::Result<bool> {
 
 fn still_held(path: &Path, wait: Duration) -> io::Error {
   io::Error::new(
-    io::ErrorKind::TimedOut,
+    ErrorKind::TimedOut,
     format!(
       "the worktree lock {} was still held after {} s: another process is adding, removing or pruning a worktree of \
        this repository",

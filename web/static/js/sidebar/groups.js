@@ -361,10 +361,15 @@ function renderEmptyNote(text) {
     searchListPainted: false,
   };
 // Whether a row refresh moves rows into or out of the Workspace the memory holds: a named row the list lacks, or a
-// gone id the list holds. Such a change alters the groups' counts, which only a full listing carries.
-function rowsChangeMembership(rows, goneIds) {
-  const held = new Set(groupsState.lastGroupedRenderArgs.sessions.map(s => s.id));
-  return rows.some(row => !held.has(row.id)) || goneIds.some(id => held.has(id));
+// gone id the list holds. `waitingOnly` counts only the rows with a Waiting on you item. A partial listing carries
+// every waiting row, so a gone id the list lacks had none.
+function rowsChangeMembership(rows, goneIds, {waitingOnly}) {
+  const memory = groupsState.lastGroupedRenderArgs;
+  if (!memory || memory.filter !== 'all') return false;
+  const held = new Map(memory.sessions.map(s => [s.id, s]));
+  const counted = row => !waitingOnly || row.has_waiting_items;
+  return rows.some(row => !held.has(row.id) && counted(row))
+    || goneIds.some(id => held.has(id) && counted(held.get(id)));
 }
 function toggleSessionGroup(key) {
   const collapsedState = loadGroupCollapsedState(SESSION_GROUP_COLLAPSED_STORAGE_KEY);

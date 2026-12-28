@@ -354,6 +354,25 @@ fn a_scheduled_root_and_the_open_sessions_tree_stay_past_the_preview() {
   assert_eq!(other.counts.get(""), Some(&26));
 }
 
+/// A tree with a waiting row stays past the preview, so the sidebar holds every row whose leaving it must notice.
+#[test]
+fn a_tree_with_a_waiting_row_stays_past_the_preview() {
+  let mut rows: Vec<SessionMetadata> =
+    (1..=25).map(|n| synthetic_session(&format!("plain-{n}"), None, None)).collect();
+  rows.push(synthetic_session("plain-24-child", None, Some("plain-24")));
+  let mut page = synthetic_page(rows, HashMap::new());
+  let waiting = Map::from_iter([(HAS_WAITING_ITEMS.to_string(), Value::Bool(true))]);
+  page.derived =
+    Arc::new(DerivedSidebarMap::from([("plain-24-child".to_string(), Arc::new(waiting))]));
+
+  let screen = PageFirstScreen::of(&page, None, &Mutex::new(None));
+
+  let mut expected: Vec<String> = (1..=20).map(|n| format!("plain-{n}")).collect();
+  expected.push("plain-24".to_string());
+  expected.push("plain-24-child".to_string());
+  assert_eq!(kept_ids(&screen, &page), expected);
+}
+
 /// A sidebar with nothing hidden carries every row, and its text says the listing is complete.
 #[test]
 fn a_sidebar_with_nothing_hidden_carries_every_row_and_says_so() {

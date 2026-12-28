@@ -151,15 +151,14 @@ function switchSidebarFilter(filter) {
     // The Workspace badges and the session list load in parallel, so badges
     // and list paint together in the one render call.
     const memoryVersion = workspaceInvalidations;
-    Promise.all([fetchFilterListing(filter, {networkOnly: false, signal}), loadWorkspaceBadges(signal)])
+    return Promise.all([fetchFilterListing(filter, {networkOnly: false, signal}), loadWorkspaceBadges(signal)])
       .then(([listing, workspaceBadges]) => {
-        if (!listingMayPaint(generation)) return;
+        if (currentFilter !== filter || !listingMayPaint(generation)) return;
         workspaceMemoryVersion = memoryVersion;
         workspaceBadgesStale = false;
         paintListing(listing, filter, {workspaceBadges});
       })
       .catch(err => listingFailed(err, filter, generation));
-    return;
   }
   fetchFilterListing(filter, {networkOnly: false, signal})
     .then(listing => {
@@ -246,8 +245,9 @@ function listingRows(payload, requestSeq) {
 // Sidebar row refresh
 // ---------------------------------------------------------------------------
 // A task-tree change names the session whose row changed. Every list the server can scope by filter fetches that row
-// alone and merges it into the list it painted: the Workspace, the starred view and each registered view. Ids that
-// arrive while a fetch is in flight go into the next fetch, and a hidden tab fetches once it is visible.
+// alone and merges it into the list it painted: the Workspace, the starred view and each registered view. A waiting
+// row that enters or leaves the Workspace re-reads the whole list. Ids that arrive while a fetch is in flight go into
+// the next fetch, and a hidden tab fetches once it is visible.
 const ROW_REFRESH_BATCH = 50;
 const pendingRowIds = new Set();
 let rowRefreshInFlight = false;
@@ -298,12 +298,12 @@ function drainRowRefresh() {
         return;
       }
       const rows = listingRows(payload.sessions, requestSeq);
-      if (restoreRowCheck && rowsChangeMembership(rows, payload.gone)) {
-        // The group counts follow the membership, which only a full listing carries.
+      if (filter === 'all' && rowsChangeMembership(rows, payload.gone, {waitingOnly: !restoreRowCheck})) {
+        // A waiting row brings or takes its ancestors, and the group counts follow the membership. Only the full
+        // listing carries both.
         invalidateWorkspaceMemory();
         pendingRowIds.clear();
-        switchSidebarFilter(filter);
-        return;
+        return switchSidebarFilter(filter);
       }
       mergeRowsIntoRenderedList(rows, payload.gone);
     })

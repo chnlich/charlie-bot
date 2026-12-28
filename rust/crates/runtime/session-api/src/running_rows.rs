@@ -53,8 +53,9 @@ fn filter_running(
   )
 }
 
-/// Whether one active row appears in a sidebar tab. The Workspace tab lists the rows outside every owned subtree. A
-/// view's tab (the Threads tab for chat threads) lists that view's rows and their descendants.
+/// Whether one active row appears in a sidebar tab. The Workspace tab lists the rows outside every owned subtree and
+/// the waiting paths of each view. A view's tab (the Threads tab for chat threads) lists that view's rows and their
+/// descendants. A row in two tabs counts once.
 fn listed_in_a_tab(roots: &SharedSubtreeRoots, session_id: &str) -> bool {
   roots.views.values().any(|members| members.contains_key(session_id))
     || !roots.sequence.contains_key(session_id)

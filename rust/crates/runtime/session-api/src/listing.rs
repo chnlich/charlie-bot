@@ -257,7 +257,7 @@ pub fn active_listing_corpus_timed(
 /// The page corpus one request built, reused while every input that shapes it still holds.
 ///
 /// Building the corpus walks every active session: the store filters the corpus, the sidebar resolves each row's
-/// overlay, and the page drops the rows that an owned subtree holds. A repeat page request reads the same corpus, so
+/// overlay, and the page keeps waiting paths within sidebar views. A repeat page request reads the same corpus, so
 /// the memo answers it from the identities that would move if any of it changed. The listing generation names the
 /// metadata corpus: the store numbers every rebuild, so the same number is the same rows in the same order. The
 /// derived archive ids and the subtree roots name the two filters, and the sidebar generation names the overlays.
@@ -430,7 +430,7 @@ fn page_corpus(
   let ListingCorpus { mut rows, derived, .. } =
     active_listing_corpus_timed(store, registry, phases)?;
   let filtering = Lap::start(|p| &mut p.row_list);
-  rows.retain(|row| outside_owned_subtrees(row, &roots));
+  retain_workspace_rows(&mut rows, &roots, &derived);
   let rows = Arc::new(rows);
   let index = page_row_index(&rows);
   drop(filtering);
@@ -491,6 +491,34 @@ pub fn first_page_row_id(store: &Arc<Store>) -> StoreResult<Option<String>> {
   let rows = store.list_session_rows(Some(SessionStatus::Active), None, Some(false))?;
   let roots = store.subtree_roots_shared()?;
   Ok(rows.iter().find(|row| outside_owned_subtrees(row, &roots)).map(|row| row.id.clone()))
+}
+
+/// Keep the path to each waiting row in a sidebar view. A shared ancestor needs only one walk.
+fn retain_workspace_rows(
+  rows: &mut Vec<Arc<SessionMetadata>>,
+  roots: &SharedSubtreeRoots,
+  derived: &DerivedSidebarMap,
+) {
+  rows.retain(|row| !roots.sequence.contains_key(&row.id));
+  let parents: HashMap<_, _> = rows
+    .iter()
+    .filter(|row| roots.views.values().any(|members| members.contains_key(&row.id)))
+    .map(|row| (row.id.as_str(), row.task_parent_id.as_deref()))
+    .collect();
+  let mut keep = HashSet::new();
+  for &id in parents.keys() {
+    if derived.get(id).and_then(|fields| fields.get(HAS_WAITING_ITEMS)) != Some(&Value::Bool(true))
+    {
+      continue;
+    }
+    let mut current = Some(id);
+    while let Some(id) = current
+      && keep.insert(id.to_owned())
+    {
+      current = parents.get(id).copied().flatten();
+    }
+  }
+  rows.retain(|row| outside_owned_subtrees(row, roots) || keep.contains(&row.id));
 }
 
 /// Whether a row stands outside every sequence subtree and every view subtree.

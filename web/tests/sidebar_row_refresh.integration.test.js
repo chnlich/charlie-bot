@@ -192,6 +192,38 @@ function row(id, overrides = {}) {
   };
 }
 
+test('a waiting row under a thread enters and leaves the open Workspace with its ancestors and group count', async () => {
+  const page = buildPage();
+  const manager = row('a', {profile: 'manager'});
+  const thread = row('thread', {profile: 'manager', channel_platform: 'slack'});
+  const leaf = row('leaf', {task_parent_id: 'thread', has_waiting_items: true});
+  page.context.renderSessionList([manager], 'all');
+  page.connect();
+  page.socket().emitOpen();
+  for (const open of [true, false]) {
+    page.frame({type: 'task_tree_changed', session_id: leaf.id});
+    refreshes(page).at(-1).respond(open ? {sessions: [leaf], gone: []} : {sessions: {}, gone: [leaf.id]});
+    await flush();
+    listings(page).at(-1).respond(open ? [manager, thread, leaf] : [manager]);
+    await flush();
+    assert.equal(page.nav.innerHTML.includes('id="session-thread"'), open);
+    assert.equal(page.nav.innerHTML.includes('id="session-leaf"'), open);
+    assert.match(page.nav.innerHTML, new RegExp(`ml-auto">${open ? 3 : 1}</span>`));
+  }
+});
+
+test('a gone id that a partial Workspace does not hold re-reads no listing', async () => {
+  const page = buildPage();
+  const managers = Array.from({length: 20}, (_, i) => row('m' + i, {profile: 'manager'}));
+  page.context.renderSessionList(managers, 'all', {listing: {partial: true, counts: {Work: 21}}});
+  page.connect();
+  page.socket().emitOpen();
+  page.frame({type: 'task_tree_changed', session_id: 'quiet-thread'});
+  refreshes(page).at(-1).respond({sessions: {}, gone: ['quiet-thread']});
+  await flush();
+  assert.equal(listings(page).length, 0);
+});
+
 test('a row refresh keeps the platform badge on a thread-bound manager', async () => {
   const page = buildPage();
   const thread = row('thread-a', {profile: 'manager', channel_platform: 'slack'});

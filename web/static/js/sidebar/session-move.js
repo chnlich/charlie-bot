@@ -2,9 +2,8 @@
 // The sidebar's "Move under…" picker (sidebar/session-move.js). A manager row's
 // Settings menu opens it (session-menus.js). The picker lists the manager
 // sessions the moved session can go under. A pick sends one PATCH that sets the
-// moved session's task parent; "Top level" sends null. Each open reads both
-// session list, the Workspace's GET /api/sessions/?compact=move column form, which
-// holds every thread session too. A 200 closes the dialog, and the moved row
+// moved session's task parent; "Top level" sends null. Each open reads the
+// Workspace list through GET /api/sessions/?compact=move. A 200 closes the dialog, and the moved row
 // reaches every open tab through the task_tree_changed push. A 409 keeps the
 // dialog open and lists the server's blockers.
 // ---------------------------------------------------------------------------
@@ -51,7 +50,7 @@ async function fetchSessionRows(url) {
   return res.json();
 }
 
-// The Workspace list, which holds every active row the picker can move, thread sessions included. It travels in
+// The picker uses the Workspace list, including any waiting paths from Threads. It travels in
 // `compact=move`'s column form, which carries the four fields this picker reads and no other. The column form is about
 // a fifth of the row array's bytes for the same rows, and the picker is the only caller that needs the parent and
 // profile fields the sidebar's own list leaves out.

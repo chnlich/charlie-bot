@@ -71,7 +71,7 @@ impl PartialEq for RowInputs {
   }
 }
 
-/// The sidebar corpus: active, unscheduled sessions outside every owned subtree, with their overlays.
+/// The sidebar corpus: the active rows the Workspace page lists, with their overlays.
 ///
 /// The chat page renders these rows into its sidebar text, and the listing route answers them as JSON.
 pub struct PageRows {
@@ -433,7 +433,8 @@ const SIDEBAR_SCREEN_CAPACITY: usize = 20;
 /// The sidebar groups its rows by the session's `group` and paints the roots of each group with their descendants
 /// that fit its list, up to [`SIDEBAR_SCREEN_CAPACITY`]. A root with a bound schedule task always shows, and the
 /// open session's root and subtree always show. Every other row is hidden behind the group's "Show all" toggle, so
-/// the page does not carry it: the reader's expansion fetches the full listing.
+/// the page does not carry it: the reader's expansion fetches the full listing. A tree with a waiting row is carried
+/// too, painted or not: the sidebar's row refresh tells a waiting row that leaves the list by the row it holds.
 ///
 /// A row's group is its root's `group`, so a group's count is the sum of its roots' subtree sizes.
 pub(crate) struct PageFirstScreen {
@@ -474,7 +475,11 @@ impl PageFirstScreen {
         if !shape.has_task[root] {
           rank += 1;
         }
-        if in_preview || shape.has_task[root] || Some(root as u32) == active_root {
+        if in_preview
+          || shape.has_task[root]
+          || shape.has_waiting[root]
+          || Some(root as u32) == active_root
+        {
           kept_roots[root] = true;
         }
       }
@@ -501,6 +506,8 @@ pub(super) struct FirstScreenShape {
   counts: BTreeMap<String, usize>,
   /// Whether each row's root carries a schedule task. Only a root's entry is read.
   has_task: Vec<bool>,
+  /// Whether each root's tree holds a row with a Waiting on you item. Only a root's entry is read.
+  has_waiting: Vec<bool>,
 }
 
 impl FirstScreenShape {
@@ -548,6 +555,16 @@ impl FirstScreenShape {
       }
       root_sizes.insert(root, size);
     }
+    let mut has_waiting = vec![false; rows.len()];
+    for (row, root) in rows.iter().zip(&root_of) {
+      let waiting =
+        page.derived.get(row.id.as_str()).and_then(|fields| fields.get(HAS_WAITING_ITEMS));
+      if let Some(root) = root
+        && waiting == Some(&Value::Bool(true))
+      {
+        has_waiting[*root as usize] = true;
+      }
+    }
     let mut group_roots: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for &root in &roots {
       group_roots.entry(group[root as usize].to_string()).or_default().push(root);
@@ -558,7 +575,7 @@ impl FirstScreenShape {
         (key.clone(), roots.iter().map(|root| root_sizes.get(root).copied().unwrap_or(0)).sum())
       })
       .collect();
-    Self { source: PageTextSource::of(page), root_of, group_roots, counts, has_task }
+    Self { source: PageTextSource::of(page), root_of, group_roots, counts, has_task, has_waiting }
   }
 }
 

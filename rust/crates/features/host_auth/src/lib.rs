@@ -16,6 +16,7 @@ mod debug_backends;
 mod debug_message;
 mod entry;
 mod host_auth;
+mod label_parts;
 mod link_probe;
 mod login_state;
 mod page;

@@ -23,6 +23,7 @@ use crate::claude_row;
 use crate::config::BrowserLoginConfig;
 use crate::debug_message;
 use crate::host_auth::{self, ProbeAnswer, State};
+use crate::label_parts::split_label;
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
 use crate::probe::ProbeStatus;
 use crate::readback_rule;
@@ -519,6 +520,8 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     RowBusy::Login => "A login is in progress.",
     RowBusy::Check | RowBusy::Idle => "",
   };
+  let label = row.label();
+  let (label_name, label_note) = split_label(label);
   let kind = if row.login.is_some() { "login" } else { "host" };
   let login = row.login;
   Ok(json!({
@@ -527,7 +530,8 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "name": row.name,
     "alias": row.alias,
     "hostname": row.hostname,
-    "label": row.label(),
+    "label_name": label_name,
+    "label_note": label_note,
     "state": row.state.id(),
     "state_label": if row.stale { "Unknown" } else { row.state.label() },
     "detail": row.detail,

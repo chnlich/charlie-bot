@@ -2,18 +2,17 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use charliebot_core::{fsutil, str_methods, text_repr};
-use serde_json::Value;
+use charliebot_core::{fsutil, str_methods};
 
 use crate::archive_write;
-use crate::chat_events::decode_line;
 use crate::event_types::FileIdentity;
 use crate::events::LiveHistory;
 use crate::layout;
 use crate::lock::lock;
 use crate::metadata::{SessionMetadata, UtcDateTime};
+use crate::recycle_split::{lines, scout, split_point};
 use crate::store::CachedChatEvents;
 use crate::{Store, StoreError, StoreResult, path_error};
 
@@ -21,6 +20,8 @@ use crate::{Store, StoreError, StoreResult, path_error};
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecycleStep {
+  /// The scout has read the live log and the event cache lock is not yet taken.
+  ScoutDone,
   /// The live log has been read and not yet rewritten.
   AfterRawRead,
   /// The live log has been rewritten and `archive_offset` is not yet advanced.
@@ -66,7 +67,8 @@ impl Store {
   ///
   /// The recycle holds the session's event lock, its metadata lock and its event cache lock from the raw read of the
   /// live log through the `archive_offset` update. An append, an event-index stamp and a status read therefore see the
-  /// log and `archive_offset` together, either before the recycle or after it.
+  /// log and `archive_offset` together, either before the recycle or after it. The split is scouted before the cache
+  /// lock is taken (see [`crate::recycle_split`]).
   pub async fn archive_events_before(
     &self,
     session_id: &str,
@@ -76,9 +78,16 @@ impl Store {
     // no await runs while it is held.
     let _event_guard = self.event_lock(session_id).await;
     let _metadata_guard = self.lock_for(session_id).await;
+    let scouted = if self.use_recycle_scout {
+      scout(&self.chat_events_path(session_id), cutoff)
+    } else {
+      Vec::new()
+    };
+    #[cfg(test)]
+    pause_recycle(RecycleStep::ScoutDone);
     let cache_entry = self.events_cache_entry(session_id);
     let mut cache = lock(&cache_entry, "session event cache mutex");
-    self.recycle_locked(session_id, &mut cache, cutoff)
+    self.recycle_locked(session_id, &mut cache, cutoff, scouted)
   }
 
   /// The recycle's reads and writes. The caller holds the session's event lock, its metadata lock and its event cache
@@ -88,6 +97,7 @@ impl Store {
     session_id: &str,
     cache: &mut Option<CachedChatEvents>,
     cutoff: UtcDateTime,
+    scouted: Vec<u8>,
   ) -> StoreResult<Option<PathBuf>> {
     let live_path = self.chat_events_path(session_id);
     // The cache lock already excludes new appends. Lines still waiting on their sync get their result first, so a
@@ -116,31 +126,14 @@ impl Store {
         error.valid_up_to()
       ))
     })?;
-    // `\n`-only lines, the same split every event reader counts: a lone `\r` stays inside its line. A `\r` right before
-    // the `\n` is the terminator, which the rewrite drops as the base's universal-newline rewrite did. Blank lines are
-    // kept, not dropped, so each surviving line's physical index falls by exactly the archived count and
-    // `archive_offset` keeps naming the same events across the rewrite.
-    let mut archived_raw = Vec::new();
-    let mut kept_raw = Vec::new();
-    let mut split_reached = false;
-    let numbered_lines =
-      text.split_terminator('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).enumerate();
-    for (index, line) in numbered_lines {
-      if split_reached {
-        kept_raw.push(line);
-        continue;
-      }
-      if str_methods::strip(line).is_empty() {
-        kept_raw.push(line);
-        continue;
-      }
-      if archives_line(line, cutoff, &live_path, index + 1)? {
-        archived_raw.push(line);
-      } else {
-        split_reached = true;
-        kept_raw.push(line);
-      }
-    }
+    let from = if raw.starts_with(&scouted) { scouted.len() } else { 0 };
+    drop(scouted);
+    let split = split_point(text, from, cutoff, &live_path)?;
+    // Blank lines are kept, not dropped, so each surviving line's physical index falls by exactly the archived count and
+    // `archive_offset` keeps naming the same events across the rewrite. The rewrite drops a `\r` before a `\n`.
+    let (mut kept_raw, archived_raw): (Vec<&str>, Vec<&str>) =
+      lines(&text[..split]).partition(|line| str_methods::strip(line).is_empty());
+    kept_raw.extend(lines(&text[split..]));
     if archived_raw.is_empty() {
       return Ok(None);
     }
@@ -193,42 +186,6 @@ impl Store {
   }
 }
 
-/// Whether a non-blank line before the split point is an event older than `cutoff`. A line that is not JSON, or
-/// whose `timestamp` is missing, falsy or unparsable, is not archived and starts the kept part. A JSON value that
-/// is not an object, or a truthy `timestamp` that is not a string, fails the archive.
-fn archives_line(
-  line: &str,
-  cutoff: UtcDateTime,
-  live_path: &Path,
-  line_number: usize,
-) -> StoreResult<bool> {
-  let Ok(event) = decode_line(str_methods::strip(line).as_bytes()) else {
-    tracing::debug!(path = %live_path.display(), line = line_number, "chat_event_archive_parse_skip");
-    return Ok(false);
-  };
-  let Value::Object(event) = event else {
-    return Err(StoreError::new(format!(
-      "{}:{line_number}: chat event is not a JSON object",
-      live_path.display()
-    )));
-  };
-  let timestamp = match event.get("timestamp") {
-    Some(timestamp) if text_repr::is_truthy(timestamp) => timestamp,
-    _ => return Ok(false),
-  };
-  let Value::String(timestamp) = timestamp else {
-    return Err(StoreError::new(format!(
-      "{}:{line_number}: chat event timestamp is not a string",
-      live_path.display()
-    )));
-  };
-  let Ok(parsed) = UtcDateTime::parse(timestamp) else {
-    tracing::debug!(path = %live_path.display(), line = line_number, "chat_event_archive_ts_parse_skip");
-    return Ok(false);
-  };
-  Ok(parsed < cutoff)
-}
-
 #[cfg(test)]
 mod tests {
   use std::sync::{Arc, Mutex, mpsc};
@@ -242,6 +199,30 @@ mod tests {
   use crate::task_tree::tests::make_store;
   use crate::write_faults::{Hit, inject_append_sync_fault};
   use nix::errno::Errno;
+
+  /// A log that changed after the scout is split again from its first byte, so a line that no longer precedes the cutoff
+  /// stays live.
+  #[tokio::test]
+  async fn a_log_rewritten_after_the_scout_is_split_again() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    seed_recycle_fixture(&store, "rescout");
+    let live = store.chat_events_path("rescout");
+    let rewritten =
+      "{\"id\": \"new\", \"type\": \"user\", \"timestamp\": \"2025-02-06T00:00:00+00:00\"}\n";
+    let target = live.clone();
+    pause_recycle_with(move |step| {
+      if step == RecycleStep::ScoutDone {
+        std::fs::write(&target, rewritten).unwrap();
+      }
+    });
+    let cutoff = UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap();
+    let archived = store.archive_events_before("rescout", cutoff).await;
+    clear_recycle_pause();
+
+    assert_eq!(archived.unwrap(), None);
+    assert_eq!(std::fs::read_to_string(&live).unwrap(), rewritten);
+  }
 
   /// Writes a live log of two old events and one kept event, with no archive and no cached list.
   fn seed_recycle_fixture(store: &Store, session_id: &str) {

@@ -2,28 +2,21 @@
 //!
 //! A home holds far more run records than a request can read in time, so the process reads each session's records once
 //! and keeps only what the series needs. A later refresh reads a session again only when it is new or its run-record
-//! generation moved. [`CorpusLoadService`] makes the first read at server start, so that no request has to start it.
+//! generation moved. The first request that needs the runs makes the first read.
 //! A record that another process rewrites inside a known session shows after the next server start.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 use charliebot_core::parallel_walk;
-use charliebot_services::Late;
-use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{Store, StoreResult, path_error};
-use futures_util::future::BoxFuture;
 use time::OffsetDateTime;
-use tokio::task::JoinHandle;
-
-use crate::Handles;
 
 /// One started run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,17 +73,11 @@ static CORPUS: LazyLock<Mutex<Option<Corpus>>> = LazyLock::new(|| Mutex::new(Non
 /// Every session's runs, as current as the store's own writes and the sessions directory.
 pub(super) fn all_runs(store: &Store) -> StoreResult<RunRecords> {
   let mut corpus = CORPUS.lock().expect("the run corpus mutex is not poisoned");
-  let records = refresh(&mut corpus, store, &|| false)?;
-  Ok(records.expect("a refresh without a stop request completes"))
+  refresh(&mut corpus, store)
 }
 
-/// Bring `corpus` up to date and return its runs, or `None` when `should_stop` ended the reads. A stopped or failed
-/// refresh leaves `corpus` as it was.
-pub(super) fn refresh(
-  corpus: &mut Option<Corpus>,
-  store: &Store,
-  should_stop: &(dyn Fn() -> bool + Sync),
-) -> StoreResult<Option<RunRecords>> {
+/// Bring `corpus` up to date and return its runs. A failed refresh leaves `corpus` as it was.
+pub(super) fn refresh(corpus: &mut Option<Corpus>, store: &Store) -> StoreResult<RunRecords> {
   let sessions_dir = store.config().sessions_dir();
   let sessions_mtime = sessions_directory_mtime(&sessions_dir)?;
   // The generations are read before the files, so a write that lands during a read leaves a stale key behind.
@@ -100,7 +87,7 @@ pub(super) fn refresh(
     && held.records_generation == records_generation
     && held.sessions_mtime == sessions_mtime
   {
-    return Ok(Some(Arc::clone(&held.records)));
+    return Ok(Arc::clone(&held.records));
   }
   // A new session can share the previous directory timestamp and write its first run in that tick.
   let listed = session_ids(&sessions_dir)?;
@@ -112,11 +99,9 @@ pub(super) fn refresh(
       (read.is_none_or(|entry| entry.generation != generation)).then_some((id, generation))
     })
     .collect();
-  let Some(reads) = parallel_walk::map_until(&moved, should_stop, |(id, _)| {
+  let reads = parallel_walk::map(&moved, |(id, _)| {
     store.list_run_records_sync(id).map(|records| session_runs(&records))
-  }) else {
-    return Ok(None);
-  };
+  });
   let reads = reads.into_iter().collect::<StoreResult<Vec<_>>>()?;
   let moved: Vec<(String, u64)> =
     moved.into_iter().map(|(id, generation)| (id.clone(), generation)).collect();
@@ -149,7 +134,7 @@ pub(super) fn refresh(
     sessions,
     records: Arc::clone(&records),
   });
-  Ok(Some(records))
+  Ok(records)
 }
 
 /// The sessions directory's mtime, or `None` when it does not exist.
@@ -176,61 +161,4 @@ fn session_ids(sessions_dir: &Path) -> StoreResult<Vec<String>> {
     }
   }
   Ok(ids)
-}
-
-/// The server-start read of the corpus, in the background.
-pub(crate) struct CorpusLoadService {
-  handles: Late<Handles>,
-  stop: Arc<AtomicBool>,
-  task: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl CorpusLoadService {
-  pub(crate) fn new(handles: Late<Handles>) -> Self {
-    Self { handles, stop: Arc::default(), task: Mutex::new(None) }
-  }
-}
-
-impl Service for CorpusLoadService {
-  fn name(&self) -> &'static str {
-    "concurrency_corpus_load"
-  }
-
-  fn phase(&self) -> Phase {
-    Phase::Ready
-  }
-
-  fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
-    let handles = self.handles.get();
-    let stop = Arc::clone(&self.stop);
-    Box::pin(async move {
-      let task = tokio::task::spawn_blocking(move || {
-        let started = Instant::now();
-        let store = &handles.features.store;
-        let mut corpus = CORPUS.lock().expect("the run corpus mutex is not poisoned");
-        match refresh(&mut corpus, store, &|| stop.load(Ordering::Relaxed)) {
-          Ok(Some(records)) => tracing::info!(
-            sessions = records.len(),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "concurrency_corpus_loaded"
-          ),
-          Ok(None) => {}
-          Err(error) => tracing::error!(error = %error, "concurrency_corpus_load_failed"),
-        }
-      });
-      *self.task.lock().expect("the corpus task lock is never poisoned") = Some(task);
-      Ok(())
-    })
-  }
-
-  fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
-    Box::pin(async move {
-      self.stop.store(true, Ordering::Relaxed);
-      let task = self.task.lock().expect("the corpus task lock is never poisoned").take();
-      if let Some(task) = task {
-        task.await?;
-      }
-      Ok(())
-    })
-  }
 }

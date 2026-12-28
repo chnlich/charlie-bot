@@ -38,7 +38,6 @@ use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, history_response};
-pub(crate) use run_corpus::CorpusLoadService;
 use run_corpus::{SessionRuns, all_runs};
 
 mod history_answer;
@@ -1281,7 +1280,7 @@ mod tests {
     let directory = fs::File::open(store.config().sessions_dir()).unwrap();
     directory.set_modified(UNIX_EPOCH).unwrap();
     let mut corpus = None;
-    let mut refresh = || run_corpus::refresh(&mut corpus, store, &|| false).unwrap().unwrap();
+    let mut refresh = || run_corpus::refresh(&mut corpus, store).unwrap();
     let first = refresh();
     assert!(Arc::ptr_eq(&first, &refresh()), "an unchanged home keeps its runs");
 

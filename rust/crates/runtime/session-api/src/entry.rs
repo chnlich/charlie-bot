@@ -27,7 +27,6 @@ pub fn register(hooks: &mut RuntimeHooks, handles: &Late<Handles>) -> Result<(),
   let backend = handles.clone();
   hooks.router(move |_| backend_routes::routes(&backend.get()), backend_routes::matches)?;
   hooks.service(Arc::new(LongLogWarmupService::new(handles.clone())))?;
-  hooks.service(Arc::new(concurrency::CorpusLoadService::new(handles.clone())))?;
   hooks.websocket("/ws/sessions/*", websocket::session_websocket)
 }
 

@@ -21,7 +21,9 @@ dev/remote-run/setup.sh <alias>     # one listed host
 ```
 
 `run.sh` syncs and runs one command; `cargo-slot.sh` sends Cargo commands through `run.sh`. Both
-run from the directory to run in:
+run from the directory to run in. In a git checkout with `rust/Cargo.toml`, `cargo-slot.sh` also takes a call from a
+directory with no `Cargo.toml` in it or above it, such as the checkout root, and runs it in `rust/`, unless the call
+names `--manifest-path`:
 
 ```sh
 cd <project directory>/rust

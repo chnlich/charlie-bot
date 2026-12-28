@@ -45,7 +45,7 @@ archive state.
   leave unassigned and ask the user.
 - **Issue writes:** Issue creation, updates, and comment posts proceed directly and are reported with the issue
   identifier and link; the write and deletion rules are External System Writes in
-  `~/workspace/charlie-bot/prompts/master.md`.
+  `prompts/master.md`.
 - **Deleted duplicate comments:** After deleting an agent's own Linear comment that another comment on the issue keeps,
   report the deleted comment's id and the issue's comment list read back after the deletion.
 - **Feishu for documentation:** Create a Feishu document for a Linear issue when the user asks for one or when the

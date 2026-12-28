@@ -23,7 +23,6 @@ RULE_FILES=(
   prompts/manager_workflows.md
   prompts/cron/proactive_agent/prompt.md
   skills/plan-approval/SKILL.md
-  skills/charliebot/SKILL.md
   skills/improve-goal/SKILL.md
 )
 
@@ -62,18 +61,20 @@ check_root() {  # <root>
 
   local master=prompts/master.md workflows=prompts/manager_workflows.md
   local cron=prompts/cron/proactive_agent/prompt.md approval=skills/plan-approval/SKILL.md
-  local skill=skills/charliebot/SKILL.md improve=skills/improve-goal/SKILL.md
+  local improve=skills/improve-goal/SKILL.md
 
   # Contract 1: the lead authors understanding pages and plans; workers carry reading and verification only.
   require "${text[$master]}" "$master" \
     "the judgment, conclusions and text of an understanding page or a plan are the lead's own, never a worker's" || status=1
   forbid "${text[$master]}" "$master" 'large-material pages go to workers' || status=1
+  require "${text[$master]}" "$master" \
+    'Hand other large reading to a repo-less worker, which returns its conclusions' || status=1
   require "${text[$approval]}" "$approval" \
-    "are the line lead's own, never a worker's" || status=1
+    'Direct Work in `prompts/master.md` states who writes an understanding page and a plan' || status=1
   require "${text[$approval]}" "$approval" \
-    'for the lead to write the page from' || status=1
+    'the workers that read large material for them are read-only' || status=1
   require "${text[$approval]}" "$approval" \
-    'under the authorship rule of the Understanding section' || status=1
+    'under the authorship rule of Direct Work in `prompts/master.md`' || status=1
   require "${text[$improve]}" "$improve" \
     "their acceptance criteria are the master's own, never a worker's" || status=1
   forbid "${text[$improve]}" "$improve" 'write acceptance criteria for each lever' || status=1
@@ -111,8 +112,7 @@ check_root() {  # <root>
   require "${text[$approval]}" "$approval" \
     'no e2e handover covers its reading' || status=1
 
-  # Contract 3: a spec's choices are precedent-checked while the spec is written, as rule text with no gate in the
-  # command.
+  # Contract 3: a spec's choices are precedent-checked while the spec is written.
   require "${text[$master]}" "$master" \
     'each choice inside a delegation spec' || status=1
   require "${text[$master]}" "$master" \
@@ -121,10 +121,6 @@ check_root() {  # <root>
     'send the spec with settled choices only' || status=1
   require "${text[$workflows]}" "$workflows" \
     "A spec's choices are precedent-checked while the spec is written" || status=1
-  require "${text[$skill]}" "$skill" \
-    'each choice it makes is precedent-checked against the matching taste rows' || status=1
-  require "${text[$skill]}" "$skill" \
-    "\`charliebot delegate\` carries no gate" || status=1
 
   if (( status != 0 )); then
     printf 'Rule: the lead authors its understanding pages and plans, understanding-scale work always gets a page,\n' >&2
@@ -165,19 +161,33 @@ self_test() {
 
   local master="$self_test_dir/prompts/master.md" workflows="$self_test_dir/prompts/manager_workflows.md"
   local cron="$self_test_dir/prompts/cron/proactive_agent/prompt.md"
-  local approval="$self_test_dir/skills/plan-approval/SKILL.md" skill="$self_test_dir/skills/charliebot/SKILL.md"
+  local approval="$self_test_dir/skills/plan-approval/SKILL.md"
   local improve="$self_test_dir/skills/improve-goal/SKILL.md"
 
   expect 'the rule files pass' "$self_test_dir" 0 '' || status=1
 
-  # Contract 1 reverted: the worker-pages clause returns and the authorship sentences leave.
-  sed -i -e 's/large-material reading go to workers/large-material pages go to workers/' \
-    -e "/never a worker's/d" "$master"
-  sed -i -e "/never a worker's/d" \
-    -e '/large-material reading goes to read-only workers/d' \
-    -e '/lead to write the page from/d' \
-    -e '/authorship rule of the Understanding section/d' "$approval"
-  expect 'pages and plans authored by a worker fail' "$self_test_dir" 1 "never a worker's" || status=1
+  # Contract 1 reverted: the authorship sentence leaves.
+  sed -i "/never a worker's/d" "$master"
+  expect 'pages and plans authored by a worker fail' "$self_test_dir" 1 \
+    'prompts/master.md: lacks the rule `the judgment' || status=1
+  restore
+
+  # Contract 1 reverted: the understanding section stops citing the authorship rule.
+  sed -i '/states who writes an understanding page/d' "$approval"
+  expect 'an understanding section without the authorship citation fails' "$self_test_dir" 1 \
+    'skills/plan-approval/SKILL.md: lacks the rule `Direct Work in' || status=1
+  restore
+
+  # Contract 1 reverted: the large-material readers may write.
+  sed -i 's/ are read-only\././' "$approval"
+  expect 'large-material readers that may write fail' "$self_test_dir" 1 \
+    'skills/plan-approval/SKILL.md: lacks the rule `the workers that read large material' || status=1
+  restore
+
+  # Contract 1 reverted: the plan section stops citing the authorship rule.
+  sed -i '/authorship rule of Direct Work/d' "$approval"
+  expect 'a plan section without the authorship citation fails' "$self_test_dir" 1 \
+    'skills/plan-approval/SKILL.md: lacks the rule `under the authorship rule' || status=1
   restore
 
   # Contract 1 reverted in the improve-loop planner: a worker identifies the levers and writes their criteria.
@@ -213,13 +223,14 @@ self_test() {
   expect 'a user approver or a share before dispatch fails' "$self_test_dir" 1 'approver is this node' || status=1
   restore
 
-  # Contract 3 reverted: the spec precedent check leaves every carrier.
-  sed -i -e 's/ This section also covers each choice inside a delegation$//' \
-    -e '/check it while you write the spec/d' "$master"
-  sed -i -e "/spec's choices are precedent-checked/d" \
-    -e '/goes out with settled choices only/d' "$workflows"
-  sed -i '/precedent-checked against the matching taste rows/d' "$skill"
-  expect 'a spec sent without the precedent check fails' "$self_test_dir" 1 'precedent-checked' || status=1
+  # Contract 3 reverted: the spec precedent check leaves each file that states it.
+  sed -i '/check it while you write the spec/d' "$master"
+  expect 'action boundaries without the spec precedent check fail' "$self_test_dir" 1 \
+    'prompts/master.md: lacks the rule `check it while you write the spec' || status=1
+  restore
+  sed -i "/spec's choices are precedent-checked/d" "$workflows"
+  expect 'delegation workflows without the spec precedent check fail' "$self_test_dir" 1 \
+    "prompts/manager_workflows.md: lacks the rule \`A spec's choices" || status=1
   restore
 
   # The reverted worker-pages clause alone fails, with the authorship rules still in place.

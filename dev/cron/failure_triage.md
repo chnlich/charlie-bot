@@ -1,1 +1,1 @@
-Run one failure-triage batch under `~/workspace/charlie-bot/dev/cron/failure_triage_session.md`.
+Run one failure-triage batch under `$CHARLIEBOT_REPO_ROOT/dev/cron/failure_triage_session.md`.

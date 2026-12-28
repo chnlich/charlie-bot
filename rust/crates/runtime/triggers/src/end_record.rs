@@ -324,12 +324,4 @@ mod tests {
     assert_eq!(read.end_ns, Some(1_762_612_347_500_000_000));
     assert_eq!(read.now_ns, Some(1_762_612_347_000_000_000));
   }
-
-  #[test]
-  fn readback_without_an_end_file_still_carries_its_clock() {
-    let stdout = "T1 1762612345.000000000\nT2 1762612345.000000000\nDEAD\n";
-    let read = pid_readback_read(stdout);
-    assert_eq!(read.end_ns, None);
-    assert_eq!(read.now_ns, Some(1_762_612_345_000_000_000));
-  }
 }

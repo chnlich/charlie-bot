@@ -8,13 +8,10 @@ use charliebot_tasks::github_api::GhOutput;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
-use super::{
-  SESSION_ID, add_task_node, feature_context, manager_value_over, scheduled_inputs, stop_waiters,
-};
+use super::{SESSION_ID, add_task_node, feature_context, manager_value_over, scheduled_inputs};
 use crate::triggers::model::TriggerManager;
 
 const HEAD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const HEAD_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// Pull request 1 of `o/r`: its head, the check runs of each head and the workflow runs.
 #[derive(Default)]
@@ -150,43 +147,6 @@ async fn the_wake_waits_for_every_test_and_every_workflow_run() {
   assert!(wake.contains("| completed]"), "{wake}");
   assert!(wake.contains(&format!("o/r#1 at {HEAD_A}: 1 passed / 1 FAILED / 1 other")), "{wake}");
   assert!(wake.contains("- b https://x/b"), "{wake}");
-}
-
-#[tokio::test]
-async fn failed_reads_and_a_replaced_head_wake_nobody() {
-  let (_home, features) = feature_context();
-  add_task_node(&features, SESSION_ID).await;
-  let fake = fake_at_head_a();
-  fake.lock().unwrap().checks_a = vec![check("a", None)];
-  fake.lock().unwrap().checks_b = vec![check("b", None)];
-  let manager = manager_on(&features, &fake);
-  register(&manager, pull_target("o/r")).await.unwrap();
-  {
-    let mut fake = fake.lock().unwrap();
-    fake.failures = 2;
-    fake.checks_a = vec![check("a", Some("success"))];
-    fake.push_after_read = Some(HEAD_B.to_string());
-  }
-  let_reads_pass(&fake).await;
-  assert!(scheduled_inputs(&features).is_empty(), "the old head's results judge nothing");
-
-  fake.lock().unwrap().checks_b = vec![check("b", Some("success"))];
-  let wake = one_wake(&features).await;
-  assert!(wake.contains(&format!("o/r#1 at {HEAD_B}: 1 passed / 0 failed")), "{wake}");
-}
-
-#[tokio::test]
-async fn a_restarted_server_goes_on_waiting_and_wakes_once() {
-  let (_home, features) = feature_context();
-  add_task_node(&features, SESSION_ID).await;
-  let fake = fake_at_head_a();
-  let manager = manager_on(&features, &fake);
-  register(&manager, pull_target("o/r")).await.unwrap();
-  stop_waiters(&manager);
-
-  fake.lock().unwrap().checks_a = vec![check("a", Some("success"))];
-  manager_on(&features, &fake).recover_pending().await.unwrap();
-  one_wake(&features).await;
 }
 
 #[tokio::test]

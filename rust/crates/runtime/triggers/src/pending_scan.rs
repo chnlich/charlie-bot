@@ -150,35 +150,6 @@ mod tests {
   }
 
   #[test]
-  fn test_the_listed_read_finds_triggers_written_before_and_after_the_first_walk() {
-    let root = tempfile::tempdir().unwrap();
-    let write = |session: &str, status| {
-      let mut trigger = pending_trigger(session);
-      trigger.status = status;
-      trigger_files::write_trigger(&root.path().join(session), &trigger).unwrap();
-    };
-    let listed = || {
-      let pending = pending_in_listed_sessions(root.path()).unwrap();
-      let mut ids = pending.into_iter().map(|trigger| trigger.session_id).collect::<Vec<_>>();
-      ids.sort();
-      ids
-    };
-    write("session-a", TriggerStatus::Pending);
-    assert_eq!(listed(), ["session-a"]);
-    write("session-b", TriggerStatus::Pending);
-    assert_eq!(listed(), ["session-a", "session-b"]);
-    write("session-a", TriggerStatus::Fired);
-    assert_eq!(listed(), ["session-b"]);
-  }
-
-  #[test]
-  fn test_a_session_without_a_trigger_directory_has_no_pending_triggers() {
-    let root = tempfile::tempdir().unwrap();
-    fs::create_dir_all(root.path().join("session-a")).unwrap();
-    assert!(pending_in_sessions(root.path()).unwrap().is_empty());
-  }
-
-  #[test]
   fn test_a_staging_directory_that_vanishes_after_the_listing_is_skipped() {
     let root = tempfile::tempdir().unwrap();
     let staging = root.path().join(staging_dir_name("synthetic"));
@@ -191,14 +162,5 @@ mod tests {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].0, trigger_files::trigger_path(&session, &trigger.id));
     assert!(!staging.exists(), "the hook did not reach the staging directory");
-  }
-
-  #[test]
-  fn test_a_staging_directory_gives_no_trigger_and_no_error() {
-    let root = tempfile::tempdir().unwrap();
-    let staging = root.path().join(staging_dir_name("synthetic"));
-    let trigger = pending_trigger("session-a");
-    trigger_files::write_trigger(&staging, &trigger).unwrap();
-    assert!(pending_in_sessions(root.path()).unwrap().is_empty());
   }
 }

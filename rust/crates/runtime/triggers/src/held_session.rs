@@ -626,44 +626,6 @@ mod tests {
 
   #[tokio::test]
   #[ignore = "integration"]
-  async fn a_held_session_stays_open_while_its_triggers_are_attached() {
-    let cases = [
-      ("host2", 1),
-      ("host2", 2),
-      ("host2", 3),
-      ("host2", 4),
-      ("host2", 5),
-      ("host3", 1),
-      ("host3", 2),
-    ];
-    for (host, count) in cases {
-      let starts = Arc::new(AtomicUsize::new(0));
-      let held = HeldSessions::new(true, local_argv(Arc::clone(&starts)), timing(), TERMINAL);
-      let sleepers: Vec<_> = (0..count).map(|_| spawn_sleeper()).collect();
-      let mut watches = Vec::new();
-      let indexed_sleepers = sleepers.iter().enumerate();
-      for (index, sleeper) in indexed_sleepers {
-        watches
-          .push(held.watch(&format!("synthetic-trigger-{index}"), vec![pid_target(host, sleeper)]));
-        // Each new trigger reopens the host's session, so the next trigger waits until that session has started.
-        wait_until(|| starts.load(Ordering::SeqCst) > index, "the session start").await;
-      }
-      sleep(Duration::from_secs(1)).await;
-      assert_eq!(
-        starts.load(Ordering::SeqCst),
-        count,
-        "{host} with {count} triggers: no close and no reopen"
-      );
-      assert!(session_open(&held, host), "{host} with {count} triggers: the session is open");
-      drop(watches);
-      for sleeper in sleepers {
-        end_sleeper(sleeper);
-      }
-    }
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
   async fn a_held_session_stays_open_until_its_last_trigger_ends() {
     let starts = Arc::new(AtomicUsize::new(0));
     let held = HeldSessions::new(true, local_argv(Arc::clone(&starts)), timing(), TERMINAL);

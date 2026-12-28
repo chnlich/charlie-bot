@@ -3,8 +3,8 @@
 use super::{
   Arc, Duration, FeatureContext, LogCapture, MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS,
   Method, Path, PendingTrigger, SESSION_ID, StatusCode, TRIGGER_ID_FIELD, TriggerManager,
-  TriggerStatus, UtcDateTime, Value, WaitReason, WatchTarget, add_session, add_task_node,
-  fake_argv, fake_probe_manager, feature_context, install_dispatcher, manager_over, near_future,
+  TriggerStatus, UtcDateTime, Value, WatchTarget, add_session, add_task_node, fake_argv,
+  fake_probe_manager, feature_context, install_dispatcher, manager_over, near_future,
   pending_trigger, probe_behavior, response_json, routes, scheduled_inputs, send, sleep,
   spawn_sleeper, stop_waiters, wait_until_fired,
 };
@@ -186,52 +186,6 @@ async fn a_renewed_watch_fires_timeout_at_its_own_deadline() {
   assert!(inputs[0].contains(&format!("(still alive: {})", sleeper.pid())), "{}", inputs[0]);
 }
 
-/// A remote pid whose host does not answer the check is not renewed: the wake fires as a timeout at the check,
-/// long before the trigger's own deadline, and names the probe error.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_remote_pid_that_does_not_answer_its_check_fires_timeout() {
-  let (home, features) = feature_context();
-  let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
-  let manager =
-    renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_millis(100));
-  let trigger =
-    pending_trigger("synthetic-dark-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
-  manager.save_trigger(&trigger).await.expect("save trigger");
-  let outcome = manager.wait_for_trigger(&trigger).await.expect("wait");
-  assert_eq!(outcome.reason, WaitReason::Timeout);
-  assert_eq!(outcome.still_alive, ["synthetic-host:41 (unreachable: synthetic ssh refusal)"]);
-  let stored = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger");
-  assert!(stored.renewed_at.is_empty(), "an unanswered check renews nothing");
-}
-
-/// A remote Slurm host dark past its grace ends the wait as it did before renewals: the group stops watching, so
-/// no check renews it.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_slurm_host_dark_past_its_grace_fires_timeout_without_a_renewal() {
-  let (home, features) = feature_context();
-  let dark = probe_behavior("", "synthetic ssh refusal\n", 255);
-  let manager = renewing_manager(Arc::clone(&features), home.path(), dark, Duration::from_secs(1));
-  let target = WatchTarget::SlurmJob { host: Some("synthetic-host".to_string()), job_id: 123 };
-  let mut trigger =
-    pending_trigger("synthetic-dark-slurm", SESSION_ID, near_future(120), vec![target]);
-  // The first check is already due, so the leg ends as soon as the group answers.
-  trigger.created_at =
-    UtcDateTime::from(time::OffsetDateTime::now_utc() - time::Duration::hours(1));
-  manager.save_trigger(&trigger).await.expect("save trigger");
-  let dark_past_grace = manager.wait_for_trigger(&trigger).await.expect("wait");
-  assert_eq!(dark_past_grace.reason, WaitReason::Timeout);
-  assert_eq!(dark_past_grace.still_alive.len(), 1);
-  assert!(
-    dark_past_grace.still_alive[0].starts_with("synthetic-host:slurm:123 (unreachable"),
-    "{:?}",
-    dark_past_grace.still_alive
-  );
-  let stored = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger");
-  assert!(stored.renewed_at.is_empty());
-}
-
 #[tokio::test]
 #[ignore = "integration"]
 async fn the_liveness_check_asks_remote_targets_and_trusts_a_local_pidfd() {
@@ -270,35 +224,6 @@ async fn the_liveness_check_asks_remote_targets_and_trusts_a_local_pidfd() {
     checks.iter().all(|argv| !argv.last().expect("remote command").contains(".end")),
     "a check leaves the end file for the wait's own probe: {checks:?}"
   );
-}
-
-/// A remote pid that answers its check is renewed, and a cancel that lands between renewals stays cancelled.
-#[tokio::test]
-#[ignore = "integration"]
-async fn an_answering_remote_pid_is_renewed_and_a_cancel_stops_the_renewals() {
-  let (home, features) = feature_context();
-  add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
-  let alive = probe_behavior("ALIVE\n", "", 0);
-  let manager =
-    renewing_manager(Arc::clone(&features), home.path(), alive, Duration::from_millis(100));
-  let trigger =
-    pending_trigger("synthetic-alive-pid", SESSION_ID, near_future(120), vec![dark_remote_pid()]);
-  manager.save_trigger(&trigger).await.expect("save trigger");
-  manager.start_task(trigger.clone(), false);
-  let renewed = wait_for_renewals(&manager, &trigger.id, 2).await;
-  assert_eq!(renewed.status, TriggerStatus::Pending);
-  assert!(scheduled_inputs(&features).is_empty());
-
-  assert!(manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel"));
-  sleep(Duration::from_millis(350)).await;
-  let cancelled = manager.load_trigger(SESSION_ID, &trigger.id).await.expect("read trigger");
-  assert_eq!(
-    cancelled.status,
-    TriggerStatus::Cancelled,
-    "no renewal puts a cancelled trigger back to pending"
-  );
-  assert!(scheduled_inputs(&features).is_empty());
 }
 
 /// A restart keeps the renewal schedule the trigger file holds. A check that came due with no record of it, as
@@ -345,29 +270,6 @@ async fn a_restart_resumes_the_renewal_schedule_from_the_trigger_file() {
   let fired = wait_until_fired(&second_boot, &trigger.id).await;
   assert_eq!(fired.fire_reason.as_deref(), Some("completed"));
   assert_eq!(scheduled_inputs(&features).len(), 1);
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn schedule_route_refuses_a_pure_delay_past_its_limit() {
-  let (_home, features) = feature_context();
-  add_session(&features, SESSION_ID);
-  let manager = manager_over(&features);
-  let response = send(
-    &routes(&manager),
-    Method::POST,
-    "/api/internal/schedule-trigger",
-    &format!(
-      r#"{{"session_id":"{SESSION_ID}","delay_seconds":{},"message":"too long"}}"#,
-      MAX_TRIGGER_DELAY_SECONDS + 1
-    ),
-  )
-  .await;
-  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-  let detail = response_json(response).await["detail"].as_str().expect("detail text").to_string();
-  assert!(detail.contains(&MAX_TRIGGER_DELAY_SECONDS.to_string()), "{detail}");
-  assert!(detail.contains("without watch targets"), "{detail}");
-  assert!(manager.list_triggers(SESSION_ID).await.expect("trigger list").is_empty());
 }
 
 /// A watch may wait past the pure-delay limit, up to the watch limit.

@@ -42,6 +42,11 @@ pub fn runs_dir(session_dir: &Path) -> PathBuf {
   data_dir(session_dir).join(RUNS_DIR_NAME)
 }
 
+/// The directory of one run of the session.
+pub fn run_dir(session_dir: &Path, run_id: &str) -> PathBuf {
+  runs_dir(session_dir).join(run_id)
+}
+
 /// The session directory that holds `run_dir`, which has the shape `<session>/data/runs/<run>`. `None` when the
 /// path has another shape.
 pub fn session_dir_of_run(run_dir: &Path) -> Option<&Path> {

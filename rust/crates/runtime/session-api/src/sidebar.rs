@@ -621,7 +621,7 @@ fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> 
   let run_signatures: Vec<Value> = run_names
     .iter()
     .filter_map(|name| {
-      stat_signature(&runs_dir.join(name).join(RUN_METADATA_NAME))
+      stat_signature(&layout::run_dir(&session_dir, name).join(RUN_METADATA_NAME))
         .map(|signature| json!([name, signature[0], signature[1]]))
     })
     .collect();

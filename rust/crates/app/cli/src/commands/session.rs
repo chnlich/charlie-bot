@@ -641,7 +641,7 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
   }
   let runs_dir = layout::runs_dir(&session_dir);
   if let Some(run_id) = &args.run {
-    let run_dir = runs_dir.join(run_id);
+    let run_dir = layout::run_dir(&session_dir, run_id);
     if !run_dir.is_dir() {
       return Err(CliExit::usage(format!(
         "run {run_id} does not exist in session {}",

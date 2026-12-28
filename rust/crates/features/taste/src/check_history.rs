@@ -271,7 +271,7 @@ fn lineage_of(page: &Path) -> Option<(PathBuf, String)> {
 
 /// The run directory of a child's run, which holds the run's conclusion.
 pub fn child_run_dir(home: &Path, child: &str, run: &str) -> PathBuf {
-  layout::runs_dir(&sessions_dir_in(home).join(child)).join(run)
+  layout::run_dir(&sessions_dir_in(home).join(child), run)
 }
 
 #[cfg(test)]

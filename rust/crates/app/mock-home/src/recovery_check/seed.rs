@@ -273,7 +273,6 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
         (TASK_SPEC_HASH_FIELD): null
       }),
     )];
-    let runs_dir = layout::runs_dir(&session_dir);
     let (run_id, kind) = match case.profile {
       TaskProfile::Manager => {
         // A finished first turn confirms the user's input, so the open manager has no input waiting for a launch.
@@ -303,11 +302,11 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
           ended_at: Some(stamp(index, 3)),
         });
         session::write_json_with_newline(
-          &runs_dir.join(&first_run).join(RUN_METADATA_NAME),
+          &layout::run_dir(&session_dir, &first_run).join(RUN_METADATA_NAME),
           &record,
         )?;
         write_lines(
-          &runs_dir.join(&first_run).join(RAW_LOG_NAME),
+          &layout::run_dir(&session_dir, &first_run).join(RAW_LOG_NAME),
           &raw_log(&format!("{label}/turn-1"), true),
         )?;
         (uid(&format!("{label}/turn-2")), RunKind::ManagerTurn)
@@ -351,8 +350,14 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
       started_at: stamp(index, 5),
       ended_at: None,
     });
-    session::write_json_with_newline(&runs_dir.join(&run_id).join(RUN_METADATA_NAME), &record)?;
-    write_lines(&runs_dir.join(&run_id).join(RAW_LOG_NAME), &raw_log(label, case.finished))?;
+    session::write_json_with_newline(
+      &layout::run_dir(&session_dir, &run_id).join(RUN_METADATA_NAME),
+      &record,
+    )?;
+    write_lines(
+      &layout::run_dir(&session_dir, &run_id).join(RAW_LOG_NAME),
+      &raw_log(label, case.finished),
+    )?;
     write_lines(&layout::chat_events_path(&session_dir), &events)?;
     if case.state == RunState::Live {
       live.push_str(&format!("{session_id} {run_id} {label}\n"));
@@ -387,7 +392,7 @@ fn live_runs(text: &str) -> Result<Vec<LiveRun<'_>>> {
 }
 
 fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> PathBuf {
-  layout::runs_dir(&sessions.join(session_id)).join(run_id).join(RUN_METADATA_NAME)
+  layout::run_dir(&sessions.join(session_id), run_id).join(RUN_METADATA_NAME)
 }
 
 /// Writes the process `pid` into the live run's record in `sessions`: its pid, its start time from `/proc` and a fresh

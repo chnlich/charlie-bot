@@ -71,7 +71,7 @@ pub fn find_local_task_child(
   // Delegated tasks (`task_type.is_some()`) require that work Run's metadata on disk; without it
   // the child has not started a Run and readback returns `None` (`outcome_unknown`).
   let run_id = control_events::stable_run_id(&child_id, &format!("{resolved_request_id}:work"));
-  let run_metadata_path = layout::runs_dir(&session_dir).join(&run_id).join(RUN_METADATA_NAME);
+  let run_metadata_path = layout::run_dir(&session_dir, &run_id).join(RUN_METADATA_NAME);
   let run_id = run_metadata_path.is_file().then_some(run_id);
   if task_type.is_some() && run_id.is_none() {
     return None;
@@ -112,7 +112,7 @@ mod tests {
   fn write_work_run_metadata(home: &TempDir) -> String {
     let session_dir = home.path().join("sessions").join(child_id());
     let run_id = control_events::stable_run_id(&child_id(), &format!("{REQUEST_ID}:work"));
-    let run_dir = layout::runs_dir(&session_dir).join(&run_id);
+    let run_dir = layout::run_dir(&session_dir, &run_id);
     std::fs::create_dir_all(&run_dir).expect("the work run directory");
     std::fs::write(run_dir.join(RUN_METADATA_NAME), b"{}").expect("the work run metadata");
     run_id

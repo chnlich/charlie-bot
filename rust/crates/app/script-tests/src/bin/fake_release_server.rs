@@ -448,8 +448,7 @@ impl Server {
     if self.behavior.probe_error.is_empty() {
       return Ok(());
     }
-    let run_dir =
-      layout::runs_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION)).join("probe-run");
+    let run_dir = layout::run_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION), "probe-run");
     fs::create_dir_all(&run_dir)?;
     fs::write(
       run_dir.join(RUN_EVENTS_NAME),
@@ -797,7 +796,7 @@ impl Server {
     // The run's record names a backend and its worktree. Its ended_at is set, so the switch's scan does not take
     // the stand-in's run for a live one after the check.
     let cwd = task[OBSERVATION_WORKTREE_PATH].as_str().unwrap_or(repo).to_string();
-    let run_dir = layout::runs_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION)).join(TASK_RUN);
+    let run_dir = layout::run_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION), TASK_RUN);
     fs::create_dir_all(&run_dir)?;
     let metadata = json!({
       "id": TASK_RUN,

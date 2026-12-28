@@ -136,7 +136,7 @@ fn outcome(args: &[OsString]) -> Result<(), CliExit> {
 /// Whether the session holds a record for the run. The helpers that read a run's facts check it first, because a run
 /// with no record has no outcome, no failure and no end.
 fn run_recorded(session: &Path, run_id: &str) -> bool {
-  layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME).is_file()
+  layout::run_dir(session, run_id).join(RUN_METADATA_NAME).is_file()
 }
 
 /// The outcome text of the run: the last outcome that a `run_finished` fact names for it. Empty when no fact names the
@@ -153,7 +153,7 @@ struct RunFacts {
 
 /// The run's record and its facts, read from the session's archive files and then its live event log.
 fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
-  let metadata_path = layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME);
+  let metadata_path = layout::run_dir(session, run_id).join(RUN_METADATA_NAME);
   let metadata = read_run_metadata(&metadata_path)
     .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
   let manager_turn =
@@ -364,7 +364,7 @@ fn run_process_alive(metadata: &Value) -> bool {
 /// log, which the run-log compaction stores as `events.jsonl.zst` once the run is a day old, so the read resolves
 /// either file. A run with no such record was not rejected.
 fn quota_rejected(session: &Path, run_id: &str) -> Result<bool, CliExit> {
-  let events = layout::runs_dir(session).join(run_id).join(RUN_EVENTS_NAME);
+  let events = layout::run_dir(session, run_id).join(RUN_EVENTS_NAME);
   let bytes = match run_logs::read_bytes(&events) {
     Ok(Some(bytes)) => bytes,
     Ok(None) => return Ok(false),

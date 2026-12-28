@@ -157,7 +157,7 @@ test('isStaleVersion returns false for a plan with no versions', () => {
 
 test('render shows the stale notice when an older version is selected', async () => {
   const elements = {};
-  for (const id of ['tab-plans', 'plan-empty-state', 'plan-viewer', 'plan-selector',
+  for (const id of ['tab-plans', 'plan-empty-state', 'plan-empty-text', 'plan-viewer', 'plan-selector',
     'plan-version-selector', 'plan-stale-notice']) {
     const classes = new Set(id === 'plan-stale-notice' ? ['hidden'] : []);
     elements[id] = {
@@ -611,7 +611,7 @@ test('_commitRegistry warns and renders normally when the response carries a non
 
 function makePanelElements() {
   const elements = {};
-  for (const id of ['tab-plans', 'plan-toolbar', 'plan-empty-state', 'plan-selector', 'plan-version-selector',
+  for (const id of ['tab-plans', 'plan-toolbar', 'plan-empty-state', 'plan-empty-text', 'plan-selector', 'plan-version-selector',
     'plan-stale-notice']) {
     const classes = new Set();
     elements[id] = {

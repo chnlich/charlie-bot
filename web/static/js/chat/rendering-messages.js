@@ -5,7 +5,7 @@
   const {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, mentionNamesText, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, mentionNamesText, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration
@@ -507,12 +507,17 @@ function renderMessage(msg, sessionId) {
   // A message from a platform thread that summoned this session: the thread's own text, under its platform badge.
   const summonPlatform = summonPlatformOf(msg);
   if (summonPlatform) {
-    return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200">'
+    const open = openMessageWrapper('flex justify-start', msg);
+    const head = platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform);
+    if (summonPlatform === 'github') {
+      return open + '<div class="pr-card">' + Chat.prCardHtml(msg.content, head) + timeDiv() + '</div></div>';
+    }
+    return open + '<div class="max-w-[90%] overflow-hidden bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm text-slate-200">'
       + '<div class="flex items-center gap-2 mb-1 text-xs text-slate-400">'
-      + platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform)
+      + head
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">'
-      + (summonPlatform === 'github' ? githubTextHtml(msg.content) : escapeHtml(mentionNamesText(msg.content, summonPlatform)))
+      + escapeHtml(Chat.withoutClosedComments(mentionNamesText(msg.content, summonPlatform)))
       + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.

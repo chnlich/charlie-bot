@@ -452,8 +452,12 @@ async fn each_kind_of_news_stores_one_message_and_wakes_once_and_repeats_nothing
   let home = Home::new().await;
   home.manager("s1").await;
   let mut state = pull(1);
+  // The page folds and trims what it draws; the session reads the body as GitHub holds it.
+  let marked_body = "<!-- {\"id\": 1} -->\n**Bold.**\n<details><summary>More</summary>x</details>";
+  let mut bot_finding = finding("RC_1", "review-bot");
+  bot_finding["body"] = json!(marked_body);
   state["reviews"] = connection(vec![
-    review("R_bot", "review-bot", "COMMENTED", "bot summary", vec![finding("RC_1", "review-bot")]),
+    review("R_bot", "review-bot", "COMMENTED", "bot summary", vec![bot_finding]),
     review("R_person", "colleague", "CHANGES_REQUESTED", "please fix", vec![]),
     review("R_ok", "colleague", "APPROVED", "", vec![]),
     // A bot's summary with no finding, and our own review, enter nothing.
@@ -490,7 +494,6 @@ async fn each_kind_of_news_stores_one_message_and_wakes_once_and_repeats_nothing
   );
   let all = texts.join("\n");
   for expected in [
-    "on `src/a.rs:224`: the wrong field",
     "changes requested",
     "(approved)",
     "a question",
@@ -499,6 +502,13 @@ async fn each_kind_of_news_stores_one_message_and_wakes_once_and_repeats_nothing
   ] {
     assert!(all.contains(expected), "{expected}: {all}");
   }
+  let found = texts.iter().find(|text| text.contains("src/a.rs")).unwrap();
+  assert!(
+    found.ends_with(&format!(
+      "**Review finding** on `src/a.rs:224`: {marked_body}\nhttps://github.com/x/RC_1"
+    )),
+    "{found}"
+  );
   let checks = texts.iter().find(|text| text.contains("Check failed")).unwrap();
   assert!(checks.contains("unit tests") && checks.contains("lint"), "{checks}");
   assert!(

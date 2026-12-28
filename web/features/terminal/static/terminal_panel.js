@@ -122,6 +122,8 @@
     terminalOpen = false;
     const container = getContainer();
     if (container) container.classList.add('hidden');
+    // A hidden tab stops retrying, so its label would report an outage that may have ended.
+    setOffline(false);
   }
 
   registerTab({

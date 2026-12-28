@@ -16,7 +16,7 @@ const {runIconModule} = require('./lib/static_sources');
 
 // ---------------------------------------------------------------------------
 // "New since your last visit" — chat/new-since.js's spec and the turn engine's
-// placement of its divider and nothing-new mark, on the same fake DOM as the
+// placement of its divider and nothing-new line, on the same fake DOM as the
 // For-you and Everything suites. Rows are read back by their data hooks, so a
 // case asserts structure and the label's count, not styling.
 // ---------------------------------------------------------------------------
@@ -158,12 +158,12 @@ test('the divider label is the server count, with no floor mark', () => {
   assert.equal(node.querySelector('.new-since-label').textContent, '3 new since your last visit');
 });
 
-test('spec answers the nothing-new sign when the server counted none', () => {
+test('spec answers the nothing-new line when the server counted none', () => {
   const {context} = nsRig([]);
   const {spec} = context.Chat.NewSince;
   const items = [eMsg('user', 'u', 'mine', {event_index: 9})];
-  assert.equal(spec(items, {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: false}).kind, 'icon');
-  assert.equal(spec(items, {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: true}).kind, 'icon',
+  assert.equal(spec(items, {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: false}).kind, 'line');
+  assert.equal(spec(items, {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: true}).kind, 'line',
       'the count is the proof: the window need not reach the stored position');
 });
 
@@ -189,13 +189,16 @@ test('spec throws when the loaded rows contradict the server count', () => {
       /none is loaded/);
 });
 
-test('rows that arrive after the open leave the marker as the open drew it', () => {
+test('a live reply or send clears the nothing-new line and preserves the divider', () => {
   const {context} = nsRig([]);
   const {spec} = context.Chat.NewSince;
   const items = [eMsg('user', 'u', 'mine', {event_index: 9}), eMsg('web_reply', 'w', 'live', {event_index: 10})];
-  // The open left index 10 next, so the reply arrived after it: the server counted none, and the icon stays.
+  // The open left index 10 next, so the reply arrived after it: the server counted none, and the line leaves.
   const arrived = spec(items, {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: false, openEnd: 10});
-  assert.equal(arrived.kind, 'icon');
+  assert.equal(arrived.kind, 'none');
+  // A re-render paints a longer history. A send since the open's first paint still ends the line.
+  const rerendered = spec([items[0]], {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: false, openEnd: 10, visitFrom: 9});
+  assert.equal(rerendered.kind, 'none');
   // An open that counted one new row keeps its divider and count when a later reply arrives below it.
   const openRow = eMsg('web_reply', 'o', 'open reply', {event_index: 7});
   const withArrival = [openRow, ...items];
@@ -237,14 +240,14 @@ test('a count mismatch draws no marker, reports it once, and the open still rend
 // nothing new, N seeks older pages until N rows are loaded, and the divider's
 // count is the server's, never the window's.
 
-test('spec count 0 draws the nothing-new sign even with older pages pending', () => {
+test('spec count 0 draws the nothing-new line even with older pages pending', () => {
   const {context} = nsRig([]);
   const {spec} = context.Chat.NewSince;
   const items = [eMsg('user', 'u', 'mine', {event_index: 9})];
   const state = {lastSeenSeq: 5, seenCount: 0, hasMoreOlder: true};
-  assert.equal(spec(items, state).kind, 'icon',
+  assert.equal(spec(items, state).kind, 'line',
       'the server counted the whole history: an empty window is proof, not a gap');
-  assert.equal(spec([], state).kind, 'icon');
+  assert.equal(spec([], state).kind, 'line');
 });
 
 test('spec count N asks for older pages while the window cannot cover it', () => {
@@ -287,18 +290,18 @@ test('For you draws the divider above the first new row with its count', () => {
   assert.ok(firstNew, 'the first new reply renders');
   // The divider sits directly before the first new row in the flat list.
   assert.equal(firstNew.previousElementSibling, divider);
-  assert.equal(markerOf(rig.root, 'mark'), null, 'no nothing-new mark beside a divider');
+  assert.equal(markerOf(rig.root, 'line'), null, 'no nothing-new line beside a divider');
 });
 
-test('For you shows the nothing-new mark at the list end when nothing is new', () => {
+test('For you shows the nothing-new line at the list end when nothing is new', () => {
   const rig = nsRig(seenTurn(), {view: 'foryou', newSinceSeq: SEEN, newSinceCount: 0});
   assert.equal(markerOf(rig.root, 'divider'), null);
-  const mark = markerOf(rig.root, 'mark');
-  assert.ok(mark, 'the nothing-new mark is in the list');
-  assert.equal(mark.title, 'Nothing new since your last visit');
+  const line = markerOf(rig.root, 'line');
+  assert.ok(line, 'the nothing-new line is in the list');
+  assert.equal(line.textContent, 'No new replies since your last visit');
   // It ends the list: only the stream holder follows it.
-  const after = mark.nextElementSibling;
-  assert.ok(after && after.classList.contains('hidden'), 'the mark is the last visible row');
+  const after = line.nextElementSibling;
+  assert.ok(after && after.classList.contains('hidden'), 'the line is the last visible row');
 });
 
 test('For you draws neither marker without a stored position', () => {
@@ -316,16 +319,57 @@ test('For you counts a head row the bootstrap carried as new', () => {
   assert.equal(dividerLabel(rig.root), '4 new since your last visit');
 });
 
-test('a live reply during the visit leaves the nothing-new mark where the open drew it', () => {
-  // The open saw nothing new and left index 4 next, so the reply at 10 arrived after it.
-  const rig = nsRig(seenTurn(), {
-    view: 'foryou', newSinceSeq: SEEN, newSinceCount: 0, newSinceOpenEnd: 4,
+// What ends the line during a visit: this page's optimistic bubble (no index yet), a send or a counted reply the
+// server committed after the open. Rows the dot never counts leave it.
+for (const view of ['foryou', 'everything']) {
+  const open = () => nsRig(seenTurn(), {view, newSinceSeq: SEEN, newSinceCount: 0, newSinceOpenEnd: 4});
+  const arrive = (rig, msg) => {
+    rig.context.appendMessageObject(msg, 'sess-ns', false);
+    settle(rig.timers);
+  };
+
+  for (const [name, msg] of [
+    ['a send, before the server answers', eMsg('user', 'r1', 'status now?', {delivery_status: 'Sending…'})],
+    ['a committed send', eMsg('user', 'u-live', 'status now?', {event_index: 4})],
+    ['a live reply', eMsg('web_reply', 'w-live', 'live reply', {event_index: 10})],
+    ['a live error row', eMsg('system', 'e-live', 'Error: it broke', {event_index: 10})],
+  ]) {
+    test(`${view}: ${name} removes the nothing-new line for the rest of the open`, () => {
+      const rig = open();
+      assert.ok(markerOf(rig.root, 'line'), 'the line shows at the open');
+      arrive(rig, msg);
+      assert.equal(markerNodes(rig.root).length, 0, 'neither line nor divider remains');
+      for (const other of [view === 'foryou' ? 'everything' : 'foryou', view]) {
+        rig.engine.setView(other);
+        settle(rig.timers);
+        assert.equal(markerNodes(rig.root).length, 0, `it does not return in ${other}`);
+      }
+    });
+  }
+
+  test(`${view}: a row the dot never counts leaves the nothing-new line`, () => {
+    const rig = open();
+    arrive(rig, eMsg('thread_reply', 't-live', 'a thread reply', {event_index: 10}));
+    assert.ok(markerOf(rig.root, 'line'));
   });
-  assert.ok(markerOf(rig.root, 'mark'), 'the mark shows before the reply lands');
-  rig.context.appendMessageObject(eMsg('web_reply', 'w-live', 'live reply', {event_index: 10}), 'sess-ns', false);
-  settle(rig.timers);
-  assert.ok(markerOf(rig.root, 'mark'), 'the mark stays when new content arrives');
-  assert.equal(dividerLabel(rig.root), null, 'no divider appears for a reply that arrived during the visit');
+
+  test(`${view}: an older page leaves the nothing-new line`, () => {
+    const rig = nsRig(seenTurn(),
+        {view, newSinceSeq: SEEN, newSinceCount: 0, newSinceOpenEnd: 4, hasMoreOlder: true});
+    rig.engine.prependMessages([eMsg('user', 'u-older', 'older', {event_index: 0})]);
+    settle(rig.timers);
+    assert.ok(markerOf(rig.root, 'line'));
+  });
+}
+
+test('a re-render of the same open keeps the first paint\'s end index; a new open takes its own', () => {
+  const {context} = nsRig([]);
+  const {noteOpen, stateFor} = context.Chat.NewSince;
+  noteOpen('sess-r', SEEN, 0, false, 4, true);
+  noteOpen('sess-r', SEEN, 0, false, 9, false);
+  assert.equal(stateFor('sess-r').visitFrom, 4);
+  noteOpen('sess-r', SEEN, 0, false, 9, true);
+  assert.equal(stateFor('sess-r').visitFrom, 9);
 });
 
 test('an older page moves the divider above the first new row, with the server count', () => {
@@ -530,10 +574,10 @@ test('Everything seeks older pages the same way', () => {
   assert.ok(markerOf(rig.root, 'divider'));
 });
 
-test('a server count of 0 shows the nothing-new mark even with older pages pending', () => {
+test('a server count of 0 shows the nothing-new line even with older pages pending', () => {
   const rig = nsRig([eMsg('user', 'u', 'mine', {event_index: 9})],
       {view: 'foryou', newSinceSeq: 5, newSinceCount: 0, hasMoreOlder: true});
-  assert.ok(markerOf(rig.root, 'mark'), 'the count is the proof the window lacked');
+  assert.ok(markerOf(rig.root, 'line'), 'the count is the proof the window lacked');
   assert.equal(markerOf(rig.root, 'divider'), null);
 });
 
@@ -565,7 +609,7 @@ test('noteOpen feeds the mount, and the read reports the newest event index', ()
 // A worker's For you shows its summary card and Chao's messages only; the
 // counted rows (its run errors) live in Everything, and the view cannot page
 // older history. The marker still reads the server's count over the whole
-// loaded transcript: count 0 draws the nothing-new mark, count N draws the
+// loaded transcript: count 0 draws the nothing-new line, count N draws the
 // divider at the top of the list — never a seek the view could not resolve.
 
 function workerNsRig(
@@ -612,7 +656,7 @@ test('worker For you draws the server count\'s divider at the top of the list', 
   assert.equal(rig.root.firstElementChild, divider,
       'no shown row can anchor it, so the count holds the top of the list');
   assert.equal(rig.seeks.length, 0, 'the view cannot page, so no seek arms');
-  assert.equal(markerOf(rig.root, 'mark'), null);
+  assert.equal(markerOf(rig.root, 'line'), null);
 });
 
 test('worker For you shows the count at once while counted rows sit below the window', () => {
@@ -650,12 +694,25 @@ test('worker Everything asks for the whole transcript the position cannot gap', 
       'the ask is the whole transcript, not a cursor-minus-position gap');
 });
 
-test('worker For you draws the nothing-new mark when the server counted none', () => {
+test('worker For you draws the nothing-new line when the server counted none', () => {
   const rig = workerNsRig(
       [eMsg('user', 'u1', 'the task', {event_index: 4}), workerError('e1', 5)],
       {newSinceSeq: 5, newSinceCount: 0, newSinceOpenEnd: 6, hasMoreOlder: true});
   assert.equal(markerOf(rig.root, 'divider'), null);
-  assert.ok(markerOf(rig.root, 'mark'), 'count 0 is the proof the window lacked');
+  assert.ok(markerOf(rig.root, 'line'), 'count 0 is the proof the window lacked');
+});
+
+test('a worker send removes the nothing-new line in both views', () => {
+  for (const view of ['foryou', 'everything']) {
+    const rig = workerNsRig(
+        [eMsg('user', 'u1', 'the task', {event_index: 4})],
+        {view, newSinceSeq: 5, newSinceCount: 0, newSinceOpenEnd: 6});
+    assert.ok(markerOf(rig.root, 'line'));
+    rig.context.appendMessageObject(
+        eMsg('user', 'r1', 'status now?', {delivery_status: 'Sending…'}), 'sess-worker', true);
+    settle(rig.timers);
+    assert.equal(markerNodes(rig.root).length, 0);
+  }
 });
 
 test('worker For you draws neither marker without a stored position', () => {

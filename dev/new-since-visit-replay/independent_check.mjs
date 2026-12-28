@@ -14,7 +14,7 @@
 //     previous line's — the replay bin's FileScan rule) is not past the open, exactly the cut the bin writes;
 //   * the scratch index of a kept line counts the kept lines before it, so an open's count is the unread
 //     kept lines whose scratch index is past the stored `last_seen_seq`;
-//   * the expected kind is 'none' without a stored position, 'icon' when the count is 0, and 'divider'
+//   * the expected kind is 'none' without a stored position, 'line' when the count is 0, and 'divider'
 //     (count = the recomputed count) otherwise, anchored on the first loaded new row in display order.
 //
 // A worker session's index space is its transcript's event positions, not physical chat lines: the bin's
@@ -227,7 +227,7 @@ function expectedAnchor(rec, view, stored, pagesUsed) {
 // The independent answer for one open and view, from the raw events and the recomputed count.
 function expectedAnswer(stored, count, rec, view, pagesUsed) {
   if (stored === null || stored === undefined) return {kind: 'none', count: null, anchor: null};
-  if (count === 0) return {kind: 'icon', count: 0, anchor: null};
+  if (count === 0) return {kind: 'line', count: 0, anchor: null};
   return {kind: 'divider', count, anchor: expectedAnchor(rec, view, stored, pagesUsed)};
 }
 

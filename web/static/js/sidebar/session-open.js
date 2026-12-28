@@ -514,6 +514,7 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
       data.new_since_seen_count ?? null,
       viewState.sessionHasMore,
       data.event_count,
+      opened,
     );
   }
   // The mount scrolls to the marker and the next frame paints that place, so the pagination sentinel, which sits above

@@ -59,7 +59,7 @@ record.
 
 `dom-check.mjs` is the live counterpart: against a running server on a synthetic
 home it opens one session in headless Chrome and reports the marker rows the
-engine drew (`[data-new-since]` divider/mark, label text, divider position), with
+engine drew (`[data-new-since]` divider/line, label text, divider position), with
 an optional PNG capture that waits for the marker.
 
 ## Approximations

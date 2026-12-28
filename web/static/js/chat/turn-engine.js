@@ -201,11 +201,12 @@
       this.newSinceSeq = null;
       this.newSinceCount = null;
       this.newSinceOpenEnd = null;
+      this.newSinceVisitFrom = null;
       this.hasMoreOlder = false;
       // The marker's two cached nodes. syncForYouChildren and the Everything
       // projection re-place them on every pass; a spec of 'none' removes them.
       this.newSinceDivider = null;
-      this.newSinceMark = null;
+      this.newSinceLine = null;
       this.newSinceSpecKey = null;
       // The open's scroll-to-divider stays armed until the reader's own scroll
       // takes over: each projection re-applies it so the marker rests at the

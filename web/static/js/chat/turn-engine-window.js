@@ -512,6 +512,7 @@
       this.newSinceSeq = newSince ? newSince.lastSeenSeq : (options.newSinceSeq ?? null);
       this.newSinceCount = newSince ? (newSince.seenCount ?? null) : (options.newSinceCount ?? null);
       this.newSinceOpenEnd = newSince ? (newSince.openEnd ?? null) : (options.newSinceOpenEnd ?? null);
+      this.newSinceVisitFrom = newSince ? newSince.visitFrom : null;
       this.hasMoreOlder = newSince ? newSince.hasMoreOlder === true : options.hasMoreOlder === true;
       this.attach(options);
       this.buildWindowNow = false;
@@ -685,7 +686,7 @@
       this.everythingPlace = null;
       this.forYouPlace = null;
       this.newSinceDivider = null;
-      this.newSinceMark = null;
+      this.newSinceLine = null;
       this.newSinceSpecKey = null;
       this.newSinceScrollArmed = false;
       this.measuredFolded.clear();

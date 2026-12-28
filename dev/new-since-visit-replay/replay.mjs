@@ -144,7 +144,7 @@ function specs(record, lastSeenSeq, pages) {
   };
 }
 
-const KIND_ORDER = ['none', 'icon', 'divider', 'seek', 'error'];
+const KIND_ORDER = ['none', 'line', 'divider', 'seek', 'error'];
 const stats = {
   opens: 0,
   firstOpens: 0,
@@ -160,7 +160,7 @@ const stats = {
   pagesLanded: [],
 };
 const perSession = new Map();
-const examples = {divider: [], icon: [], error: []};
+const examples = {divider: [], line: [], error: []};
 
 const lastSeen = new Map(); // sid -> last_seen_seq the next open would read
 const results = [];
@@ -207,8 +207,8 @@ for (const line of lines) {
         examples.divider.push({sid, open: record.open, view, count: spec.count,
           lastSeenSeq: seen, hasMore: answers.hasMore, pagesUsed: pagesUsed[view]});
       }
-    } else if (kind === 'icon' && examples.icon.length < 200) {
-      examples.icon.push({sid, open: record.open, view, lastSeenSeq: seen});
+    } else if (kind === 'line' && examples.line.length < 200) {
+      examples.line.push({sid, open: record.open, view, lastSeenSeq: seen});
     } else if (kind === 'error' && examples.error.length < 200) {
       examples.error.push({sid, open: record.open, view, error: spec.error, lastSeenSeq: seen});
     }
@@ -282,14 +282,14 @@ w('Approximations: an open sees events timestamped at or before it (boundary ske
 w();
 w('## Coverage');
 w();
-w('| view | none | icon | divider | seek | error |');
+w('| view | none | line | divider | seek | error |');
 w('|---|---|---|---|---|---|');
 const evaluable = stats.opens - stats.firstOpens;
 w(`Evaluated opens: ${evaluable} (every open after a session's first).`);
 w();
 for (const view of ['foryou', 'everything']) {
   const b = stats.byView[view];
-  w(`| ${VIEW_NAME[view]} | ${b.none} (${pct(b.none, evaluable)}) | ${b.icon} (${pct(b.icon, evaluable)}) | ` +
+  w(`| ${VIEW_NAME[view]} | ${b.none} (${pct(b.none, evaluable)}) | ${b.line} (${pct(b.line, evaluable)}) | ` +
     `${b.divider} (${pct(b.divider, evaluable)}) | ${b.seek} (${pct(b.seek, evaluable)}) | ` +
     `${b.error} (${pct(b.error, evaluable)}) |`);
 }
@@ -321,13 +321,13 @@ for (const row of [...examples.divider].sort((a, b) => b.count - a.count).slice(
     `${row.hasMore ? 'yes' : 'no'} | ${row.pagesUsed ?? 0} |`);
 }
 w();
-const icons = examples.icon.slice(0, 8);
-if (icons.length) {
-  w('Nothing-new icons:');
+const lines = examples.line.slice(0, 8);
+if (lines.length) {
+  w('Nothing-new lines:');
   w();
   w('| open | view | last_seen |');
   w('|---|---|---|');
-  for (const row of icons) {
+  for (const row of lines) {
     w(`| ${row.sid.slice(0, 8)} ${row.open} | ${row.view} | ${fmt(row.lastSeenSeq)} |`);
   }
   w();
@@ -346,6 +346,6 @@ writeFileSync(path.join(outDir, 'replay_report.md'), out.join('\n') + '\n');
 console.log(`opens: ${stats.opens} across ${stats.sessions.size} sessions (${stats.firstOpens} first)`);
 for (const view of ['foryou', 'everything']) {
   const b = stats.byView[view];
-  console.log(`${view}: none=${b.none} icon=${b.icon} divider=${b.divider} seek=${b.seek} error=${b.error}`);
+  console.log(`${view}: none=${b.none} line=${b.line} divider=${b.divider} seek=${b.seek} error=${b.error}`);
 }
 console.log(`wrote ${path.join(outDir, 'replay_results.jsonl')} and replay_report.md`);

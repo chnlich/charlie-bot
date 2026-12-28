@@ -127,7 +127,7 @@
         if (!roundEnd) continue;
         this.attachRoundButtons(entry, roundEnd);
       }
-      if (newSince && newSince.kind === 'icon') children.push(this.newSinceMarkNode());
+      if (newSince && newSince.kind === 'line') children.push(this.newSinceLineNode());
       children.push(this.forYouHolderNode());
       setChildren(this.container, children);
       if (shown.length && !this.forYouFirstRowReported) {
@@ -177,6 +177,7 @@
         seenCount: this.newSinceCount,
         hasMoreOlder: this.hasMoreOlder,
         openEnd: this.newSinceOpenEnd,
+        visitFrom: this.newSinceVisitFrom,
       }, this.sessionId);
     },
     // The item the divider sits above: a covered divider's anchor, or — while
@@ -231,9 +232,9 @@
       }
       return this.newSinceDivider;
     },
-    newSinceMarkNode() {
-      if (!this.newSinceMark) this.newSinceMark = registered.newSince.buildMarkNode();
-      return this.newSinceMark;
+    newSinceLineNode() {
+      if (!this.newSinceLine) this.newSinceLine = registered.newSince.buildLineNode();
+      return this.newSinceLine;
     },
     // Everything's marker pass, run at the end of every Everything projection.
     // The anchor entry's segment decides the place: inside an open turn or a
@@ -246,15 +247,15 @@
       this.syncNewSinceSeek(ns);
       if (!ns || ns.kind === 'none') {
         if (this.newSinceDivider) this.newSinceDivider.remove();
-        if (this.newSinceMark) this.newSinceMark.remove();
+        if (this.newSinceLine) this.newSinceLine.remove();
         return;
       }
-      if (ns.kind === 'icon') {
+      if (ns.kind === 'line') {
         if (this.newSinceDivider) this.newSinceDivider.remove();
-        this.placeNewSinceMark();
+        this.placeNewSinceLine();
         return;
       }
-      if (this.newSinceMark) this.newSinceMark.remove();
+      if (this.newSinceLine) this.newSinceLine.remove();
       this.placeNewSinceDivider(ns);
     },
     placeNewSinceDivider(ns) {
@@ -326,11 +327,11 @@
       }
       return node;
     },
-    // The nothing-new sign ends the list. It shows only while the window
+    // The nothing-new line ends the list. It shows only while the window
     // reaches the last segment: deeper in history the list's end is not on the
-    // page, and a mark parked at the window's edge would lie about where it sits.
-    placeNewSinceMark() {
-      const node = this.newSinceMarkNode();
+    // page, and a line parked at the window's edge would lie about where it sits.
+    placeNewSinceLine() {
+      const node = this.newSinceLineNode();
       const lastSeg = this.segments[this.segments.length - 1];
       const atEnd = this.window && lastSeg && this.window.end === this.segments.length - 1
         && this.domBySeg.get(lastSeg);

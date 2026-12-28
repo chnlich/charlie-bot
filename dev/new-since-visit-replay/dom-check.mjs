@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // DOM-level check of the new-since marker against a running server: opens a session the way the page does and
-// reports the marker rows the engine drew ([data-new-since] divider/mark), the divider label text, and where the
+// reports the marker rows the engine drew ([data-new-since] divider/line), the divider label text, and where the
 // divider sits relative to the viewport. screenshots.mjs uses the same open path for captures.
 //
 //   CHARLIEBOT_TEST_CHROME_BIN=<chrome> CHARLIEBOT_ACCESS_KEY=<key> \
 //     node dom-check.mjs <base url> <session id> [width height] [out.png]
 //
-// Prints one JSON object: {divider: bool, label, mark: bool, dividerTop, viewportHeight, scrollY}. With out.png the
+// Prints one JSON object: {divider: bool, label, line: bool, lineText, dividerTop, viewportHeight, scrollY}. With out.png the
 // capture waits for the marker (or the message list, when the session has no position) and writes a screenshot.
 
 import fs from 'node:fs';
@@ -40,14 +40,14 @@ const chrome = await launchChrome(profileDir, `${width},${height}`);
 
 const PROBE = `(() => {
   const divider = document.querySelector('[data-new-since="divider"]');
-  const mark = document.querySelector('[data-new-since="mark"]');
+  const line = document.querySelector('[data-new-since="line"]');
   const label = divider ? divider.querySelector('.new-since-label') : null;
   const rect = divider ? divider.getBoundingClientRect() : null;
   return {
     divider: Boolean(divider),
     label: label ? label.textContent : null,
-    mark: Boolean(mark),
-    markTitle: mark ? mark.getAttribute('title') : null,
+    line: Boolean(line),
+    lineText: line ? line.textContent : null,
     dividerTop: rect ? Math.round(rect.top) : null,
     viewportHeight: window.innerHeight,
     scrollY: Math.round(window.scrollY),
@@ -97,7 +97,7 @@ try {
       quietSince = null;
       continue;
     }
-    if (value.divider || value.mark) break;
+    if (value.divider || value.line) break;
     quietSince ??= Date.now();
     if (Date.now() - quietSince > 4000) break;
   }

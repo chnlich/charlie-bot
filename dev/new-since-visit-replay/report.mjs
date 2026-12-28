@@ -119,17 +119,17 @@ function main() {
   w('');
   w('## Totals per view (opens with a stored position)');
   w('');
-  w('Each open gives one answer per view. "Nothing new" is the icon, drawn on the server\'s count 0 ' +
+  w('Each open gives one answer per view. "Nothing new" is the line, drawn on the server\'s count 0 ' +
     'even while older pages remain unloaded. "Divider" carries the server\'s exact count — the "+" ' +
     'floor is gone: the count names the whole history, not the loaded window. "Seek" is the ' +
     'transient state where the loaded rows cannot yet cover the count and the engine is landing ' +
     'older pages; the table counts answers still seeking when the record\'s pages ran out.');
   w('');
-  w('| view | opens | none | icon | divider | seek (pages exhausted) |');
+  w('| view | opens | none | line | divider | seek (pages exhausted) |');
   w('|---|---:|---:|---:|---:|---:|');
   for (const [view, label] of [['foryou', 'For you'], ['everything', 'Everything']]) {
     const v = views[view];
-    w(`| ${label} | ${v.rows.length} | ${v.kinds.none || 0} | ${v.kinds.icon || 0} | ` +
+    w(`| ${label} | ${v.rows.length} | ${v.kinds.none || 0} | ${v.kinds.line || 0} | ` +
       `${v.kinds.divider || 0} | ${v.kinds.seek || 0} |`);
   }
   w('');

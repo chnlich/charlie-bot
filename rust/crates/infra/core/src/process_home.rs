@@ -83,7 +83,7 @@ impl HomeOwner {
 /// A complete environment is taken as final. A read taken just after the spawn can show the parent's environment,
 /// which is complete, so that process is named by its parent's environment.
 pub fn home_owner(pid: u32, home: &Path, window: &ExecWindow) -> io::Result<HomeOwner> {
-  home_owner_reading(pid, home, window, read_proc_environ)
+  home_owner_reading(pid, home, window, proc_identity::read_environ)
 }
 
 /// [`home_owner`] with each read of the environment made by `read_environ`, so a test decides where a read falls.
@@ -119,11 +119,6 @@ fn home_owner_reading(
     let Some(named) = named_home(&environ) else { return Ok(HomeOwner::Unnamed) };
     return owner_of_named_home(named, home);
   }
-}
-
-/// The environment of `pid` as the kernel shows it now.
-fn read_proc_environ(pid: u32) -> io::Result<Vec<u8>> {
-  fs::read(format!("/proc/{pid}/environ"))
 }
 
 /// Whether a read of `/proc/<pid>/environ` is a whole environment. The kernel ends each `NAME=value` entry with a NUL
@@ -424,7 +419,7 @@ mod tests {
         exec_window = false;
         return Ok(Vec::new());
       }
-      read_proc_environ(target)
+      proc_identity::read_environ(target)
     })?;
     assert_eq!(owner, HomeOwner::Own);
     assert!(may_signal(pid, home.path(), "test")?);

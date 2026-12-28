@@ -724,6 +724,7 @@
         showScrollToBottom();
       }
       this.scheduleIdle();
+      Chat.refreshThinkingText();
       return closed;
     },
     // Derives every segment from the entries, as a page load does. The DOM of each segment the derivation replaced

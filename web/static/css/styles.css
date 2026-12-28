@@ -831,3 +831,7 @@ body { overscroll-behavior: none; }
 /* The pending-triggers slot's desktop reservation on a first screen that carries a trigger. The chat page's compact
    mobile rule owns the reservation through 964 px. */
 #pending-triggers-tray.tray-reserved { min-height: 50px; }
+
+/* The running turn's newest text under the Thinking row: two lines at most, cut with an ellipsis. */
+#thinking-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#thinking-text:empty { display: none; }

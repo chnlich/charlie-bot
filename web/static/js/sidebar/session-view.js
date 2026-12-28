@@ -382,6 +382,7 @@ function startThinking(opts) {
   thinkingStart = thinkingStart || Date.now();
   document.getElementById('thinking').classList.remove('hidden');
   updateThinkingTime();
+  Chat.refreshThinkingText();
   startPageTimer('thinking-tick', updateThinkingTime, 1000);
   globalThis.ensureActiveSessionViewPolling();
 }

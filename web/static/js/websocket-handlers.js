@@ -18,6 +18,7 @@ function _commitMessage(msg) {
           {role: msg.role, id: msg.request_id, content: msg.content},
           msg);
     }
+    Chat.refreshThinkingText?.();
     return;
   }
   // Another page's send, live or replayed: the server holds it.
@@ -186,6 +187,7 @@ registerWsMessageHandler('stream', (ev) => {
   if (applied.changed && (draft.content || draft.thinking)) {
     showStreaming({content: draft.content, thinking: draft.thinking, tools: draft.tools});
   }
+  Chat.refreshThinkingText?.();
 }, {advancesCursor: true});
 // The server sends no separator message for a round: master_done carries the separator's id, timestamp and index, so
 // the page draws the round's separator first, then stops the thinking.

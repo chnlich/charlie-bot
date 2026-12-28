@@ -417,10 +417,14 @@
     }
 
     // The echo of a message this page sent rekeys its optimistic entry from the request id to the committed id, as a
-    // page load draws the message. A message_move frame names the committed id, so the entry takes it.
+    // page load draws the message. A message_move frame names the committed id, so the entry takes it, and the log
+    // index, which orders the message against the running turn's text (chat/thinking-text.js).
     rekeyMessage(previous, current) {
       const entry = this.entries.find((candidate) => candidate.msg.id === previous.id);
-      if (entry) entry.msg.id = current.id;
+      if (entry) {
+        entry.msg.id = current.id;
+        entry.msg.event_index = current.event_index;
+      }
       const previousKey = this.messageKey(previous);
       const currentKey = this.messageKey(current);
       if (previousKey === null || currentKey === null || !this.messageRecords.delete(previousKey)) return;

@@ -417,23 +417,30 @@ function renderPendingPlanApprovalIndicator(session) {
 }
 
 // The waiting marks: a solid square for the row's own Waiting on you fact and
-// a hollow square for the subtree mark. Each mark's look is its class string
+// a hollow square for the subtree mark. A row shows at most one of them: the
+// solid one wins, and its text also names the wait below. Each mark's look is its class string
 // below and its exclamation-mark icon, so a later change of look edits these
 // strings only.
 // Both marks start hidden. paintSessionIndicator shows them from the facts.
 const WAITING_MARK_TITLE = 'Waiting on you';
 const WAITING_SUBTREE_MARK_TITLE = 'Waiting on you in a session below';
+const WAITING_BOTH_MARK_TITLE = 'Waiting on you, here and in a session below';
 const WAITING_MARK_CLASS = 'inline-flex items-center justify-center flex-shrink-0 w-[18px] h-[18px] rounded-[5px] '
   + 'border border-orange-700 bg-orange-700 text-white text-xs font-extrabold leading-none select-none';
 const WAITING_SUBTREE_MARK_CLASS = 'inline-flex items-center justify-center flex-shrink-0 w-[18px] h-[18px] '
   + 'rounded-[5px] border-2 border-orange-400 bg-transparent text-orange-500 text-xs font-extrabold leading-none '
   + 'select-none';
 
+// A mark's hover text and accessible name. A span takes an accessible name only with a role.
+function waitingMarkText(text) {
+  return `role="img" title="${text}" aria-label="${text}"`;
+}
+
 function renderWaitingMarks(session) {
   const hidden = sessionWaiting[session.id] ? '' : ' hidden';
-  const own = `<span id="waiting-marker-${session.id}" title="${WAITING_MARK_TITLE}"`
+  const own = `<span id="waiting-marker-${session.id}" ${waitingMarkText(WAITING_MARK_TITLE)}`
     + ` class="${WAITING_MARK_CLASS}${hidden}">${cbIcon('waiting-on-you', 12)}</span>`;
-  const subtree = `<span id="waiting-subtree-marker-${session.id}" title="${WAITING_SUBTREE_MARK_TITLE}"`
+  const subtree = `<span id="waiting-subtree-marker-${session.id}" ${waitingMarkText(WAITING_SUBTREE_MARK_TITLE)}`
     + ` class="${WAITING_SUBTREE_MARK_CLASS} hidden">${cbIcon('waiting-on-you', 12)}</span>`;
   return own + subtree;
 }
@@ -570,8 +577,13 @@ function paintSessionIndicator(sid) {
   // The waiting marks read the waiting facts alone, as the unread dot does.
   const waitingMark = document.getElementById('waiting-marker-' + sid);
   const waitingSubtreeMark = document.getElementById('waiting-subtree-marker-' + sid);
-  if (waitingMark) waitingMark.classList.toggle('hidden', !sessionWaiting[sid]);
-  if (waitingSubtreeMark) waitingSubtreeMark.classList.toggle('hidden', !subtreeWaitingMarkShown(sid));
+  const below = subtreeWaitingMarkShown(sid);
+  if (waitingMark) {
+    waitingMark.classList.toggle('hidden', !ownWaiting(sid));
+    waitingMark.title = below ? WAITING_BOTH_MARK_TITLE : WAITING_MARK_TITLE;
+    waitingMark.ariaLabel = waitingMark.title;
+  }
+  if (waitingSubtreeMark) waitingSubtreeMark.classList.toggle('hidden', ownWaiting(sid) || !below);
 }
 
 // Repaint one row and every ancestor whose loader or subtree mark may have

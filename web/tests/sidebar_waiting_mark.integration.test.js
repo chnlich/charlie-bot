@@ -1,0 +1,155 @@
+// ---------------------------------------------------------------------------
+// The sidebar's Waiting on you marks in a headless Chrome: a row shows at most one, through the first paint, each fold
+// and each live change. The page runs the real sidebar scripts and styles, paints the list from made-up listing rows,
+// and takes a live change the way the Status view's done boxes report it.
+//
+// CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
+// ---------------------------------------------------------------------------
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {after, before, test} = require('node:test');
+
+const {iconTableScript, readStatic, scriptParts} = require('./lib/static_sources');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
+const {openPage, until} = require('./session_page_fixture');
+
+const CSS_DIR = path.join(__dirname, '..', 'static', 'css');
+const css = (name) => fs.readFileSync(path.join(CSS_DIR, name), 'utf8');
+
+const OWN = 'Waiting on you';
+const BELOW = 'Waiting on you in a session below';
+const BOTH = 'Waiting on you, here and in a session below';
+
+// The page's scripts the list paint and the marks run on, in the page's order.
+const SCRIPTS = ['icons.js', 'utils.js', 'sidebar/namespace.js', 'chat/namespace.js', 'chat/shared.js',
+  'sidebar/owed-read.js', 'sidebar/status.js', 'sidebar/groups.js'].flatMap(scriptParts);
+
+const row = (id, name, overrides = {}) => ({
+  id, name, group: 'Work', status: 'active', profile: 'manager', updated_at: '2026-04-02T10:00:00Z', ...overrides,
+});
+const waits = {has_waiting_items: true};
+
+// `both` and `open` wait themselves over a waiting child; `below` has a waiting child only; `deep` waits itself over a
+// waiting grandchild; `thread` is a chat thread's session, which the Workspace lists while it waits.
+const ROWS = [
+  row('both', 'Project A', waits), row('both-child', 'Child of A', {task_parent_id: 'both', ...waits}),
+  row('below', 'Project B'), row('below-child', 'Child of B', {task_parent_id: 'below', ...waits}),
+  row('open', 'Project C', waits), row('open-child', 'Child of C', {task_parent_id: 'open', ...waits}),
+  row('deep', 'Project D', waits), row('deep-child', 'Child of D', {task_parent_id: 'deep'}),
+  row('deep-grandchild', 'Grandchild of D', {task_parent_id: 'deep-child', ...waits}),
+  row('thread', '#ops 04-02 10:00', {channel_platform: 'slack', ...waits}),
+  row('thread-child', 'Child of the thread', {task_parent_id: 'thread', ...waits}),
+];
+
+function pageHtml() {
+  const scripts = SCRIPTS.map((name) => `<script src="/js/${name}"></script>`).join('\n');
+  return `<!doctype html>
+<html lang="en" class="dark"><head><meta charset="utf-8">
+<style>${css('styles.css')}</style>
+<style>${css('tailwind.css')}</style></head>
+<body class="bg-slate-900 text-slate-100">
+<div style="width: 320px"><nav id="session-list" class="p-2 space-y-1"></nav></div>
+<script>
+window.SESSION_ID = 'none';
+window.BACKEND_OPTIONS = {};
+window.BACKEND_LABELS = {};
+window.BACKEND_POOLS = [];
+window.registerStatusPollHold = () => {};
+${iconTableScript()}
+</script>
+${scripts}
+<script>
+const rows = ${JSON.stringify(ROWS)};
+Sidebar.applyListingFacts(rows, Sidebar.factSeqAtRequest());
+Sidebar.renderGroupedSessionList(rows, 'all');
+window.painted = true;
+</script>
+</body></html>`;
+}
+
+let profileDir = null;
+let chrome = null;
+let server = null;
+before(async () => {
+  profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sidebar-waiting-chrome-'));
+  chrome = await launchChrome(profileDir, '1280,900');
+  server = http.createServer((req, res) => {
+    const name = req.url.startsWith('/js/') ? req.url.slice('/js/'.length) : null;
+    if (req.url === '/') {
+      res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+      res.end(pageHtml());
+    } else if (SCRIPTS.includes(name)) {
+      res.writeHead(200, {'content-type': 'application/javascript; charset=utf-8'});
+      res.end(readStatic(name));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+});
+after(() => {
+  if (chrome) stopChrome(chrome);
+  if (server) server.close();
+  fs.rmSync(profileDir, {recursive: true, force: true});
+});
+
+async function withPage(run) {
+  const page = await openPage(chrome.cdp, `http://127.0.0.1:${server.address().port}/`, {width: 1280, height: 900});
+  try {
+    await until(() => page.evaluate('window.painted === true'), 'the list to paint');
+    await run(page);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+  }
+}
+
+// The marks a row draws, each as [kind, hover text, accessible name].
+const marksOf = (page, id) => page.evaluate(`['waiting-marker', 'waiting-subtree-marker']
+  .map((kind) => [kind, document.getElementById(kind + '-${id}')])
+  .filter(([, el]) => getComputedStyle(el).display !== 'none')
+  .map(([kind, el]) => [kind === 'waiting-marker' ? 'filled' : 'hollow', el.title, el.getAttribute('aria-label')])`);
+const filled = (text) => [['filled', text, text]];
+const HOLLOW = [['hollow', BELOW, BELOW]];
+
+const toggle = (page, id) => page.evaluate(`document.querySelector('[data-tree-toggle="${id}"]')
+  .dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))`);
+const report = (page, id, hasUnchecked) =>
+  page.evaluate(`Sidebar.reportWaitingCheckState('${id}', ${hasUnchecked})`);
+
+test('a row shows one waiting mark, folded or open, at any depth and on a thread session', {timeout: 120000},
+  async () => {
+    await withPage(async (page) => {
+      await toggle(page, 'open');
+      await saveProofScreenshot(page);
+      assert.deepEqual(await marksOf(page, 'both'), filled(BOTH), 'folded, itself and a child wait');
+      assert.deepEqual(await marksOf(page, 'below'), HOLLOW, 'folded, only a child waits');
+      assert.deepEqual(await marksOf(page, 'open'), filled(OWN), 'open, itself and a child wait');
+      assert.deepEqual(await marksOf(page, 'open-child'), filled(OWN));
+      assert.deepEqual(await marksOf(page, 'deep'), filled(BOTH), 'folded, a grandchild waits');
+      assert.deepEqual(await marksOf(page, 'deep-child'), HOLLOW);
+      assert.deepEqual(await marksOf(page, 'thread'), filled(BOTH), 'a waiting thread session in the Workspace');
+    });
+  });
+
+test('the waiting mark and its text follow each fold and each live change', {timeout: 120000}, async () => {
+  await withPage(async (page) => {
+    await toggle(page, 'both');
+    assert.deepEqual(await marksOf(page, 'both'), filled(OWN), 'open: the text names the row alone');
+    await toggle(page, 'both');
+    assert.deepEqual(await marksOf(page, 'both'), filled(BOTH), 'folded again');
+
+    await report(page, 'both', false);
+    assert.deepEqual(await marksOf(page, 'both'), HOLLOW, 'the row’s item is settled, the child still waits');
+    await report(page, 'both', true);
+    assert.deepEqual(await marksOf(page, 'both'), filled(BOTH), 'the row gets its own item');
+
+    await report(page, 'both-child', false);
+    assert.deepEqual(await marksOf(page, 'both'), filled(OWN), 'the child’s item is settled');
+    await report(page, 'both', false);
+    assert.deepEqual(await marksOf(page, 'both'), [], 'nothing waits');
+  });
+});

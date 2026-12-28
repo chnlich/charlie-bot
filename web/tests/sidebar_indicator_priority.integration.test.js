@@ -771,12 +771,12 @@ for (const state of ACTIVITY_STATES) {
   });
 }
 
-test('a folded row holding an item, with a listed row below that holds one, shows both marks', () => {
+test('a folded row holding an item, with a listed row below that holds one, shows its own mark alone', () => {
   const {context, nav, waitingMarks} = buildSidebarIndicatorContext(['p', 'c']);
   paintListReply(context, [stores('p', null), stores('c', 'p', {profile: 'manager'})], 'all');
   assert.equal(renderedHidden(nav, 'waiting-marker-p'), false);
   assert.equal(renderedHidden(nav, 'waiting-marker-c'), false);
-  assert.equal(waitingMarks('p').subtree, true, 'the folded row shows its subtree mark beside its own');
+  assert.equal(waitingMarks('p').subtree, false, 'the subtree mark yields to the row’s own');
 });
 
 test('a folded ancestor shows the subtree mark at every level; expanding hides it and folding brings it back', () => {

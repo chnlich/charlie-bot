@@ -2988,6 +2988,12 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_agents::foreground::KILL_GUARD_COMMAND`; every backend registers the kill guard hook by it.",
   },
   OwnerRow {
+    name: "cold-read reader fault after {tries} reads: {reason}",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::cold_read_reread::reader_fault_message`; every check that ends on a reader fault \
+           words it there.",
+  },
+  OwnerRow {
     name: "Field required",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::extract::FIELD_REQUIRED`; it is the pydantic message for a missing required \

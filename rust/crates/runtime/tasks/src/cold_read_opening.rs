@@ -357,7 +357,7 @@ fn judge_vote(
         .err()
         .map(|error| format!("{error:#}"))
     },
-    |tries, reason| anyhow::anyhow!("cold-read reader fault after {tries} reads: {reason}"),
+    |tries, reason| anyhow::Error::msg(cold_read_reread::reader_fault_message(tries, reason)),
   )?;
   let failed = cold_read_opening_terms::failed_terms(&answer, candidates)?;
   Ok(JudgeVote { reads, calls, answer, failed })

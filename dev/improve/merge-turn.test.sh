@@ -10,6 +10,9 @@
 # local repository, because the main-movement gate fetches origin/main on every call; a case that lands on main uses
 # main_moves.
 #
+# A case that acts during the wait acts on an event, never after a fixed time: run_call returns from a background call
+# only once that call waits for the holder's result, and a case reads the holder's polls from its log or the stub gh's.
+#
 #   dev/improve/merge-turn.test.sh
 set -euo pipefail
 
@@ -63,6 +66,8 @@ REVIEWED_HEAD=$(git -C "$CLONE" rev-parse --verify HEAD^{commit})
 export REVIEWED_HEAD MOVED_HEAD
 cd -- "$CLONE"
 mkdir -p -- "$HOME/bin" "$CHARLIEBOT_HOME" "$GH_STATE" "$IMPROVE_SKILLS_DIR"
+REAL_SLEEP=$(command -v sleep)
+export REAL_SLEEP
 export PATH=$HOME/bin:$PATH
 # The posting script requires one leak pattern before any text leaves.
 printf 'improve-test-pattern-never-present\n' >"$CHARLIEBOT_HOME/skills_leak_patterns.local.txt"
@@ -71,6 +76,18 @@ printf 'improve-test-pattern-never-present\n' >"$CHARLIEBOT_HOME/skills_leak_pat
 printf '#!/usr/bin/env bash\nexec "$@"\n' >"$TMP_ROOT/launcher"
 chmod 755 -- "$TMP_ROOT/launcher"
 export MERGE_TURN_JOB_LAUNCHER=$TMP_ROOT/launcher
+
+# A call prints nothing when it attaches to a holder. Its first `sleep 1` after that is merge_turn_wait's, so the stub
+# sleep creates ATTACHED_FILE then. Only a background call has ATTACHED_FILE set, and a holder's own sleeps are told
+# apart by --merge-hold-dir in their parent's command line.
+cat >"$HOME/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n ${ATTACHED_FILE-} && $* == 1 ]] && ! grep -qaF -- --merge-hold-dir "/proc/$PPID/cmdline"; then
+  : >"$ATTACHED_FILE"
+fi
+exec "$REAL_SLEEP" "$@"
+EOF
+chmod 755 -- "$HOME/bin/sleep"
 
 # The stub gh refuses GraphQL reads and answers the REST reads of pr-merge and the merge itself. Its state is in GH_STATE: head, state, mcommit and the
 # pull request's files, which the files endpoint answers through the call's own --jq filter (GH_STATE/files.json). A
@@ -212,15 +229,30 @@ main_moves() {
   git -C "$other" push -q origin main
 }
 
+# wait_until <what did not happen> <command...>: waits until the command succeeds, and fails the case after 30 s.
+wait_until() {
+  local what=$1 tries=0
+  shift
+  until "$@"; do
+    tries=$((tries + 1))
+    (( tries <= 300 )) || fail_case "$what"
+    sleep 0.1
+  done
+}
+
 # The case's pr-merge call: the status goes to got, the output to $TMP_ROOT/out and $TMP_ROOT/err. The call runs
-# with the foreground bound the case sets, and the holder it starts inherits the same environment.
+# with the foreground bound the case sets, and the holder it starts inherits the same environment. A background call
+# attaches to the holder that an earlier call left waiting, and run_call returns once it has.
 run_call() {  # <foreground bound in seconds> [background]
   local bound=$1 status=0
   if [[ ${2-} == background ]]; then
+    rm -f -- "$TMP_ROOT/attached"
     (
-      MERGE_TURN_WAIT_SECS=$bound MERGE_TURN_WATCH_SECS=1 "$POST" pr-merge 5 >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
+      ATTACHED_FILE=$TMP_ROOT/attached MERGE_TURN_WAIT_SECS=$bound MERGE_TURN_WATCH_SECS=1 \
+        "$POST" pr-merge 5 >"$TMP_ROOT/out" 2>"$TMP_ROOT/err"
     ) &
     call_pid=$!
+    wait_until "the background call never attached to the holder" test -e "$TMP_ROOT/attached"
     return 0
   fi
   MERGE_TURN_WAIT_SECS=$bound MERGE_TURN_WATCH_SECS=1 "$POST" pr-merge 5 >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" \
@@ -230,12 +262,7 @@ run_call() {  # <foreground bound in seconds> [background]
 
 # wait_for_acquire: waits until the holder has entered the queue, so a case acts on a wait that has begun.
 wait_for_acquire() {
-  local tries=0
-  until grep -qF 'land queue acquire --pr' "$CALLS_LOG" 2>/dev/null; do
-    tries=$((tries + 1))
-    (( tries <= 300 )) || fail_case "the holder never entered the queue"
-    sleep 0.1
-  done
+  wait_until "the holder never entered the queue" grep -qsF 'land queue acquire --pr' "$CALLS_LOG"
 }
 
 wait_background() {
@@ -246,6 +273,10 @@ wait_background() {
 
 count_lines() {  # <pattern> <file>: the number of lines in <file> that match <pattern>
   grep -c -- "$1" "$2" || true
+}
+
+lines_reach() {  # <count> <pattern> <file>: whether <file> has at least <count> lines that match <pattern>
+  (( $(count_lines "$2" "$3") >= $1 ))
 }
 
 # case 1: the turn arrives after the foreground bound. The first call ends at its bound with the holder still waiting, so
@@ -261,7 +292,6 @@ wait_for_acquire
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the entry was released at the bound"
 sleep 1
 run_call 60 background
-sleep 1
 touch -- "$TURN_FILE"
 wait_background
 (( got == 0 )) || fail_case "the attached call exits $got, want 0 after the merge"
@@ -283,7 +313,6 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 touch -- "$TURN_FILE"
 wait_background
 (( got == 4 )) || fail_case "the call exits $got, want 4 for an unconfirmed merge"
@@ -301,7 +330,6 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 printf '%s\n' "$MOVED_HEAD" >"$GH_STATE/head"
 wait_background
 (( got == 1 )) || fail_case "the call exits $got, want 1: nothing merged"
@@ -321,7 +349,6 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 touch -- "$BOUND_FILE"
 wait_background
 (( got == 75 )) || fail_case "the call exits $got, want 75 at the queue's bound"
@@ -341,7 +368,6 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 main_moves changed.txt
 touch -- "$TURN_FILE"
 wait_background
@@ -440,12 +466,11 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 printf '' >"$GH_STATE/head"
-sleep 2
+# A second named read shows that the wait went on after the first.
+wait_until "the holder did not name two empty head reads" \
+  lines_reach 2 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err"
 kill -0 "$call_pid" 2>/dev/null || fail_case "the call ended on an empty head read, before the turn"
-(( $(count_lines 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err") >= 1 )) ||
-  fail_case "the empty head read is not named"
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) ||
   fail_case "the entry was released on an empty head read"
 printf '%s\n' "$REVIEWED_HEAD" >"$GH_STATE/head"
@@ -464,10 +489,12 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 touch -- "$HEAD_READ_FAIL_ONCE"
-sleep 2
-[[ ! -e $HEAD_READ_FAIL_ONCE ]] || fail_case "the failing head read did not run"
+wait_until "the failing head read did not run" test ! -e "$HEAD_READ_FAIL_ONCE"
+# A second head read after the failed one shows that the first was answered and the wait went on.
+head_reads=$(count_lines ' \.head\.sha$' "$GH_LOG")
+wait_until "the holder did not go on reading the head after the failed read" \
+  lines_reach "$((head_reads + 2))" ' \.head\.sha$' "$GH_LOG"
 touch -- "$TURN_FILE"
 wait_background
 (( got == 0 )) || fail_case "the attached call exits $got, want 0 after the merge"
@@ -487,12 +514,10 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 touch -- "$HEAD_READ_FAIL"
-sleep 3
+wait_until "the failed head reads are not each named" \
+  lines_reach 2 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err"
 kill -0 "$call_pid" 2>/dev/null || fail_case "the call ended on failed head reads, before the queue's bound"
-(( $(count_lines 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err") >= 2 )) ||
-  fail_case "the failed head reads are not each named"
 (( $(count_lines 'land queue release --pr' "$CALLS_LOG") == 0 )) || fail_case "the entry was released during the wait"
 touch -- "$BOUND_FILE"
 wait_background
@@ -510,10 +535,12 @@ run_call 2
 (( got == 76 )) || fail_case "the first call exits $got, want 76 at its bound"
 wait_for_acquire
 run_call 60 background
-sleep 1
 touch -- "$HEAD_READ_FAIL"
 printf '%s\n' "$MOVED_HEAD" >"$GH_STATE/head"
-sleep 2
+# One read may already be in flight when we count. The next starts after the move.
+failed_reads=$(count_lines 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err")
+wait_until "no head read failed after the head moved" \
+  lines_reach "$((failed_reads + 2))" 'Cannot read the head of PR 5' "$TMPDIR/merge-turn/$OWNER/5/err"
 touch -- "$TURN_FILE"
 wait_background
 (( got == 1 )) || fail_case "the call exits $got, want 1: nothing merged"

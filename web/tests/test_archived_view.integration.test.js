@@ -198,7 +198,7 @@ test('archived listing facts clear an old waiting item before the context ancest
 
   context.Sidebar.applyListingFacts([parent, activeChild], context.Sidebar.factSeqAtRequest());
   context.renderSessionList([parent, activeChild], 'all');
-  assert.equal(parentSubtreeMark.classList.contains('hidden'), false);
+  assert.equal(parentOwnMark.title, 'Waiting on you, here and in a session below');
 
   context.switchSidebarFilter('archived');
   await new Promise(setImmediate);
@@ -208,6 +208,7 @@ test('archived listing facts clear an old waiting item before the context ancest
   assert.match(parentRow, /id="waiting-subtree-marker-parent"/);
   assert.equal(parentOwnMark.classList.contains('hidden'), false, 'the active context row keeps its own item mark');
   assert.equal(parentSubtreeMark.classList.contains('hidden'), true);
+  assert.equal(parentOwnMark.title, 'Waiting on you', 'the archived child no longer counts as waiting below');
 });
 
 test('a delivered firing nests under its scheduled context node, and pages dedup', async () => {

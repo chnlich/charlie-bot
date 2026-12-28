@@ -99,8 +99,11 @@ the most useful first:
 
 - structure: a drawing of the parts with each layer's input and output shape, what changed, and which precision runs where;
 - the time or memory of each part;
-- for a kernel or a training-speed optimization: where the kernel sits on the roofline model, which steps were optimized,
-  and what headroom is left;
+- for measured results: a chart of the data, also on the page as an image (`<img>`) that the reader can copy or save into
+  a team document; where HTML Artifacts names `artifact chart`, the image shows that figure;
+- for any speedup, inference and pipeline work included: which part and steps were optimized (such as the kernel, or the
+  pipeline before or after it) and how each change makes it faster; for a kernel or a training-speed optimization, also
+  what headroom is left, and for a kernel, where it sits on the roofline model;
 - a side-by-side comparison with the baseline or the other option under the same conditions;
 - the reason for each surprising number or choice: slower than expected, at odds with an earlier page or an outside
   figure, or a part left unchanged;

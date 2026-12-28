@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_store::metadata::UtcDateTime;
-use serde_json::json;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 /// Points `CHARLIEBOT_HOME`, where the sudo requests are read, at the temporary home until dropped.
@@ -66,7 +66,7 @@ async fn the_home_page_links_every_page_and_lists_the_logins_that_need_the_user(
 
   let store = &features.store;
   let path = store.metadata_path(&session_id);
-  let mut meta: serde_json::Value =
+  let mut meta: Value =
     serde_json::from_str(&std::fs::read_to_string(&path).expect("the metadata reads"))
       .expect("the metadata parses");
   meta[event_types::WEB_STATUS] = json!({"updated_at": "2026-01-01T00:00:00Z", "waiting": [

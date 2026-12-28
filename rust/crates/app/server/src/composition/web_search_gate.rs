@@ -3,6 +3,7 @@
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use serde_json::Value;
 use tower::ServiceExt;
 
 use super::composed_app;
@@ -43,6 +44,6 @@ async fn the_mcp_route_refuses_a_request_without_a_valid_bearer() {
     .expect("the gate passes the key");
   assert_eq!(response.status(), StatusCode::OK);
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("read the answer");
-  let body: serde_json::Value = serde_json::from_slice(&body).expect("the answer is JSON");
+  let body: Value = serde_json::from_slice(&body).expect("the answer is JSON");
   assert_eq!(body, serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
 }

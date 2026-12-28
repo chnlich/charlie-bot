@@ -226,7 +226,7 @@ pub(super) fn previous_launched_manager_run(
   session_id: &str,
   current_run_id: &str,
 ) -> StoreResult<Option<RunRecord>> {
-  Ok(features.store.list_run_records_sync(session_id)?.into_iter().rfind(|run| {
+  features.store.newest_run_record_where(session_id, |run| {
     run.id != current_run_id && run.kind == RunKind::ManagerTurn && run.started_at.is_some()
-  }))
+  })
 }

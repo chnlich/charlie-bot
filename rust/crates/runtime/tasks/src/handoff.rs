@@ -22,6 +22,7 @@ use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_services::hooks::FeatureContext;
+use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::layout;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
@@ -35,7 +36,6 @@ use serde_json::Value;
 use crate::midturn_delivery::delivered_input_ids;
 use crate::prompts::HANDOFF_NOTE_FILENAME;
 use crate::session_anchors;
-use crate::session_turn::values_from;
 use crate::tool_line::tool_input_first_line;
 
 /// The `quota_failover` summary value of a run whose summary was assembled.
@@ -397,13 +397,10 @@ fn previous_events(
       if run.input_event_ids.is_empty() {
         return Err(format!("run {} recorded no input events", run.id));
       }
-      let events = features
-        .store
-        .load_chat_events_shared_sync(&meta.id)
-        .map_err(|error| format!("reading the session chat log: {error}"))?;
+      let events = events_from_turn_start(features, meta, run)?;
       // A successful run also claims the messages that arrived mid-turn, and the steps before them are its work too.
       // The list starts after the inputs the turn began with, or after the last input when delivery handed it all.
-      let delivered = delivered_input_ids(events.iter().map(AsRef::as_ref), &run.id);
+      let delivered = delivered_input_ids(events.iter(), &run.id);
       let last_of = |skipped: &HashSet<String>| {
         events.iter().rposition(|event| {
           event.get("id").and_then(CompactValue::as_str).is_some_and(|id| {
@@ -414,7 +411,7 @@ fn previous_events(
       let start = last_of(&delivered)
         .or_else(|| last_of(&HashSet::new()))
         .ok_or_else(|| format!("run {}'s input events are not in the session chat log", run.id))?;
-      Ok(values_from(events.as_slice(), start + 1))
+      Ok(events[start + 1..].iter().map(ChatEvent::to_value).collect())
     }
     HandoffSource::WorkerRun { run } => {
       let path = features.store.run_dir(&meta.id, &run.id).join(RUN_EVENTS_NAME);
@@ -422,6 +419,39 @@ fn previous_events(
         .map_err(|error| format!("reading the run's events log {}: {error}", path.display()))
     }
   }
+}
+
+/// The chat log's events that a manager run's summary reads, from the newest of its turn-starting inputs to the log's
+/// end. The read starts at that end and stops at the input, so it never takes in the history before the turn.
+fn events_from_turn_start(
+  features: &FeatureContext,
+  meta: &SessionMetadata,
+  run: &RunRecord,
+) -> Result<Vec<ChatEvent>, String> {
+  let unreadable = |error| format!("reading the session chat log: {error}");
+  let inputs = features
+    .store
+    .chat_events_by_ids_in_history_order_sync(&meta.id, &run.input_event_ids)
+    .map_err(unreadable)?;
+  let mut types = vec![
+    event_types::ASSISTANT,
+    event_types::TOOL_USE,
+    event_types::USER,
+    event_types::TOOL_RESULT,
+    event_types::INPUT_DELIVERED,
+  ];
+  types.extend(inputs.iter().filter_map(|event| event.get("type").and_then(CompactValue::as_str)));
+  let mut delivered = HashSet::new();
+  let (events, _) = features
+    .store
+    .live_events_from_end_sync(&meta.id, &types, |event| {
+      delivered.extend(delivered_input_ids([event], &run.id));
+      event.get("id").and_then(CompactValue::as_str).is_some_and(|id| {
+        !delivered.contains(id) && run.input_event_ids.iter().any(|input| input == id)
+      })
+    })
+    .map_err(unreadable)?;
+  Ok(events)
 }
 
 /// Whether a `tool_use` event is Devin's report of a hook. It is no call of its own and never gets a result.

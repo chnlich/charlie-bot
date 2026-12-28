@@ -1480,6 +1480,7 @@ dependencies = [
  "charliebot-services",
  "charliebot-shell-harness",
  "charliebot-tasks",
+ "crossbeam-utils",
  "lru",
  "memchr",
  "nix 0.30.1",

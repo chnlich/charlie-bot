@@ -150,7 +150,17 @@ fn recorded(
   let store = &*features.store;
   let native_started = meta.cc_session_started_at;
   let native_id = meta.cc_session_id.as_deref();
-  let runs = store.list_run_records_sync(&meta.id)?;
+  // A run of the window ended at or after the native start, or records no end. So the runs that ended before it, which
+  // a long-lived session has by the thousand, stay unread.
+  let runs = match native_started {
+    Some(started) => {
+      let facts = store.node_state(&meta.id)?;
+      store.run_records_written_since(&meta.id, started, |run_id| {
+        !facts.runs.has_terminal_fact(run_id)
+      })?
+    }
+    None => store.list_run_records_sync(&meta.id)?,
+  };
   let (history, from_window_start) = store.load_window_facts_sync(
     &meta.id,
     &state::WINDOW_TYPES,

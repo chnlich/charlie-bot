@@ -2,6 +2,7 @@
 
 use super::blocked_report::ParentReportRead;
 use super::failover::*;
+use super::launch_timing::LaunchTimer;
 use super::manager_continuation;
 use super::model::*;
 use super::outside_stop;
@@ -56,6 +57,7 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     option: &BackendOption,
     snapshot: &PromptSnapshot,
+    timer: &mut LaunchTimer,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
     let run_id = run.id.as_str();
@@ -64,7 +66,9 @@ impl TaskExecutionAdapter {
       .features
       .store
       .chat_events_by_ids_in_history_order_sync(session_id, &run.input_event_ids)?;
+    timer.step("input_events");
     let provenances = self.dispatch.child_report_provenances(&events).await?;
+    timer.step("report_provenances");
     let (mut content, uploaded_files) =
       compose_input_prompt(&self.features, meta, &events, &provenances)?;
     if content.is_empty() {
@@ -73,6 +77,7 @@ impl TaskExecutionAdapter {
     if let Some(prefix) = apply_sequence_wake_duties(&self.features, meta, &events).await? {
       content = format!("{prefix}{content}");
     }
+    timer.step("wake_duties");
     let wake_meta = self
       .features
       .store
@@ -101,9 +106,11 @@ impl TaskExecutionAdapter {
       fresh_native,
     )?
     .text;
+    timer.step("on_demand_context");
     let mut prompt = content;
     let FallbackPrompt { model_note, switched } =
       self.fallback_prompt(&wake_meta, run, &option.id)?;
+    timer.step("fallback_prompt");
     if let Some((previous, reason)) = switched {
       let source = if run.retry_of_run_id.is_some() {
         HandoffSource::ManagerRun { run: &previous }
@@ -161,6 +168,7 @@ impl TaskExecutionAdapter {
     if !on_demand.is_empty() {
       prompt = format!("{prompt}\n\n{on_demand}");
     }
+    timer.step("handoff_note");
     self.persist_launch_text(session_id, run_id, &prompt)?;
     tracing::info!(
       target: "charliebot_tasks",
@@ -182,7 +190,9 @@ impl TaskExecutionAdapter {
     let spawn_model = option.model.clone();
     let spawn_session = session_id.to_string();
     let spawn_run = run_id.to_string();
+    let spawn_timer = timer.clone();
     let on_task_spawn: TaskSpawnCallback = Arc::new(move |pid, pid_start| {
+      spawn_timer.process_started(&spawn_session, &spawn_run);
       let features = Arc::clone(&spawn_features);
       let meta = spawn_meta.clone();
       let prompt_hash = spawn_snapshot_hash.clone();
@@ -963,7 +973,14 @@ mod tests {
 
     let error = tasks
       .adapter
-      .execute_manager_turn(&config, &meta, &run, &option, &PromptSnapshot::default())
+      .execute_manager_turn(
+        &config,
+        &meta,
+        &run,
+        &option,
+        &PromptSnapshot::default(),
+        &mut LaunchTimer::start(),
+      )
       .await
       .expect_err("the occupied run path stops the test before it starts a backend");
 

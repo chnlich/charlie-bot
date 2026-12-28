@@ -10,7 +10,10 @@
       });
     };
     globalThis.openPlansTab = function() {
-      loadPlansPanel().then(() => switchTab('chat-plans')).catch((error) => console.error(error));
+      loadPlansPanel().then(() => switchTab('chat-plans')).catch((error) => {
+        console.error(error);
+        showToast('The Plans panel did not load.', true, {aboveComposer: true});
+      });
     };
   </script>
   <script>{% include 'artifacts/plan-events.js' %}</script>

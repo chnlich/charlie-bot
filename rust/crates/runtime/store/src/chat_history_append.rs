@@ -68,50 +68,9 @@ impl Store {
     Ok(event)
   }
 
-  /// Append an event only while its checked history snapshot still holds. The check and append share the session's
-  /// event-cache lock, so another live-log append cannot land between them.
-  pub async fn append_chat_event_if_history_version(
-    &self,
-    session_id: &str,
-    mut event: Value,
-    expected: &ChatHistoryVersion,
-  ) -> StoreResult<Option<ChatEvent>> {
-    let Some((event, ticket)) =
-      self.append_chat_event_checked(session_id, &mut event, true, |store| {
-        Ok(store.chat_history_version_sync(session_id)? == *expected)
-      })?
-    else {
-      return Ok(None);
-    };
-    self.wait_append_sync(ticket)?;
-    Ok(Some(event))
-  }
-
-  /// Append an event unless a relevant event landed since `expected`. Events that `is_relevant` rejects may land in
-  /// between; the check runs under the same event-cache lock as the append.
-  pub async fn append_chat_event_if_history_unchanged<F>(
-    &self,
-    session_id: &str,
-    mut event: Value,
-    expected: &ChatHistoryVersion,
-    is_relevant: F,
-  ) -> StoreResult<Option<ChatEvent>>
-  where
-    F: FnMut(&ChatEvent) -> bool,
-  {
-    let Some((event, ticket)) =
-      self.append_chat_event_checked(session_id, &mut event, true, |store| {
-        let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
-        Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
-      })?
-    else {
-      return Ok(None);
-    };
-    self.wait_append_sync(ticket)?;
-    Ok(Some(event))
-  }
-
-  /// [`Store::append_chat_event_locked`], unless a relevant event landed since `expected`.
+  /// [`Store::append_chat_event_locked`], unless a relevant event landed since `expected`. Events that `is_relevant`
+  /// rejects may land in between; the check runs under the same event-cache lock as the append, so another live-log
+  /// append cannot land between them.
   pub fn append_chat_event_if_history_unchanged_locked<F>(
     &self,
     guard: &ControlGuard,

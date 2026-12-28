@@ -1,8 +1,7 @@
 //! The server's global heap allocator.
 //!
 //! mimalloc returns freed pages to the OS, so the server's resident memory follows its live data. glibc keeps freed
-//! chunks inside its per-thread arenas: on 2026-11-17 the server held 31.5 GiB of RSS. `dev/alloc-probe` runs one
-//! append workload on each allocator and reports the RSS after the workload goes quiet.
+//! chunks inside its per-thread arenas: on 2026-11-17 the server held 31.5 GiB of RSS.
 //!
 //! The `use-mimalloc` feature selects mimalloc and is on by default. A build with `--no-default-features` links glibc
 //! malloc, and `configure` does nothing.

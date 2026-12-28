@@ -676,6 +676,13 @@ pub fn test_worktree_retry_backoff(attempt: usize) -> Duration {
   worktree_retry_backoff(attempt)
 }
 
+/// Whether an add or a removal of this repository's worktrees holds its lock, exposed to the tests that force the two
+/// to interleave.
+#[cfg(feature = "test-hooks")]
+pub fn test_worktree_add_is_locked(repo_path: &Path) -> bool {
+  worktree_add_lock(repo_path).try_lock().is_err()
+}
+
 /// Whether the path exists, counting a broken symlink.
 fn lexists(path: &Path) -> bool {
   path.symlink_metadata().is_ok()
@@ -867,6 +874,10 @@ pub async fn git_worktree_remove(
     worktree_archive::archive_worktree_files(wt_path, run_dir, thread_id).await?;
     remove_local_worktree_artifacts(wt_path, thread_id).await;
   }
+  // Held until git has dropped the registration. Git deletes the directory first, and an add in between registers under
+  // the same name, which this removal then deletes.
+  let add_lock = worktree_add_lock(Path::new(repo_path));
+  let _permit = add_lock.lock().await;
   let proc = match git_proc_bytes(
     Path::new(repo_path),
     &worktree_remove_forced_args(&wt_path.display().to_string()),

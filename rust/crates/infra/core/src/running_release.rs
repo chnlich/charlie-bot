@@ -60,12 +60,14 @@ pub fn replaced_binary() -> io::Result<Option<PathBuf>> {
 mod tests {
   use std::os::unix::fs::symlink;
 
+  use tempfile::TempDir;
+
   use super::*;
 
   /// A releases root with the release directories `first` and `second`, each holding its own binary file, and a
   /// `current` link that names `first`. The link `running` names `first`'s binary, as the process's executable link does.
   struct Fixture {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     base: PathBuf,
     running: PathBuf,
   }

@@ -49,13 +49,15 @@ impl RunKind {
 
 #[cfg(test)]
 mod tests {
+  use serde_json::Value;
+
   use super::RunKind;
 
   #[test]
   fn the_wire_spelling_matches_the_serde_spelling() {
     for kind in RunKind::ALL {
       let serde_value = serde_json::to_value(kind).expect("a run kind serializes");
-      assert_eq!(serde_value, serde_json::Value::String(kind.as_str().to_string()));
+      assert_eq!(serde_value, Value::String(kind.as_str().to_string()));
     }
   }
 

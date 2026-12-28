@@ -49,9 +49,9 @@ fn default_remote_base() -> String {
 
 #[cfg(test)]
 mod tests {
-  use crate::config::{CONFIG_FILENAME, ConfigSchema, load_config};
+  use crate::config::{CONFIG_FILENAME, CharlieBotConfig, ConfigSchema, load_config};
 
-  fn load(yaml: &str) -> Result<crate::config::CharlieBotConfig, String> {
+  fn load(yaml: &str) -> Result<CharlieBotConfig, String> {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(CONFIG_FILENAME), yaml).unwrap();
     let schema =

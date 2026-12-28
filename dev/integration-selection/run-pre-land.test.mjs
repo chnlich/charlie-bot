@@ -17,7 +17,7 @@ const round = (rustFailures = [], extra = {}) => ({
 });
 
 // Runs with a scripted sequence of round results and returns the outcome and the trees the rounds ran in.
-async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null }) {
+async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], notRun: [], narrowedReason: null }) {
   const trees = [];
   const done = await runPreLand({ timeoutSecs: 300 }, {
     prepare: async () => ({ plan, headSha: 'h', baseSha: 'b' }),
@@ -30,13 +30,19 @@ async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFile
 }
 
 test('an empty selection runs nothing and passes', async () => {
-  const done = await run([], { rustFilter: '', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null });
+  const done = await run([], { rustFilter: '', narrowFilter: '', nodeFiles: [], shellFiles: [], notRun: [], narrowedReason: null });
   assert.deepEqual([done.record.outcome, done.exitCode, done.trees], ['empty', 0, []]);
 });
 
 test('a first-run pass is passed', async () => {
   const done = await run([round()]);
-  assert.deepEqual([done.record.outcome, done.exitCode], ['passed', 0]);
+  assert.deepEqual([done.record.outcome, done.exitCode, done.record.not_run], ['passed', 0, []]);
+});
+
+test('a pass that left selected targets out is passed_partial', async () => {
+  const done = await run([round([], { notRun: ['b'] })],
+    { rustFilter: 'f', narrowFilter: 'n', nodeFiles: [], shellFiles: [], notRun: ['a'], narrowedReason: null });
+  assert.deepEqual([done.record.outcome, done.exitCode, done.record.not_run], ['passed_partial', 0, ['a', 'b']]);
 });
 
 test('a failure that passes on rerun is flaky and does not block', async () => {
@@ -76,7 +82,7 @@ test('a timed out round stops the landing', async () => {
 test('a wait for a build slot stops the round and ends not_ready', async () => {
   const script = "echo 'remote-exec: waiting for a build slot' >&2; exec sleep 30";
   const done = await runPreLand({ timeoutSecs: 300 }, {
-    prepare: async () => ({ plan: { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null },
+    prepare: async () => ({ plan: { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], notRun: [], narrowedReason: null },
       headSha: 'h', baseSha: 'b' }),
     runRound: () => spawnRound('sh', ['-c', script], tmpdir(), 30),
   });
@@ -117,6 +123,10 @@ test('all() narrows to the touched crates and the mapped binaries', () => {
   const plan = planRounds({ rustFilter: 'all()', rustFilters: ['all()'], nodeFiles: [] },
     ['rust/crates/x/a.rs', 'Cargo.lock'], mapping, select);
   assert.equal(plan.rustFilter, 'binary_id(y::z) + package(=x)');
+  assert.deepEqual(plan.notRun, []);
+  mapping.cratePackages.push({ path: 'rust/crates/w', name: 'w' });
+  assert.deepEqual(planRounds({ rustFilter: 'all()', rustFilters: ['all()'], nodeFiles: ['n.integration.test.js'] },
+    ['Cargo.lock'], mapping, select).notRun, ['w', 'x', 'n.integration.test.js']);
 });
 
 const SCRIPT_TESTS = 'rust/crates/app/script-tests';
@@ -267,13 +277,20 @@ const metadata = (packages) => ({ packages: Object.entries(packages).map(([key, 
   targets: [{ kind: [key.startsWith('bin:') ? 'bin' : 'lib'] }],
 })) });
 
-test('an rdeps() filter narrows by the packages that depend on it, and other filters are scoped to their own', () => {
-  const graph = metadata({ a: [], b: ['a'], c: ['b'], d: ['c'], e: ['d'], lone: [], 'charliebot-server': ['lone'] });
-  assert.deepEqual(rustScope('rdeps(=a)', 'package(=a)', graph),
-    { filter: 'package(=a)', narrowed: 'rdeps(=a) reaches 5 packages', packages: ['a'] });
-  assert.equal(rustScope('rdeps(=lone)', 'package(=lone)', graph).filter, 'package(=lone)');
-  assert.deepEqual(rustScope('rdeps(=c)', 'package(=c)', graph),
-    { filter: 'rdeps(=c)', narrowed: false, packages: ['c', 'd', 'e'] });
+test('an rdeps() filter narrows by the packages that depend on it, and names what it leaves out', () => {
+  const chain = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`p${i}`, i ? [`p${i - 1}`] : []]));
+  const graph = metadata({ ...chain, a: [], 'charliebot-server': ['a'], 'charliebot-script-tests': ['a'], structure: [] });
+  const large = rustScope('rdeps(=p0) + binary_id(a::t)', 'package(=p0)', graph);
+  assert.deepEqual([large.filter, large.packages, large.notRun],
+    ['package(=p0)', ['p0'], [...Object.keys(chain).slice(1), 'a::t'].sort()]);
+  // A small set keeps the server and leaves the unnamed script tests to their mapped binaries.
+  const small = rustScope('rdeps(=a)', 'binary_id(charliebot-script-tests::x) + package(=a)', graph);
+  assert.equal(small.filter,
+    '((rdeps(=a)) - package(=charliebot-script-tests)) + (binary_id(charliebot-script-tests::x) + package(=a))');
+  assert.deepEqual([small.packages, small.notRun],
+    [['a', 'charliebot-script-tests', 'charliebot-server'], ['charliebot-script-tests']]);
+  assert.deepEqual(rustScope('rdeps(=p8)', 'package(=p8)', graph),
+    { filter: 'rdeps(=p8)', narrowed: false, packages: ['p10', 'p8', 'p9'], notRun: [] });
   const restricted = '(package(=a) & (test(/x/) | test(/y/)) + binary_id(b::t)) - binary_id(e::structure)';
   assert.deepEqual([...filterScope(restricted, graph).matched], ['a', 'b']);
   assert.equal(filterScope('test(/x/)', graph), null);

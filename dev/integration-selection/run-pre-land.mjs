@@ -15,7 +15,9 @@
 // removed.
 // A round that has to wait for a build slot is stopped and the run ends not_ready, which leaves the slots to landings.
 // A not_ready run writes no result file, so a later run of the same head tries again.
-// Exit: 0 passed, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
+// `not_run` in the result names the selected packages, binaries and Node files that narrowing left out. A run that
+// would end passed or empty with such a target ends passed_partial.
+// Exit: 0 passed, passed_partial, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
@@ -27,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { improveSuites } from './improve-suites.mjs';
-import { RESULT_MARKER } from './pre-land-legs.mjs';
+import { droppedTargets, filterScope, RESULT_MARKER } from './pre-land-legs.mjs';
 
 const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(selectorDirectory, '../..');
@@ -45,7 +47,7 @@ const RERUN_CAP_SECS = 240;
 // that quotes it is indented or prefixed.
 const SLOT_WAIT_LINE = 'remote-exec: waiting for a build slot';
 const EXIT_CODES = {
-  passed: 0, empty: 0, not_ready: 0, failed_flaky_or_base_red: 0, failed_real: 1, timed_out: 124, error: 2,
+  passed: 0, passed_partial: 0, empty: 0, not_ready: 0, failed_flaky_or_base_red: 0, failed_real: 1, timed_out: 124, error: 2,
 };
 
 const rustKey = (test) => `${test.binary} ${test.name}`;
@@ -120,14 +122,20 @@ export function planRounds(selection, changedFiles, mapping, select) {
   const improve = improveSuites(changedFiles, mapping.trackedFiles, repositoryRoot);
   const nodeFiles = [...new Set([...narrowNodeFiles(changedFiles, mapping, select), ...improve.nodeFiles])].sort();
   const { shellFiles } = improve;
+  const droppedNodeFiles = selection.nodeFiles.filter((file) => !nodeFiles.includes(file));
   if (selection.rustFilter === 'all()') {
-    return { rustFilter: narrow, narrowFilter: '', nodeFiles, shellFiles,
+    const workspace = { packages: mapping.cratePackages.map(({ name }) => ({ name, dependencies: [] })) };
+    const names = mapping.cratePackages.map(({ name }) => `package(=${name})`).join(' + ');
+    const notRun = [...droppedTargets(filterScope(names, workspace), filterScope(narrow, workspace)),
+      ...droppedNodeFiles];
+    return { rustFilter: narrow, narrowFilter: '', nodeFiles, shellFiles, notRun,
       narrowedReason: 'all() selected: running directly touched crates and mapped binaries' };
   }
   const rustFilter = withoutSkippedBinaries(selection.rustFilters);
   // Only an rdeps() filter can grow past the budget, and the head round counts its packages.
   const measure = rustFilter.includes('rdeps(') && narrow !== '';
-  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, shellFiles, narrowedReason: null };
+  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, shellFiles, notRun: droppedNodeFiles,
+    narrowedReason: null };
 }
 
 // Runs the first round and, for its failures, the rerun and the base round. `runRound(request, tree)` returns the
@@ -146,7 +154,8 @@ export async function classify(plan, record, runRound, remainingSecs) {
   };
 
   // A round that stops early still reports the filter it chose.
-  const keepFilter = ({ rustFilter, narrowed }) => {
+  const keepFilter = ({ rustFilter, narrowed, notRun }) => {
+    if (notRun?.length) record.not_run = [...new Set([...record.not_run, ...notRun])];
     if (rustFilter !== undefined) record.rust_filter = rustFilter;
     if (narrowed) Object.assign(record, { narrowed: true, narrowed_reason: narrowed });
   };
@@ -185,14 +194,17 @@ export async function runPreLand(options, { prepare, runRound, now = Date.now })
   const record = {
     schema_version: 1, head_sha: null, base_sha: null, outcome: 'error', narrowed: false, narrowed_reason: null,
     rust_filter: '', node_files: [], real_failures: [], flaky_failures: [], base_red_failures: [],
-    duration_ms: 0, finished_at: null,
+    not_run: [], duration_ms: 0, finished_at: null,
   };
   const remainingSecs = () => options.timeoutSecs - Math.floor((now() - started) / 1000);
   try {
     const { plan, headSha, baseSha } = await prepare(options);
     Object.assign(record, { head_sha: headSha, base_sha: baseSha, node_files: plan.nodeFiles,
-      rust_filter: plan.rustFilter, narrowed: plan.narrowedReason !== null, narrowed_reason: plan.narrowedReason });
+      not_run: plan.notRun, rust_filter: plan.rustFilter, narrowed: plan.narrowedReason !== null, narrowed_reason: plan.narrowedReason });
     record.outcome = await classify(plan, record, runRound, remainingSecs);
+    if (record.not_run.length > 0 && (record.outcome === 'passed' || record.outcome === 'empty')) {
+      record.outcome = 'passed_partial';
+    }
   } catch (error) {
     if (error instanceof TimedOut) {
       record.outcome = 'timed_out';
@@ -341,6 +353,7 @@ async function main() {
     throw new Error(`--timeout-secs must be a positive whole number: ${values['timeout-secs']}`);
   }
   const remote = hasBuildHosts();
+  if (!remote) process.stderr.write('run-pre-land: remote_run.hosts is unset; running selected integration locally\n');
   let baseSha;
   let baseTree;
   const runRound = (request, tree) => {
@@ -368,6 +381,7 @@ async function main() {
   }
   if (values['result-file'] !== undefined) writeResult(values['result-file'], record);
   for (const name of record.real_failures) process.stdout.write(`selected-integration failed: ${name}\n`);
+  if (record.not_run.length > 0) process.stderr.write(`run-pre-land: not run: ${record.not_run.join(', ')}\n`);
   process.stdout.write(`run-pre-land: ${record.outcome} in ${Math.round(record.duration_ms / 1000)} s\n`);
   process.exitCode = exitCode;
 }

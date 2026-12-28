@@ -2,7 +2,8 @@
 //! run-pre-land.mjs` has them run on the head. A review starts the run beside itself (`start`), and the queued command
 //! judges the head while it waits for its other checks (`entry_checks`), which never wait for this one.
 //!
-//! A *verdict* is a result whose outcome is `passed`, `empty`, `failed_real` or `failed_flaky_or_base_red`. It is kept
+//! A *verdict* is a result whose outcome is `passed`, `passed_partial` (the run passed but left selected targets out,
+//! which `not_run` names), `empty`, `failed_real` or `failed_flaky_or_base_red`. It is kept
 //! in the session directory under the change's git patch-id, so a rebased or re-messaged head reuses it. Any other
 //! result (`not_ready`, `timed_out`, `error`) is not final: the next asker runs the script again. Only `failed_real`
 //! refuses a landing: a test that failed twice on the head and passed on the merge base. A landing with no verdict goes
@@ -93,6 +94,8 @@ pub(super) struct RunResult {
   #[serde(default)]
   base_red_failures: Vec<String>,
   #[serde(default)]
+  not_run: Vec<String>,
+  #[serde(default)]
   duration_ms: u64,
 }
 
@@ -106,7 +109,10 @@ impl RunResult {
   }
 
   pub(super) fn is_verdict(&self) -> bool {
-    matches!(self.outcome.as_str(), "passed" | "empty" | "failed_real" | "failed_flaky_or_base_red")
+    matches!(
+      self.outcome.as_str(),
+      "passed" | "passed_partial" | "empty" | "failed_real" | "failed_flaky_or_base_red"
+    )
   }
 
   pub(super) fn refuses(&self) -> bool {
@@ -122,6 +128,8 @@ struct HistoryLine<'a> {
   real_failures: &'a [String],
   flaky_failures: &'a [String],
   base_red_failures: &'a [String],
+  #[serde(skip_serializing_if = "<[String]>::is_empty")]
+  not_run: &'a [String],
   duration_ms: u64,
   refused: bool,
 }
@@ -167,6 +175,12 @@ pub(super) async fn settle(target: &Target) -> RunResult {
 pub(super) fn conclude(target: &Target, result: &RunResult) -> anyhow::Result<()> {
   match result.outcome.as_str() {
     "passed" | "empty" | "not_ready" | "failed_real" => {}
+    "passed_partial" => {
+      tracing::warn!(target: "charliebot_tasks", sha = %target.sha, not_run = ?result.not_run,
+        "selected_integration_passed_partial");
+      // Stdout carries the command's JSON answer only.
+      eprintln!("selected integration: passed_partial, not run: {}", result.not_run.join(", "));
+    }
     "failed_flaky_or_base_red" => {
       tracing::warn!(target: "charliebot_tasks", sha = %target.sha, flaky = ?result.flaky_failures,
         base_red = ?result.base_red_failures, "selected_integration_flaky_or_base_red");
@@ -496,6 +510,7 @@ fn record(target: &Target, result: &RunResult) -> anyhow::Result<()> {
     real_failures: &result.real_failures,
     flaky_failures: &result.flaky_failures,
     base_red_failures: &result.base_red_failures,
+    not_run: &result.not_run,
     duration_ms: result.duration_ms,
     refused: result.refuses(),
   })?;
@@ -593,6 +608,26 @@ mod tests {
       run_once(&target, &program, RUN_BUDGET).await.unwrap().unwrap();
       assert_eq!(lines(&runs).len(), runs_after, "{outcome}");
     }
+  }
+
+  #[test]
+  fn a_partial_pass_is_a_verdict_that_lands_and_its_history_line_names_what_did_not_run() {
+    let root = tempfile::tempdir().unwrap();
+    let result: RunResult =
+      serde_json::from_str(r#"{"outcome":"passed_partial","not_run":["charliebot-cron"]}"#)
+        .unwrap();
+    assert!(result.is_verdict() && !result.refuses());
+    let target = Target {
+      session_dir: root.path().to_path_buf(),
+      pool_dir: root.path().join("pool"),
+      repo: root.path().to_path_buf(),
+      base_ref: "main".to_string(),
+      sha: "abc".to_string(),
+    };
+    conclude(&target, &result).unwrap();
+    let line: serde_json::Value =
+      serde_json::from_str(&lines(&root.path().join(HISTORY_NAME))[0]).unwrap();
+    assert_eq!(line["not_run"], serde_json::json!(["charliebot-cron"]));
   }
 
   async fn until(done: impl Fn() -> bool) {

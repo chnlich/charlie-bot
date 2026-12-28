@@ -19,10 +19,13 @@ import { fileURLToPath } from 'node:url';
 import { runFilterset } from './run-filter.mjs';
 
 export const RESULT_MARKER = 'PRE_LAND_RESULT ';
-// An rdeps() filter that reaches more packages than this runs the narrow filter instead.
-const MAX_PACKAGES = 4;
-// Their tests are slow enough to narrow an rdeps() filter that reaches them without naming them.
-const SLOW_PACKAGES = ['charliebot-script-tests', 'charliebot-server'];
+// An rdeps() filter that reaches more packages than this runs the narrow filter instead. The workspace's sets hold
+// either at most 9 packages or about 40, and a run of 40 takes most of the run budget, so no landing would see it end.
+const MAX_PACKAGES = 10;
+// Its tests are slow enough that an rdeps() filter which reaches it without naming it runs its mapped binaries only.
+const SLOW_PACKAGE = 'charliebot-script-tests';
+// dev/check-pre-land.sh runs it, so a run that leaves it out drops nothing.
+const STRUCTURE_PACKAGE = 'charliebot-structure';
 // The programs a package's tests look up beside their test binary that its Cargo dependencies do not include.
 const TEST_PROGRAM_PACKAGES = {
   'charliebot-script-tests': ['charliebot-server', 'charliebot-mock-home', 'charliebot-improve-sandbox'],
@@ -103,17 +106,20 @@ export function parseNextestFailures(xml) {
 
 // The workspace packages a filter can match, from a `cargo metadata --no-deps` document, without compiling anything.
 // `named` holds the packages its terms name; `matched` adds, for each rdeps() term, every package that depends on the
-// named one. A test() restriction or a subtracted binary only removes tests, so neither is read. Returns null for a
-// filter with any other term.
+// named one. `whole` holds the packages a package() or rdeps() term takes entirely, `binaries` the binary_id terms. A
+// test() restriction or a subtracted binary only removes tests, so neither is read. Returns null for a filter with any
+// other term.
 export function filterScope(filter, metadata) {
   const test = String.raw`test\(\/[^/]*\/\)`;
   const terms = filter.replace(new RegExp(String.raw`&\s*(?:${test}|\(\s*${test}(?:\s*\|\s*${test})*\s*\))`, 'g'), '')
     .replace(/-\s*binary_id\([^)]*\)/g, '');
-  const term = /(rdeps|package|binary_id)\(=?([\w-]+)(?:::[\w/-]+)?\)/g;
+  const term = /(rdeps|package|binary_id)\(=?([\w-]+)((?:::[\w/-]+)?)\)/g;
   if (!/^[\s+()]*$/.test(terms.replace(term, ''))) return null;
   const named = new Set();
   const matched = new Set();
-  for (const [, kind, name] of terms.matchAll(term)) {
+  const whole = new Set();
+  const binaries = new Set();
+  for (const [, kind, name, binary] of terms.matchAll(term)) {
     named.add(name);
     const found = new Set([name]);
     // A Set's iteration visits the entries added during it, so this follows the dependents transitively.
@@ -122,22 +128,46 @@ export function filterScope(filter, metadata) {
         if (entry.dependencies.some((candidate) => candidate.name === dependency)) found.add(entry.name);
       }
     }
-    for (const entry of found) matched.add(entry);
+    for (const entry of found) {
+      matched.add(entry);
+      if (kind !== 'binary_id') whole.add(entry);
+    }
+    if (kind === 'binary_id') binaries.add(`${name}${binary}`);
   }
-  return { named, matched };
+  return { named, matched, whole, binaries };
 }
 
-// The filter a round runs and the packages cargo compiles for it; null packages means the whole workspace.
+// The packages and binaries that `selected` takes and `run` does not take entirely, both as filterScope returns them.
+export function droppedTargets(selected, run) {
+  const packages = [...selected.whole].filter((name) => !run.whole.has(name));
+  const binaries = [...selected.binaries].filter((id) => {
+    const name = id.split('::')[0];
+    return !run.binaries.has(id) && !run.whole.has(name) && !selected.whole.has(name);
+  });
+  return [...packages, ...binaries].filter((id) => id.split('::')[0] !== STRUCTURE_PACKAGE).sort();
+}
+
+// The filter a round runs, the packages cargo compiles for it (null means the whole workspace) and the selected targets
+// that narrowing leaves out.
 export function rustScope(filter, narrowFilter, metadata) {
-  let scope = filterScope(filter, metadata);
-  let narrowed = false;
-  if (narrowFilter && filter.includes('rdeps(') && scope !== null && (scope.matched.size > MAX_PACKAGES
-    || SLOW_PACKAGES.some((name) => scope.matched.has(name) && !scope.named.has(name)))) {
-    narrowed = `${filter} reaches ${scope.matched.size} packages`;
-    filter = narrowFilter;
-    scope = filterScope(filter, metadata);
+  const selected = filterScope(filter, metadata);
+  const kept = { filter, narrowed: false, packages: selected && [...selected.matched].sort(), notRun: [] };
+  if (!narrowFilter || !filter.includes('rdeps(') || selected === null) return kept;
+  const large = selected.matched.size > MAX_PACKAGES;
+  if (!large && !(selected.matched.has(SLOW_PACKAGE) && !selected.named.has(SLOW_PACKAGE))) return kept;
+  const run = filterScope(narrowFilter, metadata);
+  let narrowed = `${filter} reaches ${selected.matched.size} packages`;
+  if (!large) {
+    narrowed += `, and ${SLOW_PACKAGE} runs its mapped binaries only`;
+    for (const key of ['matched', 'whole']) {
+      for (const name of selected[key]) if (name !== SLOW_PACKAGE) run[key].add(name);
+    }
+    for (const id of selected.binaries) if (!id.startsWith(`${SLOW_PACKAGE}::`)) run.binaries.add(id);
   }
-  return { filter, narrowed, packages: scope && [...scope.matched].sort() };
+  return {
+    filter: large ? narrowFilter : `((${filter}) - package(=${SLOW_PACKAGE})) + (${narrowFilter})`,
+    narrowed, packages: [...run.matched].sort(), notRun: droppedTargets(selected, run),
+  };
 }
 
 // The `cargo build` package options for the programs a round runs: those of the selected packages, of everything they
@@ -159,7 +189,7 @@ async function main() {
   const request = JSON.parse(Buffer.from(process.argv[2], 'base64').toString('utf8'));
   const deadline = Date.now() + request.timeoutSecs * 1000;
   const env = { CARGO_PROFILE_DEV_DEBUG: '0', CARGO_BUILD_JOBS: '4', ...process.env };
-  const result = { rustFailures: [], nodeFailures: [], shellFailures: [], narrowed: false, rustFilter: request.rustFilter, timedOut: false };
+  const result = { rustFailures: [], nodeFailures: [], shellFailures: [], narrowed: false, notRun: [], rustFilter: request.rustFilter, timedOut: false };
 
   // Output goes to stderr, so stdout carries only the result line. The child leads its own process group, so the
   // deadline stops everything it started.
@@ -198,8 +228,8 @@ async function main() {
     }
     if (tests.length > 0) return { tests, packages: packagesOf(tests) };
     if (!request.rustFilter) return null;
-    const { filter, narrowed, packages } = rustScope(request.rustFilter, request.narrowFilter, metadata);
-    Object.assign(result, { narrowed, rustFilter: filter });
+    const { filter, narrowed, packages, notRun } = rustScope(request.rustFilter, request.narrowFilter, metadata);
+    Object.assign(result, { narrowed, notRun, rustFilter: filter });
     return { tests, filter, packages };
   };
 

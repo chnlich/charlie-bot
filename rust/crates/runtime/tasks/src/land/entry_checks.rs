@@ -48,7 +48,12 @@ pub(super) async fn queue_order<R: LandRemote>(
       base_ref,
       sha: round.sha.clone(),
     };
-    (script, selected_integration::declared(&target).await.then_some(target))
+    let declared = selected_integration::declared(&target).await;
+    if !declared {
+      // Stdout carries the command's JSON answer only.
+      eprintln!("selected integration: not run, {} declares no run", target.base_ref);
+    }
+    (script, declared.then_some(target))
   };
   // Read before the checks start, so a verdict that exists is judged even when both checks pass at once.
   let mut result = match &selected {

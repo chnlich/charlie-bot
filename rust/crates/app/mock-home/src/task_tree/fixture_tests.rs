@@ -2,6 +2,7 @@
 //! reads the pools from its heredoc, the same text a trial's server loads.
 
 use super::*;
+use crate::manifest::Manifest;
 
 /// The `(id, label)` pairs of the pools in the release trial's config, read from the `backends.pools` section of the
 /// heredoc that `trial.sh` writes. A row whose backend id names one of these shows that pool's label, not its id.
@@ -91,7 +92,7 @@ fn the_version_18_home_counts_its_fixture_session_and_resets() {
   let home = dir.path().join("home");
   crate::generate::generate(&home, 43, 6, Shape::ServeTaskTree, Language::Mixed, DataVersion::V18)
     .expect("the version 18 home");
-  let manifest = crate::manifest::Manifest::read(&home).expect("the manifest");
+  let manifest = Manifest::read(&home).expect("the manifest");
   assert_eq!(manifest.session_count, 44, "the 43 planned sessions and the fixture");
   assert_eq!(manifest.sessions.len(), 44, "the manifest lists the fixture");
   assert_eq!(

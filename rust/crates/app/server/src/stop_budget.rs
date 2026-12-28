@@ -71,12 +71,13 @@ pub async fn drain_http(server: &mut JoinHandle<io::Result<()>>, deadline: Insta
 mod tests {
   use std::sync::Arc;
 
-  use charliebot_services::RuntimeHooks;
   use charliebot_services::hooks::{Phase, Service, ServiceContext};
   use charliebot_services::lifespan::{Lifespan, StartupOutcome};
   use charliebot_services::startup_timing::StartupClock;
   use charliebot_services::test_home::features_over;
+  use charliebot_services::{HookError, RuntimeHooks};
   use futures_util::future::BoxFuture;
+  use tokio::runtime::Builder;
 
   use super::*;
 
@@ -116,7 +117,7 @@ mod tests {
     }
   }
 
-  fn stuck_package(registry: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+  fn stuck_package(registry: &mut RuntimeHooks) -> Result<(), HookError> {
     registry.service(Arc::new(StuckStop("stuck_one")))?;
     registry.service(Arc::new(StuckStop("stuck_two")))?;
     registry.service(Arc::new(StuckStop("stuck_three")))
@@ -160,8 +161,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("raw.ndjson");
     std::fs::write(&file, "").unwrap();
-    let runtime =
-      tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let runtime = Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
     let (entered, at_hold) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     let (report, read) = std::sync::mpsc::channel();

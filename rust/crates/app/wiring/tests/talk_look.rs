@@ -11,7 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use charliebot_core::event_types;
 use charliebot_services::{FeatureContext, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use time::{Duration, OffsetDateTime};
@@ -153,7 +153,7 @@ impl Server {
 
   fn events(&self, session_id: &str) -> Vec<Value> {
     let events = self.features.store.load_chat_events_sync(session_id).expect("the log reads");
-    events.iter().map(charliebot_store::ChatEvent::to_value).collect()
+    events.iter().map(ChatEvent::to_value).collect()
   }
 
   /// The texts of the server's messages in the trial session, oldest first.

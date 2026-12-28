@@ -9,6 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_memory::MemoryEntries;
 use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_wiring::LateObjects;
@@ -67,7 +68,7 @@ impl Server {
     let mut registry = RuntimeHooks::new();
     install(&mut registry, &late, ROUTE_PACKAGES);
     registry
-      .register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))
+      .register_memory_entries(Arc::new(MemoryEntries))
       .expect("the memory entries reader registers");
     let features = test_home::features_over(home.path(), Arc::new(registry));
     fill_late(&features, &late);

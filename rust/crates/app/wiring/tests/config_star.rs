@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use charliebot_artifacts::cli::publish::check_publish_config;
 use charliebot_config_star::{Kind, MessageDescriptor};
 use charliebot_core::config::source::{read_config_document, set_config_star_evaluator};
-use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
+use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSchema, load_config};
 use charliebot_core::home_init::init_charliebot_home;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::RuntimeHooks;
@@ -16,7 +17,7 @@ use serde_json::Value;
 
 const FULL_SAMPLE: &str = include_str!("fixtures/config_star/full.star");
 
-fn registry() -> std::sync::Arc<RuntimeHooks> {
+fn registry() -> Arc<RuntimeHooks> {
   set_config_star_evaluator(charliebot_config_star::evaluate);
   charliebot_wiring::hooks().unwrap()
 }
@@ -206,7 +207,7 @@ fn a_broken_config_star_is_refused_with_the_place_of_the_fault() {
   assert!(error.contains("config.star:2:"), "{error}");
 }
 
-fn load_core(home: &Path) -> Result<CharlieBotConfig, charliebot_core::config::ConfigError> {
+fn load_core(home: &Path) -> Result<CharlieBotConfig, ConfigError> {
   let schema =
     ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec![] };
   load_config(home, &schema)

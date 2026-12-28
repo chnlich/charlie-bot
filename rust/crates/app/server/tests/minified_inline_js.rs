@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::thread;
@@ -573,9 +574,8 @@ fn the_minified_inline_scripts_render_each_page_as_the_source_scripts_do() {
 /// schedules, `*` and one number, and fails on any other.
 fn fires_at(cron: &str, instant: SystemTime) -> bool {
   let iso = timefmt::iso_from_system_time(instant);
-  let part = |range: std::ops::Range<usize>| -> u32 {
-    iso[range].parse().expect("the instant's fields are digits")
-  };
+  let part =
+    |range: Range<usize>| -> u32 { iso[range].parse().expect("the instant's fields are digits") };
   let fields: Vec<&str> = cron.split_whitespace().collect();
   let [minute, hour, day, month, weekday] = fields[..] else {
     panic!("{cron:?} does not have five fields");

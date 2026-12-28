@@ -18,6 +18,7 @@ use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_shell_harness::built_binary;
 use charliebot_tasks::cold_read::PAGE;
 use serde_json::{Value, json};
+use tempfile::Builder;
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
@@ -41,7 +42,7 @@ fn a_foreground_page_read_is_the_round_the_next_share_counts() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   let cli = built_binary("charliebot");
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("page-cold-read-rounds-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");

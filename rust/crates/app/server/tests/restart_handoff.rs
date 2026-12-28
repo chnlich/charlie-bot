@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::inherited_listener::{USE_INHERITED_LISTENER_ENV, listen_shared};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
+use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(60);
 /// The time from its accept in which a stopping server promises to answer a connection that sends its request:
@@ -93,7 +94,7 @@ fn answer(mut stream: TcpStream) -> Result<(), String> {
 }
 
 /// A home whose server listens on a free loopback port.
-fn home_with_port() -> (tempfile::TempDir, SocketAddr) {
+fn home_with_port() -> (TempDir, SocketAddr) {
   let root = tempfile::tempdir().expect("a root");
   let port =
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port").local_addr().expect("addr").port();

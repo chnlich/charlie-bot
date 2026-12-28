@@ -306,6 +306,8 @@ pub fn program_path(invoked: &OsStr) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::Builder;
+
   use super::*;
 
   #[test]
@@ -322,15 +324,13 @@ mod tests {
 
   #[test]
   fn tmpfs_paths_check_both_lexical_and_resolved_locations() {
-    let home = tempfile::Builder::new()
-      .prefix("tmpfs-home-")
-      .tempdir_in(std::env::current_dir().unwrap())
-      .unwrap();
+    let home =
+      Builder::new().prefix("tmpfs-home-").tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let file = home.path().join("inside.txt");
     std::fs::write(&file, "inside").unwrap();
     assert!(!tmpfs_outside(&file, &[home.path()]));
 
-    let tmp = tempfile::Builder::new().prefix("tmpfs-alias-").tempdir().unwrap();
+    let tmp = Builder::new().prefix("tmpfs-alias-").tempdir().unwrap();
     let alias = tmp.path().join("home-link");
     std::os::unix::fs::symlink(home.path(), &alias).unwrap();
     assert!(tmpfs_outside(&alias.join("inside.txt"), &[home.path()]));
@@ -341,7 +341,7 @@ mod tests {
     std::os::unix::fs::symlink(&stray, &link_into_tmpfs).unwrap();
     assert!(tmpfs_outside(&link_into_tmpfs, &[home.path()]));
 
-    let tmp_home = tempfile::Builder::new().prefix("tmpfs-allowed-").tempdir().unwrap();
+    let tmp_home = Builder::new().prefix("tmpfs-allowed-").tempdir().unwrap();
     let allowed_file = tmp_home.path().join("session/input.txt");
     std::fs::create_dir_all(allowed_file.parent().unwrap()).unwrap();
     std::fs::write(&allowed_file, "allowed").unwrap();

@@ -153,7 +153,7 @@ mod tests {
   #[test]
   fn isoformat_keeps_the_local_offset_and_six_digit_fraction() {
     let utc = OffsetDateTime::from_unix_timestamp(1_760_771_740).unwrap();
-    let local = utc.to_offset(time::UtcOffset::from_hms(-7, 0, 0).unwrap());
+    let local = utc.to_offset(UtcOffset::from_hms(-7, 0, 0).unwrap());
     assert_eq!(isoformat(local), "2025-10-18T00:15:40-07:00");
     let fractional = local.replace_microsecond(685_829).unwrap();
     assert_eq!(isoformat(fractional), "2025-10-18T00:15:40.685829-07:00");
@@ -162,7 +162,7 @@ mod tests {
   #[test]
   fn isoformat_writes_offset_seconds_only_when_they_are_present() {
     let utc = OffsetDateTime::from_unix_timestamp(1_760_771_740).unwrap();
-    let local = utc.to_offset(time::UtcOffset::from_hms(5, 30, 15).unwrap());
+    let local = utc.to_offset(UtcOffset::from_hms(5, 30, 15).unwrap());
     assert_eq!(isoformat(local), "2025-10-18T12:45:55+05:30:15");
     let fractional = local.replace_microsecond(685_829).unwrap();
     assert_eq!(isoformat(fractional), "2025-10-18T12:45:55.685829+05:30:15");

@@ -544,6 +544,7 @@ pub fn entity_tag_hashes() -> u64 {
 mod tests {
   use std::io::Read;
 
+  use flate2::read::GzDecoder;
   use http::HeaderValue;
 
   use super::*;
@@ -640,7 +641,7 @@ mod tests {
     }
     gzip_bytes.extend_from_slice(&gzip.finish());
     let mut decoded_gzip = String::new();
-    flate2::read::GzDecoder::new(gzip_bytes.as_slice()).read_to_string(&mut decoded_gzip).unwrap();
+    GzDecoder::new(gzip_bytes.as_slice()).read_to_string(&mut decoded_gzip).unwrap();
     assert_eq!(decoded_gzip, "alpha beta gamma");
 
     let mut zstd = StreamCompressor::new(CompressedEncoding::Zstd);
@@ -707,7 +708,7 @@ mod tests {
     let memoized = gzip_memoized_body(body.as_bytes());
     assert_eq!(memoized, smallest, "the memoized form is the smaller of the two levels'");
     let mut decoded = String::new();
-    flate2::read::GzDecoder::new(memoized.as_slice()).read_to_string(&mut decoded).unwrap();
+    GzDecoder::new(memoized.as_slice()).read_to_string(&mut decoded).unwrap();
     assert_eq!(decoded, body, "the memoized form decodes to the body it compressed");
   }
 
@@ -732,7 +733,7 @@ mod tests {
     for head in [b"<html><body><article data-session=\"one\">".to_vec(), large_head()] {
       let member = tail.gzip(&head);
       let mut decoded = Vec::new();
-      flate2::read::GzDecoder::new(member.as_slice())
+      GzDecoder::new(member.as_slice())
         .read_to_end(&mut decoded)
         .expect("a gzip member carrying a head and a tail decodes");
       assert_eq!(decoded, [head.as_slice(), PAGE_TAIL.as_bytes()].concat());
@@ -757,9 +758,7 @@ mod tests {
         "the member carries the tail's one deflate"
       );
       let mut decoded = String::new();
-      flate2::read::GzDecoder::new(member.as_slice())
-        .read_to_string(&mut decoded)
-        .expect("the member decodes");
+      GzDecoder::new(member.as_slice()).read_to_string(&mut decoded).expect("the member decodes");
       assert_eq!(decoded.as_bytes(), [head, PAGE_TAIL.as_bytes()].concat());
     }
   }

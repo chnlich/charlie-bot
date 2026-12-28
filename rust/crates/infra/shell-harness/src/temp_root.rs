@@ -186,6 +186,7 @@ fn remove_root(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::env::VarError;
   use std::io::{BufRead, BufReader};
   use std::process::{Child, Command, Stdio};
   use std::sync::Arc;
@@ -199,7 +200,7 @@ mod tests {
   /// The keep switch keeps the root of a test that panicked and removes every other root.
   #[test]
   fn the_keep_switch_keeps_only_the_root_of_a_panicked_test() {
-    let make = || tempfile::Builder::new().prefix("keep-switch-").tempdir().expect("a root").keep();
+    let make = || Builder::new().prefix("keep-switch-").tempdir().expect("a root").keep();
     let kept = make();
     finish_root(&kept, true, true);
     assert!(kept.is_dir(), "a panicked test with the switch on keeps its root");
@@ -247,7 +248,7 @@ mod tests {
   fn root_child_process() {
     let mode = match env::var(CHILD_MODE_ENV) {
       Ok(mode) => mode,
-      Err(env::VarError::NotPresent) => return,
+      Err(VarError::NotPresent) => return,
       Err(error) => panic!("read {CHILD_MODE_ENV}: {error}"),
     };
     let root = TempRoot::owned(SANDBOX_ROOT_PREFIX);
@@ -295,7 +296,7 @@ mod tests {
     let (mut killed, killed_root) = spawn_child("hold", None);
     killed.kill().expect("kill the child helper");
     killed.wait().expect("reap the child helper");
-    let fresh = TempRoot::new(tempfile::Builder::new().prefix("trigger-"));
+    let fresh = TempRoot::new(Builder::new().prefix("trigger-"));
     assert!(!killed_root.exists(), "the killed owner's root is removed: {}", killed_root.display());
     assert!(live_root.is_dir(), "the live owner's root stays: {}", live_root.display());
     drop(fresh);

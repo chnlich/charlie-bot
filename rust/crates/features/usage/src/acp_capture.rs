@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_agents::acp::session_update;
+use charliebot_services::acp_update::USAGE_UPDATE;
 use charliebot_services::acp_usage::{InferenceUpdates, Usage, response_id};
 use charliebot_store::run_logs::{self as run_log_files, RunLogKind};
 use serde_json::Value;
@@ -73,8 +74,9 @@ pub(crate) fn run_counts(
     {
       break;
     }
+    let usage_marker = format!("\"{USAGE_UPDATE}\"");
     let segment =
-      ndjson::parse_marker_lines(&rotated, &[b"\"id\"".as_slice(), b"\"usage_update\""])?;
+      ndjson::parse_marker_lines(&rotated, &[b"\"id\"".as_slice(), usage_marker.as_bytes()])?;
     if let Some(part) = counts(&segment, per_inference) {
       totals = Some(match totals {
         Some(current) => add_counts(current, part)?,

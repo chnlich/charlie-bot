@@ -1,6 +1,6 @@
 //! The kind of one ACP `session/update` notification. The codec in `charliebot-agents`, the Devin dialect in
-//! `charliebot-backends` and the inference counter here read it through this module: this crate is the lowest one
-//! that all three reach.
+//! `charliebot-backends` and the inference counter `acp_usage` read it through this module: the counter lives in this
+//! crate, and the other two depend on it.
 
 use serde_json::Value;
 

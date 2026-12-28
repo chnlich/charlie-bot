@@ -292,25 +292,23 @@ impl Drop for FakeGit {
   }
 }
 
-/// A git whose first `worktree add` runs while `.git/config` is locked, as when another process writes the config.
-fn config_locked_once(repo: &Path) -> tempfile::TempDir {
+/// A git whose first `worktree add` creates the branch and then fails on a held lock.
+fn locked_after_branch_once(repo: &Path) -> tempfile::TempDir {
   let dir = tempfile::tempdir().expect("temporary directory is available");
   let script = format!(
     r#"case "$*" in
   (*"worktree add"*)
     if [ ! -f '{done}' ]; then
       : > '{done}'
-      : > '{lock}'
-      /usr/bin/git "$@"
-      code=$?
-      rm '{lock}'
-      exit "$code"
+      /usr/bin/git -C '{repo}' branch --no-track task origin/feature || exit 1
+      echo "fatal: could not lock config file .git/config: File exists" >&2
+      exit 128
     fi ;;
 esac
 exec /usr/bin/git "$@"
 "#,
     done = dir.path().join("done").display(),
-    lock = repo.join(".git/config.lock").display(),
+    repo = repo.display(),
   );
   let script_path = dir.path().join("git.sh");
   fs::write(&script_path, script).expect("fake git script is written");
@@ -320,11 +318,11 @@ exec /usr/bin/git "$@"
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn worktree_add_recovers_from_a_config_lock_that_left_the_branch() {
+async fn worktree_add_recovers_from_a_lock_failure_that_left_the_branch() {
   let _guard = GIT_TEST_LOCK.lock().await;
   let repo = RepoFixture::create();
   let wt_path = repo.tmp().join("wt");
-  let _fake = config_locked_once(&repo.main_checkout);
+  let _fake = locked_after_branch_once(&repo.main_checkout);
 
   let created = git_create_worktree(&repo.main_checkout, "feature", "task", &wt_path, None).await;
   charliebot_core::git::clear_git_program_override();
@@ -334,7 +332,6 @@ async fn worktree_add_recovers_from_a_config_lock_that_left_the_branch() {
     worktree_head(&wt_path),
     git_out(&repo.main_checkout, &["rev-parse", "origin/feature"])
   );
-  assert_eq!(git_out(&wt_path, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature");
 }
 
 #[tokio::test]
@@ -484,6 +481,8 @@ async fn local_equals_origin_uses_origin_tip() {
       .expect("worktree is created");
 
   assert_eq!(worktree_head(&wt_path), expected);
+  let tracking = ["config", "--get-regexp", r"^branch\.charliebot/task-equal\."];
+  assert_eq!(git_out(&repo.main_checkout, &tracking), "", "the task branch records no upstream");
   assert_eq!(
     resolution,
     BaseResolution {

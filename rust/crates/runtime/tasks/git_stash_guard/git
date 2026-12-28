@@ -1,11 +1,14 @@
 #!/bin/sh
-# git - stash-write guard for CharlieBot's worker and reviewer agents.
+# git - the guard over the git calls of CharlieBot's worker and reviewer agents.
 #
 # The worker runtime (rust/crates/runtime/tasks/src/worker.rs) puts this directory first on the PATH
 # of every agent child. The script refuses the direct git stash write forms -
 # every worktree of a repository shares one stash stack (refs/stash lives in
 # the common .git directory), so one task's `git stash pop` can take another
-# task's entry - and hands every other command to real git unchanged.
+# task's entry. It also keeps the calls that create or push a branch from
+# recording an upstream: each one adds a `[branch ...]` section to that shared
+# directory's config, which every git command in the repository parses. Every
+# other command reaches real git unchanged.
 #
 # Behavior contract (plan 1 v4):
 #   - Skip git's global options to find the subcommand: every global option
@@ -208,5 +211,39 @@ if [ "$subcmd" = 'stash' ]; then
       ;;
   esac
 fi
+
+case $subcmd in
+  # A branch made from a remote-tracking start point records no upstream.
+  # An explicit --track or --set-upstream-to still does.
+  branch|checkout|switch|worktree)
+    exec "$real_git" -c branch.autoSetupMerge=false "$@"
+    ;;
+  # No config key turns off `push -u`, so the push gets the negating flag
+  # after the caller's own options: at the end, or before `--`.
+  push)
+    left=$#
+    placed=0
+    while [ "$left" -gt 0 ]; do
+      arg=$1
+      shift
+      case $arg in
+        -u|--set-upstream)
+          printf '%s\n' 'CharlieBot pushes without recording an upstream; name the remote and branch in later pulls and pushes.' >&2
+          ;;
+        --)
+          if [ "$placed" = 0 ]; then
+            set -- "$@" --no-set-upstream
+            placed=1
+          fi
+          ;;
+      esac
+      set -- "$@" "$arg"
+      left=$((left - 1))
+    done
+    if [ "$placed" = 0 ]; then
+      set -- "$@" --no-set-upstream
+    fi
+    ;;
+esac
 
 exec "$real_git" "$@"

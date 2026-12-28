@@ -458,13 +458,14 @@ pub fn common_dir_args() -> [&'static str; 3] {
 }
 
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:
-/// `git worktree add -b <branch> <path> <start>`.
+/// `git worktree add --no-track -b <branch> <path> <start>`. The branch gets no upstream: each one adds a section to the
+/// repository's shared config, which every git command there parses.
 pub fn worktree_add_new_branch_args<'a>(
   branch: &'a str,
   path: &'a str,
   start: &'a str,
-) -> [&'a str; 6] {
-  ["worktree", "add", "-b", branch, path, start]
+) -> [&'a str; 7] {
+  ["worktree", "add", "--no-track", "-b", branch, path, start]
 }
 
 /// The arguments that add a worktree at `path` on the existing branch `branch`: `git worktree add <path> <branch>`.

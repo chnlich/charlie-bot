@@ -132,6 +132,26 @@ function restoreWorkspaceFromMemory() {
   renderSessionList(memory.sessions, 'all', {workspaceBadges: memory.workspaceBadges, listing: memory.listing});
   return true;
 }
+// The unarchived rows the sidebar holds: the last grouped list's, then the current paint's over them.
+function paintedRows() {
+  const rows = new Map();
+  for (const paint of [groupsState.lastGroupedRenderArgs, groupsState.lastListPaint]) {
+    for (const row of paint ? paint.sessions : []) {
+      if (row.status !== 'archived') rows.set(row.id, row);
+    }
+  }
+  return Array.from(rows.values());
+}
+
+// Sets one held row's task parent and repaints: a move the server accepted shows before the tree's push.
+function moveRowInList(sessionId, parentId) {
+  for (const paint of [groupsState.lastGroupedRenderArgs, groupsState.lastListPaint]) {
+    if (!paint) continue;
+    paint.sessions = paint.sessions.map(row => (row.id === sessionId ? {...row, task_parent_id: parentId} : row));
+  }
+  repaintRenderedRows();
+}
+
 // The sidebar's list holds a fixed height, and the rows its preview paints follow that height. The phone's
 // drawer opening gives the list its first height, and a window resize changes it. A height that keeps the same
 // row count repaints nothing.
@@ -778,6 +798,8 @@ const SIDEBAR_ONLY = {
   expandSessionGroup,
   renderGroupedSessionList,
   expandSessionColumns,
+  paintedRows,
+  moveRowInList,
 };
 // The phone drawer's full model label: a tap on a row's truncated `.session-backend` expands it in place, and a
 // second tap collapses it. The capture listener runs before the row's own onclick, so the tap neither switches

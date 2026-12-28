@@ -9,6 +9,10 @@
 // or leaves the dialog. Screenshots of the open picker and of the refused move
 // go to web/target/session-move-picker/.
 //
+// The other tests hold the list request, the PATCH or both at the stub server, so
+// what the dialog and the sidebar show before an answer is what the page shows on
+// a slow server.
+//
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails
 // when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -27,7 +31,7 @@ import {Page} from '../../dev/poor-network/chrome.mjs';
 
 const require = createRequire(import.meta.url);
 const {iconTable} = require('./lib/static_sources');
-const {launchChrome, stopChrome} = browserDriver;
+const {launchChrome, saveProofScreenshot, stopChrome} = browserDriver;
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATIC_DIR = path.join(WEB_DIR, 'static');
@@ -43,6 +47,7 @@ const STYLESHEETS = ['css/styles.css', 'css/tailwind.css', 'css/sidebar-interact
 const PICKER_SCRIPTS = [
   'utils.js',
   'sidebar/namespace.js',
+  'sidebar/status.js',
   'sidebar/groups.js',
   'sidebar/search-rows.js',
   'sidebar/groups-render.js',
@@ -176,7 +181,13 @@ function pageHtml() {
 ${links}
 </head>
 <body class="dark bg-slate-900 text-slate-100">
-<script>const JSON_HEADERS = {'Content-Type': 'application/json'};</script>
+<nav id="session-list" style="width: 20rem"></nav>
+<script>const JSON_HEADERS = {'Content-Type': 'application/json'};
+const SESSION_ID = null; let currentFilter = 'all'; const BACKEND_OPTIONS = {}; const BACKEND_LABELS = {};
+const BACKEND_POOLS = []; const THINKING_SINCE = null;
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const escapeHtmlAttr = (value) => escapeHtml(value ?? '');
+const formatBubbleTime = () => '';</script>
 <script>window.CB_ICON_TABLE = ${JSON.stringify(iconTable())};</script>
 <script src="/static/js/icons.js"></script>
 ${scripts}
@@ -201,9 +212,14 @@ function serveStatic(res, pathname) {
 }
 
 // The stub server: the picker's page, the static files, the two session lists, and a PATCH that is refused with
-// blockers. Each PATCH body is recorded in state.patches.
+// blockers. Each PATCH body is recorded in state.patches. A test sets state.hold.list or state.hold.patch to keep that
+// request unanswered; its answerer then waits in state.held under the same key.
 function startStubServer() {
-  const state = {patches: [], listingUrls: []};
+  const state = {patches: [], listingUrls: [], hold: {list: false, patch: false}, held: {}};
+  const answer = (key, send) => {
+    if (state.hold[key]) state.held[key] = send;
+    else send();
+  };
   const server = http.createServer((req, res) => {
     const {pathname} = new URL(req.url, 'http://127.0.0.1');
     const sessionPath = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
@@ -213,7 +229,7 @@ function startStubServer() {
       serveStatic(res, pathname);
     } else if (req.method === 'GET' && pathname === '/api/sessions/') {
       state.listingUrls.push(req.url);
-      reply(res, 200, 'application/json', JSON.stringify(columnForm(sessionRows())));
+      answer('list', (rows = sessionRows()) => reply(res, 200, 'application/json', JSON.stringify(columnForm(rows))));
     } else if (req.method === 'GET' && pathname === '/api/sessions/chat-threads') {
       reply(res, 200, 'application/json', '[]');
     } else if (req.method === 'PATCH' && sessionPath) {
@@ -221,7 +237,14 @@ function startStubServer() {
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
         state.patches.push({id: sessionPath[1], body: JSON.parse(body)});
-        reply(res, 409, 'application/json', JSON.stringify({detail: {blockers: BLOCKERS}}));
+        answer('patch', (status = state.lost ? 'lost' : 409) => {
+          if (status === 'lost') {
+            // Chrome may send the request again on a new connection; that one is dropped too.
+            state.hold.patch = false;
+            state.lost = true;
+            req.socket.destroy();
+          } else reply(res, status, 'application/json', JSON.stringify(status === 409 ? {detail: {blockers: BLOCKERS}} : {}));
+        });
       });
     } else {
       reply(res, 404, 'text/plain; charset=utf-8', 'not found');
@@ -404,4 +427,174 @@ test('the Move under picker keeps each row at its natural height and scrolls its
     server.close();
     fs.rmSync(profileDir, {recursive: true, force: true});
   }
+});
+
+// ---------------------------------------------------------------------------
+// Before the server answers
+// ---------------------------------------------------------------------------
+const PAGE_PARENT_ID = 'mgr-1';
+// The rows the sidebar painted: the moved session, its parent and three other managers. The list answer holds more.
+const PAINTED_IDS = [MOVED_ID, CURRENT_PARENT_ID, 'mgr-0', PAGE_PARENT_ID, 'mgr-2'];
+
+// What the page shows of the dialog, its notice and the moved session's place in the sidebar.
+const SEEN_JS = `
+(() => {
+  const overlay = document.getElementById('session-move-overlay');
+  const rows = overlay ? [...overlay.querySelector('.session-move-list').children] : [];
+  const notice = document.getElementById('session-move-notice');
+  const moved = document.getElementById('session-moved');
+  return {
+    open: !!overlay,
+    labels: rows.map((row) => (row.firstElementChild || row).textContent),
+    moving: rows.filter((row) => row.textContent.endsWith('Moving…')).map((row) => row.firstElementChild.textContent),
+    off: rows.filter((row) => row.disabled).length,
+    errors: overlay ? [...overlay.querySelector('[role="alert"], .text-red-300').children].map((l) => l.textContent) : [],
+    notice: notice ? notice.textContent : '',
+    movedUnder: moved?.closest('[data-tree-children]')?.dataset.treeChildren ?? null,
+    movedShown: !!moved && moved.offsetParent !== null,
+  };
+})()
+`;
+
+// Waits for `check` of what the page shows, and fails as an assertion when it never holds.
+async function see(page, check, what) {
+  const deadline = Date.now() + 5000;
+  let seen = await page.evaluate(SEEN_JS);
+  while (!check(seen)) {
+    if (Date.now() > deadline) assert.fail(`${what}: ${JSON.stringify(seen)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    seen = await page.evaluate(SEEN_JS);
+  }
+  return seen;
+}
+
+const choiceExpression = (label) => `[...document.querySelectorAll('.session-move-list > button')]
+  .find((button) => (button.firstElementChild || button).textContent === ${JSON.stringify(label)})`;
+
+// A page whose sidebar painted PAINTED_IDS, with the Move under dialog opened on the moved session.
+async function withOpenPicker(hold, run) {
+  const {server, state, base} = await startStubServer();
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-move-chrome-'));
+  let chrome = null;
+  try {
+    chrome = await launchChrome(profileDir, null, []);
+    const page = await openPage(chrome.cdp);
+    await page.send('Emulation.setDeviceMetricsOverride', {width: 1280, height: 800, deviceScaleFactor: 1, mobile: false});
+    await page.send('Page.navigate', {url: `${base}/picker`});
+    await until(page, 'document.readyState === \'complete\' && typeof openSessionMovePicker === \'function\'', 'the page');
+    const painted = sessionRows().filter((row) => PAINTED_IDS.includes(row.id));
+    await page.evaluate(`renderSessionList(${JSON.stringify(painted)}, 'all')`);
+    Object.assign(state.hold, hold);
+    await page.evaluate(`void openSessionMovePicker(${JSON.stringify(MOVED_ID)})`);
+    await run(page, state);
+  } finally {
+    if (chrome) stopChrome(chrome);
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(profileDir, {recursive: true, force: true});
+  }
+}
+
+async function held(state, key) {
+  const deadline = Date.now() + 5000;
+  while (!state.held[key]) {
+    if (Date.now() > deadline) throw new Error(`no held ${key} request`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return state.held[key];
+}
+
+const PAGE_CHOICES = ['Top level', ...[0, 1, 2].map((index) => MANAGER_NAMES[index])];
+
+async function pickRow(page, label) {
+  await see(page, (seen) => seen.labels.includes(label), `the dialog offers ${label}`);
+  // A real pick focuses the button it clicks.
+  await page.evaluate(`(() => { const row = ${choiceExpression(label)}; row.focus(); row.click(); })()`);
+}
+
+test('the Move under dialog lists the page\'s choices before the list request answers', {timeout: 60000}, async () => {
+  await withOpenPicker({list: true}, async (page, state) => {
+    await held(state, 'list');
+    await saveProofScreenshot(page);
+    const before = await see(page, (seen) => seen.labels.length > 0, 'choices before the list answers');
+    assert.deepEqual([...before.labels].sort(), [...PAGE_CHOICES].sort());
+
+    // The reader searches and takes a row with the keyboard; the answer then adds one match and removes another.
+    await page.evaluate(`(() => {
+      const search = document.querySelector('#session-move-overlay input');
+      search.value = 're';
+      search.dispatchEvent(new Event('input'));
+      ${choiceExpression(MANAGER_NAMES[2])}.focus();
+    })()`);
+    const answer = sessionRows().filter((row) => row.id !== 'mgr-1');
+    (await held(state, 'list'))(answer);
+    const after = await see(page, (seen) => seen.labels.includes(MANAGER_NAMES[5]), 'the answer adds a choice');
+    assert.ok(!after.labels.includes(MANAGER_NAMES[1]), 'the answer removes a choice');
+    assert.equal(await page.evaluate('document.querySelector(\'#session-move-overlay input\').value'), 're');
+    assert.equal(await page.evaluate('document.activeElement.textContent'), MANAGER_NAMES[2], 'the focus stays');
+  });
+});
+
+test('a list answer keeps the reader\'s scroll place', {timeout: 60000}, async () => {
+  await withOpenPicker({list: true}, async (page, state) => {
+    await held(state, 'list');
+    await see(page, (seen) => seen.labels.length > 0, 'choices before the list answers');
+    const place = `${choiceExpression(MANAGER_NAMES[2])}.getBoundingClientRect().top`;
+    await page.evaluate(`(() => {
+      const list = document.querySelector('.session-move-list');
+      list.style.flex = 'none';
+      list.style.height = list.style.minHeight = '60px';
+      list.scrollTop = ${choiceExpression(MANAGER_NAMES[2])}.offsetTop - list.offsetTop;
+    })()`);
+    const before = await page.evaluate(place);
+    // The answer drops a row above the reader's place and adds rows below it.
+    (await held(state, 'list'))(sessionRows().filter((row) => row.id !== 'mgr-0'));
+    await see(page, (seen) => seen.labels.includes(MANAGER_NAMES[5]), 'the answer adds a choice');
+    assert.ok(Math.abs(await page.evaluate(place) - before) < 2, 'the row in view stays where it was');
+  });
+});
+
+test('a pick marks its row before the PATCH answers, and success moves the sidebar row', {timeout: 60000}, async () => {
+  await withOpenPicker({patch: true}, async (page, state) => {
+    await pickRow(page, MANAGER_NAMES[0]);
+    await held(state, 'patch');
+    await saveProofScreenshot(page);
+    const marked = await see(page, (seen) => seen.moving.length === 1, 'the picked row is marked');
+    assert.deepEqual(marked.moving, [MANAGER_NAMES[0]]);
+    assert.equal(marked.off, marked.labels.length - 1, 'the other rows are off');
+    assert.equal(await page.evaluate('document.activeElement.getAttribute(\'aria-busy\')'), 'true');
+    await page.evaluate(`${choiceExpression(MANAGER_NAMES[0])}.click()`);
+    assert.equal(state.patches.length, 1, 'one pick sends one PATCH');
+
+    (await held(state, 'patch'))(200);
+    const done = await see(page, (seen) => !seen.open, 'the dialog closes');
+    assert.equal(done.movedUnder, 'mgr-0', 'the sidebar row stands under its new parent');
+    assert.ok(done.movedShown, 'the new parent is expanded');
+  });
+});
+
+for (const [outcome, reason] of [[409, BLOCKERS[0]], ['lost', 'The connection was lost']]) {
+  test(`a move that fails with ${outcome} frees the rows and says why`, {timeout: 60000}, async () => {
+    await withOpenPicker({patch: true}, async (page, state) => {
+      await pickRow(page, MANAGER_NAMES[0]);
+      (await held(state, 'patch'))(outcome);
+      const failed = await see(page, (seen) => seen.errors.length > 0, 'the dialog says why');
+      assert.ok(failed.errors[0].startsWith(reason), failed.errors[0]);
+      assert.deepEqual([failed.moving, failed.off], [[], 0]);
+      assert.equal(failed.movedUnder, CURRENT_PARENT_ID, 'a refused move is not shown as done');
+    });
+  });
+}
+
+test('a move refused after its dialog closed is told on the page', {timeout: 60000}, async () => {
+  await withOpenPicker({patch: true}, async (page, state) => {
+    await pickRow(page, MANAGER_NAMES[0]);
+    const send = await held(state, 'patch');
+    await page.evaluate('document.querySelector(\'#session-move-overlay button[title="Close"]\').click()');
+    send(409);
+    await saveProofScreenshot(page);
+    const told = await see(page, (seen) => seen.notice !== '', 'the page tells the refusal');
+    assert.ok(told.notice.includes(MOVED_NAME) && told.notice.includes(BLOCKERS[1]), told.notice);
+    assert.equal(told.movedUnder, CURRENT_PARENT_ID);
+  });
 });

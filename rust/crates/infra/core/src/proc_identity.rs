@@ -14,6 +14,7 @@ use std::num::ParseIntError;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
+use nix::sys::resource::{UsageWho, getrusage};
 use procfs::process::Process;
 use procfs::{CurrentSI, KernelStats};
 use time::OffsetDateTime;
@@ -338,6 +339,13 @@ pub fn read_host_boot_time() -> io::Result<OffsetDateTime> {
 pub fn read_self_storage_reads() -> Option<(u64, u64)> {
   let io = Process::myself().ok()?.io().ok()?;
   Some((io.read_bytes, io.syscr))
+}
+
+/// Linux reports the process's own storage reads in 512-byte blocks. RUSAGE_SELF includes
+/// exited threads and excludes reaped children in the same sample.
+pub fn read_self_own_storage_bytes() -> Option<u64> {
+  let usage = getrusage(UsageWho::RUSAGE_SELF).ok()?;
+  u64::try_from(usage.block_reads()).ok()?.checked_mul(512)
 }
 
 /// Whether `pid` still names the process instance that started at tick `pid_start` and has not ended. A reused pid

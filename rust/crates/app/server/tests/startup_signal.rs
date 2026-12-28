@@ -522,6 +522,17 @@ fn the_ready_boot_logs_one_memory_accounting_reading() {
     );
   }
 
+  let reads = lines
+    .iter()
+    .find(|line| is_event(line, "read_accounting"))
+    .expect("the read line is logged beside the memory reading");
+  for field in ["own_read_bytes", "other_read_bytes"] {
+    assert!(
+      field_of(reads, field).is_some_and(|value| value.parse::<u64>().is_ok()),
+      "{field} is a number in the read line: {reads}"
+    );
+  }
+
   send_signal(&server, Signal::SIGTERM);
   let (status, _) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");

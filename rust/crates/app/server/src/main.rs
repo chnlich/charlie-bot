@@ -491,7 +491,8 @@ async fn run(
   let features = Arc::clone(&state.features);
   tokio::spawn(async move {
     if features.services.wait_first_list().await {
-      charliebot_core::io_ledger::report();
+      use charliebot_core::io_ledger;
+      io_ledger::totals().log("startup_blocking_reads", &io_ledger::Totals::default());
     }
   });
   // `server_ready` is logged after the ready-phase services start and after the bind. The host_auth

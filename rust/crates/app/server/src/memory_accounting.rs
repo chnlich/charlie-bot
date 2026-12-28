@@ -7,6 +7,9 @@
 //! The parsed-log cache keeps no byte count, so the event carries its event count only. Its bytes are estimated from
 //! that count at the 2.3 to 2.8 kB per event measured on 2026-12-04.
 //!
+//! Beside each event, the loop logs `read_accounting`: what the server read from storage since the previous one, by
+//! category ([`charliebot_core::io_ledger`]). The first covers the process start to server ready.
+//!
 //! The event's field names are read back by name, so renaming one breaks the readback.
 
 use std::io::{self, ErrorKind};
@@ -17,7 +20,7 @@ use charliebot_store::Store;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use charliebot_core::env_switch;
+use charliebot_core::{env_switch, io_ledger};
 
 /// The switch. Unset, `1` and `true` leave the log on; `0` and `false` (any case) turn it off. Any other value stops the
 /// server at startup.
@@ -40,8 +43,12 @@ pub fn start(store: Arc<Store>, enabled: bool) -> Option<JoinHandle<()>> {
 async fn read_on_interval(store: Arc<Store>) {
   let mut ticker = tokio::time::interval(READING_INTERVAL);
   ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+  let mut reads_logged = io_ledger::Totals::default();
   loop {
     ticker.tick().await;
+    let reads = io_ledger::totals();
+    reads.log("read_accounting", &reads_logged);
+    reads_logged = reads;
     let store = Arc::clone(&store);
     // The holder counts take store locks, so the reading runs on the blocking pool, not a runtime worker.
     if let Err(error) = tokio::task::spawn_blocking(move || log_reading(&store)).await {

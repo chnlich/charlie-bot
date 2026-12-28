@@ -6,21 +6,36 @@ use super::retry::{
 };
 use super::shared::SLOW_RECOVERY_STEP_MS;
 use super::*;
+use crate::dispatch::DispatchExecutor;
+use crate::recovery::PassEnd;
 use crate::review_supersession::review_superseded;
 use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
 use anyhow::anyhow;
 use charliebot_core::parallel_walk;
+use charliebot_core::test_support::EventSink;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
+use charliebot_store::ChatEvent;
+use charliebot_store::StoreResult;
+use charliebot_store::compact::CompactValue;
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskProfile, TaskSpec};
 use charliebot_store::run_records::{self, RunOutcome, RunOutcomeKind, SequenceRef};
 use charliebot_store::{CreateTask, HistoryWork, Store, TaskCaller};
 use serde_json::{Map, Value, json};
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::BufWriter;
 use std::io::Write;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
+use tempfile::TempDir;
+use tracing::Event;
 
 const QUEUED_RUN_ID: &str = "synthetic-queued-run";
 
@@ -242,21 +257,21 @@ async fn the_retry_repeats_failed_and_waiting_tries_until_one_settles() {
 
 #[tokio::test]
 async fn a_retry_waits_for_its_triggering_run_to_leave_the_launch_set() {
-  let driven = Arc::new(std::sync::atomic::AtomicBool::new(true));
+  let driven = Arc::new(AtomicBool::new(true));
   let release = Arc::clone(&driven);
   tokio::spawn(async move {
     tokio::time::sleep(DRIVEN_RUN_RELEASE_POLL_INTERVAL * 2).await;
-    release.store(false, std::sync::atomic::Ordering::Release);
+    release.store(false, Ordering::Release);
   });
 
-  wait_for_triggering_run_release(|| driven.load(std::sync::atomic::Ordering::Acquire)).await;
+  wait_for_triggering_run_release(|| driven.load(Ordering::Acquire)).await;
 
-  assert!(!driven.load(std::sync::atomic::Ordering::Acquire));
+  assert!(!driven.load(Ordering::Acquire));
 }
 
 /// A fresh synthetic home whose startup state holds the task execution runtime, as the startup step
 /// builds it. The task objects over an empty home, as the server's wiring builds them.
-async fn startup_features() -> (tempfile::TempDir, Arc<TaskRuntime>) {
+async fn startup_features() -> (TempDir, Arc<TaskRuntime>) {
   let home = tempfile::tempdir().expect("temporary directory exists");
   std::fs::write(
     home.path().join("config.yaml"),
@@ -367,9 +382,9 @@ fn seal_and_evict(features: &Arc<FeatureContext>, session_id: &str) {
 /// store does. The store's own append encodes the line through the test profile's unoptimized
 /// serializer, about 80 ms per 4 MiB event. The session's cache is dropped first, so the next read
 /// takes the line from the file.
-fn append_raw_chat_line(store: &charliebot_store::Store, session_id: &str, line: &str) {
+fn append_raw_chat_line(store: &Store, session_id: &str, line: &str) {
   store.evict_recovery_history(session_id);
-  let mut log = std::fs::OpenOptions::new()
+  let mut log = OpenOptions::new()
     .create(true)
     .append(true)
     .open(store.chat_events_path(session_id))
@@ -552,16 +567,14 @@ async fn pending_report_recovery_uses_the_recipient_id_index() {
     "report recovery looks up no stored event"
   );
 
-  let report_id =
-    delivered[0].get("id").and_then(charliebot_store::compact::CompactValue::as_str).unwrap();
+  let report_id = delivered[0].get("id").and_then(CompactValue::as_str).unwrap();
   assert_eq!(
     features
       .store
       .load_all_facts_view_sync(&parent.id)
       .unwrap()
       .iter()
-      .filter(|event| event.get("id").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(report_id))
+      .filter(|event| event.get("id").and_then(CompactValue::as_str) == Some(report_id))
       .count(),
     1,
     "the recipient keeps one durable report"
@@ -822,10 +835,9 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     .unwrap()
     .into_iter()
     .find(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+      event.get("type").and_then(CompactValue::as_str)
         == Some(charliebot_core::event_types::RUN_FINISHED)
-        && event.get("run_id").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(run_id)
+        && event.get("run_id").and_then(CompactValue::as_str) == Some(run_id)
     })
     .expect("the run finish event is recorded");
   let guard = store.control_lock().await;
@@ -870,10 +882,9 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     .unwrap()
     .iter()
     .filter(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+      event.get("type").and_then(CompactValue::as_str)
         == Some(charliebot_core::event_types::CHILD_REPORT)
-        && event.get("child_session_id").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(child_id.as_str())
+        && event.get("child_session_id").and_then(CompactValue::as_str) == Some(child_id.as_str())
     })
     .cloned()
     .collect::<Vec<_>>();
@@ -976,7 +987,7 @@ async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker
       .unwrap()
       .iter()
       .filter(|event| {
-        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        event.get("type").and_then(CompactValue::as_str)
           == Some(charliebot_core::event_types::CHILD_REPORT)
       })
       .count();
@@ -1018,8 +1029,8 @@ async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_paren
   let path = store.chat_events_path(&parent.id);
   // About 1 KB per event, as a chat log holds them: a whole read parses every event, so its cost
   // follows the count.
-  let file = std::fs::OpenOptions::new().append(true).open(&path).expect("the parent log opens");
-  let mut log = std::io::BufWriter::new(file);
+  let file = OpenOptions::new().append(true).open(&path).expect("the parent log opens");
+  let mut log = BufWriter::new(file);
   let content = "x".repeat(1000);
   let target_bytes = 700 * 1024 * 1024;
   let mut written = 0usize;
@@ -1073,10 +1084,10 @@ async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_paren
   seal_and_evict(features, &parent.id);
 
   let before = store.history_work();
-  let started = std::time::Instant::now();
+  let started = Instant::now();
   let mut child_ms = Vec::with_capacity(children.len());
   for child_id in &children {
-    let child_started = std::time::Instant::now();
+    let child_started = Instant::now();
     charliebot_store::hold_aggregator_builds(node_pass(&tasks, child_id))
       .await
       .expect("the child recovery pass completes");
@@ -1115,7 +1126,7 @@ async fn recovery_walk_uses_indexed_reports_for_twenty_children_of_a_700mb_paren
     .unwrap()
     .iter()
     .filter(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+      event.get("type").and_then(CompactValue::as_str)
         == Some(charliebot_core::event_types::CHILD_REPORT)
     })
     .count();
@@ -1162,9 +1173,9 @@ async fn a_walk_batch_keeps_each_result_in_order_and_ends_at_a_stop() {
 
   // A worker checks the stop before each item it takes, so a stop ends the batch with the later
   // items unread.
-  let taken = std::sync::atomic::AtomicUsize::new(0);
+  let taken = AtomicUsize::new(0);
   let stopped = parallel_walk::map_until(&candidates, &|| stop.is_cancelled(), |_| {
-    taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    taken.fetch_add(1, Ordering::Relaxed);
     stop.cancel();
   });
   assert!(stopped.is_none(), "a stopped batch returns no results");
@@ -1179,7 +1190,7 @@ async fn a_walk_batch_keeps_each_result_in_order_and_ends_at_a_stop() {
 #[tokio::test]
 async fn startup_stop_cancels_one_in_flight_node_before_completion() {
   let stop = StartupStop::default();
-  let completed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let completed = Arc::new(AtomicUsize::new(0));
   let completion_count = Arc::clone(&completed);
   let pass_stop = stop.clone();
   let pass = tokio::spawn(async move {
@@ -1253,10 +1264,10 @@ async fn boot_recovery_folds_a_quiet_node_from_its_fact_scan_and_keeps_no_event_
 }
 
 /// Each event the test thread logs, rendered as the server's log renders it.
-struct RenderedLines(Arc<std::sync::Mutex<Vec<String>>>);
+struct RenderedLines(Arc<Mutex<Vec<String>>>);
 
-impl charliebot_core::test_support::EventSink for RenderedLines {
-  fn event(&self, event: &tracing::Event<'_>) {
+impl EventSink for RenderedLines {
+  fn event(&self, event: &Event<'_>) {
     let line = charliebot_core::logging::render_line(event);
     self.0.lock().expect("the line capture is not poisoned").push(line);
   }
@@ -1264,11 +1275,7 @@ impl charliebot_core::test_support::EventSink for RenderedLines {
 
 /// The `run_id` of every captured line that renders `event` from `module`, the emitting module the
 /// rendered line's source location carries.
-fn captured_run_ids(
-  lines: &std::sync::Mutex<Vec<String>>,
-  event: &str,
-  module: &str,
-) -> Vec<String> {
+fn captured_run_ids(lines: &Mutex<Vec<String>>, event: &str, module: &str) -> Vec<String> {
   lines
     .lock()
     .expect("the line capture is not poisoned")
@@ -1299,7 +1306,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
   let last_end = run_records.last().and_then(|run| run.ended_at).expect("the synthetic run ended");
   let pass_started = UtcDateTime::from(last_end.into_inner() + time::Duration::seconds(1));
 
-  let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let lines = Arc::new(Mutex::new(Vec::new()));
   let _capture =
     charliebot_core::test_support::install_events(Arc::new(RenderedLines(Arc::clone(&lines))));
   let mut served = PassCounters::default();
@@ -1438,7 +1445,7 @@ async fn a_slow_node_pass_logs_its_steps_and_whole_log_reads() {
     .await
     .unwrap();
   let log_bytes = std::fs::metadata(features.store.chat_events_path(&node.id)).unwrap().len();
-  let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let lines = Arc::new(Mutex::new(Vec::new()));
   let _capture =
     charliebot_core::test_support::install_events(Arc::new(RenderedLines(Arc::clone(&lines))));
 
@@ -1879,7 +1886,7 @@ async fn a_file_up_to_the_mtime_slack_before_the_marker_keeps_its_node() {
     for path in
       [features.store.chat_events_path(&session_id), features.store.metadata_path(&session_id)]
     {
-      std::fs::File::open(&path)
+      File::open(&path)
         .expect("the durable file exists")
         .set_modified(stamp)
         .expect("the mtime is set");
@@ -1951,7 +1958,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
   for path in
     [features.store.chat_events_path(&session_id), features.store.metadata_path(&session_id)]
   {
-    std::fs::File::open(&path)
+    File::open(&path)
       .expect("the durable file exists")
       .set_modified(stamp)
       .expect("the mtime is set");
@@ -1962,7 +1969,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
     boot_skip_check(&features.store, &session_id, &meta, &marker, Some(&source))
       .expect("the skip check reads")
   };
-  let source = |session_dir: &std::path::Path| {
+  let source = |session_dir: &Path| {
     SkipProofSource::read(
       session_dir,
       SkipProofSource::metadata_file(session_dir).expect("the metadata stats"),
@@ -1989,7 +1996,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
   for path in
     [features.store.chat_events_path(&session_id), features.store.metadata_path(&session_id)]
   {
-    std::fs::File::open(&path)
+    File::open(&path)
       .expect("the durable file exists")
       .set_modified(stamp)
       .expect("the mtime is set");
@@ -2207,8 +2214,7 @@ async fn a_deferred_launch_leaves_each_pending_input_once_when_a_message_arrives
     .admit_input(&node, charliebot_core::event_types::USER, "a follow-up", "user", json!({}))
     .await?;
 
-  let crate::recovery::PassEnd::Launch(tail) =
-    crate::recovery::walk_task_tree(features, &tasks.adapter).await?
+  let PassEnd::Launch(tail) = crate::recovery::walk_task_tree(features, &tasks.adapter).await?
   else {
     anyhow::bail!("the walk leaves the node's launch for the port");
   };
@@ -2260,16 +2266,16 @@ async fn a_boot_pass_serves_an_aged_tree_index_without_rebuilding_it() -> anyhow
 struct RecordingLaunches {
   features: Arc<FeatureContext>,
   stop_on_launch: bool,
-  launched: std::sync::Mutex<Vec<String>>,
+  launched: Mutex<Vec<String>>,
 }
 
-impl crate::dispatch::DispatchExecutor for RecordingLaunches {
+impl DispatchExecutor for RecordingLaunches {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    pending_inputs: &'a [charliebot_store::ChatEvent],
+    pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
       self.launched.lock().expect("the launch record is not poisoned").push(session_id.to_string());
       if self.stop_on_launch {
@@ -2336,7 +2342,7 @@ async fn a_stop_during_the_launches_writes_no_marker_and_leaves_the_pass_open() 
 {
   let (home, tasks) = startup_features().await;
   let (nodes, recorder) = deferred_launches_over_two_nodes(&tasks, true).await?;
-  let crate::recovery::PassEnd::Launch(tail) =
+  let PassEnd::Launch(tail) =
     crate::recovery::walk_task_tree(&tasks.features, &tasks.adapter).await?
   else {
     anyhow::bail!("the walk leaves both nodes' launches for the port");
@@ -2455,7 +2461,7 @@ async fn drains_and_held_runs_reach_the_waiting_batch_before_history() -> anyhow
 async fn a_completed_launch_writes_the_marker_and_closes_the_pass() -> anyhow::Result<()> {
   let (home, tasks) = startup_features().await;
   let (nodes, recorder) = deferred_launches_over_two_nodes(&tasks, false).await?;
-  let crate::recovery::PassEnd::Launch(tail) =
+  let PassEnd::Launch(tail) =
     crate::recovery::walk_task_tree(&tasks.features, &tasks.adapter).await?
   else {
     anyhow::bail!("the walk leaves both nodes' launches for the port");
@@ -2485,10 +2491,9 @@ fn child_reports_of(
       .load_all_facts_view_sync(parent_id)?
       .iter()
       .filter(|event| {
-        event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
+        event.get("type").and_then(CompactValue::as_str)
           == Some(charliebot_core::event_types::CHILD_REPORT)
-          && event.get("child_session_id").and_then(charliebot_store::compact::CompactValue::as_str)
-            == Some(child_id)
+          && event.get("child_session_id").and_then(CompactValue::as_str) == Some(child_id)
       })
       .count(),
   )
@@ -2521,7 +2526,7 @@ async fn a_live_run_that_ends_before_the_launches_reports_once_and_launches_no_s
     .await?;
   let input_id = input
     .get("id")
-    .and_then(charliebot_store::compact::CompactValue::as_str)
+    .and_then(CompactValue::as_str)
     .expect("the admitted input has an id")
     .to_string();
   let recorder = Arc::new(RecordingLaunches {
@@ -2531,8 +2536,7 @@ async fn a_live_run_that_ends_before_the_launches_reports_once_and_launches_no_s
   });
   tasks.adapter.dispatch.set_executor(Some(recorder.clone()));
 
-  let crate::recovery::PassEnd::Launch(tail) =
-    crate::recovery::walk_task_tree(features, &tasks.adapter).await?
+  let PassEnd::Launch(tail) = crate::recovery::walk_task_tree(features, &tasks.adapter).await?
   else {
     anyhow::bail!("the walk leaves the worker's launch for the port");
   };

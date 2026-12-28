@@ -1,10 +1,22 @@
 //! The light-backend probe's tests: the attempts it records and the member it sets aside, and a cold read whose models
 //! never answer, which ends at the read's total limit.
 
+use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::slot_reservation::ReservationTable;
+use charliebot_agents::slot_selector::RotationPositions;
+use charliebot_core::accounts::AccountsConfig;
+use charliebot_core::config::RemoteRunConfig;
+use charliebot_services::StartupStop;
+use charliebot_services::backend::ReviewImageReads;
+use charliebot_services::child_env::AgentBaseEnvironment;
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tempfile::TempDir;
+use tokio::time::Instant;
 
 use anyhow::anyhow;
 use charliebot_core::config::{
@@ -152,7 +164,7 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(FailingFactory),
@@ -170,7 +182,7 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(FailingFactory),
@@ -188,7 +200,7 @@ fn register_failing(registry: &mut RuntimeHooks) -> Result<(), HookError> {
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(NoOneShotFactory),
@@ -274,15 +286,15 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
 
-fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
+fn probe_host(ids: [&str; 2]) -> (TempDir, CliHost) {
   let mut registry = RuntimeHooks::new();
   registry.install_package("tests.cold_read", register_failing).unwrap();
   let registry = Arc::new(registry);
@@ -291,7 +303,7 @@ fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
     cfg: probe_cfg(ids),
     registry: Arc::clone(&registry),
     repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
-    base_env: charliebot_services::child_env::AgentBaseEnvironment {
+    base_env: AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
         (
@@ -300,13 +312,13 @@ fn probe_host(ids: [&str; 2]) -> (tempfile::TempDir, CliHost) {
         ),
       ]),
     },
-    pool: Arc::new(charliebot_agents::backend_pool::BackendPool::new(
+    pool: Arc::new(BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
     )),
-    startup_stop: charliebot_services::StartupStop::default(),
+    startup_stop: StartupStop::default(),
   };
   (home, host)
 }
@@ -322,7 +334,7 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
     cfg: probe_cfg(["alpha", "beta"]),
     registry: Arc::clone(&registry),
     repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
-    base_env: charliebot_services::child_env::AgentBaseEnvironment {
+    base_env: AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
         (
@@ -331,13 +343,13 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
         ),
       ]),
     },
-    pool: std::sync::Arc::new(charliebot_agents::backend_pool::BackendPool::new(
+    pool: Arc::new(BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
     )),
-    startup_stop: charliebot_services::StartupStop::default(),
+    startup_stop: StartupStop::default(),
   };
 
   let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
@@ -363,17 +375,17 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
   for option in &mut cfg.backends.options {
     option.backend_type = REFUSED_PROBE_TYPE.to_string();
   }
-  let pool = std::sync::Arc::new(charliebot_agents::backend_pool::BackendPool::new(
+  let pool = Arc::new(BackendPool::new(
     Arc::clone(&registry),
-    Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-    Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-    Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+    Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+    Arc::new(RotationPositions::default()),
   ));
   let host = CliHost {
     cfg,
     registry,
     repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
-    base_env: charliebot_services::child_env::AgentBaseEnvironment {
+    base_env: AgentBaseEnvironment {
       values: Env::from([
         ("PATH".to_string(), "/synthetic/gh-wrapper:/bin:/usr/bin".to_string()),
         (
@@ -382,8 +394,8 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
         ),
       ]),
     },
-    pool: std::sync::Arc::clone(&pool),
-    startup_stop: charliebot_services::StartupStop::default(),
+    pool: Arc::clone(&pool),
+    startup_stop: StartupStop::default(),
   };
 
   let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
@@ -437,7 +449,7 @@ async fn a_member_without_a_one_shot_answers_and_records_no_failure() {
   // An agent process starts only when `gh` on its PATH is the agent wrapper.
   let gh = home.path().join("gh");
   std::fs::write(&gh, "#!/bin/sh\n").unwrap();
-  std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+  std::fs::set_permissions(&gh, Permissions::from_mode(0o755)).unwrap();
   host.base_env.values = Env::from([
     ("PATH".to_string(), format!("{}:/bin:/usr/bin", home.path().display())),
     (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
@@ -494,16 +506,16 @@ fn hanging_host(home: &Path) -> CliHost {
     cfg: probe_cfg(["hang-a", "hang-b"]),
     registry: Arc::clone(&registry),
     repo_root: RepoRoot::new(Some("/synthetic/repo".into())).expect("repo root is valid"),
-    base_env: charliebot_services::child_env::AgentBaseEnvironment {
+    base_env: AgentBaseEnvironment {
       values: Env::from([("PATH".to_string(), "/bin:/usr/bin".to_string())]),
     },
-    pool: Arc::new(charliebot_agents::backend_pool::BackendPool::new(
+    pool: Arc::new(BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home)),
-      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
+      Arc::new(QuotaLedger::open(home)),
+      Arc::new(ReservationTable::new(true)),
+      Arc::new(RotationPositions::default()),
     )),
-    startup_stop: charliebot_services::StartupStop::default(),
+    startup_stop: StartupStop::default(),
   }
 }
 
@@ -513,7 +525,7 @@ async fn a_cold_read_whose_models_never_answer_ends_at_the_total_limit() {
   let home = tempfile::tempdir().unwrap();
   let host = hanging_host(home.path());
   let budget = ReadBudget::new(Duration::from_millis(200));
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
 
   let error = run_probe_within(&host, CallClass::Probe, "prompt", "system", &budget)
     .await
@@ -536,7 +548,7 @@ async fn a_remaining_attempt_runs_to_its_limit_and_the_next_member_gets_the_rest
   let home = tempfile::tempdir().unwrap();
   let host = hanging_host(home.path());
   let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
 
   let error = run_probe_within_limit(
     &host,
@@ -574,7 +586,7 @@ async fn a_remaining_attempt_gets_only_the_time_left_in_the_total() {
   let home = tempfile::tempdir().unwrap();
   let host = hanging_host(home.path());
   let budget = ReadBudget::new(Duration::from_secs(100));
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
 
   let error = run_probe_within_limit(
     &host,
@@ -604,7 +616,7 @@ async fn a_cold_read_attempt_still_runs_to_its_60_second_limit() {
   let home = tempfile::tempdir().unwrap();
   let host = hanging_host(home.path());
   let budget = ReadBudget::new(COLD_READ_TOTAL_TIMEOUT);
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
 
   let probe = run_probe_within(&host, CallClass::Probe, "prompt", "system", &budget).await.unwrap();
 

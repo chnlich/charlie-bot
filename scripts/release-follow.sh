@@ -66,15 +66,17 @@
 # and a quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no
 # check after a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
 #
-# Waits come in three kinds. Planned waits — the min-gap, the daily window and the render window — count toward
+# Waits come in four kinds. Planned waits — the min-gap, the daily window and the render window — count toward
 # no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
-# one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — reads that
-# keep failing, the host release lock, free disk space, install failures that may clear, installs each overtaken by a newer target before their
-# switch — exits 5 after WAIT_S (30 min) of such waiting in one stretch; a switch, or no target, ends the stretch.
+# one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — the host
+# release lock, free disk space, install failures that may clear, installs each overtaken by a newer target before
+# their switch — exits 5 after WAIT_S (30 min) of such waiting in one stretch; a switch, or no target, ends the
+# stretch. Reads that keep failing count toward a stretch of their own, under the same WAIT_S: a pass whose reads
+# all succeed ends it, so short failures scattered over hours never add up to a stop.
 #
-# Follower git and gh reads have 60 s to finish and 5 s to terminate. Persistent read failures exit 5 after
-# WAIT_S, naming the read. A short failure preserves the wait of a target already selected. The live release not
-# being on main exits 5 at once; having no newer green commit is the normal idle state and never ends the program.
+# Follower git and gh reads have 60 s to finish and 5 s to terminate. A read that keeps failing for WAIT_S exits
+# 5, naming the read; a short failure preserves the wait of a target already selected. The live release not being
+# on main exits 5 at once; having no newer green commit is the normal idle state and never ends the program.
 #
 # Stop conditions and their sources:
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
@@ -96,8 +98,8 @@
 #     A failed post-switch check stops the program before any further switch.
 # Other exits: 0 dry run or SIGINT/SIGTERM, taken between two switches (a release or switch in flight finishes
 # first). 2 usage or a missing tool, script, authentication, configuration, access key, repository or writable
-# work/log path; 5 a missing or off-main live release, persistent read failures, a busy host or voice hold of
-# 6 h, or an everything-else wait of 30 min.
+# work/log path; 5 a missing or off-main live release, reads that keep failing for 30 min, a busy host or voice
+# hold of 6 h, or an everything-else wait of 30 min.
 # It prints the switch's list of settings this host lacks (scripts/switch/missing-settings.sh).
 # The follower pauses no scheduled task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock.
 # The last output line says what happened, with the commit and the log path.
@@ -770,9 +772,11 @@ say "started: min-gap $MIN_GAP_MIN min, runtime clone $RUNTIME, live $(live_sha)
 SWITCH_LOG=""
 POST_UNTIL=0
 CHECKED=0
-# The waited time of the two limited kinds of wait, and the kind the wait under way counts toward.
+# The waited time of the limited kinds of wait, and the kind the wait under way counts toward.
 OTHER_MS=0
 BUSY_MS=0
+# Failing reads: consecutive failing passes only, so a pass whose reads succeed starts this count over.
+READ_FAIL_MS=0
 BUSY_NOTED=0
 # 1 from a switch's busy-host refusal or a backup hold to the end of its stretch: BUSY_MS then survives a quiet host,
 # which the install of a newer target during a backup sees.
@@ -797,18 +801,25 @@ now_ms() { echo $((${EPOCHREALTIME//[!0-9]/} / 1000)); }
 charge() {
   case $CHARGE in
     other) OTHER_MS=$((OTHER_MS + $(now_ms) - MARK_MS)) ;;
+    read) READ_FAIL_MS=$((READ_FAIL_MS + $(now_ms) - MARK_MS)) ;;
     busy) BUSY_MS=$((BUSY_MS + $(now_ms) - MARK_MS)) ;;
   esac
   CHARGE=""
 }
 
-# end_stretch: a switch, or no target, ends both limited stretches.
-end_stretch() { OTHER_MS=0 BUSY_MS=0 BUSY_NOTED=0 REFUSED=0 CHARGE="" PENDING=""; }
+# end_stretch: a switch, or no target, ends every limited stretch.
+end_stretch() {
+  OTHER_MS=0 BUSY_MS=0 READ_FAIL_MS=0 BUSY_NOTED=0 REFUSED=0 CHARGE="" PENDING=""
+}
 
-# limited_pause KIND SPENT_MS BUDGET_S REASON: exit 5 once the budget is spent, else pause toward its end.
+# limited_pause KIND BUDGET_S REASON: exit 5 once the kind's budget is spent, else pause toward its end.
 limited_pause() {
-  local kind=$1 budget=$2 reason=$3 spent=$OTHER_MS
-  [ "$kind" = other ] || spent=$BUSY_MS
+  local kind=$1 budget=$2 reason=$3 spent
+  case $kind in
+    other) spent=$OTHER_MS ;;
+    read) spent=$READ_FAIL_MS ;;
+    *) spent=$BUSY_MS ;;
+  esac
   (( spent < budget * 1000 )) || finish 5 "waited $((spent / 1000)) s: $reason; live $(live_sha)"
   note "waiting: $reason"
   CHARGE=$kind
@@ -819,6 +830,9 @@ limited_pause() {
 
 # other_wait REASON: the everything-else wait.
 other_wait() { charge; limited_pause other "$OTHER_BUDGET_S" "$1"; }
+
+# read_wait REASON: a read that keeps failing, under the everything-else budget but in a stretch of its own.
+read_wait() { charge; limited_pause read "$OTHER_BUDGET_S" "$1"; }
 
 # busy_wait REASON: a busy host or an open voice conversation, noted once past BUSY_NOTE_S.
 busy_wait() {
@@ -856,9 +870,12 @@ while :; do
     finish 5 "$FATAL"
   fi
   if [ -n "$READ_FAIL" ]; then
-    other_wait "$READ_FAIL failed"
+    read_wait "$READ_FAIL failed"
     continue
   fi
+  # Every read of this pass succeeded: the read stretch ends, while a target's own waits keep theirs.
+  READ_FAIL_MS=0
+  [ "$CHARGE" != read ] || CHARGE=""
   if [ -z "$TARGET" ]; then
     end_stretch
     note "waiting: $WHY"

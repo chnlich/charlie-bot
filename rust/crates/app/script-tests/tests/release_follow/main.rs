@@ -490,6 +490,38 @@ fn a_read_failure_past_its_budget_exits_5_naming_the_read() {
 
 #[ignore = "integration"]
 #[test]
+fn intermittent_read_failures_across_the_min_gap_do_not_exit_5() {
+  let mut world = World::new();
+  let target = world.land_green("fix(x): one", "rust/a.rs");
+  // The 60-second gap ends in about 12 s, long enough for two read-failure stretches whose total passes the budget.
+  fs::write(world.logs.join(format!("switch_{}.log", switch_stamp(48))), STOPPED)
+    .expect("the old switch log");
+  world.env.insert(BUDGET.0.to_string(), "3".to_string());
+  let follower = world.start("f", &["--min-gap", "1"]);
+  follower.says("the min-gap");
+  let mut gaps = follower.output().matches("waits: the min-gap").count();
+  // A short gh outage, then a short git fetch outage, each followed by a pass whose reads succeed.
+  world.set("gh_down", "");
+  until("a failing gh read", || follower.output().matches("gh run list failed").count() > 0);
+  thread::sleep(Duration::from_millis(1900));
+  fs::remove_file(world.state.join("gh_down")).expect("restore gh");
+  until("the next min-gap pass", || follower.output().matches("waits: the min-gap").count() > gaps);
+  gaps = follower.output().matches("waits: the min-gap").count();
+  fs::rename(&world.origin, world.origin.with_extension("gone")).expect("hide the origin");
+  until("a failing fetch", || follower.output().matches("git fetch origin failed").count() > 0);
+  thread::sleep(Duration::from_millis(1900));
+  fs::rename(world.origin.with_extension("gone"), &world.origin).expect("restore the origin");
+  until("the next min-gap pass", || follower.output().matches("waits: the min-gap").count() > gaps);
+  // Each stretch is shorter than the budget, and their total is longer: only a count that a successful read resets
+  // lets the follower reach the end of the gap.
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches(), [format!("rust {target}")]);
+}
+
+#[ignore = "integration"]
+#[test]
 fn a_live_release_off_main_exits_5_at_once() {
   let world = World::new();
   // A release whose commit is not on main: a sha no commit of the runtime clone has.
@@ -515,21 +547,49 @@ fn a_short_read_failure_keeps_the_target_wait_count() {
   world.land_green("fix(x): one", "rust/a.rs");
   world.set("locked", "");
   world.env.insert(BUDGET.0.to_string(), "8".to_string());
-  let began = Instant::now();
   let follower = world.start("f", &[]);
   follower.says("host release lock");
-  // gh fails for a stretch shorter than the budget, then recovers: the target's wait count must not restart.
+  // About 3 s of the 8 s budget go before the read failure starts.
+  thread::sleep(Duration::from_secs(3));
   world.set("gh_down", "");
-  thread::sleep(Duration::from_secs(4));
+  follower.says("gh run list failed");
+  thread::sleep(Duration::from_secs(2));
   let newer = world.land_green("fix(x): newer", "rust/b.rs");
   fs::remove_file(world.state.join("gh_down")).expect("restore gh");
+  let recovered = Instant::now();
   let (code, last) = follower.end();
-  let elapsed = began.elapsed();
   assert!(last.contains(&newer), "{last}");
   assert_eq!(code, 5, "{last}");
+  // The 3 s before the read failure stay counted: about 5 s of the 8 s budget remain, not the whole 8.
+  let left = recovered.elapsed();
+  assert!(left < Duration::from_secs(7), "the wait restarted after the read failure: {left:?}");
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_short_read_failure_keeps_the_busy_stretch() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX".to_string(), "0".to_string());
+  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_BUSY_S".to_string(), "8".to_string());
+  world.env.insert(BUDGET.0.to_string(), "8".to_string());
+  let follower = world.start("f", &[]);
+  follower.says("host busy");
+  // About 3 s of the 8 s busy budget go before the read failure starts.
+  thread::sleep(Duration::from_secs(3));
+  world.set("gh_down", "");
+  follower.says("gh run list failed");
+  thread::sleep(Duration::from_secs(2));
+  fs::remove_file(world.state.join("gh_down")).expect("restore gh");
+  let recovered = Instant::now();
+  let (code, last) = follower.end();
+  assert_eq!(code, 5, "{last}");
+  assert!(last.contains("busy host"), "{last}");
+  // The 3 s before the read failure stay counted: about 5 s of the 8 s busy budget remain, not the whole 8.
+  let left = recovered.elapsed();
   assert!(
-    elapsed < Duration::from_secs(11),
-    "the wait restarted after the read failure: {elapsed:?}"
+    left < Duration::from_secs(7),
+    "the busy stretch restarted after the read failure: {left:?}"
   );
 }
 

@@ -358,7 +358,7 @@ const planPanel = (() => {
     // draw as empty boxes and Open in tab would open nothing. A plan-less
     // session keeps the empty state alone, and the empty state carries Refresh.
     var toolbar = _getEl('plan-toolbar');
-    // A failed read leaves no rows, and the panel must not call that a session without plans.
+    // With no rows because the read failed, the panel must not call the session one without plans.
     _getEl('plan-empty-text').textContent = _loadError
       ? 'Could not load plans: ' + _loadError + '. Click Refresh to try again.'
       : 'No plans registered for this session.';
@@ -405,7 +405,7 @@ const planPanel = (() => {
     _loadError = '';
     _loaded = true;
     _loadedSessionId = sid;
-    // The committed registry is current: only a later network loss may stale it again.
+    // The committed registry is current: only a later network loss or failed read may stale it again.
     _stale = false;
     return true;
   }
@@ -451,16 +451,18 @@ const planPanel = (() => {
     }
   }
 
-  // A failed refetch keeps the rows the panel has and says so in a toast. With no rows, the empty state says it. A read
-  // that a session switch or a newer fetch superseded reports nothing.
+  // A failed refetch keeps the rows the panel has, paints them and says so in a toast. With no rows, the empty state
+  // says it. An aborted read (the view it was for is being left) and a superseded one report nothing.
   function _reportRefetchFailure(sid, generation, error) {
     if (sid !== _currentSessionId() || generation !== _fetchGeneration) return;
     _stale = true;   // the next tab open reads again
+    if (error.name === 'AbortError') return;
     if ((_registry.plans || []).length) {
       showToast('Could not load plans: ' + error.message, true, {aboveComposer: true});
-      return;
+      _ensureSelection();
+    } else {
+      _loadError = error.message;
     }
-    _loadError = error.message;
     render();
   }
 
@@ -490,7 +492,7 @@ const planPanel = (() => {
         // the stale mark gives the next tab open a retry.
         if (_commitRegistry(sid, {plans: []}, generation)) {
           _stale = true;
-          _loadError = e.message;
+          if (e.name !== 'AbortError') _loadError = e.message;
         }
       }
     })();

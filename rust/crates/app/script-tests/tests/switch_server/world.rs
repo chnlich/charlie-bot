@@ -4,8 +4,9 @@
 //! answers the switch's readback and probe routes. The systemd commands are shell stubs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env::VarError;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
@@ -433,7 +434,7 @@ exit 0
     // A long TMPDIR puts the sandbox's private TMUX_TMPDIR past the 108-byte unix socket path limit.
     let tmux_tmpdir = match std::env::var("TMUX_TMPDIR") {
       Ok(path) => path,
-      Err(std::env::VarError::NotPresent) => "/tmp".to_string(),
+      Err(VarError::NotPresent) => "/tmp".to_string(),
       Err(error) => panic!("TMUX_TMPDIR is not valid UTF-8: {error}"),
     };
     env.insert("TMUX_TMPDIR".to_string(), tmux_tmpdir);
@@ -2271,7 +2272,7 @@ fn real_git() -> PathBuf {
 
 /// Whether `path` is an ELF binary rather than a script.
 fn is_elf_binary(path: &Path) -> bool {
-  let mut file = match fs::File::open(path) {
+  let mut file = match File::open(path) {
     Ok(file) => file,
     Err(_) => return false,
   };

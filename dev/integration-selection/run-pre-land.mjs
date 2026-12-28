@@ -26,6 +26,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { improveSuites } from './improve-suites.mjs';
 import { RESULT_MARKER } from './pre-land-legs.mjs';
 
 const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +50,7 @@ const EXIT_CODES = {
 
 const rustKey = (test) => `${test.binary} ${test.name}`;
 const nodeKey = (test) => `${test.file} > ${test.name}`;
+const shellKey = (test) => test.file;
 
 class TimedOut extends Error {}
 class Yielded extends Error {}
@@ -115,21 +117,23 @@ function narrowNodeFiles(changedFiles, mapping, select) {
 // The selection of one diff as the first round runs it.
 export function planRounds(selection, changedFiles, mapping, select) {
   const narrow = narrowFilter(changedFiles, mapping);
-  const nodeFiles = narrowNodeFiles(changedFiles, mapping, select);
+  const improve = improveSuites(changedFiles, mapping.trackedFiles, repositoryRoot);
+  const nodeFiles = [...new Set([...narrowNodeFiles(changedFiles, mapping, select), ...improve.nodeFiles])].sort();
+  const { shellFiles } = improve;
   if (selection.rustFilter === 'all()') {
-    return { rustFilter: narrow, narrowFilter: '', nodeFiles,
+    return { rustFilter: narrow, narrowFilter: '', nodeFiles, shellFiles,
       narrowedReason: 'all() selected: running directly touched crates and mapped binaries' };
   }
   const rustFilter = withoutSkippedBinaries(selection.rustFilters);
   // Only an rdeps() filter can grow past the budget, and the head round counts its packages.
   const measure = rustFilter.includes('rdeps(') && narrow !== '';
-  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, narrowedReason: null };
+  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, shellFiles, narrowedReason: null };
 }
 
 // Runs the first round and, for its failures, the rerun and the base round. `runRound(request, tree)` returns the
 // legs result; `tree` is 'head' or 'base'. Fills `record` as it goes, so a stopped run keeps what it learned.
 export async function classify(plan, record, runRound, remainingSecs) {
-  if (plan.rustFilter === '' && plan.nodeFiles.length === 0) return 'empty';
+  if (plan.rustFilter === '' && plan.nodeFiles.length === 0 && plan.shellFiles.length === 0) return 'empty';
   const round = async (request, tree, cap = Infinity, keep = () => {}) => {
     const timeoutSecs = Math.min(remainingSecs(), cap);
     if (timeoutSecs <= 0) throw new TimedOut();
@@ -147,26 +151,30 @@ export async function classify(plan, record, runRound, remainingSecs) {
     if (narrowed) Object.assign(record, { narrowed: true, narrowed_reason: narrowed });
   };
   const first = await round({ rustFilter: plan.rustFilter, narrowFilter: plan.narrowFilter,
-    nodeFiles: plan.nodeFiles }, 'head', Infinity, keepFilter);
-  const failed = { rust: first.rustFailures, node: first.nodeFailures };
-  if (failed.rust.length + failed.node.length === 0) return 'passed';
+    nodeFiles: plan.nodeFiles, shellFiles: plan.shellFiles }, 'head', Infinity, keepFilter);
+  const failed = { rust: first.rustFailures, node: first.nodeFailures, shell: first.shellFailures };
+  if (failed.rust.length + failed.node.length + failed.shell.length === 0) return 'passed';
 
-  const rerun = await round({ rustTests: failed.rust, nodeTests: failed.node }, 'head', RERUN_CAP_SECS);
+  const rerun = await round({ rustTests: failed.rust, nodeTests: failed.node, shellTests: failed.shell }, 'head', RERUN_CAP_SECS);
   const stillRust = new Set(rerun.rustFailures.map(rustKey));
   const stillNode = new Set(rerun.nodeFailures.map(nodeKey));
+  const stillShell = new Set(rerun.shellFailures.map(shellKey));
   record.flaky_failures = [
     ...failed.rust.map(rustKey).filter((key) => !stillRust.has(key)),
     ...failed.node.map(nodeKey).filter((key) => !stillNode.has(key)),
+    ...failed.shell.map(shellKey).filter((key) => !stillShell.has(key)),
   ];
   const twice = {
     rust: failed.rust.filter((test) => stillRust.has(rustKey(test))),
     node: failed.node.filter((test) => stillNode.has(nodeKey(test))),
+    shell: failed.shell.filter((test) => stillShell.has(shellKey(test))),
   };
-  if (twice.rust.length + twice.node.length === 0) return 'failed_flaky_or_base_red';
+  if (twice.rust.length + twice.node.length + twice.shell.length === 0) return 'failed_flaky_or_base_red';
 
-  const base = await round({ rustTests: twice.rust, nodeTests: twice.node, onBase: true }, 'base');
-  const red = new Set([...base.rustFailures.map(rustKey), ...base.nodeFailures.map(nodeKey)]);
-  const keys = [...twice.rust.map(rustKey), ...twice.node.map(nodeKey)];
+  const base = await round({ rustTests: twice.rust, nodeTests: twice.node, shellTests: twice.shell, onBase: true }, 'base');
+  const red = new Set([...base.rustFailures.map(rustKey), ...base.nodeFailures.map(nodeKey),
+    ...base.shellFailures.map(shellKey)]);
+  const keys = [...twice.rust.map(rustKey), ...twice.node.map(nodeKey), ...twice.shell.map(shellKey)];
   record.base_red_failures = keys.filter((key) => red.has(key));
   record.real_failures = keys.filter((key) => !red.has(key));
   return record.real_failures.length > 0 ? 'failed_real' : 'failed_flaky_or_base_red';

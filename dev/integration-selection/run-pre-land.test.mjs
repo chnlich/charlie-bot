@@ -12,10 +12,12 @@ import { classify, makeBaseTree, planRounds, runPreLand, spawnRound, writeResult
 import * as select from './select.mjs';
 
 const FAILED = { binary: 'a::t', name: 'x' };
-const round = (rustFailures = [], extra = {}) => ({ rustFailures, nodeFailures: [], rustFilter: 'f', ...extra });
+const round = (rustFailures = [], extra = {}) => ({
+  rustFailures, nodeFailures: [], shellFailures: [], rustFilter: 'f', ...extra,
+});
 
 // Runs with a scripted sequence of round results and returns the outcome and the trees the rounds ran in.
-async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFiles: [], narrowedReason: null }) {
+async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null }) {
   const trees = [];
   const done = await runPreLand({ timeoutSecs: 300 }, {
     prepare: async () => ({ plan, headSha: 'h', baseSha: 'b' }),
@@ -28,7 +30,7 @@ async function run(results, plan = { rustFilter: 'f', narrowFilter: '', nodeFile
 }
 
 test('an empty selection runs nothing and passes', async () => {
-  const done = await run([], { rustFilter: '', narrowFilter: '', nodeFiles: [], narrowedReason: null });
+  const done = await run([], { rustFilter: '', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null });
   assert.deepEqual([done.record.outcome, done.exitCode, done.trees], ['empty', 0, []]);
 });
 
@@ -46,7 +48,7 @@ test('a failure that passes on rerun is flaky and does not block', async () => {
 test('a rerun gets 240 s, or the rest of the run budget when that is less', async () => {
   for (const [remaining, expected] of [[600, 240], [100, 100]]) {
     const caps = [];
-    await classify({ rustFilter: 'f', narrowFilter: '', nodeFiles: [] }, {}, async ({ timeoutSecs }) => {
+    await classify({ rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [] }, {}, async ({ timeoutSecs }) => {
       caps.push(timeoutSecs);
       return caps.length === 1 ? round([FAILED]) : round();
     }, () => remaining);
@@ -74,7 +76,7 @@ test('a timed out round stops the landing', async () => {
 test('a wait for a build slot stops the round and ends not_ready', async () => {
   const script = "echo 'remote-exec: waiting for a build slot' >&2; exec sleep 30";
   const done = await runPreLand({ timeoutSecs: 300 }, {
-    prepare: async () => ({ plan: { rustFilter: 'f', narrowFilter: '', nodeFiles: [], narrowedReason: null },
+    prepare: async () => ({ plan: { rustFilter: 'f', narrowFilter: '', nodeFiles: [], shellFiles: [], narrowedReason: null },
       headSha: 'h', baseSha: 'b' }),
     runRound: () => spawnRound('sh', ['-c', script], tmpdir(), 30),
   });
@@ -126,8 +128,9 @@ function plan(...changedFiles) {
   const mapping = select.parseIntegrationPaths(
     readFileSync(new URL('../integration-paths.toml', import.meta.url), 'utf8'));
   mapping.trackedFiles = [...WEB_TESTS, 'dev/poor-network/lock.integration.test.mjs',
-    'dev/improve/trial-side.integration.test.mjs', `${SCRIPT_TESTS}/tests/switch_server/main.rs`,
-    `${SCRIPT_TESTS}/tests/improve_remote/main.rs`];
+    'dev/improve/trial-side.integration.test.mjs', 'dev/improve/side-record.integration.test.mjs', `${SCRIPT_TESTS}/tests/switch_server/main.rs`,
+    `${SCRIPT_TESTS}/tests/improve_remote/main.rs`, 'dev/improve/round-merge.test.sh',
+    'dev/improve/round-job.test.sh'];
   mapping.cratePackages = [{ path: SCRIPT_TESTS, name: 'charliebot-script-tests' },
     { path: 'rust/crates/x', name: 'x' }];
   return planRounds(select.selectIntegrationTests(changedFiles, mapping), changedFiles, mapping, select);
@@ -153,6 +156,35 @@ test('a reply-delivery or usage-read change keeps the switch check in the narrow
     assert.match(selection.rustFilter, check);
     assert.match(planRounds(selection, [file], mapping, select).narrowFilter, check);
   }
+});
+
+// PR 8678: a tasks change broke a cron test while the narrowed filter held the tasks package only.
+test('a tasks source change keeps the cron tests in the narrowed filter', () => {
+  const mapping = select.parseIntegrationPaths(
+    readFileSync(new URL('../integration-paths.toml', import.meta.url), 'utf8'));
+  mapping.trackedFiles = [];
+  mapping.cratePackages = [{ path: 'rust/crates/runtime/tasks', name: 'charliebot-tasks' }];
+  const file = 'rust/crates/runtime/tasks/src/git.rs';
+  const planned = planRounds(select.selectIntegrationTests([file], mapping), [file], mapping, select);
+  assert.match(planned.narrowFilter, /package\(=charliebot-tasks\)/);
+  assert.match(planned.narrowFilter, /binary_id\(charliebot-cron\)/);
+});
+
+// PR 8592 broke the kit's side-record tests, which only a push to main ran.
+test('a kit change runs the kit suites that build hosts can run, and other changes do not', () => {
+  const kit = plan('dev/improve/github-post.sh');
+  assert.deepEqual(kit.shellFiles, ['dev/improve/round-merge.test.sh']);
+  // side-record.test.mjs runs once, through the integration file that imports it.
+  assert.ok(kit.nodeFiles.includes('dev/improve/side-record.integration.test.mjs'));
+  assert.ok(!kit.nodeFiles.includes('dev/improve/side-record.test.mjs'));
+  assert.ok(kit.nodeFiles.includes('dev/improve/page-load/page-load.test.mjs'));
+  assert.deepEqual(plan('rust/crates/x/a.rs').shellFiles, []);
+});
+
+test('a shell test that fails twice on head and passes on base blocks', async () => {
+  const failed = round([], { shellFailures: [{ file: 'dev/improve/a.test.sh' }] });
+  const done = await run([failed, failed, round()]);
+  assert.deepEqual([done.record.outcome, done.record.real_failures], ['failed_real', ['dev/improve/a.test.sh']]);
 });
 
 test('all() keeps the Node files of the entries the diff matches', () => {

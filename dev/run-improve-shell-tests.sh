@@ -2,10 +2,10 @@
 # Runs the improve kit's shell tests, every dev/improve/*.test.sh, for ci.yml's node-integration-support job. A failing file is named
 # and the files after it still run; the exit status is 1 when any file failed.
 #
-#   dev/run-improve-shell-tests.sh <run selected: true|false> [test dir]
+#   dev/run-improve-shell-tests.sh <run selected: true|false> [test dir] [file name...]
 #
 # The files in SELECTED_ONLY run only when the integration selection names a node test. Every other file always runs, so
-# a new file needs no edit here.
+# a new file needs no edit here. With file names, only those files of the test dir run (the pre-land run).
 set -uo pipefail
 
 SELECTED_ONLY=(
@@ -13,11 +13,15 @@ SELECTED_ONLY=(
   live-sessions merge-safety merge-safety-replay merge-turn round-merge trial-synthetic-rewrap
 )
 
-selected=${1:?usage: run-improve-shell-tests.sh <true|false> [test dir]}
+selected=${1:?usage: run-improve-shell-tests.sh <true|false> [test dir] [file name...]}
 [[ $selected == true || $selected == false ]] || { echo "the first argument is true or false, not $selected" >&2; exit 2; }
 dir=${2:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/improve" && pwd)}
 shopt -s nullglob
 files=("$dir"/*.test.sh)
+if (( $# > 2 )); then
+  files=("${@:3}")
+  files=("${files[@]/#/$dir/}")
+fi
 (( ${#files[@]} > 0 )) || { echo "no *.test.sh file in $dir" >&2; exit 2; }
 
 logs=$(mktemp -d)

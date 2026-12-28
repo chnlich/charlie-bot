@@ -5,9 +5,9 @@
 //   node pre-land-legs.mjs <base64 JSON request> [--cargo-build]
 //
 // --cargo-build is read by dev/remote-run/run.sh, which checks a build host's free space for a command naming cargo.
-// The request is {timeoutSecs, rustFilter, narrowFilter, rustTests, nodeFiles, nodeTests, onBase}. A round runs
-// either a filter and whole node files, or the listed failed tests again. The file is also the Node test reporter
-// that records failures.
+// The request is {timeoutSecs, rustFilter, narrowFilter, rustTests, nodeFiles, nodeTests, shellFiles, shellTests,
+// onBase}. A round runs either a filter and whole node and shell test files, or the listed failed tests again. The file
+// is also the Node test reporter that records failures.
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
@@ -159,7 +159,7 @@ async function main() {
   const request = JSON.parse(Buffer.from(process.argv[2], 'base64').toString('utf8'));
   const deadline = Date.now() + request.timeoutSecs * 1000;
   const env = { CARGO_PROFILE_DEV_DEBUG: '0', CARGO_BUILD_JOBS: '4', ...process.env };
-  const result = { rustFailures: [], nodeFailures: [], narrowed: false, rustFilter: request.rustFilter, timedOut: false };
+  const result = { rustFailures: [], nodeFailures: [], shellFailures: [], narrowed: false, rustFilter: request.rustFilter, timedOut: false };
 
   // Output goes to stderr, so stdout carries only the result line. The child leads its own process group, so the
   // deadline stops everything it started.
@@ -247,15 +247,33 @@ async function main() {
     }
   };
 
-  // One cargo build for both legs, ahead of them.
+  // ci.yml's runner prints one "=== done" line per file.
+  const shellLeg = async (files, testEnv) => {
+    const { code, stdout } = await run('dev/run-improve-shell-tests.sh',
+      ['true', path.resolve('dev/improve'), ...files.map((file) => path.basename(file))],
+      { capture: true, childEnv: testEnv });
+    process.stderr.write(stdout);
+    result.shellFailures = [...stdout.matchAll(/^=== done: (\S+) exit (\d+)/gm)]
+      .filter((match) => match[2] !== '0').map((match) => ({ file: `dev/improve/${match[1]}` }));
+    if (code !== 0 && result.shellFailures.length === 0 && !result.timedOut) {
+      throw new Error(`run-improve-shell-tests.sh exited ${code} with no failed file`);
+    }
+  };
+
+  // One cargo build for the Rust and Node legs, ahead of them.
   const runLegs = async () => {
     let files = again.length > 0 ? [...new Set(again.map((test) => test.file))] : request.nodeFiles ?? [];
     if (request.onBase) files = files.filter((file) => existsSync(file));
-    if (!request.rustFilter && !request.rustTests?.length && files.length === 0) return [];
+    let shellFiles = request.shellTests?.map((test) => test.file) ?? request.shellFiles ?? [];
+    if (request.onBase) shellFiles = shellFiles.filter((file) => existsSync(file));
+    const shell = shellFiles.length > 0 && ((testEnv) => shellLeg(shellFiles, testEnv));
+    if (!request.rustFilter && !request.rustTests?.length && files.length === 0) {
+      return shell ? withEmptyHome(env, (testEnv) => runInOrder([() => shell(testEnv)], () => result.timedOut)) : [];
+    }
     const metadata = JSON.parse(await succeed('cargo',
       ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd: 'rust', capture: true }));
     const rust = planRust(metadata);
-    if (rust === null && files.length === 0) return [];
+    if (rust === null && files.length === 0 && !shell) return [];
     const scope = buildScope(rust === null ? [] : rust.packages, files.length > 0, metadata);
     // With no package option cargo builds the whole workspace.
     if (scope.length > 0) {
@@ -269,7 +287,8 @@ async function main() {
       env.CHARLIEBOT_INLINE_JS_TABLE = table;
     }
     return withEmptyHome(env, (testEnv) => runInOrder(
-      [rust && (() => rustLeg(rust, testEnv)), files.length > 0 && (() => nodeLeg(files, testEnv))],
+      [rust && (() => rustLeg(rust, testEnv)), files.length > 0 && (() => nodeLeg(files, testEnv)),
+        shell && (() => shell(testEnv))],
       () => result.timedOut));
   };
 

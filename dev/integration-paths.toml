@@ -172,6 +172,12 @@ rust = "package(charliebot-disk-sweep)"
 paths = ["rust/crates/features/cron/src/backup.rs", "rust/crates/features/cron/src/backup/**"]
 rust = "package(charliebot-cron)"
 
+# Cron prepares and runs task rounds through the tasks crate, and its tests break with it. A tasks source change reaches
+# too many crates for its rdeps() filter, so this entry keeps cron's library tests in the pre-land run's narrow filter.
+[[entry]]
+paths = ["rust/crates/runtime/tasks/src/**"]
+rust = "binary_id(charliebot-cron)"
+
 # The kit's integration suites run through this entry. Its other Node tests are named by ci.yml's Test step and by the
 # node-integration split jobs' steps, which run them with the pinned Chrome.
 [[entry]]

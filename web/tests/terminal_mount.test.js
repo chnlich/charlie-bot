@@ -30,6 +30,9 @@ function loadOpenTerminalTab() {
     switchTab(tab) {
       calls.push(['switch', tab]);
     },
+    showToast(message, isError) {
+      calls.push(['toast', isError]);
+    },
   };
   context.globalThis = context;
   vm.createContext(context);
@@ -65,6 +68,7 @@ test('openTerminalTab reports a failed load instead of switching the tab', async
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls.filter(([kind]) => kind === 'switch'), [], 'the switch waits for the files');
   assert.equal(calls.filter(([kind]) => kind === 'error').length, 1, 'the failure is reported once');
+  assert.deepEqual(calls.filter(([kind]) => kind === 'toast'), [['toast', true]], 'the page says the click failed');
 });
 
 function loadHelpers() {

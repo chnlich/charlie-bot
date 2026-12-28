@@ -90,7 +90,10 @@
     return Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
       loadPageScripts('talk', TALK_SCRIPTS),
-    ]).then(() => landTalkTab(source, kept)).catch((error) => console.error(error))
+    ]).then(() => landTalkTab(source, kept)).catch((error) => {
+      console.error(error);
+      showToast('The Talk tab did not open.', true, {aboveComposer: true});
+    })
       .finally(() => {
         if (marks) window.talkEntryFlying = false;
       });

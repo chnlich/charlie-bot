@@ -38,8 +38,8 @@
   let pendingMessages = [];
   let refreshPending = false;
 
-  // A failed download drops the memo, so the next need retries. The page keeps
-  // its message view, and the panel stays empty.
+  // A failed download drops the memo, so the next need retries. The panel stays
+  // empty, and a toast says so when the Status view is selected.
   function load() {
     if (loading === null) {
       loading = loadPageScripts('chat-status-panel', [COMMENT_POST, REPLY_SHORTCUTS, STATUS_SHORTCUTS, SOURCE]);
@@ -55,6 +55,8 @@
       }, (error) => {
         loading = null;
         console.error('the status panel did not load: ' + error.message);
+        // A failed load for the badge alone stays quiet: no view waits on it.
+        if (statusViewShown()) showToast('The Status view did not load.', true, {aboveComposer: true});
       });
     }
     return loading;

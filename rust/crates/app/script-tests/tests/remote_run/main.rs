@@ -32,7 +32,7 @@ use std::fs::{File, OpenOptions, Permissions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -5823,6 +5823,40 @@ fn a_move_off_full_slots_cleans_the_next_host_or_waits_on_the_first() {
   let run = run_runner(&env, &project, &["cargo", "build"]);
   assert_eq!(run.code, 0, "{}", run.describe());
   assert!(run.stderr.contains("using build host build-a (free"), "{}", run.describe());
+}
+
+/// The kernel gives /proc/locks in pieces, and a read can leave out a held lock while other locks come and go. The awk
+/// stand-in leaves slot 1 of build-a out of the first read of the list, and passes every other call through.
+#[test]
+#[ignore = "integration"]
+fn a_held_slot_that_one_read_of_the_lock_list_leaves_out_still_counts_as_held() {
+  let sandbox = Sandbox::new();
+  let project = project(&sandbox);
+  let env = build_env(&sandbox, TWO_HOSTS);
+  let base = probe_base(&sandbox, "build-a");
+  let _held = hold_slots(&base, 4);
+  let inode = fs::metadata(base.join("slots/slot-1.lock")).expect("the slot lock").ino();
+  let short = sandbox.root().join("short-lock-list");
+  sandbox.stub(
+    "awk",
+    &format!(
+      "args=(); cut=0\n\
+       for a in \"$@\"; do\n\
+       \x20 if [[ $a == /proc/locks ]] && (( ! cut )); then\n\
+       \x20   grep -v ':{inode} ' /proc/locks >'{short}'; a='{short}'; cut=1\n\
+       \x20 fi\n\
+       \x20 args+=(\"$a\")\n\
+       done\n\
+       PATH=$(command -p getconf PATH) exec awk \"${{args[@]}}\"\n",
+      short = short.display()
+    ),
+  );
+
+  let run = run_runner(&env, &project, &["cargo", "build"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(short.exists(), "{}", run.describe());
+  assert!(run.stderr.contains("moved this run to build host build-b"), "{}", run.describe());
 }
 
 /// The pre-land check reads these two lines to tell a run's slot wait from its check time, and `run-pre-land.mjs`

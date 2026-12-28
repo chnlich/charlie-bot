@@ -49,6 +49,7 @@ mod tests {
   use std::os::unix::net::UnixStream;
   use std::path::{Path, PathBuf};
   use std::pin::pin;
+  use std::sync::mpsc::Sender;
   use std::sync::{Arc, Mutex};
   use std::time::Instant;
 
@@ -100,7 +101,7 @@ mod tests {
   }
 
   /// Runs `future`, and sends on `armed` after its first poll, when its waker is registered with the driver.
-  async fn armed<F: Future>(future: F, armed: mpsc::Sender<()>) -> F::Output {
+  async fn armed<F: Future>(future: F, armed: Sender<()>) -> F::Output {
     let mut future = pin!(future);
     let mut armed = Some(armed);
     poll_fn(|context| {

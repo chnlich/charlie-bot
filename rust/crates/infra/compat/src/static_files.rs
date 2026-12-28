@@ -679,10 +679,13 @@ fn read_range(reader: &mut (impl Read + Seek), start: u64, end: u64) -> std::io:
 
 #[cfg(test)]
 mod tests {
+  use std::io::Cursor;
+  use std::time::{Duration, SystemTime};
+
   use super::*;
 
   struct CountingReader {
-    inner: std::io::Cursor<Vec<u8>>,
+    inner: Cursor<Vec<u8>>,
     bytes_read: usize,
   }
 
@@ -703,7 +706,7 @@ mod tests {
   #[test]
   fn a_range_reads_only_the_requested_bytes() {
     let mut reader =
-      CountingReader { inner: std::io::Cursor::new(vec![b'x'; 2 * 1024 * 1024]), bytes_read: 0 };
+      CountingReader { inner: Cursor::new(vec![b'x'; 2 * 1024 * 1024]), bytes_read: 0 };
     let bytes = read_range(&mut reader, 1024 * 1024, 1024 * 1024 + 64 * 1024).unwrap();
     assert_eq!(bytes.len(), 64 * 1024);
     assert_eq!(reader.bytes_read, 64 * 1024);
@@ -880,11 +883,11 @@ mod tests {
     let tag =
       etag_of(&serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new()));
 
-    std::fs::File::options()
+    File::options()
       .write(true)
       .open(&file)
       .unwrap()
-      .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+      .set_modified(SystemTime::now() + Duration::from_secs(3600))
       .unwrap();
     let moved = serve(&served, &MimeTypes::builtin(), "/lib.js", &Method::GET, &HeaderMap::new());
     assert_eq!(etag_of(&moved), tag, "the same bytes keep their tag when the mtime moves");

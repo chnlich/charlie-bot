@@ -28,18 +28,18 @@ fn title_bounds(head: &str) -> Option<(usize, usize)> {
   let mut in_head = false;
   let mut open = None;
   let mut bounds = None;
-  parse_with(head, true, |event| match (event.kind, event.args[0].as_str()) {
-    (EventKind::StartTag, Some("head")) => in_head = true,
-    (EventKind::StartTag, Some("title")) if in_head && open.is_none() => {
+  parse_with(head, true, |event| match event.kind {
+    EventKind::StartTag if event.tag() == "head" => in_head = true,
+    EventKind::StartTag if event.tag() == "title" && in_head && open.is_none() => {
       open =
         Some(event.byte_offset + event.starttag_text.expect("a start tag carries its text").len());
     }
-    (EventKind::EndTag, Some("title")) => {
+    EventKind::EndTag if event.tag() == "title" => {
       if let Some(start) = open.take() {
         bounds.get_or_insert((start, event.byte_offset));
       }
     }
-    (EventKind::EndTag, Some("head")) => in_head = false,
+    EventKind::EndTag if event.tag() == "head" => in_head = false,
     _ => {}
   })
   .ok()?;

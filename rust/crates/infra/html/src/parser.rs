@@ -72,13 +72,58 @@ pub struct Event {
   pub starttag_text: Option<String>,
 }
 
-/// One streaming callback's arguments and source byte offset, without line and column data.
+/// One streaming callback's arguments and source byte offset, without line and column data. The arguments are read
+/// through `tag`, `attributes`, `data` and `into_data`; each of them panics on an event kind that lacks what it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamEvent {
   pub kind: EventKind,
-  pub args: Value,
+  args: Value,
   pub byte_offset: usize,
   pub starttag_text: Option<String>,
+}
+
+impl StreamEvent {
+  /// The tag name of a start, start-end or end tag event.
+  pub fn tag(&self) -> &str {
+    assert!(
+      matches!(self.kind, EventKind::StartTag | EventKind::StartEndTag | EventKind::EndTag),
+      "a {:?} event has no tag",
+      self.kind
+    );
+    self.args[0].as_str().expect("a tag event has a tag")
+  }
+
+  /// The attributes of a start or start-end tag event in source order, each name with its value. A bare attribute has
+  /// no value.
+  pub fn attributes(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+    assert!(
+      matches!(self.kind, EventKind::StartTag | EventKind::StartEndTag),
+      "a {:?} event has no attributes",
+      self.kind
+    );
+    self.args[1].as_array().expect("a start-tag event has attributes").iter().map(|attribute| {
+      (attribute[0].as_str().expect("an attribute name is text"), attribute[1].as_str())
+    })
+  }
+
+  /// The one string of an event that is no tag: the text, the reference name or the body of the construct.
+  pub fn data(&self) -> &str {
+    assert!(
+      !matches!(self.kind, EventKind::StartTag | EventKind::StartEndTag | EventKind::EndTag),
+      "a {:?} event has no data",
+      self.kind
+    );
+    self.args[0].as_str().expect("an event that is no tag has its string")
+  }
+
+  /// `data`, taken out of the event without a copy.
+  pub fn into_data(mut self) -> String {
+    self.data();
+    match std::mem::take(&mut self.args[0]) {
+      Value::String(data) => data,
+      other => unreachable!("data() checked the string, got {other:?}"),
+    }
+  }
 }
 
 /// An error category and message produced while tokenizing a document.

@@ -31,27 +31,24 @@ pub(crate) fn with_figure_scroll(fragment: &str) -> Result<String, String> {
   let mut spans: Vec<(usize, usize)> = Vec::new();
   let mut depth = 0usize;
   let mut start = 0;
-  parse_with(fragment, true, |event| {
-    if event.args[0].as_str() != Some("svg") {
-      return;
-    }
-    match event.kind {
-      EventKind::StartTag => {
-        if depth == 0 {
-          start = event.byte_offset;
-        }
-        depth += 1;
+  parse_with(fragment, true, |event| match event.kind {
+    EventKind::StartTag if event.tag() == "svg" => {
+      if depth == 0 {
+        start = event.byte_offset;
       }
-      EventKind::StartEndTag if depth == 0 => spans.push((event.byte_offset, event.byte_offset)),
-      EventKind::EndTag if depth > 0 => {
-        depth -= 1;
-        if depth == 0 {
-          let close = fragment[event.byte_offset..].find('>').expect("an end tag closes with `>`");
-          spans.push((start, event.byte_offset + close + 1));
-        }
-      }
-      _ => {}
+      depth += 1;
     }
+    EventKind::StartEndTag if event.tag() == "svg" && depth == 0 => {
+      spans.push((event.byte_offset, event.byte_offset))
+    }
+    EventKind::EndTag if event.tag() == "svg" && depth > 0 => {
+      depth -= 1;
+      if depth == 0 {
+        let close = fragment[event.byte_offset..].find('>').expect("an end tag closes with `>`");
+        spans.push((start, event.byte_offset + close + 1));
+      }
+    }
+    _ => {}
   })
   .map_err(|error| format!("{}: {}", error.exception, error.message))?;
   if depth > 0 {

@@ -8,7 +8,6 @@ use charliebot_html::{
   BLOCK_TAGS, EscapeContext, EventKind, StreamEvent, escape, parse_with, unescape,
 };
 use regex::Regex;
-use serde_json::Value;
 
 use crate::sequence_diff::{Opcode, OpcodeTag, opcodes};
 
@@ -140,19 +139,9 @@ impl Parser {
   }
 
   fn open_node(&mut self, event: &StreamEvent) {
-    let args = event.args.as_array().expect("start-tag events have an argument list");
-    let tag = args[0].as_str().expect("start-tag events have a tag").to_owned();
-    let attrs = args[1]
-      .as_array()
-      .expect("start-tag events have an attribute list")
-      .iter()
-      .map(|attribute| {
-        let pair = attribute.as_array().expect("an attribute has a name and value");
-        let name = pair[0].as_str().expect("an attribute name is text").to_owned();
-        let value = pair[1].as_str().map(str::to_owned);
-        (name, value)
-      })
-      .collect();
+    let tag = event.tag().to_owned();
+    let attrs =
+      event.attributes().map(|(name, value)| (name.to_owned(), value.map(str::to_owned))).collect();
     let raw = event.starttag_text.as_ref().expect("start-tag events retain their source text");
     let parent = *self.stack.last().expect("the root node remains on the parser stack");
     let node_index = self.nodes.len();
@@ -173,7 +162,7 @@ impl Parser {
   }
 
   fn close_node(&mut self, event: &StreamEvent) {
-    let tag = event.args[0].as_str().expect("end-tag events have a tag");
+    let tag = event.tag();
     let start = event.byte_offset;
     let end_end = start + self.source[start..].find('>').expect("an end-tag event includes >") + 1;
     if let Some(index) =
@@ -186,12 +175,9 @@ impl Parser {
     }
   }
 
-  fn append_data(&mut self, mut event: StreamEvent) {
-    let text = match std::mem::take(&mut event.args[0]) {
-      Value::String(text) => text,
-      other => unreachable!("data events have text, got {other:?}"),
-    };
+  fn append_data(&mut self, event: StreamEvent) {
     let start = event.byte_offset;
+    let text = event.into_data();
     let end = start + text.len();
     assert_eq!(&self.source[start..end], text, "HTMLParser data offsets address the source text");
     let raw_ranges = text
@@ -202,7 +188,7 @@ impl Parser {
   }
 
   fn append_reference(&mut self, event: &StreamEvent, character_reference: bool) {
-    let name = event.args[0].as_str().expect("reference events have a reference name");
+    let name = event.data();
     let start = event.byte_offset;
     let base_punctuation = if character_reference { 2 } else { 1 };
     let mut end = start + name.len() + base_punctuation;

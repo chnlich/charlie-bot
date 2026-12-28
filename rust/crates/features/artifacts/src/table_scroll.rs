@@ -15,20 +15,17 @@ const MAX_CELL_EM: usize = 8;
 pub(crate) fn with_table_scroll(fragment: &str) -> Result<String, String> {
   let mut insertions: Vec<(usize, String)> = Vec::new();
   let mut open_tables = 0usize;
-  parse_with(fragment, true, |event| {
-    let is_table = event.args[0].as_str() == Some("table");
-    match event.kind {
-      EventKind::StartTag if is_table => {
-        open_tables += 1;
-        insertions.push((event.byte_offset, "<div class=\"tscroll\">".to_owned()));
-      }
-      EventKind::EndTag if is_table && open_tables > 0 => {
-        open_tables -= 1;
-        let close = fragment[event.byte_offset..].find('>').expect("an end tag closes with `>`");
-        insertions.push((event.byte_offset + close + 1, "</div>".to_owned()));
-      }
-      _ => {}
+  parse_with(fragment, true, |event| match event.kind {
+    EventKind::StartTag if event.tag() == "table" => {
+      open_tables += 1;
+      insertions.push((event.byte_offset, "<div class=\"tscroll\">".to_owned()));
     }
+    EventKind::EndTag if event.tag() == "table" && open_tables > 0 => {
+      open_tables -= 1;
+      let close = fragment[event.byte_offset..].find('>').expect("an end tag closes with `>`");
+      insertions.push((event.byte_offset + close + 1, "</div>".to_owned()));
+    }
+    _ => {}
   })
   .map_err(|error| format!("{}: {}", error.exception, error.message))?;
   if open_tables > 0 {

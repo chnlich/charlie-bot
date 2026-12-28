@@ -36,6 +36,10 @@ The Context section carries the task spec. When the spec has a `## Source Files`
 it lists before judging the diff. Apply the spec's `## Reviewer Checklist`. For control-flow or \
 state-machine tasks, verify the implementation against `## Required Behavior`; do not rely only \
 on tests.\n\n\
+When `## Acceptance Tests` names recorded cases, open each record and take the change through it step by step, from the \
+case's input to what the person sees, counting what each actor on the way must know to act. Write for each case one of: \
+gone, still there (name the step that lets it through), cannot be told. A case still there is a blocking defect when \
+the spec says the change removes it.\n\n\
 The Later Messages section holds each message that the worker received\n\
 after the task spec, in claim order.\n\
 When a later message changes the task spec, judge the work against the later\n\

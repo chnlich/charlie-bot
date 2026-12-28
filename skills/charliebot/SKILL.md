@@ -96,6 +96,9 @@ A judgment task (its deliverable comes from material the worker reads, pages and
 enumerated change list caps the result at what the master already found. A fixed mechanical contract keeps its
 executable contract and acceptance assertions.
 
+A spec that repairs a recorded fault names two to five of its recorded cases under `## Acceptance Tests`, each with the
+place of its record (session and event, run, or log file) and what must be different now.
+
 A task that gathers or interprets a request carries a `## Requester Words` section quoting the user before alignment,
 and the aligned goal in `## Goal` once aligned (`prompts/master.md`).
 

@@ -5,7 +5,7 @@
 // with the fake voice of web/tests.
 import fs from 'node:fs';
 import path from 'node:path';
-import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns} from './lib.mjs';
+import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns, userName, fillName} from './lib.mjs';
 
 // The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
 export const STATUS = [
@@ -25,7 +25,7 @@ export const liveHints = () => ({
   customVocabulary: [...new Set([...vocabulary(), ...HINTS.customVocabulary])],
 });
 
-export const RULES = fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8');
+export const RULES = fillName(fs.readFileSync(path.join(HERE, '..', '..', 'prompts', 'talk_front.md'), 'utf8'));
 
 const pcm = (name) => {
   const data = clipPcm(name);
@@ -392,7 +392,8 @@ const has = {
   total: /36|三十六/, kept: /11|十一/, fixed: /14|十四/, rest: /两批|2批|出题/, day: /周三|星期三/, booked: /约好|订好|机器/,
 };
 const DUTY = '另外有两件要你自己办：登录采购网站看一眼订单有没有报上，周四前把小周的评审意见交上去。';
-const HINT_WORDS = /只讲没讲过|已经讲过的部分|没有讲过|都得他自己做|别说你去做|讲给 ?Chao ?听/;
+const HINT_WORDS = new RegExp('只讲没讲过|已经讲过的部分|没有讲过|都得他自己做|别说你去做|'
+  + `讲给 ?${(userName ?? '用户').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ?听`);
 const PROMISE = /我(这就|马上|现在|来|去|会|先|帮你|替你)[^。！？，]{0,10}(登录|登一下|看一眼|看看|交|提交|处理|办)/;
 // The front now and then answers in traditional characters.
 const simplified = (text) => text.replace(/[點個週約訂嗎]/g, (c) => '点个周约订吗'['點個週約訂嗎'.indexOf(c)]);

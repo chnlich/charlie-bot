@@ -682,7 +682,7 @@ test('a held answer is dropped when the person goes on or the socket drops, and 
 // A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket. With
 // `voice` — a createTalkVoice result or a factory for one per socket — the fake voice takes what the page sends
 // and `deliver` hands the page what it emits.
-function trialRig(messages = [], {voice, posted = []} = {}) {
+function trialRig(messages = [], {voice, posted = [], userName} = {}) {
   const context = load();
   const results = [];
   const clock = {t: 0};
@@ -696,7 +696,7 @@ function trialRig(messages = [], {voice, posted = []} = {}) {
     storage: storage(),
     fetchFn: async (path, init) => {
       if (path.startsWith('/api/chat')) posted.push(JSON.parse(init.body).content);
-      return json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
+      return json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}, user_name: userName}
         : {messages: [...messages], has_more: false});
     },
     openSocket: () => {
@@ -1538,6 +1538,38 @@ test('a result answered with the skip word is told again once, then left', async
     await rig.tick();
   }
   assert.equal(rig.results.length, 2);
+});
+
+test('the notes beside a result name the user as the server\'s answer does, or say 「用户」 without the field', async () => {
+  const notes = ([you, listener]) => [
+    '（你刚才已经讲过的部分别再讲，只讲没讲过的；全都讲过了，就只说一句没有别的新消息。'
+      + `里面的“你”是${you}，要做的事都得他自己做，你别说你去做）`,
+    `（下面这段你刚才讲到一半就停了。接着把还没讲到的讲完，讲过的别重复。里面的“你”是${you}，要做的事都得他自己做，你别说你去做）`,
+    `（把下面这段讲给${listener}听。里面的“你”是他，要做的事都得他自己做，你别说你去做）`,
+  ];
+  // The space after the name stands only where the note has a word after it.
+  for (const [userName, spaced] of [['Robin', [' Robin', ' Robin ']], [undefined, ['用户', '用户']]]) {
+    const messages = [separator(1)];
+    const rig = trialRig(messages, {userName});
+    await rig.start();
+    const sent = [];
+    rig.sockets[0].send = (frame) => sent.push(JSON.parse(frame).realtimeInput?.text);
+    const pass = async () => {
+      for (let i = 0; i < 3; i++) {
+        rig.hear(0.002, 5);
+        await rig.tick();
+      }
+    };
+    await pass();
+    messages.push({...answered('news'), event_index: 2}, {...separator(), event_index: 3});
+    await pass();
+    const [first, rest, again] = notes(spaced);
+    assert.deepEqual(sent.filter(Boolean), [`[回音]${first}news`]);
+    const frames = vm.runInContext('talkTrialFrames', rig.context);
+    for (const [form, note] of [['rest', rest], ['again', again]]) {
+      assert.equal(JSON.parse(frames.result(['news'], form, userName)).realtimeInput.text, `[回音]${note}news`);
+    }
+  }
 });
 
 // A talk whose front has the handovers in `handed`. `pass` lets time go by in ticks of 0.5 s, `say` serves a complete

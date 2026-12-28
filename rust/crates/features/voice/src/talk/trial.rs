@@ -1,8 +1,9 @@
 //! The server half of the trial talk (`voice.talk.trial`): a free-chat voice front with no tool, whose back is the
 //! trial session. `POST /api/voice/talk/trial` answers the relay's path and the setup frame the page sends first, which
 //! holds the front's instruction: the rules of `prompts/talk_front.md`, the open sessions with their status `now`, and
-//! the recent talk. `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot
-//! as today's relay. Without the block both answer 404.
+//! the recent talk. The answer also gives `ui.user_name`, which the page puts into its notes to the front.
+//! `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot as today's relay.
+//! Without the block both answer 404.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -48,9 +49,26 @@ struct OpenSession {
   now: Option<String>,
 }
 
+/// The rules with the person's name at `{user_name}`. Without one they say 「用户」, with no space around it. The page
+/// fills its notes the same way (talk-trial-frames.js).
+fn fill_name(rules: &str, user_name: Option<&str>) -> String {
+  const MARK: &str = "{user_name}";
+  match user_name {
+    Some(name) => rules.replace(MARK, name),
+    None => [" {user_name} ", " {user_name}", "{user_name} ", MARK]
+      .iter()
+      .fold(rules.to_string(), |text, spaced| text.replace(spaced, "用户")),
+  }
+}
+
 /// The front's instruction. `sessions` come newest activity first and `talk` oldest first; each part keeps within its
 /// budget, so the sessions drop from the oldest end and the talk from its start.
-fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String {
+fn instruction(
+  rules: &str,
+  user_name: Option<&str>,
+  sessions: &[OpenSession],
+  talk: &[String],
+) -> String {
   let mut status = String::new();
   for session in sessions {
     let line = match &session.now {
@@ -72,7 +90,7 @@ fn instruction(rules: &str, sessions: &[OpenSession], talk: &[String]) -> String
     recent.push(line);
   }
   recent.reverse();
-  let mut text = format!("{}\n\n【你知道的事】\n{status}", rules.trim_end());
+  let mut text = format!("{}\n\n【你知道的事】\n{status}", fill_name(rules.trim_end(), user_name));
   if !recent.is_empty() {
     text.push_str("\n【最近的对话】（User 是他说的，Voice 是你说的）\n");
     text.push_str(&recent.join("\n"));
@@ -153,11 +171,17 @@ fn open(features: &FeatureContext, trial: &TrialSettings) -> anyhow::Result<Valu
   let path = features.services.repo_root.served_path(&prompt_doc_path(FRONT_RULES));
   let rules = std::fs::read_to_string(&path)
     .map_err(|error| anyhow::anyhow!("read {}: {error}", path.display()))?;
-  let text =
-    instruction(&rules, &open_sessions(features, trial)?, &recent_talk(features, &trial.session)?);
   let cfg = features.config.get()?;
+  let user_name = cfg.ui.user_name.as_deref();
+  let text = instruction(
+    &rules,
+    user_name,
+    &open_sessions(features, trial)?,
+    &recent_talk(features, &trial.session)?,
+  );
   let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
-  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup_frame(&trial.model, &text, voice)}))
+  let setup = setup_frame(&trial.model, &text, voice);
+  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup, "user_name": user_name}))
 }
 
 pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) -> Response {
@@ -218,11 +242,43 @@ mod tests {
     let many: Vec<OpenSession> =
       (0..200).map(|i| session(&format!("s{i:03}"), Some(&"x".repeat(100)))).collect();
     let talk: Vec<String> = (0..200).map(|i| format!("User: line{i:03}")).collect();
-    let text = instruction("rules", &many, &talk);
+    let text = instruction("rules", None, &many, &talk);
     assert!(text.starts_with("rules\n\n【你知道的事】\n- s000："), "{text}");
     assert!(!text.contains("s199"));
     assert!(text.contains("line199") && !text.contains("line000"));
     assert!(text.chars().count() < SESSIONS_BUDGET + TALK_BUDGET + 100);
+  }
+
+  const RULES: &str = include_str!("../../../../../../prompts/talk_front.md");
+
+  fn expected_instruction(assistant: &str, listener: &str) -> String {
+    let [start, middle, end] = RULES.trim_end().split("{user_name}").collect::<Vec<_>>()[..] else {
+      panic!("expected two name slots");
+    };
+    let start = start.strip_suffix(' ').unwrap();
+    let middle = middle.strip_prefix(' ').unwrap().strip_suffix(' ').unwrap();
+    format!("{start}{assistant}{middle}{listener}{end}\n\n【你知道的事】\n")
+  }
+
+  #[test]
+  fn the_rules_name_the_configured_user() {
+    let text = instruction(RULES, Some("Robin"), &[], &[]);
+    assert_eq!(text, expected_instruction(" Robin ", " Robin"));
+  }
+
+  #[test]
+  fn the_rules_of_an_unnamed_user_hold_no_space_around_the_word_for_them() {
+    let text = instruction(RULES, None, &[], &[]);
+    assert_eq!(text, expected_instruction("用户", "用户"));
+  }
+
+  #[test]
+  fn only_the_rules_are_filled() {
+    let sessions = [session("{user_name}", Some("waits for {user_name}"))];
+    let talk = ["User: {user_name}".to_string()];
+    let text = instruction("rules", Some("Robin"), &sessions, &talk);
+    assert!(text.contains("- {user_name}：waits for {user_name}\n"), "{text}");
+    assert!(text.ends_with("\nUser: {user_name}"), "{text}");
   }
 
   #[test]

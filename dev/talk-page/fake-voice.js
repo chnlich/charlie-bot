@@ -5,6 +5,8 @@
 // page's code is the real code; only the voice network, the voice socket and the microphone are fake — the session
 // page's own socket and fetches run for real. The harness reads `window.__fake` and drives `window.__emit`.
 // ---------------------------------------------------------------------------
+const {userName} = require('./host-config.js');
+
 module.exports = `
 (() => {
   // The target opens on about:blank first, which has no media devices; the fakes apply to the talk page's document.
@@ -172,7 +174,7 @@ module.exports = `
     }
     if (url.pathname === '/api/voice/talk/trial') {
       state.trialOpens += 1;
-      return json({url: '/fake.invalid/trial', setup: {setup: {}}});
+      return json({url: '/fake.invalid/trial', setup: {setup: {}}, user_name: ${JSON.stringify(userName())}});
     }
     if (url.pathname === '/api/voice/talk/trial/look') {
       state.looks += 1;

@@ -45,6 +45,8 @@ function createTalkTrialClient(deps, sessionId) {
   let ready = false;
   let running = false;
   let attempt = 0;
+  // The person's name, as the server's newest answer gave it.
+  let userName = null;
   // Frames waiting for a ready socket, and the frames of the utterance in progress, sent again after a drop.
   let held = [];
   let utterance = null;
@@ -311,6 +313,7 @@ function createTalkTrialClient(deps, sessionId) {
       await Promise.race([outbox.flush(), deps.sleep(2000)]);
       const opened = await talkRequestJson(deps.fetchFn, '/api/voice/talk/trial', {method: 'POST'});
       setup = opened.setup;
+      userName = opened.user_name;
       url = deps.relayUrl(opened.url);
     } catch (error) {
       deps.report(error);
@@ -476,7 +479,7 @@ function createTalkTrialClient(deps, sessionId) {
       && heardUntil(deps.now() - 300);
     if (result && quiet) {
       const form = retryForms.get(result.items[0].index) ?? (result.again ? 'again' : 'first');
-      send(talkTrialFrames.result(result.items.map((item) => item.text), form));
+      send(talkTrialFrames.result(result.items.map((item) => item.text), form, userName));
       for (const item of result.items) replies.handed(item.index);
       telling = {items: result.items, from: null, ended: false, said: '', stale: turnOpen};
       modelBusy = true;

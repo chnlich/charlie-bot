@@ -1264,6 +1264,106 @@ async fn turn_end_block_continues_through_run_launches() -> anyhow::Result<()> {
   Ok(())
 }
 
+/// A message written while the previous turn ran, which replied on the web after it and ended. The turn that takes the
+/// message answers in final text only: the check hands the turn back with the message, and the continuation's web reply
+/// ends it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_message_that_waited_for_the_turn_is_handed_back_until_its_web_reply()
+-> anyhow::Result<()> {
+  let temp = tempfile::tempdir()?;
+  let checkout = checks_checkout(temp.path(), &["web-reply"])?;
+  let prompt_capture = temp.path().join("backend-prompts.jsonl");
+  let script = scripted_process(
+    &[
+      json!({"type":"system","subtype":"init","session_id":"synthetic-native-session"}),
+      json!({"type":"assistant","message":{"content":[{"type":"text","text":"synthetic answer"}]}}),
+      json!({"type":"result","subtype":"success","result":"","usage":{"input_tokens":1,"output_tokens":1}}),
+    ],
+    0,
+    "",
+  )?;
+  let mut option = backend_option(script);
+  option.type_fields.insert(
+    YamlValue::String("prompt_capture".to_string()),
+    YamlValue::String(prompt_capture.to_string_lossy().into_owned()),
+  );
+  let registry = registry();
+  let home = temp.path().join("home");
+  let (cfg, tasks) = config_with_features_at_checkout(
+    &home,
+    Some(option.clone()),
+    Arc::clone(&registry),
+    &checkout,
+  )?;
+  let features = &tasks.features;
+  let meta = session_meta("turn-hook-waited", "web", "fresh");
+  save_session_metadata(features, &registry, &meta)?;
+  for event in [
+    json!({"id":"waited-input","type":event_types::USER,"content":"the waiting question"}),
+    json!({"id":"earlier-reply","type":event_types::WEB_REPLY,"content":"an earlier answer"}),
+    json!({"id":"earlier-done","type":event_types::MASTER_DONE}),
+  ] {
+    features.store.persist_and_broadcast(&meta.id, event).await?;
+  }
+  let mut run = charliebot_tasks::test_support::recovery_support::synthetic_run(
+    &meta.id,
+    "run-waited-input",
+    RunKind::ManagerTurn,
+  );
+  run.input_event_ids.push("waited-input".to_string());
+  run.started_at = Some(UtcDateTime::now());
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &meta.id, run, None).await?;
+  drop(guard);
+
+  // The second launch, the continuation, posts the web reply.
+  let launches = Arc::new(AtomicUsize::new(0));
+  let spawn_features = Arc::clone(features);
+  let session_id = meta.id.clone();
+  let on_spawn: TaskSpawnCallback =
+    Arc::new(move |_, _| -> BoxFuture<'static, anyhow::Result<()>> {
+      let launch = launches.fetch_add(1, Ordering::SeqCst) + 1;
+      let features = Arc::clone(&spawn_features);
+      let session_id = session_id.clone();
+      Box::pin(async move {
+        if launch == 2 {
+          let reply = json!({"type": event_types::WEB_REPLY, "content": "the answer"});
+          features.store.persist_and_broadcast(&session_id, reply).await?;
+        }
+        Ok(())
+      })
+    });
+  let queue = Arc::clone(&tasks.queue);
+  run_turn_with_spawn(
+    queue.clone(),
+    cfg,
+    meta.clone(),
+    callbacks(&tasks, Arc::new(Mutex::new(Vec::new()))),
+    "waited-input".to_string(),
+    Some(option),
+    on_spawn,
+  )
+  .await?;
+  queue.shutdown().await?;
+
+  let prompts = std::fs::read_to_string(prompt_capture)?
+    .lines()
+    .map(serde_json::from_str::<String>)
+    .collect::<Result<Vec<_>, _>>()?;
+  assert_eq!(prompts.len(), 2, "the turn is handed back once: {prompts:?}");
+  assert!(prompts[1].contains("the waiting question"), "{prompts:?}");
+  let records = hook_records(features, &meta.id)?;
+  assert_eq!(records.len(), 2);
+  assert_eq!(entry_result(&records[0], "web-reply")["result"], "block");
+  assert_eq!(entry_result(&records[1], "web-reply")["result"], "pass");
+  let events = features.store.load_chat_events_sync(&meta.id)?;
+  assert!(events.iter().all(|event| {
+    event.get("type").and_then(CompactValue::as_str) != Some(event_types::WEB_REPLY_NOTICE)
+  }));
+  Ok(())
+}
+
 /// The status-reread loop through the real launch path: the status is over a day old and the input turn stored no set
 /// after its message, so the first miss blocks and its continuation runs as a second process. The second miss passes with the items left as the
 /// notice, and the check writes no status: the stored set is the one the session held before the turn.

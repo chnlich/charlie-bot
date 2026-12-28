@@ -44,7 +44,8 @@ pub struct TurnInput {
   /// The provenance fragment of the last received input's child report (`clone of <id>`), or null when that input is
   /// not a report. The prompt names the report's source with it, so a check quotes the report as the prompt renders it.
   pub last_input_provenance: Option<String>,
-  /// The events since the previous `master_done`, in order, up to the call. An input the running run received carries
+  /// The events since the previous `master_done`, in order, up to the call, after any input of the running run that
+  /// stands before that event. An input the running run received carries
   /// `received_at`, the moment of its receipt.
   pub turn: Vec<Value>,
 }

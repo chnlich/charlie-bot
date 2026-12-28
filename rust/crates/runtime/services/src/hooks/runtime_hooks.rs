@@ -1014,7 +1014,7 @@ pub trait TurnContribution: Send + Sync {
   }
 
   /// Settles the session's turn that is ending, on every turn of the session, before the run's master_done is written:
-  /// the turn's inputs are still the events after the last master_done. A failed turn gets it too.
+  /// the run is still running, so `session_turn::current_turn` still stamps its inputs. A failed turn gets it too.
   fn after_turn_end<'a>(
     &'a self,
     _features: &'a Arc<FeatureContext>,

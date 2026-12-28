@@ -51,6 +51,24 @@ fn owes_notice(
     && !quiet_round::ends_quietly(block, exit_code)
 }
 
+fn block_with_messages(
+  platform: &ThreadPlatform,
+  turn: &[Value],
+  open: &[(Receipt, Value)],
+  threads: Option<&str>,
+) -> CheckResult {
+  let mut reason = failed_turn_guidance(platform, threads);
+  for (receipt, _) in open {
+    if let Some(event) = event_by_id(turn, &receipt.input_event_id)
+      && let Some(text) = event["content"].as_str()
+    {
+      reason.push_str("\n> ");
+      reason.push_str(&text.replace('\n', "\n> "));
+    }
+  }
+  CheckResult::Block(reason)
+}
+
 /// The `thread-reply` entry for one platform: each thread's newest summons in the turn has a reply in that thread later
 /// than its receipt. The first miss blocks with the reason. A miss after that passes with the no-reply notice, except a
 /// clean round for another person's summons, which passes quietly. A round that errored is checked too.
@@ -79,7 +97,7 @@ pub fn check_thread_reply(
       .collect::<Vec<_>>()
       .join(", ")
   });
-  Ok(CheckResult::Block(failed_turn_guidance(platform, unanswered.as_deref())))
+  Ok(block_with_messages(platform, &input.turn, &open, unanswered.as_deref()))
 }
 
 /// `check_thread_reply` for a stored session: a block also states the `--thread` value of each unanswered thread when
@@ -98,8 +116,8 @@ pub async fn check_session_reply(
     open.iter().filter_map(|(_, block)| (platform.listener.thread_of)(block)).collect();
   for thread in &threads {
     if !answers_by_default(platform, features, &input.session_id, thread).await? {
-      let guidance = failed_turn_guidance(platform, Some(&threads.join(", ")));
-      return Ok(CheckResult::Block(guidance));
+      let names = threads.join(", ");
+      return Ok(block_with_messages(platform, &input.turn, &open, Some(&names)));
     }
   }
   Ok(result)

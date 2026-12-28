@@ -1024,3 +1024,7 @@ mod tests {
     );
   }
 }
+
+#[cfg(test)]
+#[path = "audit_waited_tests.rs"]
+mod waited_tests;

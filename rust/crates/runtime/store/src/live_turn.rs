@@ -1,6 +1,7 @@
 //! The live log's current turn, read from the log's end.
 //!
-//! A reader of the turn that is running needs no event before the last `master_done`. A long session's live log holds
+//! A reader of the turn that is running needs no event before the last `master_done`, save an input of the running run
+//! that waited there, which it looks up by id (`reply_order::running_turn_receipts`). A long session's live log holds
 //! hundreds of megabytes, so parsing it whole for a few events costs seconds while the event cache is cold.
 
 use std::sync::Arc;

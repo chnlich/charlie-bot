@@ -157,7 +157,7 @@ pub enum Checkpoint {
 
 /// The session's log as the checkpoint reads it.
 struct SessionLog {
-  /// The events since the previous `master_done`, with `received_at` on the inputs the running run received.
+  /// The current turn (`session_turn::split_turn`).
   turn: Vec<Value>,
   /// The payload of the session's latest stored status, or null.
   status: Value,

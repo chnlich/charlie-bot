@@ -1,8 +1,8 @@
-//! The current turn's record: the events since the previous `master_done`, the inputs the running run received, and
+//! The current turn's record: the inputs the running run received, the events since the previous `master_done`, and
 //! the bounded text a `settle` cold read reads.
 //!
-//! The turn boundary and the last input are the ones the turn-end checks read: [`split_turn`] stamps `received_at` on
-//! each input the running run's record names, and `turn_hooks::read_log` builds `status-reread`'s `TurnInput` through
+//! The turn's events and the last input are the ones the turn-end checks read: [`split_turn`] holds each input the
+//! running run's record names, also one that waited before that `master_done`, and stamps `received_at` on it, and `turn_hooks::read_log` builds `status-reread`'s `TurnInput` through
 //! it. [`turn_text`] renders the same turn as one line per event with its time, applying the shared cut and bound.
 
 use charliebot_core::continued_text::continues_text;
@@ -43,15 +43,15 @@ const PYTHON_JSON: JsonStyle = JsonStyle {
   indent: None,
 };
 
-/// The session's current turn: the events since the previous `master_done`, with `received_at` on each input the
-/// running run received.
+/// The session's current turn: the events since the previous `master_done`, after any input of the running run that
+/// stands before it, with `received_at` on each input the run received.
 pub fn current_turn(features: &FeatureContext, session_id: &str) -> anyhow::Result<Vec<Value>> {
   let turn = features.store.load_live_turn_sync(session_id)?;
   split_turn(features, session_id, &turn)
 }
 
-/// [`current_turn`] over a log, or a tail of it that holds the turn, that the caller already loaded. Only the events after the last `master_done` are converted
-/// to values; the events before it stay in their compact form.
+/// [`current_turn`] over a log, or a tail of it that starts no later than the last `master_done`, that the caller
+/// already loaded. Only the turn's events are converted to values.
 pub fn split_turn(
   features: &FeatureContext,
   session_id: &str,
@@ -61,9 +61,10 @@ pub fn split_turn(
     .iter()
     .rposition(|event| event.get("type").and_then(CompactValue::as_str) == Some(MASTER_DONE))
     .map_or(0, |index| index + 1);
-  let receipts =
-    reply_order::running_receipts_of_held(&features.store, session_id, &loaded[start..])?;
-  let mut turn = values_from(loaded, start);
+  let (earlier, receipts) =
+    reply_order::running_turn_receipts(&features.store, session_id, &loaded[start..])?;
+  let mut turn: Vec<Value> = earlier.iter().map(CompactValue::to_value).collect();
+  turn.extend(values_from(loaded, start));
   for event in &mut turn {
     let Some(id) = event["id"].as_str() else { continue };
     if let Some(receipt) = receipts.iter().find(|receipt| receipt.input_event_id == id) {

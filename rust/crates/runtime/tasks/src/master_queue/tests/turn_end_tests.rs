@@ -4,8 +4,8 @@
 use super::turn_end_spy::TURN_END_CALLS;
 use super::*;
 
-/// A turn that ends settles each applicable contribution once, before its run's `master_done` is written: the turn's
-/// inputs are still the events after the last `master_done`.
+/// A turn that ends settles each applicable contribution once, before its run's `master_done` is written: the run is
+/// still running.
 #[tokio::test]
 async fn a_turn_end_reaches_each_contribution_before_its_master_done() {
   let home = tempfile::tempdir().unwrap();

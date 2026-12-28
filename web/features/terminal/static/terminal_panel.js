@@ -10,11 +10,14 @@
   let reconnectTimer = null;
   let reconnectDelay = 1000;
   let terminalOpen = false;
-  // One line per outage: the retries after it stay quiet until the pty sends output again.
-  let lostNoticeShown = false;
 
   function getContainer() {
     return document.getElementById('tab-terminal');
+  }
+
+  // The tab label carries an outage: a line written into the grid takes a row of the user's output.
+  function setOffline(offline) {
+    document.getElementById('btn-terminal').textContent = offline ? 'Terminal (offline)' : 'Terminal';
   }
 
   function sendJson(obj) {
@@ -79,7 +82,7 @@
           return;
         case 'pty_output':
           if (!term) return;
-          lostNoticeShown = false;
+          setOffline(false);
           try {
             term.write(decodeB64ToBytes(data.data || ''));
           } catch (err) {
@@ -97,10 +100,7 @@
       socket = null;
       if (!terminalOpen) return;
       // Keys typed with no socket are dropped, and a first connect that fails leaves the pane empty.
-      if (term && !lostNoticeShown) {
-        term.write('\r\n\x1b[2K\x1b[33m[terminal disconnected, reconnecting]\x1b[0m\r\n');
-        lostNoticeShown = true;
-      }
+      setOffline(true);
       reconnectTimer = setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
     };

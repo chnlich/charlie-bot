@@ -152,3 +152,41 @@ pub(crate) fn served_count() -> usize {
 pub(crate) fn reset_served_count() {
   SERVED.store(0, std::sync::atomic::Ordering::Relaxed);
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn identity(size: u64, mtime_ns: i128) -> TriggerFileIdentity {
+    TriggerFileIdentity { size, mtime_ns }
+  }
+
+  #[test]
+  fn a_missing_torn_or_foreign_index_serves_nothing() {
+    let home = tempfile::tempdir().expect("temporary directory exists");
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
+
+    let path = boot_trigger_index_path(home.path());
+    std::fs::create_dir_all(path.parent().expect("the index path has a parent"))
+      .expect("the state directory exists");
+    std::fs::write(&path, b"{\"version\": 1}\nsession-a\ttrigger-1.json\t12\n")
+      .expect("the torn index writes");
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
+
+    std::fs::write(&path, b"{\"version\": 2}\nsession-a\ttrigger-1.json\t12\t34\n")
+      .expect("the foreign index writes");
+    assert!(!TriggerIndex::read(home.path()).serves(
+      "session-a",
+      "trigger-1.json",
+      identity(12, 34)
+    ));
+  }
+}

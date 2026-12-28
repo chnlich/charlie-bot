@@ -83,8 +83,8 @@ use tower::ServiceExt;
 use super::fire_log::{build_fire_log, format_suffix};
 use super::model::{
   MAX_PENDING_TRIGGERS, PROBE_ALIVE_WORD, PROBE_DEAD_WORD, PROGRAM_SEARCHES, PidProbeOutcome,
-  ProbeStatus, RemotePid, SlurmJob, TRIGGER_ID_FIELD, TriggerCreateError, TriggerManager,
-  WaitReason,
+  ProbeStatus, RemotePid, SCHEDULE_TRIGGER_PATH, SlurmJob, TRIGGER_ID_FIELD, TriggerCreateError,
+  TriggerManager, WaitReason,
 };
 use super::probe::{
   held_ssh_argv, is_zone_line, pid_probe_command, pid_readback_command, program_available_on_path,
@@ -2162,4 +2162,95 @@ async fn an_unreadable_trigger_file_wakes_its_open_session_once() -> anyhow::Res
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::SCHEDULED_TRIGGER)
   }));
   Ok(())
+}
+
+/// A scripted pid-only wake whose recorder left no end file: the fire is untouched and the warning
+/// names the trigger, and the line reads `end_source=none` without the end-derived fields.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {
+  let (home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  install_dispatcher(&features);
+  let ssh_sequence = json!([
+    { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },
+    { "stdout": "$NOW_NS\nDEAD\n", "stderr": "", "exit": 0 },
+  ]);
+  let manager = scripted_manager(Arc::clone(&features), home.path(), ssh_sequence, json!([]));
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let trigger = manager
+    .create_trigger(
+      SESSION_ID,
+      3600,
+      "wake without an end file",
+      Some(vec![WatchTarget::RemotePid {
+        host: "synthetic-host".to_string(),
+        pid: 41,
+        exit_file: None,
+        log: None,
+        pid_start: None,
+      }]),
+      None,
+      None,
+      true,
+    )
+    .await
+    .expect("the scripted wake registers");
+  let fired = wait_until_fired(&manager, &trigger.id).await;
+  assert_eq!(
+    fired.fire_reason.as_deref(),
+    Some("completed"),
+    "the missing end file never blocks the fire"
+  );
+  wait_for_fire_line(&log, &trigger.id).await;
+  let text = log.text();
+  let warning =
+    text.lines().find(|line| line.contains("remote_end_read_failed")).expect("the warning logged");
+  assert!(warning.contains(&trigger.id), "{warning}");
+  let line = text.lines().find(|line| line.contains("trigger_fired")).expect("the fire logged");
+  assert!(line.contains("end_source=none"), "{line}");
+  for absent in ["remote_end_at=", "lag_ms=", "clock_offset_ms="] {
+    assert!(!line.contains(absent), "{absent} must be absent: {line}");
+  }
+  assert!(line.contains("seen_gone_at="), "the server did see the target gone: {line}");
+}
+
+#[tokio::test]
+async fn schedule_trigger_refuses_a_run_token_whose_run_is_unknown_with_401() {
+  let (_home, features) = feature_context();
+  let manager = manager_over(&features);
+  add_task_node(&features, "synthetic-caller").await;
+  let token = run_token("synthetic-caller", "no-such-run");
+
+  let response = routes(&manager)
+    .oneshot(schedule_trigger_request("synthetic-caller", &token))
+    .await
+    .expect("router");
+
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Signs a run token for run `run_id` of session `session_id` with the synthetic access key.
+fn run_token(session_id: &str, run_id: &str) -> String {
+  let claims = charliebot_core::run_token::RunTokenClaims {
+    session_id: session_id.to_string(),
+    run_id: run_id.to_string(),
+    agent: "synthetic".to_string(),
+  };
+  charliebot_core::run_token::sign_run_token(&claims, "synthetic-access-key").expect("run token")
+}
+
+fn schedule_trigger_request(session_id: &str, token: &str) -> Request<Body> {
+  Request::builder()
+    .method(Method::POST)
+    .uri(SCHEDULE_TRIGGER_PATH)
+    .header(header::CONTENT_TYPE, "application/json")
+    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+    .body(Body::from(
+      json!({"session_id": session_id, "delay_seconds": 60, "message": "synthetic wake"})
+        .to_string(),
+    ))
+    .expect("request builds")
 }

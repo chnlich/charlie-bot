@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 
 use charliebot_core::proc_identity::read_pid_stat;
 
+use super::spawn_sleeper;
 use super::{
   Arc, CANCELLED_TRIGGERS_FIELD, CallerIdentity, CreateTask, Duration, FeatureContext, LateCancel,
   Map, PendingTrigger, SESSION_ID, StatusCode, TaskCaller, TaskProfile, TaskSpec, TriggerManager,
@@ -489,4 +490,34 @@ async fn closing_a_worker_reports_a_remote_cmd_end_that_failed() {
     assert!(failures.contains(part), "{failures}");
   }
   assert_eq!(status_of(&manager, &worker_id, &trigger.id).await, TriggerStatus::Cancelled);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn cancel_keeps_a_watched_process_the_trigger_did_not_start() {
+  let (_home, features) = feature_context();
+  add_session(&features, SESSION_ID);
+  let manager = manager_over(&features);
+  let mut sleeper = spawn_sleeper();
+  let trigger = save_watch_trigger(&manager, "synthetic-watch-cancel", sleeper.id()).await;
+
+  assert!(
+    manager.cancel_trigger(SESSION_ID, &trigger.id).await.expect("cancel the --watch trigger")
+  );
+
+  assert!(
+    read_pid_stat(sleeper.id()).is_some_and(|stat| !stat.has_ended()),
+    "the watched process is still alive"
+  );
+  sleeper.kill().expect("kill the sleeper");
+  sleeper.wait().expect("reap the sleeper");
+}
+
+/// Saves a pending `--watch` trigger on a process it did not start: no exit file and no start tick.
+async fn save_watch_trigger(manager: &TriggerManager, id: &str, pid: u32) -> PendingTrigger {
+  let target =
+    WatchTarget::LocalPid { pid: i64::from(pid), exit_file: None, log: None, pid_start: None };
+  let trigger = pending_trigger(id, SESSION_ID, near_future(3600), vec![target]);
+  manager.save_trigger(&trigger).await.expect("save the --watch trigger");
+  trigger
 }

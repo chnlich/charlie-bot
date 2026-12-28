@@ -59,6 +59,7 @@ where
 
 #[cfg(test)]
 mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
 
   use super::*;
 
@@ -75,5 +76,25 @@ mod tests {
       .await
       .expect("a stop ends the retry without an error");
     assert_eq!(started.elapsed(), Duration::from_secs(10));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_failed_walk_is_run_again_until_one_succeeds() {
+    let stop = StartupStop::default();
+    let attempts = AtomicUsize::new(0);
+    let started = tokio::time::Instant::now();
+    retry_until_walked(Duration::from_secs(60), &stop, || {
+      let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+      async move {
+        if attempt < 3 {
+          anyhow::bail!("walk {attempt} failed");
+        }
+        Ok(())
+      }
+    })
+    .await
+    .expect("the third walk succeeds");
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(started.elapsed(), Duration::from_secs(120));
   }
 }

@@ -8,6 +8,7 @@ use charliebot_tasks::github_api::GhOutput;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
+use super::stop_waiters;
 use super::{SESSION_ID, add_task_node, feature_context, manager_value_over, scheduled_inputs};
 use crate::triggers::model::TriggerManager;
 
@@ -161,4 +162,18 @@ async fn an_unreadable_target_is_refused_with_its_reason() {
   assert!(register(&manager, short).await.unwrap_err().contains("40 characters"));
   let unknown = register(&manager, pull_target("o/unknown")).await.unwrap_err();
   assert!(unknown.contains("cannot read o/unknown#1") && unknown.contains("404"), "{unknown}");
+}
+
+#[tokio::test]
+async fn a_restarted_server_goes_on_waiting_and_wakes_once() {
+  let (_home, features) = feature_context();
+  add_task_node(&features, SESSION_ID).await;
+  let fake = fake_at_head_a();
+  let manager = manager_on(&features, &fake);
+  register(&manager, pull_target("o/r")).await.unwrap();
+  stop_waiters(&manager);
+
+  fake.lock().unwrap().checks_a = vec![check("a", Some("success"))];
+  manager_on(&features, &fake).recover_pending().await.unwrap();
+  one_wake(&features).await;
 }

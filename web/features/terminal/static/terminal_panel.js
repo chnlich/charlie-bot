@@ -98,7 +98,7 @@
       if (!terminalOpen) return;
       // Keys typed with no socket are dropped, and a first connect that fails leaves the pane empty.
       if (term && !lostNoticeShown) {
-        term.write('\r\n\x1b[33m[terminal disconnected, reconnecting]\x1b[0m\r\n');
+        term.write('\r\n\x1b[2K\x1b[33m[terminal disconnected, reconnecting]\x1b[0m\r\n');
         lostNoticeShown = true;
       }
       reconnectTimer = setTimeout(connect, reconnectDelay);

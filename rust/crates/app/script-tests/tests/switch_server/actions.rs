@@ -4,6 +4,7 @@
 //! action's; the probe and delegation tests live beside this file.
 
 use std::fs;
+use std::net::TcpListener;
 
 use charliebot_shell_harness::{self as harness, Run};
 use serde_json::{Value, json};
@@ -125,7 +126,7 @@ fn created_cron_task(world: &World) -> Value {
 /// whatever backend the new server offers. `voice_backend` is the stand-in's menu offer.
 fn voice_unrecorded(world: &World, voice_backend: &str) -> Run {
   let server = world.start_fake_server(&[("voice_backend", json!(voice_backend))]);
-  let dead = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a dead port");
+  let dead = TcpListener::bind(("127.0.0.1", 0)).expect("a dead port");
   let dead_port = dead.local_addr().expect("the dead port").port();
   drop(dead);
   let key_dir = world.root().join("voice-key");

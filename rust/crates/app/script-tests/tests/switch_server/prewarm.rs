@@ -3,6 +3,8 @@
 //! bound changes only the time the switch takes. Exit 3 reports a cut read group, which the switch reads again before
 //! it stops anything. A target that lacks the verb is refused at preflight.
 
+use std::path::Path;
+
 use super::disk::follower_reads;
 use super::world::{World, fake_charliebot, quote, replace_charliebot};
 use super::{drain_line, logging_charliebot};
@@ -13,7 +15,7 @@ const PREWARM_WAIT: &str = "CHARLIEBOT_SWITCH_PREWARM_WAIT_S";
 /// The target's `charliebot`: a real `switch-helper prewarm-checkpoints` call runs `body`, and every other call reaches
 /// the stand-in. The preflight's probe passes a `*probe-home` path, which it answers at once with exit 0, so `body` runs
 /// only for the switch's own call. `body` ends the call with its own exit code.
-fn prewarm_band(release: &std::path::Path, body: &str) {
+fn prewarm_band(release: &Path, body: &str) {
   let band = format!(
     "if [ \"$1\" = switch-helper ] && [ \"$2\" = prewarm-checkpoints ]; then\n  \
      case \"$3\" in *probe-home) exit 0 ;; esac\n{body}\nfi\nexec {} \"$@\"\n",

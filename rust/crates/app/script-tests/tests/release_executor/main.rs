@@ -1,7 +1,7 @@
 //! The release entry points' shared run-kind gate, exercised against a local fake HTTP server.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -44,9 +44,7 @@ impl FakeServer {
         let (mut stream, _) = loop {
           match listener.accept() {
             Ok(accepted) => break accepted,
-            Err(error)
-              if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
+            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
               thread::sleep(Duration::from_millis(1));
             }
             Err(error) => panic!("accept a /runs request: {error}"),

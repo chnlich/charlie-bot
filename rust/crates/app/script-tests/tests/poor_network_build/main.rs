@@ -5,7 +5,7 @@
 //! sha256, and its <binary>.source-commit must name the commit. The serve cases run run.sh up to the before side's
 //! trial, with a stub systemd-run that starts no trial, so no case starts a bench or a server.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
@@ -487,7 +487,7 @@ fn a_server_binary_that_cannot_be_read_stops_its_side_and_writes_no_record() {
   let case = new_case();
   let unreadable = case.sandbox.root().join("unreadable-server");
   write_executable(&unreadable, "#!/bin/sh\nexit 0\n");
-  fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o111))
+  fs::set_permissions(&unreadable, Permissions::from_mode(0o111))
     .expect("the write-and-execute mode");
   let source = case.sandbox.root().join("source-before");
   let root = case.sandbox.root().join("builds");

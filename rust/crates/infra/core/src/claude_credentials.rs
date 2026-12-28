@@ -48,27 +48,42 @@ pub fn token_expiry(oauth: &Value) -> Result<UtcDateTime, &'static str> {
   Ok(UtcDateTime::from(expiry))
 }
 
-/// The state of the login in `config_dir` at `now`. A token with no usable expiry counts as present. An expired
+/// One login's credential file as read once: its state, and when the login ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaudeLogin {
+  pub state: ClaudeCredentialState,
+  /// The refresh token's stated expiry, or the access token's when the file holds no refresh token. `None` when the
+  /// file states no usable expiry for that token.
+  pub ends_at: Option<OffsetDateTime>,
+}
+
+/// The login in `config_dir` at `now`. A token with no usable expiry counts as present. An expired
 /// access token counts as present while a refresh token that has not expired, or that states no expiry, can still
 /// renew it; only a login that cannot renew itself needs the user.
-pub fn read_state(config_dir: &Path, now: OffsetDateTime) -> io::Result<ClaudeCredentialState> {
+pub fn read_login(config_dir: &Path, now: OffsetDateTime) -> io::Result<ClaudeLogin> {
   let Some(oauth) = read_oauth(config_dir)? else {
-    return Ok(ClaudeCredentialState::Absent);
+    return Ok(ClaudeLogin { state: ClaudeCredentialState::Absent, ends_at: None });
   };
-  let access_expired = token_expiry(&oauth).is_ok_and(|expiry| expiry.into_inner() <= now);
-  Ok(if access_expired && !self_renewable(&oauth, now) {
+  let access_expiry = token_expiry(&oauth).ok();
+  let access_expired = access_expiry.is_some_and(|expiry| expiry.into_inner() <= now);
+  let state = if access_expired && !self_renewable(&oauth, now) {
     ClaudeCredentialState::Expired
   } else {
     ClaudeCredentialState::Present
-  })
+  };
+  let ends_at = if has_refresh_token(&oauth) { refresh_expiry(&oauth) } else { access_expiry };
+  Ok(ClaudeLogin { state, ends_at: ends_at.map(UtcDateTime::into_inner) })
 }
 
 /// Whether the login can mint a new access token itself: it holds a refresh token whose stated expiry has not
 /// passed. A refresh token that states no usable expiry counts as renewable; whether the provider still honours it
 /// is not something the file can say.
 fn self_renewable(oauth: &Value, now: OffsetDateTime) -> bool {
+  has_refresh_token(oauth) && refresh_expiry(oauth).is_none_or(|expiry| expiry.into_inner() > now)
+}
+
+fn has_refresh_token(oauth: &Value) -> bool {
   oauth.get("refreshToken").is_some_and(is_truthy)
-    && refresh_expiry(oauth).is_none_or(|expiry| expiry.into_inner() > now)
 }
 
 /// The refresh token's expiry in a login's `claudeAiOauth`, in the same milliseconds form as the access token's.

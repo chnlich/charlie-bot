@@ -7,18 +7,21 @@ use time::OffsetDateTime;
 
 use crate::attention::{Finding, RowState};
 
-/// The state and detail of the row of the login in `config_dir`.
-pub(crate) fn state(config_dir: &Path, now: OffsetDateTime) -> (RowState, String) {
-  match claude_credentials::read_state(config_dir, now) {
-    Ok(ClaudeCredentialState::Present) => (RowState::Ok, String::new()),
-    Ok(ClaudeCredentialState::Absent) => {
-      (RowState::NeedsUser, "Claude credentials are absent.".to_string())
-    }
-    Ok(ClaudeCredentialState::Expired) => {
-      (RowState::NeedsUser, "Claude credentials have expired.".to_string())
-    }
-    Err(error) => (RowState::Broken, error.to_string()),
-  }
+/// The state and detail of the row of the login in `config_dir`, and when that login ends.
+pub(crate) fn state(
+  config_dir: &Path,
+  now: OffsetDateTime,
+) -> (RowState, String, Option<OffsetDateTime>) {
+  let login = match claude_credentials::read_login(config_dir, now) {
+    Ok(login) => login,
+    Err(error) => return (RowState::Broken, error.to_string(), None),
+  };
+  let (state, detail) = match login.state {
+    ClaudeCredentialState::Present => (RowState::Ok, ""),
+    ClaudeCredentialState::Absent => (RowState::NeedsUser, "Claude credentials are absent."),
+    ClaudeCredentialState::Expired => (RowState::NeedsUser, "Claude credentials have expired."),
+  };
+  (state, detail.to_string(), login.ends_at)
 }
 
 /// What a check of the row finds.
@@ -162,6 +165,48 @@ mod tests {
       let row =
         rows(&state, None, std::slice::from_ref(&login), now).expect("the row builds").remove(0);
       assert_eq!(row["state"], json!(expected), "{name}");
+    }
+  }
+
+  #[test]
+  fn a_claude_row_ends_when_its_file_says_and_is_soon_under_three_days() {
+    let config_dir = tempfile::tempdir().expect("the Claude config directory is created");
+    let login = configured_claude_login(config_dir.path());
+    let now = timestamps::parse("2026-12-17T18:10:00+00:00").expect("the timestamp parses");
+    let state = crate::state_file::empty_state();
+    let credentials = config_dir.path().join(CREDENTIALS_FILE);
+    let at = |hours: i64| now.unix_timestamp() + hours * 3600;
+    let row_of = |fields: String| {
+      let contents = format!(r#"{{"claudeAiOauth":{{"accessToken":"synthetic",{fields}}}}}"#);
+      fs::write(&credentials, contents).expect("the credential file writes");
+      rows(&state, None, std::slice::from_ref(&login), now).expect("the row builds").remove(0)
+    };
+    let access = |hours: i64| format!(r#""expiresAt":{}"#, at(hours) * 1000);
+    let refresh = |hours: i64| {
+      format!(
+        r#"{},"refreshToken":"synthetic","refreshTokenExpiresAt":{}"#,
+        access(1),
+        at(hours) * 1000
+      )
+    };
+    let cases = [
+      ("a refresh token with 2 d 23 h left", refresh(71), Some(71), true),
+      ("a refresh token with 3 d 1 h left", refresh(73), Some(73), false),
+      ("no refresh token", access(8), Some(8), true),
+      ("an ended login", access(-1), Some(-1), false),
+      (
+        "a refresh token that states no end",
+        format!(r#"{},"refreshToken":"synthetic""#, access(8)),
+        None,
+        false,
+      ),
+    ];
+    for (name, fields, ends_in, soon) in cases {
+      let row = row_of(fields);
+      assert_eq!(row["expires_unix"], json!(ends_in.map(at)), "{name}");
+      assert_eq!(row["expiry_soon"], json!(soon), "{name}");
+      let state = if ends_in == Some(-1) { "needs_user" } else { "ok" };
+      assert_eq!(row["state"], json!(state), "{name}");
     }
   }
 

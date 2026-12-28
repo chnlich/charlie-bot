@@ -26,7 +26,7 @@ import windowSizes from '../../dev/window-sizes.json' with {type: 'json'};
 
 const require = createRequire(import.meta.url);
 const {openPage, until} = require('./session_page_fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {iconTable} = require('./lib/static_sources');
 
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -723,6 +723,65 @@ test('a login row keeps its id when a check or a poll updates it', async () => {
       'each login id is on one element',
     );
   });
+});
+
+// Two available rows gain an end inside the renewal limit while the gh row is polled: they move up, turn amber and are
+// named in the header line.
+test('a poll that turns available rows into Renew soon moves, marks and names them', async () => {
+  const row = (id, position, fields = {}) =>
+    loginRow(id, {label_name: id, position, state_label: 'Available', ...fields});
+  const busy = {live: false, busy: 'login'};
+  const rows = [
+    row('needs', 0, {state: 'needs_user', state_label: 'Needs you'}),
+    row('broken', 1, {state: 'broken', state_label: 'Broken'}),
+    row('unchecked', 2, {state: 'unchecked', state_label: 'Not checked yet'}),
+    row('plain', 3),
+    row('later', 4, busy),
+    row('sooner', 5, busy),
+  ];
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    const header = () => page.evaluate(`document.getElementById('header-line').textContent`);
+    await until(async () => (await header()).includes('Broken (1)'), 'the header line');
+    assert.equal(await header(), 'Needs you (1): needs. Broken (1): broken.');
+
+    for (const [id, expires] of [['later', 1796300000], ['sooner', 1796200000]]) {
+      fixture.state.rows.set(id, {
+        ...fixture.state.rows.get(id),
+        state_label: 'Renew soon',
+        expires_unix: expires,
+        expiry_soon: true,
+        expires_text: 'Dec 4, 2026 10:00\nin 2 d 3 h',
+        busy: '',
+      });
+    }
+    await until(
+      () => page.evaluate(`['later', 'sooner'].every((id) =>
+        document.querySelector('[data-row="' + id + '"] [data-f="expires_text"]').textContent.includes('in 2 d 3 h'))`),
+      'the polled expiries',
+    );
+    await saveProofScreenshot(page);
+
+    assert.equal(await header(), 'Needs you (1): needs. Broken (1): broken. Renew soon (2): sooner, later.');
+    const shown = await page.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('tbody tr[data-row]')];
+      const tr = (id) => document.querySelector('[data-row="' + id + '"]');
+      const color = (id, selector) => getComputedStyle(tr(id).querySelector(selector)).color;
+      const amber = color('needs', '.st');
+      return {
+        order: rows.map((row) => row.dataset.row),
+        amber: ['.st', '.dot', '[data-f="expires_text"]'].map((selector) => color('sooner', selector) === amber),
+        edge: getComputedStyle(tr('sooner')).borderLeftWidth,
+        plainTop: getComputedStyle(tr('plain')).borderTopWidth,
+      };
+    })()`);
+    assert.deepEqual(shown, {
+      order: ['needs', 'broken', 'sooner', 'later', 'unchecked', 'plain'],
+      amber: [true, true, true],
+      edge: '5px',
+      plainTop: '1px',
+    });
+  }, {rows});
 });
 
 // The page's poll is 1500 ms: a wait past it lets a due poll of a removed row run.

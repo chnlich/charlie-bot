@@ -74,7 +74,8 @@ test('the page orders rows as the server does, needs_user ahead of a not-checked
   const end = template.indexOf('  // A row moves only when');
   assert.ok(start > 0 && end > start, 'the order rule is in the template');
   const compareRows = vm.runInNewContext(`${template.slice(start, end)}\ncompareRows`);
-  const row = (name, state, position, expires = '') => ({name, dataset: {state, position: String(position), expires}});
+  const row = (name, state, position, expires = '', soon) =>
+    ({name, dataset: {state, position: String(position), expires, soon}});
   const sorted = [
     row('unchecked', 'unchecked', 0),
     row('ok-none', 'ok', 1),
@@ -83,9 +84,11 @@ test('the page orders rows as the server does, needs_user ahead of a not-checked
     row('needs', 'needs_user', 4),
     row('ok-early', 'ok', 5, '100'),
     row('unreachable', 'unreachable', 6),
+    row('soon-late', 'ok', 7, '60', ''),
+    row('soon-early', 'ok', 8, '50', ''),
   ].sort(compareRows);
   assert.deepEqual(sorted.map((tr) => tr.name),
-    ['needs', 'broken', 'unreachable', 'unchecked', 'ok-early', 'ok-late', 'ok-none']);
+    ['needs', 'broken', 'unreachable', 'soon-early', 'soon-late', 'unchecked', 'ok-early', 'ok-late', 'ok-none']);
 });
 
 // The sudo section's functions, evaluated against a stub document that records each element's children and text.

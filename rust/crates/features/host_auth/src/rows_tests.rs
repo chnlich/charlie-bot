@@ -309,29 +309,33 @@ fn a_real_approval_keeps_its_label_in_the_row_and_debug_message() {
 }
 
 #[test]
-fn a_login_is_soon_under_a_quarter_of_its_lifetime_and_at_most_a_day() {
+fn a_login_is_soon_under_three_days_and_a_short_lived_one_in_its_last_quarter() {
   let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-  let soon_with = |lifetime: i64, left: i64| {
+  let row_with = |lifetime: i64, left: i64| {
     let approved = now - Duration::seconds(lifetime - left);
-    let row = table_of(
-      Some(u64::try_from(lifetime).expect("a lifetime")),
-      "ok",
-      Some(&isoformat(approved)),
-      now,
-    );
-    row[0]["expiry_soon"].as_bool().expect("the flag")
+    let lifetime = u64::try_from(lifetime).expect("a lifetime");
+    table_of(Some(lifetime), "ok", Some(&isoformat(approved)), now).remove(0)
   };
-  assert!(!soon_with(86400, 23 * 3600), "23 h left of a day-long login is not soon");
-  assert!(soon_with(86400, 5 * 3600), "5 h left of a day-long login is soon");
-  assert!(soon_with(7 * 86400, 23 * 3600), "23 h left of a week-long login is soon");
-  assert!(
-    !soon_with(7 * 86400, 30 * 3600),
-    "the flag caps at 24 h, so 30 h left of a week-long login is not soon"
-  );
+  let (day, hour) = (86400, 3600);
+  let cases = [
+    ("2 d 23 h left of a week", 7 * day, 3 * day - hour, true),
+    ("3 d 1 h left of a week", 7 * day, 3 * day + hour, false),
+    ("5 h left of a day", day, 5 * hour, true),
+    ("7 h left of a day", day, 7 * hour, false),
+    ("17 h left of three days", 3 * day, 17 * hour, true),
+    ("19 h left of three days", 3 * day, 19 * hour, false),
+    ("a login past its end", 7 * day, -hour, false),
+  ];
+  for (name, lifetime, left, soon) in cases {
+    let row = row_with(lifetime, left);
+    assert_eq!(row["expiry_soon"], json!(soon), "{name}");
+    assert_eq!(row["state"], json!("ok"), "{name}");
+    assert_eq!(row["state_label"] == json!("Renew soon"), soon, "{name}");
+  }
 }
 
 #[test]
-fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_config_order() {
+fn the_table_lists_needs_user_attention_renew_soon_unchecked_then_by_expiry_in_config_order() {
   let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
   let ago = |seconds: i64| isoformat(now - Duration::seconds(seconds));
   let logins = vec![
@@ -343,6 +347,7 @@ fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_co
     login_config("ok-none", None),
     login_config("broken", Some(86400)),
     login_config("ok-none-2", None),
+    login_config("ok-soon", Some(7 * 86400)),
   ];
   let mut state = crate::state_file::empty_state();
   state.insert(
@@ -355,6 +360,7 @@ fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_co
       "ok-none": {"status": "ok"},
       "broken": {"status": "broken", "last_approved_at": ago(2 * 86400)},
       "ok-none-2": {"status": "ok"},
+      "ok-soon": {"status": "ok", "last_approved_at": ago(5 * 86400)},
     }),
   );
   state.insert(
@@ -372,9 +378,10 @@ fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_co
       "login:needs",
       "login:broken",
       "host:host9",
+      "login:ok-early",
+      "login:ok-soon",
       "login:unchecked",
       "login:ok-passed",
-      "login:ok-early",
       "login:ok-late",
       "login:ok-none",
       "login:ok-none-2",
@@ -385,7 +392,7 @@ fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_co
     table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone()
   };
   assert_eq!(position("login:needs"), json!(2), "a row keeps its config position");
-  assert_eq!(position("host:host9"), json!(9), "host rows follow the logins");
+  assert_eq!(position("host:host9"), json!(10), "host rows follow the logins");
 }
 
 #[test]

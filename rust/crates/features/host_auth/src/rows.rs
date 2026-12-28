@@ -148,7 +148,9 @@ fn login_row<'a>(
   }
   if let Some(config_dir) = &login.claude_config_dir {
     // The credentials file alone states a Claude row, so what a Start or check stored does not count.
-    (row.state, row.detail) = claude_row::state(config_dir, now);
+    let ends_at;
+    (row.state, row.detail, ends_at) = claude_row::state(config_dir, now);
+    row.expires_at = ends_at.or(row.expires_at);
     row.checked_at = None;
   } else if row.state == RowState::NeedsUser && record.link_match == Some(LinkMatch::Fail) {
     row.state = classify_row_attention(Finding::LinkNotFound);
@@ -223,7 +225,7 @@ pub fn rows(
 ) -> anyhow::Result<Vec<Value>> {
   let mut table: Vec<(usize, Row)> =
     config_order(state, ssh_hosts, logins, now)?.into_iter().enumerate().collect();
-  table.sort_by_key(|(_, row)| table_order(row));
+  table.sort_by_key(|(_, row)| table_order(row, now));
   table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
 }
 
@@ -253,17 +255,42 @@ pub(crate) fn config_order<'a>(
   Ok(table)
 }
 
-/// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `expires_unix` and
-/// `position`. The groups are: needs the user, broken or unreachable, not checked, available with an expiry (which sorts
-/// by it), available without one. The expiry counts in whole seconds, the precision the page sorts at. The sort is
-/// stable, so config order breaks the rest of each tie.
-fn table_order(row: &Row) -> (u8, Option<i64>) {
-  match (row.state, row.expires_at) {
-    (RowState::NeedsUser, _) => (0, None),
-    (RowState::Broken | RowState::Unreachable, _) => (1, None),
-    (RowState::Unchecked, _) => (2, None),
-    (RowState::Ok, Some(expires)) => (3, Some(expires.unix_timestamp())),
-    (RowState::Ok, None) => (4, None),
+/// How long before its end a login is marked for renewal.
+const RENEW_BEFORE: Duration = Duration::days(3);
+
+/// Whether the row's login needs renewing soon: the row is otherwise available, its login has not ended, and less than
+/// [`RENEW_BEFORE`] is left. A login whose whole configured lifetime is no longer than that uses a quarter of its
+/// lifetime instead, so that it is not marked for its whole life.
+fn renew_soon(row: &Row, now: OffsetDateTime) -> bool {
+  let Some(expires) = row.expires_at else {
+    return false;
+  };
+  let lifetime = row
+    .login
+    .and_then(|login| login.lifetime_sec)
+    .and_then(|seconds| i64::try_from(seconds).ok())
+    .map(Duration::seconds);
+  let limit = match lifetime {
+    Some(lifetime) if lifetime <= RENEW_BEFORE => lifetime / 4,
+    _ => RENEW_BEFORE,
+  };
+  let left = expires - now;
+  row.state == RowState::Ok && left.is_positive() && left < limit
+}
+
+/// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `expiry_soon`,
+/// `expires_unix` and `position`. The groups are: needs the user, broken or unreachable, renew soon (which sorts by its
+/// expiry), not checked, available with an expiry (which sorts by it), available without one. The expiry counts in whole
+/// seconds, the precision the page sorts at. The sort is stable, so config order breaks the rest of each tie.
+fn table_order(row: &Row, now: OffsetDateTime) -> (u8, Option<i64>) {
+  let expires = row.expires_at.map(OffsetDateTime::unix_timestamp);
+  match row.state {
+    RowState::NeedsUser => (0, None),
+    RowState::Broken | RowState::Unreachable => (1, None),
+    RowState::Ok if renew_soon(row, now) => (2, expires),
+    RowState::Unchecked => (3, None),
+    RowState::Ok if expires.is_some() => (4, expires),
+    RowState::Ok => (5, None),
   }
 }
 
@@ -479,7 +506,13 @@ impl RowBusy {
 /// Every text field is ready to show. `expires_unix` and `position` are the sort keys of `table_order`.
 fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<Value> {
   let approved = approved_text(row, now)?;
-  let (expires, expiry_soon) = expires_text(row, now)?;
+  let expires = expires_text(row, now)?;
+  let expiry_soon = renew_soon(row, now);
+  let state_label = match (row.stale, expiry_soon) {
+    (true, _) => "Unknown",
+    (false, true) => "Renew soon",
+    (false, false) => row.state.label(),
+  };
   let checking = checking::is_checking(&row.id);
   let debug_message = debug_message::message(row)?;
   let busy = match (&row.live, checking) {
@@ -533,7 +566,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "label_name": label_name,
     "label_note": label_note,
     "state": row.state.id(),
-    "state_label": if row.stale { "Unknown" } else { row.state.label() },
+    "state_label": state_label,
     "detail": row.detail,
     "checked_text": checked_text,
     "approved_text": approved,
@@ -600,26 +633,23 @@ fn cell_time(instant: OffsetDateTime) -> anyhow::Result<String> {
   Ok(format!("{date_time}\u{a0}{zone}"))
 }
 
-/// The Approval expires cell, and whether the login needs renewing soon: under a quarter of its lifetime left, and at
-/// most a day. The expiry is the approval plus the lifetime, so a passed expiry reads as ended whatever the row's state:
-/// the state comes from the row's check alone.
-fn expires_text(row: &Row, now: OffsetDateTime) -> anyhow::Result<(String, bool)> {
+/// The Approval expires cell. A passed expiry reads as ended whatever the row's state: the state comes from the row's
+/// check alone.
+fn expires_text(row: &Row, now: OffsetDateTime) -> anyhow::Result<String> {
   let Some(login) = row.login else {
-    return Ok((NO_BROWSER_LOGIN.to_string(), false));
-  };
-  let Some(lifetime) = login.lifetime_sec else {
-    return Ok((NO_LIFETIME.to_string(), false));
+    return Ok(NO_BROWSER_LOGIN.to_string());
   };
   let Some(expires) = row.expires_at else {
-    return Ok((NO_APPROVAL.to_string(), false));
+    let missing = if login.lifetime_sec.is_some() { NO_APPROVAL } else { NO_LIFETIME };
+    return Ok(missing.to_string());
   };
   let when = cell_time(expires)?;
   let left = (expires - now).whole_seconds();
-  if left <= 0 {
-    return Ok((format!("{when}\nended {} ago", format_remaining(-left)), false));
-  }
-  let renew_below = (i64::try_from(lifetime)? / 4).min(24 * 3600);
-  Ok((format!("{when}\nin {}", format_remaining(left)), left < renew_below))
+  Ok(if left <= 0 {
+    format!("{when}\nended {} ago", format_remaining(-left))
+  } else {
+    format!("{when}\nin {}", format_remaining(left))
+  })
 }
 
 /// The stored instant in the server's zone, as the page shows it.

@@ -66,6 +66,7 @@
   tr[data-state="ok"] .st { color:var(--ok) }
   tr[data-state="needs_user"] .st { color:var(--warn) }
   tr[data-state="broken"] .st { color:var(--bad) }
+  tr[data-soon] .dot, tr[data-soon] .st { color:var(--warn) }
   .det { grid-area:det; font-family:var(--mono); font-size:11.5px; color:var(--mut); margin:2px 0 0; white-space:pre-line;
     overflow-wrap:anywhere; line-height:1.35 }
   .at { font-size:11.5px; color:var(--mut2); font-variant-numeric:tabular-nums; margin:4px 0 0 }
@@ -127,8 +128,12 @@
   /* A login already running offers its value field; its disabled Start stays quiet. */
   tr[data-busy="login"] td[data-l="Next step"] form[data-start] .btn { background:var(--panel2); color:var(--tx);
     border:1px solid var(--bd); font-size:12px; font-weight:400; padding:4px 9px }
-  tbody tr:nth-child(1 of [data-state="ok"]), tbody tr:nth-child(1 of [data-state="unchecked"]) {
-    border-top:1px solid var(--bd); margin-top:4px }
+  /* An available row that needs renewing soon keeps the plain row's layout inside an amber edge. */
+  tbody tr[data-soon] { border:1px solid var(--warn); border-left:5px solid var(--warn); border-radius:10px;
+    margin:0 0 6px }
+  /* The first row of each plain group closes its own top edge. */
+  tbody tr:nth-child(1 of [data-state="ok"]:not([data-soon])), tbody tr:nth-child(1 of [data-state="unchecked"]),
+  tbody tr:nth-child(1 of [data-state="unreachable"]) { border-top:1px solid var(--bd); margin-top:4px }
   /* The sudo section sits above the host table. Each request is a card: its command in full, its facts, and the
      operator's password field with the approve and reject controls. */
   /* The empty state and the history share the heading's line; request cards take the full width. */
@@ -258,7 +263,7 @@
     <tbody>
       {#- A row's id is its row link's fragment (`/host-auth#login:<name>` or `#host:<alias>`), so the browser scrolls to it. -#}
       {% for row in rows %}
-      <tr{% if row.kind == "login" %} id="login:{{ row.name }}"{% endif %}{% if row.kind == "host" %} id="host:{{ row.name }}"{% endif %} data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"
+      <tr{% if row.kind == "login" %} id="login:{{ row.name }}"{% endif %}{% if row.kind == "host" %} id="host:{{ row.name }}"{% endif %} data-row="{{ row.id }}" data-row-url="{{ row.row_url }}" data-kind="{{ row.kind }}" data-name="{{ row.name }}" data-state="{{ row.state }}"{% if row.expiry_soon %} data-soon{% endif %}
         data-expires="{% if row.expires_unix %}{{ row.expires_unix }}{% endif %}" data-position="{{ row.position }}" data-busy="{{ row.busy }}">
         <td data-l="Row">
           <span class="alias">{{ row.label_name }}</span>
@@ -322,8 +327,8 @@
   </table>
 
   <p class="cap">A row needs you when its check asks for a human step. It is broken when the login itself cannot run.
-  A host that a login renews takes its state from that host's probe. An expiry counts from the last approval, when the
-  login sets a lifetime.</p>
+  A host that a login renews takes its state from that host's probe. A Claude account's expiry comes from its
+  credential file. Any other expiry counts from the last approval, when the login sets a lifetime.</p>
 </div>
 <script>
   const POLL_MS = 1500;
@@ -362,6 +367,7 @@
   function apply(tr, row) {
     tr.dataset.state = row.state;
     tr.dataset.expires = row.expires_unix ?? "";
+    tr.toggleAttribute("data-soon", row.expiry_soon);
     setBusy(tr, row.busy);
     for (const el of tr.querySelectorAll("[data-f]")) {
       setText(el, row[el.dataset.f] ?? "");
@@ -402,12 +408,14 @@
   }
 
   // The table's order, the rule rows.rs table_order applies: a row that needs the user, then a broken or unreachable
-  // row, then a row not checked, then the available rows with an expiry, earliest first, then those without one. The
-  // config position breaks each tie.
+  // row, then a row to renew soon, earliest end first, then a row not checked, then the available rows with an expiry,
+  // earliest first, then those without one. The config position breaks each tie.
   function orderOf(tr) {
-    const rank = { needs_user: 0, broken: 1, unreachable: 1, unchecked: 2 }[tr.dataset.state];
-    const group = rank ?? (tr.dataset.expires ? 3 : 4);
-    return { group, expires: group === 3 ? Number(tr.dataset.expires) : 0, position: Number(tr.dataset.position) };
+    const rank = { needs_user: 0, broken: 1, unreachable: 1, unchecked: 3 }[tr.dataset.state];
+    const soon = tr.dataset.soon !== undefined;
+    const group = rank ?? (soon ? 2 : tr.dataset.expires ? 4 : 5);
+    const byExpiry = group === 2 || group === 4;
+    return { group, expires: byExpiry ? Number(tr.dataset.expires) : 0, position: Number(tr.dataset.position) };
   }
 
   function compareRows(left, right) {
@@ -427,16 +435,21 @@
     });
   }
 
-  // The header names the rows that need the user and the broken rows, from the state each row carries, each name a link
-  // to its row. It is redrawn only when its text or a link changes.
+  // The header names the rows that need the user, the broken rows and, when there are any, the rows to renew soon, from
+  // what each row carries, each name a link to its row. It is redrawn only when its text or a link changes.
   function refreshHeader() {
     const link = (href, text) => Object.assign(document.createElement("a"), { href, textContent: text });
     const parts = [];
-    for (const [label, state] of [["Needs you", "needs_user"], ["Broken", "broken"]]) {
-      const rows = [...document.querySelectorAll(`tr[data-row][data-state="${state}"]`)];
+    const named = (label, selector) => {
+      const rows = [...document.querySelectorAll(`tr[data-row]${selector}`)];
       parts.push(`${parts.length ? " " : ""}${label} (${rows.length}): `);
       rows.forEach((tr, i) => parts.push(...(i ? [", "] : []), link(`#${tr.id}`, tr.dataset.name)));
       parts.push(rows.length ? "." : "none.");
+    };
+    named("Needs you", '[data-state="needs_user"]');
+    named("Broken", '[data-state="broken"]');
+    if (document.querySelector("tr[data-row][data-soon]")) {
+      named("Renew soon", "[data-soon]");
     }
     if (sudoPending > 0) {
       parts.push(" ", link("#sudo-requests", `Pending sudo (${sudoPending})`), ".");

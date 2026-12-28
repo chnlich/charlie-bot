@@ -34,7 +34,7 @@ pub(super) struct Repository {
   origin: Option<String>,
 }
 
-/// The environment every `git` call of the check carries.
+/// The environment every `git` call of the check that reads the repository or its remote carries.
 const GIT_ENV: [(&str, &str); 2] =
   [("LC_ALL", "C"), (GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)];
 

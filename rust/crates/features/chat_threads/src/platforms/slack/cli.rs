@@ -17,6 +17,7 @@
 //! answered message (`--answers`). Other bodies wait for the click. The server sends the body from the
 //! operator's own account.
 
+use charliebot_core::event_types::BOT_ID;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -266,7 +267,7 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
     serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
     for message in messages.iter_mut() {
-      let bot = message.get("bot_id").is_some_and(|bot| !bot.is_null());
+      let bot = message.get(BOT_ID).is_some_and(|bot| !bot.is_null());
       let operator = message
         .get(USER)
         .and_then(Value::as_str)

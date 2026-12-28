@@ -26,7 +26,7 @@ use crate::event_cache_ledger::EventCacheLedger;
 use crate::event_state::EventReadCaches;
 use crate::event_types::SharedChatEvent;
 use crate::held_run_lists::HeldRunLists;
-use crate::hooks::{EventRenderer, RuntimeEventHooks};
+use crate::hooks::{EventRenderers, RuntimeEventHooks};
 use crate::layout;
 use crate::listing_corpus_state::{
   CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, settled_signature, stat_signature,
@@ -430,7 +430,7 @@ pub struct Store {
   pub(crate) anchor_reconciler: Arc<dyn AnchorFieldReconciler>,
   pub(crate) sequence_listing: Arc<dyn SequenceListingFields>,
   pub(crate) runtime_hooks: Arc<dyn RuntimeEventHooks>,
-  pub(crate) event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
+  pub(crate) event_renderers: EventRenderers,
   pub(crate) sequence_archive: Arc<dyn SequenceArchiveHook>,
   pub(crate) sequence_binding_mover: Arc<dyn SequenceBindingMover>,
   pub(crate) metadata_cache: StdMutex<HashMap<String, CachedMetadata>>,
@@ -615,8 +615,11 @@ impl Store {
       account_labels,
       anchor_reconciler,
       sequence_listing,
+      event_renderers: EventRenderers {
+        by_type: event_renderers,
+        hooks: Arc::clone(&runtime_hooks),
+      },
       runtime_hooks,
-      event_renderers,
       sequence_archive,
       sequence_binding_mover,
       metadata_cache: StdMutex::new(HashMap::new()),

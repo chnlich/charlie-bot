@@ -9,17 +9,20 @@ use serde_json::{Value, json};
 
 use crate::aggregator::MessageAggregator;
 use crate::for_you::is_for_you_row;
-use crate::hooks::EventRenderer;
+use crate::hooks::{EventRenderer, EventRenderers};
 use crate::projection::events_to_messages;
 use crate::store::test_support::compact_events;
 
-fn renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
+fn renderers() -> EventRenderers {
   let web_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
     Ok(Some(
       json!({"role": "web_reply", "content": event.get("content").cloned().unwrap_or(Value::Null)}),
     ))
   });
-  HashMap::from([("web_reply".to_string(), web_reply)])
+  EventRenderers {
+    by_type: HashMap::from([("web_reply".to_string(), web_reply)]),
+    ..Default::default()
+  }
 }
 
 fn attach() -> Value {

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,10 +21,29 @@ where
   }
 }
 
+/// What a message aggregator takes from the registered features: their event renderers by event type, and the hooks
+/// that answer for their platforms.
+#[derive(Clone)]
+pub struct EventRenderers {
+  pub by_type: HashMap<String, Arc<dyn EventRenderer>>,
+  pub hooks: Arc<dyn RuntimeEventHooks>,
+}
+
+/// The set with no registered feature.
+impl Default for EventRenderers {
+  fn default() -> Self {
+    Self { by_type: HashMap::new(), hooks: Arc::new(EmptyRuntimeEventHooks) }
+  }
+}
+
 /// Feature-owned event renderers and runtime-state notifications.
 pub trait RuntimeEventHooks: Send + Sync {
   /// The feature event renderers in registration order.
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>>;
+
+  /// Whether `sender` is one of the operator's accounts on the chat platform `platform`; false for a platform that
+  /// no feature serves.
+  fn is_operator_sender(&self, platform: &str, sender: &str) -> StoreResult<bool>;
 
   /// The session's derived sidebar state, marked dirty.
   fn mark_sidebar_dirty(&self, session_id: &str);
@@ -41,6 +61,10 @@ pub struct EmptyRuntimeEventHooks;
 impl RuntimeEventHooks for EmptyRuntimeEventHooks {
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
     Ok(Vec::new())
+  }
+
+  fn is_operator_sender(&self, _platform: &str, _sender: &str) -> StoreResult<bool> {
+    Ok(false)
   }
 
   fn mark_sidebar_dirty(&self, _session_id: &str) {}

@@ -140,11 +140,11 @@ pub(crate) mod tests {
   use super::*;
   use crate::aggregator::MessageAggregator;
   use crate::for_you::is_for_you_row;
+  use crate::hooks::EventRenderers;
   use crate::projection::events_to_messages;
   use crate::store::test_support::compact_events;
   use charliebot_core::config::BackendsConfig;
   use charliebot_core::event_types::SEPARATOR_ROLE;
-  use std::collections::HashMap;
 
   fn user(id: &str, text: &str) -> Value {
     json!({"type": "user", "id": id, "content": text, "timestamp": "2026-12-16T19:00:00Z"})
@@ -244,8 +244,13 @@ pub(crate) mod tests {
   }
 
   fn page_load(events: &[Value]) -> Vec<Value> {
-    events_to_messages(&compact_events(events), 0, HashMap::new(), BackendsConfig::default())
-      .unwrap()
+    events_to_messages(
+      &compact_events(events),
+      0,
+      EventRenderers::default(),
+      BackendsConfig::default(),
+    )
+    .unwrap()
   }
 
   fn position_of(messages: &[Value], id: &str) -> usize {
@@ -254,8 +259,12 @@ pub(crate) mod tests {
 
   /// The frames of the live feed for the events, in the order the append path broadcasts them.
   fn live_frames(events: &[Value]) -> Vec<Value> {
-    let mut aggregator =
-      MessageAggregator::with_renderers(0, false, HashMap::new(), BackendsConfig::default());
+    let mut aggregator = MessageAggregator::with_renderers(
+      0,
+      false,
+      EventRenderers::default(),
+      BackendsConfig::default(),
+    );
     events
       .iter()
       .enumerate()
@@ -319,9 +328,13 @@ pub(crate) mod tests {
   #[test]
   fn the_live_feed_and_a_page_load_give_the_same_messages() {
     let events = turn_events();
-    let loaded =
-      events_to_messages(&compact_events(&events), 0, HashMap::new(), BackendsConfig::default())
-        .unwrap();
+    let loaded = events_to_messages(
+      &compact_events(&events),
+      0,
+      EventRenderers::default(),
+      BackendsConfig::default(),
+    )
+    .unwrap();
     assert_eq!(loaded, live_messages(&events));
   }
 

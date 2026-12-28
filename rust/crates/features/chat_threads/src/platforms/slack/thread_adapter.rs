@@ -1,6 +1,7 @@
 //! The Slack implementation of the shared thread adapter: the Web API calls that read, post and react in a thread, and
 //! the Slack address of a thread origin. A leaf of the Slack listener, so the listener and its intake both name it.
 
+use charliebot_core::event_types::BOT_ID;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -265,7 +266,7 @@ impl ThreadAdapter for SlackThreadAdapter {
             text,
             created_at: None,
             metadata: message.get("metadata").cloned(),
-            bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
+            bot_id: message.get(BOT_ID).and_then(Value::as_str).map(str::to_string),
           })
         })
         .collect()
@@ -502,7 +503,7 @@ fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
         text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
         created_at: None,
         metadata: message.get("metadata").cloned(),
-        bot_id: message.get("bot_id").and_then(Value::as_str).map(str::to_string),
+        bot_id: message.get(BOT_ID).and_then(Value::as_str).map(str::to_string),
       })
     })
     .collect()
@@ -526,7 +527,7 @@ fn is_bot_message(identity: &Value, message: &ThreadMessage) -> bool {
     .and_then(Value::as_str)
     .is_some_and(|user_id| message.user.as_deref() == Some(user_id))
     || identity
-      .get("bot_id")
+      .get(BOT_ID)
       .and_then(Value::as_str)
       .is_some_and(|bot_id| message.bot_id.as_deref() == Some(bot_id))
 }

@@ -1,12 +1,14 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::*;
+use crate::hooks::EventRenderer;
 use crate::store::test_support::{
   assistant_event, assistant_text_event, assistant_text_tool_use_event,
 };
 use charliebot_core::test_support::LogCapture;
 
-fn parity_renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
+fn parity_renderers() -> EventRenderers {
   let slack: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
     let content = event.get("content").cloned().unwrap_or_else(|| json!(""));
     Ok(Some(
@@ -50,15 +52,18 @@ fn parity_renderers() -> HashMap<String, Arc<dyn EventRenderer>> {
       "content": "One account in the Claude pool needs a new login; see the usage panel.",
     })))
   });
-  HashMap::from([
-    ("slack_reply".to_string(), slack),
-    ("discord_reply".to_string(), discord),
-    ("web_reply".to_string(), web_reply),
-    ("web_reply_notice".to_string(), web_reply_notice),
-    ("web_status".to_string(), web_status),
-    ("scheduled_run_skipped".to_string(), scheduled_run_skipped),
-    ("claude_account_login_required".to_string(), claude_account_login_required),
-  ])
+  EventRenderers {
+    by_type: HashMap::from([
+      ("slack_reply".to_string(), slack),
+      ("discord_reply".to_string(), discord),
+      ("web_reply".to_string(), web_reply),
+      ("web_reply_notice".to_string(), web_reply_notice),
+      ("web_status".to_string(), web_status),
+      ("scheduled_run_skipped".to_string(), scheduled_run_skipped),
+      ("claude_account_login_required".to_string(), claude_account_login_required),
+    ]),
+    ..Default::default()
+  }
 }
 
 /// The fixture's stream frames are whole-draft snapshots, which is the wire form of the Python aggregator
@@ -683,11 +688,14 @@ fn a_run_end_that_stops_a_row_streams_the_suffix_from_that_row() {
 
 #[test]
 fn custom_event_renderer_output_gets_the_raw_event_index() {
-  let renderers: HashMap<String, Arc<dyn EventRenderer>> = HashMap::from([(
-    "feature_event".to_string(),
-    Arc::new(|_event: &Value| Ok(Some(json!({"role": "system", "content": "feature"}))))
-      as Arc<dyn EventRenderer>,
-  )]);
+  let renderers = EventRenderers {
+    by_type: HashMap::from([(
+      "feature_event".to_string(),
+      Arc::new(|_event: &Value| Ok(Some(json!({"role": "system", "content": "feature"}))))
+        as Arc<dyn EventRenderer>,
+    )]),
+    ..Default::default()
+  };
   let mut aggregator =
     MessageAggregator::with_renderers(4, false, renderers, BackendsConfig::default());
   let deltas = aggregator.feed(&json!({"type": "feature_event", "timestamp": "t"})).unwrap();
@@ -1266,10 +1274,13 @@ fn a_system_event_without_a_message_leaves_the_draft_open() {
 
 #[test]
 fn a_feature_renderer_that_renders_nothing_still_commits_the_draft() {
-  let renderers: HashMap<String, Arc<dyn EventRenderer>> = HashMap::from([(
-    "quiet_event".to_string(),
-    Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>,
-  )]);
+  let renderers = EventRenderers {
+    by_type: HashMap::from([(
+      "quiet_event".to_string(),
+      Arc::new(|_: &Value| Ok(None)) as Arc<dyn EventRenderer>,
+    )]),
+    ..Default::default()
+  };
   let mut aggregator =
     MessageAggregator::with_renderers(0, true, renderers, BackendsConfig::default());
   aggregator.feed(&assistant_text_event("draft")).unwrap();

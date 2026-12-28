@@ -299,6 +299,10 @@ mod tests {
       Ok(())
     }
 
+    fn is_operator_sender(&self, _platform: &str, _sender: &str) -> StoreResult<bool> {
+      Ok(false)
+    }
+
     fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
       let thread_reply: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
         Ok(Some(

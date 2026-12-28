@@ -504,11 +504,22 @@ function renderMessage(msg, sessionId) {
       + '<span>Posted to ' + escapeHtml(platformLabel(threadReply.platform)) + ' thread</span></div>'
       + mentionNamesHtml(mdDiv(threadReply.content), threadReply.platform) + timeDiv() + '</div></div>';
   }
-  // A message from a platform thread that summoned this session: the thread's own text, under its platform badge.
+  // A message from a platform thread that summoned this session: the thread's own text, under its platform badge. The
+  // user's own stands on the right like a typed message; the server's sender_role says whose it is, and every GitHub
+  // message stays on the left.
   const summonPlatform = summonPlatformOf(msg);
+  if (summonPlatform && summonPlatform !== 'github' && msg[summonPlatform].sender_role === 'operator') {
+    const header = '<div class="flex items-center gap-2 mb-1 text-xs text-slate-100">'
+      + platformBadgeHtml(summonPlatform)
+      + inboundWriterHtml(msg, summonPlatform, 'font-semibold min-w-0 break-words', '')
+      + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>';
+    return openMessageWrapper('flex justify-end', msg)
+      + renderUserArrivalBubble(header, mentionNamesText(msg.content, summonPlatform), msg.timestamp) + '</div>';
+  }
   if (summonPlatform) {
     const open = openMessageWrapper('flex justify-start', msg);
-    const head = platformBadgeHtml(summonPlatform) + inboundWriterHtml(msg, summonPlatform);
+    const head = platformBadgeHtml(summonPlatform)
+      + inboundWriterHtml(msg, summonPlatform, 'font-semibold text-slate-200', 'text-slate-500');
     if (summonPlatform === 'github') {
       return open + '<div class="pr-card">' + Chat.prCardHtml(msg.content, head) + timeDiv() + '</div></div>';
     }

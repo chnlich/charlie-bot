@@ -398,12 +398,13 @@ function inboundWriterOf(msg, platform) {
   return block.sender_user_id ?? block.bot_id ?? '';
 }
 
-// The writer's name before the arrival label, escaped; a message with no writer shows no name.
-function inboundWriterHtml(msg, platform) {
+// The writer's name before the arrival label, escaped; a message with no writer shows no name. The classes are the
+// name's and the separating dot's, in the tones of the bubble that holds them.
+function inboundWriterHtml(msg, platform, nameClass, dotClass) {
   const writer = inboundWriterOf(msg, platform);
   if (writer === '') return '';
-  return '<span class="font-semibold text-slate-200">' + escapeHtml(writer)
-    + '</span><span class="text-slate-500">&middot;</span>';
+  return '<span class="' + nameClass + '">' + escapeHtml(writer)
+    + '</span><span class="' + dotClass + '">&middot;</span>';
 }
 
 // The names behind the mention ids in posted replies and received messages, keyed `<platform>:<user id>`. An inbound

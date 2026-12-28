@@ -1,6 +1,3 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use charliebot_core::config::{BackendsConfig, LabelStyle};
 use charliebot_core::continued_text::continues_text;
 use charliebot_core::event_types::{self, EventFields, is_truthy};
@@ -8,9 +5,10 @@ use charliebot_core::int_text;
 use charliebot_core::model_id;
 use serde_json::{Value, json};
 
+use crate::arrival_role::assign_sender_role;
 use crate::chat_event_type::{ChatEventType, SystemSubtype, UnnamedPass};
 use crate::event_text::event_str;
-use crate::hooks::EventRenderer;
+use crate::hooks::{EventRenderers, RuntimeEventHooks};
 use crate::input_receipts::{self, HeldInputs};
 use crate::listener_render::render_listener;
 use crate::message_events::{self, Feed};
@@ -77,7 +75,7 @@ pub struct MessageAggregator {
   streamed_thinking_utf16: usize,
   /// The draft tool rows of the previous stream frame, so a frame repeats them only when they changed.
   streamed_tools: Option<Value>,
-  event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
+  event_renderers: EventRenderers,
   /// The pools the delegation message's member is checked against; see `render_builtin`.
   backends: BackendsConfig,
   /// The user messages that no turn has received yet, which a delivery row may still receive.
@@ -93,14 +91,19 @@ impl MessageAggregator {
     emit_stream_deltas: bool,
     backends: BackendsConfig,
   ) -> Self {
-    Self::with_renderers(event_index_offset, emit_stream_deltas, HashMap::new(), backends)
+    Self::with_renderers(
+      event_index_offset,
+      emit_stream_deltas,
+      EventRenderers::default(),
+      backends,
+    )
   }
 
   /// Build an aggregator with feature renderers supplied by the store.
   pub fn with_renderers(
     event_index_offset: usize,
     emit_stream_deltas: bool,
-    event_renderers: HashMap<String, Arc<dyn EventRenderer>>,
+    event_renderers: EventRenderers,
     backends: BackendsConfig,
   ) -> Self {
     Self {
@@ -491,7 +494,7 @@ impl MessageAggregator {
     let renderer = event
       .field("type")
       .and_then(EventFields::as_str_field)
-      .and_then(|name| self.event_renderers.get(name).cloned());
+      .and_then(|name| self.event_renderers.by_type.get(name).cloned());
     if !event_type.is_builtin() && renderer.is_none() {
       if let ChatEventType::Unnamed(name) = &event_type {
         unnamed.note("event type", name, record_id(event));
@@ -518,7 +521,9 @@ impl MessageAggregator {
     }
     let rendered = match renderer {
       Some(renderer) => renderer.render(&event.to_owned_value())?,
-      None => render_builtin(&self.backends, &event_type, event)?,
+      None => {
+        render_builtin(&self.backends, self.event_renderers.hooks.as_ref(), &event_type, event)?
+      }
     };
     let Some(mut message) = rendered else { return Ok(deltas) };
     add_message_metadata(&mut message, event, index, event_id)?;
@@ -889,6 +894,7 @@ fn record_id<E: EventFields>(event: &E) -> Option<&str> {
 
 fn render_builtin<E: EventFields>(
   backends: &BackendsConfig,
+  hooks: &dyn RuntimeEventHooks,
   event_type: &ChatEventType,
   event: &E,
 ) -> StoreResult<Option<Value>> {
@@ -1001,6 +1007,12 @@ fn render_builtin<E: EventFields>(
       for key in event_types::ARRIVAL_PLATFORM_KEYS {
         if let Some(block) = event.field(key) {
           obj[*key] = block.to_owned_value();
+        }
+      }
+      let content = event.field("content").and_then(EventFields::as_str_field).unwrap_or("");
+      for key in event_types::THREAD_PLATFORM_KEYS {
+        if let Some(block) = obj.get_mut(*key) {
+          assign_sender_role(hooks, key, content, block)?;
         }
       }
       obj

@@ -183,33 +183,46 @@ document.addEventListener('DOMContentLoaded', () => {
   }).observe(list, {childList: true, subtree: true});
 });
 
+// The bubble of the user's own message, typed on the page or received from a chat platform.
+function userBubbleHtml(innerHtml) {
+  return '<div class="user-msg-bubble max-w-[75%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">'
+    + innerHtml + '</div>';
+}
+
+// On blue-600, slate-100 holds about 4.7:1 for the time, delivery and platform lines, quieter than
+// the message text. The darker assistant bubble's translucent slate would read at about 1.5:1 here.
+function userBubbleTimeHtml(timestamp, pickedUpAt) {
+  const pickedUp = pickedUpAt ? ' · picked up ' + formatLaterTimeLabel(pickedUpAt, timestamp) : '';
+  return timestamp ? '<div class="text-[10px] text-slate-100 mt-1">' + formatBubbleTime(timestamp) + pickedUp + '</div>' : '';
+}
+
 function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, requestId, deliveryStatus, pickedUpAt) {
   const normalized = normalizeUserMessage(content, uploadedFiles);
-  // On blue-600, slate-100 holds about 4.7:1 for the time and delivery lines, quieter than
-  // the message text. The darker assistant bubble's translucent slate would read at about
-  // 1.5:1 here.
-  const pickedUp = pickedUpAt ? ' · picked up ' + formatLaterTimeLabel(pickedUpAt, timestamp) : '';
-  const timeHtml = timestamp
-    ? '<div class="text-[10px] text-slate-100 mt-1">' + formatBubbleTime(timestamp) + pickedUp + '</div>' : '';
+  const timeHtml = userBubbleTimeHtml(timestamp, pickedUpAt);
   const deliveryHtml = requestId && deliveryStatus
     ? '<div class="text-[10px] mt-1"><span id="message-delivery-' + escapeHtmlAttr(requestId)
       + '" class="text-slate-100">' + escapeHtml(deliveryStatus) + '</span></div>'
     : '';
   const textHtml = normalized.content ? renderUserTextHtml(normalized.content) : '';
   const attachmentsHtml = renderUserAttachments(normalized.uploadedFiles, Boolean(textHtml));
-  return `<div class="user-msg-bubble max-w-[75%] bg-blue-600 rounded-2xl rounded-br-md px-4 py-2.5 text-sm">`
-    + (inputModeBadges.has(inputMode)
+  return userBubbleHtml((inputModeBadges.has(inputMode)
       ? '<span class="text-xs text-blue-200 block mb-1">' + inputModeBadges.get(inputMode) + '</span>'
       : '')
     + textHtml
     + attachmentsHtml
     + timeHtml
-    + deliveryHtml
-    + '</div>';
+    + deliveryHtml);
+}
+
+// The user's own message from a chat platform: `headerHtml` (badge, writer, kind) over the text, which folds as a typed
+// message does. The text is the platform's own, so no attachment list is split out of it.
+function renderUserArrivalBubble(headerHtml, text, timestamp) {
+  return userBubbleHtml(headerHtml + renderUserTextHtml(text) + userBubbleTimeHtml(timestamp));
 }
 
 Chat.wire({
   renderUserMessageBubble,
+  renderUserArrivalBubble,
   formatBubbleTime,
 }, {
   normalizeUserMessage,

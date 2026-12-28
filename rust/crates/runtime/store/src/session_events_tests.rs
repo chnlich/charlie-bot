@@ -99,6 +99,10 @@ impl RuntimeEventHooks for RendererHook {
     Ok(())
   }
 
+  fn is_operator_sender(&self, _platform: &str, _sender: &str) -> StoreResult<bool> {
+    Ok(false)
+  }
+
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
     Ok(
       self
@@ -166,6 +170,10 @@ impl RuntimeEventHooks for FeatureEventHook {
     _child_dir: &std::path::Path,
   ) -> StoreResult<()> {
     Ok(())
+  }
+
+  fn is_operator_sender(&self, _platform: &str, _sender: &str) -> StoreResult<bool> {
+    Ok(false)
   }
 
   fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn crate::hooks::EventRenderer>)>> {

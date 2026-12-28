@@ -78,7 +78,7 @@ impl Store {
       None => true,
       Some(USER) | Some(MASTER_DONE) | Some(SESSION_ATTACHED) => true,
       Some(AGENT_MESSAGE) => is_platform_arrival(event),
-      Some(name) => self.event_renderers.contains_key(name),
+      Some(name) => self.event_renderers.by_type.contains_key(name),
     }
   }
 }

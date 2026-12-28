@@ -292,6 +292,13 @@ impl RuntimeEventHooks for RuntimeHooks {
     Ok(renderers)
   }
 
+  fn is_operator_sender(&self, platform: &str, sender: &str) -> StoreResult<bool> {
+    let Some((_, hook)) = self.listener_platforms().find(|(name, _)| *name == platform) else {
+      return Ok(false);
+    };
+    hook.is_operator(sender).map_err(|error| StoreError::new(error.to_string()))
+  }
+
   fn mark_sidebar_dirty(&self, session_id: &str) {
     charliebot_store::sidebar_state::mark_sidebar_dirty(session_id);
   }

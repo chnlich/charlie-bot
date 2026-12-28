@@ -134,6 +134,8 @@ pub const SENDER_ROLE: &str = "sender_role";
 /// The key of a platform block that names the platform user id of the message's author. The turn rule reads it: a block
 /// without it, or with another id than the operator's, is not the operator's input.
 pub const SENDER_USER_ID: &str = "sender_user_id";
+/// The key of a platform block that names the bot that posted the message.
+pub const BOT_ID: &str = "bot_id";
 /// The `sender_role` of the operator's own message.
 pub const OPERATOR_SENDER_ROLE: &str = "operator";
 pub const WEB_REPLY: &str = "web_reply";
@@ -674,6 +676,11 @@ pub fn is_switch_check_request(request_id: &str, prefix: &str, session_id: &str)
 /// the operator's own text.
 pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
 
+/// Whether `text` is an auto reply that an agent wrote, not the account holder's own text.
+pub fn is_auto_reply(text: &str) -> bool {
+  text.trim_start().starts_with(AI_AUTO_REPLY_PREFIX)
+}
+
 /// The operator's own text for taste and memory extraction. The server's switch probe is not the operator's. A summon whose text after the backlog still has a Slack
 /// sender label line yields `None`: stored events with unindented backlogs can leave a colleague's lines there.
 pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
@@ -701,7 +708,7 @@ pub fn operator_message_text(event: &impl EventFields) -> Option<&str> {
       }
     }
   }
-  (!text.trim_start().starts_with(AI_AUTO_REPLY_PREFIX)).then_some(text)
+  (!is_auto_reply(text)).then_some(text)
 }
 
 /// The platform block key of a Slack message. The Slack listener also uses it as the platform's name.

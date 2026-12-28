@@ -207,6 +207,10 @@ mod tests {
       Ok(())
     }
 
+    fn is_operator_sender(&self, _platform: &str, _sender: &str) -> StoreResult<bool> {
+      Ok(false)
+    }
+
     fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
       let reached = self.reached.lock().unwrap().clone();
       let release = Arc::clone(&self.release);

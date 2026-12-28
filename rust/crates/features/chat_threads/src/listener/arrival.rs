@@ -472,9 +472,7 @@ fn arrival_kind(target: &Target, mention: bool) -> &'static str {
   }
 }
 
-/// The key of a platform block that names the bot account that wrote the message. The turn rule reads a block with it
-/// as a bot's post, whatever sender it names; a block with neither this key nor an operator's sender is a person's.
-pub const BOT_ID: &str = "bot_id";
+pub use charliebot_core::event_types::BOT_ID;
 
 /// The platform block of a summon input: the summon's block with the sender's id under `SENDER_USER_ID` and the
 /// sender's role under `SENDER_ROLE`.

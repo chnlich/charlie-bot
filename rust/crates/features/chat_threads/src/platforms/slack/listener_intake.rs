@@ -2,6 +2,7 @@
 //! catch-up of a channel's listener on connect and on reopen. Threads and the shared landing are the chat-threads
 //! listener's; this module reads Slack's events and its channel history.
 
+use charliebot_core::event_types::BOT_ID;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ fn thread_message(event: &Value) -> Result<ThreadMessage, ThreadReplyError> {
     text: event.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
     created_at: None,
     metadata: event.get("metadata").cloned(),
-    bot_id: event.get("bot_id").and_then(Value::as_str).map(str::to_string),
+    bot_id: event.get(BOT_ID).and_then(Value::as_str).map(str::to_string),
   })
 }
 

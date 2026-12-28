@@ -107,7 +107,7 @@ fn event_type(event: &ChatEvent) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-  use std::collections::HashMap;
+  use crate::hooks::EventRenderers;
 
   use charliebot_core::config::BackendsConfig;
   use serde_json::{Value, json};
@@ -176,8 +176,13 @@ mod tests {
       let start = end.saturating_sub(limit);
       let cut = receipt_safe_start(|from, to| Ok(events[from..to].to_vec()), start, end).unwrap();
       pages.push(
-        events_to_messages(&events[cut..end], cut, HashMap::new(), BackendsConfig::default())
-          .unwrap(),
+        events_to_messages(
+          &events[cut..end],
+          cut,
+          EventRenderers::default(),
+          BackendsConfig::default(),
+        )
+        .unwrap(),
       );
       end = cut;
     }
@@ -189,7 +194,9 @@ mod tests {
     for batch in [&["u-a", "u-b"][..], &["u-a", "u-b", "u-c"][..]] {
       let values = batch_turn(batch);
       let events = stamped(compact_events(&values));
-      let live = events_to_messages(&events, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+      let live =
+        events_to_messages(&events, 0, EventRenderers::default(), BackendsConfig::default())
+          .unwrap();
       for id in batch {
         let message = live.iter().find(|message| message["id"] == *id).unwrap();
         assert!(message["received_index"].is_u64(), "{id} has a receipt in the live feed");
@@ -215,7 +222,8 @@ mod tests {
       json!({"type": "master_done", "run_id": "run-2"}),
     ];
     let events = stamped(compact_events(&values));
-    let live = events_to_messages(&events, 0, HashMap::new(), BackendsConfig::default()).unwrap();
+    let live =
+      events_to_messages(&events, 0, EventRenderers::default(), BackendsConfig::default()).unwrap();
     for limit in 1..=values.len() {
       assert_eq!(walk_pages(&events, limit), live, "page size {limit}");
     }

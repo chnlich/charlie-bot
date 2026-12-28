@@ -248,7 +248,7 @@ impl Store {
     async move { self.load_chat_events_shared(session_id, caller).await }
   }
 
-  async fn load_chat_events_shared(
+  pub(crate) async fn load_chat_events_shared(
     &self,
     session_id: &str,
     caller: &'static Location<'static>,

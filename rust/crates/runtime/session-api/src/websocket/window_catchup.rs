@@ -1,0 +1,106 @@
+//! The catch-up of a session whose chat log is not cached: the replay reads a window below the page's cursor
+//! (`charliebot_store`'s `replay_window`) instead of the whole log.
+
+use std::sync::Arc;
+
+use charliebot_store::{ReplayWindow, Store, StoreResult};
+
+use crate::route_support::blocking_store;
+
+/// The window to replay, or `None` when the caller replays the cached log.
+pub(super) async fn load_window(
+  store: &Arc<Store>,
+  session_id: &str,
+  cursor: i128,
+  count: usize,
+) -> StoreResult<Option<ReplayWindow>> {
+  let Ok(position) = usize::try_from(cursor) else { return Ok(None) };
+  let window_store = Arc::clone(store);
+  let window_session_id = session_id.to_string();
+  let window =
+    blocking_store(move || window_store.cold_replay_window(&window_session_id, position, count))
+      .await?;
+  if window.is_some() {
+    // The page's next reads and the appends to come find the log cached, and nobody waits for the read here.
+    store.cache_chat_events_in_background(session_id);
+  }
+  Ok(window)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use charliebot_store::metadata::TaskProfile;
+  use serde_json::json;
+
+  use super::super::tests::{test_context, write_session};
+  use super::super::{prepare_catchup, replay_events};
+
+  #[tokio::test]
+  async fn a_cold_catchup_window_sends_the_frames_of_a_whole_log_replay() {
+    let (_home, handles) = test_context();
+    let features = Arc::clone(&handles.features);
+    write_session(&features, "windowed", TaskProfile::Manager, 0);
+    let text = |text: &str| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}});
+    let tool = |id: &str| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {}}]}});
+    let mut events = Vec::new();
+    for turn in 0..6 {
+      let run = format!("run-{turn}");
+      events.push(json!({"type": "session_attached", "session_id": "s"}));
+      events.push(json!({"type": "user", "id": format!("u{turn}"), "content": "ask"}));
+      events.push(tool(&format!("call-{turn}")));
+      // The input that arrived during the turn before is received by this one.
+      if turn > 0 {
+        let input = format!("late{}", turn - 1);
+        events.push(json!({"type": "input_delivered", "input_event_id": input, "run_id": run}));
+      }
+      events.push(
+        json!({"type": "tool_result", "tool_use_id": format!("call-{turn}"), "content": "ok"}),
+      );
+      events.push(json!({"type": "user", "id": format!("late{turn}"), "content": "more"}));
+      let mut answer = text("answer");
+      if turn >= 4 {
+        answer["continues_text"] = json!(true);
+      }
+      events.push(answer);
+      events.push(json!({"type": "result", "result": "answer"}));
+      events.push(json!({"type": "master_done", "run_id": run}));
+    }
+    let mut continuation = text("tail");
+    continuation["continues_text"] = json!(true);
+    events.push(continuation);
+    events.push(text("open draft"));
+    for event in events {
+      features.store.append_chat_event("windowed", event).await.expect("append event");
+    }
+    let meta = features.store.get_session("windowed").await.unwrap();
+    let count = features.store.get_chat_event_count_sync("windowed").unwrap();
+    let mut windowed = 0;
+    for cursor in 0..count {
+      features.store.clear_chat_events_cache("windowed");
+      let Some((events, indices)) =
+        features.store.cold_replay_window("windowed", cursor, count).unwrap()
+      else {
+        continue;
+      };
+      windowed += 1;
+      assert!(events.len() < count);
+      let cold =
+        replay_events(&features.store, Arc::new(events), Some(&indices), cursor as i128, 0)
+          .await
+          .unwrap();
+      features.store.load_chat_events_shared_with_extent_sync("windowed").unwrap();
+      let whole = prepare_catchup(
+        Arc::clone(&features.store),
+        "windowed".to_string(),
+        cursor as i128,
+        meta.clone(),
+      )
+      .await
+      .unwrap();
+      assert_eq!(cold, whole.frames, "cursor {cursor}");
+    }
+    assert!(windowed > count / 3, "{windowed} of {count} cursors replayed a window");
+  }
+}

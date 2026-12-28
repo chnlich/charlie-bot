@@ -22,6 +22,7 @@ use crate::route_support::blocking_store;
 use catchup_batch::send_catchup_frames;
 
 mod catchup_batch;
+mod window_catchup;
 
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 const CATCHUP_SLICE_EVENTS: usize = 400;
@@ -249,6 +250,15 @@ async fn prepare_catchup(
       frames: Vec::new(),
       total: event_count.expect("the event count was checked above"),
     });
+  }
+
+  if let Some(count) = event_count
+    && let Some((events, indices)) =
+      window_catchup::load_window(&store, &session_id, cursor, count).await?
+  {
+    let frames =
+      replay_events(&store, Arc::new(events), Some(&indices), cursor, event_index_offset).await?;
+    return Ok(Catchup { frames, total: count });
   }
 
   let events_store = Arc::clone(&store);
@@ -722,7 +732,7 @@ mod tests {
   use super::*;
   use crate::Handles;
 
-  fn test_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
+  pub(super) fn test_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")

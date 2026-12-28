@@ -102,6 +102,7 @@ mod prompt_change;
 mod read_memos;
 mod recovery_idle;
 mod recycle_split;
+mod replay_window;
 pub mod reply_order;
 pub mod request_probe;
 pub mod requester_quotes;
@@ -200,6 +201,7 @@ pub use message_utils::{
 pub use ndjson::encode_line;
 pub use projection::MessageProjection;
 pub use prompt_change::PromptScope;
+pub use replay_window::ReplayWindow;
 pub use run_records::{
   RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome,
   RunOutcomeKind, RunPage, RunRecord, SequenceRef, StopRequest, StopResult,

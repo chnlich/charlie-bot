@@ -849,7 +849,7 @@ fn tool_call_row<E: EventFields>(block: &E) -> ToolRow {
 }
 
 /// The tool_use id that a subagent event names as its parent. An event without one belongs to the turn.
-fn parent_tool_use_id<E: EventFields>(event: &E) -> StoreResult<Option<&str>> {
+pub(crate) fn parent_tool_use_id<E: EventFields>(event: &E) -> StoreResult<Option<&str>> {
   match event.field(event_types::PARENT_TOOL_USE_ID).filter(|value| is_truthy(*value)) {
     None => Ok(None),
     Some(value) => value

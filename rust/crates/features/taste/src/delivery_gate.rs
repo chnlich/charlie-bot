@@ -1,17 +1,14 @@
-//! The pre-delivery gate of a manager's page. A page of this session that still holds an open decision or a settled line
-//! goes out only when each of them has a usable verdict in a completed taste-match check of its lineage, the newest one
-//! per item, and the page now answers those verdicts. The gate reads one session's history and that session's files, and
-//! no other session's.
+//! The pre-delivery gate of a page. A genre page of any session goes out only after a cold read of it (`page_rounds`).
+//! A page of this session that still holds an open decision or a settled line goes out only when each of them has a usable verdict in a completed taste-match check of its lineage, the newest one
+//! per item, and the page now answers those verdicts. The gate reads the calling session's history and files, and of another
+//! session only the cold reads of the page it holds.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_compat::file_urls;
-use charliebot_core::artifact_genre::Genre;
-use charliebot_core::config::sessions_dir_in;
 use charliebot_services::taste_hooks::PageForksSource;
 use charliebot_store::Store;
 
@@ -47,8 +44,8 @@ pub fn check_text(
   Ok(None)
 }
 
-/// The reason the page at `page` may not go out yet, or `None` when it may. A page outside this session, or one
-/// that holds neither an open decision nor a settled line, may go out.
+/// The reason the page at `page` may not go out yet, or `None` when it may. A genre page of a session needs a cold read;
+/// past that, a page outside this session, or one that holds neither an open decision nor a settled line, may go out.
 pub fn check_page(
   source: &dyn PageForksSource,
   store: Option<&Store>,
@@ -57,10 +54,13 @@ pub fn check_page(
   page: &Path,
 ) -> anyhow::Result<Option<String>> {
   if let Some(reason) = gloss_check::check_page(page, home)? {
-    return Ok(Some(refusal(page, &reason)));
+    return Ok(Some(page_rounds::refusal(page, &reason)));
   }
   if let Some(reason) = page_rounds::hold(store, home, page)? {
-    return Ok(Some(refusal(page, &reason)));
+    return Ok(Some(page_rounds::refusal(page, &reason)));
+  }
+  if let Some(reason) = page_rounds::check_unread_page(store, home, Some(session_id), page)? {
+    return Ok(Some(reason));
   }
   let Some(page) = in_scope(home, session_id, page)? else {
     return Ok(None);
@@ -77,27 +77,27 @@ pub fn check_page(
   let cited = citation_check::check_html(&html, &taste)?;
   let (cited_ok, cited_detail) = cited.outcome();
   if !cited_ok {
-    return Ok(Some(refusal(&page, &format!("taste-cited: {cited_detail}"))));
+    return Ok(Some(page_rounds::refusal(&page, &format!("taste-cited: {cited_detail}"))));
   }
   let events = check_history::session_events(store, home, session_id)?;
   let checks = check_history::lineage_checks(&events, &page);
   if let Some(check) =
     checks.iter().rev().find(|check| check.report.is_none() && check.lists_any(&open, &settled))
   {
-    return Ok(Some(refusal(
+    return Ok(Some(page_rounds::refusal(
       &page,
       &format!("the taste check is still running: session {}", check.child),
     )));
   }
   if checks.iter().all(|check| check.completed_report().is_none()) {
-    return Ok(Some(refusal(
+    return Ok(Some(page_rounds::refusal(
       &page,
       "no completed taste-match check of this page; the taste check has not run",
     )));
   }
   let newest = item_verdicts::newest_verdicts(home, &checks)?;
   if let Some(reason) = stays_with_user_in_settled(&newest.verdicts, &settled) {
-    return Ok(Some(refusal(&page, &reason)));
+    return Ok(Some(page_rounds::refusal(&page, &reason)));
   }
   let unchecked: Vec<&String> = open
     .iter()
@@ -110,7 +110,7 @@ pub fn check_page(
     if let Some(unusable) = &newest.unusable {
       reason = format!("{reason}; {unusable}");
     }
-    return Ok(Some(refusal(&page, &format!("{reason}; run the taste check again"))));
+    return Ok(Some(page_rounds::refusal(&page, &format!("{reason}; run the taste check again"))));
   }
   Ok(judge(&page, &newest.verdicts, &open, &settled, &cited.cited, &taste))
 }
@@ -128,7 +128,7 @@ fn judge(
   for ItemVerdict { kind, item, line, .. } in verdicts {
     if *kind == Kind::Settled {
       if line.is_mismatch() && settled.contains(item) {
-        return Some(refusal(
+        return Some(page_rounds::refusal(
           page,
           &format!(
             "settled line is not settleable: \"{item}\"; move it back to the open decisions"
@@ -147,13 +147,13 @@ fn judge(
       } else {
         "record the earlier answer it names as a resolved item marked data-approver-answer, naming that answer's page"
       };
-      return Some(refusal(
+      return Some(page_rounds::refusal(
         page,
         &format!("settled-by-taste decision is still open: \"{question}\"; {remedy}"),
       ));
     }
     if line.settles_on_recommendation() {
-      return Some(refusal(
+      return Some(page_rounds::refusal(
         page,
         &format!(
           "uncovered decision is still open: \"{question}\"; settle it on its recommendation and record it as an \
@@ -169,7 +169,10 @@ fn judge(
         && anchor::earlier_answer_numbers(&line.anchor).is_empty()
         && line.omits_precedent()
       {
-        return Some(refusal(page, &format!("an omission names no precedent: {}", line.text)));
+        return Some(page_rounds::refusal(
+          page,
+          &format!("an omission names no precedent: {}", line.text),
+        ));
       }
       // Only an active or covered row is a precedent to cite, so a replaced, retracted or unknown id never holds the page
       // back.
@@ -182,7 +185,7 @@ fn judge(
         .map(|id| format!("T{id}"))
         .collect();
       if !uncited.is_empty() {
-        return Some(refusal(
+        return Some(page_rounds::refusal(
           page,
           &format!(
             "open decision \"{question}\" still omits precedent(s) {}; cite each id with its gloss (Naming in \
@@ -231,31 +234,13 @@ pub(crate) fn holds_page(
   )
 }
 
-/// The page's canonical path when it is an existing HTML file of this session with a gated genre prefix; `None` for any
-/// other file, which the gate does not judge.
+/// The page's canonical path when it is a gated page of this session; `None` for any other file.
 fn in_scope(home: &Path, session_id: &str, page: &Path) -> anyhow::Result<Option<PathBuf>> {
-  if !page.is_file() || page.extension().and_then(OsStr::to_str) != Some("html") {
-    return Ok(None);
-  }
-  let session_dir = sessions_dir_in(home).join(session_id);
-  if !session_dir.is_dir() {
-    return Ok(None);
-  }
-  let canonical =
-    fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
-  let session_dir = fs::canonicalize(&session_dir)?;
-  if !canonical.starts_with(&session_dir) {
-    return Ok(None);
-  }
-  let gated = canonical
-    .file_name()
-    .and_then(OsStr::to_str)
-    .is_some_and(|name| Genre::ALL.iter().any(|genre| name.starts_with(genre.file_prefix())));
-  Ok(gated.then_some(canonical))
-}
-
-fn refusal(page: &Path, reason: &str) -> String {
-  format!("{} may not be delivered yet: {reason}", page.display())
+  Ok(
+    page_rounds::gated_page(home, page)?
+      .filter(|page| page.owner == session_id)
+      .map(|page| page.path),
+  )
 }
 
 #[cfg(test)]
@@ -999,6 +984,9 @@ mod tests {
       "plan_glossed_v1.html",
       include_str!("../tests/fixtures/pages/glossed_page.html"),
     );
+
+    home.read(SESSION, &demo);
+    home.read(SESSION, &glossed);
 
     assert_eq!(gate(&home, &demo), None);
     assert_eq!(gate(&home, &glossed), None);

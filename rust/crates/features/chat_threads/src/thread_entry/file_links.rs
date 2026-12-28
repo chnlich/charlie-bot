@@ -1,8 +1,10 @@
 //! The file-link checks of a thread reply: the refusal of a file-server link the place's members can read
-//! (`assert_no_file_server_links`), and the application-route links the readback names (`application_route_links`).
+//! (`assert_no_file_server_links`), the cold-read hold of a page a kept link names (`assert_linked_pages_read`), and the
+//! application-route links the readback names (`application_route_links`).
 
 use axum::http::StatusCode;
 use charliebot_compat::file_urls::{self, FileLink, FileLinkForm, ScanContext};
+use charliebot_services::FeatureContext;
 use serde_json::Value;
 
 use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadReplyError};
@@ -43,6 +45,34 @@ pub(super) fn assert_operator_dm_links(
   let findings =
     file_urls::scan_file_links(text, Some(scan_context)).map_err(ThreadReplyError::failure)?;
   refuse_findings(&findings, &LinkAudience::OperatorAndBot)
+}
+
+/// Refuse the reply when a file-server link of `text` names a page that no cold read has read. It runs after the link
+/// check, so a file-server link that reaches it is in a place that only the operator and the bot read.
+pub(super) fn assert_linked_pages_read(
+  features: &FeatureContext,
+  session_id: &str,
+  text: &str,
+  scan_context: &ScanContext,
+) -> Result<(), ThreadReplyError> {
+  let findings =
+    file_urls::scan_file_links(text, Some(scan_context)).map_err(ThreadReplyError::failure)?;
+  let taste = features.hooks.taste_hooks().map_err(ThreadReplyError::failure)?;
+  for finding in findings.iter().filter(|finding| finding.form == FileLinkForm::Canonical) {
+    let page = finding.path.as_ref().expect("a canonical link names a path");
+    let held = taste
+      .check_unread_page(
+        Some(features.store.as_ref()),
+        &scan_context.charliebot_home,
+        Some(session_id),
+        page,
+      )
+      .map_err(ThreadReplyError::failure)?;
+    if let Some(reason) = held {
+      return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
+  }
+  Ok(())
 }
 
 fn refuse_findings(findings: &[FileLink], audience: &LinkAudience) -> Result<(), ThreadReplyError> {

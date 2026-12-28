@@ -57,6 +57,16 @@ pub trait TasteHooks: Send + Sync {
     page: &Path,
   ) -> anyhow::Result<Option<String>>;
 
+  /// The cold-read hold of `check_delivery_page` alone: the reason no cold read has cleared the page at `page` for the
+  /// session `session_id` to deliver, or `None` when it may go out.
+  fn check_unread_page(
+    &self,
+    store: Option<&Store>,
+    home: &Path,
+    session_id: Option<&str>,
+    page: &Path,
+  ) -> anyhow::Result<Option<String>>;
+
   /// The reason a reply text may not be delivered yet: every local file its links name runs the page gate.
   fn check_delivery_text(
     &self,

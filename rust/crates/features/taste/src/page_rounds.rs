@@ -1,17 +1,23 @@
-//! The page cold read's two rounds at the share gate. Each read of a page is recorded in the page's own session with the
+//! The page cold read at the share gate: a page that no read has read is held, and so is one whose single read lists
+//! codes. Each read of a page is recorded in the page's own session with the
 //! codes its CODES line lists (`charliebot_tasks::page_read`). A single read that lists a code holds the share; a second
 //! read decides it, whatever it lists, and a latest read that lists none lets the page go out.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use charliebot_core::event_types::COLD_READ_CHECK;
+use charliebot_core::artifact_genre::Genre;
+use charliebot_core::event_types::{self, COLD_READ_CHECK};
 use charliebot_store::Store;
+use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::cold_read_advice::{finding_of, gloss_hint};
-use charliebot_tasks::page_read::{self, FINDINGS_FIELD, PAGE_FIELD, READ_ID_FIELD};
+use charliebot_tasks::page_read::{
+  self, DESCRIPTION_PREFIX, FINDINGS_FIELD, PAGE_FIELD, READ_ID_FIELD,
+};
 use serde_json::Value;
 
 use crate::check_history;
@@ -26,6 +32,126 @@ pub fn hold(store: Option<&Store>, home: &Path, page: &Path) -> anyhow::Result<O
   };
   let events = check_history::session_events_of(store, home, &session_id, &[COLD_READ_CHECK])?;
   Ok(held_codes(&events, &page)?.map(|codes| message(&codes)))
+}
+
+/// The cold-read hold alone, for a lane that runs no other check: the reason the session `session_id` may not deliver
+/// the page at `page` for want of a cold read, or `None` when it may.
+pub fn check_unread_page(
+  store: Option<&Store>,
+  home: &Path,
+  session_id: Option<&str>,
+  page: &Path,
+) -> anyhow::Result<Option<String>> {
+  let Some(GatedPage { path, owner, genre }) = gated_page(home, page)? else {
+    return Ok(None);
+  };
+  let held = unread_hold(store, home, &owner, session_id, &path, genre)?;
+  Ok(held.map(|reason| refusal(&path, &reason)))
+}
+
+/// An existing HTML file with a gated genre prefix inside a session's directory: its canonical path, the session that
+/// holds it, and its genre.
+pub(crate) struct GatedPage {
+  pub(crate) path: PathBuf,
+  pub(crate) owner: String,
+  genre: Genre,
+}
+
+/// The gated page at `page`; `None` for any other file, which the gate does not judge.
+pub(crate) fn gated_page(home: &Path, page: &Path) -> anyhow::Result<Option<GatedPage>> {
+  if !page.is_file() || page.extension().and_then(OsStr::to_str) != Some("html") {
+    return Ok(None);
+  }
+  let path =
+    fs::canonicalize(page).with_context(|| format!("could not resolve {}", page.display()))?;
+  let Some(owner) = page_read::owning_session(home, &path)? else {
+    return Ok(None);
+  };
+  let genre = path
+    .file_name()
+    .and_then(OsStr::to_str)
+    .and_then(|name| Genre::ALL.into_iter().find(|genre| name.starts_with(genre.file_prefix())));
+  Ok(genre.map(|genre| GatedPage { path, owner, genre }))
+}
+
+/// The gate's refusal of the page at `page` for `reason`.
+pub(crate) fn refusal(page: &Path, reason: &str) -> String {
+  format!("{} may not be delivered yet: {reason}", page.display())
+}
+
+/// The number of cold-read children that ended with no answer after which a page passes `unread_hold`, so that failing
+/// readers do not hold it for ever.
+const FAILED_READS_THAT_RELEASE: usize = 2;
+
+/// The reason the page at `page` (canonical, of genre `genre`, inside the directory of `owner`) may not leave the
+/// session `caller` for want of a cold read, or `None` when it may: `owner` records a read of it, or
+/// `FAILED_READS_THAT_RELEASE` cold-read children of it ended in `caller` with no answer.
+fn unread_hold(
+  store: Option<&Store>,
+  home: &Path,
+  owner: &str,
+  caller: Option<&str>,
+  page: &Path,
+  genre: Genre,
+) -> anyhow::Result<Option<String>> {
+  // A waiting page's cold read runs at `web status set`.
+  if genre == Genre::Waiting {
+    return Ok(None);
+  }
+  let reads = check_history::session_events_of(store, home, owner, &[COLD_READ_CHECK])?;
+  if !distinct_reads(&reads, page).is_empty() {
+    return Ok(None);
+  }
+  if let Some(caller) = caller
+    && unanswered_children(&check_history::session_events(store, home, caller)?, page)
+      >= FAILED_READS_THAT_RELEASE
+  {
+    return Ok(None);
+  }
+  Ok(Some(format!(
+    "no cold read of the page has answered; run `charliebot artifact check {} --genre {} --trigger \"<the message that \
+     started the page>\"`. A manager's read runs as a child whose report wakes the session, so a read that already runs \
+     needs only the wait",
+    page.display(),
+    genre.as_str()
+  )))
+}
+
+/// The number of cold-read children of `page` that have ended. The caller has found no read of the page, so none of
+/// them answered. A `waiting` report is from a child that has not ended.
+fn unanswered_children(events: &[Value], page: &Path) -> usize {
+  let children: HashSet<&str> = events
+    .iter()
+    .filter(|event| is_cold_read_delegation(event, page))
+    .filter_map(|event| event.get(event_types::CHILD_SESSION_ID)?.as_str())
+    .collect();
+  let ended: HashSet<&str> = events
+    .iter()
+    .filter(|event| event.get("type").and_then(Value::as_str) == Some(event_types::CHILD_REPORT))
+    .filter(|event| event.get("outcome").and_then(Value::as_str) != Some("waiting"))
+    .filter_map(|event| event.get(event_types::CHILD_SESSION_ID)?.as_str())
+    .collect();
+  children.intersection(&ended).count()
+}
+
+/// Whether `event` delegates a cold read of `page`.
+fn is_cold_read_delegation(event: &Value, page: &Path) -> bool {
+  event.get("type").and_then(Value::as_str) == Some(event_types::TASK_DELEGATED)
+    && event
+      .get(event_types::DELEGATE_INVOCATION)
+      .and_then(|invocation| invocation.get(TASK_TYPE_FIELD))
+      .and_then(Value::as_str)
+      == Some(TaskType::ColdRead.as_str())
+    && event
+      .get("description")
+      .and_then(Value::as_str)
+      .and_then(|text| text.lines().next()?.strip_prefix(DESCRIPTION_PREFIX))
+      .is_some_and(|read| resolves_to(Path::new(read), page))
+}
+
+/// Whether the recorded path `recorded` names the canonical `page`.
+fn resolves_to(recorded: &Path, page: &Path) -> bool {
+  fs::canonicalize(recorded).is_ok_and(|path| path == page)
 }
 
 /// The text of a hold: the codes the single read listed, a request to read the page again, the plain-words advice for a
@@ -81,7 +207,7 @@ fn is_read_of(event: &Value, page: &Path) -> bool {
     && event
       .get(PAGE_FIELD)
       .and_then(Value::as_str)
-      .is_some_and(|recorded| fs::canonicalize(recorded).is_ok_and(|path| path == page))
+      .is_some_and(|recorded| resolves_to(Path::new(recorded), page))
 }
 
 #[cfg(test)]
@@ -91,6 +217,7 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+  use crate::test_support::{Home, SESSION};
   use charliebot_tasks::cold_read_advice::GLOSS_HINT;
 
   fn page_file(dir: &Path, name: &str) -> PathBuf {
@@ -198,5 +325,78 @@ mod tests {
     assert!(text.ends_with(GLOSS_HINT), "{text}");
     let identifier = message(&["0a1c1ef".to_string()]);
     assert!(!identifier.contains("From now on"), "{identifier}");
+  }
+
+  fn gate(home: &Home, page: &Path) -> Option<String> {
+    check_unread_page(None, home.path(), Some(SESSION), page).expect("the gate runs")
+  }
+
+  #[test]
+  fn an_own_page_with_no_cold_read_is_held_and_one_read_releases_that_page_only() {
+    let home = Home::new();
+    let page = home.unread_page(SESSION, "sitrep_a.html", "<p>Done.</p>", &[]);
+    let other = home.unread_page(SESSION, "sitrep_b.html", "<p>Done.</p>", &[]);
+
+    let reason = gate(&home, &page).expect("the unread page is held");
+
+    let resolved = std::fs::canonicalize(&page).unwrap();
+    assert!(reason.contains(&resolved.display().to_string()), "{reason}");
+    assert!(reason.contains("--genre sitrep") && reason.contains("--trigger"), "{reason}");
+
+    home.read(SESSION, &page);
+
+    assert_eq!(gate(&home, &page), None);
+    assert!(gate(&home, &other).is_some());
+  }
+
+  #[test]
+  fn another_sessions_page_is_held_until_that_session_records_a_read() {
+    let home = Home::new();
+    let page = home.unread_page("s2", "sitrep_a.html", "<p>Done.</p>", &[]);
+    assert!(gate(&home, &page).is_some());
+
+    home.read("s2", &page);
+
+    assert_eq!(gate(&home, &page), None);
+  }
+
+  #[test]
+  fn a_waiting_page_and_a_file_the_gate_does_not_judge_need_no_cold_read() {
+    let home = Home::new();
+    let waiting = home.unread_page(SESSION, "waiting_a.html", "<p>Pick.</p>", &[]);
+    let no_prefix = home.unread_page(SESSION, "notes.html", "<p>Done.</p>", &[]);
+    let outside = home.path().join("sitrep_loose.html");
+    std::fs::write(&outside, "<p>Done.</p>").unwrap();
+
+    for page in [waiting, no_prefix, outside] {
+      assert_eq!(gate(&home, &page), None, "{}", page.display());
+    }
+  }
+
+  #[test]
+  fn two_cold_read_children_that_ended_without_an_answer_release_a_page() {
+    let home = Home::new();
+    let page = home.unread_page("s2", "sitrep_a.html", "<p>Done.</p>", &[]);
+    let delegated = |child: &str| {
+      serde_json::json!({
+        "type": event_types::TASK_DELEGATED,
+        "description": format!("{}{}\n", page_read::DESCRIPTION_PREFIX, page.display()),
+        "child_session_id": child,
+        "delegate_invocation": { "task_type": "cold-read" },
+      })
+    };
+    let failed = |child: &str| {
+      serde_json::json!({
+        "type": event_types::CHILD_REPORT,
+        "child_session_id": child,
+        "outcome": "failed",
+      })
+    };
+    home.events(SESSION, &[delegated("c1"), failed("c1"), failed("c1"), delegated("c2")]);
+    assert!(gate(&home, &page).is_some(), "one ended child still holds");
+
+    home.events(SESSION, &[delegated("c1"), failed("c1"), delegated("c2"), failed("c2")]);
+
+    assert_eq!(gate(&home, &page), None);
   }
 }

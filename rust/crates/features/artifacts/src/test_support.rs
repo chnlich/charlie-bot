@@ -172,6 +172,16 @@ impl TasteHooks for StubTasteHooks {
     Ok(None)
   }
 
+  fn check_unread_page(
+    &self,
+    _store: Option<&Store>,
+    _home: &Path,
+    _session_id: Option<&str>,
+    _page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    unreachable!("this stub serves no thread reply")
+  }
+
   fn check_delivery_text(
     &self,
     _source: &dyn PageForksSource,

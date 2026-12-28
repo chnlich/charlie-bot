@@ -11,6 +11,7 @@ use charliebot_core::event_types;
 use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader};
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::layout;
+use charliebot_tasks::{cold_read, page_read};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -39,8 +40,16 @@ impl Home {
     sessions_dir_in(self.path()).join(session)
   }
 
-  /// Writes an HTML page into `session` with the open decisions `open`, which the page-forks reader reports.
+  /// Writes an HTML page into `session` that one cold read has read and listed no code on, with the open decisions
+  /// `open`, which the page-forks reader reports.
   pub fn page(&self, session: &str, name: &str, body: &str, open: &[&str]) -> PathBuf {
+    let path = self.unread_page(session, name, body, open);
+    self.read(session, &path);
+    path
+  }
+
+  /// Writes the page of `page` with no cold read.
+  pub fn unread_page(&self, session: &str, name: &str, body: &str, open: &[&str]) -> PathBuf {
     let dir = self.session_dir(session);
     fs::create_dir_all(&dir).expect("the session directory is created");
     let path = dir.join(name);
@@ -71,8 +80,37 @@ impl Home {
     fs::write(layout::metadata_path(&dir), value.to_string()).expect("the metadata writes");
   }
 
-  /// Replaces the chat events of `session` with `events`, one JSON object per line.
+  /// Appends a cold read of `page` that lists no code to the chat events of `session`.
+  pub fn read(&self, session: &str, page: &Path) {
+    let mut events = self.stored_events(session);
+    events.push(json!({
+      "type": event_types::COLD_READ_CHECK,
+      "name": cold_read::PAGE,
+      (page_read::PAGE_FIELD): page,
+      (page_read::READ_ID_FIELD): page,
+      (page_read::FINDINGS_FIELD): [],
+    }));
+    self.write_events(session, &events);
+  }
+
+  /// Replaces the chat events of `session` with `events`; its cold reads stay.
   pub fn events(&self, session: &str, events: &[Value]) {
+    let mut all = self.stored_events(session);
+    all.retain(|event| event["type"] == event_types::COLD_READ_CHECK);
+    all.extend_from_slice(events);
+    self.write_events(session, &all);
+  }
+
+  fn stored_events(&self, session: &str) -> Vec<Value> {
+    let path = layout::chat_events_path(&self.session_dir(session));
+    fs::read_to_string(path)
+      .unwrap_or_default()
+      .lines()
+      .map(|line| serde_json::from_str::<Value>(line).expect("an event line parses"))
+      .collect()
+  }
+
+  fn write_events(&self, session: &str, events: &[Value]) {
     let path = layout::chat_events_path(&self.session_dir(session));
     fs::create_dir_all(path.parent().expect("the events file has a directory"))
       .expect("the data directory is created");

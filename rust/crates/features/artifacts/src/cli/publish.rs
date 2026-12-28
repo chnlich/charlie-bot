@@ -122,15 +122,16 @@ fn check_artifact(
   if let Some(reason) = gloss {
     return Err(CliExit::error(reason));
   }
-  let Some(session_id) = session_id else {
-    return Ok(());
-  };
-  if super::artifact::session_profile(&host.cfg, session_id)? != TaskProfile::Manager.as_str() {
-    return Ok(());
+  let home = &host.cfg.charliebot_home;
+  let refusal = match session_id {
+    Some(id)
+      if super::artifact::session_profile(&host.cfg, id)? == TaskProfile::Manager.as_str() =>
+    {
+      taste.check_delivery_page(&*host.registry, None, home, id, &page)
+    }
+    _ => taste.check_unread_page(None, home, session_id, &page),
   }
-  let refusal = taste
-    .check_delivery_page(&*host.registry, None, &host.cfg.charliebot_home, session_id, &page)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  .map_err(|error| CliExit::error(format!("{error:#}")))?;
   match refusal {
     Some(reason) => Err(CliExit::error(reason)),
     None => Ok(()),
@@ -317,6 +318,10 @@ fn publish_through_command(
 use std::os::unix::fs::PermissionsExt;
 
 #[cfg(test)]
+#[path = "publish_unread_tests.rs"]
+mod publish_unread_tests;
+
+#[cfg(test)]
 mod tests {
   use std::fs;
   use std::os::unix::fs::PermissionsExt;
@@ -377,6 +382,16 @@ mod tests {
       _page: &Path,
     ) -> anyhow::Result<Option<String>> {
       Ok(Some("unchecked taste-match page".to_owned()))
+    }
+
+    fn check_unread_page(
+      &self,
+      _store: Option<&Store>,
+      _home: &Path,
+      _session_id: Option<&str>,
+      page: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      Ok(page.ends_with("plan_choices_v1.html").then(|| "unread page".to_owned()))
     }
 
     fn check_delivery_text(
@@ -440,7 +455,7 @@ mod tests {
     .unwrap()
   }
 
-  fn test_host(home: &Path) -> CliHost {
+  pub(super) fn test_host(home: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
     registry.install_package("tests.taste", register_taste_hooks).unwrap();
     registry.install_package(crate::PACKAGE, crate::register).unwrap();
@@ -462,7 +477,7 @@ mod tests {
     }
   }
 
-  fn setup_directory_lane(home: &Path, lane: &Path) {
+  pub(super) fn setup_directory_lane(home: &Path, lane: &Path) {
     fs::create_dir_all(lane).unwrap();
     fs::write(lane.join("index.html"), "index").unwrap();
     fs::write(
@@ -482,7 +497,7 @@ mod tests {
     path
   }
 
-  fn manager_page(home: &Path, session_id: &str) -> PathBuf {
+  pub(super) fn manager_page(home: &Path, session_id: &str) -> PathBuf {
     let session = home.join("sessions").join(session_id);
     fs::create_dir_all(&session).unwrap();
     fs::write(
@@ -503,7 +518,7 @@ mod tests {
     PublishConfig { command: Some(command), dir: None, public_base_url: None }
   }
 
-  fn publish_error_message<T: Debug>(result: Result<T, CliExit>) -> String {
+  pub(super) fn publish_error_message<T: Debug>(result: Result<T, CliExit>) -> String {
     let error = result.unwrap_err();
     assert_eq!(error.code, 1);
     error

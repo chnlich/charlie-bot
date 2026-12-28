@@ -19,9 +19,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use charliebot_tasks::git::{
-  BaseBranchResolutionError, BaseResolution, git_create_worktree, git_current_branch,
-  git_remote_default_branch_and_tip, git_verify_commit_landed, git_worktree_dir_name,
-  git_worktree_remove, resolve_base_branch,
+  BaseBranchResolutionError, BaseResolution, git_attach_worktree, git_create_worktree,
+  git_current_branch, git_remote_default_branch_and_tip, git_verify_commit_landed,
+  git_worktree_dir_name, git_worktree_remove, resolve_base_branch, test_worktree_add_is_locked,
 };
 use charliebot_tasks::land_queue::merge::claim_of_entry;
 use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
@@ -1141,6 +1141,77 @@ async fn git_worktree_remove_does_not_delete_residue_after_git_failure() {
   assert!(!removed);
   assert!(wt_path.exists());
   assert!(wt_path.join("scratch.log").exists());
+}
+
+/// An attach at the path of a running removal keeps its worktree. Git deletes the directory before the registration, and
+/// the registration of an attach made between the two has the name that the removal then deletes.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_attach_during_a_removal_keeps_its_worktree() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let tmp = tempfile::tempdir().expect("temporary directory is available");
+  let repo = tmp.path().join("repo");
+  fs::create_dir(&repo).expect("repository directory is created");
+  git(&repo, &["init", "-q"]);
+  git(&repo, &["config", "user.email", "test@example.com"]);
+  git(&repo, &["config", "user.name", "Test"]);
+  commit(&repo, "seed.txt", "seed\n", "seed");
+  let branch = "charliebot-task-reused";
+  let wt_path = tmp.path().join("worktrees").join(branch);
+  git(&repo, &["worktree", "add", "-q", "-b", branch, &wt_path.display().to_string()]);
+
+  // A `worktree remove` that stops between git's two deletions until the test releases it.
+  let removing = tmp.path().join("removing");
+  let release = tmp.path().join("release");
+  let script = tmp.path().join("paused_git.sh");
+  fs::write(
+    &script,
+    format!(
+      r#"case "$*" in
+  (*"worktree remove"*)
+    for path; do :; done
+    rm -rf "$path"
+    : > '{removing}'
+    while [ ! -e '{release}' ]; do sleep 0.01; done
+    rm -rf '{registration}'
+    exit 0
+    ;;
+esac
+exec /usr/bin/git "$@"
+"#,
+      removing = removing.display(),
+      release = release.display(),
+      registration = repo.join(".git/worktrees").join(branch).display(),
+    ),
+  )
+  .expect("fake git script is written");
+  charliebot_core::git::set_git_program_override("/bin/sh", &[&script.display().to_string()]);
+
+  let removal = tokio::spawn({
+    let tmp = tmp.path().to_path_buf();
+    let wt_path = wt_path.clone();
+    async move { remove_worktree(&tmp, &wt_path, branch).await }
+  });
+  while !removing.exists() {
+    assert!(!removal.is_finished(), "the removal ended before it deleted the directory");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
+  let attach = git_attach_worktree(&repo, branch, &wt_path);
+  // An add that the removal does not hold back runs to its end before the registration goes.
+  let attached = if test_worktree_add_is_locked(&repo) {
+    fs::write(&release, "").expect("the removal is released");
+    attach.await
+  } else {
+    let attached = attach.await;
+    fs::write(&release, "").expect("the removal is released");
+    attached
+  };
+  let removed = removal.await.expect("the removal does not panic");
+  charliebot_core::git::clear_git_program_override();
+
+  attached.expect("the branch is attached");
+  assert!(removed.expect("the removal does not fail"));
+  assert_eq!(git_out(&wt_path, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), branch);
 }
 
 #[tokio::test]

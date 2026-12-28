@@ -351,8 +351,12 @@ async fn wait_for_task_state(
 }
 
 async fn wait_for_worktree_removed(path: &Path) -> anyhow::Result<()> {
+  wait_for_removal(&[path]).await
+}
+
+async fn wait_for_removal(paths: &[&Path]) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
-  while path.exists() {
+  while let Some(path) = paths.iter().find(|path| path.exists()) {
     anyhow::ensure!(
       Instant::now() < deadline,
       "delivered task worktree {} was not removed",
@@ -361,6 +365,14 @@ async fn wait_for_worktree_removed(path: &Path) -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
   Ok(())
+}
+
+/// Waits for the end of a removal as git records it: `git worktree remove` deletes the directory first and the
+/// registration after it, and git refuses an add at the path while the registration remains.
+async fn wait_for_worktree_unregistered(repo: &Path, worktree: &Path) -> anyhow::Result<()> {
+  let registration =
+    repo.join(".git/worktrees").join(worktree.file_name().context("a worktree has a name")?);
+  wait_for_removal(&[worktree, &registration]).await
 }
 
 /// A scripted agent's gate marker appears when the agent starts; *awaited* names it in the timeout error.
@@ -4868,7 +4880,7 @@ async fn checked_script_run_with_worktree(
 #[ignore = "integration"]
 async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
   let (repo, stack, worktree, worker) = checked_script_run_with_worktree(false).await?;
-  wait_for_worktree_removed(&worktree).await?;
+  wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
   // A restart between the completion and the removal leaves the directory: the boot pass removes it.
   git(&repo.repo, &["worktree", "add", &worktree.to_string_lossy(), "task/checked-script-run"])?;
   stack
@@ -4885,7 +4897,7 @@ async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
     stack.store().record_finish_locked(&guard, &worker, "other", outcome).await?;
   }
   charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
-  wait_for_worktree_removed(&worktree).await
+  wait_for_worktree_unregistered(&repo.repo, &worktree).await
 }
 
 #[tokio::test]

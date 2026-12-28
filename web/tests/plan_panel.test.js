@@ -611,8 +611,8 @@ test('_commitRegistry warns and renders normally when the response carries a non
 
 function makePanelElements() {
   const elements = {};
-  for (const id of ['tab-plans', 'plan-toolbar', 'plan-empty-state', 'plan-empty-text', 'plan-selector', 'plan-version-selector',
-    'plan-stale-notice']) {
+  for (const id of ['tab-plans', 'plan-toolbar', 'plan-empty-state', 'plan-empty-text', 'plan-selector',
+    'plan-version-selector', 'plan-stale-notice']) {
     const classes = new Set();
     elements[id] = {
       style: {},

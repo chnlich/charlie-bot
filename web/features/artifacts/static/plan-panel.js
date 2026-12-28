@@ -455,13 +455,11 @@ const planPanel = (() => {
   // says it. An aborted read (the view it was for is being left) and a superseded one report nothing.
   function _reportRefetchFailure(sid, generation, error) {
     if (sid !== _currentSessionId() || generation !== _fetchGeneration) return;
-    if (error.name === 'AbortError') {
-      _stale = true;
-      return;
-    }
-    // A read that overtook the session's first load leaves the panel on the previous session: commit no rows for this one.
+    // A read that overtook the session's first load leaves the panel on the previous session:
+    // commit no rows for this one.
     if (_loadedSessionId !== sid) _commitRegistry(sid, {plans: []}, generation);
     _stale = true;   // the next tab open reads again
+    if (error.name === 'AbortError') return;
     if ((_registry.plans || []).length) {
       showToast('Could not load plans: ' + error.message, true, {aboveComposer: true});
       _ensureSelection();

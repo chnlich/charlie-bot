@@ -2032,57 +2032,196 @@ async fn a_resumed_devin_worker_holds_its_model_until_the_stated_reset() -> anyh
   Ok(())
 }
 
+/// A run that recovery follows again, whose waits are all used, fails over to the pool's other member. The waits it made
+/// before the restart count.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_devin_run_with_used_up_waits_fails_over_to_the_next_member() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  stage_devin_response(&fake_bin, 1, "", 0, true)?;
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
+  DEVIN_HOST.with(|cell| {
+    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() })
+  });
+  let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)?;
+  charliebot_agents::model_pool::register(&mut registry)?;
+  registry.install_package("test.devin", register_test_devin)?;
+  // The other member runs under a login of its own: a refusal holds its login's quota.
+  let other = format!(
+    "{}      data_home: {}\n",
+    option_yaml("devin2", "devin", None),
+    root.path().join("devin2-login").display()
+  );
+  let options = [option_yaml("devin", "devin", None), other];
+  let mut config = config_text(&root, &[], &options)?;
+  config.push_str(
+    "  pools:\n    - {id: devins, label: devins, rule: rotate, members: [devin, devin2]}\n",
+  );
+  let setup = Setup::new(&root, registry, &config)?;
+  let store = &setup.features.store;
+  let session_id = store
+    .create_task(
+      CreateTask {
+        request_id: "t1".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec { goal: "t1".to_string(), ..TaskSpec::default() }),
+        name: Some("S".to_string()),
+        backend: Some("devins".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?
+    .id;
+  let run = RunRecord {
+    backend: Some("devin".to_string()),
+    model: Some("test-model".to_string()),
+    ..synthetic_run(&session_id, "t1", RunKind::Work)
+  };
+  let guard = store.control_lock().await;
+  store.register_run_locked(&guard, &session_id, run, None).await?;
+  drop(guard);
+  let mut process =
+    Command::new("/bin/sleep").arg(HOLD_SECONDS.to_string()).process_group(0).spawn()?;
+  setup.guard.track(process.id());
+  let pid_start = identity::pin_process_identity(process.id())
+    .pid_start
+    .context("the process has a stat line")?;
+  store.record_launch(&session_id, "t1", process.id(), &pid_start).await?;
+  process.kill()?;
+  process.wait()?;
+  let run_dir = store.run_dir(&session_id, "t1");
+  fs::create_dir_all(&run_dir)?;
+  let keys: String = (4..8).map(|id| format!("{{\"key\":\"{id}\",\"inputs\":[]}}\n")).collect();
+  fs::write(run_dir.join(MIDTURN_INPUT_LOG_NAME), keys)?;
+  let mut output =
+    r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"devin-acp-fake"}}"#.to_string() + "\n";
+  for id in 4..8 {
+    output
+      .push_str(&format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{DEVIN_REQUEST_LIMIT}}}\n"));
+  }
+  fs::write(run_dir.join(RAW_LOG_NAME), output)?;
+
+  let mut counters = PassCounters::default();
+  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
+    .await?;
+  settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
+
+  let runs = store.list_run_records_sync(&session_id)?;
+  let retry = runs.iter().find(|run| run.retry_of_run_id.as_deref() == Some("t1"));
+  assert_eq!(retry.and_then(|run| run.backend.as_deref()), Some("devin2"), "{runs:?}");
+  Ok(())
+}
+
 /// The fake devin's call count after the run, read from `call-count`.
 fn devin_call_count(fake_bin: &Path) -> anyhow::Result<String> {
   Ok(fs::read_to_string(fake_bin.join("call-count"))?.trim().to_string())
 }
 
-/// A worker run on devin waits out the backend's stated reset and reruns on the same backend. The pinned and
-/// pool-chosen runs share this path: the worker only knows its `backend_option`.
+/// The request-limit refusal of a run of 2026-12-27.
+const DEVIN_REQUEST_LIMIT: &str = r#"{"code":-32010,"message":"Reached request rate limit. Please switch to a different model or contact support. Your limit will reset in 15 seconds (at 05:40 UTC).","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+
+/// Stages the one process of a devin run whose first `refusals` prompts `error` refuses, and whose later prompt answers.
+fn stage_refused_prompts(dir: &Path, error: &str, refusals: usize) -> anyhow::Result<()> {
+  stage_devin_response(dir, 1, "", 0, true)?;
+  for id in 4..4 + refusals {
+    fs::write(dir.join("responses/1").join(format!("error.{id}.json")), error)?;
+  }
+  Ok(())
+}
+
+/// The prompts the fake devin's first process received.
+fn devin_prompt_count(fake_bin: &Path) -> anyhow::Result<usize> {
+  let requests = fs::read_to_string(fake_bin.join("call-1-requests.txt"))?;
+  Ok(requests.lines().filter(|line| line.contains("\"session/prompt\"")).count())
+}
+
+/// A worker run waits out three refusals in a row on one process and conversation, then ends well.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_devin_worker_retries_the_stated_rate_limit_reset_in_place() -> anyhow::Result<()> {
+async fn a_devin_worker_waits_out_the_request_limit_in_its_own_session() -> anyhow::Result<()> {
   let root = Root::new()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_devin_response(&fake_bin, 1, DEVIN_INCIDENT, 1, false)?;
-  stage_devin_response(&fake_bin, 2, "", 0, true)?;
+  stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, 3)?;
   let setup = devin_setup(&root, &fake_bin)?;
   let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
 
   assert_eq!(task_worker.run().await?, 0);
-  assert_eq!(devin_call_count(&fake_bin)?, "2");
+  assert_eq!(devin_call_count(&fake_bin)?, "1");
+  assert_eq!(devin_prompt_count(&fake_bin)?, 4);
   Ok(())
 }
 
-/// After the initial run and its three retries all hit the rate limit, the worker error carries the original text
-/// with the retry note. It also carries the reset the error stated.
+/// The fourth refusal in a row ends the run with the agent's error, and no new conversation starts.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn a_devin_worker_reports_the_rate_limit_after_three_retries() -> anyhow::Result<()> {
+async fn a_devin_worker_fails_once_its_waits_are_used_up() -> anyhow::Result<()> {
   let root = Root::new()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  for call in 1..=4 {
-    stage_devin_response(&fake_bin, call, DEVIN_INCIDENT, 1, false)?;
-  }
+  stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, 4)?;
   let setup = devin_setup(&root, &fake_bin)?;
   let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
-  let started = OffsetDateTime::now_utc();
 
   let error = task_worker.run().await.expect_err("the run ends in the rate-limit failure");
 
-  let quota =
-    error.downcast_ref::<QuotaExhaustedError>().expect("the run failure keeps its quota error");
-  let remaining = quota.resets_at.expect("the parsed reset reaches the cooldown") - started;
-  assert!(
-    remaining > TimeDuration::seconds(10) && remaining < TimeDuration::minutes(5),
-    "{remaining}"
-  );
-  let message = quota.to_string();
-  assert!(message.contains("reset in 22 seconds"), "{message}");
-  assert!(message.contains("automatic retries ran out after 3 attempts"), "{message}");
-  assert_eq!(devin_call_count(&fake_bin)?, "4");
+  assert!(error.downcast_ref::<QuotaExhaustedError>().is_some(), "{error}");
+  assert!(error.to_string().contains("Reached request rate limit"), "{error}");
+  assert_eq!(devin_call_count(&fake_bin)?, "1");
+  assert_eq!(devin_prompt_count(&fake_bin)?, 4);
+  Ok(())
+}
+
+/// A free model's short reset is waited out in place, and new runs see the member as cooling meanwhile.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_devin_worker_waiting_on_a_free_model_cools_it_for_other_runs() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let fake_bin = root.path().join("fake-bin");
+  stage_fake_devin(&fake_bin)?;
+  stage_refused_prompts(&fake_bin, &DEVIN_INCIDENT.replace("22 seconds", "4 minutes"), 1)?;
+  let setup = devin_setup(&root, &fake_bin)?;
+  let store = &setup.features.store;
+  let session_id = store
+    .create_task(
+      CreateTask {
+        request_id: "t1".to_string(),
+        task_parent_id: None,
+        profile: TaskProfile::Worker,
+        task: Some(TaskSpec { goal: "t1".to_string(), ..TaskSpec::default() }),
+        name: Some("S".to_string()),
+        backend: Some("devin".to_string()),
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::Operator,
+      Map::new(),
+    )
+    .await?
+    .id;
+  let mut spec = setup.spec(&root, Some("devin"), None)?;
+  spec.thread.session_id = session_id.clone();
+  // The mid-turn registry is process-wide and keyed by run id, and this run takes live input.
+  spec.thread.id = "run-free-model-wait".to_string();
+  spec.session_meta = Some(store.load_task_meta(&session_id).await?);
+  let mut task_worker = setup.worker(spec)?;
+  task_worker.set_pool(Arc::clone(&setup.tasks.pool));
+
+  assert_eq!(task_worker.run().await?, 0);
+
+  setup
+    .tasks
+    .pool
+    .ledger()
+    .active(&QuotaBucketKey::Option { option_id: "devin".to_string() }, UtcDateTime::now())?
+    .context("the refused model is held")?;
   Ok(())
 }
 

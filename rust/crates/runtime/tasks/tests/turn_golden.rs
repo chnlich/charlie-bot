@@ -1964,13 +1964,13 @@ async fn a_failed_continuation_gives_its_blocking_entries_the_second_miss_notice
 
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
-async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session()
--> anyhow::Result<()> {
+async fn manager_waits_out_a_devin_rate_limit_in_the_resumed_native_session() -> anyhow::Result<()>
+{
   let temp = tempfile::tempdir()?;
   let fake_bin = temp.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_devin_response(&fake_bin, 1, DEVIN_INCIDENT, 1, false)?;
-  stage_devin_response(&fake_bin, 2, "", 0, true)?;
+  stage_devin_response(&fake_bin, 1, "", 0, true)?;
+  std::fs::write(fake_bin.join("responses/1/error.4.json"), DEVIN_INCIDENT)?;
   let native_session_id = "devin-native-original";
 
   let (outcome, _features, events) = run_fake_devin_manager_turn(
@@ -1983,28 +1983,12 @@ async fn manager_retries_devin_rate_limit_and_resumes_the_stored_native_session(
 
   assert!(outcome.is_some(), "the manager turn returns its native session id");
   let values = events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
-  let notices = values
-    .iter()
-    .filter(|event| {
-      event["type"] == event_types::SYSTEM && event["subtype"] == event_types::COMMAND_PROGRESS
-    })
-    .collect::<Vec<_>>();
-  assert_eq!(notices.len(), 1);
-  assert!(
-    notices[0]["content"]
-      .as_str()
-      .unwrap()
-      .contains("devin rate limited, retrying automatically in 22 s (retry 1/3)")
-  );
+  assert!(values.iter().any(|event| event.get(event_types::COOLS_UNTIL).is_some()));
   assert!(values.iter().any(|event| event["type"] == event_types::MASTER_DONE));
   assert!(!values.iter().any(|event| event["type"] == event_types::ASSISTANT_ERROR));
-  for call in [1, 2] {
-    let requests = std::fs::read_to_string(fake_bin.join(format!("call-{call}-requests.txt")))?;
-    assert!(
-      requests.lines().any(|line| line.contains(r#""method":"session/load""#) && line.contains(native_session_id)),
-      "call {call} resumes the stored native session"
-    );
-  }
+  let requests = std::fs::read_to_string(fake_bin.join("call-1-requests.txt"))?;
+  assert_eq!(requests.matches(r#""method":"session/prompt""#).count(), 2, "{requests}");
+  assert!(!fake_bin.join("call-2-requests.txt").exists(), "one process serves the turn");
   Ok(())
 }
 
@@ -2236,8 +2220,10 @@ async fn manager_stops_after_three_automatic_retries_and_posts_no_error_of_its_o
   let temp = tempfile::tempdir()?;
   let fake_bin = temp.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
+  // A limit that no run waits out on its own session, so the turn reruns it.
+  let refusal = DEVIN_INCIDENT.replace("free model", "message");
   for call in 1..=4 {
-    stage_devin_response(&fake_bin, call, DEVIN_INCIDENT, 1, false)?;
+    stage_devin_response(&fake_bin, call, &refusal, 1, false)?;
   }
 
   let (_outcome, _features, events) = run_fake_devin_manager_turn(

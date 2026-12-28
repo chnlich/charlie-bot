@@ -25,16 +25,19 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
-use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
+use charliebot_agents::acp::codec::{AcpDialect, Continuation, DialectOutput};
 use charliebot_agents::acp::{tool_call_input, tool_call_raw_output};
 use charliebot_agents::foreground::{call_line_hex, decode_hex};
+use charliebot_agents::provider_refusal::{MAX_WAIT, stated_reset};
 use charliebot_core::event_types;
 use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, USAGE_UPDATE, update_kind};
 use charliebot_services::acp_usage::{InferenceUpdates, Usage};
 use charliebot_services::backend::Translate;
 use charliebot_services::midturn_delivery::DeliveryState;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 /// The `_meta` key Devin puts the inference's tool name under.
 const TOOL_NAME_META: &str = "cognition.ai/inferenceToolName";
@@ -87,14 +90,60 @@ impl AcpDialect for DevinDialect {
     false
   }
 
-  /// A turn the model ended without a response keeps its session, which takes `continue`. The structured error data
-  /// decides it; the JSON-RPC code differs between CLI builds.
-  fn recovery_prompt(&self, error: &Value) -> Option<&'static str> {
+  /// A turn the model ended without a response keeps its session, which takes `continue` at once. A rate limit keeps
+  /// it too, and takes `continue` after a wait: a random time of 1 minute to `MAX_WAIT` for the request limit, and the
+  /// stated reset plus up to a minute for a free model's limit whose reset is within `MAX_WAIT`. The structured error
+  /// data decides; the JSON-RPC code differs between CLI builds.
+  fn continuation(&self, error: &Value, now: SystemTime, draw: f64) -> Option<Continuation> {
     let data = error.get("data")?;
-    let empty =
-      data.get("cognition.ai/errorKind").and_then(Value::as_str) == Some("empty_response");
-    let retryable = data.get("cognition.ai/retryable").and_then(Value::as_bool) == Some(true);
-    (empty && retryable).then_some("continue")
+    if data.get("cognition.ai/retryable").and_then(Value::as_bool) != Some(true) {
+      return None;
+    }
+    let message = error.get("message").and_then(Value::as_str).unwrap_or_default();
+    match data.get("cognition.ai/errorKind").and_then(Value::as_str) {
+      Some("empty_response") => Some(Continuation::Once),
+      Some("unavailable") => match RateLimit::of(message)? {
+        RateLimit::Request => Some(Continuation::Wait {
+          limit: "request rate limit",
+          until: now + REQUEST_WAIT_MIN + (MAX_WAIT - REQUEST_WAIT_MIN).mul_f64(draw),
+          cools_until: None,
+        }),
+        RateLimit::FreeModel => {
+          let reset = stated_reset(message, OffsetDateTime::from(now))?;
+          (reset.after <= MAX_WAIT).then(|| Continuation::Wait {
+            limit: "free model rate limit",
+            until: now + reset.after + FREE_MODEL_JITTER.mul_f64(draw),
+            cools_until: Some(reset.resets_at.into()),
+          })
+        }
+      },
+      _ => None,
+    }
+  }
+}
+
+/// The shortest wait after the request rate limit: refused requests stay in the limit's 60-second window.
+const REQUEST_WAIT_MIN: Duration = Duration::from_secs(60);
+/// The longest random time added to a free model's stated reset, so that runs do not all return at once.
+const FREE_MODEL_JITTER: Duration = Duration::from_secs(60);
+
+/// The rate limits that a run waits out on its own session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RateLimit {
+  Request,
+  FreeModel,
+}
+
+impl RateLimit {
+  /// The limit that a refusal's text names.
+  pub(super) fn of(text: &str) -> Option<Self> {
+    if text.contains("Reached request rate limit") {
+      Some(Self::Request)
+    } else if text.contains("Reached free model rate limit") {
+      Some(Self::FreeModel)
+    } else {
+      None
+    }
   }
 }
 
@@ -227,7 +276,9 @@ mod tests {
   use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
   use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
   use charliebot_services::midturn_delivery::{MidturnCodec, MidturnSignal};
+  use charliebot_store::run_records::RAW_LOG_NAME;
   use serde_json::json;
+  use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc, Mutex};
 
   use super::*;
@@ -617,5 +668,204 @@ mod tests {
     codec.restore_system_input("5").unwrap();
     codec.observe(&empty_response(4)).unwrap();
     assert!(codec.take_system_input().unwrap().is_none());
+  }
+
+  /// The request-limit refusal of request `id`.
+  fn request_limit(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32010,
+      "message": "Reached request rate limit. Your limit will reset in 15 seconds (at 05:40 UTC).",
+      "data": {"cognition.ai/errorKind": "unavailable", "cognition.ai/retryable": true}}})
+  }
+
+  fn free_limit(reset: &str) -> Value {
+    json!({"code": -32010,
+      "message": format!("Reached free model rate limit. Your limit will reset in {reset}."),
+      "data": {"cognition.ai/errorKind": "unavailable", "cognition.ai/retryable": true}})
+  }
+
+  /// Ends the running wait and writes the continuation.
+  fn resume_after_wait(codec: &mut AcpCodec) {
+    assert!(codec.take_system_input().unwrap().is_none(), "nothing goes out during the wait");
+    assert!(!codec.turn_may_end());
+    codec.end_system_input_wait();
+    codec.take_system_input().unwrap().expect("a continuation is owed");
+  }
+
+  #[test]
+  fn each_rate_limit_waits_its_own_time() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let wait = |error: &Value, draw| match dialect().continuation(error, now, draw) {
+      Some(Continuation::Wait { until, .. }) => Some(until.duration_since(now).unwrap().as_secs()),
+      _ => None,
+    };
+    let request = &request_limit(4)["error"];
+    assert_eq!(wait(request, 0.0), Some(60));
+    assert_eq!(wait(request, 0.5), Some(180));
+    assert_eq!(wait(&free_limit("22 seconds"), 0.5), Some(52));
+    assert_eq!(wait(&free_limit("1 hour 6 minutes"), 0.5), None);
+  }
+
+  #[test]
+  fn an_empty_response_to_another_prompt_cannot_shorten_a_wait() {
+    let mut codec = prompted();
+    codec.encode_input("m1", "also this").unwrap().unwrap();
+    codec.observe(&request_limit(4)).unwrap();
+    codec.observe(&empty_response(5)).unwrap();
+    resume_after_wait(&mut codec);
+    assert!(codec.take_system_input().unwrap().is_none());
+  }
+
+  #[test]
+  fn replay_counts_one_wait_for_two_prompts_covered_by_one_continuation() {
+    let mut codec = prompted();
+    codec.encode_input("m1", "also this").unwrap().unwrap();
+    codec.restore_system_input("6").unwrap();
+    codec.observe(&request_limit(4)).unwrap();
+    codec.observe(&request_limit(5)).unwrap();
+    assert!(codec.system_input_wait().is_none());
+    assert!(codec.take_system_input().unwrap().is_none());
+  }
+
+  #[test]
+  fn a_tool_call_starts_the_wait_count_again_before_usage_arrives() {
+    let mut codec = prompted();
+    for id in 4..6 {
+      codec.observe(&request_limit(id)).unwrap();
+      resume_after_wait(&mut codec);
+    }
+    codec.observe(&update("tool_call", json!({"toolCallId": "call-1"}))).unwrap();
+    for id in 6..9 {
+      codec.observe(&request_limit(id)).unwrap();
+      resume_after_wait(&mut codec);
+    }
+    let answer = codec.observe(&json!({"id": 9, "result": {"stopReason": "end_turn"}})).unwrap();
+    assert_eq!(answer.signals, vec![MidturnSignal::TurnEnded { succeeded: true }]);
+  }
+
+  #[test]
+  fn three_waits_in_a_row_are_taken_and_an_answer_starts_the_count_again() {
+    let mut codec = prompted();
+    let mut id = FIRST_PROMPT_ID;
+    for _ in 0..2 {
+      codec.observe(&request_limit(id)).unwrap();
+      resume_after_wait(&mut codec);
+      id += 1;
+    }
+    // An answered inference starts the count again.
+    codec.observe(&usage_row(10, 1, 0, false)).unwrap();
+    for _ in 0..3 {
+      codec.observe(&request_limit(id)).unwrap();
+      resume_after_wait(&mut codec);
+      id += 1;
+    }
+    let refused = codec.observe(&request_limit(id)).unwrap();
+    assert_eq!(refused.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
+    assert!(refused.events.iter().any(|event| event["type"] == event_types::ERROR));
+  }
+
+  /// A codec rebuilt during a wait owes the continuation, counted from the output's time, and one rebuilt after the
+  /// write owes nothing.
+  #[test]
+  fn a_restarted_codec_keeps_its_wait_and_writes_one_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(RAW_LOG_NAME), format!("{}\n", request_limit(4))).unwrap();
+    for written in [false, true] {
+      let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+      let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+      let mut keys = vec!["4".to_string()];
+      if written {
+        keys.push("5".to_string());
+        codec.restore_system_input("5").unwrap();
+      }
+      codec.resume(&keys, dir.path(), 0).unwrap();
+      codec.observe(&request_limit(4)).unwrap();
+      assert_eq!(codec.system_input_wait().is_some(), !written);
+      codec.end_system_input_wait();
+      assert_eq!(codec.take_system_input().unwrap().is_some(), !written);
+    }
+  }
+
+  /// A writer that keeps each line it is given.
+  #[derive(Clone, Default)]
+  struct Lines(Arc<Mutex<Vec<u8>>>);
+
+  impl tokio::io::AsyncWrite for Lines {
+    fn poll_write(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+      buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+      self.0.lock().unwrap().extend_from_slice(buf);
+      std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+      std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+      self: std::pin::Pin<&mut Self>,
+      _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+      std::task::Poll::Ready(Ok(()))
+    }
+  }
+
+  impl Lines {
+    fn prompts(&self) -> Vec<String> {
+      String::from_utf8(self.0.lock().unwrap().clone())
+        .unwrap()
+        .lines()
+        .map(|line| {
+          let line: Value = serde_json::from_str(line).unwrap();
+          line["params"]["prompt"][0]["text"].as_str().unwrap().to_string()
+        })
+        .collect()
+    }
+  }
+
+  /// A message offered during a wait goes out once, after the continuation; a process that exited takes neither.
+  #[tokio::test(start_paused = true)]
+  async fn a_wait_holds_a_message_until_it_ends_and_an_exited_process_takes_nothing() {
+    for exits in [false, true] {
+      let dir = tempfile::tempdir().unwrap();
+      let state = DeliveryState::new("run-wait", Box::new(prompted_codec()));
+      state.set_run_dir(dir.path()).unwrap();
+      let lines = Lines::default();
+      let exited = Arc::new(AtomicBool::new(false));
+      let probe = Arc::clone(&exited);
+      state
+        .write_prompt(
+          Box::new(lines.clone()),
+          Arc::new(move || probe.load(Ordering::SeqCst)),
+          "task",
+        )
+        .await
+        .unwrap();
+      state.observe(&request_limit(4)).unwrap();
+      state.settle_turn().await.unwrap();
+
+      let message = vec![("m1".to_string(), "also this".to_string())];
+      assert!(state.offer(message.clone()).await.unwrap().is_empty());
+      assert!(state.offer(message).await.unwrap().is_empty());
+      assert_eq!(lines.prompts(), ["task"]);
+      exited.store(exits, Ordering::SeqCst);
+      tokio::time::sleep(MAX_WAIT + Duration::from_secs(1)).await;
+
+      let expected: &[&str] = if exits { &["task"] } else { &["task", "continue", "also this"] };
+      assert_eq!(lines.prompts(), expected);
+    }
+  }
+
+  fn prompted_codec() -> AcpCodec {
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec
+      .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
+      .unwrap();
+    codec
   }
 }

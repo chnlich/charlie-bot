@@ -24,6 +24,13 @@ static ABSOLUTE_RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the absolute reset pattern is valid")
 });
 
+/// How many automatic retries one input gets, so an input runs at most four times. An in-session wait for a rate limit
+/// counts its waits in a row against the same number.
+pub const MAX_AUTOMATIC_RETRIES: usize = 3;
+/// The longest stated reset that a caller waits out. A session's next message waits behind the retry, so a longer
+/// reset takes the failure path.
+pub const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
+
 /// Error substrings that mark a backend as out of quota. The aigw gateway's `402 Insufficient Balance` text is one.
 pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "quota exhausted",

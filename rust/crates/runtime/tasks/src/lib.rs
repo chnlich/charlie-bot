@@ -102,6 +102,7 @@ pub mod prompts;
 pub mod push_guard;
 pub mod push_guard_checked_out;
 pub mod push_guard_env;
+mod rate_wait;
 pub mod reader_vocabulary;
 pub mod recovery;
 mod recovery_refusal;

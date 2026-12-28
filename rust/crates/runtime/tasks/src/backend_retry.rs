@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use charliebot_agents::backend_pool::{MemberFailure, classify_member_failure};
+use charliebot_agents::provider_refusal::MAX_WAIT;
 use charliebot_agents::runner::{AgentRunner, RunOutcome};
 use charliebot_agents::temporary_unavailable::is_temporary_unavailable_error;
 use charliebot_core::config::CharlieBotConfig;
@@ -25,11 +26,7 @@ use uuid::Uuid;
 
 use crate::spawner_backends;
 
-/// How many automatic retries one input gets, so an input runs at most four times.
-pub(crate) const MAX_AUTOMATIC_RETRIES: usize = 3;
-/// The longest stated reset that a caller waits out. A session's next message waits behind the retry, so a longer
-/// reset takes the failure path.
-const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
+pub(crate) use charliebot_agents::provider_refusal::MAX_AUTOMATIC_RETRIES;
 
 /// How many same-backend retries a temporary failure gets when no other pool member can take the input, so an input
 /// runs at most four times. Three retries at `TEMPORARY_RETRY_BACKOFF` wait three minutes in total, inside `MAX_WAIT`:

@@ -50,16 +50,36 @@ line reports it, and one `session/prompt` with the text `continue` goes out on t
 logged in the input log like every write and records no `input_delivered` of its own. A second such rejection, or a
 continuation that fails, fails as below.
 
+Two rate limits are waited out on the same session and process. Both refusals carry
+`"cognition.ai/errorKind": "unavailable"` and `"cognition.ai/retryable": true`, and their message names the limit:
+
+- `Reached request rate limit`: the run waits a random time of 1 to 5 minutes (`MAX_WAIT`).
+- `Reached free model rate limit` with a stated reset within `MAX_WAIT`: the run waits until that reset plus up to
+  1 minute. The wait's log line carries the reset as `cools_until`, and the member cools until then, so new runs leave
+  it alone. A longer reset is not waited out.
+
+After the wait, `continue` goes out on the same session. At most `MAX_AUTOMATIC_RETRIES` (3) waits follow one another,
+both limits together; an accepted prompt or an answered inference starts the count again. The next such refusal ends
+the turn: a run whose pool has another member fails over, and any other run fails with the agent's error. No caller
+reruns the input for these refusals, on every run kind. This applies to the ACP turn only.
+
+At the start of each wait the run's log gets one line with the limit and the UTC time it goes on. A message offered
+during the wait is held and written after the `continue`. A stop ends the process and with it the wait. The wait's end
+derives from the session id, the request id and the time of the refusal, so a restarted server reads the same end from
+the raw log; the input log already records a written `continue`, so it goes out once. A waiting turn writes no output,
+for at most 6 minutes, far inside the 60-minute silence limit.
+
 A nonzero exit or any other refused `session/prompt` fails the turn with the agent's error. When the error text carries
 `"cognition.ai/retryable": true` and states `reset in N seconds`, `retry_after` returns the duration and its
 calculated absolute time. The form `reset in H hours M minutes (at [<date>] HH:MM UTC)` preserves the stated
 absolute time for the manager or worker's cooling record even when the reset is beyond `backend_retry`'s
 automatic-wait limit. A clock with no date names its next occurrence.
 
-Within the wait limit, a manager turn waits out the reset and retries on the same member, and so does a worker run whose
-pool has no other member (a run pinned to one backend, for example), up to 3 times. A worker run whose pool has another
-member does not retry: it cools this member until the reset and fails over at the first refusal, because each relaunch
-sends more requests to the limit that refused it. The wait limit does not change the cooling time.
+Within the wait limit, such a refusal of any other limit is retried: a manager turn waits out the reset and retries on
+the same member, and so does a worker run whose pool has no other member (a run pinned to one backend, for example), up
+to 3 times. A worker run whose pool has another member does not retry: it cools this member until the reset and fails
+over at the first refusal, because each relaunch sends more requests to the limit that refused it. The wait limit does
+not change the cooling time.
 
 ### The print-mode capture
 

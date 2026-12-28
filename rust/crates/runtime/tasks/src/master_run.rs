@@ -35,6 +35,7 @@ use crate::launch_stop::is_stopped_stdin_write;
 use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkItem};
 use crate::midturn_delivery::FreshTranslate;
 use crate::native_session;
+use crate::rate_wait;
 use crate::refused_turn;
 use crate::run_error;
 use crate::run_support::{
@@ -325,6 +326,7 @@ async fn handle_event(
   session_id: &str,
   event: Value,
   cc_session_id: &mut Option<String>,
+  backend_id: &str,
 ) -> anyhow::Result<()> {
   if cc_session_id.is_none()
     && let Some(session_id) =
@@ -332,6 +334,7 @@ async fn handle_event(
   {
     *cc_session_id = Some(session_id.to_string());
   }
+  rate_wait::cool(features, &callbacks.pool, session_id, backend_id, &event).await?;
   (callbacks.persist_and_broadcast)(session_id.to_string(), event.clone()).await?;
   features.store.handle_compaction_event(session_id, &event).await?;
   Ok(())
@@ -593,6 +596,7 @@ impl TurnProcess<'_> {
       self.quota_resets_at = Some(retry.resets_at);
     }
     let retry_after = retry_after
+      .filter(|retry| !retry.waited_in_run)
       .filter(|retry| backend_retry::waits(self.automatic_retries, retry.after))
       .map(|retry| retry.after);
     let forward = failure_message
@@ -616,8 +620,15 @@ impl TurnProcess<'_> {
     let mut cc_session_id =
       self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
     let known = cc_session_id.is_some();
-    handle_event(&self.features, &self.item.callbacks, &session_id, event, &mut cc_session_id)
-      .await?;
+    handle_event(
+      &self.features,
+      &self.item.callbacks,
+      &session_id,
+      event,
+      &mut cc_session_id,
+      &self.option.id,
+    )
+    .await?;
     *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id;
     if !known {
       self.live.record();
@@ -1340,6 +1351,7 @@ pub(crate) async fn resume_cc(
   let follow_stopped_after_turn = Arc::clone(&stopped_after_turn);
   let follow_is_alive = Arc::clone(&is_alive);
   let stream_session_id = session_id.clone();
+  let stream_backend_id = option.id.clone();
   let translate_transport = serve_transport.clone();
   let mut notices = features.hooks.lifecycle_for(&option.backend_type)?.fallback_detector(&option);
   let mut translate_follow = move |raw| {
@@ -1358,6 +1370,7 @@ pub(crate) async fn resume_cc(
     let events = Arc::clone(&persisted_events);
     let ack_ids = Arc::clone(&stream_ack_ids);
     let ack_run_id = ack_run_id.clone();
+    let resume_backend_id = stream_backend_id.clone();
     let handler_state = handler_state.clone();
     let handler_stopped_after_turn = Arc::clone(&handler_stopped_after_turn);
     let notice = notices.as_deref_mut().and_then(|detector| detector.observe(&event));
@@ -1387,9 +1400,16 @@ pub(crate) async fn resume_cc(
       live.observe(&event);
       let mut cc_session_id_value =
         cc_session_id.lock().expect("native session id mutex is not poisoned").clone();
-      handle_event(&features, &callbacks, &session_id, event.clone(), &mut cc_session_id_value)
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+      handle_event(
+        &features,
+        &callbacks,
+        &session_id,
+        event.clone(),
+        &mut cc_session_id_value,
+        &resume_backend_id,
+      )
+      .await
+      .map_err(|error| std::io::Error::other(error.to_string()))?;
       *cc_session_id.lock().expect("native session id mutex is not poisoned") = cc_session_id_value;
       live.record();
       events.lock().expect("resume event mutex is not poisoned").push(event);

@@ -431,6 +431,7 @@ impl TaskExecutionAdapter {
     )?;
     let store = Arc::clone(&self.features.store);
     let session_id_owned = session_id.to_string();
+    worker.set_pool(Arc::clone(&self.pool));
     worker.set_on_session_event(Arc::new(move |event| {
       let store = Arc::clone(&store);
       let session_id = session_id_owned.clone();

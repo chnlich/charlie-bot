@@ -6714,9 +6714,9 @@ async fn cold_read_every_backend_failed_reports_and_the_child_is_archived() -> a
 
 /// The fake `devin` CLI: its print mode and its ACP server both answer from the staged responses.
 const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake_devin.sh");
-/// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
-/// session/prompt error object carries it.
-const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds.","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+/// A refusal with a stated reset that no run waits out on its own session, so the caller's retry and failover rules
+/// apply to it.
+const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached message rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds.","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
 /// The rejection of a daily quota reset 15 hours and 42 minutes after `now`, stated to the minute as devin states it, and
 /// the reset the run must record. The reset is built from the clock: the parser reads the year nearest the rejection's
 /// own clock, so a fixed date would read as elapsed once it has passed.

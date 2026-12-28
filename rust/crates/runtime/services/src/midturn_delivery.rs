@@ -13,7 +13,8 @@ use std::fs::OpenOptions;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::SystemTime;
 
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
@@ -26,6 +27,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch::{self, Receiver, Sender};
 
 mod delivery_event;
+mod input_write;
 mod system_input;
 
 /// The `backend_kwargs` key that turns the live user-input path on for one Run. The backend's
@@ -93,6 +95,15 @@ pub trait MidturnCodec: Send {
   fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
     Ok(None)
   }
+
+  /// The end of the wait that holds the next system input back. `take_system_input` gives nothing, and no user input
+  /// is written, until `end_system_input_wait`.
+  fn system_input_wait(&self) -> Option<SystemTime> {
+    None
+  }
+
+  /// Ends the wait, so the held system input is due.
+  fn end_system_input_wait(&mut self) {}
 
   /// Names a system write that the input log holds, before `resume` reads the output again.
   fn restore_system_input(&mut self, _key: &str) -> anyhow::Result<()> {
@@ -170,12 +181,21 @@ pub struct DeliveryState {
   turn: Mutex<Turn>,
   initial_written: (Sender<bool>, Receiver<bool>),
   released: AtomicBool,
+  /// The inputs offered during a system input's wait, written after it.
+  held: Mutex<Vec<(String, String)>>,
+  /// Whether a timer runs for the current wait.
+  wait_timed: AtomicBool,
+  /// This state, for the timer that ends a wait.
+  this: Weak<DeliveryState>,
 }
 
 impl DeliveryState {
   /// The state of one process of `run_id`, with its codec. The initial prompt is not yet written.
   pub fn new(run_id: &str, codec: Box<dyn MidturnCodec>) -> Arc<Self> {
-    Arc::new(Self {
+    Arc::new_cyclic(|this| Self {
+      held: Mutex::default(),
+      wait_timed: AtomicBool::new(false),
+      this: this.clone(),
       run_id: run_id.to_string(),
       writer: tokio::sync::Mutex::new(Writer {
         stdin: None,
@@ -440,51 +460,7 @@ impl DeliveryState {
     if writer.stdin.is_none() || writer.exited.as_ref().is_some_and(|exited| exited()) {
       return Ok(written);
     }
-    for (input_id, content) in inputs {
-      if self
-        .ledger
-        .lock()
-        .expect("mid-turn ledger mutex is not poisoned")
-        .attempted_inputs
-        .contains(&input_id)
-      {
-        continue;
-      }
-      let encoded = self
-        .codec
-        .lock()
-        .expect("mid-turn codec mutex is not poisoned")
-        .encode_input(&input_id, &content)?;
-      let Some(encoded) = encoded else {
-        // The codec takes no more input in this turn, so this input and the rest wait for the next turn.
-        break;
-      };
-      self
-        .ledger
-        .lock()
-        .expect("mid-turn ledger mutex is not poisoned")
-        .attempted_inputs
-        .insert(input_id.clone());
-      let previous_len = match self.log_write(&encoded.key, vec![input_id.clone()]) {
-        Ok(previous_len) => previous_len,
-        Err(error) => {
-          self.write_failed(&encoded.key);
-          return Err(error);
-        }
-      };
-      if let Err(error) = send(&mut writer, &encoded.line).await {
-        let rollback = self.rollback_write(&encoded.key, previous_len);
-        self.write_failed(&encoded.key);
-        if let Err(rollback_error) = rollback {
-          return Err(anyhow::anyhow!(
-            "writing input {} failed: {error:#}; rolling back its input-log record failed: {rollback_error:#}",
-            input_id
-          ));
-        }
-        return Err(error);
-      }
-      written.push(input_id);
-    }
+    self.write_inputs(&mut writer, inputs, &mut written).await?;
     Ok(written)
   }
 

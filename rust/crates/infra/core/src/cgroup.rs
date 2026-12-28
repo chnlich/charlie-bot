@@ -735,7 +735,7 @@ mod tests {
       "synthetic-session",
       Duration::from_millis(100),
       Duration::from_millis(100),
-      |_: u32, _: Signal| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+      |_: u32, _: Signal| Err(io::Error::from(ErrorKind::PermissionDenied)),
       |_, _| Ok(true),
     )
     .unwrap_err();

@@ -34,6 +34,7 @@ pub fn text(error: &io::Error, filename: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::io::ErrorKind;
 
   #[test]
   fn an_errno_prints_python_oserror_text() {
@@ -48,7 +49,7 @@ mod tests {
 
   #[test]
   fn a_failure_without_an_errno_prints_its_own_text() {
-    let error = io::Error::new(io::ErrorKind::InvalidData, "bad bytes");
+    let error = io::Error::new(ErrorKind::InvalidData, "bad bytes");
     assert_eq!(errno_text(&error, "'/x'"), None);
     assert_eq!(text(&error, "'/x'"), "bad bytes: '/x'");
   }

@@ -39,9 +39,9 @@ where
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::config::{ConfigSchema, load_config};
+  use crate::config::{CharlieBotConfig, ConfigSchema, load_config};
 
-  fn load(linear_yaml: &str) -> Result<crate::config::CharlieBotConfig, String> {
+  fn load(linear_yaml: &str) -> Result<CharlieBotConfig, String> {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(crate::config::CONFIG_FILENAME), linear_yaml).unwrap();
     let schema =

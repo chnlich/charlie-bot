@@ -165,7 +165,8 @@ pub(super) fn check_relative(
     || path.is_empty()
     || Path::new(path).components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
     || (entry.contains(':') || reference.starts_with(charliebot_core::git::HEADS_REF_PREFIX))
-      && !git(repo, &["check-ref-format", &reference])?.status.success()
+      && !charliebot_core::git::ref_name_is_valid(&reference)
+        .map_err(|error| SourceCheckError::Failed(format!("check ref name {reference}: {error}")))?
   {
     return Err(refused(entry));
   }

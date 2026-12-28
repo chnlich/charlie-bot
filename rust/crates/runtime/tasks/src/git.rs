@@ -61,7 +61,7 @@ const GIT_REMOTE_MAX_ATTEMPTS: usize = 3;
 /// Cache, env and build directory names removed from a worktree before `git worktree remove`.
 const WORKTREE_LOCAL_ARTIFACT_NAMES: [&str; 6] = [
   paths::PIXI_ENV_DIR_NAME,
-  ".pixi-cache",
+  paths::PIXI_CACHE_DIR_NAME,
   paths::UV_CACHE_DIR_NAME,
   paths::VENV_DIR_NAME,
   ".local",

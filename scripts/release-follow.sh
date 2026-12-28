@@ -91,7 +91,8 @@
 #     without CHARLIEBOT_REPO_ROOT;
 #   - exit 4, after a switch: missing times, or the interval from the switch log's `stopping the old server` to
 #     the new log's first `http_request` is over 30 s — over 15 s is printed and the program goes on. The first
-#     `GET /api/sessions/` failed, the longest session list the new log times (check_switch) took over 20 s — over
+#     `GET /api/sessions/` failed (the follower's own not 200, or the new log's first one neither 200
+#     nor 304), the longest session list the new log times (check_switch) took over 20 s — over
 #     10 s is printed and the program goes on — no list is timed, the list is empty, or the new log holds a
 #     `phase=render_error` line whose forwarded_for is not `-` (`-` is a browser on this host) within 5 minutes.
 #     An improve loop the restart interrupted, or left `running` under another process, is a failed check too.
@@ -642,7 +643,7 @@ check_loops() {
 
 # check_switch: the checks that run once, right after the switch.
 check_switch() {
-  local log stop first delta code line took
+  local log stop first delta code line status="" took
   log=$(readlink -f "$LOG_DIR/server-latest.log")
   stop=$(grep -a 'stopping the old server' "$SWITCH_LOG" | tail -n 1)
   first=$(grep -a -m 1 ' http_request ' "$log")
@@ -661,11 +662,17 @@ check_switch() {
   # A hung-up list leaves neither line when that work took 1 s or less, had not started, panicked, or had not ended
   # when this check read the log.
   line=$(grep -a -m 1 'method=GET path=/api/sessions/ status=' "$log")
+  if [ -n "$line" ]; then
+    status=${line#* status=}
+    status=${status%% *}
+  fi
   took=$(LC_ALL=C sed -nE \
     -e 's#.* http_request +method=GET path=/api/sessions/ status=[0-9]+ duration_ms=([0-9]+).*#\1#p' \
     -e 's#.* slow_request +path=/api/sessions/ .*total_ms=([0-9]+).*#\1#p' "$log" | sort -n | tail -n 1)
-  [ "$code" = 200 ] && [[ -z $line || $line == *" status=200 "* ]] && [ -n "$took" ] \
-    || finish 4 "after the switch to $POST_TARGET the session list failed or cannot be timed (HTTP $code, ${took:-?} ms)"
+  # 304 is a served list too: a browser that still holds the same list can be the new server's first caller.
+  [ "$code" = 200 ] && [[ -z $line || $status == 200 || $status == 304 ]] && [ -n "$took" ] \
+    || finish 4 "after the switch to $POST_TARGET the session list failed or cannot be timed (HTTP $code," \
+      "first list line status ${status:-none}, ${took:-?} ms)"
   (( took <= 20000 )) || finish 4 "after the switch to $POST_TARGET the session list took ${took} ms, over 20 s"
   (( took <= 10000 )) || say "after the switch to $POST_TARGET the session list took ${took} ms, over 10 s"
   jq -e '.[0].id // empty' "$WORK/sessions.json" > /dev/null \

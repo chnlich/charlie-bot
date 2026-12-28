@@ -21,7 +21,7 @@
 //! closed on its newest run's automatic request, so the replay of an earlier successful run tries that close again
 //! and primes the child's and the parent's aggregators before it finds the task closed (`replay_followups`).
 //!
-//! No state in the home makes a lab server start an agent or signal a process. An open task's manager confirms
+//! No state in the home makes a server on it start an agent or signal a process. An open task's manager confirms
 //! every input, a child's report among them, a repaired run sits in a closed task, and a live run sits in an open one
 //! (`HomePlan::plant_live_runs`, called by the `TaskTree` shape only). Every run's pid is at or above
 //! Linux's PID_MAX_LIMIT, a parent is a root, a sequence run names an unconfigured cron task, and a pending trigger
@@ -1611,10 +1611,10 @@ mod tests {
     }
   }
 
-  /// A live run is one a release lab reattaches to a live process. The serve shape plants none, since a serve start
+  /// A live run is one the startup lab reattaches to a live process. The serve shape plants none, since a serve start
   /// reattaches nothing and would drain each one with a node failure. Both shapes draw the same sessions.
   #[test]
-  fn only_the_lab_shape_plants_live_runs() {
+  fn only_the_task_tree_shape_plants_live_runs() {
     let (_, _, sizes) = session::planned_home(SCALED_SESSIONS, 1, Language::Mixed);
     let live_runs = |shape| {
       HomePlan::new(&sizes, 1, Language::Mixed, shape)

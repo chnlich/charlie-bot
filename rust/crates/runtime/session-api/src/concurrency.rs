@@ -7,9 +7,6 @@
 //! is a span its session ran in. A point's value is the most sessions open at once inside its bucket.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,7 +27,6 @@ use charliebot_compat::routing::get_only;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_store::request_probe::{self, Lap, timed};
-use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime, UtcOffset};
@@ -41,11 +37,12 @@ use crate::sidebar;
 use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
-use history_answer::{HistoryAnswer, HistoryMemo, RunRecords, history_response};
-use record_scan::{USE_PARALLEL_RECORD_SCAN, list_all_run_records};
+use history_answer::{HistoryAnswer, HistoryMemo, history_response};
+pub(crate) use run_corpus::CorpusLoadService;
+use run_corpus::{SessionRuns, all_runs};
 
 mod history_answer;
-mod record_scan;
+mod run_corpus;
 
 const NOW_PATH: &str = "/api/concurrency/now";
 const HISTORY_PATH: &str = "/api/concurrency/history";
@@ -436,79 +433,14 @@ fn write_decimal(text: &mut [u8], length: &mut usize, value: i64) {
   write_bytes(text, length, &digits[index..]);
 }
 
-/// The run-record scan the last request made, with the inputs that key it.
-///
-/// A committed run-record write moves the store's records generation, and a session directory added or removed moves
-/// the sessions directory's mtime. A request whose two inputs still hold takes the scan the earlier request made: the
-/// walk over the home's sessions directories is the route's largest cost. The clock and the range stay outside the
-/// key, because every request applies them to the records afresh.
-struct RecordsMemo {
-  sessions_dir: PathBuf,
-  sessions_mtime: Option<SystemTime>,
-  records_generation: u64,
-  records: RunRecords,
-}
-
-static RECORDS_MEMO: LazyLock<Mutex<Option<RecordsMemo>>> = LazyLock::new(|| Mutex::new(None));
-
-/// One record scan's result: the records and the generation they answer under.
-type RecordScan = (RunRecords, u64);
-
-/// Every session's run records and the generation they answer under, from the scan this process last made when its
-/// key still holds.
-fn all_run_records(store: &Store) -> StoreResult<RecordScan> {
-  let mut memo = RECORDS_MEMO.lock().expect("the run-record memo mutex is not poisoned");
-  scan_records(&mut memo, store)
-}
-
-fn scan_records(memo: &mut Option<RecordsMemo>, store: &Store) -> StoreResult<RecordScan> {
-  let sessions_dir = store.config().sessions_dir();
-  let sessions_mtime = sessions_directory_mtime(&sessions_dir)?;
-  // The generation is read before the scan, so a write that lands during it leaves a stale key behind.
-  let records_generation = store.records_generation();
-  let holds = memo.as_ref().is_some_and(|entry| {
-    entry.records_generation == records_generation
-      && entry.sessions_mtime == sessions_mtime
-      && entry.sessions_dir == sessions_dir
-  });
-  if holds {
-    let entry = memo.as_ref().expect("the memo holds a scan");
-    return Ok((Arc::clone(&entry.records), entry.records_generation));
-  }
-  let records = Arc::new(list_all_run_records(store, USE_PARALLEL_RECORD_SCAN)?);
-  *memo = Some(RecordsMemo {
-    sessions_dir,
-    sessions_mtime,
-    records_generation,
-    records: Arc::clone(&records),
-  });
-  Ok((records, records_generation))
-}
-
-/// The sessions directory's mtime, or `None` when it does not exist.
-///
-/// The run-record scan reads a missing sessions directory as an empty home, so the key records that state as `None`.
-fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTime>> {
-  match fs::metadata(sessions_dir) {
-    Ok(metadata) => {
-      let modified =
-        metadata.modified().map_err(|error| charliebot_store::path_error(sessions_dir, error))?;
-      Ok(Some(modified))
-    }
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(charliebot_store::path_error(sessions_dir, error)),
-  }
-}
-
-/// The series of one range, read from every run record, and the record generation the series was built from.
+/// The series of one range, read from every run record.
 #[cfg(test)]
 pub(crate) fn history_series(
   store: &Store,
   range: &'static str,
   now: UtcDateTime,
-) -> StoreResult<(History, u64)> {
-  let (records, generation) = all_run_records(store)?;
-  Ok((series_of(records.as_slice(), range, now), generation))
+) -> StoreResult<History> {
+  Ok(series_of(all_runs(store)?.as_slice(), range, now))
 }
 
 /// The instant the bucket that holds `at` ends: the one multiple of `step` after it.
@@ -520,19 +452,18 @@ fn bucket_end(at: OffsetDateTime, step: i64) -> OffsetDateTime {
     .expect("a Unix instant is in range")
 }
 
-/// The series of `records` for one range, ending at the bucket that holds `now`.
+/// The series of `sessions` for one range, ending at the bucket that holds `now`.
 ///
 /// The last point is the bucket holding `now`, and every point stands on a bucket boundary. A run that is still open
 /// ends at `now`, so the last point's value is the maximum over the part of its bucket that has elapsed.
-fn series_of(records: &[(String, RunRecord)], range: &'static str, now: UtcDateTime) -> History {
+fn series_of(sessions: &[SessionRuns], range: &'static str, now: UtcDateTime) -> History {
   let now = now.into_inner();
   let step = bucket_seconds(range);
   let to = bucket_end(now, step);
-  let first_record_at =
-    records.iter().filter_map(|(_, record)| record.started_at).min().map(UtcDateTime::into_inner);
+  let first_record_at = sessions.iter().flat_map(|runs| runs.iter()).map(|run| run.start).min();
   let from = lookback_seconds(range)
     .map_or_else(|| first_record_at.unwrap_or(to), |seconds| to - Duration::seconds(seconds));
-  let buckets = bucket_peaks(&merged_spans(records, now), from, to, step);
+  let buckets = bucket_peaks(&merged_spans(sessions, now), from, to, step);
   let mut peak: Option<Peak> = None;
   for bucket in &buckets {
     if peak.is_none_or(|best| bucket.point.running > best.running) {
@@ -557,33 +488,26 @@ fn series_of(records: &[(String, RunRecord)], range: &'static str, now: UtcDateT
 
 /// One merged span per session and channel: a session with several overlapping runs covers its span once.
 ///
-/// A run without `started_at` never ran and contributes nothing. An unended run runs up to `now`.
-fn merged_spans(records: &[(String, RunRecord)], now: OffsetDateTime) -> Vec<Span> {
-  let mut indexes: HashMap<&str, usize> = HashMap::new();
-  let mut spans = Vec::new();
-  for (session, record) in records {
-    let Some(start) = record.started_at else { continue };
-    let end = record.ended_at.map_or(now, UtcDateTime::into_inner);
-    let start = start.into_inner();
-    if end <= start {
-      continue;
-    }
-    let next_index = indexes.len();
-    let index = *indexes.entry(session.as_str()).or_insert(next_index);
-    spans.push(Span { session: index, start, end, manager: record.kind == RunKind::ManagerTurn });
-  }
-  spans.sort_by_key(|span| (span.session, span.manager, span.start));
-  let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
-  for span in spans {
-    match merged.last_mut() {
-      Some(last)
-        if last.session == span.session
-          && last.manager == span.manager
-          && span.start <= last.end =>
-      {
-        last.end = last.end.max(span.end);
+/// An unended run runs up to `now`.
+fn merged_spans(sessions: &[SessionRuns], now: OffsetDateTime) -> Vec<Span> {
+  let mut merged: Vec<Span> = Vec::new();
+  for (session, runs) in sessions.iter().enumerate() {
+    for run in runs.iter() {
+      let span =
+        Span { session, start: run.start, end: run.end.unwrap_or(now), manager: run.manager };
+      if span.end <= span.start {
+        continue;
       }
-      None | Some(_) => merged.push(span),
+      match merged.last_mut() {
+        Some(last)
+          if last.session == span.session
+            && last.manager == span.manager
+            && span.start <= last.end =>
+        {
+          last.end = last.end.max(span.end);
+        }
+        None | Some(_) => merged.push(span),
+      }
     }
   }
   merged
@@ -764,7 +688,7 @@ fn history_answer_with(
   encoding: ResponseEncoding,
   compress: impl FnOnce(CompressedEncoding, &[u8]) -> Vec<u8>,
 ) -> StoreResult<HistoryAnswer> {
-  let (records, _) = all_run_records(store)?;
+  let records = all_runs(store)?;
   let to = bucket_end(now.into_inner(), bucket_seconds(range));
   let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
   let holds = memo.as_ref().is_some_and(|entry| {
@@ -809,6 +733,7 @@ mod tests {
   use axum::http::{Request, header};
   use charliebot_core::proc_identity;
   use charliebot_store::metadata::{SCHEDULED_TASK, SessionMetadata};
+  use charliebot_store::run_records::RunRecord;
 
   use super::*;
   use crate::test_support;
@@ -933,6 +858,15 @@ mod tests {
     (session.to_string(), serde_json::from_value(value).expect("a test run record"))
   }
 
+  /// The corpus form of `records`.
+  fn sessions_of(records: &[(String, RunRecord)]) -> Vec<SessionRuns> {
+    let mut sessions: std::collections::BTreeMap<&str, Vec<&RunRecord>> = Default::default();
+    for (session, record) in records {
+      sessions.entry(session).or_default().push(record);
+    }
+    sessions.into_values().map(run_corpus::session_runs).collect()
+  }
+
   /// One session's metadata, written as the store reads it.
   fn write_session(store: &Store, meta: &SessionMetadata) {
     let path = store.metadata_path(&meta.id);
@@ -970,7 +904,7 @@ mod tests {
       record("b", "review", Some("2026-10-30T23:20:00Z"), Some("2026-10-30T23:25:00Z")),
       record("c", "work", None, None),
     ];
-    let spans = merged_spans(&records, now);
+    let spans = merged_spans(&sessions_of(&records), now);
     assert_eq!(spans.len(), 2, "the two overlapping runs of session a merge into one span");
     let buckets = bucket_peaks(&spans, at("2026-10-30T23:00:00Z"), now, 3600);
     assert_eq!(buckets[0].point.running, 2, "a and b run at once; a's second run adds nothing");
@@ -984,7 +918,12 @@ mod tests {
   fn an_unended_run_counts_up_to_now() {
     let now = at("2026-10-31T00:00:00Z");
     let records = vec![record("a", "work", Some("2026-10-30T22:00:00Z"), None)];
-    let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-30T22:00:00Z"), now, 3600);
+    let buckets = bucket_peaks(
+      &merged_spans(&sessions_of(&records), now),
+      at("2026-10-30T22:00:00Z"),
+      now,
+      3600,
+    );
     assert_eq!(buckets.len(), 2);
     assert!(buckets.iter().all(|bucket| bucket.point.running == 1));
   }
@@ -998,7 +937,12 @@ mod tests {
       record("w1", "work", Some("2026-10-30T23:05:00Z"), Some("2026-10-30T23:10:00Z")),
       record("w2", "review", Some("2026-10-30T23:05:00Z"), Some("2026-10-30T23:10:00Z")),
     ];
-    let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-30T23:00:00Z"), now, 3600);
+    let buckets = bucket_peaks(
+      &merged_spans(&sessions_of(&records), now),
+      at("2026-10-30T23:00:00Z"),
+      now,
+      3600,
+    );
     assert_eq!(
       (buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker),
       (3, 1, 2)
@@ -1016,7 +960,12 @@ mod tests {
       record("m2", "manager_turn", Some("2026-10-31T00:01:00Z"), Some("2026-10-31T00:05:00Z")),
       record("w1", "work", Some("2026-10-31T00:04:00Z"), Some("2026-10-31T00:04:30Z")),
     ];
-    let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-31T00:00:00Z"), now, 3600);
+    let buckets = bucket_peaks(
+      &merged_spans(&sessions_of(&records), now),
+      at("2026-10-31T00:00:00Z"),
+      now,
+      3600,
+    );
     assert_eq!(
       (buckets[0].point.running, buckets[0].point.manager, buckets[0].point.worker),
       (3, 2, 1)
@@ -1041,7 +990,12 @@ mod tests {
       record("a", "work", Some("2026-10-30T22:00:00Z"), Some("2026-10-30T23:00:00Z")),
       record("b", "work", Some("2026-10-30T22:30:00Z"), Some("2026-10-30T23:00:00Z")),
     ];
-    let buckets = bucket_peaks(&merged_spans(&records, now), at("2026-10-30T22:00:00Z"), now, 3600);
+    let buckets = bucket_peaks(
+      &merged_spans(&sessions_of(&records), now),
+      at("2026-10-30T22:00:00Z"),
+      now,
+      3600,
+    );
     assert_eq!(buckets[0].point.running, 2);
     assert_eq!(
       buckets[1].point.running, 0,
@@ -1140,7 +1094,7 @@ mod tests {
         .unwrap();
       assert_eq!(requested_range(&request).unwrap(), range);
       assert_eq!(bucket_seconds(range), bucket);
-      let (series, _) = history_series(&features.store, range, UtcDateTime::now()).unwrap();
+      let series = history_series(&features.store, range, UtcDateTime::now()).unwrap();
       assert_eq!(series.range, range);
       assert_eq!(series.bucket_seconds, bucket);
       assert_eq!(series.first_record_at, None, "an empty home holds no run record");
@@ -1262,7 +1216,7 @@ mod tests {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
     let now = at("2026-11-01T12:02:17.5Z");
-    let (series, _) = history_series(&features.store, "7d", UtcDateTime::from(now)).unwrap();
+    let series = history_series(&features.store, "7d", UtcDateTime::from(now)).unwrap();
     assert_eq!(
       series.to,
       at("2026-11-01T12:05:00Z"),
@@ -1310,32 +1264,39 @@ mod tests {
       test_support::create_node(&features.store, "history-worker", None, TaskProfile::Worker).await;
     write_running_run(&features.store, &worker.id, "work");
 
-    let (series, _) = history_series(&features.store, "24h", UtcDateTime::now()).unwrap();
+    let series = history_series(&features.store, "24h", UtcDateTime::now()).unwrap();
     let peak = series.peak.expect("the running worker reaches a peak");
     assert_eq!((peak.running, peak.manager, peak.worker), (1, 0, 1));
     assert_eq!(series.first_record_at, Some(peak.at));
   }
 
-  /// A repeat scan takes the records it already read until a session directory moves the key.
+  /// A refresh reads only the sessions that are new or whose records moved.
   #[tokio::test]
-  async fn a_records_memo_reuses_its_scan_until_a_session_directory_moves() {
+  async fn a_refresh_reads_only_the_sessions_that_moved() {
     let (_home, handles) = test_support::feature_context();
     let features = Arc::clone(&handles.features);
-    let mut memo = None;
-    let (first, first_generation) = scan_records(&mut memo, &features.store).unwrap();
-    let (repeat, repeat_generation) = scan_records(&mut memo, &features.store).unwrap();
-    assert!(Arc::ptr_eq(&first, &repeat), "an unchanged home takes the scan it already made");
-    assert_eq!(
-      first_generation, repeat_generation,
-      "the repeat names the generation it was scanned under"
-    );
+    let store = &features.store;
+    let old = test_support::create_node(store, "corpus-old", None, TaskProfile::Worker).await;
+    write_running_run(store, &old.id, "work");
+    let directory = fs::File::open(store.config().sessions_dir()).unwrap();
+    directory.set_modified(UNIX_EPOCH).unwrap();
+    let mut corpus = None;
+    let mut refresh = || run_corpus::refresh(&mut corpus, store, &|| false).unwrap().unwrap();
+    let first = refresh();
+    assert!(Arc::ptr_eq(&first, &refresh()), "an unchanged home keeps its runs");
 
-    test_support::create_node(&features.store, "memo-new-session", None, TaskProfile::Manager)
-      .await;
-    let (after, _) = scan_records(&mut memo, &features.store).unwrap();
-    assert!(
-      !Arc::ptr_eq(&repeat, &after),
-      "a session directory added moves the sessions directory's mtime"
-    );
+    let new = test_support::create_node(store, "corpus-new", None, TaskProfile::Manager).await;
+    directory.set_modified(UNIX_EPOCH).unwrap();
+    assert!(Arc::ptr_eq(&first, &refresh()), "a session without runs changes no answer");
+    write_running_run(store, &new.id, "manager_turn");
+    store.clear_launch(&new.id, "synthetic-run").await.unwrap();
+    let reads = store.run_record_read_count();
+    assert_eq!(refresh().len(), 2);
+    assert_eq!(store.run_record_read_count(), reads + 1, "the old session is not read again");
+
+    fs::remove_dir_all(store.session_dir(&old.id)).unwrap();
+    // Two changes inside one kernel tick can leave one mtime, so the test names a distinct one.
+    directory.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+    assert_eq!(refresh().len(), 1, "a removed session leaves the runs");
   }
 }

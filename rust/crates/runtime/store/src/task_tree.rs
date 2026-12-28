@@ -2272,8 +2272,8 @@ impl Store {
     cache.insert(session_id.to_string(), entry);
   }
 
-  /// The session's run-record generation, the key of its activity verdict.
-  pub(crate) fn session_records_generation(&self, session_id: &str) -> u64 {
+  /// The session's run-record generation, the key of its activity verdict and of its history runs.
+  pub fn session_records_generation(&self, session_id: &str) -> u64 {
     self.session_records_gen.get(session_id)
   }
 

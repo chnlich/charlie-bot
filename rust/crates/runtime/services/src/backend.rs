@@ -99,6 +99,7 @@ impl RuntimeHooks {
       status_holds: HookTable::new("status holds reader"),
       plan_answer: HookTable::new("plan answer"),
       derived_waiting_items: HookTable::new("derived waiting items reader"),
+      login_waiting_items: HookTable::new("login waiting items reader"),
       host_logins: HookTable::new("host login reader"),
       host_probes: HookTable::new("host probe"),
       host_rows: HookTable::new("host row readers"),

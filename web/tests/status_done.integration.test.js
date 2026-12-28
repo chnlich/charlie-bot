@@ -13,7 +13,11 @@
 //   text nor its context;
 // - at desktop width the Waiting on you label is drawn in the label column the Now row uses, level with the first
 //   item's line and before it, and the heading does not stretch to the row's height;
-// - at mobile width the label is drawn above the first item, at the row's left edge.
+// - at mobile width the label is drawn above the first item, at the row's left edge;
+// - a login ask that the session holds counts on the Status tab beside the stored items, and one that a session below
+//   holds does not;
+// - checking the last stored item keeps the session's waiting mark while a login ask still waits;
+// - a login that recovers leaves the open view, the count and the mark once the view re-reads.
 // The page loads the built tailwind.css, so the layout is the app's.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
@@ -26,7 +30,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {iconTableScript} = require('./lib/static_sources');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 
 const WEB_DIR = path.join(__dirname, '..');
 const PARENT = 'parent-session';
@@ -65,17 +69,34 @@ const STATUS = {
   login_waiting: [],
 };
 
+// A merged login row as the status read returns it, held by the login watch of `holder`.
+function loginRow(holder) {
+  return {
+    login: 'alpha', link: '/host-auth#login:alpha', text: 'Log in to Alpha', context: null, shown_since: SINCE,
+    own_item: null, sources: [{kind: 'login_watch', session_id: holder, name: 'Holder', task: null}],
+  };
+}
+
+// The status read with the login rows, and with or without the parent's own stored item.
+function statusWith(loginRows, {stored = true} = {}) {
+  const waiting = stored ? STATUS.web_status.waiting : [];
+  return {...STATUS, web_status: {...STATUS.web_status, waiting}, login_waiting: loginRows};
+}
+
 // The page's platform stub: mobile is the platform.isMobile the status panel reads for its layout.
-function pageHtml(mobile) {
+function pageHtml(mobile, status) {
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Status done</title>
 <link rel="stylesheet" href="/static/css/tailwind.css">
 <link rel="stylesheet" href="/static/css/styles.css"></head><body>
 <div class="flex" style="height:100vh">
-  <aside id="sidebar" class="flex-shrink-0" style="width:320px"></aside>
+  <aside id="sidebar" class="flex-shrink-0" style="width:320px">
+    <div>Parent session <span id="waiting-mark" class="hidden">!</span></div>
+  </aside>
   <div id="resize-handle" class="resize-handle"></div>
   <main class="flex min-w-0 flex-1 flex-col">
+    <div>Status <span id="status-waiting-count" class="hidden"></span></div>
     <div id="status-panel" class="flex-1 min-h-0 min-w-0 overflow-y-auto bg-slate-900 p-4 text-xs space-y-1"></div>
   </main>
 </div>
@@ -88,7 +109,7 @@ function pageHtml(mobile) {
 <script src="/static/js/utils.js"></script>
 <script>
   window.__posts = [];
-  const status = ${JSON.stringify(STATUS)};
+  window.__statusBody = ${JSON.stringify(status)};
   window.platform = {onChange() {}, isMobile: ${mobile}};
   function relativeTime() { return 'now'; }
   window.Chat = {
@@ -100,7 +121,7 @@ function pageHtml(mobile) {
   };
   window.fetch = async (url, options = {}) => {
     if (String(url).startsWith('/api/internal/web/status')) {
-      return {ok: true, status: 200, json: async () => status};
+      return {ok: true, status: 200, json: async () => window.__statusBody};
     }
     if (String(url).startsWith('/api/chat/')) {
       window.__posts.push({url: String(url), body: JSON.parse(options.body)});
@@ -110,6 +131,13 @@ function pageHtml(mobile) {
   };
 </script>
 <script src="/static/js/sidebar/namespace.js"></script>
+<script>
+  // The mark that sidebar/status.js paints from the reported fact.
+  Sidebar.registerWaitingCheckWriter((sessionId, waits) => {
+    window.__waits = waits;
+    document.getElementById('waiting-mark').classList.toggle('hidden', !waits);
+  });
+</script>
 <script src="/static/js/chat/shared.js"></script>
 <script src="/static/js/reply_shortcuts.js"></script>
 <script src="/static/js/chat/status-shortcuts.js"></script>
@@ -117,8 +145,8 @@ function pageHtml(mobile) {
 </body></html>`;
 }
 
-function serve(mobile) {
-  const page = pageHtml(mobile);
+function serve(mobile, status) {
+  const page = pageHtml(mobile, status);
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
     '/static/js/chat/pending-send.js': path.join(WEB_DIR, 'static', 'js', 'chat', 'pending-send.js'),
@@ -177,27 +205,35 @@ async function openPage(cdp, url) {
   return page;
 }
 
-// Waits until the status read has answered and the own item's checkbox is on the page.
-async function waitForCheckbox(page) {
+// Waits until the status read has answered and the view draws its Now row.
+async function waitForStatus(page) {
   const deadline = Date.now() + 15000;
-  const ready = 'document.querySelectorAll("[data-waiting-item] [data-done-check]").length === 1';
+  const ready = 'document.querySelectorAll(\'[data-status-row="now"]\').length === 1';
   while (!(await page.evaluate(ready))) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the own done checkbox');
+    if (Date.now() > deadline) throw new Error('timed out waiting for the status view');
     await sleep(50);
   }
 }
 
+// The Status tab's count, empty when the badge is hidden.
+function badge(page) {
+  return page.evaluate(`(() => {
+    const el = document.getElementById('status-waiting-count');
+    return el.classList.contains('hidden') ? '' : el.textContent;
+  })()`);
+}
+
 // Runs one check against the served Status view of the parent, then tears everything down. mobile selects the
 // platform stub's layout; the check sets the viewport.
-async function withStatusPanel(check, {mobile = false} = {}) {
-  const {server, base} = await serve(mobile);
+async function withStatusPanel(check, {mobile = false, status = STATUS} = {}) {
+  const {server, base} = await serve(mobile, status);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'status-done-chrome-'));
   let chrome = null;
   try {
     chrome = await launchChrome(profileDir, null);
     const page = await openPage(chrome.cdp, `${base}${PAGE_PATH}`);
     await page.evaluate('window.__status.openSessionStatusPanel({id: ' + JSON.stringify(PARENT) + '})');
-    await waitForCheckbox(page);
+    await waitForStatus(page);
     await check(page);
   } finally {
     if (chrome) stopChrome(chrome);
@@ -315,4 +351,37 @@ test('at mobile width the Waiting on you label is drawn above the first item', a
     assert.equal(layout.nowUpdatedLeft, layout.rowLeft,
       'an empty Now keeps its update time flush at the row\'s left edge');
   }, {mobile: true});
+});
+
+test('the Status tab counts a login that its session holds beside its stored items', async () => {
+  await withStatusPanel(async (page) => {
+    await saveProofScreenshot(page);
+    assert.equal(await badge(page), '1', 'a login alone counts');
+    assert.equal(await page.evaluate('window.__waits'), true, 'and keeps the mark');
+
+    await page.evaluate(`window.__statusBody = ${JSON.stringify(statusWith([loginRow(PARENT)]))};
+      window.__status.refreshSessionStatusPanel()`);
+    assert.equal(await badge(page), '2', 'a login counts beside a stored item');
+  }, {status: statusWith([loginRow(PARENT)], {stored: false})});
+});
+
+test('a login that a session below holds does not count on the parent\'s tab', async () => {
+  await withStatusPanel(async (page) => {
+    assert.equal(await badge(page), '1', 'the stored item alone counts');
+  }, {status: statusWith([loginRow(CHILD)])});
+});
+
+test('checking the last stored item keeps the mark while a login waits, and a recovered login clears it', async () => {
+  await withStatusPanel(async (page) => {
+    await page.evaluate('document.querySelector("[data-done-check]").click()');
+    assert.equal(await page.evaluate('window.__waits'), true, 'the login still waits');
+    assert.equal(await badge(page), '1');
+
+    // The login recovers: the open page's next read drops the row, the count and the mark.
+    await page.evaluate(`window.__statusBody = ${JSON.stringify(statusWith([], {stored: false}))};
+      window.__status.refreshSessionStatusPanel()`);
+    assert.equal(await page.evaluate('document.querySelectorAll("[data-login-item]").length'), 0);
+    assert.equal(await badge(page), '');
+    assert.equal(await page.evaluate('window.__waits'), false);
+  }, {status: statusWith([loginRow(PARENT)])});
 });

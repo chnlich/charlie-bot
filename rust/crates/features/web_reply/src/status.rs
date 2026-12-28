@@ -71,6 +71,7 @@ use self::item_identity::{assign_since, refuse_scattered_additions};
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
 
 pub use self::stored::OWNER;
+pub(crate) use confirmation::notify_pages;
 pub use derived_waiting::OpenWaitingItem;
 
 /// The status items in the order a set lists them and the status line names them.

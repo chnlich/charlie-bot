@@ -188,9 +188,12 @@ pub struct RuntimeHooks {
   /// The one reader of a session's `/plans` answer, which the bootstrap answer carries.
   /// `features/artifacts` registers it.
   pub(crate) plan_answer: HookTable<PlanAnswer>,
-  /// The one reader of the derived Waiting on you items, which `features/cron` registers. Its rows have the open
-  /// items' shape, and `features/web_reply` reads them through the registry.
+  /// The readers of the derived Waiting on you items. Their rows have the open items' shape, and
+  /// `features/web_reply` reads them through the registry.
   pub(crate) derived_waiting_items: HookTable<OpenWaitingItemsFn>,
+  /// The derived readers whose items are login asks, which light their holder's sidebar mark. `triggers` and
+  /// `features/cron` register one each.
+  pub(crate) login_waiting_items: HookTable<OpenWaitingItemsFn>,
   /// The one reader of the host login records, which `features/host_auth` registers.
   pub(crate) host_logins: HookTable<HostLoginsFn>,
   /// The one probe of a host, which `features/host_auth` registers.

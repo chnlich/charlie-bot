@@ -248,7 +248,7 @@ fn judge_login_check(
   }
 }
 
-/// The derived Waiting on you items (`registry.derived_waiting_items`): one per `needs_user` login row that an open
+/// The derived Waiting on you items (`registry.login_waiting_items`): one per `needs_user` login row that an open
 /// session's pending `login` watch holds.
 pub(crate) fn derived_waiting_rows(
   features: &FeatureContext,

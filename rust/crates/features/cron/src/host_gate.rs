@@ -40,7 +40,7 @@ pub(crate) async fn hold_reason(
   )
 }
 
-/// The derived Waiting on you items (`registry.derived_waiting_items`).
+/// The derived Waiting on you items (`registry.login_waiting_items`).
 pub(crate) fn derived_waiting_rows(
   features: &FeatureContext,
 ) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {

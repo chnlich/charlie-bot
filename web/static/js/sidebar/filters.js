@@ -356,7 +356,7 @@ function enterSidebarFilter(filter) {
 
 function renderSidebarLoadErrors(errors) {
   const nav = document.getElementById('session-list');
-  nav.innerHTML = errors.map(Sidebar.sidebarLoadErrorHtml).join('');
+  if (nav) nav.innerHTML = errors.map(Sidebar.sidebarLoadErrorHtml).join('');
 }
 
 // The rows of the sidebar the page carries, as `$screen` declares them: the first screen's rows, each group's whole

@@ -1194,10 +1194,13 @@ async fn patch_task_lands_one_prompt_fact_per_scope_edit_and_is_idempotent() {
   };
 
   let guards = StubGuards::default();
+  // No patch may load the whole live log: its parse takes seconds on a long one.
+  let file_reads = store.history_work().file_reads;
   let patched = store.patch_task(&root.id, edit(), TaskCaller::Operator, &guards).await.unwrap();
   assert_eq!(patched.name, "renamed");
   assert_eq!(patched.subtree_prompt_ref.as_deref(), Some(subtree_ref.as_str()));
   assert_eq!(patched.node_prompt_ref.as_deref(), Some(node_ref.as_str()));
+  assert_eq!(store.history_work().file_reads, file_reads);
   assert_eq!(prompt_facts(&store, &root.id).len(), 2);
 
   store.patch_task(&root.id, edit(), TaskCaller::Operator, &guards).await.unwrap();

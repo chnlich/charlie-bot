@@ -111,7 +111,8 @@ impl Store {
   }
 
   /// The live log's newest `prompt_changed` fact of `scope`. A cold cache whose log keeps the identity of a sealed boot
-  /// scan answers from that scan. Any other read takes it from the live events.
+  /// scan answers from that scan. Any other read takes the live events of the fact's type, which leaves a cold cache
+  /// cold: a whole-log load here would run under the control lock.
   pub(crate) fn newest_live_prompt_change(
     &self,
     session_id: &str,
@@ -127,7 +128,8 @@ impl Store {
     {
       return Ok(sealed.changes.newest(scope));
     }
-    Ok(newest_prompt_change(&self.load_chat_events_shared_sync(session_id)?, scope))
+    let changes = self.load_typed_events_sync(session_id, &[event_types::PROMPT_CHANGED])?;
+    Ok(newest_prompt_change(&changes, scope))
   }
 
   /// Swap one prompt scope's reference and land its fact. An interrupted earlier edit (metadata ahead of its fact) is

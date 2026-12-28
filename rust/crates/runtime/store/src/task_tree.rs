@@ -1858,12 +1858,15 @@ impl Store {
       }
       _ => return Err(StoreError::forbidden(user_step_refusal("changing these task fields"))),
     };
-    // Warm the task-index build and the session's live events outside the lock; the in-lock index
-    // read merges only the sessions marked since, and the prompt-change reads answer from the
-    // event cache.
+    // Warm the task-index build and the blocker reads outside the lock; the in-lock index read merges only the sessions
+    // marked since. No patch loads the whole live log: its parse takes seconds on a long one.
     let (index, tree_index_fields_changed, prompt_change_requested) =
       self.prepare_task_patch_index(session_id, &patch, caller_session_id.is_some())?;
-    let _ = self.load_chat_events_shared_sync(session_id);
+    // A move or demotion lists the runs of each node in the moved subtree more than once.
+    let _run_lists =
+      (patch.task.is_some() || patch.profile.is_some() || patch.task_parent_id.is_some())
+        .then(|| self.hold_all_run_lists());
+    self.warm_patch_blockers(index.as_deref(), session_id, &patch, guards);
     let guard = if index.is_some() {
       self.control_lock_after_tree_index()?.await?
     } else {
@@ -2043,6 +2046,23 @@ impl Store {
       .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
     guard.release().await?;
     Ok(fresh)
+  }
+
+  /// Run the structural reads of a patch once, before its control lock, so the locked checks answer from the fact memos
+  /// and held run listings unless a history changed since. The verdict is dropped: the locked checks decide, and meet
+  /// any error again in their own order.
+  fn warm_patch_blockers(
+    &self,
+    index: Option<&TreeIndex>,
+    session_id: &str,
+    patch: &PatchTask,
+    guards: &dyn StructuralBlockers,
+  ) {
+    if let (Some(index), Some(parent)) = (index, &patch.task_parent_id) {
+      let _ = self.reparent_blockers(index, session_id, parent.as_deref(), guards);
+    } else if patch.task.is_some() || patch.profile.is_some() {
+      let _ = self.structural_blockers(session_id, guards);
+    }
   }
 
   /// The structural blockers of one node: its unprocessed task inputs, then its unfinished runs.

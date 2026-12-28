@@ -5,7 +5,10 @@
 # (shell-harness's repo_root() reads CARGO_MANIFEST_DIR) would then point at a path that no longer exists.
 #
 #   dev/improve/round-cargo.sh check --workspace --locked
-#   dev/improve/round-cargo.sh test -p charliebot-store --locked
+#   dev/improve/round-cargo.sh nextest run --locked --profile improve-round --run-ignored all --workspace \
+#     -E 'package(=charliebot-store)'
+#
+# The second form is the round's test run; landing.md Step 4 states it.
 #
 # The working directory must lie in the round clone, or the script exits 2 and runs nothing. The round's runner exports
 # IMPROVE_DIRECTION, which names the clone and the target directory. The script also exits 2 and runs nothing for a

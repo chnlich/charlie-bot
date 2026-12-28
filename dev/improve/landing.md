@@ -376,8 +376,16 @@ When the topic touches `rust/`, run the checks from the clone's `rust/` director
 `$IMPROVE_KIT_DIR/dev/improve/round-cargo.sh`, which builds into the direction's pinned target directory
 `~/.cache/improve-target/<direction>`, which the write boundary allows; the helper refuses a working directory
 outside the round clone and refuses `clean` in any position, because cargo clean would remove the pinned target
-directory. The round runs `round-cargo.sh check` for the workspace and `round-cargo.sh test` for each crate the
-change touches; it limits its tests to those crates because CI runs the full suite. The round's profile home
+directory. The round runs `round-cargo.sh check` for the workspace, and tests the crates the change touches with this
+one command, which names each of them in `-E`:
+
+    "$IMPROVE_KIT_DIR/dev/improve/round-cargo.sh" nextest run --locked --profile improve-round --run-ignored all \
+      --workspace -E 'package(=<crate>) or package(=<crate>)'
+
+Each test runs in its own process, as in CI, with the ignored tests included. `--workspace` builds the binaries that
+tests start from other crates. The round limits its tests to the touched crates because CI runs the full suite; CI also
+runs the tests that the `improve-round` profile drops (`rust/.config/nextest.toml`), and its `cargo test --doc` step
+covers doc tests, which nextest does not run. The round's profile home
 (`~/improve/home`) leaves `remote_run.hosts` unset by design: finding it unset is expected, and the checks run
 directly in the clone, reaching no other host — the round uses neither the remote-run runner (`dev/remote-run/`) nor
 an ssh connection. The helper runs the builds with four build jobs at nice level 19, so the host's CPU stays with the

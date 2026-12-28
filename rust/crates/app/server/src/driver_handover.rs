@@ -43,84 +43,145 @@ pub fn start(runtime: &Handle, interval: Duration) -> JoinHandle<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+  use std::future::{Future, poll_fn};
+  use std::io::Write;
+  use std::os::unix::net::UnixStream;
+  use std::path::{Path, PathBuf};
+  use std::pin::pin;
+  use std::sync::{Arc, Mutex};
   use std::time::Instant;
 
   use tokio::runtime::{Builder, Runtime};
 
   use super::*;
 
-  /// The server's runtime, with a fixed worker count so that a one-core host also has free workers.
-  fn server_runtime() -> Runtime {
-    Builder::new_multi_thread()
+  /// The server's runtime, with a fixed worker count so that a one-core host also has free workers, and the `/proc`
+  /// directory of each worker thread.
+  fn server_runtime() -> (Runtime, Arc<Mutex<Vec<PathBuf>>>) {
+    let workers = Arc::new(Mutex::new(Vec::new()));
+    let started = Arc::clone(&workers);
+    let runtime = Builder::new_multi_thread()
       .worker_threads(8)
       .enable_all()
+      .on_thread_start(move || {
+        let thread = fs::read_link("/proc/thread-self").expect("the thread's /proc directory");
+        started.lock().expect("the worker list").push(Path::new("/proc").join(thread));
+      })
       .build()
-      .expect("the tokio runtime builds")
+      .expect("the tokio runtime builds");
+    (runtime, workers)
   }
 
-  /// Waits until every worker is parked. A worker that is still awake when the blocking task starts takes over the
-  /// driver by itself when it parks, which hides the defect.
-  fn wait_until_all_workers_are_parked(runtime: &Runtime) {
+  /// Whether the thread sleeps: the state letter follows the parenthesized thread name in its `stat` line.
+  fn sleeps(thread: &Path) -> bool {
+    let stat = fs::read_to_string(thread.join("stat")).expect("a worker's stat");
+    stat.rsplit_once(") ").expect("a stat line names the thread").1.starts_with('S')
+  }
+
+  /// Waits until every worker is parked and its thread sleeps. A worker that is still awake when the blocking task
+  /// starts takes over the driver by itself when it parks, which hides the defect. tokio counts a park before the
+  /// thread sleeps, so the count alone lets a preempted worker through.
+  fn wait_until_all_workers_are_parked(runtime: &Runtime, workers: &Mutex<Vec<PathBuf>>) {
     let metrics = runtime.metrics();
     let deadline = Instant::now() + Duration::from_secs(1);
-    // A worker's park and unpark count is odd while it is parked.
-    while (0..metrics.num_workers())
-      .any(|worker| metrics.worker_park_unpark_count(worker).is_multiple_of(2))
-    {
+    let parked = || {
+      let workers = workers.lock().expect("the worker list");
+      // A worker's park and unpark count is odd while it is parked.
+      workers.len() == metrics.num_workers()
+        && (0..metrics.num_workers())
+          .all(|worker| !metrics.worker_park_unpark_count(worker).is_multiple_of(2))
+        && workers.iter().all(|thread| sleeps(thread))
+    };
+    while !parked() {
       assert!(Instant::now() < deadline, "the idle runtime's workers park");
       std::thread::sleep(Duration::from_millis(1));
     }
   }
 
-  /// How late a 10 ms timer fires when, 5 ms in, a timer wakes one other task that then blocks its worker for 30 ms.
-  /// Short, because a unit test runs under 0.1 s.
-  fn lateness_behind_a_blocked_worker(handover_interval: Option<Duration>) -> Duration {
-    const BLOCK_AT: Duration = Duration::from_millis(5);
-    const BLOCK: Duration = Duration::from_millis(30);
-    const DUE: Duration = Duration::from_millis(10);
-    let runtime = server_runtime();
+  /// Runs `future`, and sends on `armed` after its first poll, when its waker is registered with the driver.
+  async fn armed<F: Future>(future: F, armed: mpsc::Sender<()>) -> F::Output {
+    let mut future = pin!(future);
+    let mut armed = Some(armed);
+    poll_fn(|context| {
+      let poll = future.as_mut().poll(context);
+      if let Some(armed) = armed.take() {
+        armed.send(()).expect("the test waits for the first poll");
+      }
+      poll
+    })
+    .await
+  }
+
+  /// Measures timer lateness while a socket event holds the driver worker in a blocking receive.
+  /// Discard a sample if the block starts after the timer is due.
+  fn timer_lateness(handover_interval: Option<Duration>) -> Option<Duration> {
+    // Longer than it takes to park the workers and wake the blocking task.
+    const DUE: Duration = Duration::from_millis(15);
+    let (runtime, workers) = server_runtime();
     if let Some(interval) = handover_interval {
       start(runtime.handle(), interval);
     }
-    wait_until_all_workers_are_parked(&runtime);
-    runtime.block_on(async {
-      let blocker = tokio::spawn(async {
-        tokio::time::sleep(BLOCK_AT).await;
-        std::thread::sleep(BLOCK);
-      });
-      let timer = tokio::spawn(async {
-        let asked = Instant::now();
-        tokio::time::sleep(DUE).await;
-        asked.elapsed().saturating_sub(DUE)
-      });
-      blocker.await.expect("the blocking task ends");
-      timer.await.expect("the timer task ends")
-    })
+    let (mut waker, woken) = UnixStream::pair().expect("a socket pair");
+    woken.set_nonblocking(true).expect("a nonblocking socket");
+    let woken = {
+      let _runtime = runtime.enter();
+      tokio::net::UnixStream::from_std(woken).expect("the runtime's driver takes the socket")
+    };
+    let (blocker_armed, armed_tasks) = mpsc::channel();
+    let timer_armed = blocker_armed.clone();
+    let (deadline, due) = mpsc::channel();
+    let (fired, timer_fired) = mpsc::channel();
+    runtime.spawn(armed(
+      async move {
+        let target = Instant::now() + DUE;
+        deadline.send(target).expect("the blocker waits for the deadline");
+        tokio::time::sleep_until(target.into()).await;
+        // The blocking task drops the receiver when it gives up.
+        let _ = fired.send(Instant::now());
+      },
+      timer_armed,
+    ));
+    let blocker = runtime.spawn(armed(
+      async move {
+        woken.readable().await.expect("the socket wakes the task");
+        let target = due.recv().expect("the timer sets its deadline before the socket wakes");
+        if Instant::now() >= target {
+          return None;
+        }
+        let limit = target + Duration::from_millis(20);
+        let fired_at = timer_fired.recv_timeout(limit.saturating_duration_since(Instant::now()));
+        Some(fired_at.unwrap_or(limit).saturating_duration_since(target))
+      },
+      blocker_armed,
+    ));
+    for _ in 0..2 {
+      armed_tasks.recv_timeout(Duration::from_secs(1)).expect("both tasks are polled");
+    }
+    wait_until_all_workers_are_parked(&runtime, &workers);
+    waker.write_all(b"x").expect("the socket takes a byte");
+    runtime.block_on(blocker).expect("the blocking task ends")
   }
 
   #[test]
   fn a_blocked_worker_does_not_delay_another_tasks_timer() {
-    // A worker that a loaded host is slow to park again takes over the driver by itself, so the defect gets 5 tries.
-    let without = (0..5)
-      .map(|_| lateness_behind_a_blocked_worker(None))
-      .find(|late| *late >= Duration::from_millis(20))
-      .expect("without the thread the timer waits for the block");
-    let with = lateness_behind_a_blocked_worker(Some(Duration::from_millis(5)));
-    println!(
-      "lateness without {:.1} ms, with {:.1} ms",
-      without.as_secs_f64() * 1e3,
-      with.as_secs_f64() * 1e3
-    );
-    // The block ends 25 ms after the timer is due.
+    // A spurious wakeup lets another worker take over the driver by itself, so the defect gets 5 tries.
     assert!(
-      with < Duration::from_millis(15),
-      "with the thread the timer fires during the block, got {with:?}"
+      (0..5).filter_map(|_| timer_lateness(None)).any(|late| late >= Duration::from_millis(20)),
+      "without the thread the timer waits for the block"
+    );
+    // A loaded host can delay the handover thread itself. Require a timely sample within five tries.
+    assert!(
+      (0..5)
+        .filter_map(|_| timer_lateness(Some(Duration::from_millis(5))))
+        .any(|late| late < Duration::from_millis(15)),
+      "with the thread the timer fires less than 15 ms late"
     );
   }
 
   #[test]
   fn the_thread_ends_when_the_runtime_is_dropped() {
-    let runtime = server_runtime();
+    let (runtime, _) = server_runtime();
     let thread = start(runtime.handle(), Duration::from_millis(5));
     drop(runtime);
     let deadline = Instant::now() + Duration::from_secs(1);

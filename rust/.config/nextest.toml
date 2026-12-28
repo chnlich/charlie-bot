@@ -111,17 +111,17 @@ fail-fast = false
 [profile.check.junit]
 path = "junit.xml"
 
-# The profile a round runs the improve_remote suite with:
-#   cargo nextest run --profile improve-round --run-ignored only --test improve_remote
-# Its default filter excludes the tests that need a host privilege the round's write boundary withholds: creating
-# cgroups, reading a real cgroup and writing under /proc, which the round's own OOM score raise does. Most excluded
-# tests start a round. The runner creates the round cgroup at line 1358
-# of remote-runner.sh, before it starts the round's scope, and the boundary refuses that mkdir (line 21 of
-# dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs (remote-runner.sh line 1110),
-# which only a real cgroup has. The review test that outlives its agent makes a real cgroup itself, and the
-# real-boundary test runs the real sandbox on its fixed /tmp paths and reads a real cgroup. A round never starts an
-# excluded test, and no test checks its environment to pass. The integration profile does not inherit this filter, so
-# Integration runs every test of the binary.
+# The profile a round runs its tests with (dev/improve/landing.md Step 4):
+#   cargo nextest run --profile improve-round --run-ignored all --workspace -E 'package(=<crate>)'
+# Its default filter drops the subprocess entries, which run only under their parent test, and the tests that need a host
+# privilege the round's write boundary withholds: creating cgroups, reading a real cgroup and writing under /proc, which
+# the round's own OOM score raise does. CI runs the dropped tests. Most excluded improve_remote tests start a round. The
+# runner creates the round cgroup before it starts the round's scope (remote-runner.sh), and the boundary refuses that
+# mkdir (dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs, which only a real cgroup
+# has. The review test that outlives its agent makes a real cgroup itself, and the real-boundary test runs the real
+# sandbox on its fixed /tmp paths and reads a real cgroup. The charliebot-agents tests below make a session cgroup. A
+# round never starts an excluded test, and no test checks its environment to pass. The integration profile does not
+# inherit this filter, so Integration runs every ignored test.
 [profile.improve-round]
 inherits = "integration"
 # Improve rounds can use every CPU on the build host.
@@ -129,7 +129,13 @@ test-threads = "num-cpus"
 # A round keeps nextest's default: a slow test is reported and never killed.
 slow-timeout = { period = "60s" }
 default-filter = '''
-binary_id(=charliebot-script-tests::improve_remote) and not (
+not test(/_subprocess_entry$/) and
+not (package(=charliebot-agents) and (
+  test(=transport::spawn::tests::claude_compaction_keeps_its_nice_and_enters_the_session_cgroup_before_exec) or
+  test(=transport::spawn::tests::claude_one_shot_applies_nice_and_session_cgroup_before_exec) or
+  test(=spawn_lands_in_the_agents_slice_with_its_oom_priority)
+)) and
+not (binary_id(=charliebot-script-tests::improve_remote) and (
   test(=a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip) or
   test(=a_cached_member_cli_is_reused_without_a_download) or
   test(=a_class_of_any_name_that_lists_the_evidence_root_sets_the_age_line) or
@@ -219,5 +225,12 @@ binary_id(=charliebot-script-tests::improve_remote) and not (
   test(=the_settled_items_section_of_the_prompt_reaches_the_round_launch_verbatim) or
   test(=the_smallest_hours_among_the_listing_classes_set_the_age_line) or
   test(=two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home)
-)
+))
 '''
+
+# The stalled-server test sends its requests to a server that drains for a bounded time (DRAIN_BOUND of
+# connection_drain), so it runs first and alone, without the round's other tests taking the CPU the server needs.
+[[profile.improve-round.overrides]]
+filter = 'test(=a_stalled_stopping_server_answers_the_requests_that_arrived_in_time)'
+priority = 100
+threads-required = "num-test-threads"

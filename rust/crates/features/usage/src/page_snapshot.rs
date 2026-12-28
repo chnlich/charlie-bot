@@ -12,10 +12,10 @@ use std::time::Instant;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::list_price::{self, PriceError};
+use charliebot_core::text_repr::sha256_hex;
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 
 use crate::calendar::Week;
@@ -28,12 +28,7 @@ use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 /// takes a new tag, so a value an earlier build stored is computed again.
 const FORMAT: &str = "2";
 
-static PRICES: LazyLock<String> = LazyLock::new(|| {
-  Sha256::digest(list_price::table_text().as_bytes())
-    .iter()
-    .map(|byte| format!("{byte:02x}"))
-    .collect()
-});
+static PRICES: LazyLock<String> = LazyLock::new(|| sha256_hex(&list_price::table_text()));
 
 /// The snapshot the server's start computed and has not stored yet, with its ledger's path. The start holds the lock
 /// while it computes, so a page request that finds no stored snapshot waits for that computation and takes its result.

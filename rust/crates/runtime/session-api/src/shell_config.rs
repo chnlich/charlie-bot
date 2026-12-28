@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::paths;
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 /// The header that names the fingerprint a preload answer's server holds and a chat page's document renders.
 pub const SHELL_CONFIG_HEADER: &str = "x-shell-config";
@@ -89,8 +89,7 @@ pub fn newer_than(
 /// The hash of `value` with every object's keys sorted, so a map's iteration order never moves it.
 fn fingerprint(mut value: Value) -> String {
   value.sort_all_objects();
-  let digest = Sha256::digest(value.to_string().as_bytes());
-  let mut hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+  let mut hex = sha256_hex(&value.to_string());
   hex.truncate(FINGERPRINT_LENGTH);
   hex
 }

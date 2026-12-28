@@ -30,7 +30,7 @@ use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
 use charliebot_agents::acp::{tool_call_input, tool_call_raw_output};
 use charliebot_agents::foreground::{call_line_hex, decode_hex};
 use charliebot_core::event_types;
-use charliebot_services::acp_update::{USAGE_UPDATE, update_kind};
+use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, USAGE_UPDATE, update_kind};
 use charliebot_services::acp_usage::{InferenceUpdates, Usage};
 use charliebot_services::backend::Translate;
 use charliebot_services::midturn_delivery::DeliveryState;
@@ -72,8 +72,8 @@ impl DevinDialect {
 impl AcpDialect for DevinDialect {
   fn update(&mut self, update: &Value) -> Option<DialectOutput> {
     match update_kind(update) {
-      Some("tool_call") => Some(self.tool_call(update)),
-      Some("tool_call_update") => Some(self.tool_update(update)),
+      Some(TOOL_CALL) => Some(self.tool_call(update)),
+      Some(TOOL_CALL_UPDATE) => Some(self.tool_update(update)),
       Some(USAGE_UPDATE) => Some(DialectOutput {
         events: Vec::new(),
         usage: self.updates.observe(update).unwrap_or_default(),

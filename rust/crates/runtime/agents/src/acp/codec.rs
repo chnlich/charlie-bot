@@ -39,7 +39,7 @@ use crate::event_builders::{
 };
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
-use charliebot_services::acp_update::update_kind;
+use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, update_kind};
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
 use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed};
 use charliebot_store::run_records::RAW_LOG_NAME;
@@ -386,7 +386,7 @@ impl AcpCodec {
   fn update(&mut self, update: &Value) -> Vec<Value> {
     // A tool call ends the text before it: the result carries only the answer after the turn's last tool call, as a
     // cc-* result does. The check runs before a dialect that claims the update reads it.
-    if update_kind(update) == Some("tool_call")
+    if update_kind(update) == Some(TOOL_CALL)
       && let Some(latest) = self.latest_prompt()
     {
       self.texts.remove(&latest);
@@ -409,7 +409,7 @@ impl AcpCodec {
         let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
         return self.hold_chunk(ChunkKind::Thought, text);
       }
-      Some("tool_call") => {
+      Some(TOOL_CALL) => {
         let input = tool_call_input(update);
         vec![json!({
           "type": event_types::TOOL_USE,
@@ -418,7 +418,7 @@ impl AcpCodec {
           "input": input,
         })]
       }
-      Some("tool_call_update") => {
+      Some(TOOL_CALL_UPDATE) => {
         let status = update.get("status").and_then(Value::as_str);
         if !matches!(status, Some("completed" | "failed")) {
           return Vec::new();

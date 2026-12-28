@@ -2254,3 +2254,13 @@ fn schedule_trigger_request(session_id: &str, token: &str) -> Request<Body> {
     ))
     .expect("request builds")
 }
+
+#[test]
+fn legacy_local_watch_target_loads_without_exit_fields() {
+  let target: WatchTarget =
+    serde_json::from_value(json!({ "kind": "local_pid", "pid": 42 })).expect("target");
+  assert_eq!(
+    target,
+    WatchTarget::LocalPid { pid: 42, exit_file: None, log: None, pid_start: None }
+  );
+}

@@ -64,7 +64,8 @@ pub fn bind_launched(backend: &dyn AgentBackend) {
 }
 
 /// Reattaches the live input pipe that a server restart left open, while the Run's process still runs, and binds the
-/// process. A Run with no Run id, a turn that already ended, a backend without an input pipe, or a process that has
+/// process that has a Run id. A Run with no Run id takes no offers, and its pipe serves the writes its codec owes. A turn
+/// that already ended, a backend without an input pipe, or a process that has
 /// exited keeps its input for the next run. `midturn_run_id` is the id the backend names for the Run. `delivered` holds
 /// the input ids the session chat records as delivered to this Run (`delivered_input_ids`); the writes it does not
 /// hold still await their delivery.
@@ -76,7 +77,7 @@ pub async fn reattach_resumed(
   log_dir: &Path,
   is_alive: &Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> anyhow::Result<()> {
-  if !(is_alive() && midturn_run_id.is_some() && state.turn_status().is_none() && input_fifo) {
+  if !(is_alive() && state.turn_status().is_none() && input_fifo) {
     return Ok(());
   }
   state.restore_delivered(delivered)?;
@@ -85,7 +86,9 @@ pub async fn reattach_resumed(
     Ok(writer) => {
       let alive_probe = Arc::clone(is_alive);
       state.reattach_stdin(Box::new(writer), Arc::new(move || !alive_probe())).await?;
-      bind_process(Arc::clone(state));
+      if midturn_run_id.is_some() {
+        bind_process(Arc::clone(state));
+      }
       Ok(())
     }
     Err(error) if !is_alive() => {
@@ -1143,3 +1146,6 @@ mod tests {
     )
   }
 }
+
+#[cfg(test)]
+mod reattach_tests;

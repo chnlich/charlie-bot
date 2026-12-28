@@ -27,16 +27,16 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
-use crate::acp::recovery::Recovery;
+pub use crate::acp::recovery::Continuation;
+use crate::acp::recovery::{CONTINUE_PROMPT, Recovery};
 use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models, session_update,
   tool_call_input, tool_call_raw_output,
 };
-use crate::event_builders::{
-  make_error_event, make_result_event, make_system_message_event, make_text_event,
-};
+use crate::event_builders::{make_error_event, make_result_event, make_text_event};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
 use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, update_kind};
@@ -104,14 +104,15 @@ pub struct DialectOutput {
 
 /// An agent's own reading of its `session/update` kinds and prompt-response usage. `None` from `update` keeps the
 /// codec's standard reading of that update. `counts_response_usage` decides whether a prompt response's `usage`
-/// counts; the default counts it. `recovery_prompt` names the text that continues the session after a rejected
-/// prompt, or `None` when the rejection ends the prompt; the default recovers nothing.
+/// counts; the default counts it. `continuation` says how the session continues after a prompt rejected at `now`, with
+/// `draw` in `[0, 1)` as the random part of a wait, or `None` when the rejection ends the prompt; the default recovers
+/// nothing.
 pub trait AcpDialect: Send {
   fn update(&mut self, update: &Value) -> Option<DialectOutput>;
   fn counts_response_usage(&self) -> bool {
     true
   }
-  fn recovery_prompt(&self, _error: &Value) -> Option<&'static str> {
+  fn continuation(&self, _error: &Value, _now: SystemTime, _draw: f64) -> Option<Continuation> {
     None
   }
 }
@@ -270,17 +271,14 @@ impl AcpCodec {
     if emit {
       events.extend(closed);
     }
-    let recovery_prompt = error.and_then(|error| self.dialect.as_ref()?.recovery_prompt(error));
+    let continued = error.and_then(|error| {
+      let dialect = self.dialect.as_deref()?;
+      let session = self.session.lock().expect("ACP session mutex is not poisoned");
+      self.recovery.reject(&session, id, error, |now, draw| dialect.continuation(error, now, draw))
+    });
     match error {
-      Some(error) if recovery_prompt.is_some_and(|text| self.recovery.take_over(text)) => {
-        // The request's message stays undelivered: the session holds it, and the continuation's answer delivers it.
-        if emit {
-          let cause = error.get("message").and_then(Value::as_str).unwrap_or_default();
-          events.push(make_system_message_event(&format!(
-            "The agent rejected the prompt ({cause}). Continuing the same session once."
-          )));
-        }
-      }
+      // The request's message stays undelivered: the session holds it, and the continuation's answer delivers it.
+      Some(_) if continued.is_some() => events.extend(continued.flatten().filter(|_| emit)),
       Some(error) => {
         if emit {
           events.push(error_event(error));
@@ -292,6 +290,7 @@ impl AcpCodec {
         }
       }
       None => {
+        self.recovery.answered();
         if !self.undelivered.is_empty() {
           let keys = std::mem::take(&mut self.undelivered).iter().map(u64::to_string).collect();
           signals.push(MidturnSignal::Delivered(keys));
@@ -389,11 +388,15 @@ impl AcpCodec {
     if update_kind(update) == Some(TOOL_CALL)
       && let Some(latest) = self.latest_prompt()
     {
+      self.recovery.answered();
       self.texts.remove(&latest);
     }
     if let Some(dialect) = self.dialect.as_mut()
       && let Some(output) = dialect.update(update)
     {
+      if output.usage.input > 0 || output.usage.output > 0 {
+        self.recovery.answered();
+      }
       self.usage.add(&output.usage);
       return self.after_text(output.events);
     }
@@ -510,11 +513,11 @@ impl MidturnCodec for AcpCodec {
   }
 
   fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
-    let Some(text) = self.recovery.owed() else {
+    if !self.recovery.owed() || self.recovery.wait().is_some() {
       return Ok(None);
-    };
+    }
     let id = self.next_id;
-    let line = self.prompt_line(id, text)?;
+    let line = self.prompt_line(id, CONTINUE_PROMPT)?;
     self.next_prompt();
     self.recovery.written(id);
     Ok(Some(EncodedInput { key: id.to_string(), line }))
@@ -524,8 +527,16 @@ impl MidturnCodec for AcpCodec {
     let id = key
       .parse::<u64>()
       .with_context(|| format!("the input log names request {key}, not a JSON-RPC id"))?;
-    self.recovery.written(id);
+    self.recovery.restore(id);
     Ok(())
+  }
+
+  fn system_input_wait(&self) -> Option<SystemTime> {
+    self.recovery.wait()
+  }
+
+  fn end_system_input_wait(&mut self) {
+    self.recovery.end_wait();
   }
 
   fn take_open_text(&mut self) -> Vec<Value> {
@@ -533,7 +544,7 @@ impl MidturnCodec for AcpCodec {
   }
 
   fn turn_may_end(&self) -> bool {
-    self.outstanding.is_empty() && self.recovery.owed().is_none()
+    self.outstanding.is_empty() && !self.recovery.owed()
   }
 
   fn resume(
@@ -558,6 +569,8 @@ impl MidturnCodec for AcpCodec {
     }
     self.next_id = ids.iter().max().map_or(FIRST_PROMPT_ID, |max| (max + 1).max(FIRST_PROMPT_ID));
     self.outstanding = ids.iter().copied().collect();
+    let raw_log = transport_dir.join(RAW_LOG_NAME);
+    self.recovery.replay(&raw_log, &read_output_before(&raw_log, u64::MAX)?)?;
     // The replayed answers take no delivery: `restore_undelivered` names the writes that still await one, because a
     // write logged after an answer before the cursor must not be claimed by that answer.
     // Output before the checkpoint was projected by the process that wrote it. Its requests and usage still count.

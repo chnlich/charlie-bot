@@ -2,8 +2,8 @@
 # A stand-in for `devin --print` and `devin acp`. The test links it as `devin` in its own directory. Staged
 # `responses/<call>/` files provide each call's output; without that directory, the root-level files provide the response
 # as before. Each call's argv is written to `call-<n>-argv.txt` and the latest argv remains in `argv.txt`. An `acp` argument
-# selects the ACP mode: its requests go to `call-<n>-requests.txt`, and its one session/prompt is answered from the call's
-# `error.json` (a JSON-RPC error object) or else its `answer.txt`.
+# selects the ACP mode: its requests go to `call-<n>-requests.txt`, and each session/prompt is answered from the call's
+# `error.<request id>.json` or `error.json` (a JSON-RPC error object) or else its `answer.txt`.
 set -eu
 dir=$(dirname "$0")
 call_count_file="$dir/call-count"
@@ -51,8 +51,10 @@ serve_acp() {
         printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[]}}\n' "$id"
         ;;
       session/prompt)
-        if [ -f "$response_dir/error.json" ]; then
-          printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$(cat "$response_dir/error.json")"
+        error="$response_dir/error.$id.json"
+        [ -f "$error" ] || error="$response_dir/error.json"
+        if [ -f "$error" ]; then
+          printf '{"jsonrpc":"2.0","id":%s,"error":%s}\n' "$id" "$(cat "$error")"
         else
           text=$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' "$response_dir/answer.txt" | awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }')
           printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%s"}}}}\n' "$session_id" "$text"

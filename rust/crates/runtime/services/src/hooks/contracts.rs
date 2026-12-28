@@ -388,6 +388,8 @@ pub struct RetryAfter {
   pub after: Duration,
   /// The absolute reset stated by the backend, or calculated from its relative reset text.
   pub resets_at: OffsetDateTime,
+  /// Whether the run itself already waited for this refusal on its own session, so no caller reruns the input for it.
+  pub waited_in_run: bool,
 }
 
 pub trait AgentBackend: Send {

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use charliebot_agents::agent_environment;
-use charliebot_agents::backend_pool::{self, MemberFailure, QUOTA_ERROR_PATTERNS};
+use charliebot_agents::backend_pool::{self, BackendPool, MemberFailure, QUOTA_ERROR_PATTERNS};
 use charliebot_agents::backend_types::{self, BuiltBackend};
 use charliebot_agents::event_builders;
 use charliebot_agents::gh_wrapper;
@@ -56,6 +56,7 @@ use crate::backend_retry;
 use crate::backend_retry::RetryCounters;
 use crate::completion::TaskCompletion;
 use crate::midturn_delivery::FreshTranslate;
+use crate::rate_wait;
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
@@ -206,6 +207,8 @@ pub struct Worker {
   held_native_id: Option<String>,
   run_kind: RunKind,
   on_session_event: Option<SessionEventFn>,
+  /// The pool whose records a rate-limit wait cools its member in. A run with no pool records none.
+  pool: Option<Arc<BackendPool>>,
   post_result_timeout: Duration,
   cleanup_timeout: Duration,
   relays: AtomicUsize,
@@ -247,6 +250,7 @@ impl Worker {
       held_native_id: spec.held_native_id,
       run_kind: spec.run_kind,
       on_session_event: None,
+      pool: None,
       post_result_timeout: DEFAULT_POST_RESULT_TIMEOUT,
       cleanup_timeout: DEFAULT_CLEANUP_TIMEOUT,
       relays: AtomicUsize::new(0),
@@ -260,6 +264,11 @@ impl Worker {
   /// Binds the session-level notice hook (`Worker.on_session_event`).
   pub fn set_on_session_event(&mut self, hook: SessionEventFn) {
     self.on_session_event = Some(hook);
+  }
+
+  /// Binds the pool that records the member of a rate-limit wait as cooling.
+  pub fn set_pool(&mut self, pool: Arc<BackendPool>) {
+    self.pool = Some(pool);
   }
 
   /// Builds each process's environment when the process spawns, in place of `WorkerSpec.extra_env`. A run whose
@@ -624,13 +633,14 @@ impl Worker {
   fn open_sink(&self) -> anyhow::Result<Arc<RunSink>> {
     fs::create_dir_all(&self.data_dir)
       .with_context(|| format!("creating run directory {}", self.data_dir.display()))?;
-    let sink = RunSink::open(
+    let mut sink = RunSink::open(
       &self.events_log,
       Arc::clone(&self.features.store),
       self.session_id.clone(),
       self.thread_id.clone(),
       self.on_session_event.clone(),
     )?;
+    sink.wait_cooling = rate_wait::target(&self.features, &self.pool, &self.backend_option);
     Ok(Arc::new(sink))
   }
 
@@ -1073,7 +1083,11 @@ impl RunProcess for WorkerProcess<'_> {
           w.run_kind == RunKind::Review,
           opt,
         );
-        let inputs = (quota.temporary, quota.failure(), quota.retry_after.map(|r| r.after));
+        let inputs = (
+          quota.temporary,
+          quota.failure(),
+          quota.retry_after.filter(|r| !r.waited_in_run).map(|r| r.after),
+        );
         let state = (&self.sink.produced_output, &mut launch.backend_kwargs, &mut self.retries);
         if let Some((notice, delay)) =
           backend_retry::plan_worker_retry(inputs, scope, state).await?
@@ -1200,6 +1214,7 @@ struct RunSink {
   failure_messages: Mutex<Vec<String>>,
   /// Whether the current attempt has produced output a rerun would repeat.
   produced_output: AtomicBool,
+  wait_cooling: Option<rate_wait::Target>,
 }
 
 impl RunSink {
@@ -1222,6 +1237,7 @@ impl RunSink {
       session_id,
       channel,
       on_session_event,
+      wait_cooling: None,
       context_tokens: Mutex::new(None),
       failure_messages: Mutex::new(Vec::new()),
       produced_output: AtomicBool::new(false),
@@ -1317,6 +1333,9 @@ async fn handle_event(
 ) -> anyhow::Result<bool> {
   let event_type = event.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
   sink.record_failure(&event);
+  if let Some((features, pool, backend_id)) = &sink.wait_cooling {
+    rate_wait::cool(features, pool, &sink.session_id, backend_id, &event).await?;
+  }
   backend_retry::record_output_if_any(&sink.produced_output, &event);
   // The run-start adoption signal carries no renderable content, so it is persisted and not broadcast.
   if event_type == ET::SESSION_ATTACHED {

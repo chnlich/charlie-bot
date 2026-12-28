@@ -29,6 +29,8 @@ pub const PARENT_TOOL_USE_ID: &str = "parent_tool_use_id";
 /// The field a `tool_result` block or a `result` event sets when what it reports failed. A reader treats an absent
 /// field as no error, so a writer states only the failure.
 pub const IS_ERROR: &str = "is_error";
+/// The field of a rate-limit wait's log line that states when the refused member recovers, as an ISO 8601 time.
+pub const COOLS_UNTIL: &str = "cools_until";
 /// The field a Claude Code assistant event sets to true when its message is a synthetic API error, such as a failed
 /// login. A reader treats an absent field as no API error.
 pub const IS_API_ERROR_MESSAGE: &str = "is_api_error_message";

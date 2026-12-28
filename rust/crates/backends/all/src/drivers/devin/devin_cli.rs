@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::io::AsyncWrite;
 
-use super::acp::{DevinDialect, DevinTranslate};
+use super::acp::{DevinDialect, DevinTranslate, RateLimit};
 use super::export;
 use super::options::login_env;
 use super::preamble;
@@ -52,6 +52,11 @@ const BYPASS_CONFIG_VALUE: &str = "bypass";
 static RETRYABLE_ERROR_KEY: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r#""cognition\.ai/retryable"\s*:\s*true\b"#)
     .expect("the Devin retryable-key pattern is valid")
+});
+
+static UNAVAILABLE_ERROR_KIND: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r#""cognition\.ai/errorKind"\s*:\s*"unavailable""#)
+    .expect("the Devin error-kind pattern is valid")
 });
 
 /// The `devin` backend of one launch.
@@ -358,7 +363,14 @@ fn retry_after_error_at(error_text: &str, now: OffsetDateTime) -> Option<RetryAf
     return None;
   }
   let reset = provider_refusal::stated_reset(error_text, now)?;
-  Some(RetryAfter { after: reset.after, resets_at: reset.resets_at })
+  // The dialect waits these out on the run's session, so the refusal reaches a caller only once its waits are used up.
+  let waited_in_run = UNAVAILABLE_ERROR_KIND.is_match(error_text)
+    && match RateLimit::of(error_text) {
+      Some(RateLimit::Request) => true,
+      Some(RateLimit::FreeModel) => reset.after <= provider_refusal::MAX_WAIT,
+      None => false,
+    };
+  Some(RetryAfter { after: reset.after, resets_at: reset.resets_at, waited_in_run })
 }
 
 #[cfg(test)]

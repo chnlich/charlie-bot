@@ -273,7 +273,7 @@ fn acp_error_message(data: Option<Value>) -> String {
   codec.encode_prompt("run the turn").unwrap();
   let mut error = json!({
     "code": -32000,
-    "message": "Reached free model rate limit. Your limit will reset in 22 seconds (at 01:19 UTC).",
+    "message": "Reached a daily limit. Your limit will reset in 22 seconds (at 01:19 UTC).",
   });
   if let Some(data) = data {
     error["data"] = data;

@@ -7,6 +7,9 @@
 //! has a readback, that readback answers instead. Every failure prints one JSON object on stderr
 //! with `code` and `effect` fields and exits 1, unless the command maps the status elsewhere.
 
+#[macro_use(print, eprint)]
+extern crate charliebot_core;
+
 pub mod args;
 pub mod base_url;
 pub mod channel_verb;

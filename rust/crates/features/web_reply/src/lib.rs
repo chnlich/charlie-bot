@@ -3,6 +3,9 @@
 //! owns the web turn-end checks and their notice delivery, renders the reply chat lines, and the web-reply
 //! status field of each session. It also answers the sessions' news: every open item and the recent replies.
 
+#[macro_use(print, println, eprintln)]
+extern crate charliebot_core;
+
 mod api;
 mod ask_rounds;
 pub mod audit;

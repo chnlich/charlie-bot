@@ -2,6 +2,9 @@
 //! `$CHARLIEBOT_HOME/taste/rows.jsonl`, the `taste` CLI, and the turn contribution that puts the table's index into
 //! every manager and worker run.
 
+#[macro_use(print, println)]
+extern crate charliebot_core;
+
 mod anchor;
 pub mod candidates;
 mod check_dispatch;

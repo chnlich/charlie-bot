@@ -168,8 +168,7 @@ fn refuse_wrap_tmpfs(matches: &ArgMatches, home: &Path) -> Result<(), CliExit> {
 }
 
 fn flush_stdout() -> Result<(), CliExit> {
-  use std::io::Write as _;
-  std::io::stdout().flush().map_err(|error| CliExit::error(error.to_string()))
+  charliebot_core::cli_output::flush().map_err(|error| CliExit::error(error.to_string()))
 }
 
 impl CheckInputs {

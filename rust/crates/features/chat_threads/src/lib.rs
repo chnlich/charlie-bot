@@ -3,6 +3,9 @@
 //! share is in `thread_entry`, the window their read commands
 //! answer with is in `thread_read`, and the chat line their reply events render is in `reply_event`.
 
+#[macro_use(print, println)]
+extern crate charliebot_core;
+
 mod api;
 pub mod archive_policy;
 pub mod backfill;

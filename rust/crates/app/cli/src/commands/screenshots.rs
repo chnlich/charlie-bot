@@ -24,7 +24,7 @@ use charliebot_services::backend::ReviewImageReads;
 use charliebot_tasks::land::LandingRecord;
 use charliebot_tasks::web_screenshots::{self, ViewLine, WebPagePath};
 use charliebot_web_paths::{
-  parse_changed_paths, print_protected, print_undecided, print_web_change,
+  parse_changed_paths, protected_lines, undecided_lines, web_change_lines,
 };
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -180,7 +180,7 @@ fn check(options: CheckOptions) -> Result<(), CliExit> {
   let base = options.base.as_deref();
   let pages =
     runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
-  print_undecided(&pages);
+  eprint!("{}", undecided_lines(&pages));
   if let Some(landing) = &options.landing {
     return check_landing(&runtime, &worktree, base, &options.head, &pages, landing);
   }
@@ -209,9 +209,11 @@ fn classify(
     ))
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   if !pages.is_empty() {
-    print_web_change(pages, exempt);
+    print!("{}", web_change_lines(pages, exempt));
   }
-  if print_protected(changed) {
+  let protected = protected_lines(changed);
+  print!("{protected}");
+  if !protected.is_empty() {
     return Err(CliExit::contract(
       json!({"error": "the changed paths include protected files, which reach main only through `charliebot land` or \
                        `dev/improve/github-post.sh pr-merge`"}),
@@ -284,7 +286,7 @@ fn check_round(
     )
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   }
-  print_web_change(pages, exempt);
+  print!("{}", web_change_lines(pages, exempt));
   Ok(())
 }
 

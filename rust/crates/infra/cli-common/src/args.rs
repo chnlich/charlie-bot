@@ -74,7 +74,7 @@ fn with_infer_long_args_in_place(command: &mut Command) {
 
 #[cfg(test)]
 mod tests {
-  use clap::Parser;
+  use clap::{Arg, Parser};
 
   use super::*;
 
@@ -95,7 +95,7 @@ mod tests {
   #[test]
   fn the_setting_reaches_nested_subcommands_without_duplicating_them() {
     let command = Command::new("session")
-      .subcommand(Command::new("send").arg(clap::Arg::new("message").long("message")));
+      .subcommand(Command::new("send").arg(Arg::new("message").long("message")));
     let command = with_infer_long_args(command);
     assert_eq!(command.get_subcommands().count(), 1);
     // No public getter for the setting: parsing a unique prefix is the observable proof.

@@ -296,6 +296,7 @@ fn parse_url(url: &str) -> Result<String, CliExit> {
 mod tests {
   use std::io::{Read, Write};
   use std::net::{TcpListener, TcpStream};
+  use std::sync::mpsc::Receiver;
   use std::thread;
 
   use super::*;
@@ -312,7 +313,7 @@ mod tests {
     }
   }
 
-  fn stub(status: u16, body: &[u8]) -> (String, std::sync::mpsc::Receiver<Vec<u8>>) {
+  fn stub(status: u16, body: &[u8]) -> (String, Receiver<Vec<u8>>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let body = body.to_vec();

@@ -7,6 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread::JoinHandle;
 
 use charliebot_compat::http_client::{self, ClientError, Policy, Settings};
+use charliebot_core::test_support::HeldPort;
 
 /// A proxy on a local port that refuses the first tunnel it is asked for. The thread returns the request line
 /// the client sent.
@@ -56,7 +57,7 @@ async fn https_requests_go_through_https_proxy() {
 async fn a_redirect_comes_back_unfollowed() {
   // The Location names a port that nothing listens on, held so a parallel test cannot take it: a
   // followed redirect fails the send instead of answering.
-  let held = charliebot_core::test_support::HeldPort::bind();
+  let held = HeldPort::bind();
   let location = format!("http://{}/followed", held.addr());
   let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
   let url = format!("http://{}/start", listener.local_addr().expect("the listener has an address"));

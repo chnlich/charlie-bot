@@ -1,8 +1,8 @@
 //! The HTML fragment of `charliebot artifact chart`: one style element and one figure whose radio buttons and CSS
 //! alone select what shows. `style` also gives `artifact check` the exact bytes it accepts for a figure's style.
 
+use charliebot_core::text_repr::sha256_bytes_hex;
 use charliebot_html::dom::{Element, element_text, find};
-use sha2::{Digest, Sha256};
 
 use crate::chart_stats::{self, BINS, Distribution, Group, MAX_GROUPS, Rows, Spec, quantile};
 use crate::chart_words::{RowsCount, Words};
@@ -560,17 +560,17 @@ fn selector(label: &str, name: &str, options: &[(String, &str)]) -> String {
 
 /// The figure's id, from everything the figure is made of, so that the same input gives the same bytes.
 fn figure_id(request: &Request<'_>) -> String {
-  let mut hash = Sha256::new();
+  let mut input = Vec::new();
   let specs = request.values.iter().chain(request.groupings);
   let fields = specs
     .flat_map(|spec| spec.columns.iter().chain([&spec.label]).map(String::as_str).chain([""]))
     .chain([request.population, request.file_name, request.source]);
   for field in fields {
-    hash.update((field.len() as u64).to_le_bytes());
-    hash.update(field.as_bytes());
+    input.extend_from_slice(&(field.len() as u64).to_le_bytes());
+    input.extend_from_slice(field.as_bytes());
   }
-  hash.update([u8::from(request.rows.counts.is_some())]);
-  let hex = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+  input.push(u8::from(request.rows.counts.is_some()));
+  let hex = sha256_bytes_hex(&input);
   format!("{ID_PREFIX}{}", &hex[..ID_HEX])
 }
 

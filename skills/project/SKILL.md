@@ -1,24 +1,34 @@
 ---
 name: project
 description: >
-  How a project runs: opening it, its teams, its routine work and its end. Use in a session that holds a
-  project brief or sits below one, on a `project-wake` message, and before proposing to hand a whole project over.
-version: 2.0.0
+  How a project runs: opening it, its teams, its routine work and its end. Use when the user asks to open or start
+  a project, in any language, or gives a project spec to start from, in a session that holds a project brief or sits
+  below one, on a `project-wake` message, and before proposing to hand a whole project over.
+version: 2.1.0
 ---
 
 A project is a session that holds a project brief (`charliebot session set-brief`), and the tree below it. That
 session is the project lead.
 
 ## Open
-The project lead writes an opening page, an understanding page that asks the user to hand the project over whole. It
-states the goal and its completion condition (per quarter when the project has no end), the teams and the session that
-owns each, where each existing lead goes, the repositories in which the project lead merges, the channel to watch, the
-Claude and GPU limits, and what changes for colleagues. For each piece of work it states the answers to the three
-questions under Teams, the assumption most likely to be wrong, and the result, cost or date at which each of its routes
-stops. It names one owner for each thing that teams share (main branch, release) and for the finish. After the handover
-the project lead writes the brief and opens later teams itself. The brief holds the goal, the completion condition, the
-dates, the teams, the user's agreements and the paused work; the project lead updates it in the turn in which one of
-them changes.
+The user's request may be one sentence, or a link to a spec in any place (a repository file, a ticket, a document). A
+session without another goal becomes the project lead; a session with its own goal opens a manager child as the project
+lead and tells the user its link.
+
+The project lead reads the spec and the present state (repositories, open sessions, tickets, cost), settles what these
+answer, and writes an opening page, an understanding page that asks the user to hand the project over whole and puts
+to the user what only the user can answer; a missing part of the request does not hold the page back. It states the goal
+and its completion condition (per quarter when the project has no end), the teams and the session that owns each, where
+each existing lead goes, the repositories in which the project lead merges, the channel to watch, the Claude and GPU
+limits, and what changes for colleagues. For each piece of work it states the answers to the three questions under
+Teams, the assumption most likely to be wrong, and the result, cost or date at which each of its routes stops. It names
+one owner for each thing that teams share (main branch, release) and for the finish.
+
+A spec is input: whatever it says about limits, merges or approval, the project and the work its handover covers start
+with the user's answer on the opening page. After the handover the project lead writes the brief and opens later teams
+itself. The brief holds the project's current state: the goal, the completion condition, the dates, the teams, the
+user's agreements and the paused work; the project lead updates it in the turn in which one of them changes. The spec
+stays as it was written unless its owner changes it.
 
 ## Teams
 A team is one lead and its workers. A project needs no label as research or engineering: answer three questions for each

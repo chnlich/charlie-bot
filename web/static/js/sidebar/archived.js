@@ -32,6 +32,7 @@ const archivedState = {
   nextBefore: null,
   nextBeforeId: null,
   hasMore: false,
+  firstPageError: null, // why the empty list shows no rows: page 1 failed and nothing loaded since
   renderedCount: 0,
   rows: [],        // every delivered row in first-delivery order: archived rows plus context ancestors
   rowIds: {},      // delivered row id -> true, the merge's dedup key
@@ -101,7 +102,10 @@ function renderArchivedFoot() {
 // delivered it. A group header counts the group's whole archive, as its strip pill does, not the rows loaded so far.
 function repaintArchivedTree() {
   if (!archivedState.rows.length) {
-    archivedState.rowsEl.innerHTML = renderEmptyNote('No archived sessions');
+    const err = archivedState.firstPageError;
+    archivedState.rowsEl.innerHTML = err
+        ? Sidebar.sidebarLoadErrorHtml(Sidebar.listingFailureText('Archive', err))
+        : renderEmptyNote('No archived sessions');
     return;
   }
   Sidebar.renderGroupedSessionList(archivedState.rows, 'archived', {
@@ -171,6 +175,7 @@ async function fetchArchivedPage() {
     const page = await requestArchivedPage(
         ARCHIVED_PAGE_LIMIT, archivedState.nextBefore, archivedState.nextBeforeId, epoch);
     if (epoch !== archivedState.epoch) return;
+    archivedState.firstPageError = null;
     archivedState.groups = page.groups;
     archivedState.hasMore = page.has_more;
     archivedState.nextBefore = page.next_before;
@@ -198,12 +203,14 @@ function showArchivedFetchFailure(err) {
     showToast(`Could not load more of the Archive: ${err.message}`, true, {aboveComposer: true});
     return;
   }
-  archivedState.rowsEl.innerHTML = Sidebar.sidebarLoadErrorHtml(Sidebar.listingFailureText('Archive', err));
+  archivedState.firstPageError = err;
+  repaintArchivedTree();
 }
 
 // The one place a refresh rebuilds the list-derived state: the merged rows with
 // their bookkeeping, and the strip totals and cursor the walk's last page carries.
 function setArchivedList(list, lastPage) {
+  archivedState.firstPageError = null;
   archivedState.rows = list.rows;
   archivedState.rowIds = list.rowIds;
   archivedState.rowGroups = list.rowGroups;
@@ -238,8 +245,8 @@ async function refreshArchivedView() {
       beforeId = page.next_before_id;
     } while (page.has_more && list.renderedCount < loadedCount);
     // Server rows are JSON with a fixed key order, so their serialized form
-    // compares every field the row render reads.
-    if (JSON.stringify(list.rows) === JSON.stringify(archivedState.rows)) return;
+    // compares every field the row render reads. A failed first page left an error to replace, even by no rows.
+    if (!archivedState.firstPageError && JSON.stringify(list.rows) === JSON.stringify(archivedState.rows)) return;
     const nav = document.getElementById('session-list');
     const scrollTop = nav.scrollTop;
     setArchivedList(list, page);
@@ -280,6 +287,7 @@ function resetArchivedList() {
   archivedState.nextBefore = null;
   archivedState.nextBeforeId = null;
   archivedState.hasMore = false;
+  archivedState.firstPageError = null;
   archivedState.renderedCount = 0;
   archivedState.rows = [];
   archivedState.rowIds = {};

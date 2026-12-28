@@ -13,6 +13,7 @@ use charliebot_mock_home::generate::generate;
 use charliebot_mock_home::usage_ledger::copy_seed_ledger;
 use charliebot_mock_home::{DATA_VERSION, Language, Shape};
 use serde_json::Value;
+use tempfile::Builder;
 
 #[allow(dead_code)] // Each check uses part of the shared server and browser modules.
 mod support;
@@ -123,7 +124,7 @@ fn the_usage_and_recordings_pages_fit_the_window_at_the_fold_inner_screen() {
   let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_charliebot-server"));
   assert!(server_bin.is_file(), "the server binary is missing: {}", server_bin.display());
   let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-  let root = tempfile::Builder::new()
+  let root = Builder::new()
     .prefix("page-stacking-")
     .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
     .expect("the test directory is created");

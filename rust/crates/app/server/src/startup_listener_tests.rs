@@ -21,6 +21,7 @@ use charliebot_services::{FeatureContext, RuntimeServices, StartupStop};
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_wiring::Wired;
 use serde_json::{Map, Value, json};
 
 /// A synthetic config with the agent cgroup limits and the disk floor at zero, and the local-work guard off.
@@ -70,7 +71,7 @@ pub(crate) fn features_over(home: &Path) -> Arc<FeatureContext> {
 }
 
 /// [`features_over`] with the task runtime that the wiring builds over it.
-pub(crate) fn wired_over(home: &Path) -> (Arc<FeatureContext>, charliebot_wiring::Wired) {
+pub(crate) fn wired_over(home: &Path) -> (Arc<FeatureContext>, Wired) {
   let wired = charliebot_wiring::register_all().expect("the listed packages register");
   let registry = Arc::clone(&wired.hooks);
   let cfg = registry.load_config(home).expect("the synthetic config loads");

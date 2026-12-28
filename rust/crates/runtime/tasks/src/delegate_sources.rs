@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::paths;
 
-use crate::task_spec_headings::{is_heading, is_next_heading};
+use crate::task_spec_headings::{SOURCE_FILES, is_heading, is_next_heading};
 
 /// Normalize and check the resulting source list with one fetch per branch.
 pub fn normalize(
@@ -59,7 +59,7 @@ fn check_with_refs(
   cache: &mut Refs,
 ) -> Result<(), SourceCheckError> {
   let lines: Vec<_> = spec.lines().collect();
-  let Some(start) = lines.iter().position(|line| is_heading(line, "Source Files")) else {
+  let Some(start) = lines.iter().position(|line| is_heading(line, SOURCE_FILES)) else {
     return Ok(());
   };
   let mut target = None;

@@ -15,12 +15,15 @@ use std::path::Path;
 use charliebot_services::pages::WEB_DIR_NAME;
 use charliebot_store::metadata::TaskType;
 
-use crate::task_spec_headings::{is_heading, is_next_heading};
+use crate::task_spec_headings::{
+  ACCEPTANCE_TESTS, REQUIRED_BEHAVIOR, REVIEWER_CHECKLIST, SOURCE_FILES, is_heading,
+  is_next_heading,
+};
 use crate::web_screenshots::{demo_names, is_web_page_path, protected};
 
 /// The sections whose text can name the paths that a change touches.
 const PATH_SECTIONS: [&str; 4] =
-  ["Source Files", "Required Behavior", "Acceptance Tests", "Reviewer Checklist"];
+  [SOURCE_FILES, REQUIRED_BEHAVIOR, ACCEPTANCE_TESTS, REVIEWER_CHECKLIST];
 
 /// The punctuation that wraps a word of a spec, shed before the word is read as a path or a file name.
 const WORD_WRAPPERS: &[char] = &['`', '"', '\'', '(', ')', '[', ']', '<', '>', ',', ';', ':', '.'];

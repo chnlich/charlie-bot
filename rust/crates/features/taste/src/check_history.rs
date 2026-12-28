@@ -9,6 +9,7 @@ use charliebot_core::event_types;
 use charliebot_store::metadata::{TASK_TYPE_FIELD, TaskType};
 use charliebot_store::{ChatEvent, Store, layout};
 use charliebot_tasks::completion::RUN_REF_PREFIX;
+use charliebot_tasks::task_spec_headings::SOURCE_FILES;
 use serde_json::Value;
 
 use crate::fork_tag::{self, Kind};
@@ -224,7 +225,7 @@ fn child_report(events: &[Value], child: &str) -> Option<ChildReport> {
 
 /// The first path under a spec's `## Source Files` heading.
 fn source_file(description: &str) -> Option<String> {
-  section(description, "## Source Files")
+  section(description, &format!("## {SOURCE_FILES}"))
     .into_iter()
     .find_map(|line| line.strip_prefix("- "))
     .map(str::to_owned)

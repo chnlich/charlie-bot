@@ -1061,7 +1061,7 @@ mod tests {
     let worker =
       test_support::create_node(&features.store, "live-running-worker", None, TaskProfile::Worker)
         .await;
-    // The Slack thread session is a sidebar view's row, which the Threads tab lists and the Workspace tab hides.
+    // This thread has no waiting items, so only Threads lists it.
     let mut thread = SessionMetadata::new("live-slack-thread", "Slack thread", TaskProfile::Worker);
     thread.extra.insert("slack_origin".to_string(), json!({"channel": "C0SYNTHETIC"}));
     write_session(&features.store, &thread);

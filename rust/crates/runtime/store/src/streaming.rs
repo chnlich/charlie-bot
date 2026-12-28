@@ -174,10 +174,14 @@ impl StreamingManager {
 
   /// Broadcast one JSON frame to every subscriber of the named channel.
   pub async fn broadcast(&self, channel: &str, frame: Value) -> StoreResult<()> {
-    self.broadcast_with_serializer(channel, frame, serialize_frame).await
+    self.broadcast_now(channel, frame)
   }
 
-  async fn broadcast_with_serializer(
+  pub(crate) fn broadcast_now(&self, channel: &str, frame: Value) -> StoreResult<()> {
+    self.broadcast_with_serializer(channel, frame, serialize_frame)
+  }
+
+  fn broadcast_with_serializer(
     &self,
     channel: &str,
     frame: Value,
@@ -699,7 +703,6 @@ mod tests {
           serialize_frame(frame)
         },
       )
-      .await
       .unwrap();
     let first_frame = first.recv().await.unwrap();
     assert_eq!(second.recv().await.unwrap(), first_frame);

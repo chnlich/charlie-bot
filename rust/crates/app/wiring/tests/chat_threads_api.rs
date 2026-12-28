@@ -238,7 +238,7 @@ async fn a_thread_session_nested_under_a_workspace_manager_lists_only_in_the_wor
 }
 
 #[tokio::test]
-async fn a_top_level_thread_session_and_its_subtree_list_only_in_the_threads_view() {
+async fn a_quiet_top_level_thread_and_its_subtree_list_only_in_the_threads_view() {
   let server = Server::new(&SERVER);
   seed(&server.features);
   let slots = server.features.hooks.metadata_slots();
@@ -265,13 +265,39 @@ async fn a_top_level_thread_session_and_its_subtree_list_only_in_the_threads_vie
 }
 
 #[tokio::test]
-async fn the_workspace_and_threads_lists_partition_the_active_rows() {
-  let server = Server::new(&SERVER);
+async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
+  let mut packages = SERVER.to_vec();
+  packages.push(("features.web_reply", |hooks, _| charliebot_web_reply::register(hooks)));
+  let server = Server::new(&packages);
   let corpus = seed(&server.features);
   let mut cron = session("cron-bound", TaskProfile::Manager, None);
   cron.schedule_cron = Some("0 8 * * *".to_string());
   write_session(&server.features.store, &server.features.hooks.metadata_slots(), &cron);
   let app = server.app();
+  let store = &server.features.store;
+  let direct = feishu_thread("waiting-direct", None);
+  let root = feishu_thread("waiting-root", None);
+  let parent = session("waiting-parent", TaskProfile::Manager, Some(&root.id));
+  let leaf = session("waiting-leaf", TaskProfile::Worker, Some(&parent.id));
+  let sibling = session("quiet-sibling", TaskProfile::Manager, Some(&root.id));
+  for meta in [&direct, &root, &parent, &leaf, &sibling] {
+    write_session(store, &server.features.hooks.metadata_slots(), meta);
+  }
+  let waiting = [&direct.id, &leaf.id];
+  let set_items = async |id: &str, items: Value| {
+    store
+      .update_slot_fields(
+        id,
+        "web_reply",
+        serde_json::Map::from_iter([("web_status".into(), json!({"waiting": items}))]),
+      )
+      .await
+  };
+  let initial = json_list(send(&app, get_request("/api/sessions/", false)).await).await;
+  assert!(!row_ids(&initial).contains(&root.id));
+  for id in waiting {
+    set_items(id, json!([{"text": "Choose a delivery date"}])).await.unwrap().unwrap();
+  }
   let workspace = json_list(send(&app, get_request("/api/sessions/", false)).await).await;
   let threads = json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
   let workspace_ids = row_ids(&workspace);
@@ -288,7 +314,39 @@ async fn the_workspace_and_threads_lists_partition_the_active_rows() {
     .collect();
   assert!(workspace_ids.contains(&corpus.plain));
   assert!(workspace_ids.contains(&cron.id), "a cron-bound session stays in the Workspace");
-  assert!(workspace_ids.is_disjoint(&thread_ids));
+  let path =
+    HashSet::from([root.id.clone(), parent.id.clone(), leaf.id.clone(), direct.id.clone()]);
+  assert!(thread_ids.contains(&sibling.id));
+  assert!(thread_ids.contains(&corpus.slack_thread));
+  assert_eq!(threads.len(), thread_ids.len());
+  assert_eq!(&workspace_ids & &thread_ids, path);
+  assert_eq!(workspace.len(), workspace_ids.len());
+  for id in waiting {
+    assert_eq!(row_for(&workspace, id)["has_waiting_items"], true);
+    assert_eq!(row_for(&threads, id)["has_waiting_items"], true);
+  }
+  let get = async |uri: &str| {
+    let response = send(&app, get_request(uri, false)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice::<Value>(&bytes(response).await).unwrap()
+  };
+  let poll = "/api/sessions/status?filter=all";
+  let open = get(poll).await;
+  for id in &path {
+    assert!(open["rows"].get(id).is_some());
+  }
+  for id in waiting {
+    set_items(id, json!([])).await.unwrap().unwrap();
+  }
+  let closed = json_list(send(&app, get_request("/api/sessions/", false)).await).await;
+  assert!(row_ids(&closed).is_disjoint(&thread_ids));
+  let refresh =
+    get("/api/sessions/?ids=waiting-root,waiting-parent,waiting-leaf,waiting-direct").await;
+  assert_eq!(serde_json::from_value::<HashSet<String>>(refresh["gone"].clone()).unwrap(), path);
+  let closed = get(poll).await;
+  for id in &path {
+    assert!(closed["rows"].get(id).is_none());
+  }
   assert_eq!(&workspace_ids | &thread_ids, active);
   assert!(!thread_ids.contains(&corpus.plain));
 

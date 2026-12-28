@@ -128,13 +128,24 @@ impl Store {
   /// Notify sidebar subscribers that one task-tree fact changed. The frame names only the session: its readers refetch
   /// the row, and the fact's kind has no reader.
   pub async fn broadcast_task_tree_changed(&self, session_id: &str) -> StoreResult<()> {
-    self.broadcast_sidebar(session_id, event_types::TASK_TREE_CHANGED, Map::new()).await
+    self.send_tree_change(session_id)
+  }
+
+  fn send_tree_change(&self, session_id: &str) -> StoreResult<()> {
+    self.streaming_manager.broadcast_now(
+      streaming::SIDEBAR_CHANNEL,
+      json!({"type": event_types::TASK_TREE_CHANGED, "session_id": session_id}),
+    )
   }
 
   /// Best-effort sidebar notification for one node's durable task fact. Call it after the fact is durable: a failure is
   /// logged and never fails the write.
   pub async fn notify_task_tree_changed(&self, session_id: &str) {
-    if let Err(error) = self.broadcast_task_tree_changed(session_id).await {
+    self.notify_tree_change(session_id);
+  }
+
+  pub(crate) fn notify_tree_change(&self, session_id: &str) {
+    if let Err(error) = self.send_tree_change(session_id) {
       tracing::error!(session_id, %error, "task_tree_changed_broadcast_failed");
     }
   }

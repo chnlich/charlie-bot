@@ -981,6 +981,9 @@ pub async fn set_status(
     guard.release().await?;
     features.store.persist_and_broadcast(session_id, event).await?;
   }
+  if changed.contains(&WAITING_FIELD) {
+    features.store.notify_task_tree_changed(session_id).await;
+  }
   confirmation::notify_pages(features, session_id, false).await?;
   if goal_changed
     && let Err(error) =

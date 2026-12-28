@@ -188,6 +188,7 @@ impl Store {
         || !crate::waiting_clicks::answered_item_clicks(&compact)?.is_empty())
       {
         crate::sidebar_state::mark_sidebar_dirty(session_id);
+        self.notify_tree_change(session_id);
       }
       Ok(Some((compact, ticket)))
     })

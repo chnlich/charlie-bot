@@ -31,7 +31,7 @@ function loadChatRenderingModules(context) {
   runIconModule(context);
   loadScripts(context, ['chat/namespace.js']);
   context.FOR_YOU_RULE = FOR_YOU_RULE;
-  loadScripts(context, ['chat/shared.js']);
+  loadScripts(context, ['chat/shared.js', 'chat/pr-card.js']);
   if (context.getDisplayedSessionPlatform === undefined) context.getDisplayedSessionPlatform = () => null;
   // The page loads markdown-renderer.js ahead of rendering.js; a context that
   // loaded its own renderer keeps that copy.

@@ -14,7 +14,6 @@
   const mentionNamesText = Chat.mentionNamesText;
   const platformBadgeHtml = Chat.platformBadgeHtml;
   const platformLabel = Chat.platformLabel;
-  const githubTextHtml = Chat.githubTextHtml;
   const webBadgeHtml = Chat.webBadgeHtml;
   const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
@@ -139,8 +138,12 @@ function renderSubagentCard(subagent) {
 
 // A message that a live update re-renders keeps the blocks its reader opened. A toggle is a button whose next
 // sibling is the block it shows or hides. Toggles pair up by their order under the message, which holds while a
-// new toggle does not appear before an open one.
+// new toggle does not appear before an open one. A pull request card's Details pair up the same way.
 function carryOpenBlocks(from, to) {
+  const details = to.querySelectorAll('.pr-details');
+  from.querySelectorAll('.pr-details').forEach((block, i) => {
+    if (i < details.length) details[i].open = block.open;
+  });
   const toggles = (root) => Array.from(root.querySelectorAll('button')).filter((button) => button.nextElementSibling);
   const targets = toggles(to);
   toggles(from).forEach((button, i) => {
@@ -356,6 +359,9 @@ function renderedNodeText(node) {
 // bubble keeps its text in `.whitespace-pre-wrap`, which also leaves the
 // input-mode badge and the time div out of the first line.
 function messageSourceText(el) {
+  // A pull request card titles its turn by the pull request's name line.
+  const pullTitle = el.querySelector('.pr-title');
+  if (pullTitle) return pullTitle.textContent;
   const prose = el.querySelector('.prose-msg');
   if (prose) return prose.dataset.raw != null ? prose.dataset.raw : renderedNodeText(prose);
   const plain = el.querySelector('.whitespace-pre-wrap');
@@ -620,7 +626,7 @@ function renderMessagesIntoContainer(container, messages, sessionId) {
   Chat.renderingParts = {
     renderRoundRatingButtons, escapeHtmlAttr, formatRunDuration, markFileLinks, formatBubbleTime,
     messageIdentityAttrs, renderRawBackendOutput, renderToolActivity, isErrorRow, threadReplyOf,
-    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, mentionNamesText, githubTextHtml, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
+    platformBadgeHtml, platformLabel, summonPlatformOf, noteMentionName, mentionNamesHtml, mentionNamesText, HANDLER_MARK_ICONS, CLONE_SVG, webBadgeHtml,
     SEPARATOR_ROLE, renderedMessageRole, toggleToolCalls, renderMessagesIntoContainer, applyTurnOutline,
     buildTurnRowFromSpec, installTurnFold, installTurnCollapseControl, setTurnFoldExpanded, toggleTurnFold,
     carryOpenBlocks, formatTurnDuration

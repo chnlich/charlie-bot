@@ -844,3 +844,17 @@ body { overscroll-behavior: none; }
 /* The pending-triggers slot's desktop reservation on a first screen that carries a trigger. The chat page's compact
    mobile rule owns the reservation through 964 px. */
 #pending-triggers-tray.tray-reserved { min-height: 50px; }
+
+/* A pull request message's card (js/chat/pr-card.js). */
+.pr-card { max-width: min(90%, 37rem); overflow-wrap: anywhere; background: #1e293b; border: 1px solid #475569; border-radius: 1rem; border-bottom-left-radius: 0.375rem; padding: 0.75rem 1rem 0.625rem; font-size: 0.875rem; color: #e2e8f0; }
+.pr-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.375rem; row-gap: 0.25rem; font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.25rem; }
+/* The writer's own separator is not drawn: the kind carries it. */
+.pr-head > span.text-slate-500 { display: none; }
+.pr-severity, .pr-severity-low { font-weight: 700; color: #fca5a5; }
+.pr-severity-low { color: #cbd5e1; }
+.pr-title a, .pr-headline a, .pr-open a { color: #60a5fa; }
+.pr-headline { font-weight: 700; margin-top: 0.25rem; }
+.pr-headline code, .pr-place code { font-family: 'Fira Code', ui-monospace, monospace; font-size: 0.8rem; color: #fbbf24; background: #0f172a; border: 1px solid #92400e; border-radius: 0.25rem; padding: 0 0.3rem; }
+.pr-part { border-top: 1px solid #334155; margin-top: 0.5rem; padding-top: 0.5rem; }
+.pr-details > summary { cursor: pointer; font-size: 0.75rem; color: #94a3b8; padding: 0.375rem 0; }
+.pr-details-body > * { margin-bottom: 0.75rem; }

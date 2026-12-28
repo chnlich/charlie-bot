@@ -382,22 +382,11 @@ function summonPlatformOf(msg) {
 // channel's post is a channel update. An arrival stored before its kind was recorded names its place and no kind, so it
 // reads as a channel update.
 function inboundUpdateLabel(msg, platform) {
-  if (platform === 'github') return 'PR update';
   const block = msg[platform];
   if (block.listener_arrival === 'thread') return 'Thread update';
   if (block.listener_arrival === 'channel') return 'Channel update';
   if (block.listener_arrival === 'mention' || !block.place) return '@mention';
   return 'Channel update';
-}
-
-// A GitHub message's text as HTML. The text is GitHub's, so it is escaped first. Then the labels the server writes at
-// the start of a line show bold, a backtick span shows as code, and a github.com address is a link.
-function githubTextHtml(content) {
-  return escapeHtml(content)
-    .replace(/^\*\*(Review finding|Review|Comment|Check failed|Merge conflict|Merged|Closed)\*\*/gm, '<b>$1</b>')
-    .replace(/`([^`\n]+)`/g, '<code class="font-mono">$1</code>')
-    .replace(/https:\/\/github\.com\/[A-Za-z0-9._~\/#?=%-]+/g,
-      (url) => `<a class="text-blue-400" href="${url}" target="_blank" rel="noopener">${url}</a>`);
 }
 
 // The writer of an inbound platform message: the name its listener stored in from_session_name. A summon stored before
@@ -556,7 +545,6 @@ const CHAT_ONLY = {
   PENDING_TRIGGER_BELL_SVG_PATH,
   SEPARATOR_ROLE,
   platformLabel,
-  githubTextHtml,
   platformBadgeHtml,
   webBadgeHtml,
   threadReplyOf,

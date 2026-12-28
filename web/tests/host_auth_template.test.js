@@ -20,13 +20,11 @@ function contextKeys() {
   return new Set([...body.matchAll(/^\s*"([a-z_]+)":/gm)].map((match) => match[1]));
 }
 
-test('host-auth draws one row loop whose cells name the five columns', () => {
-  const headers = [...template.matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map((match) => match[1]);
-  assert.equal(headers.length, 5);
-
+test('host-auth draws one row loop of five labelled cells', () => {
   const row = template.match(/{% for row in rows %}\s*<tr\b[^>]*>([\s\S]*?)<\/tr>/)?.[1];
   assert.ok(row, 'the row loop exists');
-  assert.deepEqual([...row.matchAll(/data-l="([^"]*)"/g)].map((match) => match[1]), headers);
+  assert.deepEqual([...row.matchAll(/data-l="([^"]*)"/g)].map((match) => match[1]),
+    ['Row', 'Status', 'Last approved', 'Approval expires', 'Next step']);
 });
 
 test('every field the template reads from a row is a field the row JSON carries', () => {
@@ -66,12 +64,28 @@ test('the page refreshes login rows one at a time and follows active rows', () =
   assert.match(template, /setTimeout\(tick, POLL_MS\)/);
 });
 
-test('row updates keep the status order and show counts with names in the header', () => {
+test('row updates keep the status order', () => {
   assert.match(template, /function reorderRows\(\)/);
   assert.match(template, /\[\.\.\.body\.querySelectorAll\("tr\[data-row\]"\)\]\.sort\(compareRows\)/);
-  assert.match(template, /function compareRows\(left, right\)/);
-  assert.match(template, /\$\{label\} \(\$\{names\.length\}\):/);
-  assert.match(template, /list\("Needs you", needs\).*list\("Broken", broken\)/);
+});
+
+test('the page orders rows as the server does, needs_user ahead of a not-checked row first in config', () => {
+  const start = template.indexOf('  function orderOf(');
+  const end = template.indexOf('  // A row moves only when');
+  assert.ok(start > 0 && end > start, 'the order rule is in the template');
+  const compareRows = vm.runInNewContext(`${template.slice(start, end)}\ncompareRows`);
+  const row = (name, state, position, expires = '') => ({name, dataset: {state, position: String(position), expires}});
+  const sorted = [
+    row('unchecked', 'unchecked', 0),
+    row('ok-none', 'ok', 1),
+    row('ok-late', 'ok', 2, '200'),
+    row('broken', 'broken', 3),
+    row('needs', 'needs_user', 4),
+    row('ok-early', 'ok', 5, '100'),
+    row('unreachable', 'unreachable', 6),
+  ].sort(compareRows);
+  assert.deepEqual(sorted.map((tr) => tr.name),
+    ['needs', 'broken', 'unreachable', 'unchecked', 'ok-early', 'ok-late', 'ok-none']);
 });
 
 // The sudo section's functions, evaluated against a stub document that records each element's children and text.

@@ -36,6 +36,12 @@ impl Row<'_> {
   }
 }
 
+/// The terminal command that a host row's next step asks for, or an empty string when the step asks for none.
+pub(crate) fn host_command(row: &Row) -> String {
+  let asks = row.state == RowState::NeedsUser || (row.state == RowState::Unchecked && row.stale);
+  if row.login.is_none() && asks { format!("ssh {} true", row.name) } else { String::new() }
+}
+
 /// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
 pub(crate) fn next_step(row: &Row) -> String {
   match (row.state, row.login) {
@@ -45,8 +51,8 @@ pub(crate) fn next_step(row: &Row) -> String {
     }
     (RowState::NeedsUser, None) => {
       format!(
-        "No browser login renews this host. Run ssh {} true in a terminal and approve its prompt.",
-        row.name
+        "No browser login renews this host. Run {} in a terminal and approve its prompt.",
+        host_command(row)
       )
     }
     (RowState::Broken, Some(login)) if login.claude_config_dir.is_some() => {
@@ -67,8 +73,8 @@ pub(crate) fn next_step(row: &Row) -> String {
     }
     (RowState::Unchecked, None) if row.stale => {
       format!(
-        "Run ssh {} true in a terminal to check it, or to renew it when it has expired.",
-        row.name
+        "Run {} in a terminal to check it, or to renew it when it has expired.",
+        host_command(row)
       )
     }
     (RowState::Unchecked, _) => "Not checked yet.".to_string(),

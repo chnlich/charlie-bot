@@ -28,7 +28,7 @@ use crate::probe::ProbeStatus;
 use crate::readback_rule;
 use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
-use crate::row::{Row, next_step};
+use crate::row::{Row, host_command, next_step};
 use crate::stale_ok::mark_stale;
 use crate::timestamps::{self, LocalFormat, isoformat};
 
@@ -189,8 +189,7 @@ fn host_row(entry: &Map<String, Value>, now: OffsetDateTime) -> anyhow::Result<R
   Ok(row)
 }
 
-/// The rows of the table in table order: the rows that need attention first, then the rows with an expiry, earliest
-/// first, then the rows without one. Each row carries its config position, which breaks every tie.
+/// The rows of the table in the order `table_order` gives. Each row carries its config position, which breaks every tie.
 pub fn rows(
   state: &State,
   logins: &[BrowserLoginConfig],
@@ -222,15 +221,17 @@ pub(crate) fn config_order<'a>(
   Ok(table)
 }
 
-/// The table's sort key, the rule `reorderRows` in host_auth.html repeats from the row's `expires_unix` and `position`.
-/// A row that needs attention is group 0, a row with an expiry is group 1 and sorts by it, and a row with no expiry is
-/// group 2. The expiry counts in whole seconds, the precision the page sorts at. The sort is stable, so config order
-/// breaks the rest of each tie.
+/// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `expires_unix` and
+/// `position`. The groups are: needs the user, broken or unreachable, not checked, available with an expiry (which sorts
+/// by it), available without one. The expiry counts in whole seconds, the precision the page sorts at. The sort is
+/// stable, so config order breaks the rest of each tie.
 fn table_order(row: &Row) -> (u8, Option<i64>) {
   match (row.state, row.expires_at) {
-    (state, _) if state != RowState::Ok => (0, None),
-    (_, Some(expires)) => (1, Some(expires.unix_timestamp())),
-    (_, None) => (2, None),
+    (RowState::NeedsUser, _) => (0, None),
+    (RowState::Broken | RowState::Unreachable, _) => (1, None),
+    (RowState::Unchecked, _) => (2, None),
+    (RowState::Ok, Some(expires)) => (3, Some(expires.unix_timestamp())),
+    (RowState::Ok, None) => (4, None),
   }
 }
 
@@ -501,6 +502,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "expiry_soon": expiry_soon,
     "position": position,
     "next": next_step(row),
+    "copy_command": host_command(row),
     "debug_message": debug_message,
     "live": live.is_some(),
     "live_text": live_text,
@@ -819,6 +821,7 @@ mod tests {
       json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]),
     );
     let row = rows(&state, &[], now).expect("the rows build").remove(0);
+    assert_eq!(row["copy_command"], json!(""), "an available host asks for no command");
     assert_eq!(row["approved_text"], json!(NO_BROWSER_LOGIN));
     assert_eq!(row["expires_text"], json!(NO_BROWSER_LOGIN));
     assert_eq!(row["expires_unix"], json!(null));
@@ -936,10 +939,11 @@ mod tests {
   }
 
   #[test]
-  fn the_table_lists_attention_rows_then_by_expiry_then_rows_without_one_in_config_order() {
+  fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_config_order() {
     let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
     let ago = |seconds: i64| isoformat(now - Duration::seconds(seconds));
     let logins = vec![
+      login_config("unchecked", None),
       login_config("ok-late", Some(7 * 86400)),
       login_config("needs", None),
       login_config("ok-early", Some(86400)),
@@ -976,6 +980,7 @@ mod tests {
         "login:needs",
         "login:broken",
         "host:host9",
+        "login:unchecked",
         "login:ok-passed",
         "login:ok-early",
         "login:ok-late",
@@ -987,8 +992,21 @@ mod tests {
     let position = |id: &str| {
       table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone()
     };
-    assert_eq!(position("login:needs"), json!(1), "a row keeps its config position");
-    assert_eq!(position("host:host9"), json!(8), "host rows follow the logins");
+    assert_eq!(position("login:needs"), json!(2), "a row keeps its config position");
+    assert_eq!(position("host:host9"), json!(9), "host rows follow the logins");
+  }
+
+  #[test]
+  fn a_host_row_that_needs_the_user_carries_the_command_its_next_step_names() {
+    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "hosts".to_string(),
+      json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "needs-okta"}]),
+    );
+    let row = rows(&state, &[], now).expect("the rows build").remove(0);
+    assert_eq!(row["copy_command"], json!("ssh host0 true"));
+    assert!(row["next"].as_str().expect("the next step").contains("ssh host0 true"));
   }
 
   #[test]

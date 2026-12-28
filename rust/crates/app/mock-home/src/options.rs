@@ -137,8 +137,8 @@ pub enum Shape {
   #[default]
   Default,
   /// Sessions of the default size curve, written as the task nodes of a production startup (`task_tree`), with the
-  /// boot marker and the cron fixture. Each open task's last run is live, and `live-runs.txt` lists it, so a release lab
-  /// reattaches a process to it. It needs at least 12 sessions, the first count with a parent slot; some seeds can still
+  /// boot marker and the cron fixture. Each open task's last run is live, and `live-runs.txt` lists it, so a release start of
+  /// the startup lab reattaches a process to it. It needs at least 12 sessions, the first count with a parent slot; some seeds can still
   /// lack an eligible parent.
   TaskTree,
   /// The task-tree shape with no live run. A serve trial starts no process to reattach, so a live run would drain at its

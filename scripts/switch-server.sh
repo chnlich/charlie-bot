@@ -159,8 +159,6 @@
 # CHARLIEBOT_SWITCH_DISK_SAMPLE_S replace the disk preflight's 40 MB/s threshold, 15 min bound and 10 s sample window;
 # CHARLIEBOT_SWITCH_DISKSTATS, CHARLIEBOT_SWITCH_MOUNTINFO, CHARLIEBOT_SWITCH_CGROUP_ROOT and CHARLIEBOT_SWITCH_PROC
 # replace the /proc and /sys/fs/cgroup paths the disk preflight reads, so its tests inject their own.
-# CHARLIEBOT_SWITCH_LAB_MARKS=1 logs a lab_mark line at each stage boundary (the preflight, the disk gate, the stop and
-# the start) for a lab that times the flow; a switch without the variable logs no such lab_mark line.
 # CHARLIEBOT_SYSTEMD_USER_DIR replaces the user manager's unit directory the slice units install into.
 #
 # The host release lock: one lock file per host, outside the repository, named once by scripts/release/lock.sh. The
@@ -333,13 +331,6 @@ preflight_passed() {
   local now=$EPOCHREALTIME
   printf '%(%Y-%m-%d %H:%M:%S)T.%s switch: preflight passed: %s -> %s; clone at %s; pane %s; port %s\n' \
     "${now%[.,]*}" "${now: -6:3}" "$OLD_IMPL" "$WANT" "$OLD_SHA" "$PANE" "$PORT"
-}
-
-# lab_mark NAME: one timestamped stage boundary for the release lab, which sets CHARLIEBOT_SWITCH_LAB_MARKS to time the
-# lab_mark points: the preflight, the disk gate, the stop and the start. A switch without the variable logs no lab_mark.
-lab_mark() {
-  [ "${CHARLIEBOT_SWITCH_LAB_MARKS:-0}" = 1 ] || return 0
-  log "lab_mark=$1 at=$(date +%s%3N)"
 }
 
 RELEASE_DIR="$RELEASES_DIR/$TARGET_SHA"
@@ -1460,23 +1451,19 @@ post_ready_checks() {
 # the clone and `current`, install the target commit's slice units, start it and wait for server_ready. The target's
 # commit is TARGET_SHA and the release directory it starts from is TARGET_RELEASE.
 switch_move() {
-  lab_mark stop_start
   stop_serving
-  lab_mark stop_end
   if [ "$BACK" = 0 ] && [ -n "$CONFIG_FILE" ]; then
     config_install || die "could not back up and install $(home_config_file "$HOME_DIR")"
   fi
   git -C "$REPO_ROOT" reset --keep -q "$TARGET_SHA" || die "git reset --keep $TARGET_SHA failed"
   set_current "$TARGET_RELEASE" || die "could not point current at $TARGET_RELEASE"
   install_slice_units "$TARGET_SHA" || die "the slice units of $TARGET_SHA did not install"
-  lab_mark start_start
   start_in_pane || die "could not type the launcher into pane $PANE"
   if ! wait_ready; then
     holder_stop_unready
     die "the new server did not reach server_ready"
   fi
   holder_taken
-  lab_mark start_end
 }
 
 # die: a step after the switch began failed. The switch back is the answer, except inside a switch back, whose own
@@ -1541,9 +1528,7 @@ run_detached() {
   trap 'holder_end; stop_background; rm -rf "$WORK" ${ACTIONS_KEY_DIR:+"$ACTIONS_KEY_DIR"}; release_lock_release' EXIT
   release_lock_take switch-server.sh "$TARGET_SHA" || exit 1
   RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"
-  lab_mark switch_start
   preflight
-  lab_mark preflight_end
   switch_forward
 }
 

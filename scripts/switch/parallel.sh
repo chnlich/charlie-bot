@@ -80,7 +80,6 @@ start_background_checks() {
   # The gate's verdict is read before `preflight passed`.
   prewarm_start
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
-    lab_mark gate_start
     start_disk_bound
     wait_for_quiet_disk &
     GATE_PID=$!
@@ -126,6 +125,5 @@ wait_for_disk_gate() {
       || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
         "the heaviest readers are the lines above"
     GATE_PID=""
-    lab_mark gate_end
   fi
 }

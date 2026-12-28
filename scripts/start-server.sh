@@ -9,8 +9,7 @@
 # A launch from the host release root (CHARLIEBOT_RELEASES_HOME) is the production server: it runs as charliebot-prod,
 # the link that scripts/release.sh installs beside charliebot-server, and its scope takes the same name. A match on the
 # default name charliebot-server (pgrep -f, pkill -f, a scope glob) then reaches trial and test servers and never the
-# production one. A launch from any other release root, as the launcher and switch tests and the release lab make,
-# keeps the default name.
+# production one. A launch from any other release root, as the launcher and switch tests make, keeps the default name.
 # Before starting, the launcher checks the agents' slice against its unit file; a missing slice or a memory limit,
 # CPUWeight or IOWeight that differs stops the start visibly. --preflight checks the slice and creates a trial scope
 # without writing a server log. --preflight --installed-units DIR checks the CPUWeight against the installed unit file

@@ -97,8 +97,8 @@ source "$SCRIPT_DIR/build-side.sh"
 # How long a side's written JSON may sit beside a bench that does not exit, before the runner ends the trial tree.
 readonly SIDE_EXIT_GRACE_SECONDS=120
 # The trial's server ports. trial.sh's default range (18650-18669) is the improve perf trials' on the benchmark host, and two trials
-# that pick the same free port race at startup (fy6: "port 18651 is held by another process"). 18600-18799 is claimed by
-# the release lab, so the bench takes 18800-18819, which no repo script names.
+# that pick the same free port race at startup (fy6: "port 18651 is held by another process"). The startup lab
+# (scripts/release/startup-lab.sh) takes 18700-18799, so the bench takes 18800-18819.
 readonly BENCH_PORT_MIN=18800
 readonly BENCH_PORT_MAX=18819
 readonly RATE_GATE_EXIT=5

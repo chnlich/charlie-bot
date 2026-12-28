@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::event_text::event_str;
 use crate::{StoreError, StoreResult};
 
-/// The role of a listener event's transcript message. The For-you layer shows it (`FOR_YOU_ROLES`).
+/// The role of a listener event's transcript message.
 pub const LISTENER_ROLE: &str = "listener";
 
 /// A listener's message. A `listener_moved` record (`departure`) names the place leaving this session, and a listener

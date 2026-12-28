@@ -22,9 +22,27 @@ function listenerScopeText(scope) {
   return scope === 'channel' ? 'whole channel' : 'single thread';
 }
 
-// The places the header pill and the sidebar line show: the chat places. Pull requests are listed in the dialog alone.
-function chatPlaces(listeners) {
-  return listeners.filter((listener) => listener.scope !== 'pull_request');
+// The places in the two groups the header pill and the sidebar line draw: chat places by name, pull requests by count.
+function splitPlaces(listeners) {
+  return {
+    chats: listeners.filter((listener) => listener.scope !== 'pull_request'),
+    pulls: listeners.filter((listener) => listener.scope === 'pull_request'),
+  };
+}
+
+// The pull requests' words on the pill and the sidebar line: one is named by its number, several are counted.
+function pullCountText(pulls) {
+  return pulls.length === 1 ? 'PR #' + pulls[0].label.split('#').pop() : pulls.length + ' PRs';
+}
+
+// The pull requests' part of the hover title: what reaches the session, then `owner/repository#number` one per line.
+// Beside chat places the state is already on their lines, so only a paused title that holds no chat place adds it.
+function pullTitle(pulls, archived, hasChats) {
+  const sentence = pulls.length === 1
+    ? listenerScopeSentence('pull_request')
+    : 'News of these pull requests reaches the session.';
+  const paused = archived && !hasChats ? ' · ' + LISTENER_ARCHIVED_TITLE : '';
+  return [sentence + paused, ...pulls.map(listenerShortLabel)].join('\n');
 }
 
 // The scope words that come before a place's name on the pill and the sidebar line.
@@ -60,60 +78,89 @@ function listenerTitles(listeners, state) {
   return listeners.map((listener) => listenerTitle(listener, state)).join('\n');
 }
 
-// The header pill: the radio icon, the platform badge, the scope words, and the place's name. An archived session's pill
-// shows the muted pause icon in place of the radio icon, with no text for its state (T1335); its title says the listener
-// is paused and carries the full label.
-function listenerPillHtml(listeners, archived) {
-  const [listener] = listeners;
-  const state = archived ? LISTENER_ARCHIVED_TITLE : 'Listening';
-  const title = listenerTitles(listeners, state) + ' (click to edit)';
+// The hover title of all of a session's places: the chat places' lines, then the pull requests' part.
+function placesTitle({chats, pulls}, archived) {
+  const parts = [];
+  if (chats.length) parts.push(listenerTitles(chats, archived ? LISTENER_ARCHIVED_TITLE : 'Listening'));
+  if (pulls.length) parts.push(pullTitle(pulls, archived, chats.length > 0));
+  return parts.join('\n');
+}
+
+// The header pill: the radio icon, then the first chat place's platform badge, scope words and name, then the pull
+// requests' words; with no chat place, the GitHub badge and those words. An archived session's pill shows the muted
+// pause icon in place of the radio icon, with no text for its state (T1335); its title says the listener is paused.
+function listenerPillHtml(places, archived) {
+  const {chats, pulls} = places;
+  const title = placesTitle(places, archived) + (pulls.length ? '\n(click to edit)' : ' (click to edit)');
   const icon = archived
     ? '<span class="lp-pause" title="' + escapeHtmlAttr(LISTENER_ARCHIVED_TITLE) + '">'
       + cbIcon('listener-paused', 11) + '</span>'
     : cbIcon('listener', 12);
-  const more = listeners.length > 1 ? '<span class="lp-more">+' + (listeners.length - 1) + '</span>' : '';
+  let body;
+  if (chats.length) {
+    const [listener] = chats;
+    const more = chats.length > 1 ? '<span class="lp-more">+' + (chats.length - 1) + '</span>' : '';
+    const count = pulls.length
+      ? '<span class="lp-prs">· ' + escapeHtml(pullCountText(pulls)) + '</span>' : '';
+    body = Chat.platformBadgeHtml(listener.platform)
+      + '<span class="lp-scope">' + listenerScopeWords(listener.scope) + '</span>'
+      + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span>' + more + count;
+  } else {
+    body = Chat.platformBadgeHtml(pulls[0].platform)
+      + '<span class="lp-prs">' + escapeHtml(pullCountText(pulls)) + '</span>';
+  }
   return '<button type="button" class="listener-pill' + (archived ? ' paused' : '') + '" title="'
-    + escapeHtmlAttr(title) + '" onclick="openDisplayedListenerDialog()">' + icon
-    + Chat.platformBadgeHtml(listener.platform)
-    + '<span class="lp-scope">' + listenerScopeWords(listener.scope) + '</span>'
-    + '<span class="lp-label">' + escapeHtml(listenerShortLabel(listener)) + '</span>' + more + '</button>';
+    + escapeHtmlAttr(title) + '" aria-label="' + escapeHtmlAttr(title) + '" onclick="openDisplayedListenerDialog()">'
+    + icon + body + '</button>';
 }
 
 // The header slot's answer: the displayed session's pill when it listens to a place, and '' otherwise, so an unbound
 // session shows no listener control.
 function listenerHeaderHtml() {
   if (listenerHeader === null || listenerHeader.id !== composerTargetSession().id) return '';
-  const places = chatPlaces(listenerHeader.listeners);
-  if (places.length === 0) return '';
-  return listenerPillHtml(places, listenerHeader.archived);
+  if (listenerHeader.listeners.length === 0) return '';
+  return listenerPillHtml(splitPlaces(listenerHeader.listeners), listenerHeader.archived);
 }
 
 registerHeaderSlot(listenerHeaderHtml);
 
-// The listener line under a sidebar row, on one line. One place shows the platform's dot, the scope words, and the
-// place's name, which is cut at the row's width; several show their count and one dot per platform, and the title lists
-// every place. A Threads row draws none, since its group header and title already name the place. An archived row draws
-// the pause icon and no text (T1335), and its title says the listener is paused.
+// The listener line under a sidebar row, on one line. One chat place shows the platform's dot, the scope words, and the
+// place's name, which is cut at the row's width; several show their count and one dot per platform. The pull requests'
+// words follow and stay whole; a session with no chat place shows the GitHub dot and those words. The title lists every
+// place. A Threads row draws none, since its group header and title already name the place. An archived row draws the
+// pause icon and no text (T1335), and its title says the listener is paused.
 function sidebarListenerNote(s, filter) {
-  const listeners = chatPlaces(s.listeners ?? []);
+  const listeners = s.listeners ?? [];
   if (listeners.length === 0 || filter === 'threads') return '';
+  const places = splitPlaces(listeners);
+  const {chats, pulls} = places;
   const archived = s.status === 'archived';
-  const [listener] = listeners;
   const dot = (platform) => cbIcon('dot', 6, 'ln-dot ' + platform);
-  const several = listeners.length > 1;
-  const name = several
-    ? '<span class="ln-scope">' + listeners.length + '</span>'
-      + [...new Set(listeners.map((place) => place.platform))].map(dot).join('')
-    : '<span class="ln-scope">' + listenerScopeWords(listener.scope) + '</span>'
-      + '<span class="ln-text">' + escapeHtml(listenerShortLabel(listener)) + '</span>';
-  const title = escapeHtmlAttr(listenerTitles(listeners, archived ? LISTENER_ARCHIVED_TITLE : 'Listening'));
-  if (archived) {
-    return '<span class="listener-note paused' + (several ? ' several' : '') + '" title="' + title
-      + '"><span class="ln-pause">'
-      + cbIcon('listener-paused', 11) + '</span>' + name + '</span>';
+  const several = chats.length > 1;
+  let name = '';
+  if (several) {
+    name = '<span class="ln-scope">' + chats.length + '</span>'
+      + [...new Set(chats.map((place) => place.platform))].map(dot).join('');
+  } else if (chats.length) {
+    name = '<span class="ln-scope">' + listenerScopeWords(chats[0].scope) + '</span>'
+      + '<span class="ln-text">' + escapeHtml(listenerShortLabel(chats[0])) + '</span>';
   }
-  return '<span class="listener-note' + (several ? ' several' : '') + '" title="' + title + '">' + cbIcon('listener', 12)
-    + (several ? '' : dot(listener.platform)) + name + '</span>';
+  if (pulls.length) {
+    // The separator is its own part, so line-fit.js can drop the chat part and keep the count.
+    if (chats.length) name += '<span class="ln-sep">·</span>';
+    name += '<span class="ln-prs">' + escapeHtml(pullCountText(pulls)) + '</span>';
+  }
+  // The platform's dot leads a line of one chat place, and a line of pull requests alone.
+  let lead = '';
+  if (chats.length === 1) lead = dot(chats[0].platform);
+  else if (chats.length === 0) lead = dot(pulls[0].platform);
+  const icon = archived
+    ? '<span class="ln-pause">' + cbIcon('listener-paused', 11) + '</span>'
+    : cbIcon('listener', 12) + lead;
+  const cls = 'listener-note' + (archived ? ' paused' : '') + (several || !chats.length ? ' several' : '');
+  const title = escapeHtmlAttr(placesTitle(places, archived));
+  return '<span class="' + cls + '" role="img" title="' + title + '" aria-label="' + title + '">' + icon + name
+    + '</span>';
 }
 
 // Takes the listener and the archived state of a session the page read, and repaints the header when it is the
@@ -156,10 +203,13 @@ document.addEventListener('charliebot:session-rendered', (event) => {
 });
 
 // A listener event in the displayed session's stream (a move, an attach or a removal, here or elsewhere) re-reads
-// the place.
+// the places for the header pill and the session's sidebar row. For you draws no row for the event, and the server
+// broadcasts no row change for it, so this is what repaints both.
 document.addEventListener('charliebot:message-received', (event) => {
   if (event.detail.role !== 'listener') return;
-  refreshDisplayedListener(composerTargetSession().id).catch(reportListenerRefreshError);
+  const sessionId = composerTargetSession().id;
+  queueRowRefresh(sessionId);
+  refreshDisplayedListener(sessionId).catch(reportListenerRefreshError);
 });
 
 // The archive in this tab: the displayed session's pill turns to the paused icon at once, without a re-read.

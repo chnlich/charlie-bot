@@ -40,28 +40,11 @@ const SIZES = [
   {name: '411x830', width: 411, height: 830, touch: true},
 ];
 
-const TALK_TABLE = {
-  code: 'en',
-  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', lead: 'To send: ', confirm: 'Say yes to send.'},
-  approvalWords: ['take off', 'go with the recommended', 'go with the recommendation'],
-  yesWords: ['yes'],
-  refusalWords: ['no', 'cancel', 'stop', "don't send"],
-  skipWords: ['skip', 'next'],
-};
-
 // The talk feature's three page parts rendered for the fixture, as talk_early_tap.integration.test.js does.
-function renderTalkParts({talkSession = TRIAL_SESSION, trialSession = TRIAL_SESSION} = {}) {
+function renderTalkParts() {
   const json = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
   const resolve = (name) => renderJinja(readPackageStatic('features', 'talk', name)
-    .replace(/\{%-?\s*if talk_trial\(\)\s*-?%\}([\s\S]*?)\{%-?\s*endif\s*-?%\}/g, (_match, inner) => {
-      const [withTrial, without = ''] = inner.split(/\{%-?\s*else\s*-?%\}/);
-      return trialSession ? withTrial : without;
-    })
-    .replace(/\{%-?\s*if talk_enabled\(\)\s*-?%\}/g, '')
-    .replace(/\{%-?\s*endif\s*-?%\}/g, '')
-    .replace(/\{\{-?\s*talk_table\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(TALK_TABLE))
-    .replace(/\{\{-?\s*talk_session\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(talkSession))
-    .replace(/\{\{-?\s*talk_trial\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(trialSession)));
+    .replace(/\{\{-?\s*talk_trial\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(TRIAL_SESSION)));
   return {
     tab_buttons: resolve('page_tab_buttons.html'),
     tab_panels: resolve('page_tab_panels.html'),
@@ -118,7 +101,6 @@ async function openPage(chrome, base, size, {url, sessions = []} = {}) {
   if (size.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
   const seed = `if (location.href.startsWith('http')) {
     window.__fake.sessions = ${JSON.stringify(sessions)};
-    window.__fake.pageSession = ${JSON.stringify(SESSION_ID)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed});
   await page.send('Page.navigate', {url});

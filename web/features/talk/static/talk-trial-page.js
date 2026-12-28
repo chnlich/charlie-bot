@@ -1,4 +1,4 @@
-// The Talk tab where `voice.talk.trial` is configured (window.TALK_TRIAL_SESSION): every entry opens the trial session
+// The Talk tab's screen. Every entry opens the trial session (`voice.talk.trial.session`, window.TALK_TRIAL_SESSION)
 // and this screen, and the header tab's tap starts the talk at once, without waiting for the session to load.
 
 (function talkTrialPage() {

@@ -19,10 +19,11 @@ none of them.
 
 ## The pieces
 
-- `clips.json` + `make-clips.mjs` — the spoken lines as 16 kHz PCM, made once with the speech model and endpoint
-  the server uses for its own voice (`voice.talk.speech_model` at `voice.talk.endpoint`, the
-  `streamGenerateContent` path `speak.rs` calls; the key is read from credentials.yaml and never printed). Each
-  clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to remake it.
+- `clips.json` + `make-clips.mjs` — the spoken lines as 16 kHz PCM, made once with the speech model that
+  `TALK_CLIPS_SPEECH_MODEL` names at the API base that `TALK_CLIPS_SPEECH_ENDPOINT` names (its
+  `streamGenerateContent` path), with the credential of `voice.talk.trial` (the key is read from credentials.yaml and
+  never printed). Each clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to
+  remake it.
 - `lib.mjs` — the shared pieces: credential parsing, the host configuration (`config.star` or `config.yaml`, read by
   `dev/talk-page/host-config.js`), the rules and notes filled with its `ui.user_name` as the server and the page fill
   them, the voice service's
@@ -59,7 +60,7 @@ none of them.
 ## Running
 
 ```
-node dev/talk-score/make-clips.mjs          # once, or after editing clips.json
+TALK_CLIPS_SPEECH_MODEL=<model> TALK_CLIPS_SPEECH_ENDPOINT=<api base> node dev/talk-score/make-clips.mjs  # once, or after editing clips.json
 node --experimental-websocket dev/talk-score/front.mjs --runs 10  # the voice conversations
 node dev/talk-score/back.mjs --samples 3                         # the routing cases
 node dev/talk-score/page.mjs                                      # the page scenarios

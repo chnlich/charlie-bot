@@ -285,19 +285,14 @@ message Voice {
     string credential = 4 [(buf.validate.field).required = true];
   }
   message Talk {
-    // The talk model.
-    string model = 1 [(buf.validate.field).required = true];
-    // The https endpoint.
-    string endpoint = 2 [(buf.validate.field).required = true];
-    // The credentials.yaml value, written section.field.
-    string credential = 3 [(buf.validate.field).required = true];
-    // Whether the audio goes through the server's relay.
-    bool use_relay = 4;
-    // The session that talk speaks with.
-    string session = 5;
-    // The model that speaks the replies.
-    string speech_model = 6;
-    // A second model that one session tries.
+    // Unread; they still parse so that old configs load.
+    string model = 1 [deprecated = true];
+    string endpoint = 2 [deprecated = true];
+    string credential = 3 [deprecated = true];
+    bool use_relay = 4 [deprecated = true];
+    string session = 5 [deprecated = true];
+    string speech_model = 6 [deprecated = true];
+    // The talk's live model and the session it works with.
     Trial trial = 7;
   }
   // The transcription backend used before the user picks one.

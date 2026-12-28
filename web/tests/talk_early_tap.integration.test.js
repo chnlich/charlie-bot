@@ -1,14 +1,13 @@
 // ---------------------------------------------------------------------------
-// The Talk tab's entries and the trial talk in a headless Chrome. The fixture serves the session page with the talk feature's page
+// The Talk tab's entries and its talk in a headless Chrome. The fixture serves the session page with the talk feature's page
 // parts rendered in (chat_page.fixture.js's `parts`) and can hold the document open right after the header's paint,
 // so the Talk button is on screen while document.readyState stays 'loading', the window the
-// lost tap lived in. The voice endpoint, the live socket and the microphone are the dev/talk-page fakes, as
-// browser-check.mjs runs them.
+// lost tap lived in. The talk's routes, its live socket and the microphone are the dev/talk-page fakes.
 //
-// A kept tap must reach listening on the configured session at 1920x955 with a mouse and at 411x830 with touch,
+// A kept tap must reach listening on the trial session at 1920x955 with a mouse and at 411x830 with touch,
 // with its audio context made inside the tap itself; several early taps must open Talk once; a tap on another tab
-// before the entry lands must leave that tab with the microphone off; and a post-ready tap and a ?talk=1 address
-// must behave as before. With a trial configured, one tap from an ordinary session must reach the trial's listening,
+// before the entry lands must leave that tab with the microphone off. A ?talk=1 address opens the screen with the
+// microphone off. One tap from an ordinary session must reach the trial's listening,
 // a pause inside a sentence must bring no sound from the front, and the front's own audio in the microphone must
 // start no utterance. A busy main thread must lose no microphone audio and bring no sound from the front early.
 //
@@ -29,39 +28,17 @@ const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_d
 const FAKE_VOICE = require('../../dev/talk-page/fake-voice.js');
 
 const SESSION_ID = 'session-early-tap';
-const CHIEF_SESSION = 'session-chief';
 const TRIAL_SESSION = 'session-trial';
 const SIZES = [
   {name: '1920x955 mouse', width: 1920, height: 955, touch: false},
   {name: '411x830 touch', width: 411, height: 830, touch: true},
 ];
 
-// The server's table for the English set, as the page receives it (`page_table` in talk/languages.rs) — the same
-// table lib/talk_harness.js gives the unit suite.
-const TALK_TABLE = {
-  code: 'en',
-  sentences: {voice: 'This is a voice message. It is not a take off.', reply: 'The reply just read is from {name}.', lead: 'To send: ', confirm: 'Say yes to send.'},
-  approvalWords: ['起飞', '起飛', '按推荐', '按推薦', 'take off', 'go with the recommended', 'go with the recommendation'],
-  yesWords: ['对', '對', 'yes'],
-  refusalWords: ['不对', '不對', '不是', '不', '不要', '不行', '别发', '別發', '先别发', '先別發', '不要发', '不发', '对先别发',
-    '对别发', '取消', '算了', 'no', 'nope', 'cancel', 'stop', "don't send", "don't send it"],
-  skipWords: ['跳过', '下一条', 'skip', 'next'],
-};
-
-// The talk feature's three page parts rendered for the fixture: the enabled gate strips, the trial gate keeps its
-// block only when a trial session is named, and the server values land where the template's tojson calls sit.
-function renderTalkParts({talkSession = SESSION_ID, trialSession = null} = {}) {
+// The talk feature's three page parts rendered for the fixture, with the server's value where the template puts it.
+function renderTalkParts() {
   const json = (value) => JSON.stringify(value).replace(/</g, '\\u003c');
   const resolve = (name) => renderJinja(readPackageStatic('features', 'talk', name)
-    .replace(/\{%-?\s*if talk_trial\(\)\s*-?%\}([\s\S]*?)\{%-?\s*endif\s*-?%\}/g, (_match, inner) => {
-      const [withTrial, without = ''] = inner.split(/\{%-?\s*else\s*-?%\}/);
-      return trialSession ? withTrial : without;
-    })
-    .replace(/\{%-?\s*if talk_enabled\(\)\s*-?%\}/g, '')
-    .replace(/\{%-?\s*endif\s*-?%\}/g, '')
-    .replace(/\{\{-?\s*talk_table\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(TALK_TABLE))
-    .replace(/\{\{-?\s*talk_session\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(talkSession))
-    .replace(/\{\{-?\s*talk_trial\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(trialSession)));
+    .replace(/\{\{-?\s*talk_trial\(\)\s*\|\s*tojson\s*-?\}\}/g, () => json(TRIAL_SESSION)));
   return {
     tab_buttons: resolve('page_tab_buttons.html'),
     tab_panels: resolve('page_tab_panels.html'),
@@ -165,9 +142,8 @@ const RECORD_ORDER = `if (location.href.startsWith('http')) {
 }`;
 
 // A page on the served document at one size, with the voice fakes in place before its scripts run. `sessions` is the
-// task tree the talk polls and `pageSession` the session whose reads pass through to the server, as browser-check
-// seeds them.
-async function openPage(chrome, base, size, {url, sessions = [], pageSession = null, userAgent = null} = {}) {
+// sessions whose events the fake answers; the reads of any other session pass through to the server.
+async function openPage(chrome, base, size, {url, sessions = [], userAgent = null} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId: cdpSession} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -179,7 +155,6 @@ async function openPage(chrome, base, size, {url, sessions = [], pageSession = n
   if (size.touch) await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
   const seed = `if (location.href.startsWith('http')) {
     window.__fake.sessions = ${JSON.stringify(sessions)};
-    window.__fake.pageSession = ${JSON.stringify(pageSession)};
   }`;
   await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed});
   if (userAgent) {
@@ -221,7 +196,6 @@ async function waitForTalkButton(page) {
   await page.evaluate(FRAMES_PRESENTED);
 }
 
-const STATE_KEY = `document.getElementById('talk-state')?.dataset.key`;
 const TAB_TALK_HIDDEN = `document.getElementById('tab-talk')?.classList.contains('hidden')`;
 const BUTTON_SELECTED = `document.getElementById('btn-talk')?.classList.contains('bg-blue-600/20')`;
 const BUTTON_IDLE = `!document.getElementById('btn-talk')?.classList.contains('bg-blue-600/20')`;
@@ -236,24 +210,9 @@ async function assertKeptTapHeld(page) {
     'the tap\'s audio context to be running inside the gesture', 5000);
 }
 
-// The entry landed: Talk is the shown tab, one token request and one live socket that the harness answers
-// connected, and the connected frame is what moves the state line to listening.
-async function assertListening(page) {
-  await until(() => page.evaluate(`window.__fake.socket !== null
-    && window.__fake.sent.some((frame) => frame.event_type === 'interaction.connect')`),
-    'the live socket to send its connect frame', 60000);
-  await page.evaluate(`window.__emit(${JSON.stringify({event_type: 'interaction.connected'})}); true`);
-  await until(() => page.evaluate(`${STATE_KEY} === 'listening'`), 'the kept tap to reach listening', 60000);
-  assert.equal(await page.evaluate(`window.__fake.tokens`), 1, 'one voice token request');
-  assert.equal(await page.evaluate(`window.__fake.sockets`), 1, 'one live socket');
-  assert.equal(await page.evaluate(TAB_TALK_HIDDEN), false, 'the Talk panel shown');
-  assert.equal(await page.evaluate(BUTTON_SELECTED), true, 'the Talk button marked selected');
-  assert.equal(await page.evaluate(`new URLSearchParams(location.search).get('talk')`), '1');
-}
-
-// Nothing of Talk ran: no token, no socket, no microphone, the panel hidden and the button idle.
+// Nothing of Talk ran: no relay, no socket, no microphone, the panel hidden and the button idle.
 async function assertNoTalk(page) {
-  assert.equal(await page.evaluate(`window.__fake.tokens`), 0, 'no voice token request');
+  assert.equal(await page.evaluate(`window.__fake.trialOpens`), 0, 'no relay request');
   assert.equal(await page.evaluate(`window.__fake.sockets`), 0, 'no live socket');
   assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 0, 'the microphone never opened');
   assert.equal(await page.evaluate(TAB_TALK_HIDDEN), true, 'the Talk panel stays hidden');
@@ -272,150 +231,11 @@ after(() => {
   fs.rmSync(profileDir, {recursive: true, force: true});
 });
 
-const sessions = () => [{id: SESSION_ID, name: 'Session under test', unread: false, messages: []}];
-
-for (const size of SIZES) {
-  test(`an early tap on Talk at ${size.name} is kept and reaches listening once the page is ready`, async () => {
-    const parts = renderTalkParts();
-    const server = await startServer({parts, holdDocument: true});
-    const {page, targetId} = await openPage(chrome, server.base, size,
-      {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-    try {
-      await waitForTalkButton(page);
-      await tapSelector(page, '#btn-talk', size.touch);
-      await assertKeptTapHeld(page);
-      server.releaseDocument();
-      await assertListening(page);
-    } finally {
-      server.releaseDocument();
-      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-      await server.close();
-    }
-  });
-
-  test(`several early taps on Talk at ${size.name} open it once`, async () => {
-    const parts = renderTalkParts();
-    const server = await startServer({parts, holdDocument: true});
-    const {page, targetId} = await openPage(chrome, server.base, size,
-      {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-    try {
-      await waitForTalkButton(page);
-      for (let i = 0; i < 3; i++) await tapSelector(page, '#btn-talk', size.touch);
-      await assertKeptTapHeld(page);
-      server.releaseDocument();
-      await assertListening(page);
-    } finally {
-      server.releaseDocument();
-      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-      await server.close();
-    }
-  });
-
-  test(`an early Talk tap then an early Chat tap at ${size.name} leaves Chat with the microphone off`, async () => {
-    const parts = renderTalkParts();
-    const server = await startServer({parts, holdDocument: true});
-    const {page, targetId} = await openPage(chrome, server.base, size,
-      {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-    try {
-      await waitForTalkButton(page);
-      await tapSelector(page, '#btn-talk', size.touch);
-      await assertKeptTapHeld(page);
-      await tapSelector(page, '#btn-chat', size.touch);
-      server.releaseDocument();
-      // The kept entry is cancelled: the page settles on Chat, Talk never opens.
-      await until(() => page.evaluate(`document.readyState === 'complete'`), 'the document to finish', 30000);
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      await assertNoTalk(page);
-      assert.equal(await page.evaluate(`document.getElementById('tab-chat')?.classList.contains('hidden')`), false,
-        'the Chat panel shown');
-    } finally {
-      server.releaseDocument();
-      await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-      await server.close();
-    }
-  });
-
-  test(`an early Talk tap then a Chat tap while its modules load at ${size.name} leaves Chat with the microphone off`,
-    async () => {
-      const parts = renderTalkParts();
-      const server = await startServer({parts, holdDocument: true, holdModule: '/static/features/talk/talk-controller.js'});
-      const {page, targetId} = await openPage(chrome, server.base, size,
-        {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-      try {
-        await waitForTalkButton(page);
-        await tapSelector(page, '#btn-talk', size.touch);
-        await assertKeptTapHeld(page);
-        server.releaseDocument();
-        // The kept entry fires at the boot pass and its modules load; the controller's fetch is held, so the entry
-        // is still in flight when the Chat tap lands.
-        await server.moduleArrived;
-        await tapSelector(page, '#btn-chat', size.touch);
-        server.releaseModule();
-        await until(() => page.evaluate(`document.readyState === 'complete'`), 'the document to finish', 30000);
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        await assertNoTalk(page);
-        assert.equal(await page.evaluate(`document.getElementById('tab-chat')?.classList.contains('hidden')`), false,
-          'the Chat panel shown');
-      } finally {
-        server.releaseDocument();
-        server.releaseModule();
-        await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-        await server.close();
-      }
-    });
-
-}
-
-test('a tap on Talk after the page is ready opens and starts it as before', async () => {
-  const size = SIZES[0];
-  const parts = renderTalkParts();
-  const server = await startServer({parts});
-  const {page, targetId} = await openPage(chrome, server.base, size,
-    {url: `${server.base}/?session=${SESSION_ID}`, sessions: sessions(), pageSession: SESSION_ID});
-  try {
-    await until(() => page.evaluate(`document.readyState !== 'loading'
-      && typeof openTalkTab === 'function'
-      && document.getElementById('btn-talk')?.getClientRects().length > 0`),
-      'the ready page with its Talk button');
-    await tapSelector(page, '#btn-talk', size.touch);
-    await assertListening(page);
-  } finally {
-    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-    await server.close();
-  }
-});
-
-test('a ?talk=1 address still opens the Talk start screen without auto-starting', async () => {
-  const size = SIZES[0];
-  const parts = renderTalkParts();
-  const server = await startServer({parts});
-  const {page, targetId} = await openPage(chrome, server.base, size,
-    {url: `${server.base}/?session=${SESSION_ID}&talk=1`, sessions: sessions(), pageSession: SESSION_ID});
-  try {
-    await until(() => page.evaluate(`document.getElementById('tab-talk')
-      && !document.getElementById('tab-talk').classList.contains('hidden')
-      && !document.getElementById('talk-start').closest('.talk-stage').hidden
-      && document.getElementById('talk-main').hidden`),
-      'the Talk start screen', 60000);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(await page.evaluate(`window.__fake.tokens`), 0, 'no voice token request without a from source');
-    assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 0, 'the microphone never opened');
-  } finally {
-    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-    await server.close();
-  }
-});
-
-// ---------------------------------------------------------------------------
-// With `voice.talk.trial` configured.
-// ---------------------------------------------------------------------------
-
 const TRIAL_STATE = `document.getElementById('talk-trial')?.dataset.key`;
-const trialParts = () => renderTalkParts({talkSession: CHIEF_SESSION, trialSession: TRIAL_SESSION});
 
-// A page on an ordinary session with a trial configured. `run(page, server)` gets it before any tap.
+// A page on an ordinary session. `run(page, server)` gets it before any tap.
 async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAgent, ...serverOptions}, run) {
-  const server = await startServer({parts: trialParts(), ...serverOptions});
+  const server = await startServer({parts: renderTalkParts(), ...serverOptions});
   const {page, targetId} = await openPage(chrome, server.base, size,
     {url: server.base + address, userAgent,
       sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
@@ -433,18 +253,62 @@ async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAge
   }
 }
 
-// The trial's screen is listening, and nothing of the older talk ran or shows.
+// The talk's screen is listening, on one relay and one microphone.
 async function assertTrialListening(page) {
-  // The older talk asking for its token settles the wait too, so a tap that reaches it fails an assertion.
-  await until(() => page.evaluate(`${TRIAL_STATE} === 'listening' || window.__fake.tokens > 0`), 'a talk to start', 60000);
+  await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to listen', 60000);
   await saveProofScreenshot(page);
-  assert.equal(await page.evaluate(TRIAL_STATE), 'listening', 'the trial talk listens');
   assert.equal(await page.evaluate(TAB_TALK_HIDDEN), false, 'the Talk panel shown');
   assert.equal(await page.evaluate(`window.__fake.trialOpens`), 1, 'one trial relay');
   assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 1, 'one microphone');
-  assert.equal(await page.evaluate(`window.__fake.tokens`), 0, 'the older talk asks for no token');
-  assert.equal(await page.evaluate(`document.getElementById('talk-toggle') !== null
-    || document.body.textContent.includes('请说对')`), false, 'no older talk screen and no yes to say');
+}
+
+for (const size of SIZES) {
+  test(`several early taps on Talk at ${size.name} open it once`, async () => {
+    await withTrialPage(size, {holdDocument: true}, async (page, server) => {
+      await waitForTalkButton(page);
+      for (let i = 0; i < 3; i++) await tapSelector(page, '#btn-talk', size.touch);
+      await assertKeptTapHeld(page);
+      server.releaseDocument();
+      await assertTrialListening(page);
+    });
+  });
+
+  test(`an early Talk tap then an early Chat tap at ${size.name} leaves Chat with the microphone off`, async () => {
+    await withTrialPage(size, {holdDocument: true}, async (page, server) => {
+      await waitForTalkButton(page);
+      await tapSelector(page, '#btn-talk', size.touch);
+      await assertKeptTapHeld(page);
+      await tapSelector(page, '#btn-chat', size.touch);
+      server.releaseDocument();
+      // The kept entry is cancelled: the page settles on Chat, Talk never opens.
+      await until(() => page.evaluate(`document.readyState === 'complete'`), 'the document to finish', 30000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await assertNoTalk(page);
+      assert.equal(await page.evaluate(`document.getElementById('tab-chat')?.classList.contains('hidden')`), false,
+        'the Chat panel shown');
+    });
+  });
+
+  test(`an early Talk tap then a Chat tap while its modules load at ${size.name} leaves Chat with the microphone off`,
+    async () => {
+      const holdModule = '/static/features/talk/talk-trial-client.js';
+      await withTrialPage(size, {holdDocument: true, holdModule}, async (page, server) => {
+        await waitForTalkButton(page);
+        await tapSelector(page, '#btn-talk', size.touch);
+        await assertKeptTapHeld(page);
+        server.releaseDocument();
+        // The kept entry fires at the boot pass and its modules load; the client's fetch is held, so the entry is
+        // still in flight when the Chat tap lands.
+        await server.moduleArrived;
+        await tapSelector(page, '#btn-chat', size.touch);
+        server.releaseModule();
+        await until(() => page.evaluate(`document.readyState === 'complete'`), 'the document to finish', 30000);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await assertNoTalk(page);
+        assert.equal(await page.evaluate(`document.getElementById('tab-chat')?.classList.contains('hidden')`), false,
+          'the Chat panel shown');
+      });
+    });
 }
 
 for (const size of SIZES) {
@@ -477,11 +341,14 @@ test('the tap reaches listening while the trial session is still loading', async
   });
 });
 
-test('a ?talk=1 address on another session opens the trial screen with the microphone off', async () => {
+test('a ?talk=1 address on another session opens the screen with the microphone off, and Start reaches listening',
+  async () => {
   await withTrialPage(SIZES[0], {address: `/?session=${SESSION_ID}&talk=1`}, async (page) => {
     await until(() => page.evaluate(`SESSION_ID === '${TRIAL_SESSION}'
       && !document.getElementById('tab-talk').classList.contains('hidden')`), 'the trial screen', 30000);
-    assert.equal(await page.evaluate(`window.__fake.micStreams.length + window.__fake.tokens`), 0);
+    assert.equal(await page.evaluate(`window.__fake.micStreams.length + window.__fake.trialOpens`), 0);
+    await tapSelector(page, '#talk-trial-toggle', false);
+    await assertTrialListening(page);
   });
 });
 
@@ -564,28 +431,6 @@ test('on Android a refused microphone shows the notice and the button, and a sec
     await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the trial to listen', 60000);
     await until(() => page.evaluate(`${LIVE_STREAMS} === 1`), 'one live microphone stream');
   });
-});
-
-test('on Android without a trial, a second start reuses the first output context', async () => {
-  const server = await startServer({parts: renderTalkParts()});
-  const {page, targetId} = await openPage(chrome, server.base, PHONE,
-    {url: `${server.base}/?session=${SESSION_ID}`, userAgent: ANDROID, sessions: sessions(), pageSession: SESSION_ID});
-  try {
-    await until(() => page.evaluate(`document.readyState !== 'loading' && typeof openTalkTab === 'function'
-      && document.getElementById('btn-talk')?.getClientRects().length > 0`), 'the ready page with its Talk button');
-    await tapSelector(page, '#btn-talk', true);
-    await assertListening(page);
-    await page.evaluate(`window.__output = window.talkAudioContext; true`);
-    await tapSelector(page, '#talk-toggle', true);
-    await until(() => page.evaluate(`document.getElementById('talk-main').hidden`), 'the talk to end');
-    await tapSelector(page, '#talk-toggle', true);
-    await until(() => page.evaluate(`!document.getElementById('talk-main').hidden`), 'the second talk');
-    assert.equal(await page.evaluate('window.__output?.state'), 'running');
-    assert.equal(await page.evaluate('window.__output === window.talkAudioContext'), true);
-  } finally {
-    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
-    await server.close();
-  }
 });
 
 // The person says words for 0.6 s, stays quiet `pause` seconds and says 0.6 s more, half as loud so that the audio the

@@ -69,6 +69,7 @@ impl RuntimeHooks {
       file_views: HookTable::new("file view"),
       startup_checks: HookTable::new("startup check"),
       credential_checks: HookTable::new("credential check"),
+      config_notices: HookTable::new("config notice"),
       config_checks: HookTable::new("config check"),
       config_sections: HookTable::new("config section"),
       config_legacy_keys: HookTable::new("legacy config key"),

@@ -44,8 +44,7 @@ async fn the_start_call_over_32_000_sessions() {
   fs::write(
     home.path().join("config.yaml"),
     "backends:\n  options:\n    - {id: synthetic, label: Synthetic, type: cc-claude, model: claude-opus-5}\n  \
-     calls:\n    new_session: synthetic\nvoice:\n  talk:\n    model: synthetic-live\n    \
-     endpoint: https://synthetic.invalid/v1beta\n    credential: gemini.api_key\n    trial:\n      \
+     calls:\n    new_session: synthetic\nvoice:\n  talk:\n    trial:\n      \
      session: talk-back\n      model: synthetic-live\n      endpoint: wss://synthetic.invalid/live\n      \
      credential: gemini.api_key\n",
   )

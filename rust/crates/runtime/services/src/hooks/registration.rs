@@ -9,9 +9,9 @@ use super::contracts::{
   UsageResolverConstructor, WorktreeRemovalFn,
 };
 use super::runtime_hooks::{
-  BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, FeatureContext,
-  FileView, HostLoginsFn, HostProbeFn, LostTriggerFn, OpenWaitingItemsFn, OwnerDmFn,
-  RouterRegistration, RuntimeHooks, ScheduledHandlerFn, Service, StartupCheckFn, StepFn,
+  BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, ConfigNoticeFn,
+  FeatureContext, FileView, HostLoginsFn, HostProbeFn, LostTriggerFn, OpenWaitingItemsFn,
+  OwnerDmFn, RouterRegistration, RuntimeHooks, ScheduledHandlerFn, Service, StartupCheckFn, StepFn,
   TemplateGlobalFn, TemplateGlobalRegistration, TurnContribution, UserDmFn, WebSocketHandler,
 };
 use crate::child_env::Env;
@@ -570,6 +570,15 @@ impl RuntimeHooks {
     self.credential_checks.insert(name, check)
   }
 
+  /// The registration of a config notice.
+  pub fn config_notice(
+    &mut self,
+    name: &'static str,
+    notice: ConfigNoticeFn,
+  ) -> Result<(), HookError> {
+    self.config_notices.insert(name, notice)
+  }
+
   /// The registration of a config check (`config_registry.register_config_check`).
   pub fn config_check(&mut self, name: &'static str, check: CheckFn) -> Result<(), HookError> {
     self.config_checks.insert(name, check)
@@ -618,6 +627,14 @@ impl RuntimeHooks {
   /// The credential checks in registration order.
   pub fn credential_checks(&self) -> impl Iterator<Item = (&'static str, StartupCheckFn)> + '_ {
     self.credential_checks.pairs().map(|(name, check)| (name, *check))
+  }
+
+  /// The lines of the config notices for `cfg`, in registration order.
+  pub fn config_notice_lines<'a>(
+    &'a self,
+    cfg: &'a CharlieBotConfig,
+  ) -> impl Iterator<Item = String> + 'a {
+    self.config_notices.pairs().filter_map(|(_, notice)| notice(cfg))
   }
 
   /// The diff roots in registration order.

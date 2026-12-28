@@ -2,8 +2,7 @@
 //! trial session. `POST /api/voice/talk/trial` answers the relay's path and the setup frame the page sends first, which
 //! holds the front's instruction: the rules of `prompts/talk_front.md`, the open sessions with their status `now`, and
 //! the recent talk. The answer also gives `ui.user_name`, which the page puts into its notes to the front.
-//! `/ws/talk/trial` relays to the service's socket with the key in `x-goog-api-key`, in the same slot as today's relay.
-//! Without the block both answer 404.
+//! `/ws/talk/trial` relays to the service's socket through `live_relay`. Without the block both answer 404.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -23,8 +22,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::block::TrialSettings;
-use super::live_relay::{LiveAuth, bridge, open_relay};
-use super::live_shared::TOKEN_LIFETIME;
+use super::live_relay::{RELAY_LIFETIME, bridge, open_relay};
 use super::settings::trial_of;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
 use crate::transcription::gemini_transcription_hints;
@@ -214,7 +212,7 @@ pub(crate) fn relay_handler(
       }
     };
     request.upgrade.max_message_size(16 * 1024 * 1024).on_upgrade(move |socket| async move {
-      bridge(socket, &url, &LiveAuth::ApiKey(key), open_relay(), TOKEN_LIFETIME).await
+      bridge(socket, &url, &key, open_relay(), RELAY_LIFETIME).await
     })
   })
 }

@@ -25,38 +25,11 @@ async function talkRequestJson(fetchFn, path, init) {
   return (await talkRequest(fetchFn, path, init)).json();
 }
 
-// The live session the page opens: its token works for that one session. `text` is the reply to read first, with its
-// session's name first, or '' for none; `context` is the recent talk, or ''.
-function talkCreateSession(fetchFn, text, context) {
-  return talkRequestJson(fetchFn, '/api/voice/talk', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({text, context}),
-  });
-}
-
-// The speech of a waiting message: the response's body is raw PCM, which the caller reads as it arrives.
-function talkSpeak(fetchFn, text) {
-  return talkRequest(fetchFn, '/api/voice/talk/speak', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({text}),
-  });
-}
-
-// The socket the page opens on the relay path: the server's own socket at `path`, behind the access key that the page's
+// The socket the page opens: the server's own relay at `path`, behind the access key that the page's
 // other sockets carry as their `token` query. `origin` is the page's origin, `key` the stored access key or null.
 function talkRelayUrl(origin, path, key) {
   const socket = origin.replace(/^http/, 'ws') + path;
   return key ? `${socket}?token=${encodeURIComponent(key)}` : socket;
-}
-
-// One page of the task tree under `parent` (null for the roots). Pass the previous page's `next_cursor` to continue.
-function talkTreePage(fetchFn, parent, cursor) {
-  const params = new URLSearchParams({limit: '500'});
-  if (parent) params.set('parent_id', parent);
-  if (cursor) params.set('cursor', cursor);
-  return talkRequestJson(fetchFn, `/api/sessions/tree?${params}`, {headers: {Accept: 'application/json'}});
 }
 
 // The `limit` messages of a session before the event index `before`. The route requires `before` on every request, and
@@ -67,10 +40,6 @@ function talkEvents(fetchFn, sessionId, limit, before) {
   return talkRequestJson(fetchFn, `/api/sessions/${encodeURIComponent(sessionId)}/events?${params}`, {
     headers: {Accept: 'application/json'},
   });
-}
-
-function talkMarkRead(fetchFn, sessionId) {
-  return talkRequestJson(fetchFn, `/api/sessions/${encodeURIComponent(sessionId)}/read`, {method: 'POST'});
 }
 
 // A request id of sixteen lowercase hex digits. `random` returns a number in [0, 1).

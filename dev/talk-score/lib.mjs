@@ -42,17 +42,6 @@ export function vocabulary() {
   return items.map((word) => word.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
 }
 
-// The speech model the server uses for its own voice, from `voice.talk`: its model, the endpoint it is synthesized
-// at and the credential reference its key sits under.
-export function speechConfig() {
-  const text = configText();
-  const model = yamlGet(text, 'voice.talk.speech_model');
-  const endpoint = yamlGet(text, 'voice.talk.endpoint');
-  const credentialRef = yamlGet(text, 'voice.talk.credential');
-  if (!model || !endpoint || !credentialRef) throw new Error("the host configuration's voice.talk lacks speech_model, endpoint or credential");
-  return {model, endpoint, credentialRef};
-}
-
 // One credential of credentials.yaml, named `section.field` as the config's `credential:` values name it.
 export function credential(ref) {
   const [section, field = 'api_key'] = String(ref).split('.');

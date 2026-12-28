@@ -370,6 +370,13 @@ test('over the front only loud speech of 0.4 s stops it, and its first sound is 
   assert.ok(feed(0.2).lead.every((samples) => Math.abs(samples[0]) < 0.25));
 });
 
+test('the relay URL follows the page origin and carries the access key only when one is stored', () => {
+  assert.equal(load().talkRelayUrl('https://app.test', '/ws/talk/trial', 'a b&c'),
+    'wss://app.test/ws/talk/trial?token=a%20b%26c');
+  assert.equal(load().talkRelayUrl('http://127.0.0.1:8080', '/ws/talk/trial', null),
+    'ws://127.0.0.1:8080/ws/talk/trial');
+});
+
 test('the model audio plays through the gain and then the limiter', () => {
   const links = [];
   const node = (name, extra) => ({name, ...extra, connect(to) { links.push([name, to.name]); return to; }});

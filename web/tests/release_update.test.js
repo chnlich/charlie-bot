@@ -250,8 +250,7 @@ const LOSSY_STATES = [
   ['a status reply of any session', (context) => {
     context.StatusShortcuts = {holdsReplyText: () => true};
   }],
-  ['a live talk', (context, elements) => { elements.set('talk-main', {hidden: false}); }],
-  ['a live trial talk', (context, elements) => {
+  ['a live talk', (context, elements) => {
     elements.set('talk-trial', {classList: {contains: (name) => name === 'running'}});
   }],
 ];

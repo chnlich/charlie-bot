@@ -1,7 +1,7 @@
 //! The voice HTTP routes serve the upload `POST /api/voice/{session_id}` and the startup report
 //! `POST /api/voice/{session_id}/startup`. They also serve the recent recordings list
-//! `GET /api/voice/recordings` and the Recent recordings page `GET /voice-recordings`. `POST /api/voice/talk` opens
-//! the talk page's live session (talk/).
+//! `GET /api/voice/recordings` and the Recent recordings page `GET /voice-recordings`. `POST /api/voice/talk/trial`
+//! opens the talk page's live session (talk/).
 //!
 //! The upload persists the recording before it selects an online backend. Selection failures answer 400, and
 //! transcription failures answer 500. Both leave the WAV on disk, and a transcription failure is recorded in the
@@ -19,6 +19,7 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath, Request, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::Response;
+use axum::routing::any;
 use charliebot_compat::choices;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
@@ -67,8 +68,8 @@ pub(crate) fn routes(features: &Arc<FeatureContext>) -> Router {
     // The upload's body limit is `upload_limit`'s, enforced while the body is read, so axum's default limit is off.
     .route(UPLOAD_PATH, post_only(upload_voice_recording).layer(DefaultBodyLimit::disable()))
     .route("/api/voice/{session_id}/startup", post_only(post_voice_startup))
-    .route("/api/voice/talk", post_only(talk::create_session))
-    .route("/api/voice/talk/speak", post_only(talk::speak))
+    // `talk` is no session id, so its bare path does not fall to the upload route.
+    .route("/api/voice/talk", any(|| async { StatusCode::NOT_FOUND }))
     .route("/api/voice/talk/trial", post_only(talk::trial::create_session))
     .route("/api/voice/recordings", get_only(list_voice_recordings))
     .route(RECORDINGS_PAGE_PATH, get_only(recordings_page))
@@ -89,7 +90,7 @@ pub(crate) fn matches(path: &str) -> bool {
   };
   match segments.next() {
     None => true,
-    Some("speak" | "trial") if first == "talk" => segments.next().is_none(),
+    Some("trial") if first == "talk" => segments.next().is_none(),
     Some("startup") | Some("recordings") => segments.next().is_none(),
     Some(_) => false,
   }

@@ -2930,11 +2930,6 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::config::VOICE_BACKENDS_PATH`.",
   },
   OwnerRow {
-    name: "voice.talk.credential",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::config::VOICE_TALK_CREDENTIAL_PATH`.",
-  },
-  OwnerRow {
     name: "voice.talk.trial.credential",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::VOICE_TALK_TRIAL_CREDENTIAL_PATH`.",
@@ -4081,10 +4076,6 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/features/chat_threads/src/platforms/discord/thread_contract.rs",
     reason: "The Discord thread contract a model reads on each turn; its Chinese text is the instruction.",
-  },
-  UiTextExemption {
-    file: "rust/crates/features/voice/src/talk/languages.rs",
-    reason: "The talk tab's Chinese set, read by the live talk session's model, by the page's match of a yes or an approval word, and by the two sentences the chief receives; the page's screen text stays English.",
   },
   UiTextExemption {
     file: "rust/crates/features/web_reply/src/reply.rs",

@@ -114,11 +114,9 @@ function diffCommentsHeld(doc) {
       (frame.contentWindow.__cbdcHasPending?.() === true || diffCommentsHeld(frame.contentDocument)));
 }
 
-// A talk holds the microphone and a live session on the page; its panel's live section is unhidden while one runs,
-// and the trial talk's section carries its running class.
+// A talk holds the microphone and a live session on the page; the talk's section carries its running class while one
+// runs.
 function talkSessionLive() {
-  const main = document.getElementById('talk-main');
-  if (main !== null && !main.hidden) return true;
   const trial = document.getElementById('talk-trial');
   return trial !== null && trial.classList.contains('running');
 }

@@ -1722,7 +1722,6 @@ dependencies = [
  "minijinja",
  "nix 0.30.1",
  "percent-encoding",
- "reqwest 0.13.5",
  "rubato",
  "serde",
  "serde_json",

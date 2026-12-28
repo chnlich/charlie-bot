@@ -758,6 +758,9 @@ fn load_inputs(
     credentials: state::credentials_cache(&home),
   };
   let cfg = parts.config.get().map_err(|error| error.to_string())?;
+  for line in registry.config_notice_lines(&cfg) {
+    eprintln!("charliebot-server: {line}");
+  }
   config_watch::checks_at_start(registry, repo_root.path(), &cfg)?;
   local_work_guard::configure(repo_root.path(), &cfg.server, &cfg.remote_run)?;
   parts.credentials.get().map_err(|error| error.to_string())?;

@@ -1,20 +1,27 @@
-// Makes the spoken test lines as 16 kHz PCM with the speech model and endpoint the server uses for its own voice
-// (`voice.talk.speech_model` at `voice.talk.endpoint`, the streamGenerateContent path speak.rs calls). The key is
-// read from credentials.yaml and never printed. Each clip of clips.json becomes clips/<name>.pcm, skipped when
-// present; delete a file to remake it. Node: `node dev/talk-score/make-clips.mjs [name...]`.
+// Makes the spoken test lines as 16 kHz PCM with the speech model that TALK_CLIPS_SPEECH_MODEL names, at the API base
+// that TALK_CLIPS_SPEECH_ENDPOINT names (its streamGenerateContent path), with the credential of `voice.talk.trial`.
+// The key is read from credentials.yaml and never printed. Each clip of clips.json becomes clips/<name>.pcm, skipped
+// when present; delete a file to remake it. Node: `node dev/talk-score/make-clips.mjs [name...]`.
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {speechConfig, credential} from './lib.mjs';
+import {frontConfig, credential} from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CLIPS = JSON.parse(fs.readFileSync(path.join(HERE, 'clips.json'), 'utf8'));
-// The speech model's voice, as speak.rs SPEECH_VOICE names it.
+// The speech model's voice.
 const VOICE = 'Kore';
 const wanted = process.argv.slice(2);
 const names = wanted.length ? wanted : Object.keys(CLIPS);
-const {model, endpoint, credentialRef} = speechConfig();
-const key = credential(credentialRef);
+function required(name) {
+  const value = process.env[name];
+  if (value) return value;
+  console.error(`make-clips: set ${name}`);
+  process.exit(1);
+}
+const model = required('TALK_CLIPS_SPEECH_MODEL');
+const endpoint = required('TALK_CLIPS_SPEECH_ENDPOINT');
+const key = credential(frontConfig().credentialRef);
 const url = `${endpoint.replace(/\/$/, '')}/models/${model}:streamGenerateContent?alt=sse`;
 fs.mkdirSync(path.join(HERE, 'clips'), {recursive: true});
 

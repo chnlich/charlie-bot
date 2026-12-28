@@ -260,11 +260,8 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
   let mut code_raw = Vec::new();
   parse_with(page_text, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
-      let arguments = event.args.as_array().expect("a start-tag event has arguments");
-      let tag = arguments[0].as_str().expect("a start-tag event has a tag").to_owned();
-      let attribute_names = arguments[1].as_array().into_iter().flatten().filter_map(|attribute| {
-        attribute.as_array().and_then(|pair| pair.first()).and_then(Value::as_str)
-      });
+      let tag = event.tag().to_owned();
+      let attribute_names = event.attributes().map(|(name, _)| name);
       let parent = frames.last().expect("the root frame stays on the stack");
       let parent_content = parent.content_visible;
       let (content_visible, summary_visible) = match tag.as_str() {
@@ -292,7 +289,7 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
       }
     }
     EventKind::EndTag => {
-      let tag = event.args[0].as_str().expect("an end-tag event has a tag");
+      let tag = event.tag();
       if let Some(position) = (1..frames.len()).rev().find(|&position| frames[position].tag == tag)
       {
         for frame in frames.drain(position..) {
@@ -304,10 +301,8 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
       }
     }
     EventKind::Data => {
-      if frames.last().expect("the root frame stays on the stack").content_visible
-        && let Value::String(chunk) = &event.args[0]
-      {
-        text.push_str(chunk);
+      if frames.last().expect("the root frame stays on the stack").content_visible {
+        text.push_str(event.data());
       }
     }
     EventKind::EntityReference

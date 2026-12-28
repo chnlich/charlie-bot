@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use charliebot_html::fork_options::DEMO_CLASS;
-use charliebot_html::{self, BLOCK_TAGS, EventKind, VOID_TAGS};
-use serde_json::Value;
+use charliebot_html::{self, BLOCK_TAGS, EventKind, StreamEvent, VOID_TAGS};
 
 use crate::store::{self, RowStatus, Store};
 
@@ -136,10 +135,10 @@ pub(crate) fn visible_text(html: &str, skip_demo: bool) -> anyhow::Result<String
   let mut open = Vec::<(String, bool)>::new();
   charliebot_html::parse_with(html, true, |event| match event.kind {
     EventKind::Data if hidden.is_empty() && !open.iter().any(|(_, demo)| *demo) => {
-      text.push_str(event.args[0].as_str().expect("HTML data events carry text"));
+      text.push_str(event.data());
     }
     EventKind::StartTag => {
-      let tag = event.args[0].as_str().expect("HTML start-tag events carry a tag name");
+      let tag = event.tag();
       if hidden.is_empty() && (is_text_boundary(tag) || HIDDEN_TAGS.contains(&tag)) {
         text.push('\n');
       }
@@ -147,17 +146,17 @@ pub(crate) fn visible_text(html: &str, skip_demo: bool) -> anyhow::Result<String
         hidden.push(tag.to_owned());
       }
       if !VOID_TAGS.contains(&tag) {
-        open.push((tag.to_owned(), skip_demo && has_class(&event.args[1], DEMO_CLASS)));
+        open.push((tag.to_owned(), skip_demo && has_class(&event, DEMO_CLASS)));
       }
     }
     EventKind::StartEndTag => {
-      let tag = event.args[0].as_str().expect("HTML start-end-tag events carry a tag name");
+      let tag = event.tag();
       if hidden.is_empty() && is_text_boundary(tag) {
         text.push('\n');
       }
     }
     EventKind::EndTag => {
-      let tag = event.args[0].as_str().expect("HTML end-tag events carry a tag name");
+      let tag = event.tag();
       if let Some(index) = open.iter().rposition(|(open_tag, _)| open_tag.as_str() == tag) {
         open.truncate(index);
       }
@@ -183,11 +182,10 @@ fn is_text_boundary(tag: &str) -> bool {
   tag == "br" || BLOCK_TAGS.contains(&tag)
 }
 
-/// Whether a start tag's attributes, as the HTML parser lists them as `[name, value]` pairs, give the element `class`.
-fn has_class(attributes: &Value, class: &str) -> bool {
-  attributes.as_array().into_iter().flatten().any(|pair| {
-    pair[0].as_str() == Some("class")
-      && pair[1].as_str().is_some_and(|value| value.split_whitespace().any(|name| name == class))
+/// Whether a start tag's attributes give the element `class`.
+fn has_class(start_tag: &StreamEvent, class: &str) -> bool {
+  start_tag.attributes().any(|(name, value)| {
+    name == "class" && value.is_some_and(|value| value.split_whitespace().any(|name| name == class))
   })
 }
 

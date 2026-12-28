@@ -6,7 +6,6 @@
 //! still a term, because the page marked it.
 
 use charliebot_html::{EventKind, StreamEvent, parse_with};
-use serde_json::Value;
 
 /// The tags whose text a page marks as a term: bold and code.
 const MARK_TAGS: [&str; 3] = ["b", "strong", "code"];
@@ -43,22 +42,20 @@ fn marked_texts(source: &str) -> anyhow::Result<Vec<String>> {
   let mut depth = 0usize;
   let mut current = String::new();
   parse_with(source, true, |event: StreamEvent| match event.kind {
-    EventKind::StartTag if is_mark(&event.args) => {
+    EventKind::StartTag if is_mark(&event) => {
       if depth == 0 {
         current.clear();
       }
       depth += 1;
     }
-    EventKind::EndTag if depth > 0 && is_mark(&event.args) => {
+    EventKind::EndTag if depth > 0 && is_mark(&event) => {
       depth -= 1;
       if depth == 0 {
         texts.push(current.trim().to_string());
       }
     }
     EventKind::Data if depth > 0 => {
-      if let Value::String(chunk) = &event.args[0] {
-        current.push_str(chunk);
-      }
+      current.push_str(event.data());
     }
     _ => {}
   })?;
@@ -66,8 +63,8 @@ fn marked_texts(source: &str) -> anyhow::Result<Vec<String>> {
 }
 
 /// Whether a start or end tag's event names a marking tag.
-fn is_mark(args: &Value) -> bool {
-  args[0].as_str().is_some_and(|tag| MARK_TAGS.contains(&tag))
+fn is_mark(event: &StreamEvent) -> bool {
+  MARK_TAGS.contains(&event.tag())
 }
 
 #[cfg(test)]

@@ -4,7 +4,6 @@ use std::collections::HashSet;
 
 use anyhow::anyhow;
 use charliebot_html::{EventKind, VOID_TAGS, parse_with};
-use serde_json::Value;
 
 const PAGE_BLOCK_TAGS: &[&str] = &[
   "p",
@@ -65,22 +64,20 @@ struct ElementState {
 }
 
 /// The value of the attribute `name`, or `None` when the element lacks it or it is a bare attribute.
-fn attribute_value(attributes: &[Value], name: &str) -> Option<String> {
-  attributes.iter().find_map(|attribute| {
-    let pair = attribute.as_array().expect("an attribute has a pair");
-    (pair[0].as_str() == Some(name)).then(|| pair[1].as_str().map(str::to_string)).flatten()
-  })
+fn attribute_value(attributes: &[(&str, Option<&str>)], name: &str) -> Option<String> {
+  attributes
+    .iter()
+    .find_map(|&(attribute, value)| (attribute == name).then_some(value).flatten())
+    .map(str::to_string)
 }
 
 /// Whether the element carries the attribute `name`, bare or with a value.
-fn has_attribute(attributes: &[Value], name: &str) -> bool {
-  attributes.iter().any(|attribute| {
-    attribute.as_array().expect("an attribute has a pair")[0].as_str() == Some(name)
-  })
+fn has_attribute(attributes: &[(&str, Option<&str>)], name: &str) -> bool {
+  attributes.iter().any(|&(attribute, _)| attribute == name)
 }
 
 /// Whether the element's `class` list holds `name`.
-fn has_class(attributes: &[Value], name: &str) -> bool {
+fn has_class(attributes: &[(&str, Option<&str>)], name: &str) -> bool {
   attribute_value(attributes, "class")
     .is_some_and(|class| class.split_whitespace().any(|value| value == name))
 }
@@ -105,8 +102,7 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
   }];
   parse_with(html, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
-      let arguments = event.args.as_array().expect("a start-tag event has arguments");
-      let tag = arguments[0].as_str().expect("a start-tag event has a tag").to_string();
+      let tag = event.tag().to_string();
       let parent = stack.last().expect("the root remains on the parser stack");
       let block = if PAGE_BLOCK_TAGS.contains(&tag.as_str()) {
         let index = page.blocks.len();
@@ -115,11 +111,11 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
       } else {
         parent.block
       };
-      let attributes = arguments[1].as_array().expect("a start-tag event has attributes");
-      if let Some(id) = attribute_value(attributes, "id") {
+      let attributes: Vec<_> = event.attributes().collect();
+      if let Some(id) = attribute_value(&attributes, "id") {
         page.ids.insert(id);
       }
-      let href = attribute_value(attributes, "href");
+      let href = attribute_value(&attributes, "href");
       let anchor = if tag == "a" {
         if let Some(href) = href {
           let index = page.links.len();
@@ -148,23 +144,23 @@ pub(crate) fn parse_page(html: &str) -> anyhow::Result<PageScan> {
       // A closed `details` holds its folded block; its `summary` stays open. The reader opens a fold for its ids.
       let folded = match tag.as_str() {
         "summary" => false,
-        "details" => parent.folded || !has_attribute(attributes, "open"),
+        "details" => parent.folded || !has_attribute(&attributes, "open"),
         _ => parent.folded,
       };
       // A `blockquote.asked` quotes the requester verbatim, so the prose checks exempt its text.
-      let asked = parent.asked || (tag == "blockquote" && has_class(attributes, "asked"));
+      let asked = parent.asked || (tag == "blockquote" && has_class(&attributes, "asked"));
       if event.kind == EventKind::StartTag && !VOID_TAGS.contains(&tag.as_str()) {
         stack.push(ElementState { tag, block, anchor, code, in_pre, hidden, folded, asked });
       }
     }
     EventKind::EndTag => {
-      let tag = event.args[0].as_str().expect("an end-tag event has a tag");
+      let tag = event.tag();
       if let Some(position) = (1..stack.len()).rev().find(|&position| stack[position].tag == tag) {
         stack.truncate(position);
       }
     }
     EventKind::Data => {
-      let text = event.args[0].as_str().expect("a data event has text");
+      let text = event.data();
       let current = stack.last().expect("the root remains on the parser stack");
       if current.hidden {
         return;

@@ -4,8 +4,6 @@
 //! The detection picks the view or the line a file gets. It never decides whether a file is safe: every policy here and
 //! in the artifact view keeps a page's script off the CharlieBot origin, so a wrong guess costs a function only.
 
-use serde_json::Value;
-
 use crate::{EventKind, ParseError, parse_with};
 
 /// The policy of a document whose scripts run with no origin, so with no key and no login.
@@ -68,18 +66,9 @@ fn scripts_in(html: &str) -> Result<Vec<Script>, ParseError> {
   let mut inline: Option<String> = None;
   parse_with(html, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
-      let tag = event.args[0].as_str().unwrap_or_default().to_string();
-      let attributes: Vec<(&str, &str)> = event.args[1]
-        .as_array()
-        .map(|list| {
-          list
-            .iter()
-            .map(|pair| {
-              (pair[0].as_str().unwrap_or_default(), pair[1].as_str().unwrap_or_default())
-            })
-            .collect()
-        })
-        .unwrap_or_default();
+      let tag = event.tag();
+      let attributes: Vec<(&str, &str)> =
+        event.attributes().map(|(name, value)| (name, value.unwrap_or_default())).collect();
       for &(name, value) in &attributes {
         if name.len() > 2
           && name.starts_with("on")
@@ -106,12 +95,12 @@ fn scripts_in(html: &str) -> Result<Vec<Script>, ParseError> {
       }
     }
     EventKind::Data => {
-      if let (Some(text), Value::String(data)) = (inline.as_mut(), &event.args[0]) {
-        text.push_str(data);
+      if let Some(text) = inline.as_mut() {
+        text.push_str(event.data());
       }
     }
     EventKind::EndTag => {
-      if event.args[0].as_str().and_then(|tag| tag.rsplit(':').next()) == Some("script")
+      if event.tag().rsplit(':').next() == Some("script")
         && let Some(text) = inline.take()
       {
         scripts.push(Script::Inline(text.replace("\r\n", "\n").replace('\r', "\n")));

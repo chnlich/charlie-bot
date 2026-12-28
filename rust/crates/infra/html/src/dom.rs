@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::anyhow;
 use charliebot_core::str_methods;
-use serde_json::Value;
 
 use crate::{EventKind, VOID_TAGS, folds_at_open, parse_with};
 
@@ -37,20 +36,12 @@ pub fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
     open_end: 0,
   }];
   let mut stack = vec![0];
-  parse_with(source, true, |mut event| match event.kind {
+  parse_with(source, true, |event| match event.kind {
     EventKind::StartTag | EventKind::StartEndTag => {
-      let arguments = event.args.as_array().expect("a start-tag event has arguments");
-      let tag = arguments[0].as_str().expect("a start-tag event has a tag").to_owned();
-      let attributes = arguments[1]
-        .as_array()
-        .expect("a start-tag event has attributes")
-        .iter()
-        .map(|attribute| {
-          let pair = attribute.as_array().expect("an attribute has a pair");
-          let name = pair[0].as_str().expect("an attribute name is text").to_owned();
-          let value = pair[1].as_str().map(str::to_owned);
-          (name, value)
-        })
+      let tag = event.tag().to_owned();
+      let attributes = event
+        .attributes()
+        .map(|(name, value)| (name.to_owned(), value.map(str::to_owned)))
         .collect::<HashMap<_, _>>();
       let class_value = attributes.get("class").and_then(Option::as_deref).unwrap_or("");
       let classes =
@@ -73,7 +64,7 @@ pub fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
       }
     }
     EventKind::EndTag => {
-      let tag = event.args[0].as_str().expect("an end-tag event has a tag");
+      let tag = event.tag();
       if let Some(position) =
         (1..stack.len()).rev().find(|&position| nodes[stack[position]].tag == tag)
       {
@@ -81,10 +72,7 @@ pub fn parse_dom(source: &str) -> anyhow::Result<Vec<Element>> {
       }
     }
     EventKind::Data => {
-      let text = match std::mem::take(&mut event.args[0]) {
-        Value::String(text) => text,
-        other => unreachable!("a data event has text, got {other:?}"),
-      };
+      let text = event.into_data();
       let parent = *stack.last().expect("the root remains on the parser stack");
       nodes[parent].children.push(Child::Text(text));
     }

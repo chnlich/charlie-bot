@@ -74,23 +74,19 @@ fn first_element_source<'a>(
     }
     match event.kind {
       EventKind::StartTag | EventKind::StartEndTag => {
-        let arguments = event.args.as_array().expect("a start-tag event has arguments");
-        let event_tag = arguments[0].as_str().expect("a start-tag event has a tag");
+        let event_tag = event.tag();
         if let Some(active) = matched.as_mut() {
           if event_tag == tag {
             active.depth += 1;
           }
         } else {
           let has_class = class.is_none_or(|class| {
-            arguments[1].as_array().expect("a start-tag event has attributes").iter().any(
-              |attribute| {
-                let pair = attribute.as_array().expect("an attribute has a pair");
-                pair[0].as_str() == Some("class")
-                  && pair[1].as_str().is_some_and(|classes| {
-                    classes.split_ascii_whitespace().any(|value| value == class)
-                  })
-              },
-            )
+            event.attributes().any(|(name, value)| {
+              name == "class"
+                && value.is_some_and(|classes| {
+                  classes.split_ascii_whitespace().any(|value| value == class)
+                })
+            })
           });
           let in_ancestor = stack.iter().any(|open_tag| open_tag == ancestor_tag);
           if event_tag == tag && has_class && (ancestor_tag.is_empty() || in_ancestor) {
@@ -109,7 +105,7 @@ fn first_element_source<'a>(
         }
       }
       EventKind::EndTag => {
-        let event_tag = event.args[0].as_str().expect("an end-tag event has a tag");
+        let event_tag = event.tag();
         if let Some(active) = matched.as_mut()
           && event_tag == tag
         {

@@ -1,8 +1,6 @@
 //! The history answer: the body one bucket built with its compressed form, the memo that keeps it, and the response
 //! that serves it.
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::http::header;
@@ -12,11 +10,9 @@ use charliebot_compat::compression::coded_entity_tag;
 use charliebot_compat::kept_form::CachedEncoding;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::headers::ACCEPT_ENCODING;
-use charliebot_store::run_records::RunRecord;
 use time::OffsetDateTime;
 
-/// A home's run records, shared by every request the memo answers.
-pub(super) type RunRecords = Arc<Vec<(String, RunRecord)>>;
+use super::run_corpus::RunRecords;
 
 pub(super) struct HistoryAnswer {
   pub(super) body: Bytes,

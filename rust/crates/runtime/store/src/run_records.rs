@@ -840,7 +840,7 @@ impl Store {
 
   /// Return the generation after every committed run-record write.
   pub fn records_generation(&self) -> u64 {
-    self.records_generation.load(Ordering::Relaxed)
+    self.records_generation.load(Ordering::Acquire)
   }
 
   /// Mark one session's sidebar snapshot dirty.
@@ -1440,8 +1440,9 @@ impl Store {
     fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
     let text = run_record_text(run);
     fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
-    self.records_generation.fetch_add(1, Ordering::Relaxed);
     self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
+    // History checks the global generation first, so publish it after the session is stale.
+    self.records_generation.fetch_add(1, Ordering::Release);
     Ok(())
   }
 }

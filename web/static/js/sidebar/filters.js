@@ -123,9 +123,15 @@ function listingMayPaint(generation) {
   return generation === searchGeneration && !searchBoxHasText();
 }
 
-function listingFailed(err) {
+// A failed listing shows in the list's place when the list holds another view's rows or none. A list that already holds
+// this view's rows keeps them, so a failed refresh or a late failure of an earlier request changes nothing.
+function listingFailed(err, filter, generation) {
   // A request the search start aborted ends here without a message.
-  if (err.name !== 'AbortError') console.error('Filter fetch failed:', err);
+  if (err.name === 'AbortError') return;
+  console.error('Filter fetch failed:', err);
+  if (filter !== currentFilter || !listingMayPaint(generation) || Sidebar.listedView() === filter) return;
+  Sidebar.forgetListPaint();
+  renderSidebarLoadErrors([Sidebar.listingFailureText(getSidebarFilter(filter).label, err)]);
 }
 
 function switchSidebarFilter(filter) {
@@ -152,7 +158,7 @@ function switchSidebarFilter(filter) {
         workspaceBadgesStale = false;
         paintListing(listing, filter, {workspaceBadges});
       })
-      .catch(listingFailed);
+      .catch(err => listingFailed(err, filter, generation));
     return;
   }
   fetchFilterListing(filter, {networkOnly: false, signal})
@@ -160,7 +166,7 @@ function switchSidebarFilter(filter) {
       if (!listingMayPaint(generation)) return;
       paintListing(listing, filter);
     })
-    .catch(listingFailed);
+    .catch(err => listingFailed(err, filter, generation));
 }
 
 // One view's listing from its list route: `rows` and `stored`, which says a stored copy answered it. Rows the page
@@ -350,9 +356,7 @@ function enterSidebarFilter(filter) {
 
 function renderSidebarLoadErrors(errors) {
   const nav = document.getElementById('session-list');
-  nav.innerHTML = errors.map(err =>
-    `<div class="mx-3 my-2 px-3 py-2 rounded-lg bg-red-900/40 border border-red-700/50 text-red-300 text-xs">${escapeHtml(err)}</div>`
-  ).join('');
+  if (nav) nav.innerHTML = errors.map(Sidebar.sidebarLoadErrorHtml).join('');
 }
 
 // The rows of the sidebar the page carries, as `$screen` declares them: the first screen's rows, each group's whole

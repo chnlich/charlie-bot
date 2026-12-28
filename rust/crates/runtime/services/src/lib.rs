@@ -8,6 +8,7 @@
 
 mod account_provider_registration;
 pub mod account_usage;
+pub mod acp_update;
 pub mod acp_usage;
 pub mod auto_reply;
 pub mod backend;

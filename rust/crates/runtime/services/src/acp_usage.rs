@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+use crate::acp_update::{USAGE_UPDATE, update_kind};
+
 /// The first request id of a prompt: the run's initial prompt. Each later prompt counts up from it.
 pub const FIRST_PROMPT_ID: u64 = 4;
 
@@ -55,7 +57,7 @@ pub struct InferenceUpdates {
 impl InferenceUpdates {
   /// Returns the next inference with the provider's inclusive input count.
   pub fn observe(&mut self, update: &Value) -> Option<Usage> {
-    if update.get("sessionUpdate")?.as_str()? != "usage_update" {
+    if update_kind(update)? != USAGE_UPDATE {
       return None;
     }
     let meta = update.get("_meta");

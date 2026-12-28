@@ -43,7 +43,9 @@
     grid-template-areas:"name head from till act" "name det from till act"; column-gap:14px;
     padding:5px 14px; background:var(--panel); border:1px solid var(--bd); border-top:0; scroll-margin-top:8px }
   tbody tr:first-child { border-top:1px solid var(--bd) }
-  tbody tr:not([data-row]) { display:block }
+  /* The empty table's one row is a card of its own: rounded, with the same room above and below its sentence. */
+  tbody tr:not([data-row]) { display:block; padding:12px 14px; border-radius:12px }
+  tbody tr:not([data-row]) td { margin:0 }
   td { min-width:0; font-size:13px }
   td[data-l="Row"] { grid-area:name; line-height:1.35 }
   td[data-l="Status"] { display:contents }

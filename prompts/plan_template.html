@@ -136,9 +136,10 @@
       <p class="no-user-view">Only an unused test fixture changes.<span class="lb fact dl-local">Fact · diff</span></p>
 
       BLOCK KIT — the canonical grammar of the plan surface and the only definition of its
-      section semantics. A plan is a decision surface, not a step list: it shows the contract
-      it proposes and the choices that stay with the user, while implementation steps belong
-      in the worker spec. A fact the plan establishes belongs in the plan; a repository fact
+      section semantics. A plan is a decision surface: it shows the contract it proposes,
+      the choices that stay with the user, and which workstreams run in parallel, while
+      per-task implementation steps belong in the worker spec. A fact the plan establishes
+      belongs in the plan; a repository fact
       is cited by path. Keep content in semantic blocks so page comments anchor to useful
       units; code identifiers locate an explanation, and the explanation itself stays in
       prose.
@@ -171,7 +172,7 @@
          stating none — the plan's one non-goal list; both stay outside every fold, and
          when an understanding page exists p.non-goals links its non-goals and names what
          they leave out.
-      4. Detailed Design — two read layers:
+      4. Detailed Design:
          4.1 Schema — the persisted structures and the contract of externally consumed APIs
             and CLI commands: the decision-level contract visible, supporting detail in
             folded details.details-layer blocks whose summaries name the thing defined; a
@@ -181,6 +182,9 @@
             it back, or stating none.
          4.2 Design Details — internal mechanisms, compatibility, acceptance criteria and
             verification, by subsystem or data flow; it may be empty and omitted.
+         4.3 Parallel Execution: for multi-part work, the independent workstreams that
+            dispatch in parallel, the dependencies that order waves, and shared files or
+            resource limits that serialize them; omit for single-task or strictly serial work.
       5. Trade-offs — the questions Action Boundaries (prompts/master.md) asks the user
          about, one numbered div.fork each; one line states when there are none.
       6. Other Details — only when the plan holds autonomous decisions, such as a

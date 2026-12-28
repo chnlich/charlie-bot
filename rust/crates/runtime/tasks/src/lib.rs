@@ -45,6 +45,7 @@ mod cron_binding;
 mod deferred_landing;
 pub mod delegate_origin;
 mod delegate_replay;
+pub mod delegate_response;
 pub mod delegate_sources;
 pub mod delivery_mode;
 mod delivery_mode_merge;

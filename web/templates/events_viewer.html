@@ -272,7 +272,8 @@
     // -------------------------------------------------------------------------
     // State
     // -------------------------------------------------------------------------
-    let allEvents = [];
+    // null until a load succeeds. The list and the count say nothing about a log the page never read.
+    let allEvents = null;
     let expandAll = false;
     // Keys of the rows the reader set opposite to "Expand all". A render rebuilds every row, so an open
     // row's state lives here.
@@ -478,6 +479,8 @@
     }
 
     function filterEvents() {
+      // A query typed during the load applies when the load ends. After a failed load the error line stands alone.
+      if (allEvents === null) return;
       const query = document.getElementById('type-filter').value.trim();
       const q = query.toLowerCase();
       const filtered = q

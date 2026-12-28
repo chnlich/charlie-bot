@@ -101,6 +101,7 @@ pub mod projection;
 mod prompt_change;
 mod read_memos;
 mod recovery_idle;
+mod replay_window;
 pub mod reply_order;
 pub mod request_probe;
 pub mod requester_quotes;

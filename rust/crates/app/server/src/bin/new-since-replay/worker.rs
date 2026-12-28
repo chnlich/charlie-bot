@@ -13,7 +13,6 @@ use std::time::UNIX_EPOCH;
 use serde_json::{Value, json};
 
 use charliebot_core::event_types;
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_session_api::TranscriptEntry;
 use charliebot_session_api::api::HAS_MORE_FIELD;
@@ -24,7 +23,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF,
-  OBSERVATION_RESULT_REF, RUN_TASK_SPEC_NAME, STARTED_AT_FIELD,
+  OBSERVATION_RESULT_REF, RUN_METADATA_NAME, RUN_TASK_SPEC_NAME, STARTED_AT_FIELD,
 };
 
 use crate::shared::{
@@ -92,7 +91,7 @@ pub(super) fn prepare_worker_runs(
     if !entry.file_type().map_err(|error| error.to_string())?.is_dir() {
       continue;
     }
-    let meta_file = layout::metadata_path(&run_dir);
+    let meta_file = run_dir.join(RUN_METADATA_NAME);
     let metadata = match read_metadata_value(&meta_file) {
       Ok(value) => value,
       Err(MetadataReadError::Io(_)) => continue,
@@ -195,16 +194,15 @@ pub(super) fn materialize_worker_runs(
   scratch_session: &Path,
   open_ts: u64,
 ) -> Result<(), String> {
-  let scratch_runs = layout::runs_dir(scratch_session);
   for run in runs.iter_mut() {
     if run.created_ts > open_ts {
       continue;
     }
     if !run.prepared {
-      prepare_run_dir(run, &scratch_runs)?;
+      prepare_run_dir(run, scratch_session)?;
       run.prepared = true;
     }
-    let scratch_run = scratch_runs.join(&run.id);
+    let scratch_run = layout::run_dir(scratch_session, &run.id);
     if let Some(log) = run.events.as_mut() {
       let cutoff = match log.plan {
         FilePlan::Whole => log.file.line_count,
@@ -229,22 +227,22 @@ pub(super) fn materialize_worker_runs(
         FilePlan::Absent => {}
       }
     }
-    write_run_metadata(run, &layout::metadata_path(&scratch_run), open_ts)?;
+    write_run_metadata(run, &scratch_run.join(RUN_METADATA_NAME), open_ts)?;
   }
   Ok(())
 }
 
 /// Create the scratch run directory and link every file the transcript does not manage: all but
 /// `metadata.json` (patched per open) and the event logs (cut per open).
-fn prepare_run_dir(run: &WorkerRun, scratch_runs: &Path) -> Result<(), String> {
-  let scratch_run = scratch_runs.join(&run.id);
+fn prepare_run_dir(run: &WorkerRun, scratch_session: &Path) -> Result<(), String> {
+  let scratch_run = layout::run_dir(scratch_session, &run.id);
   fs::create_dir_all(&scratch_run)
     .map_err(|error| format!("{}: {error}", scratch_run.display()))?;
   let compressed_name = format!("{}{}", run_logs::RUN_EVENTS_NAME, run_logs::COMPRESSED_SUFFIX);
   if let Ok(entries) = fs::read_dir(&run.real_dir) {
     for entry in entries.flatten() {
       let name = entry.file_name();
-      if name == METADATA_FILE_NAME
+      if name == RUN_METADATA_NAME
         || name == run_logs::RUN_EVENTS_NAME
         || name == compressed_name.as_str()
       {

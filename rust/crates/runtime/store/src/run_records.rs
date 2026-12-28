@@ -48,7 +48,7 @@ pub use charliebot_core::run_kind::RunKind;
 mod latest_backend;
 mod stop_requests;
 
-pub use crate::layout::{DATA_DIR_NAME, MASTER_RUNS_DIR_NAME, RUNS_DIR_NAME, THREADS_DIR_NAME};
+pub use crate::layout::THREADS_DIR_NAME;
 pub const RUN_METADATA_NAME: &str = METADATA_FILE_NAME;
 // The log-file names live in `run_logs`, which resolves each name to its plain or compressed file. The readers that
 // name a log file import them here.

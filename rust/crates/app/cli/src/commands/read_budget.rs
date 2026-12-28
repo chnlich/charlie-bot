@@ -204,7 +204,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .expect("try_get_matches_from validated the arguments");
   let home = home::charliebot_home_dir()
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
-  let run_dir = layout::runs_dir(&config::sessions_dir_in(&home).join(&cli.session)).join(&cli.run);
+  let run_dir = layout::run_dir(&config::sessions_dir_in(&home).join(&cli.session), &cli.run);
   let mut output = std::io::stdout().lock();
   let mask = secret_mask::load_or_report("read-budget", &home);
   run(&mut std::io::stdin().lock(), &run_dir, cli.agent_tool, cli.can_delegate, &mask, &mut output)

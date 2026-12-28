@@ -202,7 +202,7 @@ pub fn require_review_caller(
     caller.run.id
   );
   let session_dir = sessions_dir_in(home).join(&caller.claims.session_id);
-  Ok(layout::runs_dir(&session_dir).join(&caller.claims.run_id).join(RAW_LOG_NAME))
+  Ok(layout::run_dir(&session_dir, &caller.claims.run_id).join(RAW_LOG_NAME))
 }
 
 /// The refusal for a `charliebot land` call that a review run of a repo task makes when its work delivered no commit,

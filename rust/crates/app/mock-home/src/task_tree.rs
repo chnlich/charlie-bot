@@ -1282,7 +1282,7 @@ pub(crate) fn write_home(
     session::write_json(&layout::metadata_path(&session_dir), &metadata, b"  ")?;
     let runs_with_inputs = session.runs.iter().zip(log.run_inputs);
     for (run, inputs) in runs_with_inputs {
-      let run_dir = layout::runs_dir(&session_dir).join(&run.id);
+      let run_dir = layout::run_dir(&session_dir, &run.id);
       fs::create_dir_all(&run_dir)
         .with_context(|| format!("cannot create {}", run_dir.display()))?;
       let record = run_records::run_record_text(&run_record(&id, run, inputs, &worktrees));

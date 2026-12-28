@@ -22,7 +22,7 @@ use charliebot_core::log_events;
 use charliebot_store::CompactValue;
 use charliebot_store::chat_events::{self, LineRule};
 use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref, round_request_task};
-use charliebot_store::layout::{metadata_path, runs_dir};
+use charliebot_store::layout::{metadata_path, run_dir};
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, MetadataReadError, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
   TASK_SCHEDULE_SLOTS, read_metadata_value,
@@ -155,7 +155,7 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
 /// a capacity skip.
 fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Option<Fire>> {
   let Some(error) = fire.error.as_mut() else { return Ok(Some(fire)) };
-  let path = runs_dir(session_dir).join(&fire.id).join(RUN_METADATA_NAME);
+  let path = run_dir(session_dir, &fire.id).join(RUN_METADATA_NAME);
   if !path.try_exists().with_context(|| format!("stating {}", path.display()))? {
     return Ok(Some(fire));
   }

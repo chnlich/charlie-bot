@@ -30,6 +30,7 @@ use uuid::Uuid;
 use crate::control_events::{self, ACTOR_SYSTEM};
 use crate::event_types::ChatEvent;
 use crate::held_run_lists::RunListHold;
+use crate::layout;
 pub use crate::metadata::MetadataReadError;
 use crate::metadata::UtcDateTime;
 use crate::path_error;
@@ -47,7 +48,7 @@ pub use charliebot_core::run_kind::RunKind;
 mod latest_backend;
 mod stop_requests;
 
-pub use crate::layout::{DATA_DIR_NAME, MASTER_RUNS_DIR_NAME, RUNS_DIR_NAME, THREADS_DIR_NAME};
+pub use crate::layout::THREADS_DIR_NAME;
 pub const RUN_METADATA_NAME: &str = METADATA_FILE_NAME;
 // The log-file names live in `run_logs`, which resolves each name to its plain or compressed file. The readers that
 // name a log file import them here.
@@ -574,12 +575,12 @@ fn decode_run_cursor(cursor: &str) -> StoreResult<((UtcDateTime, String), RunOrd
 impl Store {
   /// Return the per-session run directory root.
   pub fn runs_root(&self, session_id: &str) -> PathBuf {
-    self.session_dir(session_id).join(DATA_DIR_NAME).join(RUNS_DIR_NAME)
+    layout::runs_dir(&self.session_dir(session_id))
   }
 
   /// Return one run's directory.
   pub fn run_dir(&self, session_id: &str, run_id: &str) -> PathBuf {
-    self.runs_root(session_id).join(run_id)
+    layout::run_dir(&self.session_dir(session_id), run_id)
   }
 
   /// Return one run's metadata path.

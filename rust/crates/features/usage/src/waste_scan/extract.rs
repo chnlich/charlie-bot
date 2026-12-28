@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
-use charliebot_store::layout::{DATA_DIR_NAME, RUNS_DIR_NAME};
+use charliebot_store::layout;
 use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, SCHEDULE_CRON, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
   TASK_SCHEDULE_SLOTS, TASK_TYPE_FIELD, read_metadata_value,
@@ -98,7 +98,7 @@ fn read_runs(
   let root = charliebot_core::config::sessions_dir_in(home);
   let mut runs = BTreeMap::new();
   for session in sessions.values() {
-    let run_root = root.join(&session.id).join(DATA_DIR_NAME).join(RUNS_DIR_NAME);
+    let run_root = layout::runs_dir(&root.join(&session.id));
     let entries = match fs::read_dir(&run_root) {
       Ok(entries) => entries,
       Err(error) if error.kind() == ErrorKind::NotFound => continue,

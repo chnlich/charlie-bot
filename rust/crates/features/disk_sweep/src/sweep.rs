@@ -138,11 +138,7 @@ impl SweepRow {
   /// The file that receives this worktree's uncommitted changes, inside its owning run's directory.
   fn archive_path(&self, sessions_root: &Path) -> Result<PathBuf> {
     let run = self.owner()?;
-    Ok(
-      layout::runs_dir(&sessions_root.join(&run.session_id))
-        .join(&run.id)
-        .join("worktree-changes.tar"),
-    )
+    Ok(layout::run_dir(&sessions_root.join(&run.session_id), &run.id).join("worktree-changes.tar"))
   }
 
   /// Marks the row skipped with `reason`, dropping the bytes it would have listed and freed.
@@ -897,7 +893,7 @@ async fn apply_worktree_removal(
   let run_id = run.id.clone();
   let owner_session_id = run.session_id.clone();
   let worktree_root = roots.worktree_root.clone();
-  let run_dir = layout::runs_dir(&roots.sessions_root.join(&run.session_id)).join(&run.id);
+  let run_dir = layout::run_dir(&roots.sessions_root.join(&run.session_id), &run.id);
   let branch_name = branch_name.to_string();
   let handle = Handle::current();
   let log_fields = Map::from_iter([

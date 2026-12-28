@@ -46,7 +46,7 @@ use charliebot_store::metadata::{MetadataReadError, PARENT_SESSION_ID, REPO_PATH
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH,
-  RUN_EVENTS_NAME, event_line, read_run_metadata,
+  RUN_EVENTS_NAME, RUN_METADATA_NAME, event_line, read_run_metadata,
 };
 use charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT;
 use charliebot_tasks::routes as task_routes;
@@ -218,7 +218,7 @@ fn recovery_logs(home: &Path, adopt: bool) -> io::Result<()> {
   let mut metas = Vec::new();
   for session in sorted_entries(&sessions_dir_in(home))? {
     for run in sorted_entries(&layout::runs_dir(&session))? {
-      let meta = layout::metadata_path(&run);
+      let meta = run.join(RUN_METADATA_NAME);
       if meta.is_file() {
         metas.push(meta);
       }
@@ -448,8 +448,7 @@ impl Server {
     if self.behavior.probe_error.is_empty() {
       return Ok(());
     }
-    let run_dir =
-      layout::runs_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION)).join("probe-run");
+    let run_dir = layout::run_dir(&sessions_dir_in(&self.home).join(PROBE_SESSION), "probe-run");
     fs::create_dir_all(&run_dir)?;
     fs::write(
       run_dir.join(RUN_EVENTS_NAME),
@@ -797,7 +796,7 @@ impl Server {
     // The run's record names a backend and its worktree. Its ended_at is set, so the switch's scan does not take
     // the stand-in's run for a live one after the check.
     let cwd = task[OBSERVATION_WORKTREE_PATH].as_str().unwrap_or(repo).to_string();
-    let run_dir = layout::runs_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION)).join(TASK_RUN);
+    let run_dir = layout::run_dir(&sessions_dir_in(&self.home).join(CHILD_SESSION), TASK_RUN);
     fs::create_dir_all(&run_dir)?;
     let metadata = json!({
       "id": TASK_RUN,
@@ -805,7 +804,7 @@ impl Server {
       (ENDED_AT_FIELD): "2026-11-03T00:00:00Z",
       (OBSERVATION_WORKTREE_PATH): task[OBSERVATION_WORKTREE_PATH],
     });
-    fs::write(layout::metadata_path(&run_dir), metadata.to_string())?;
+    fs::write(run_dir.join(RUN_METADATA_NAME), metadata.to_string())?;
     let mut events =
       task_event_lines(&self.behavior.first_command, &self.behavior.first_command_shape, &cwd)?;
     if !self.behavior.task_error.is_empty() {

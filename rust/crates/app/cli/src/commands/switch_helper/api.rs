@@ -233,7 +233,7 @@ fn delegation_request(session: &str, repo: &str, goal: &str) -> String {
 /// The directory of one run of a session under the home.
 fn run_dir(home: &str, session_id: &str, run_id: &str) -> PathBuf {
   let session = config::sessions_dir_in(Path::new(home)).join(session_id);
-  layout::runs_dir(&session).join(run_id)
+  layout::run_dir(&session, run_id)
 }
 
 /// `run-error HOME SESSION RUN`: the message of the last error event in the run's event log, with its whitespace

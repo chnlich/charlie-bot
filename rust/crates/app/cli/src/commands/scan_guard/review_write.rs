@@ -83,7 +83,7 @@ impl Boundary {
     task: Option<&TaskSpec>,
   ) -> Result<Self, String> {
     let session_dir = sessions_dir_in(home).join(&claims.session_id);
-    let run_dir = layout::runs_dir(&session_dir).join(&claims.run_id);
+    let run_dir = layout::run_dir(&session_dir, &claims.run_id);
     let declaring = declaring_run(&session_dir, run)?;
     let allowed = [session_dir.as_path(), home];
     let entries = expected_outputs::declared_entries(&declaring, task, &allowed)
@@ -154,7 +154,7 @@ fn declaring_run(session_dir: &Path, run: &RunRecord) -> Result<RunRecord, Strin
     .review_of_run_id
     .as_deref()
     .ok_or_else(|| format!("review run {} names no work run", run.id))?;
-  let path = layout::runs_dir(session_dir).join(work_run_id).join(run_records::RUN_METADATA_NAME);
+  let path = layout::run_dir(session_dir, work_run_id).join(run_records::RUN_METADATA_NAME);
   run_records::read_run_record_file(&path)
     .map_err(|error| format!("reading the reviewed run record {}: {error}", path.display()))
 }

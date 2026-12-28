@@ -10,12 +10,20 @@
 mod process_guard;
 mod recovery_support;
 
+use charliebot_core::slot::QuotaBucketKey;
+use charliebot_store::run_records::RunOutcome;
+use charliebot_tasks::review::ReviewScope;
+use charliebot_tasks::review::ReviewerBackendDecision;
+use serde_json::Map;
 use std::collections::HashSet;
 use std::fs;
+use std::fs::Permissions;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tempfile::NamedTempFile;
+use time::OffsetDateTime;
 
 use anyhow::Context;
 use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
@@ -54,8 +62,8 @@ const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
 /// A pool over the quota ledger of a fresh home, which persists to it.
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
-fn cooled_until(pool: &BackendPool, option: &str) -> Option<time::OffsetDateTime> {
-  let key = charliebot_core::slot::QuotaBucketKey::Option { option_id: option.to_string() };
+fn cooled_until(pool: &BackendPool, option: &str) -> Option<OffsetDateTime> {
+  let key = QuotaBucketKey::Option { option_id: option.to_string() };
   pool.ledger().active(&key, UtcDateTime::now()).unwrap().map(|entry| entry.out_until.into_inner())
 }
 
@@ -66,8 +74,8 @@ fn test_pool() -> BackendPool {
     .expect("the memory entries reader registers");
   recovery_support::register_scripted_backend(&mut hooks).unwrap();
   BackendPool::new(
-    std::sync::Arc::new(hooks),
-    std::sync::Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(hooks),
+    Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
     Arc::new(RotationPositions::default()),
   )
@@ -640,7 +648,7 @@ async fn reviewer_prefers_a_member_the_worker_node_has_not_used() -> anyhow::Res
   let selection = review::select_reviewer_backend(
     &stack.cfg,
     &pool.selector(&stack.cfg),
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -651,7 +659,7 @@ async fn reviewer_prefers_a_member_the_worker_node_has_not_used() -> anyhow::Res
   )?;
   assert!(matches!(
     selection,
-    review::ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake3" && model == "fake3-model"
+    ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake3" && model == "fake3-model"
   ));
   Ok(())
 }
@@ -679,7 +687,7 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
   let selection = review::select_reviewer_backend(
     &stack.cfg,
     &pool.selector(&stack.cfg),
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -690,14 +698,14 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
   )?;
   assert!(matches!(
     selection,
-    review::ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake" && model == "fake-model"
+    ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake" && model == "fake-model"
   ));
 
   let tried = vec!["fake".to_string()];
   let unavailable = review::select_reviewer_backend(
     &stack.cfg,
     &pool.selector(&stack.cfg),
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -706,7 +714,7 @@ async fn reviewer_uses_the_writer_when_it_is_the_only_selectable_pool_member() -
       earlier_review_models: &[],
     },
   )?;
-  let review::ReviewerBackendDecision::Unavailable { reason } = unavailable else {
+  let ReviewerBackendDecision::Unavailable { reason } = unavailable else {
     anyhow::bail!("a failed reviewer remained selectable")
   };
   assert!(reason.contains("- fake: failed reviewer (writer backend)"), "{reason}");
@@ -730,7 +738,7 @@ async fn check_without_used_members_keeps_the_session_backend_fallback() -> anyh
     &selector,
     CallClass::Verify,
     false,
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -756,10 +764,10 @@ async fn an_empty_review_pool_uses_the_writer_once() -> anyhow::Result<()> {
   let stack = Stack::start_with(vec![script_option("fake", "exit 0")], Vec::new()).await?;
   let pool = test_pool();
   let selector = pool.selector(&stack.cfg);
-  let review::ReviewerBackendDecision::Selected(first) = review::select_reviewer_backend(
+  let ReviewerBackendDecision::Selected(first) = review::select_reviewer_backend(
     &stack.cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -771,10 +779,10 @@ async fn an_empty_review_pool_uses_the_writer_once() -> anyhow::Result<()> {
   else {
     anyhow::bail!("the available writer backend was not selected")
   };
-  let review::ReviewerBackendDecision::Unavailable { reason } = review::select_reviewer_backend(
+  let ReviewerBackendDecision::Unavailable { reason } = review::select_reviewer_backend(
     &stack.cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -808,7 +816,7 @@ async fn exhausted_route_falls_back_to_the_worker_backend() -> anyhow::Result<()
   let selection = review::select_reviewer_backend(
     &stack.cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: Some(&route),
       worker_backend: "fake",
       worker_model: Some("fake-model"),
@@ -819,7 +827,7 @@ async fn exhausted_route_falls_back_to_the_worker_backend() -> anyhow::Result<()
   )?;
   assert!(matches!(
     selection,
-    review::ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake" && model == "fake-model"
+    ReviewerBackendDecision::Selected((backend, Some(model), _)) if backend == "fake" && model == "fake-model"
   ));
   Ok(())
 }
@@ -844,7 +852,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
   let model = review::select_reviewer_backend(
     &cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: Some(&model_route),
       worker_backend: "fake2",
       worker_model: Some("fake2-model"),
@@ -856,7 +864,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
   let pool = review::select_reviewer_backend(
     &cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: Some(&pool_route),
       worker_backend: "fake2",
       worker_model: Some("fake2-model"),
@@ -871,7 +879,7 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
   let direct = review::select_reviewer_backend(
     &direct_cfg,
     &selector,
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: "fake2",
       worker_model: Some("fake2-model"),
@@ -881,12 +889,12 @@ async fn a_review_route_model_and_singleton_pool_select_the_same_backend() -> an
     },
   )?;
 
-  assert!(matches!(model, review::ReviewerBackendDecision::Selected(_)));
+  assert!(matches!(model, ReviewerBackendDecision::Selected(_)));
   assert_eq!(model, pool);
   assert_eq!(direct, model);
   assert_eq!(
     model,
-    review::ReviewerBackendDecision::Selected((
+    ReviewerBackendDecision::Selected((
       "fake".to_string(),
       Some("fake-model".to_string()),
       vec!["fake".to_string()]
@@ -1219,7 +1227,7 @@ async fn reviewer_reuses_the_worker_route_and_avoids_its_backend() -> anyhow::Re
       &guard,
       &worker.id,
       charliebot_agents::backend_pool::METADATA_OWNER,
-      serde_json::Map::from_iter([(
+      Map::from_iter([(
         "route".to_string(),
         serde_json::to_value(BackendRoute {
           backends: vec!["fake3".to_string(), "fake2".to_string()],
@@ -1275,7 +1283,7 @@ async fn an_explicit_review_pool_precedes_the_worker_route_fallback() -> anyhow:
       &guard,
       &worker.id,
       charliebot_agents::backend_pool::METADATA_OWNER,
-      serde_json::Map::from_iter([(
+      Map::from_iter([(
         "route".to_string(),
         serde_json::to_value(BackendRoute {
           backends: vec!["fake".to_string()],
@@ -2545,7 +2553,7 @@ fn write_gh_stand_in(dir: &Path) -> anyhow::Result<()> {
   );
   let path = dir.join("gh");
   fs::write(&path, script)?;
-  fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+  fs::set_permissions(&path, Permissions::from_mode(0o755))?;
   Ok(())
 }
 
@@ -3902,7 +3910,7 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
     .update_slot_fields(
       &worker.id,
       charliebot_agents::backend_pool::METADATA_OWNER,
-      serde_json::Map::from_iter([(
+      Map::from_iter([(
         "route".to_string(),
         serde_json::to_value(BackendRoute {
           backends: vec!["writerpool".to_string(), "reviewpool".to_string()],
@@ -4066,7 +4074,7 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
     .update_slot_fields(
       &worker.id,
       charliebot_agents::model_pool::OWNER,
-      serde_json::Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!("fake"))]),
+      Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!("fake"))]),
     )
     .await?;
   let guard = ProcessGroupGuard::new();
@@ -4260,11 +4268,11 @@ fn select_review(
   pool: &BackendPool,
   worker: &str,
   tried: &[String],
-) -> anyhow::Result<review::ReviewerBackendDecision> {
+) -> anyhow::Result<ReviewerBackendDecision> {
   review::select_reviewer_backend(
     &stack.cfg,
     &pool.selector(&stack.cfg),
-    review::ReviewScope {
+    ReviewScope {
       route: None,
       worker_backend: worker,
       worker_model: Some("worker-model"),
@@ -4291,7 +4299,7 @@ async fn reviewer_takes_an_image_reader_from_the_target_pool_over_a_member_that_
   let selection = select_review(&stack, &test_pool(), "worker", &[])?;
   assert!(matches!(
     selection,
-    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "reader"
+    ReviewerBackendDecision::Selected((backend, _, _)) if backend == "reader"
   ));
   Ok(())
 }
@@ -4308,7 +4316,7 @@ async fn reviewer_falls_back_to_a_worker_that_can_read_when_the_target_has_no_im
   let selection = select_review(&stack, &test_pool(), "worker", &[])?;
   assert!(matches!(
     selection,
-    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
+    ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
   ));
   Ok(())
 }
@@ -4331,7 +4339,7 @@ async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_n
   let retry = select_review(&stack, &pool, "worker", &["reader".to_string()])?;
   assert!(matches!(
     retry,
-    review::ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
+    ReviewerBackendDecision::Selected((backend, _, _)) if backend == "worker"
   ));
 
   let stack = Stack::start_with(
@@ -4343,7 +4351,7 @@ async fn a_retry_takes_only_an_image_reader_and_names_the_skipped_members_when_n
     vec!["blind".to_string(), "reader".to_string()],
   )
   .await?;
-  let review::ReviewerBackendDecision::Unavailable { reason } =
+  let ReviewerBackendDecision::Unavailable { reason } =
     select_review(&stack, &test_pool(), "blind_worker", &["reader".to_string()])?
   else {
     anyhow::bail!("a retry with no image reader left selected a backend");
@@ -4366,7 +4374,7 @@ async fn a_review_with_no_image_reader_is_blocked_and_names_each_skipped_member(
     vec!["blind".to_string()],
   )
   .await?;
-  let review::ReviewerBackendDecision::Unavailable { reason } =
+  let ReviewerBackendDecision::Unavailable { reason } =
     select_review(&stack, &test_pool(), "worker", &[])?
   else {
     anyhow::bail!("a review with no image reader selected a backend");
@@ -4441,7 +4449,7 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
     .update_slot_fields(
       &worker.id,
       charliebot_agents::model_pool::OWNER,
-      serde_json::Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!("fake"))]),
+      Map::from_iter([(POOL_MEMBER_FIELD.to_string(), json!("fake"))]),
     )
     .await?;
   let guard = ProcessGroupGuard::new();
@@ -4693,7 +4701,7 @@ async fn startup_recovery_closes_a_reported_mismatch_without_a_second_report() -
   write_events(&path, &[json!({"type":"result","result":"CONDITIONS: mismatch"})])?;
   for run_id in ["run-work", "run-check"] {
     let guard = stack.store().control_lock().await;
-    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    let outcome = RunOutcome::new(RunOutcomeKind::Success);
     stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
   }
   let work_end = stack
@@ -4893,7 +4901,7 @@ async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
   assert!(worktree.is_dir(), "another run still owns the checkout");
   {
     let guard = stack.store().control_lock().await;
-    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    let outcome = RunOutcome::new(RunOutcomeKind::Success);
     stack.store().record_finish_locked(&guard, &worker, "other", outcome).await?;
   }
   charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
@@ -5047,7 +5055,7 @@ async fn startup_recovery_checks_a_finished_script_run_only_without_a_pending_tr
   stack.register_with_task_spec(record, LISTED_SPEC).await?;
   {
     let guard = stack.store().control_lock().await;
-    let outcome = run_records::RunOutcome::new(RunOutcomeKind::Success);
+    let outcome = RunOutcome::new(RunOutcomeKind::Success);
     stack.store().record_finish_locked(&guard, &worker, "run-work", outcome).await?;
   }
   stack.node_pass(&worker).await?;
@@ -5212,7 +5220,7 @@ async fn a_replayed_failed_check_leaves_the_delivery_to_the_check_that_follows()
     ("run-check", RunOutcomeKind::Failed, Some(OUT_OF_CREDITS)),
   ] {
     let guard = stack.store().control_lock().await;
-    let mut outcome = run_records::RunOutcome::new(kind);
+    let mut outcome = RunOutcome::new(kind);
     outcome.error = error.map(str::to_string);
     stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
   }
@@ -5260,7 +5268,7 @@ async fn startup_recovery_completes_a_script_run_with_a_failed_check_once() -> a
     [("run-work", RunOutcomeKind::Success), ("run-check", RunOutcomeKind::Failed)]
   {
     let guard = stack.store().control_lock().await;
-    let outcome = run_records::RunOutcome::new(kind);
+    let outcome = RunOutcome::new(kind);
     stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
   }
   for _ in 0..2 {
@@ -5361,8 +5369,8 @@ async fn repo_less_review_without_a_verdict_is_asked_for_it_once() -> anyhow::Re
     (&["Looks fine.", "Still looks fine."], "completed", true),
   ];
   for (answers, outcome, missing) in cases {
-    let turns = tempfile::NamedTempFile::new()?;
-    let work_turns = tempfile::NamedTempFile::new()?;
+    let turns = NamedTempFile::new()?;
+    let work_turns = NamedTempFile::new()?;
     let stack = Stack::start_with(
       vec![
         script_option("fake", &answering_script(work_turns.path(), &["implemented"])),

@@ -86,7 +86,7 @@ fn load_logins(features: &FeatureContext) -> anyhow::Result<Vec<BrowserLoginConf
 /// The ssh aliases of the hosts in Tailscale's check mode, from the same config read as the logins.
 fn load_tailscale_hosts(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
   let cfg = features.config.get()?;
-  Ok(config::tailscale_check_hosts(&cfg))
+  Ok(host_auth::check_mode_hosts(&cfg, &host_auth::ssh_config_path()))
 }
 
 /// `GET /host-auth`: the standing page, rendered from the state file and the config. It runs no check: each login's row
@@ -117,7 +117,8 @@ async fn host_auth_status(State(features): State<Arc<FeatureContext>>) -> Respon
     Err(error) => return failure(error),
   };
   let body = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
-    status_body(&host_auth::default_state_path()?, &logins, timestamps::utc_now())
+    let (state_path, config_path) = host_auth::default_paths()?;
+    status_body(&state_path, &config_path, &logins, timestamps::utc_now())
   })
   .await
   .expect("reading the host-auth status does not panic");
@@ -130,11 +131,13 @@ async fn host_auth_status(State(features): State<Arc<FeatureContext>>) -> Respon
 /// The status body: the state, with its `rows` and `summary` added.
 pub fn status_body(
   state_path: &Path,
+  config_path: &Path,
   logins: &[BrowserLoginConfig],
   now: OffsetDateTime,
 ) -> anyhow::Result<Value> {
   let mut state = host_auth::load_state(state_path);
-  let rows = rows::rows(&state, logins, now)?;
+  let ssh_hosts = host_auth::readable_ssh_hosts(config_path);
+  let rows = rows::rows(&state, ssh_hosts.as_ref(), logins, now)?;
   let summary = rows::summary(&rows);
   state.insert("rows".to_string(), Value::Array(rows));
   state.insert("summary".to_string(), summary);
@@ -152,8 +155,10 @@ async fn host_auth_row(
   };
   let lookup = id.clone();
   let found = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Value>> {
-    let state = host_auth::load_state(&host_auth::default_state_path()?);
-    rows::row(&state, &logins, &lookup, timestamps::utc_now())
+    let (state_path, config_path) = host_auth::default_paths()?;
+    let state = host_auth::load_state(&state_path);
+    let ssh_hosts = host_auth::readable_ssh_hosts(&config_path);
+    rows::row(&state, ssh_hosts.as_ref(), &logins, &lookup, timestamps::utc_now())
   })
   .await
   .expect("reading a host-auth row does not panic");
@@ -202,7 +207,9 @@ async fn host_auth_row_check(
     if answer.await?.is_none() {
       return Ok(None);
     }
-    rows::row(&host_auth::load_state(&state_path), &logins, &id, timestamps::utc_now())
+    let state = host_auth::load_state(&state_path);
+    let ssh_hosts = host_auth::readable_ssh_hosts(&config_path);
+    rows::row(&state, ssh_hosts.as_ref(), &logins, &id, timestamps::utc_now())
   }
   .await;
   match outcome {

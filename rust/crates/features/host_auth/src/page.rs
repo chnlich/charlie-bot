@@ -12,6 +12,7 @@ use crate::config::BrowserLoginConfig;
 use crate::debug_backends::{self, DebugBackends};
 use crate::host_auth::{self, BLOCKED_BACKOFF_SEC, PROBE_INTERVAL_SEC, State};
 use crate::rows;
+use crate::ssh_config::SshHosts;
 use crate::timestamps::{self, LocalFormat};
 
 const TEMPLATE: &str = "host_auth.html";
@@ -29,7 +30,8 @@ pub fn render(
     .map_err(|error| Failure::new("Exception", error.to_string()))?;
   let debug =
     debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
-  let mut context = context(state, now, &logins, &debug)
+  let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
+  let mut context = context(state, ssh_hosts.as_ref(), now, &logins, &debug)
     .map_err(|error| Failure::new("Exception", error.to_string()))?;
   let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
@@ -48,11 +50,12 @@ pub fn render(
 /// script, from the state each row carries.
 fn context(
   state: &State,
+  ssh_hosts: Option<&SshHosts>,
   now: OffsetDateTime,
   logins: &[BrowserLoginConfig],
   debug: &DebugBackends,
 ) -> anyhow::Result<Value> {
-  let rows = rows::rows(state, logins, now)?;
+  let rows = rows::rows(state, ssh_hosts, logins, now)?;
   let last_probe =
     timestamps::local_timestamp(host_auth::opt_str(state, "probed_at")?, LocalFormat::DateZone)?;
   Ok(json!({
@@ -103,7 +106,7 @@ mod tests {
     );
     let logins = [login("gh", None), login("aws", None), login("router", Some("host1"))];
     let page =
-      context(&state, now, &logins, &DebugBackends::default()).expect("the context builds");
+      context(&state, None, now, &logins, &DebugBackends::default()).expect("the context builds");
     let states: Vec<&Value> =
       page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
     assert_eq!(
@@ -118,7 +121,8 @@ mod tests {
     let now = timestamps::parse("2026-11-18T00:30:00+00:00").expect("the stamp parses");
     let mut state = empty_state();
     state.insert("probed_at".to_string(), json!("2026-11-18T08:19:00.676000+00:00"));
-    let page = context(&state, now, &[], &DebugBackends::default()).expect("the context builds");
+    let page =
+      context(&state, None, now, &[], &DebugBackends::default()).expect("the context builds");
     assert!(page["last_probe"].as_str().is_some_and(|text| !text.is_empty()));
     assert_eq!(page["interval_label"], json!("27 min"));
     assert_eq!(page["backoff_label"], json!("6 h"));

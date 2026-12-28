@@ -38,7 +38,7 @@ async fn earlier_approval(paths: &AttemptPaths, name: &str) -> String {
 fn row_state(paths: &AttemptPaths, login: &BrowserLoginConfig) -> Value {
   let state = host_auth::read_state(&paths.state).expect("the state reads");
   let id = format!("login:{}", login.name);
-  rows::row(&state, std::slice::from_ref(login), &id, timestamps::utc_now())
+  rows::row(&state, None, std::slice::from_ref(login), &id, timestamps::utc_now())
     .expect("the rows build")
     .expect("the row is listed")["state"]
     .clone()

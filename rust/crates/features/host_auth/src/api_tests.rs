@@ -825,12 +825,70 @@ async fn a_login_row_whose_alias_left_the_ssh_config_answers_409_and_stays_liste
     ))
   );
   assert_eq!(crate::test_support::bound_probe_calls(), probes, "no probe ran");
+  let id = json!(format!("login:{}", home.router_name));
+  let listed = |status: &Value, list: &str| {
+    status["summary"][list].as_array().expect("the list").iter().filter(|row| **row == id).count()
+  };
+  let (_, status_body) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  let rows = status_body["rows"].as_array().expect("the rows read");
+  let row =
+    rows.iter().find(|row| row["id"] == id).expect("the configured login's row stays listed");
+  assert_eq!(row["state"], json!("broken"));
+  let detail = row["detail"].as_str().expect("the reason");
+  assert!(detail.contains(&home.router_name) && detail.contains("host1"), "{detail}");
+  assert_eq!((listed(&status_body, "broken"), listed(&status_body, "needs_user")), (1, 0));
+
+  write_ssh_config(&home, SSH_CONFIG);
+  let (_, status_body) = get_json(home.router.clone(), "/api/host-auth/status").await;
+  assert_eq!(listed(&status_body, "broken"), 0, "the alias is back");
+}
+
+#[tokio::test]
+async fn a_login_bound_to_a_second_name_of_a_host_line_is_checked_under_it_and_adds_no_row() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let home = home("second-name");
+  let _home_env = use_home(&home);
+  // The router login is bound to host1, which shares its line with the listed name.
+  write_ssh_config(&home, "Host jump host1\n  HostName host1.example.internal\n");
+  crate::test_support::set_bound_answer(0, "exit 0");
+  let id = format!("login:{}", home.router_name);
+  let (status, _, body) =
+    call(home.router.clone(), Method::POST, &format!("/api/host-auth/rows/{id}/check"), "").await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let row: Value = serde_json::from_str(&body).expect("the row is JSON");
+  assert_eq!(row["state"], json!("ok"));
+
+  // The round probes the host once, under the alias the login states.
+  let (state_path, config_path) = host_auth::default_paths().expect("the paths resolve");
+  let login: BrowserLoginConfig = serde_json::from_value(json!({
+    "name": home.router_name,
+    "label": "host1 login router",
+    "host": "host1",
+    "login_command": ["/nonexistent/login"],
+    "approval_url_pattern": "https://device\\.example\\S*",
+    "readback_command": ["/bin/true"],
+  }))
+  .expect("the login config parses");
+  let logins = [login];
+  let probed = std::sync::Mutex::new(Vec::new());
+  host_auth::run_round_with(true, &state_path, &config_path, &logins, &Borrow::new(&[]), |alias| {
+    probed.lock().expect("the probe log").push(alias);
+    async { Ok((0, String::new())) }
+  })
+  .await
+  .expect("the round runs");
+  assert_eq!(*probed.lock().expect("the probe log"), ["host1"]);
+
   let (_, status_body) = get_json(home.router.clone(), "/api/host-auth/status").await;
   let rows = status_body["rows"].as_array().expect("the rows read");
   assert!(
-    rows.iter().any(|row| row["id"] == json!(format!("login:{}", home.router_name))),
-    "the configured login's row stays listed"
+    rows.iter().all(|row| row["kind"] == json!("login")),
+    "no name of the line has a host row"
   );
+  let state = host_auth::read_state(&state_path).expect("the state reads");
+  let ssh_hosts = host_auth::readable_ssh_hosts(&config_path);
+  let records = host_auth::host_logins(&state, ssh_hosts.as_ref()).expect("the records read");
+  assert!(records.iter().any(|record| record.alias == "host1" && record.status == "ok"));
 }
 
 #[tokio::test]

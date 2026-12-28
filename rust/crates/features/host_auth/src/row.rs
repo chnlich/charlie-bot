@@ -27,6 +27,8 @@ pub(crate) struct Row<'a> {
   pub(crate) live: Option<LiveAttempt>,
   /// Whether the row is unchecked because its host's stored `ok` is too old to stand.
   pub(crate) stale: bool,
+  /// Whether the row's login is bound to an ssh alias that the ssh config does not hold.
+  pub(crate) alias_missing: bool,
 }
 
 impl Row<'_> {
@@ -54,6 +56,9 @@ pub(crate) fn next_step(row: &Row) -> String {
         "No browser login renews this host. Run {} in a terminal and approve its prompt.",
         host_command(row)
       )
+    }
+    (RowState::Broken, Some(_)) if row.alias_missing => {
+      format!("Add this alias to the ssh config, or fix this entry in {HOST_AUTH_BROWSER_LOGINS_PATH}.")
     }
     (RowState::Broken, Some(login)) if login.claude_config_dir.is_some() => {
       "Start login again. If this persists, check the Claude config directory and .credentials.json."

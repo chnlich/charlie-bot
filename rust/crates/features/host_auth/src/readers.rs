@@ -28,7 +28,9 @@ fn state_path(features: &FeatureContext) -> anyhow::Result<PathBuf> {
 
 /// The login records of the probed hosts. An unreadable state file is an error, not an empty list.
 pub fn host_logins(features: &FeatureContext) -> anyhow::Result<Vec<HostLogin>> {
-  host_auth::host_logins(&host_auth::read_state(&state_path(features)?)?)
+  let state = host_auth::read_state(&state_path(features)?)?;
+  let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
+  host_auth::host_logins(&state, ssh_hosts.as_ref())
 }
 
 /// The host's record from a probe of `alias` now over a new connection. The verdict is written into the state, and a
@@ -42,7 +44,7 @@ pub fn probe_alias_now<'a>(
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg)?;
     let config_path = host_auth::ssh_config_path();
-    if config::tailscale_check_hosts(&cfg).iter().any(|host| host == alias) {
+    if host_auth::check_mode_hosts(&cfg, &config_path).iter().any(|host| host == alias) {
       return registration::fresh_probe(
         &state_path,
         &config_path,
@@ -64,14 +66,17 @@ pub fn probe_alias_now<'a>(
 pub fn host_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>> {
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
-  rows::catalog(&state, &config::browser_logins(&cfg)?, timestamps::utc_now())
+  let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
+  rows::catalog(&state, ssh_hosts.as_ref(), &config::browser_logins(&cfg)?, timestamps::utc_now())
 }
 
 /// The `/host-auth` rows that need the user or are broken, from the cached state. A read probes nothing.
 pub fn host_attention_rows(features: &FeatureContext) -> anyhow::Result<Vec<AttentionRow>> {
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
-  attention_rows::attention(&state, &config::browser_logins(&cfg)?, timestamps::utc_now())
+  let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
+  let logins = config::browser_logins(&cfg)?;
+  attention_rows::attention(&state, ssh_hosts.as_ref(), &logins, timestamps::utc_now())
 }
 
 /// The row check that the registry serves: `check_with` on this profile's state and the live single-host probe.
@@ -82,7 +87,7 @@ pub fn host_row_check<'a>(
   Box::pin(async move {
     let cfg = features.config.get()?;
     let logins = config::browser_logins(&cfg)?;
-    let tailscale = config::tailscale_check_hosts(&cfg);
+    let tailscale = host_auth::check_mode_hosts(&cfg, &host_auth::ssh_config_path());
     check_with(
       &state_path(features)?,
       &host_auth::ssh_config_path(),
@@ -119,7 +124,7 @@ pub fn host_watch_check<'a>(
 ) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
   Box::pin(async move {
     let cfg = features.config.get()?;
-    let tailscale = config::tailscale_check_hosts(&cfg);
+    let tailscale = host_auth::check_mode_hosts(&cfg, &host_auth::ssh_config_path());
     registration::watch_check(
       &state_path(features)?,
       &host_auth::ssh_config_path(),

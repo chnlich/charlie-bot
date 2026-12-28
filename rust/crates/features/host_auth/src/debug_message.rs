@@ -155,7 +155,7 @@ mod tests {
   /// The debug message of the row `id` in the table built from `state` and `logins`.
   fn message_of(state: &State, logins: &[BrowserLoginConfig], id: &str) -> String {
     let now = timestamps::parse("2026-12-10T21:00:00+00:00").expect("the stamp parses");
-    let table = rows::rows(state, logins, now).expect("the rows build");
+    let table = rows::rows(state, None, logins, now).expect("the rows build");
     let row = table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed");
     row["debug_message"].as_str().expect("the row carries its debug message").to_string()
   }

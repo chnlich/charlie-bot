@@ -1626,10 +1626,15 @@ mod tests {
       "the click writes no byte of the state file"
     );
     let state = host_auth::read_state(&paths.state).expect("the state reads");
-    let row =
-      rows::row(&state, std::slice::from_ref(&held.login), "login:held", timestamps::utc_now())
-        .expect("the rows build")
-        .expect("the row is listed");
+    let row = rows::row(
+      &state,
+      None,
+      std::slice::from_ref(&held.login),
+      "login:held",
+      timestamps::utc_now(),
+    )
+    .expect("the rows build")
+    .expect("the row is listed");
     assert_eq!(
       row["state"],
       json!("needs_user"),

@@ -20,7 +20,7 @@ use crate::attention::{Finding, RowState, classify_row_attention};
 use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
 use crate::claude_row;
-use crate::config::{BrowserLoginConfig, login_bound_to};
+use crate::config::BrowserLoginConfig;
 use crate::debug_message;
 use crate::host_auth::{self, ProbeAnswer, State};
 use crate::login_state::{self, LinkMatch, LoginState, LoginStatus};
@@ -29,6 +29,7 @@ use crate::readback_rule;
 use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
 use crate::row::{Row, host_command, next_step};
+use crate::ssh_config::SshHosts;
 use crate::stale_ok::mark_stale;
 use crate::timestamps::{self, LocalFormat, isoformat};
 
@@ -78,19 +79,26 @@ fn host_of<'s>(
   Ok(None)
 }
 
+/// The alias that lists the state entry of the host which `alias` names. With no readable ssh config, `alias` itself.
+fn entry_alias<'a>(ssh_hosts: Option<&'a SshHosts>, alias: &'a str) -> &'a str {
+  ssh_hosts.and_then(|hosts| hosts.listed_as(alias)).unwrap_or(alias)
+}
+
 /// The row of a configured login. A host-bound login's availability is its host's probe, unless its own check stands
 /// broken, which a failed start does. A login with no host shows its own check. A stored link failure then breaks a row
-/// that needs a login: a login that works has nothing to approve, so its failure counts for nothing.
+/// that needs a login: a login that works has nothing to approve, so its failure counts for nothing. A login whose alias
+/// the readable ssh config does not hold is broken whatever the state file holds.
 fn login_row<'a>(
   state: &State,
   hosts: &[&Map<String, Value>],
+  ssh_hosts: Option<&SshHosts>,
   login: &'a BrowserLoginConfig,
   live: Option<LiveAttempt>,
   now: OffsetDateTime,
 ) -> anyhow::Result<Row<'a>> {
   let record = login_state::login_state(state, &login.name)?;
   let host = match &login.host {
-    Some(alias) => host_of(hosts, alias)?,
+    Some(alias) => host_of(hosts, entry_alias(ssh_hosts, alias))?,
     None => None,
   };
   let mut row = Row {
@@ -110,6 +118,7 @@ fn login_row<'a>(
     record: record.clone(),
     live,
     stale: false,
+    alias_missing: false,
   };
   match (&login.host, host) {
     (Some(_), host) => match (record.status, host) {
@@ -144,6 +153,16 @@ fn login_row<'a>(
     row.state = classify_row_attention(Finding::LinkNotFound);
     row.detail = LINK_NOT_FOUND_DETAIL.to_string();
   }
+  if let (Some(alias), Some(ssh_hosts)) = (&login.host, ssh_hosts)
+    && ssh_hosts.position(alias).is_none()
+  {
+    let missing = host_auth::AliasNotInConfig { alias: alias.clone() };
+    row.state = RowState::Broken;
+    row.detail = format!("browser login {:?}: {missing}", login.name);
+    row.checked_at = None;
+    row.stale = false;
+    row.alias_missing = true;
+  }
   Ok(row)
 }
 
@@ -156,10 +175,14 @@ fn probe_row_state(status: &str) -> anyhow::Result<RowState> {
 }
 
 /// The state of `login`'s row as its stored check and host verdict leave it now, with a stored link failure applied.
-fn login_row_state(state_path: &Path, login: &BrowserLoginConfig) -> anyhow::Result<RowState> {
+fn login_row_state(
+  state_path: &Path,
+  ssh_hosts: Option<&SshHosts>,
+  login: &BrowserLoginConfig,
+) -> anyhow::Result<RowState> {
   let state = host_auth::read_state(state_path)?;
   let hosts = host_auth::host_entries(&state)?;
-  Ok(login_row(&state, &hosts, login, None, timestamps::utc_now())?.state)
+  Ok(login_row(&state, &hosts, ssh_hosts, login, None, timestamps::utc_now())?.state)
 }
 
 /// The row of an ssh host that no login renews. Its state is the host's probe.
@@ -179,6 +202,7 @@ fn host_row(entry: &Map<String, Value>, now: OffsetDateTime) -> anyhow::Result<R
     record: LoginState::default(),
     live: None,
     stale: false,
+    alias_missing: false,
   };
   if let Some(status) = host_auth::opt_str(entry, "status")? {
     row.state = probe_row_state(status)?;
@@ -192,11 +216,12 @@ fn host_row(entry: &Map<String, Value>, now: OffsetDateTime) -> anyhow::Result<R
 /// The rows of the table in the order `table_order` gives. Each row carries its config position, which breaks every tie.
 pub fn rows(
   state: &State,
+  ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<Value>> {
   let mut table: Vec<(usize, Row)> =
-    config_order(state, logins, now)?.into_iter().enumerate().collect();
+    config_order(state, ssh_hosts, logins, now)?.into_iter().enumerate().collect();
   table.sort_by_key(|(_, row)| table_order(row));
   table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
 }
@@ -204,6 +229,7 @@ pub fn rows(
 /// The table's rows in config order: the logins, then the ssh hosts that no login renews.
 pub(crate) fn config_order<'a>(
   state: &State,
+  ssh_hosts: Option<&SshHosts>,
   logins: &'a [BrowserLoginConfig],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<Row<'a>>> {
@@ -211,10 +237,15 @@ pub(crate) fn config_order<'a>(
   let mut table: Vec<Row> = Vec::new();
   for login in logins {
     let live = browser_login::live_attempt(&login.name);
-    table.push(login_row(state, &hosts, login, live, now)?);
+    table.push(login_row(state, &hosts, ssh_hosts, login, live, now)?);
   }
   for entry in &hosts {
-    if login_bound_to(logins, host_auth::alias_of(entry)?).is_none() {
+    let listed = host_auth::alias_of(entry)?;
+    let renewed = logins
+      .iter()
+      .filter_map(|login| login.host.as_deref())
+      .any(|alias| alias == listed || entry_alias(ssh_hosts, alias) == listed);
+    if !renewed {
       table.push(host_row(entry, now)?);
     }
   }
@@ -238,11 +269,12 @@ fn table_order(row: &Row) -> (u8, Option<i64>) {
 /// The row of `id` in the table, or `None` when the table has no such row.
 pub fn row(
   state: &State,
+  ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
   id: &str,
   now: OffsetDateTime,
 ) -> anyhow::Result<Option<Value>> {
-  Ok(rows(state, logins, now)?.into_iter().find(|row| row["id"] == json!(id)))
+  Ok(rows(state, ssh_hosts, logins, now)?.into_iter().find(|row| row["id"] == json!(id)))
 }
 
 /// The ids of the rows that need the user and the rows that are broken. The two lists share no row.
@@ -345,7 +377,7 @@ where
           tracing::info!(login = name, "browser_login_link_probe_skipped");
         } else {
           let _checking = CheckGuard::start(id);
-          probe_waiting_login(state_path, login).await?;
+          probe_waiting_login(state_path, config_path, login).await?;
         }
       }
       finding
@@ -375,6 +407,7 @@ fn probe_finding(answer: &ProbeAnswer) -> anyhow::Result<Finding> {
 /// The configured login rows as the cached state gives them, in config order, with no live probe.
 pub fn catalog(
   state: &State,
+  ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<HostLoginRow>> {
@@ -382,7 +415,7 @@ pub fn catalog(
   logins
     .iter()
     .map(|login| {
-      let row = login_row(state, &hosts, login, None, now)?;
+      let row = login_row(state, &hosts, ssh_hosts, login, None, now)?;
       Ok(HostLoginRow {
         name: login.name.clone(),
         label: login.label.clone(),
@@ -402,9 +435,11 @@ pub fn catalog(
 /// ran.
 async fn probe_waiting_login(
   state_path: &Path,
+  config_path: &Path,
   login: &BrowserLoginConfig,
 ) -> anyhow::Result<bool> {
-  if login_row_state(state_path, login)? != RowState::NeedsUser {
+  let ssh_hosts = host_auth::readable_ssh_hosts(config_path);
+  if login_row_state(state_path, ssh_hosts.as_ref(), login)? != RowState::NeedsUser {
     return Ok(false);
   }
   let Some(matched) = browser_login::probe_link(login).await? else {
@@ -412,7 +447,8 @@ async fn probe_waiting_login(
   };
   login_state::record_link_match_if(state_path, &login.name, matched, |state| {
     let hosts = host_auth::host_entries(state)?;
-    Ok(login_row(state, &hosts, login, None, timestamps::utc_now())?.state == RowState::NeedsUser)
+    let row = login_row(state, &hosts, ssh_hosts.as_ref(), login, None, timestamps::utc_now())?;
+    Ok(row.state == RowState::NeedsUser)
   })
   .await?;
   Ok(true)
@@ -602,416 +638,5 @@ pub fn format_remaining(seconds: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[tokio::test]
-  async fn a_row_broken_by_a_stored_link_failure_runs_no_link_probe_and_keeps_the_failure() {
-    let dir = tempfile::tempdir().expect("a temporary home");
-    let state_path = dir.path().join("host_auth.json");
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "hosts".to_string(),
-      json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "router-rejected", "detail": ""}]),
-    );
-    state.insert("logins".to_string(), json!({"router-host1": {"link_match": "fail"}}));
-    crate::state_file::save_state(&state, &state_path).expect("the state writes");
-    let login: BrowserLoginConfig = serde_json::from_value(json!({
-      "name": "router-host1",
-      "label": "host1 login router",
-      "host": "host1",
-      "login_command": ["/nonexistent/login"],
-      "approval_url_pattern": "https://device\\.example\\S*",
-      "readback_command": ["/bin/true"],
-    }))
-    .expect("the login config parses");
-
-    let ran = probe_waiting_login(&state_path, &login)
-      .await
-      .expect("a broken row skips its probe without an error");
-    assert!(!ran, "a broken row does not probe");
-    let kept = crate::state_file::read_state(&state_path).expect("the state reads");
-    assert_eq!(
-      login_state::login_state(&kept, "router-host1").expect("the record reads").link_match,
-      Some(LinkMatch::Fail)
-    );
-  }
-
-  #[tokio::test]
-  async fn a_row_that_needs_approval_runs_its_link_probe() {
-    let _slot_lock = crate::test_support::round_slot_lock().lock().await;
-    let dir = tempfile::tempdir().expect("a temporary home");
-    let state_path = dir.path().join("host_auth.json");
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "hosts".to_string(),
-      json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "router-rejected", "detail": ""}]),
-    );
-    crate::state_file::save_state(&state, &state_path).expect("the state writes");
-    let login: BrowserLoginConfig = serde_json::from_value(json!({
-      "name": "router-host1",
-      "label": "host1 login router",
-      "host": "host1",
-      "login_command": ["/nonexistent/login"],
-      "approval_url_pattern": "https://device\\.example\\S*",
-      "readback_command": ["/bin/true"],
-    }))
-    .expect("the login config parses");
-
-    let ran =
-      probe_waiting_login(&state_path, &login).await.expect("a row that needs approval probes");
-    assert!(ran, "a row that needs approval runs its probe");
-    let kept = crate::state_file::read_state(&state_path).expect("the state reads");
-    assert_eq!(
-      login_state::login_state(&kept, "router-host1").expect("the record reads").link_match,
-      Some(LinkMatch::Fail),
-      "the probe ran: its missing login command records a failed link"
-    );
-  }
-
-  #[test]
-  fn the_countdown_shows_its_two_largest_units() {
-    assert_eq!(format_remaining(3 * 86400 + 21 * 3600 + 59), "3 d 21 h");
-    assert_eq!(format_remaining(12 * 3600 + 36 * 60 + 5), "12 h 36 m");
-    assert_eq!(format_remaining(9 * 60 + 30), "9 m");
-  }
-
-  #[test]
-  fn a_row_id_names_a_login_or_a_host_and_nothing_else() {
-    assert!(matches!(parse_id("login:router-host1"), Some(RowId::Login("router-host1"))));
-    assert!(matches!(parse_id("host:host0"), Some(RowId::Host("host0"))));
-    assert!(parse_id("hosts:host0").is_none());
-    assert!(parse_id("host0").is_none());
-  }
-
-  #[test]
-  fn a_stored_link_failure_breaks_only_a_row_that_needs_a_login() {
-    let now = timestamps::parse("2026-11-18T16:00:00+00:00").expect("the stamp parses");
-    let config = |name: &str| -> BrowserLoginConfig {
-      serde_json::from_value(json!({
-        "name": name,
-        "label": name,
-        "login_command": ["/bin/true"],
-        "approval_url_pattern": "https://device\\.example\\S*",
-        "readback_command": ["/bin/true"],
-      }))
-      .expect("the login config parses")
-    };
-    let logins = vec![config("working"), config("needing")];
-    let mut state = crate::state_file::empty_state();
-    let checked = "2026-11-18T16:00:00+00:00";
-    state.insert(
-      "logins".to_string(),
-      json!({
-        "working": {"status": "ok", "detail": "valid", "last_check_at": checked, "link_match": "fail"},
-        "needing": {"status": "needs_user", "detail": "not logged in", "last_check_at": checked, "link_match": "fail"},
-      }),
-    );
-    let table = rows(&state, &logins, now).expect("the rows build");
-    let row_of = |id: &str| {
-      table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed").clone()
-    };
-    assert_eq!(
-      row_of("login:working")["state"],
-      json!("ok"),
-      "a passing check is not broken by its link failure"
-    );
-    let needing = row_of("login:needing");
-    assert_eq!(
-      needing["state"],
-      json!("broken"),
-      "a row that needs a login with a failed link probe is broken"
-    );
-    assert_eq!(needing["detail"], json!(LINK_NOT_FOUND_DETAIL));
-  }
-
-  #[test]
-  fn the_status_route_summary_lists_each_row_once() {
-    let rows = vec![
-      json!({"id": "login:a", "state": "needs_user"}),
-      json!({"id": "login:b", "state": "broken"}),
-      json!({"id": "host:c", "state": "unreachable"}),
-      json!({"id": "host:d", "state": "ok"}),
-    ];
-    assert_eq!(summary(&rows), json!({"needs_user": ["login:a"], "broken": ["login:b"]}));
-  }
-
-  /// The table of one login named `login`, with its stored status and last approval, and the hosts in `hosts`.
-  fn table_of(
-    lifetime: Option<u64>,
-    status: &str,
-    approved: Option<&str>,
-    now: OffsetDateTime,
-  ) -> Vec<Value> {
-    let logins = vec![login_config("login", lifetime)];
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "logins".to_string(),
-      json!({"login": {"status": status, "detail": "", "last_approved_at": approved}}),
-    );
-    rows(&state, &logins, now).expect("the rows build")
-  }
-
-  fn login_config(name: &str, lifetime: Option<u64>) -> BrowserLoginConfig {
-    serde_json::from_value(json!({
-      "name": name,
-      "label": name,
-      "login_command": ["/bin/true"],
-      "approval_url_pattern": "https://device\\.example\\S*",
-      "readback_command": ["/bin/true"],
-      "lifetime_sec": lifetime,
-    }))
-    .expect("the login config parses")
-  }
-
-  #[test]
-  fn a_login_with_a_lifetime_and_an_approval_shows_both_times() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let approved = now - Duration::seconds(2 * 86400 + 9 * 3600);
-    let row = table_of(Some(7 * 86400), "ok", Some(&isoformat(approved)), now).remove(0);
-    assert!(
-      row["approved_text"].as_str().expect("the text").ends_with("\n2 d 9 h ago"),
-      "{}",
-      row["approved_text"]
-    );
-    let expires = row["expires_text"].as_str().expect("the text");
-    assert!(expires.ends_with("\nin 4 d 15 h"), "{expires}");
-    assert_eq!(
-      row["expires_unix"],
-      json!((approved + Duration::seconds(7 * 86400)).unix_timestamp())
-    );
-    assert_eq!(row["expiry_soon"], json!(false));
-  }
-
-  #[test]
-  fn an_approval_without_a_lifetime_shows_its_time_and_a_dash_for_the_expiry() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let approved = now - Duration::seconds(5400);
-    let row = table_of(None, "ok", Some(&isoformat(approved)), now).remove(0);
-    assert!(
-      row["approved_text"].as_str().expect("the text").ends_with("\n1 h 30 m ago"),
-      "{}",
-      row["approved_text"]
-    );
-    assert_eq!(row["expires_text"], json!(NO_LIFETIME));
-    assert_eq!(row["expires_unix"], json!(null));
-  }
-
-  #[test]
-  fn a_login_never_approved_shows_the_reason_in_each_cell() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let with_lifetime = table_of(Some(86400), "needs_user", None, now).remove(0);
-    assert_eq!(with_lifetime["approved_text"], json!(NO_APPROVAL));
-    assert_eq!(with_lifetime["expires_text"], json!(NO_APPROVAL));
-    let without_lifetime = table_of(None, "needs_user", None, now).remove(0);
-    assert_eq!(without_lifetime["approved_text"], json!(NO_APPROVAL));
-    assert_eq!(
-      without_lifetime["expires_text"],
-      json!(NO_LIFETIME),
-      "the lifetime is the first missing input"
-    );
-  }
-
-  #[test]
-  fn a_host_row_without_a_login_shows_no_browser_login_in_both_cells() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "hosts".to_string(),
-      json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]),
-    );
-    let row = rows(&state, &[], now).expect("the rows build").remove(0);
-    assert_eq!(row["copy_command"], json!(""), "an available host asks for no command");
-    assert_eq!(row["approved_text"], json!(NO_BROWSER_LOGIN));
-    assert_eq!(row["expires_text"], json!(NO_BROWSER_LOGIN));
-    assert_eq!(row["expires_unix"], json!(null));
-  }
-
-  #[test]
-  fn a_lifetime_that_passed_reads_ended_and_stays_available_while_the_check_passes() {
-    let now = timestamps::parse("2026-11-20T00:00:00+00:00").expect("the stamp parses");
-    let approved = Some("2026-11-18T00:16:29+00:00");
-    let row = table_of(Some(86400), "ok", approved, now).remove(0);
-    assert_eq!(
-      row["state"],
-      json!("ok"),
-      "a passed lifetime with a passing check is still available"
-    );
-    assert!(
-      row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
-      "{}",
-      row["expires_text"]
-    );
-    assert_eq!(row["expiry_soon"], json!(false));
-    let row = table_of(Some(86400), "needs_user", approved, now).remove(0);
-    assert_eq!(row["state"], json!("needs_user"), "a row that no longer answers is not available");
-    assert!(
-      row["expires_text"].as_str().expect("the text").ends_with("\nended 23 h 43 m ago"),
-      "{}",
-      row["expires_text"]
-    );
-  }
-
-  fn last_attempt_row(already_signed_in: bool) -> Value {
-    let now = timestamps::parse("2026-12-10T21:00:00+00:00").expect("the stamp parses");
-    let logins = vec![login_config("login", None)];
-    let mut last_attempt = json!({
-      "outcome": "approved",
-      "started_at": "2026-12-10T20:00:00+00:00",
-      "finished_at": "2026-12-10T20:01:00+00:00",
-      "last_line": "",
-      "readback_exit": 0,
-      "readback_output": ""
-    });
-    if already_signed_in {
-      last_attempt["already_signed_in"] = json!(true);
-    }
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "logins".to_string(),
-      json!({"login": {
-        "status": "ok",
-        "last_approved_at": "2026-12-10T19:00:00+00:00",
-        "last_attempt": last_attempt
-      }}),
-    );
-    rows(&state, &logins, now).expect("the rows build").remove(0)
-  }
-
-  #[test]
-  fn a_signed_in_attempt_keeps_its_label_in_the_row_and_debug_message() {
-    let row = last_attempt_row(true);
-    assert!(
-      row["last_text"]
-        .as_str()
-        .expect("the row text")
-        .starts_with("Last attempt: already signed in, finished ")
-    );
-    assert!(
-      row["debug_message"]
-        .as_str()
-        .expect("the debug message")
-        .contains("Last attempt: already signed in\n"),
-      "{}",
-      row["debug_message"]
-    );
-  }
-
-  #[test]
-  fn a_real_approval_keeps_its_label_in_the_row_and_debug_message() {
-    let row = last_attempt_row(false);
-    assert!(
-      row["last_text"]
-        .as_str()
-        .expect("the row text")
-        .starts_with("Last attempt: approved, finished ")
-    );
-    assert!(
-      row["debug_message"]
-        .as_str()
-        .expect("the debug message")
-        .contains("Last attempt: approved\n"),
-      "{}",
-      row["debug_message"]
-    );
-  }
-
-  #[test]
-  fn a_login_is_soon_under_a_quarter_of_its_lifetime_and_at_most_a_day() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let soon_with = |lifetime: i64, left: i64| {
-      let approved = now - Duration::seconds(lifetime - left);
-      let row = table_of(
-        Some(u64::try_from(lifetime).expect("a lifetime")),
-        "ok",
-        Some(&isoformat(approved)),
-        now,
-      );
-      row[0]["expiry_soon"].as_bool().expect("the flag")
-    };
-    assert!(!soon_with(86400, 23 * 3600), "23 h left of a day-long login is not soon");
-    assert!(soon_with(86400, 5 * 3600), "5 h left of a day-long login is soon");
-    assert!(soon_with(7 * 86400, 23 * 3600), "23 h left of a week-long login is soon");
-    assert!(
-      !soon_with(7 * 86400, 30 * 3600),
-      "the flag caps at 24 h, so 30 h left of a week-long login is not soon"
-    );
-  }
-
-  #[test]
-  fn the_table_lists_needs_user_then_attention_then_unchecked_then_by_expiry_in_config_order() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let ago = |seconds: i64| isoformat(now - Duration::seconds(seconds));
-    let logins = vec![
-      login_config("unchecked", None),
-      login_config("ok-late", Some(7 * 86400)),
-      login_config("needs", None),
-      login_config("ok-early", Some(86400)),
-      login_config("ok-passed", Some(86400)),
-      login_config("ok-none", None),
-      login_config("broken", Some(86400)),
-      login_config("ok-none-2", None),
-    ];
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "logins".to_string(),
-      json!({
-        "ok-late": {"status": "ok", "last_approved_at": ago(86400)},
-        "needs": {"status": "needs_user", "last_approved_at": null},
-        "ok-early": {"status": "ok", "last_approved_at": ago(20 * 3600)},
-        "ok-passed": {"status": "ok", "last_approved_at": ago(3 * 86400)},
-        "ok-none": {"status": "ok"},
-        "broken": {"status": "broken", "last_approved_at": ago(2 * 86400)},
-        "ok-none-2": {"status": "ok"},
-      }),
-    );
-    state.insert(
-      "hosts".to_string(),
-      json!([
-        {"alias": "host0", "hostname": "host0.example.internal", "status": "ok"},
-        {"alias": "host9", "hostname": "host9.example.internal", "status": "unreachable"},
-      ]),
-    );
-    let table = rows(&state, &logins, now).expect("the rows build");
-    let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
-    assert_eq!(
-      ids,
-      [
-        "login:needs",
-        "login:broken",
-        "host:host9",
-        "login:unchecked",
-        "login:ok-passed",
-        "login:ok-early",
-        "login:ok-late",
-        "login:ok-none",
-        "login:ok-none-2",
-        "host:host0",
-      ]
-    );
-    let position = |id: &str| {
-      table.iter().find(|row| row["id"] == json!(id)).expect("the row")["position"].clone()
-    };
-    assert_eq!(position("login:needs"), json!(2), "a row keeps its config position");
-    assert_eq!(position("host:host9"), json!(9), "host rows follow the logins");
-  }
-
-  #[test]
-  fn a_host_row_that_needs_the_user_carries_the_command_its_next_step_names() {
-    let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
-    let mut state = crate::state_file::empty_state();
-    state.insert(
-      "hosts".to_string(),
-      json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "needs-okta"}]),
-    );
-    let row = rows(&state, &[], now).expect("the rows build").remove(0);
-    assert_eq!(row["copy_command"], json!("ssh host0 true"));
-    assert!(row["next"].as_str().expect("the next step").contains("ssh host0 true"));
-  }
-
-  #[test]
-  fn a_status_that_is_not_a_probe_verdict_is_refused() {
-    assert_eq!(probe_row_state("ok").expect("a probe verdict"), RowState::Ok);
-    assert!(probe_row_state("no-such-verdict").is_err());
-  }
-}
+#[path = "rows_tests.rs"]
+mod tests;

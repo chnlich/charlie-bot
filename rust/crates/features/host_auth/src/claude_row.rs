@@ -65,7 +65,7 @@ mod tests {
     let now = timestamps::parse("2026-12-17T18:10:00+00:00").expect("the timestamp parses");
     let state = crate::state_file::empty_state();
 
-    let missing = rows(&state, std::slice::from_ref(&login), now)
+    let missing = rows(&state, None, std::slice::from_ref(&login), now)
       .expect("the missing credential state builds")
       .remove(0);
     assert_eq!(missing["id"], json!("login:claude-main"));
@@ -79,8 +79,9 @@ mod tests {
       format!(r#"{{"claudeAiOauth":{{"accessToken":"synthetic","expiresAt":{future_expiry}}}}}"#),
     )
     .expect("the valid credential file writes");
-    let signed_in =
-      rows(&state, std::slice::from_ref(&login), now).expect("the signed-in row builds").remove(0);
+    let signed_in = rows(&state, None, std::slice::from_ref(&login), now)
+      .expect("the signed-in row builds")
+      .remove(0);
     assert_eq!(signed_in["state"], json!("ok"));
 
     let expired_expiry = (now.unix_timestamp() - 1) * 1000;
@@ -90,8 +91,9 @@ mod tests {
     )
     .expect("the expired credential file writes");
     let before = fs::read(&credentials).expect("the file reads");
-    let expired =
-      rows(&state, std::slice::from_ref(&login), now).expect("the expired row builds").remove(0);
+    let expired = rows(&state, None, std::slice::from_ref(&login), now)
+      .expect("the expired row builds")
+      .remove(0);
     assert_eq!(expired["state"], json!("needs_user"));
 
     // A check of the row, link probe included, starts no process and leaves the file as it was.
@@ -157,7 +159,8 @@ mod tests {
           let _ = fs::remove_file(&credentials);
         }
       }
-      let row = rows(&state, std::slice::from_ref(&login), now).expect("the row builds").remove(0);
+      let row =
+        rows(&state, None, std::slice::from_ref(&login), now).expect("the row builds").remove(0);
       assert_eq!(row["state"], json!(expected), "{name}");
     }
   }
@@ -179,7 +182,7 @@ mod tests {
     let state = crate::state_file::empty_state();
     let now = timestamps::parse("2026-12-17T18:10:00+00:00").expect("the timestamp parses");
 
-    let table = rows(&state, &[login, other], now)
+    let table = rows(&state, None, &[login, other], now)
       .expect("one malformed credential file does not fail the table");
     assert_eq!(table.len(), 2);
     let claude_row = table

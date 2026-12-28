@@ -207,9 +207,12 @@ async fn page_reads_row_checks_the_poll_and_the_watch_read_open_no_connection() 
   .expect("the row check answers");
   assert_eq!(checked, Some((RowState::Unchecked, Finding::NothingRead)));
   let state = host_auth::read_state(&listed.paths.state).expect("the state reads");
-  assert_eq!(rows::rows(&state, logins, now).expect("the page rows")[0]["state_label"], "Unknown");
   assert_eq!(
-    rows::catalog(&state, logins, now).expect("the catalog")[0].state,
+    rows::rows(&state, None, logins, now).expect("the page rows")[0]["state_label"],
+    "Unknown"
+  );
+  assert_eq!(
+    rows::catalog(&state, None, logins, now).expect("the catalog")[0].state,
     RowState::Unchecked
   );
   assert_eq!(listed.connections(), 0);
@@ -231,7 +234,7 @@ fn a_stored_ok_reads_unknown_only_once_it_is_old_and_could_not_be_renewed() {
     listed.seed(verdict, probed, skipped);
     let state = host_auth::read_state(&listed.paths.state).expect("the state reads");
     let logins = std::slice::from_ref(&listed.stub.login);
-    let row = &rows::rows(&state, logins, now).expect("the rows build")[0];
+    let row = &rows::rows(&state, None, logins, now).expect("the rows build")[0];
     assert_eq!(row["state"], json!(state_wanted.id()), "{verdict:?} {probed} {skipped}");
     assert_eq!(row["state_label"], json!(label), "{verdict:?} {probed} {skipped}");
   }

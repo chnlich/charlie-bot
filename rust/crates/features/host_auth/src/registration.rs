@@ -74,7 +74,7 @@ where
       host_auth::probe_alias_with(state_path, config_path, alias, bound, borrowed).await?;
     return verdict_answer(&answer.login).map(Some);
   }
-  if let Some(stored) = stored_login(state_path, alias)?
+  if let Some(stored) = stored_login(state_path, config_path, alias)?
     && stored.awaits_approval
   {
     return verdict_answer(&stored).map(Some);
@@ -106,12 +106,12 @@ where
     PROBES
       .lock()
       .expect("the probe map is never poisoned")
-      .entry((state_path.to_path_buf(), alias.to_string()))
+      .entry((state_path.to_path_buf(), listed_as(config_path, alias)))
       .or_default(),
   );
   let seen = probes.stored.load(Ordering::SeqCst);
   let guard = Arc::clone(&probes.lock).lock_owned().await;
-  if let Some(stored) = stored_login(state_path, alias)?
+  if let Some(stored) = stored_login(state_path, config_path, alias)?
     && (probes.stored.load(Ordering::SeqCst) != seen || (keep_needs_user && stored.awaits_approval))
   {
     return Ok(stored);
@@ -129,10 +129,23 @@ where
   .context("the host probe task did not finish")?
 }
 
+/// The alias that lists the host which `alias` names, so every alias of one host shares its lock. An alias that the config
+/// does not resolve stands for itself: its probe then fails.
+fn listed_as(config_path: &Path, alias: &str) -> String {
+  let hosts = host_auth::readable_ssh_hosts(config_path);
+  hosts.as_ref().and_then(|hosts| hosts.listed_as(alias)).unwrap_or(alias).to_string()
+}
+
 /// The stored record of `alias`, or `None` when no probe has answered it.
-fn stored_login(state_path: &Path, alias: &str) -> anyhow::Result<Option<HostLogin>> {
+fn stored_login(
+  state_path: &Path,
+  config_path: &Path,
+  alias: &str,
+) -> anyhow::Result<Option<HostLogin>> {
   let state = host_auth::read_state(state_path)?;
-  Ok(host_auth::host_logins(&state)?.into_iter().find(|login| login.alias == alias))
+  let hosts = host_auth::readable_ssh_hosts(config_path);
+  let logins = host_auth::host_logins(&state, hosts.as_ref())?;
+  Ok(logins.into_iter().find(|login| login.alias == alias))
 }
 
 /// The row check answer that a host's verdict stands for.

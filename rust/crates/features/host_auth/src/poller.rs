@@ -22,7 +22,7 @@ use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
 use crate::browser_login;
-use crate::config::{HostAuthConfig, browser_logins, tailscale_check_hosts};
+use crate::config::{HostAuthConfig, browser_logins};
 use crate::host_auth::{self, RoundSlot, State};
 use crate::probe::{ProbeStatus, probe_host_fresh};
 use crate::tailscale_borrow::Borrow;
@@ -183,7 +183,7 @@ where
   };
   let cfg = features.config.get()?;
   let logins = browser_logins(&cfg)?;
-  let borrow = Borrow::new(&tailscale_check_hosts(&cfg));
+  let borrow = Borrow::new(&host_auth::check_mode_hosts(&cfg, config_path));
   let state =
     host_auth::run_round_with_now(false, state_path, config_path, &logins, &borrow, now, probe)
       .await?;

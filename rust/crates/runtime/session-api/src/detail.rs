@@ -900,6 +900,7 @@ fn emit_bootstrap_phases(session_id: &str, phases: &PagePhases) {
     live_usage_window_ms = ?phases.live_usage_window_ms,
     live_triggers_ms = ?phases.live_triggers_ms,
     bootstrap_inputs_ms = ?phases.bootstrap_inputs_ms,
+    bootstrap_status_lock_wait_ms = ?phases.bootstrap_status_lock_wait_ms,
     bootstrap_memo_wait_ms = ?phases.bootstrap_memo_wait_ms,
     bootstrap_memo_hit = ?phases.bootstrap_memo_hit,
     bootstrap_build_ms = ?phases.bootstrap_build_ms,

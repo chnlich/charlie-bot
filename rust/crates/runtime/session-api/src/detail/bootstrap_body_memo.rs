@@ -58,9 +58,9 @@ pub(super) fn cached_bootstrap_body(
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<(Bytes, Option<CompressedEncoding>, usize, String)> {
   let memo = &BOOTSTRAP_BODY_MEMO;
-  let inputs_started = Instant::now();
-  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live);
-  PagePhases::record_lap(phases.as_deref_mut(), inputs_started, |p| &mut p.bootstrap_inputs_ms);
+  let inputs = PagePhases::time_bootstrap_inputs(phases.as_deref_mut(), || {
+    page_bootstrap_inputs(store, hooks, cfg, meta, live)
+  });
   let inputs = inputs?;
   let wait_started = Instant::now();
   let mut entry = memo.entry.lock().expect("the bootstrap body memo mutex is not poisoned");

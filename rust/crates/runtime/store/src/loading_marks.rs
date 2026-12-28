@@ -15,6 +15,7 @@ use charliebot_core::off_worker::off_worker;
 
 use crate::event_types::FileIdentity;
 use crate::lock::lock;
+use crate::request_probe;
 
 /// How often a reader that found the cache lock held looks again for the holder's mark.
 const RECHECK: Duration = Duration::from_millis(1);
@@ -83,6 +84,7 @@ impl LoadingMarks {
       }
     });
     let waited = started.elapsed();
+    request_probe::note(|probe| *probe.status_lock_wait.get_or_insert_default() += waited);
     if waited >= LOGGED_WAIT {
       tracing::info!(
         target: STORE_LOG_TARGET,

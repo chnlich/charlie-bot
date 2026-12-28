@@ -71,9 +71,9 @@ pub fn page_bootstrap_timed(
   live: &LiveState,
   mut phases: Option<&mut PagePhases>,
 ) -> StoreResult<PageBootstrap> {
-  let inputs_started = Instant::now();
-  let inputs = page_bootstrap_inputs(store, hooks, cfg, meta, live);
-  PagePhases::record_lap(phases.as_deref_mut(), inputs_started, |p| &mut p.bootstrap_inputs_ms);
+  let inputs = PagePhases::time_bootstrap_inputs(phases.as_deref_mut(), || {
+    page_bootstrap_inputs(store, hooks, cfg, meta, live)
+  });
   let inputs = inputs?;
   if let Some(inputs) = &inputs {
     let wait_started = Instant::now();

@@ -464,6 +464,7 @@ async fn a_bootstrap_request_leaves_a_bootstrap_phases_event() {
     "total_blocking_ms",
     "live_state_ms",
     "bootstrap_inputs_ms",
+    "bootstrap_status_lock_wait_ms",
     "bootstrap_memo_wait_ms",
     "bootstrap_memo_hit",
     "bootstrap_build_ms",

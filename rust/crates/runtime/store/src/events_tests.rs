@@ -319,6 +319,22 @@ async fn a_log_read_on_a_worker_leaves_the_runtime_running_other_tasks() {
   );
 }
 
+/// A session open names the time its status read waits for the cache lock.
+#[test]
+fn a_status_read_records_its_wait_for_the_session_cache_lock() {
+  let (_home, store) = make_test_store();
+  let session_id = "synthetic-lock-wait";
+  let cache_entry = store.events_cache_entry(session_id);
+  std::thread::scope(|scope| {
+    let held = cache_entry.lock().unwrap();
+    let reader = scope
+      .spawn(|| crate::request_probe::collect(|| store.live_history(session_id).map(|_| ())).1);
+    std::thread::sleep(Duration::from_millis(50));
+    drop(held);
+    assert!(reader.join().unwrap().status_lock_wait.is_some());
+  });
+}
+
 /// An archive parse of a long history takes seconds. A status read asks for the session's live history, which must not
 /// wait for that parse.
 #[test]

@@ -169,6 +169,13 @@ jobs:
             ../dev/improve/page-load/pair-record.test.mjs ../dev/improve/page-load/pairing-rule.test.mjs \
             ../dev/improve/page-load/repetition-retry.test.mjs
 
+      # The node half of the Core critical tests (see rust-test). A push to main runs it in node-integration-support.
+      # Reporting-only until PR critical gate is enabled; remove continue-on-error when turning on enforcement
+      - name: Core critical node tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: timeout 300 node --test dev/improve/side-record.test.mjs
+
       # The source-scan suites read the repository's source files only (web/tests/source_scan_property.test.js holds them
       # to that). A whole-tree scan takes longer than the unit gate allows, so their report stays out of the time check.
       - name: Source scan tests
@@ -476,6 +483,70 @@ jobs:
       - name: Check for leaked script-test processes
         if: always()
         run: dev/check-leaked-script-test-processes.sh
+
+      # Core critical tests: a fixed group of ignored tests that a pull request runs before it merges. A push to main
+      # runs them with all the others in the rust-integration jobs, so each step here is for pull requests only. They
+      # need the user systemd manager (leak_checks makes cgroups under it), restic (cron backups) and Chrome (artifacts).
+      # Reporting-only until PR critical gate is enabled; remove continue-on-error when turning on enforcement. These
+      # steps end the job, so a process that a Core test leaves does not fail the leaked-process check above.
+      - name: Set up Node.js for the Core critical tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Start the user systemd manager for the Core critical tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus-user-session
+          user_id=$(id -u)
+          sudo systemctl start "user@$user_id.service"
+          export XDG_RUNTIME_DIR="/run/user/$user_id"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+
+      - name: Install restic
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dev/install-restic.sh
+
+      - name: Find Google Chrome
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        id: chrome
+        uses: ./.github/actions/google-chrome
+
+      # The filter names test binaries, and the build of the Test step holds them all. restart_handoff is flaky and
+      # stays outside the group.
+      - name: Core critical tests
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 10
+        working-directory: rust
+        env:
+          CHARLIEBOT_TEST_CHROME_BIN: ${{ steps.chrome.outputs.path }}
+          CORE_TESTS: >-
+            package(=charliebot-cron)
+            + binary_id(=charliebot-tasks::review_chain)
+            + binary_id(=charliebot-tasks::recovery)
+            + binary_id(=charliebot-tasks::worker_run)
+            + binary_id(=charliebot-cli::land)
+            + binary_id(=charliebot-cli::cli_contract)
+            + binary_id(=charliebot-script-tests::leak_checks)
+            + binary_id(=charliebot-script-tests::poor_network_build)
+            + binary_id(=charliebot-server::web_reply_deadline_hint)
+            + binary_id(=charliebot-server::page_cold_read_rounds)
+            + binary_id(=charliebot-server::bin/charliebot-server)
+            + binary_id(=charliebot-agents::launch_environment_golden)
+            + binary_id(=charliebot-store::store_golden)
+            + binary_id(=charliebot-artifacts)
+        run: |
+          env -u DBUS_SESSION_BUS_ADDRESS \
+            systemd-run --user --scope --quiet --collect -- \
+            cargo nextest run --locked --profile integration --run-ignored ignored-only -E "$CORE_TESTS"
 
   # The second measurement of rust-test's unit-test time check, on a new machine: the untouched tests that were over
   # 0.15 s alone there, at the same commit, limit and best-of-three rule. It is skipped, and starts no machine, when

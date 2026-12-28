@@ -1,4 +1,4 @@
-//! The git stash guard script, run for real with a PATH that holds only the guard and real
+//! The git guard script of agent runs, run for real with a PATH that holds only the guard and real
 //! git. The guard starts no program but git, so it runs where cat and dirname are not reachable.
 
 use std::env;
@@ -92,4 +92,32 @@ fn bare_stash_is_refused_with_main_notice_with_only_the_guard_and_git_on_path() 
   assert_eq!(refused.code, 2, "{}", refused.describe());
   assert_eq!(refused.stdout, "");
   assert_eq!(refused.stderr, NOTICE, "{}", refused.describe());
+}
+
+/// A `[branch ...]` section per task branch in the shared config slows every git command in the repository.
+#[test]
+fn branches_made_and_pushed_through_the_guard_record_no_upstream() {
+  let fixture = Fixture::new();
+  let path = fixture.restricted_path();
+  let run = |args: &[&str]| {
+    let done = fixture.run_guard(&path, args);
+    assert_eq!(done.code, 0, "{args:?}: {}", done.describe());
+    done.stdout
+  };
+  let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+  run(&[&identity[..], &["commit", "-q", "--allow-empty", "-m", "base"]].concat());
+  // The repository is its own remote, so `origin/HEAD` names a remote-tracking start point.
+  run(&["remote", "add", "origin", "."]);
+  run(&["fetch", "-q", "origin"]);
+  run(&["update-ref", "refs/remotes/origin/base", "HEAD"]);
+
+  run(&["branch", "made", "origin/base"]);
+  run(&["switch", "-q", "-c", "switched", "origin/base"]);
+  run(&["checkout", "-q", "-b", "checked-out", "origin/base"]);
+  run(&["push", "-q", "-u", "origin", "made:pushed"]);
+  run(&["push", "-qu", "origin", "--", "switched:pushed-after-options"]);
+
+  let sections = fixture.run_guard(&path, &["config", "--get-regexp", r"^branch\."]);
+  assert_eq!(sections.stdout, "", "{}", sections.describe());
+  run(&["rev-parse", "--verify", "refs/heads/pushed-after-options"]);
 }

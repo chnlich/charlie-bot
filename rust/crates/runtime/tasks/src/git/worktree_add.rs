@@ -208,7 +208,7 @@ pub async fn git_add_worktree(
       "worktree_add_retry"
     );
     tokio::time::sleep(backoff).await;
-    // Git creates the branch before it writes the upstream config, so a failed attempt can leave it behind.
+    // Git creates the branch before it sets up the worktree, so a failed attempt can leave it behind.
     if let Some(tip) = &created_tip
       && local_branch_exists(repo_path, branch_name).await?
     {

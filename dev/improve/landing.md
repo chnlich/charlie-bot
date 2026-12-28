@@ -369,7 +369,7 @@ comment names — the comment records a topic that already failed.
 
 Take one topic from the direction prompt and complete it in the clone; the round has no line cap and no file cap, and
 it lands a whole topic, not a fragment.
-For a fresh topic, create the branch with `git switch -c improve/<direction>/<topic slug> origin/main`; the branch
+For a fresh topic, create the branch with `git switch --no-track -c improve/<direction>/<topic slug> origin/main`; the branch
 name records the topic for the abandoned-topic check.
 
 When the topic touches `rust/`, run the checks from the clone's `rust/` directory on the round host through
@@ -433,7 +433,7 @@ directory holds side records. Step 9 carries the evidence files to the user.
 
 Push the branch and open one pull request against `main` through the posting script:
 
-    $IMPROVE_KIT_DIR/dev/improve/github-post.sh push -u origin improve/<direction>/<topic slug>
+    $IMPROVE_KIT_DIR/dev/improve/github-post.sh push origin improve/<direction>/<topic slug>
     $IMPROVE_KIT_DIR/dev/improve/github-post.sh pr-create --title "<topic>" --body-file <body file> --evidence-dir <the round's evidence directory> --base main --head improve/<direction>/<topic slug>
 
 When the body names pending measurements, add `--draft` (category rule). The body carries the direction's evidence
@@ -593,7 +593,7 @@ a head read that fails does not end it. When GitHub reads `OPEN` at the reviewed
 merge.
 
 A red check is read with `gh run view <run-id> --repo "$IMPROVE_REPOSITORY" --log-failed`. A failure inside this
-diff earns at most two fixes on the same branch: each fix pulls the branch with `git pull --ff-only`, fixes, pushes
+diff earns at most two fixes on the same branch: each fix pulls the branch with `git pull --ff-only origin <branch>`, fixes, pushes
 through the posting script and watches the checks again, and the fixed head goes through Step 6; when the check
 stays red after the second fix, abandon with `improve-abandoned: <topic> — <reason>` through `pr-close`. A failure
 outside this diff takes the outside-diff steps: update the branch from `main` through the REST endpoint

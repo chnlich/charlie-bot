@@ -347,7 +347,7 @@ mod tests {
     let cwd = Path::new("/synthetic/cwd");
     let error = choose_tempdir(None, None, None, cwd, |_| Ok(false)).unwrap_err();
 
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(error.kind(), ErrorKind::NotFound);
     assert_eq!(
       error.to_string(),
       "No usable temporary directory found in ['/tmp', '/var/tmp', '/usr/tmp', '/synthetic/cwd']"

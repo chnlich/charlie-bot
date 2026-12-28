@@ -14,6 +14,7 @@ const planPanel = (() => {
   let _loaded = false;
   let _loadedSessionId = null;
   let _errors = [];
+  let _loadError = '';   // why the current session's last registry read failed; a commit clears it
   let _selectedPlanId = null;
   let _selectedVersion = null;
   // Compare with previous toggle. Reset to the selected version's default (on when a
@@ -357,6 +358,10 @@ const planPanel = (() => {
     // draw as empty boxes and Open in tab would open nothing. A plan-less
     // session keeps the empty state alone, and the empty state carries Refresh.
     var toolbar = _getEl('plan-toolbar');
+    // With no rows because the read failed, the panel must not call the session one without plans.
+    _getEl('plan-empty-text').textContent = _loadError
+      ? 'Could not load plans: ' + _loadError + '. Click Refresh to try again.'
+      : 'No plans registered for this session.';
     if (!plans.length) {
       if (toolbar) toolbar.classList.toggle('hidden', true);
       if (empty) empty.style.display = '';
@@ -397,9 +402,10 @@ const planPanel = (() => {
     if (_errors.length) {
       console.warn('plan-panel: registry returned ' + _errors.length + ' error(s)', _errors);
     }
+    _loadError = '';
     _loaded = true;
     _loadedSessionId = sid;
-    // The committed registry is current: only a later network loss may stale it again.
+    // The committed registry is current: only a later network loss or failed read may stale it again.
     _stale = false;
     return true;
   }
@@ -410,6 +416,7 @@ const planPanel = (() => {
   function _resetForSessionChange() {
     _registry = {plans: []};
     _errors = [];
+    _loadError = '';
     _loaded = false;
     _selectedPlanId = null;
     _selectedVersion = null;
@@ -423,7 +430,7 @@ const planPanel = (() => {
     var resp = await fetch('/api/sessions/' + encodeURIComponent(sid) + '/plans',
         {signal: viewRequestSignal()});
     if (!resp.ok) {
-      throw new Error('plan registry fetch failed: HTTP ' + resp.status);
+      throw new Error('HTTP ' + resp.status);
     }
     return resp.json();
   }
@@ -439,8 +446,27 @@ const planPanel = (() => {
       return _commitRegistry(sid, data, generation);
     } catch (e) {
       console.error(failLabel, e);
+      _reportRefetchFailure(sid, generation, e);
       return false;
     }
+  }
+
+  // A failed refetch keeps the rows the panel has, paints them and says so in a toast. With no rows, the empty state
+  // says it. An aborted read (the view it was for is being left) and a superseded one report nothing.
+  function _reportRefetchFailure(sid, generation, error) {
+    if (sid !== _currentSessionId() || generation !== _fetchGeneration) return;
+    // A read that overtook the session's first load leaves the panel on the previous session:
+    // commit no rows for this one.
+    if (_loadedSessionId !== sid) _commitRegistry(sid, {plans: []}, generation);
+    _stale = true;   // the next tab open reads again
+    if (error.name === 'AbortError') return;
+    if ((_registry.plans || []).length) {
+      showToast('Could not load plans: ' + error.message, true, {aboveComposer: true});
+      _ensureSelection();
+    } else {
+      _loadError = error.message;
+    }
+    render();
   }
 
   function ensureLoaded() {
@@ -467,7 +493,10 @@ const planPanel = (() => {
         console.error('plan-panel ensureLoaded failed:', e);
         // The empty commit keeps the previous session's rows off the panel;
         // the stale mark gives the next tab open a retry.
-        if (_commitRegistry(sid, {plans: []}, generation)) _stale = true;
+        if (_commitRegistry(sid, {plans: []}, generation)) {
+          _stale = true;
+          if (e.name !== 'AbortError') _loadError = e.message;
+        }
       }
     })();
     return _loadPromise;

@@ -30,7 +30,7 @@
         <!-- The note reads at gray-400 on the gray-900 panel, 7.24:1. gray-500 reads 3.67:1 there,
              under the 4.5:1 floor for 14px text. -->
         <div id="plan-empty-state" class="flex-1 flex flex-col items-center justify-center gap-3 text-sm text-gray-400">
-          <span>No plans registered for this session.</span>
+          <span id="plan-empty-text" class="px-4 text-center break-words">No plans registered for this session.</span>
           <button onclick="planPanel.refresh()" class="{{ plan_secondary }}">Refresh</button>
         </div>
         <!-- The offline label takes the viewer's place while the page is offline (plan-panel.js). -->

@@ -350,6 +350,8 @@ message Login {
   string input_prompt = 10;
   // How long one approval lasts, in seconds.
   uint64 lifetime_sec = 11 [(buf.validate.field).uint64.gt = 0];
+  // Whether the login asks for an approval only when a session watches it.
+  bool on_demand = 12;
 }
 
 message RemoteRun {

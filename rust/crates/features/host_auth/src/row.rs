@@ -36,6 +36,22 @@ impl Row<'_> {
   pub(crate) fn label(&self) -> &str {
     self.login.map_or(&self.name, |login| &login.label)
   }
+
+  /// Whether the row's login is one that only a session's need asks for.
+  pub(crate) fn on_demand(&self) -> bool {
+    self.login.is_some_and(|login| login.on_demand)
+  }
+
+  /// Whether the row asks the user, by [`asks_user`].
+  pub(crate) fn asks_user(&self) -> bool {
+    asks_user(self.state.id(), self.on_demand())
+  }
+}
+
+/// Whether a row asks the user for an approval on its own: its state needs the user, and its login is not on demand.
+/// The status summary, the home page and the approval DM all take this answer.
+pub(crate) fn asks_user(state_id: &str, on_demand: bool) -> bool {
+  state_id == RowState::NeedsUser.id() && !on_demand
 }
 
 /// The terminal command that a host row's next step asks for, or an empty string when the step asks for none.
@@ -48,6 +64,7 @@ pub(crate) fn host_command(row: &Row) -> String {
 pub(crate) fn next_step(row: &Row) -> String {
   match (row.state, row.login) {
     (RowState::Ok, _) => String::new(),
+    (RowState::NeedsUser, Some(login)) if login.on_demand => String::new(),
     (RowState::NeedsUser, Some(_)) => {
       "Start login, approve it in the new tab, and this row follows.".to_string()
     }

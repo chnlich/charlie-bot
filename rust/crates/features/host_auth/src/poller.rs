@@ -21,10 +21,13 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
 
+use crate::attention::RowState;
 use crate::browser_login;
 use crate::config::{HostAuthConfig, browser_logins};
 use crate::host_auth::{self, RoundSlot, State};
 use crate::probe::{ProbeStatus, probe_host_fresh};
+use crate::row::asks_user;
+use crate::rows::renewed_on_demand;
 use crate::tailscale_borrow::Borrow;
 use crate::timestamps;
 
@@ -207,6 +210,7 @@ pub async fn dm_step(
     return Ok(());
   };
 
+  let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
   let mut awaiting = Vec::new();
   for entry in host_auth::host_entries(state)? {
     let alias = host_auth::alias_of(entry)?;
@@ -214,6 +218,10 @@ pub async fn dm_step(
       continue;
     };
     if !ProbeStatus::from_word(status).is_some_and(ProbeStatus::awaits_approval) {
+      continue;
+    }
+    let on_demand = renewed_on_demand(&host_auth_cfg.browser_logins, ssh_hosts.as_ref(), alias);
+    if !asks_user(RowState::NeedsUser.id(), on_demand) {
       continue;
     }
     let dm_status = host_auth::opt_str(entry, "dm_status")?;

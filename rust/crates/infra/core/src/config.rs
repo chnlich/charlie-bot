@@ -929,6 +929,10 @@ pub struct BrowserLoginConfig {
   /// row shows only the last approval time.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub lifetime_sec: Option<u64>,
+  /// Whether the login asks the user only when a session needs it: an ended approval counts in no list of logins that
+  /// need the user, and only a session's login watch asks.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub on_demand: bool,
   /// The Claude config directory whose `.credentials.json` the row reads for its credential state. Only the logins
   /// `browser_logins` generates from `accounts.claude` carry it; a config entry cannot set it.
   #[serde(skip)]

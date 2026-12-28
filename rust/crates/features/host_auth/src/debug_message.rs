@@ -148,6 +148,7 @@ mod tests {
       user_code_pattern: None,
       input_prompt: Some("Paste the address the browser shows".to_string()),
       lifetime_sec: None,
+      on_demand: false,
       claude_config_dir: None,
     }
   }

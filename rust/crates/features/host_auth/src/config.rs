@@ -64,6 +64,7 @@ pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLogin
       user_code_pattern: None,
       input_prompt: Some(CLAUDE_INPUT_PROMPT.to_string()),
       lifetime_sec: None,
+      on_demand: false,
       claude_config_dir: Some(config_dir),
     });
   }
@@ -250,6 +251,7 @@ mod tests {
       user_code_pattern: None,
       input_prompt: None,
       lifetime_sec: None,
+      on_demand: false,
       claude_config_dir: None,
     }
   }

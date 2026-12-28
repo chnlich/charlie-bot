@@ -153,6 +153,7 @@ options = [
       "user_code_pattern": "Code: (\\S+)",
       "input_prompt": "Code",
       "lifetime_sec": 3600,
+      "on_demand": True,
     }],
     "enable_slack_dm": True,
     "slack_dm_user": "U0SYNTHETIC",

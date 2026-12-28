@@ -165,6 +165,7 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 `charliebot session trigger --help` states the flags, the limits and the cancel semantics. What it does not say:
 
 - `--watch` also takes `login:NAME`, a `host_auth.browser_logins` row that fires when the login reads ok.
+  A session that needs an `on_demand` login registers `--watch login:<name>` itself: nothing else asks for it.
 - A local `--cmd` starts in the session cgroup and outlives the run.
 - Watch messages begin `[Scheduled trigger fired | <reason>]`: `completed` (every target finished and every `--cmd`
   exited 0; read a SLURM job's state in the suffix, so `FAILED 2:0` is a failed job), `watch failed`, `timeout`.

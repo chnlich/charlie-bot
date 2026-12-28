@@ -20,7 +20,7 @@ pub fn attention(
   Ok(
     config_order(state, ssh_hosts, logins, now)?
       .into_iter()
-      .filter(|row| matches!(row.state, RowState::NeedsUser | RowState::Broken))
+      .filter(|row| row.asks_user() || row.state == RowState::Broken)
       .map(|row| AttentionRow {
         label: row.label().to_string(),
         id: row.id,

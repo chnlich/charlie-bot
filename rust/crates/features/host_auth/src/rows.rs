@@ -29,7 +29,7 @@ use crate::probe::ProbeStatus;
 use crate::readback_rule;
 use crate::readback_task;
 use crate::route_paths::{LOGIN_INPUT_PATH, LOGIN_START_PATH, ROW_CHECK_PATH, ROW_PATH};
-use crate::row::{Row, host_command, next_step};
+use crate::row::{Row, asks_user, host_command, next_step};
 use crate::ssh_config::SshHosts;
 use crate::stale_ok::mark_stale;
 use crate::timestamps::{self, LocalFormat, isoformat};
@@ -83,6 +83,21 @@ fn host_of<'s>(
 /// The alias that lists the state entry of the host which `alias` names. With no readable ssh config, `alias` itself.
 fn entry_alias<'a>(ssh_hosts: Option<&'a SshHosts>, alias: &'a str) -> &'a str {
   ssh_hosts.and_then(|hosts| hosts.listed_as(alias)).unwrap_or(alias)
+}
+
+/// Whether the login that renews the host listed as `listed` is on demand.
+pub(crate) fn renewed_on_demand(
+  logins: &[BrowserLoginConfig],
+  ssh_hosts: Option<&SshHosts>,
+  listed: &str,
+) -> bool {
+  logins.iter().any(|login| {
+    login.on_demand
+      && login
+        .host
+        .as_deref()
+        .is_some_and(|alias| alias == listed || entry_alias(ssh_hosts, alias) == listed)
+  })
 }
 
 /// The row of a configured login. A host-bound login's availability is its host's probe, unless its own check stands
@@ -258,7 +273,7 @@ pub(crate) fn config_order<'a>(
 /// How long before its end a login is marked for renewal.
 const RENEW_BEFORE: Duration = Duration::days(3);
 
-/// Whether the row's login needs renewing soon: the row is otherwise available, its login has not ended, and less than
+/// Whether the row's login needs renewing soon: the login is not on demand, the row is otherwise available, its login has not ended, and less than
 /// [`RENEW_BEFORE`] is left. A login whose whole configured lifetime is no longer than that uses a quarter of its
 /// lifetime instead, so that it is not marked for its whole life.
 fn renew_soon(row: &Row, now: OffsetDateTime) -> bool {
@@ -275,16 +290,18 @@ fn renew_soon(row: &Row, now: OffsetDateTime) -> bool {
     _ => RENEW_BEFORE,
   };
   let left = expires - now;
-  row.state == RowState::Ok && left.is_positive() && left < limit
+  !row.on_demand() && row.state == RowState::Ok && left.is_positive() && left < limit
 }
 
-/// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `expiry_soon`,
-/// `expires_unix` and `position`. The groups are: needs the user, broken or unreachable, renew soon (which sorts by its
-/// expiry), not checked, available with an expiry (which sorts by it), available without one. The expiry counts in whole
+/// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `on_demand`,
+/// `expiry_soon`, `expires_unix` and `position`. The groups are: needs the user, broken or unreachable, renew soon (which sorts by its
+/// expiry), not checked, available with an expiry (which sorts by it), available without one, on demand (every such row that is not broken).
+/// The expiry counts in whole
 /// seconds, the precision the page sorts at. The sort is stable, so config order breaks the rest of each tie.
 fn table_order(row: &Row, now: OffsetDateTime) -> (u8, Option<i64>) {
   let expires = row.expires_at.map(OffsetDateTime::unix_timestamp);
   match row.state {
+    _ if row.on_demand() && row.state != RowState::Broken => (6, None),
     RowState::NeedsUser => (0, None),
     RowState::Broken | RowState::Unreachable => (1, None),
     RowState::Ok if renew_soon(row, now) => (2, expires),
@@ -307,16 +324,14 @@ pub fn row(
 
 /// The ids of the rows that need the user and the rows that are broken. The two lists share no row.
 pub fn summary(rows: &[Value]) -> Value {
-  let ids = |wanted: &str| {
-    rows
-      .iter()
-      .filter(|row| row["state"] == json!(wanted))
-      .map(|row| row["id"].clone())
-      .collect::<Vec<Value>>()
+  let ids = |wanted: fn(&Value) -> bool| {
+    rows.iter().filter(|row| wanted(row)).map(|row| row["id"].clone()).collect::<Vec<Value>>()
   };
   json!({
-    (RowState::NeedsUser.id()): ids(RowState::NeedsUser.id()),
-    (RowState::Broken.id()): ids(RowState::Broken.id()),
+    (RowState::NeedsUser.id()): ids(|row| {
+      asks_user(row["state"].as_str().unwrap_or_default(), row["on_demand"] == json!(true))
+    }),
+    (RowState::Broken.id()): ids(|row| row["state"] == json!(RowState::Broken.id())),
   })
 }
 
@@ -508,10 +523,12 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
   let approved = approved_text(row, now)?;
   let expires = expires_text(row, now)?;
   let expiry_soon = renew_soon(row, now);
-  let state_label = match (row.stale, expiry_soon) {
-    (true, _) => "Unknown",
-    (false, true) => "Renew soon",
-    (false, false) => row.state.label(),
+  let state_label = match (row.stale, expiry_soon, row.on_demand(), row.state) {
+    (true, ..) => "Unknown",
+    (false, true, ..) => "Renew soon",
+    (false, false, true, RowState::Ok) => "Available · on demand",
+    (false, false, true, RowState::NeedsUser) => "Ended · on demand",
+    (false, false, ..) => row.state.label(),
   };
   let checking = checking::is_checking(&row.id);
   let debug_message = debug_message::message(row)?;
@@ -573,6 +590,7 @@ fn row_json(row: &Row, position: usize, now: OffsetDateTime) -> anyhow::Result<V
     "expires_text": expires,
     "expires_unix": row.expires_at.map(|expires| expires.unix_timestamp()),
     "expiry_soon": expiry_soon,
+    "on_demand": row.on_demand(),
     "position": position,
     "next": next_step(row),
     "copy_command": host_command(row),

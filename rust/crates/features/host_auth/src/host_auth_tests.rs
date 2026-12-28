@@ -73,6 +73,7 @@ fn an_approving_probe_records_the_bound_logins_approval_in_the_same_state() {
     user_code_pattern: None,
     input_prompt: None,
     lifetime_sec: None,
+    on_demand: false,
     claude_config_dir: None,
   }];
   let mut state = empty_state();
@@ -121,6 +122,7 @@ fn an_ok_probe_of_the_bound_host_clears_the_broken_status_and_a_row_check_does_n
     user_code_pattern: None,
     input_prompt: None,
     lifetime_sec: None,
+    on_demand: false,
     claude_config_dir: None,
   }];
   let mut state = empty_state();

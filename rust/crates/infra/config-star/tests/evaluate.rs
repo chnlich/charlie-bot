@@ -79,3 +79,16 @@ fn a_rule_that_the_checker_does_not_apply_is_refused() {
     "{error}"
   );
 }
+
+#[test]
+fn a_browser_login_takes_a_boolean_on_demand_and_nothing_else() {
+  let text = |value: &str| {
+    format!(
+      "{{\"host_auth\": {{\"browser_logins\": [{{\"name\": \"a\", \"label\": \"A\", \"login_command\": [\"a\"], \
+       \"approval_url_pattern\": \"a\", \"readback_command\": [\"a\"], \"on_demand\": {value}}}]}}}}"
+    )
+  };
+  evaluate("config.star", text("True")).unwrap();
+  let error = refusal(&text("\"yes\""));
+  assert!(error.contains("host_auth.browser_logins[0].on_demand"), "{error}");
+}

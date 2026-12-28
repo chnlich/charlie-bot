@@ -539,7 +539,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The width check diffs against the base commit, so this job checks out the full history.
+      # The diff guards compare with the base commit, so this job checks out the full history.
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -564,16 +564,12 @@ jobs:
         working-directory: rust
         run: cargo fmt --check
 
-      # Fails when the Rust width rule breaks: the root sets 100 columns, each legacy override repeats the root with
-      # 120, and a pull request adds no override to a base that already sets 100. The base is empty outside a pull
-      # request, and the check then runs on the tree alone.
+      # Fails when the Rust width rule breaks: the root sets 100 columns, and no other rustfmt configuration file exists.
       - name: Rust width self-test
         run: dev/check-static.sh check-rust-width-self-test
 
       - name: Rust width
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: dev/check-static.sh check-rust-width "$BASE_SHA"
+        run: dev/check-static.sh check-rust-width
 
       # The prompt-dash self-test proves on a synthetic repository that the guard fails an em-dash in added prose
       # and passes each exemption. It needs git and node alone, so it runs before the installs.

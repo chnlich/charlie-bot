@@ -2,7 +2,6 @@
 
 ## Coding Standards
 - Google Code Style, 2-space indentation. Rust width is 100 columns (`rust/rustfmt.toml`); other code keeps 120.
-  A crate with a legacy `rustfmt.toml` is migrated by deleting it and formatting that crate.
 - `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` (from `rust/`) gate the Rust code.
 - `scripts/` holds what a CharlieBot operator runs on their own host; repo maintenance tools and the improve and development cron prompts
   live in `dev/`.

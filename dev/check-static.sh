@@ -96,7 +96,7 @@ run_step() {  # <step> [<base-ref>]
     check-key-file-growth-self-test) dev/check-key-file-growth.sh --self-test ;;
     check-key-file-growth) dev/check-key-file-growth.sh "$base" ;;
     check-rust-width-self-test) dev/check-rust-width.sh --self-test ;;
-    check-rust-width) dev/check-rust-width.sh "$base" ;;
+    check-rust-width) dev/check-rust-width.sh ;;
     check-prompt-dashes-self-test) node dev/check-prompt-dashes.mjs --self-test ;;
     check-prompt-dashes) node dev/check-prompt-dashes.mjs "$base" ;;
     check-cold-read-growth-self-test) node dev/check-cold-read-growth.mjs --self-test ;;

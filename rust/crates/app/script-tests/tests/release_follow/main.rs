@@ -269,16 +269,31 @@ fn a_refused_release_or_switch_exits_3() {
 #[test]
 fn a_failed_condition_on_the_new_version_exits_4() {
   let remote_error = "[info] diag phase=render_error forwarded_for=10.0.0.9\n";
-  for control in [
-    ("switch_rc", "4"),
-    ("away", "40"),
-    ("list_ms", "21000"),
-    ("list_failed", ""),
-    ("server_lines", remote_error),
-  ] {
+  for control in
+    [("switch_rc", "4"), ("away", "40"), ("list_ms", "21000"), ("server_lines", remote_error)]
+  {
     let (code, last, _) = stops(&[control], &[]);
     assert_eq!(code, 4, "{control:?}: {last}");
   }
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_first_list_line_of_304_passes_and_of_500_stops() {
+  let mut world = World::new();
+  world.land_green("fix(x): one", "rust/a.rs");
+  world.set("first_list_status", "304");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+
+  let (code, last, _) = stops(&[("first_list_status", "500")], &[]);
+  assert_eq!(code, 4, "{last}");
+  assert!(last.contains("status 500"), "{last}");
+
+  let (code, last, _) = stops(&[("first_list_status", "")], &[]);
+  assert_eq!(code, 4, "{last}");
 }
 
 /// A `slow_request` line as the server writes it for `path`.

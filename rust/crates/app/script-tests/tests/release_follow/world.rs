@@ -77,8 +77,8 @@ request() {
 }
 {
   request "method=GET path=/api/internal/version status=200 duration_ms=1 forwarded_for=-"
-  if [ -e "$STATE/list_failed" ]; then
-    request "method=GET path=/api/sessions/ status=500 duration_ms=5 x"
+  if [ -e "$STATE/first_list_status" ]; then
+    request "method=GET path=/api/sessions/ status=$(cat "$STATE/first_list_status") duration_ms=5 x"
   fi
   request "method=GET path=/api/sessions/ status=200 duration_ms=$(cat "$STATE/list_ms" 2> /dev/null || echo 5) x"
   cat "$STATE/server_lines" 2> /dev/null

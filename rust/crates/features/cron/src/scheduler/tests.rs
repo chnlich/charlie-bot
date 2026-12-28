@@ -1454,7 +1454,10 @@ async fn assert_repo_fire_prepares_a_worktree() {
   let launch_calls = [
     "-c protocol.version=0 ls-remote --symref origin".to_string(),
     "rev-parse --verify --quiet refs/remotes/origin/main".to_string(),
-    format!("worktree add --no-track -b {branch_name} {} origin/main", requested_worktree.display()),
+    format!(
+      "worktree add --no-track -b {branch_name} {} origin/main",
+      requested_worktree.display()
+    ),
   ];
   // Delivery archives the worktree's files, then removes it after the terminal fact, so the snapshot may stop at any
   // call of that cleanup. The archive's reads are left out of the comparison; every other call is a write.

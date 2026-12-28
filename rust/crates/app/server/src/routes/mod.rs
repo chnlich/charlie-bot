@@ -126,6 +126,7 @@ fn redirect_url(request: &Request, path: &str) -> String {
 mod tests {
   use super::*;
   use crate::routes::asset_version::ASSET_VERSION_HEADER;
+  use axum::body::Body;
   use charliebot_services::templating::Templating;
 
   /// A static answer names the version the server's templating computes, the one a page's own version matches.
@@ -133,7 +134,7 @@ mod tests {
   fn a_static_answer_names_the_static_asset_version() {
     let repo_root = tempfile::tempdir().expect("temporary repo root");
     let templating = Templating::new(repo_root.path(), repo_root.path(), &[], None);
-    let mut response = Response::new(axum::body::Body::empty());
+    let mut response = Response::new(Body::empty());
     stamp_asset_version(&mut response, &templating);
     let expected = templating.static_asset_version().expect("the version reads the empty tree");
     assert_eq!(response.headers()[ASSET_VERSION_HEADER], expected.as_str());

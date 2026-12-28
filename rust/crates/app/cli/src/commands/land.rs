@@ -54,7 +54,9 @@ const ABOUT: &str = "Deliver an implement task onto its base branch. The review 
      a gated head and landed-no-ci for a landing whose head does not meet the gate's conditions. \
      Elsewhere, \
      open no PR and push no task branch: the base moves and the \
-     landing records landed-no-ci. Either way, leave no PR of the task branch open. A branch of several work commits \
+     landing records landed-no-ci. Where a GitHub rule refuses that write to the base, a gated \
+  landing squash-merges its pull request at the queued head instead, and a refused merge records pr-merge-required \
+  with GitHub's answer in error. Either way, leave no PR of the task branch open. A branch of several work commits \
      needs --title and --body or --body-file when the landing writes PR text or a squash commit. A linear branch of \
      several commits lands as one squash commit with \
      those values and the squashed subjects. A branch containing a merge keeps its history while the base has not \

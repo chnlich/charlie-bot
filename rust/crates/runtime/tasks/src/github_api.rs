@@ -51,6 +51,41 @@ pub enum RestOutcome {
   RateLimited { reset: i64 },
 }
 
+/// What one REST write came back as.
+#[derive(Debug)]
+pub enum WriteOutcome {
+  /// GitHub's answer, whatever its status; the body is null when it is not JSON.
+  Answer { status: u16, body: Value },
+  /// GitHub refused the write with a rate limit that lifts at `reset`, an epoch second.
+  RateLimited { reset: i64 },
+}
+
+/// One PUT of `endpoint` with the string `fields`, through `run`.
+pub async fn rest_put<Run, Fut>(
+  run: &Run,
+  endpoint: &str,
+  fields: &[(&str, &str)],
+) -> anyhow::Result<WriteOutcome>
+where
+  Run: Fn(Vec<String>) -> Fut,
+  Fut: Future<Output = anyhow::Result<GhOutput>>,
+{
+  let mut args = ["api", "-i", "-X", "PUT", endpoint].map(str::to_string).to_vec();
+  for (name, value) in fields {
+    args.extend(["-f".to_string(), format!("{name}={value}")]);
+  }
+  let output = run(args).await?;
+  let (head, body) = split_response(&output.stdout).with_context(|| {
+    format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim())
+  })?;
+  let status =
+    status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  if let Some(reset) = rate_limit_reset(endpoint, head, status)? {
+    return Ok(WriteOutcome::RateLimited { reset });
+  }
+  Ok(WriteOutcome::Answer { status, body: serde_json::from_slice(body).unwrap_or(Value::Null) })
+}
+
 /// Runs `gh` with `args` in `workdir`. A process that outlives `GH_TIMEOUT` is killed and reported as an error.
 pub async fn run_gh(workdir: &Path, args: &[String]) -> anyhow::Result<GhOutput> {
   run_program(Path::new(GH_PROGRAM), workdir, args).await

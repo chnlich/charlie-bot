@@ -1695,6 +1695,16 @@ impl LandRemote for OneHeadCheck {
     unreachable!("the wait reads only the check runs")
   }
 
+  async fn merge_pr(
+    &self,
+    _ctx: &TaskLanding,
+    _pr_url: &str,
+    _sha: &str,
+    _text: &crate::land::shared::CommitText,
+  ) -> anyhow::Result<crate::land::shared::PrMerge> {
+    anyhow::bail!("this remote merges no pull request")
+  }
+
   async fn ready_pr(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<()> {
     unreachable!("the wait reads only the check runs")
   }

@@ -363,6 +363,7 @@ for (const [how, scrollToTop] of Object.entries(SCROLLS_TO_TOP)) {
       await scrollToTop(page);
       await until(() => page.evaluate('document.body.scrollTop === 0'), 'the top of the page');
       const before = await page.evaluate(stripHeight);
+      await until(() => held.length > 0, 'the held lookup request');
       held[0](200);
       await until(async () => (await page.evaluate(stripHeight)) < before, 'the strip without its question line');
       assert.equal(await page.evaluate('document.body.scrollTop'), 0);
@@ -531,6 +532,7 @@ test('the tray says that the earlier answers are being looked up until they arri
     const waiting = await page.evaluate(TRAY_LINE);
     await saveProofScreenshot(page);
     assert.deepEqual(waiting, LOOKUP_LINE);
+    await until(() => held.length > 0, 'the held lookup request');
     held[0](200);
     await until(async () => (await page.evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
     assert.notDeepEqual(await page.evaluate(TRAY_LINE), LOOKUP_LINE);
@@ -541,6 +543,7 @@ test('a failed lookup of the earlier answers replaces its line with the error', 
   const held = [];
   await withPlanPage(async (page) => {
     await until(async () => (await page.evaluate(TRAY_LINE))?.[0] === LOOKUP_LINE[0], 'the lookup line');
+    await until(() => held.length > 0, 'the held lookup request');
     held[0](500);
     await until(async () => (await page.evaluate(TRAY_LINE))[1], 'the error line');
     assert.match((await page.evaluate(TRAY_LINE))[0], /500/);

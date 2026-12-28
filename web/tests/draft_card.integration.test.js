@@ -208,6 +208,7 @@ for (const route of ['/page', '/chat']) {
       await until(async () => (await inCard(page, "root.querySelector('.chip')?.textContent")) === 'Sending...', 'sending');
       // A second press on the disabled button sends nothing.
       await press(page, '.s');
+      await until(() => served.hold.length > 0, 'the held send request');
       served.hold.shift()();
       await lineIs(page, /^Sent .*Open in Slack$/);
       assert.equal(sends(served).length, 1);

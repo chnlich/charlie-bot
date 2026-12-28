@@ -1,6 +1,7 @@
 //! What the evaluation reaches and the rules that `config.proto` states.
 
 use charliebot_config_star::{CONFIG_MESSAGE, Schema, evaluate};
+use protox::Compiler;
 use protox::file::{
   ChainFileResolver, File, FileResolver, GoogleFileResolver, IncludeFileResolver,
 };
@@ -46,7 +47,7 @@ fn schema_with(from: &str, to: &str) -> Result<Schema, String> {
   resolver.add(Edited(PROTO.replace(from, to)));
   resolver.add(IncludeFileResolver::new(concat!(env!("CARGO_MANIFEST_DIR"), "/proto").into()));
   resolver.add(GoogleFileResolver::new());
-  let mut compiler = protox::Compiler::with_file_resolver(resolver);
+  let mut compiler = Compiler::with_file_resolver(resolver);
   compiler.include_imports(true);
   compiler.open_file("config.proto").map_err(|error| error.to_string())?;
   Schema::decode(&compiler.encode_file_descriptor_set())

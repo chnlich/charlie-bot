@@ -35,9 +35,11 @@ pub fn served_root(release_dir: &Path, checkout: &Path, dir: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
 
-  fn directory_with(tops: &[&str]) -> tempfile::TempDir {
+  fn directory_with(tops: &[&str]) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     for top in tops {
       std::fs::create_dir_all(dir.path().join(top)).unwrap();

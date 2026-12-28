@@ -24,7 +24,7 @@ use crate::event_types::ChatEvent;
 use crate::input_receipts::master_done_input_event_ids;
 use crate::metadata::UtcDateTime;
 use crate::run_records::{RunKind, RunRecord};
-use crate::{CompactValue, Store, StoreError, StoreResult};
+use crate::{CompactValue, SharedChatEvent, Store, StoreError, StoreResult};
 
 /// One input a turn received, with the moment it was received.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,21 +184,39 @@ pub fn running_receipts<E: Borrow<ChatEvent>>(
   }
 }
 
-/// [`running_receipts`] for the inputs that `events` holds, for a reader that holds only a part of the log. An input's
-/// `input_delivered` row follows the input, so a part that runs to the log's end times each of them as the whole log
-/// does.
-pub fn running_receipts_of_held<E: Borrow<ChatEvent>>(
+/// The running manager turn's receipts for a reader that holds only the log's end, `held`, with the inputs of the turn
+/// that stand before it: a message written while the previous turn ran waits before that turn's `master_done`. Those
+/// come back in history order, each looked up by id; an input the history lacks has no receipt here.
+/// An input's `input_delivered` row under this run follows the run's start, so a `held` part that runs from the
+/// previous `master_done` to the log's end times each input as the whole log does.
+pub fn running_turn_receipts(
   store: &Store,
   session_id: &str,
-  events: &[E],
-) -> StoreResult<Vec<Receipt>> {
-  let Some(mut run) = running_manager_run(store, session_id)? else { return Ok(Vec::new()) };
-  let held: HashSet<&str> = events
+  held: &[SharedChatEvent],
+) -> StoreResult<(Vec<ChatEvent>, Vec<Receipt>)> {
+  let Some(mut run) = running_manager_run(store, session_id)? else {
+    return Ok(Default::default());
+  };
+  let mut known: HashSet<String> = held
     .iter()
-    .filter_map(|event| event.borrow().get("id").and_then(CompactValue::as_str))
+    .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
     .collect();
-  run.input_event_ids.retain(|id| held.contains(id.as_str()));
-  receipts(&run, events)
+  let missing: Vec<_> =
+    run.input_event_ids.iter().filter(|id| !known.contains(*id)).cloned().collect();
+  let mut earlier = Vec::new();
+  // The history index orders the ids but may keep only an event's id and type.
+  for indexed in store.chat_events_by_ids_in_history_order_sync(session_id, &missing)? {
+    if let Some(id) = indexed.get("id").and_then(CompactValue::as_str)
+      && let Some(event) = store.stored_event_sync(session_id, id)?
+    {
+      known.insert(id.to_string());
+      earlier.push(event);
+    }
+  }
+  run.input_event_ids.retain(|id| known.contains(id));
+  let events: Vec<&ChatEvent> = earlier.iter().chain(held.iter().map(Borrow::borrow)).collect();
+  let receipts = receipts(&run, &events)?;
+  Ok((earlier, receipts))
 }
 
 /// The newest manager turn whose run record has no end time.

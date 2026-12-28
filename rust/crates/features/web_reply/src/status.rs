@@ -298,7 +298,7 @@ async fn read_item_kinds(
 }
 
 /// The item digests that a `settle` record in `turn` wrote after `since`: the turn's last input, or, for a turn with
-/// no input event, anywhere in the turn since the previous `master_done`.
+/// no input event, anywhere in the turn.
 fn settle_digests(turn: &[Value], since: Option<UtcDateTime>) -> HashSet<String> {
   let mut digests = HashSet::new();
   for event in turn {

@@ -13,7 +13,7 @@ use crate::thread_base::ThreadAdapter;
 
 /// Clear the ack of every summon the ending turn received (`after_turn_end`). A turn's end settles its summons: a reply,
 /// a no-reply notice, a failed turn, and a reply posted outside the reply command all end here. The turn's inputs are the
-/// events after the last `master_done`, so the caller runs this before that event is written. A block without the
+/// running run's, so the caller runs this before the turn ends. A block without the
 /// platform's mention key names no summon, and has no ack to clear.
 pub fn clear_turn_acks(
   adapter: &Arc<dyn ThreadAdapter>,

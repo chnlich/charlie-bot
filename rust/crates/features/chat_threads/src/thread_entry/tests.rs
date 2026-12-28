@@ -30,6 +30,7 @@ use charliebot_tasks::archive_scanner;
 use charliebot_tasks::completion::{ArchiveAuthority, CompletionEvidence};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::session_archive;
+use charliebot_tasks::session_turn;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -1631,6 +1632,37 @@ fn a_summon_round_without_a_reply_blocks_once_then_passes_with_the_notice() {
     check_thread_reply(&FAKECHAT, &input).unwrap(),
     CheckResult::Notice(NO_REPLY_NOTICE.to_string())
   );
+}
+
+/// A summons written while the previous turn ran, which replied in the thread after it and ended: the turn that takes it
+/// owes the thread its own reply.
+#[tokio::test]
+async fn a_summon_that_waited_for_the_turn_needs_its_own_thread_reply() {
+  let home = Home::new();
+  home.thread_session("s1", thread_100()).await;
+  let at = |second: u32| format!("2026-01-01T00:00:{second:02}Z");
+  let summon = json!({"id": "waited", "type": event_types::AGENT_MESSAGE, "content": "waiting question", "timestamp": at(1),
+    "fakechat": {"channel_id": "c1", "thread_ts": "t1", "mention_id": "m1"}});
+  let reply = |id: &str, second: u32| json!({"id": id, "type": FAKECHAT.reply_event_type, "timestamp": at(second)});
+  let done = json!({"id": "done-1", "type": event_types::MASTER_DONE, "timestamp": at(3)});
+  for event in [summon, reply("earlier-reply", 2), done] {
+    home.append("s1", event).await;
+  }
+  let run = json!({"id": "run-2", "session_id": "s1", "kind": "manager_turn", "input_event_ids": ["waited"],
+    "started_at": at(4)});
+  let path = home.features.store.run_metadata_path("s1", "run-2");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(path, run.to_string()).unwrap();
+  let check = || {
+    let turn = session_turn::current_turn(&home.features, "s1").unwrap();
+    check_thread_reply(&FAKECHAT, &fakechat_turn(turn, 0)).unwrap()
+  };
+
+  assert!(matches!(check(), CheckResult::Block(reason) if reason.contains("waiting question")));
+  home.append("s1", blocked_record(THREAD_REPLY_ENTRY)).await;
+  assert_eq!(check(), CheckResult::Notice(NO_REPLY_NOTICE.to_string()));
+  home.append("s1", reply("own-reply", 5)).await;
+  assert_eq!(check(), CheckResult::Pass);
 }
 
 #[test]

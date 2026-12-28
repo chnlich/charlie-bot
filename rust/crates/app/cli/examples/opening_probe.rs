@@ -372,7 +372,8 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
   })
 }
 
-/// The turn record of a session's live log: the events after its last `master_done`, through `turn_text`.
+/// The events after the last `master_done` of a session's live log, through `turn_text`. It reads no run record, so it
+/// holds no input that waited before that event.
 fn turn(session_dir: &str) -> anyhow::Result<()> {
   let log =
     std::fs::read_to_string(charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;

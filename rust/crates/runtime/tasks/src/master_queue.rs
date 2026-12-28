@@ -642,8 +642,8 @@ impl MasterQueue {
         }
       }
     };
-    // The turn is over, failed or not. Each contribution settles it while the turn's inputs are still
-    // the events after the last master_done (`after_turn_end`).
+    // The turn is over, failed or not. Each contribution settles it while the run is still running, so
+    // its inputs are still the turn's (`after_turn_end`).
     let turn_metadata = item.session_metadata();
     for contribution in item
       .callbacks

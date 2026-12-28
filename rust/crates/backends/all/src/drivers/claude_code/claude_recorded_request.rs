@@ -37,7 +37,24 @@ pub fn read(cfg: &CharlieBotConfig, native_id: &str) -> anyhow::Result<Option<Re
   let (Some((account_label, newest)), None) = (holders.next(), holders.next()) else {
     return Ok(None);
   };
-  Ok(newest.model.map(|model| RecordedRequest { account_label, model, at: newest.at }))
+  Ok(newest.model.map(|model| RecordedRequest {
+    account_label: Some(account_label),
+    model,
+    at: newest.at,
+  }))
+}
+
+/// The newest request of a conversation that runs on no login, from the one config directory the CLI keeps it in.
+pub fn read_without_login(
+  config_dir: &Path,
+  native_id: &str,
+) -> anyhow::Result<Option<RecordedRequest>> {
+  let Some(path) = claude_accounts::transcript_path(config_dir, native_id)? else {
+    return Ok(None);
+  };
+  Ok(newest_in(&path)?.and_then(|newest| {
+    newest.model.map(|model| RecordedRequest { account_label: None, model, at: newest.at })
+  }))
 }
 
 /// Walks the transcript from its end to the newest main-conversation request or compaction.

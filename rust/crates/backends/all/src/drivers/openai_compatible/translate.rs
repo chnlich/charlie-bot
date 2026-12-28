@@ -348,15 +348,19 @@ fn stop_reason(finish_reason: Option<&Value>) -> Value {
   }
 }
 
-/// The Anthropic usage for an OpenAI usage object: the prompt and completion counts, and zero cache counts. The
-/// field names are the event usage fields that `charliebot_core::event_types` owns.
+/// The Anthropic usage for an OpenAI usage object. OpenAI counts the cached prompt tokens inside `prompt_tokens`;
+/// Anthropic counts them beside `input_tokens`, so they move to the cache read. The upstream reports no cache write.
+/// The field names are the event usage fields that `charliebot_core::event_types` owns.
 pub fn usage_from_openai(usage: Option<&Value>) -> ValueResult<Value> {
   let usage = usage.filter(|usage| is_truthy(usage)).cloned().unwrap_or_else(|| json!({}));
+  let prompt = get(&usage, "prompt_tokens")?.cloned().unwrap_or_else(|| json!(0));
+  let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
+  let input = prompt.as_u64().map_or(prompt, |prompt| json!(prompt.saturating_sub(cached)));
   Ok(json!({
-    (event_types::USAGE_INPUT_TOKENS): get(&usage, "prompt_tokens")?.cloned().unwrap_or_else(|| json!(0)),
+    (event_types::USAGE_INPUT_TOKENS): input,
     (event_types::USAGE_OUTPUT_TOKENS): get(&usage, "completion_tokens")?.cloned().unwrap_or_else(|| json!(0)),
     (event_types::USAGE_CACHE_CREATION_INPUT_TOKENS): 0,
-    (event_types::USAGE_CACHE_READ_INPUT_TOKENS): 0,
+    (event_types::USAGE_CACHE_READ_INPUT_TOKENS): cached,
   }))
 }
 

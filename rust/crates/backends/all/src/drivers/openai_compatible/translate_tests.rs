@@ -188,6 +188,14 @@ fn the_stream_translator_emits_text_and_tool_events_with_the_stop_reason() {
 }
 
 #[test]
+fn cached_prompt_tokens_count_as_cache_read_not_input() {
+  let usage = json!({"prompt_tokens": 100, "completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 90}});
+  let got = usage_from_openai(Some(&usage)).unwrap();
+  assert_eq!(got["input_tokens"], 10);
+  assert_eq!(got["cache_read_input_tokens"], 90);
+}
+
+#[test]
 fn test_stream_tool_call_without_index_is_rejected() {
   let mut stream = OpenAiChatStream::new("openai-model", StreamRules::OpenAi);
   let result = stream.events_for_chunk(&json!({

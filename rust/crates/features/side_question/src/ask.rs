@@ -191,6 +191,7 @@ async fn ask(
   {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
   }
+  let base_env = agent_environment::spawn_base_environment(features)?.values;
   let mut last_request_at = tasks.queue.last_request_at(&meta.id, meta)?;
   let last = match tasks.queue.conversations.last_request(&meta.id) {
     Some(last) => last,
@@ -200,18 +201,17 @@ async fn ask(
       if !conversation.running && fork.cache_expired(last_request_at) {
         return Ok(Outcome::Refused(Refusal::CacheExpired));
       }
-      let Some(recorded) = fork.recorded_request(&cfg, &option, &native_id)? else {
+      let Some(recorded) = fork.recorded_request(&cfg, &option, &native_id, &base_env)? else {
         return Ok(Outcome::Refused(Refusal::Unverified));
       };
       // The log also times a run that made no request; the recorded time is the request's own.
       last_request_at = Some(recorded.at);
-      RequestIdentity { account_label: Some(recorded.account_label), model: recorded.model }
+      RequestIdentity { account_label: recorded.account_label, model: recorded.model }
     }
   };
   if last.model != option.model || last.account_label != conversation.account_label {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
   }
-  let base_env = agent_environment::spawn_base_environment(features)?.values;
   let command = match fork.command(SideForkRequest {
     registry: Arc::clone(&features.hooks),
     cfg: &cfg,

@@ -4,8 +4,10 @@ use std::sync::Arc;
 use base64::Engine;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair};
+use rustls::ServerConfig;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha1::{Digest, Sha1};
+use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Duration, timeout};
@@ -18,7 +20,7 @@ use super::*;
 struct TestTls {
   acceptor: TlsAcceptor,
   settings: Settings,
-  _directory: tempfile::TempDir,
+  _directory: TempDir,
 }
 
 fn test_tls() -> TestTls {
@@ -36,7 +38,7 @@ fn test_tls() -> TestTls {
   std::fs::write(&ca_file, ca.pem()).expect("write the throwaway CA bundle");
   let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
   let config =
-    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
       .with_safe_default_protocol_versions()
       .expect("configure TLS protocol versions")
       .with_no_client_auth()

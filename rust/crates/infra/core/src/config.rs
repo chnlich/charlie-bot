@@ -1967,9 +1967,11 @@ pub fn yaml_value_kind(value: &Value) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+  use tempfile::TempDir;
+
   use super::*;
 
-  fn home_with(config: &str) -> tempfile::TempDir {
+  fn home_with(config: &str) -> TempDir {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(CONFIG_FILENAME), config).unwrap();
     home
@@ -1992,7 +1994,7 @@ mod tests {
     }
   }
 
-  fn load(home: &tempfile::TempDir) -> Result<CharlieBotConfig, ConfigError> {
+  fn load(home: &TempDir) -> Result<CharlieBotConfig, ConfigError> {
     load_config(home.path(), &test_schema())
   }
 

@@ -366,6 +366,8 @@ mod tests {
   use std::thread;
   use std::time::{Duration, Instant};
 
+  use tempfile::TempDir;
+
   use super::*;
 
   #[test]
@@ -404,7 +406,7 @@ mod tests {
 
   #[test]
   fn a_process_root_lists_only_its_pid_entries() {
-    let root = tempfile::TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
     for name in ["1", "42", "self", "sys", "4x", "+7"] {
       fs::create_dir(root.path().join(name)).unwrap();
     }
@@ -416,7 +418,7 @@ mod tests {
 
   #[test]
   fn a_command_line_of_any_length_reads_whole() {
-    let process = tempfile::TempDir::new().unwrap();
+    let process = TempDir::new().unwrap();
     let page = CMDLINE_BUFFER_BYTES;
     for length in [0, 1, page - 1, page, page + 1, 2 * page, 5 * page + 7] {
       let written: Vec<u8> = (0..=u8::MAX).cycle().take(length).collect();

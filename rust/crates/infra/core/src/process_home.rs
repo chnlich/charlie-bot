@@ -225,6 +225,7 @@ fn owner_or_refusal(
 
 #[cfg(test)]
 mod tests {
+  use std::io::ErrorKind;
   use std::process::{Child, ChildStdin, Command, Stdio};
   use std::time::{Duration, Instant};
 
@@ -277,7 +278,7 @@ mod tests {
       }
       if Instant::now() >= deadline {
         return Err(io::Error::new(
-          io::ErrorKind::TimedOut,
+          ErrorKind::TimedOut,
           format!("pid {pid} never showed its exec environment"),
         ));
       }
@@ -381,7 +382,7 @@ mod tests {
       }
       if Instant::now() >= deadline {
         return Err(io::Error::new(
-          io::ErrorKind::TimedOut,
+          ErrorKind::TimedOut,
           format!("pid {pid} never became a zombie"),
         ));
       }

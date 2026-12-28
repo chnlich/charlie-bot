@@ -298,6 +298,8 @@ function drainRowRefresh() {
         return;
       }
       const rows = listingRows(payload.sessions, requestSeq);
+      // The move picker, once loaded, keeps a list of its own.
+      Sidebar.forgetMoveRows?.(payload.gone);
       if (filter === 'all' && rowsChangeMembership(rows, payload.gone, {waitingOnly: !restoreRowCheck})) {
         // A waiting row brings or takes its ancestors, and the group counts follow the membership. Only the full
         // listing carries both.

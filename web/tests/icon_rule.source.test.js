@@ -47,6 +47,10 @@ const EXCEPTIONS = [
     ['id="model-switch-arrow">→</span>', PROSE_REASON],
     ['<div><b id="model-switch-panel-old"></b> → <b id="model-switch-', PROSE_REASON],
   ]),
+  ...byFile('web/static/js/sidebar/session-move.js', [
+    ['const MOVING_LABEL = \'Moving…\';', PROSE_REASON],
+    ['dialog.status.textContent = move ? `Moving under ${move.label}…` : \'\';', PROSE_REASON],
+  ]),
   ...byFile('web/static/js/chat/model-switch.js', [
     ["'Model switched: ' + from + ' → ' + to", PROSE_REASON],
   ]),

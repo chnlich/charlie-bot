@@ -48,6 +48,15 @@ class FakeElement {
     return child;
   }
 
+  insertBefore(child, next) {
+    if (next === null) return this.appendChild(child);
+    child.parentElement = this;
+    this.children.splice(this.children.indexOf(next), 0, child);
+    return child;
+  }
+
+  setAttribute(name, value) { this[name] = value; }
+
   remove() {
     if (this.parentElement) {
       this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
@@ -78,6 +87,7 @@ function fakeDocument() {
   document.readyState = 'complete';
   document.createElement = (tag) => new FakeElement(tag);
   document.getElementById = () => null;
+  document.querySelectorAll = () => [];
   return document;
 }
 
@@ -140,6 +150,7 @@ function buildContext(answers) {
     fetch,
     JSON_HEADERS: {'Content-Type': 'application/json'},
     window: {matchMedia: createMatchMedia(false)},
+    CSS: {escape: (value) => value},
     updateRelativeTimes: () => {},
   });
   return {context, document, nav, calls};
@@ -155,11 +166,11 @@ function pickerParts(document) {
 }
 
 function choiceLabels(document) {
-  return pickerParts(document).list.children.map((button) => button.textContent);
+  return pickerParts(document).list.children.map((button) => button.children[0].textContent);
 }
 
 function choiceButton(document, label) {
-  const button = pickerParts(document).list.children.find((el) => el.textContent === label);
+  const button = pickerParts(document).list.children.find((el) => el.children[0].textContent === label);
   assert.ok(button, `the picker lists ${label}`);
   return button;
 }

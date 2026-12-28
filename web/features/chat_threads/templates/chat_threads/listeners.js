@@ -84,9 +84,9 @@ function listenerChanged(sessionId) {
   refreshDisplayedListener(sessionId).catch(reportListenerRefreshError);
 }
 
-// The transcript's listener events. A `listener` message names one move of the place from its fields: the kind, the
-// label, the scope, the count of waiting messages, and the other session. A departure names the session the place went
-// to, and that name links to it.
+// The transcript's listener events, which Everything draws and For you leaves out. A `listener` message names one move
+// of the place from its fields: the kind, the label, the scope, the count of waiting messages, and the other session. A
+// departure names the session the place went to, and that name links to it.
 function listenerEventHtml(msg) {
   const moved = msg.kind === 'moved_away' || msg.kind === 'moved_here';
   const palette = moved

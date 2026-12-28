@@ -17,6 +17,7 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;
 }
 .listener-pill .lp-more { flex-shrink: 0; font-weight: 700; }
+.listener-pill .lp-prs { flex-shrink: 0; font-weight: 700; white-space: nowrap; }
 .lp-pause { display: inline-flex; align-items: center; flex-shrink: 0; color: #64748b; }
 @media (min-width: 769px) and (max-width: 964px) {
   .listener-pill { max-width: 230px; }
@@ -31,15 +32,18 @@
   font-size: 11.5px; line-height: 1.35; white-space: nowrap; color: #86efac;
 }
 .listener-note.paused { color: #94a3b8; }
-/* A count and its dots are short, so they stay whole and the row's other text is cut. */
+/* A line with no place name (counts and dots) is short, so it stays whole and the row's other text is cut. */
 .listener-note.several { flex-shrink: 0; }
 .listener-note > svg { flex-shrink: 0; }
 .listener-note .ln-scope { flex-shrink: 0; font-weight: 700; }
 .listener-note .ln-text { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.listener-note .ln-prs { flex-shrink: 0; font-weight: 700; }
+.listener-note .ln-sep { flex-shrink: 0; font-weight: 700; }
 .listener-note .ln-dot { flex-shrink: 0; }
 .listener-note .ln-dot.slack { color: #c084fc; }
 .listener-note .ln-dot.discord { color: #818cf8; }
 .listener-note .ln-dot.feishu { color: #2dd4bf; }
+.listener-note .ln-dot.github { color: #e2e8f0; }
 .listener-note .ln-pause { color: #64748b; }
 
 /* The dialog: a fixed backdrop, and a box that holds the session title, the session's places, the link and the

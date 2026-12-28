@@ -10,7 +10,6 @@ use charliebot_core::event_types::{
 };
 use serde_json::{Value, json};
 
-use crate::listener_render::LISTENER_ROLE;
 use crate::{Store, StoreResult, run_logs};
 
 /// The reply layer's roles: the user's messages, the agent's web replies and the notices that answer them. The web
@@ -18,17 +17,10 @@ use crate::{Store, StoreResult, run_logs};
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
 /// The card rendered from a draft_registered event.
 pub const DRAFT_ROLE: &str = "draft";
-/// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card, the
-/// listener events and the model fallback notice.
-pub const FOR_YOU_ROLES: [&str; 7] = [
-  USER,
-  WEB_REPLY,
-  WEB_REPLY_NOTICE,
-  THREAD_REPLY_ROLE,
-  DRAFT_ROLE,
-  LISTENER_ROLE,
-  MODEL_FALLBACK_NOTICE,
-];
+/// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card and the model
+/// fallback notice. A listener event is not among them: Everything alone draws it.
+pub const FOR_YOU_ROLES: [&str; 6] =
+  [USER, WEB_REPLY, WEB_REPLY_NOTICE, THREAD_REPLY_ROLE, DRAFT_ROLE, MODEL_FALLBACK_NOTICE];
 /// The role of a system line: an error row, or a legacy thread reply line.
 pub const SYSTEM_ROLE: &str = "system";
 /// The text an error row starts with. The aggregator's ASSISTANT_ERROR, ERROR and RUN_ERROR arms write it.
@@ -92,7 +84,6 @@ pub fn is_for_you_row(message: &Value) -> bool {
     || is_thread_row(message)
     || is_error_row(message)
     || message["role"].as_str() == Some(DRAFT_ROLE)
-    || message["role"].as_str() == Some(LISTENER_ROLE)
     || (message["role"].as_str() == Some(MODEL_FALLBACK_NOTICE) && !is_switch_notice(message))
 }
 
@@ -236,9 +227,10 @@ mod tests {
   }
 
   #[test]
-  fn the_page_rule_shows_listener_events_in_the_for_you_roles() {
+  fn a_listener_event_is_no_for_you_row() {
     let rule = page_rule();
-    assert!(rule["roles"].as_array().unwrap().iter().any(|role| role == "listener"));
+    assert!(rule["roles"].as_array().unwrap().iter().all(|role| role != "listener"));
+    assert!(!is_for_you_row(&json!({"role": "listener", "kind": "attached"})));
   }
 
   #[test]

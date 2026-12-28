@@ -36,6 +36,7 @@ function buildContext() {
   const registrations = {notes: [], menus: [], roles: {}, headerSlots: [], taskContext: []};
   const context = {
     console,
+    queueRowRefresh: () => {},
     document: {
       getElementById: (id) => elements.get(id) || null,
       addEventListener: (type, handler) => {
@@ -432,18 +433,10 @@ test('several places draw a count with one dot per platform, a pill with the oth
   assert.equal(requests[0].url, '/api/sessions/sd/listener?platform=discord&place=G1-P1');
 });
 
-test('pull requests draw no pill and no sidebar line, and each has a dialog card with its Remove', async () => {
-  const {context, registrations, documentListeners, elements, requests} = buildContext();
-  const [note] = registrations.notes;
-  assert.equal(note({listeners: [PULL_LISTENER], status: 'active'}, 'all'), '');
-  renderSession(documentListeners, {id: 'sd', listeners: [PULL_LISTENER], status: 'active'});
-  assert.equal(headerHtml(registrations), '');
-
+test('each pull request has a dialog card with its Remove beside the chat places', async () => {
+  const {context, documentListeners, elements, requests} = buildContext();
   renderSession(documentListeners,
       {id: 'sd', listeners: [PULL_LISTENER, SLACK_THREAD_LISTENER], status: 'active'});
-  assert.match(headerHtml(registrations), /class="pbadge slack"/);
-  assert.doesNotMatch(headerHtml(registrations), /lp-more|widgets/);
-
   context.openDisplayedListenerDialog();
   const cards = elements.get('listener-current').innerHTML;
   assert.match(cards, /GitHub acme\/widgets#7/);

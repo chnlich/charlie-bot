@@ -818,7 +818,7 @@ test('a 595 px sidebar with a mouse shows the full clock and pool name on every 
   }
 });
 
-// The listener note as chat_threads draws it on a row's second line, for one place and for several.
+// The listener note as chat_threads draws it on a row's second line, for each mix of chat places and pull requests.
 function listenerNotes() {
   const context = {
     cbIcon: (key, size, cls = '') => `<svg class="cb-icon ${cls}" width="${size}" height="${size}"></svg>`,
@@ -831,7 +831,9 @@ function listenerNotes() {
   vm.createContext(context);
   vm.runInContext(readPackageStatic('features', 'chat_threads', 'listener-ui.js'), context);
   const place = {platform: 'slack', scope: 'thread', label: 'Slack thread #release-checklist thread 1.2'};
-  return [[place], [place, place, place]]
+  const pull = {platform: 'github', scope: 'pull_request', label: 'GitHub example/tools#101'};
+  const pulls = Array.from({length: 58}, () => pull);
+  return [[place], [place, place, place], pulls, [place, ...pulls]]
     .map((listeners) => context.sidebarListenerNote({listeners}, 'all'));
 }
 
@@ -839,7 +841,7 @@ function listenerNotes() {
 // place name inside both the note and the line, so no glyph is cut.
 const NOTE_MEASURE = (notes) => `(async () => {
   const lines = [...document.querySelectorAll('#session-list .session-line')];
-  lines.forEach((line, i) => line.insertAdjacentHTML('beforeend', ${JSON.stringify(notes)}[i % 2]));
+  lines.forEach((line, i) => line.insertAdjacentHTML('beforeend', ${JSON.stringify(notes)}[i % ${notes.length}]));
   const column = document.getElementById('session-list').parentElement;
   const cut = [];
   let shown = 0;
@@ -867,3 +869,35 @@ test('a listener note on a row line shows whole parts or not at all at every sid
     assert.ok(m.shown > 0, 'the notes show at some widths');
     assert.deepEqual(m.cut.slice(0, 8), []);
   });
+
+// Gives every line a label and a counted note, then reads what of the note shows at the default sidebar width.
+const COUNT_MEASURE = (label, note) => `(async () => {
+  const lines = [...document.querySelectorAll('#session-list .session-line')];
+  for (const line of lines) {
+    line.querySelector('.session-backend')?.remove();
+    line.insertAdjacentHTML('beforeend', ${JSON.stringify(label)} + ${JSON.stringify(note)});
+  }
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done))));
+  return lines.filter((line) => line.clientWidth).map((line) => {
+    const note = line.querySelector('.listener-note').getBoundingClientRect();
+    const count = line.querySelector('.ln-prs').getBoundingClientRect();
+    return {count: count.width > 0 && count.right <= Math.min(note.right, line.getBoundingClientRect().right) + 0.5,
+      chat: line.querySelector('.ln-scope').getClientRects().length > 0};
+  });
+})()`;
+
+// A long pool name is cut ahead of the whole line; a model name, which is never cut, costs the chat place.
+for (const [name, label, chat] of [
+  ['a long pool name', '<span class="session-backend session-backend-label"><span class="session-backend-pool">'
+    + 'A synthetic pool name much longer than the sidebar is wide</span></span>', true],
+  ['a model name that leaves no room for the chat place',
+    '<span class="session-backend" style="width: 130px; overflow: hidden">model</span>', false],
+]) {
+  test(`beside ${name} a line keeps the pull request count whole`, {timeout: 120000}, async () => {
+    const css = readPackageStatic('features', 'chat_threads', 'listener-ui.css');
+    const html = `<style>${css}</style>` + paintedList(sidebarRows(), 'all');
+    const lines = await measureList(html, 320, COUNT_MEASURE(label, listenerNotes()[3]), 700);
+    assert.ok(lines.length > 0);
+    for (const line of lines) assert.deepEqual(line, {count: true, chat});
+  });
+}

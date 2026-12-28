@@ -11,7 +11,7 @@ use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::Store;
 
 use crate::turn_contribution::TasteTurn;
-use crate::{check_dispatch, citation_check, delivery_gate, gloss_check};
+use crate::{check_dispatch, citation_check, delivery_gate, gloss_check, page_rounds};
 
 /// The taste package's registration: its turn contribution, then its hooks.
 pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
@@ -63,6 +63,16 @@ impl TasteHooks for TasteGate {
     page: &Path,
   ) -> anyhow::Result<Option<String>> {
     delivery_gate::check_page(source, store, home, session_id, page)
+  }
+
+  fn check_unread_page(
+    &self,
+    store: Option<&Store>,
+    home: &Path,
+    session_id: Option<&str>,
+    page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    page_rounds::check_unread_page(store, home, session_id, page)
   }
 
   fn check_delivery_text(

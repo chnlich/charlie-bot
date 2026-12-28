@@ -56,6 +56,16 @@ impl TasteHooks for PassingTasteHooks {
     Ok(None)
   }
 
+  fn check_unread_page(
+    &self,
+    _store: Option<&charliebot_store::Store>,
+    _home: &Path,
+    _session_id: Option<&str>,
+    _page: &Path,
+  ) -> anyhow::Result<Option<String>> {
+    unreachable!("this stub serves no thread reply")
+  }
+
   fn check_delivery_text(
     &self,
     _source: &dyn PageForksSource,

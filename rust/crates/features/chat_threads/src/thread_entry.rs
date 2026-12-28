@@ -24,7 +24,8 @@
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
 //!   `archived_for_follow`.
-//! - Link checks (`thread_entry/file_links.rs`): `assert_no_file_server_links`, `application_route_links`.
+//! - Link checks (`thread_entry/file_links.rs`): `assert_no_file_server_links`, `assert_linked_pages_read`,
+//!   `application_route_links`.
 //!   The readback's reply receipt and `operator_only_note` live in `reply_event` (`crate::reply_event`).
 //!
 //! Runtime handles come from `FeatureContext`: the store (sessions, chat events, slots, task creation), the
@@ -649,6 +650,7 @@ async fn send_reply(
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
+    file_links::assert_linked_pages_read(features, session_id, text, &scan_context)?;
     early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
     let start = ReplyStart {
       session_id,
@@ -668,6 +670,7 @@ async fn send_reply(
   }
   let address = adapter.address_of(&reply_target.origin);
   assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
+  file_links::assert_linked_pages_read(features, session_id, text, &scan_context)?;
   steps.mark("links");
 
   let chat_events = load_chat_events(features, session_id).await?;

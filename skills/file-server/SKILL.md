@@ -147,8 +147,10 @@ Where the data does not exist, one line on the page says so. An addition that th
 
 Every page (`plan`, `understanding`, `sitrep`, `debug`, `explain`, `waiting`) reaches the user after its genre's
 assertions pass and one cold read of the final bytes has answered. `charliebot artifact check` runs both; page
-sharing, plan registration and `web status set` enforce the assertions. The cold read answers the eight questions of
-`prompts/cold_read.md`.
+sharing, plan registration and `web status set` enforce the assertions. A web reply, `web status set`, a thread
+reply and `publish` also hold a session's genre page, other than a waiting page, until that session records
+a cold read of it, or two cold-read children of it have ended with no answer in the delivering session. The cold read
+answers the eight questions of `prompts/cold_read.md`.
 
 - `--trigger` is the chat message that started the page; for a plan, the understanding page's goal sentence verbatim,
   or the originating request when there is no understanding page. A check that runs the cold read requires it.

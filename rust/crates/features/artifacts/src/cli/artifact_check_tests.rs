@@ -1,6 +1,6 @@
 //! The assertions-only checks that `artifact.rs` hands this module: a page whose ids sit only in link targets and a
-//! closed fold passes, and a sitrep statement without a label fails and names its sentence. Kept out of `artifact.rs`,
-//! whose key-file growth is capped.
+//! closed fold passes, and a sitrep statement without a label fails and names its sentence; and the refusal of a check
+//! without `--trigger`. Kept out of `artifact.rs`, whose key-file growth is capped.
 
 use super::tests::test_host;
 use super::*;
@@ -103,4 +103,21 @@ fn a_sitrep_statement_without_a_label_fails_the_assertions_only_check_and_names_
     panic!("the assertions finish without a cold read");
   };
   assert_eq!(output.exit, 0, "{}", output.stdout);
+}
+
+#[test]
+fn a_check_without_a_trigger_asks_for_it_and_offers_no_way_around_the_read() {
+  let args = CheckArgs {
+    file: "/synthetic/sitrep_page.html".to_string(),
+    genre: Genre::Sitrep,
+    trigger: None,
+    assertions_only: false,
+  };
+  let lazy_host = LazyHost::new(|| anyhow::bail!("the host was composed"));
+
+  let exit = check(&args, &lazy_host).err().expect("the check is a usage refusal");
+
+  let error = exit.body["error"].as_str().unwrap();
+  assert!(error.contains("--trigger") && error.contains("scheduled prompt"), "{error}");
+  assert!(!error.contains("--assertions-only"), "{error}");
 }

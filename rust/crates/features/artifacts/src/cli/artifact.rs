@@ -31,7 +31,7 @@ use charliebot_store::metadata::{
 use charliebot_tasks::cold_read::{self, ColdReadOutcome};
 use charliebot_tasks::cold_read_reread::{self, ReadBudget};
 use charliebot_tasks::routes as task_routes;
-use charliebot_tasks::{cold_read_shorthand, reader_vocabulary};
+use charliebot_tasks::{cold_read_shorthand, page_read, reader_vocabulary};
 use charliebot_tasks::{delegate_response, expected_outputs};
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
@@ -75,11 +75,14 @@ struct CheckArgs {
   /// Genre the page claims to follow
   #[arg(long, value_parser = artifact_check::genre_value_parser())]
   genre: Genre,
-  /// Chat message that triggered the page (question 6 verbatim). Required unless --assertions-only, except for a
-  /// waiting page, whose cold read runs at `web status set`
+  /// The message that started the page, or for a page that a scheduled task started, the scheduled prompt (question 6
+  /// verbatim). The cold read requires it; a waiting page's cold read runs at `web status set`. --assertions-only, which
+  /// takes none, is for a page that a cold read has already read or that is still a draft; a page checked only that way
+  /// is held at delivery
   #[arg(long)]
   trigger: Option<String>,
-  /// Run the assertions alone, skipping the cold read
+  /// Run the assertions alone, for a page that a cold read has already read or that is still a draft; a page checked
+  /// only this way is held at delivery
   #[arg(long)]
   assertions_only: bool,
 }
@@ -196,7 +199,8 @@ fn runs_cold_read(args: &CheckArgs) -> bool {
 fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit> {
   if args.trigger.is_none() && runs_cold_read(args) {
     return Err(CliExit::usage(format!(
-      "--genre {} requires --trigger unless --assertions-only is given",
+      "--genre {} requires --trigger: give it the message that started the page, or for a page that a scheduled task \
+       started, the scheduled prompt",
       args.genre
     )));
   }
@@ -429,7 +433,12 @@ fn delegate_manager_checks(
 
 /// The spec of a cold read of `artifact`. It declares no output file: a cold read delivers its conclusion, not a file.
 fn cold_read_description(artifact: &Path) -> String {
-  format!("cold read of {}\n\n{}\n", paths::display(artifact), expected_outputs::NONE_SECTION)
+  format!(
+    "{}{}\n\n{}\n",
+    page_read::DESCRIPTION_PREFIX,
+    paths::display(artifact),
+    expected_outputs::NONE_SECTION
+  )
 }
 
 /// The POST of the cold-read child, returning the started line.
@@ -635,6 +644,16 @@ mod tests {
       page: &Path,
     ) -> anyhow::Result<Option<String>> {
       StubTasteHooks.check_delivery_page(source, store, home, session_id, page)
+    }
+
+    fn check_unread_page(
+      &self,
+      _store: Option<&Store>,
+      _home: &Path,
+      _session_id: Option<&str>,
+      _page: &Path,
+    ) -> anyhow::Result<Option<String>> {
+      unreachable!("this stub serves no thread reply")
     }
 
     fn check_delivery_text(

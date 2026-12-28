@@ -450,6 +450,17 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
   assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
   assert!(fixture.posted().is_empty(), "a refused reply leaves nothing in the DM");
 
+  // A link to a page that no cold read has read is refused, both before the DM opens and in its thread.
+  let store = &fixture.home().features.store;
+  let artifacts = store.session_dir("s-dm").join("artifacts");
+  std::fs::create_dir_all(&artifacts).unwrap();
+  let sitrep = artifacts.join("sitrep_dm.html");
+  std::fs::write(&sitrep, "Done.").unwrap();
+  let unread = format!("see https://charlie.synthetic.test/absolute_filepath{}", sitrep.display());
+  let held = send(&fixture, "s-dm", &unread, "unread", None).await.unwrap_err();
+  assert_eq!(held.status, StatusCode::UNPROCESSABLE_ENTITY, "{held}");
+  assert!(fixture.posted().is_empty(), "a held reply leaves nothing in the DM");
+
   let page = "https://charlie.synthetic.test/absolute_filepath/home/u/artifacts/page.html?diff=1";
   // The page lies in another folder than the posting session's; one link is plain, one already stamped by its maker.
   let original = format!("see {page}#old and {page}#cbsession=maker&section=fork-2。然后");
@@ -461,6 +472,21 @@ pub(crate) async fn a_charliebot_link_posts_in_the_dm_and_a_dead_one_posts_nothi
   assert_eq!(reply_event(&fixture, "s-dm", text)["content"], text);
   send(&fixture, "s-dm", text, "again", None).await.expect("the thread accepts the link");
   assert_eq!(fixture.posted()[1].text, stamped);
+
+  send(&fixture, "s-dm", &unread, "unread-thread", None)
+    .await
+    .expect_err("the thread holds it too");
+  assert_eq!(fixture.posted().len(), 2);
+  let read = serde_json::json!({
+    "type": charliebot_core::event_types::COLD_READ_CHECK,
+    "name": charliebot_tasks::cold_read::PAGE,
+    (charliebot_tasks::page_read::PAGE_FIELD): sitrep,
+    (charliebot_tasks::page_read::READ_ID_FIELD): "run-read",
+    (charliebot_tasks::page_read::FINDINGS_FIELD): [],
+  });
+  fixture.home().features.store.persist_and_broadcast("s-dm", read).await.unwrap();
+  send(&fixture, "s-dm", &unread, "read", None).await.expect("a read page goes out");
+  assert_eq!(fixture.posted().len(), 3);
 }
 
 pub(crate) async fn a_named_thread_with_no_place_is_refused_and_opens_nothing<F: DmFixture>() {

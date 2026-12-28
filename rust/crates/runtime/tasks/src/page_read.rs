@@ -20,6 +20,9 @@ use crate::reader_vocabulary;
 
 /// The route that records a cold read; the web reply feature serves it.
 pub const COLD_READ_CHECK_PATH: &str = "/api/internal/web/cold-read-check";
+/// The opening of a cold-read child's task description, before the page's path. The page gate finds a page's cold-read
+/// children by it.
+pub const DESCRIPTION_PREFIX: &str = "cold read of ";
 /// The event field that holds the page's absolute path.
 pub const PAGE_FIELD: &str = "page";
 /// The event field that holds the id of the read: the cold-read run that made it, or a fresh id for a foreground check.

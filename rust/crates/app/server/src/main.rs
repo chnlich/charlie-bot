@@ -516,15 +516,21 @@ async fn run(
     ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
   let (listener, drained) = DrainingListener::new(listener, stop_receiver);
+  let (drain_sender, listener_drained) = tokio::sync::oneshot::channel::<()>();
+  let shutdown = async move {
+    drained.await;
+    // The receiver is gone only when the server ends anyway.
+    let _ = drain_sender.send(());
+  };
   let mut server =
     tokio::spawn(
-      async move { axum::serve(listener, service).with_graceful_shutdown(drained).await },
+      async move { axum::serve(listener, service).with_graceful_shutdown(shutdown).await },
     );
   let request = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   // The receiver lives until the server task ends; a send to an ended server has nothing to stop.
   let _ = stop_sender.send(());
   lifespan.close_sockets(request.deadline).await;
-  stop_budget::drain_http(&mut server, request.deadline).await;
+  stop_budget::drain_http(&mut server, listener_drained, request.deadline).await;
   finish_stop(
     &mut lifespan,
     &mut writer_fence,

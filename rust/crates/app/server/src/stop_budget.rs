@@ -26,7 +26,7 @@ pub fn block_on_to_exit(runtime: Runtime, server: impl Future<Output = ExitCode>
   status
 }
 
-/// How long in-flight HTTP requests get after a stop signal before the server task is aborted.
+/// How long in-flight HTTP requests get, once the listener has drained, before the server task is aborted.
 pub const GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A stop signal with the deadline its stop must meet, taken when the signal arrived.
@@ -44,10 +44,17 @@ impl StopRequest {
   }
 }
 
-/// Drains the HTTP server for at most [`GRACEFUL_SHUTDOWN_TIMEOUT`], and never past `deadline`. A drain still running
-/// then aborts the server task: dropping its handle would leave a waiting request running.
-pub async fn drain_http(server: &mut JoinHandle<io::Result<()>>, deadline: Instant) {
+/// Waits for `listener_drained`, then drains the HTTP server for at most [`GRACEFUL_SHUTDOWN_TIMEOUT`], and never
+/// past `deadline`. A drain still running then aborts the server task: dropping its handle would leave a waiting request
+/// running.
+pub async fn drain_http(
+  server: &mut JoinHandle<io::Result<()>>,
+  listener_drained: impl Future,
+  deadline: Instant,
+) {
   let drain_started = Instant::now();
+  // An abort during the listener's drain would reset the requests it still reads.
+  let _ = timeout_at(deadline, listener_drained).await;
   let drained = timeout_at(bounded_by(deadline, GRACEFUL_SHUTDOWN_TIMEOUT), &mut *server).await;
   match drained {
     Ok(Ok(Ok(()))) => {}
@@ -87,7 +94,7 @@ mod tests {
   async fn a_drain_stops_at_the_deadline_and_aborts_a_waiting_request() {
     let mut server = tokio::spawn(std::future::pending::<io::Result<()>>());
     let deadline = Instant::now() + Duration::from_millis(20);
-    drain_http(&mut server, deadline).await;
+    drain_http(&mut server, std::future::ready(()), deadline).await;
     assert_eq!(
       Instant::now(),
       deadline,
@@ -144,7 +151,7 @@ mod tests {
 
     let request = StopRequest::arrived(Signal::SIGTERM);
     lifespan.close_sockets(request.deadline).await;
-    drain_http(&mut server, request.deadline).await;
+    drain_http(&mut server, std::future::ready(()), request.deadline).await;
     let shutdown = lifespan.shutdown(request.deadline).await;
 
     assert_eq!(

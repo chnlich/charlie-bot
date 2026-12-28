@@ -28,11 +28,9 @@ const PROMISED: Duration = Duration::from_millis(100);
 /// The time a loaded machine gets to deliver a stop request. A server that waits for no first bytes has ended its
 /// accepting by then.
 const SEEN_STOP: Duration = Duration::from_millis(25);
-/// The connections a test holds accepted and silent at the stop, about half of them on the old server. The drain lasts
-/// `DRAIN_BOUND` of `connection_drain` at most, and a loaded machine reads no more than a few hundred requests in that.
+/// The connections a test holds accepted and silent at the stop, about half of them on the old server.
 const HELD: usize = 200;
-/// The connections a test leaves in the accept queue at the stop, about half of them on the old server. The drain also
-/// has to accept each one, so a loaded machine gets through fewer of these than of `HELD`.
+/// The connections a test leaves in the accept queue at the stop, about half of them on the old server.
 const QUEUED: usize = 100;
 
 struct Server(Child);

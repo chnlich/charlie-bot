@@ -6,6 +6,10 @@
 //! until the handshakes under way had their time, no queued connection is left and the first bytes of each new connection
 //! are read. A quiet port passes that within milliseconds.
 //!
+//! The connections that had reached this socket by then are a finite set: the accepted ones with their first bytes
+//! unread and the ones in the queue. The drain lasts for them up to [`REACHED_BOUND`], and for later ones, which keep
+//! coming on a port with no second socket, up to [`LATER_BOUND`].
+//!
 //! The steering is a SO_REUSEPORT program that names the socket at index 1. The kernel numbers the sockets of a port in
 //! the order they started to listen, so the server is at 0 and a holder beside it at 1. With no second socket the index
 //! is out of range, and the kernel goes on to pick the server's own. Kernel 7.0 refuses a socket filter on a TCP
@@ -21,6 +25,7 @@ use std::time::Duration;
 
 use axum::serve::Listener;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use nix::sys::socket::{MsgFlags, SockFlag, accept4, recv};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot::{self, Receiver, Sender};
@@ -34,8 +39,13 @@ const FIRST_BYTES_WAIT: Duration = Duration::from_millis(100);
 /// handshakes are under way short of a read of its whole socket table, which takes hundreds of milliseconds on a busy
 /// host.
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(5);
-/// The longest the drain lasts. With no second socket, new connections keep reaching this one until it closes.
-const DRAIN_BOUND: Duration = Duration::from_millis(200);
+/// The longest the drain lasts for the connections that reached this socket before the stop. A busy host takes longer
+/// than [`LATER_BOUND`] to read them. This stays inside the server's `STOP_BUDGET`, which leaves the requests and the
+/// services their time, and so well inside the 60 s stop budget of `scripts/switch-server.sh`.
+const REACHED_BOUND: Duration = Duration::from_secs(5);
+/// The longest the drain lasts for later connections. With no second socket, they keep reaching this one until it
+/// closes.
+const LATER_BOUND: Duration = Duration::from_millis(200);
 /// How often the drain looks again.
 const TICK: Duration = Duration::from_millis(2);
 
@@ -45,8 +55,18 @@ pub struct DrainingListener {
   stop: Receiver<()>,
   drained: Option<Sender<()>>,
   stopping_since: Option<Instant>,
-  /// The connections whose first bytes are not read yet, with their accept time.
-  unread: Vec<(Instant, Unread)>,
+  /// How many queued connections had reached the socket by the stop and are not accepted yet. `None` until the
+  /// handshakes under way had their time.
+  reached_queued: Option<u32>,
+  /// The connections whose first bytes are not read yet.
+  pending: Vec<Pending>,
+}
+
+struct Pending {
+  accepted: Instant,
+  unread: Unread,
+  /// Whether the connection had reached the socket by the stop.
+  reached: bool,
 }
 
 /// The socket of a connection until its first read or its drop, and `None` after. The socket is open while the lock
@@ -74,8 +94,14 @@ impl DrainingListener {
     stop: Receiver<()>,
   ) -> (Self, impl Future<Output = ()> + Send + 'static) {
     let (drained, done) = oneshot::channel::<()>();
-    let this =
-      Self { listener, stop, drained: Some(drained), stopping_since: None, unread: Vec::new() };
+    let this = Self {
+      listener,
+      stop,
+      drained: Some(drained),
+      stopping_since: None,
+      reached_queued: None,
+      pending: Vec::new(),
+    };
     (this, async move {
       let _ = done.await;
     })
@@ -83,13 +109,30 @@ impl DrainingListener {
 
   fn track(&mut self, stream: TcpStream) -> Connection {
     let unread: Unread = Arc::new(Mutex::new(Some(stream.as_raw_fd())));
-    self.unread.retain(|(accepted, unread)| holds_drain(*accepted, unread));
-    self.unread.push((Instant::now(), Arc::clone(&unread)));
+    let reached = self.stopping_since.is_some() && self.reached_queued != Some(0);
+    self.reached_queued = self.reached_queued.map(|left| left.saturating_sub(1));
+    self.pending.retain(|one| holds_drain(one.accepted, &one.unread));
+    self.pending.push(Pending { accepted: Instant::now(), unread: Arc::clone(&unread), reached });
     Connection { stream, unread: Some(unread) }
   }
 
   fn awaits_first_bytes(&self) -> bool {
-    self.unread.iter().any(|(accepted, unread)| holds_drain(*accepted, unread))
+    self.pending.iter().any(|one| holds_drain(one.accepted, &one.unread))
+  }
+
+  /// Whether a connection that had reached the socket by the stop still waits for its accept or its first read.
+  fn owes_reached(&self) -> bool {
+    self.reached_queued != Some(0)
+      || self.pending.iter().any(|one| one.reached && holds_drain(one.accepted, &one.unread))
+  }
+
+  /// Counts only sockets with data. A silent handshake and a readable EOF carry no request.
+  fn warn_of_lost_requests(&self) {
+    let unread = self.pending.iter().filter(|one| lock(&one.unread).is_some_and(has_bytes)).count();
+    let left = unread + queued_with_bytes(self.listener.as_fd());
+    if left > 0 {
+      tracing::warn!(left, "listener_drain_cut");
+    }
   }
 }
 
@@ -106,13 +149,22 @@ impl Listener for DrainingListener {
             tracing::error!(error = %error, "listener_steering_failed");
           }
           self.stopping_since = Some(Instant::now());
+          self.pending.iter_mut().for_each(|one| one.reached = true);
         }
       }
     }
     let since = self.stopping_since.expect("the stop request was seen");
-    while since.elapsed() < DRAIN_BOUND {
+    loop {
+      let elapsed = since.elapsed();
       // Read before the queue: a handshake that ends in between is then in the queue.
-      let handshakes = since.elapsed() < HANDSHAKE_WAIT;
+      let handshakes = elapsed < HANDSHAKE_WAIT;
+      if !handshakes && self.reached_queued.is_none() {
+        self.reached_queued = Some(queued(self.listener.as_fd()));
+      }
+      if elapsed >= REACHED_BOUND || (elapsed >= LATER_BOUND && !self.owes_reached()) {
+        self.warn_of_lost_requests();
+        break;
+      }
       if readable(self.listener.as_fd()) {
         // A peer may abort a queued connection, so the wait is bounded.
         if let Ok((stream, peer)) = timeout(TICK, Listener::accept(&mut self.listener)).await {
@@ -170,6 +222,44 @@ fn set_socket_option<T>(socket: BorrowedFd<'_>, option: i32, value: &T) -> io::R
     )
   };
   if status == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// The connections in the accept queue of `listener`.
+fn queued(listener: BorrowedFd<'_>) -> u32 {
+  // SAFETY: `tcp_info` holds integers only, so zero is a value of it.
+  let mut info: libc::tcp_info = unsafe { std::mem::zeroed() };
+  let mut length = size_of::<libc::tcp_info>() as libc::socklen_t;
+  // SAFETY: the kernel writes at most `length` bytes into `info`.
+  let status = unsafe {
+    libc::getsockopt(
+      listener.as_raw_fd(),
+      libc::IPPROTO_TCP,
+      libc::TCP_INFO,
+      (&raw mut info).cast(),
+      &mut length,
+    )
+  };
+  assert_eq!(status, 0, "TCP_INFO of a listener: {}", io::Error::last_os_error());
+  // A listening socket reports the length of its accept queue here.
+  info.tcpi_unacked
+}
+
+fn has_bytes(socket: RawFd) -> bool {
+  matches!(recv(socket, &mut [0], MsgFlags::MSG_PEEK | MsgFlags::MSG_DONTWAIT), Ok(1))
+}
+
+/// At the deadline these sockets would be reset on close. Inspect at most the queue snapshot
+/// so new arrivals cannot extend the stop. The listener is nonblocking.
+fn queued_with_bytes(listener: BorrowedFd<'_>) -> usize {
+  let mut count = 0;
+  for _ in 0..queued(listener) {
+    let Ok(socket) = accept4(listener.as_raw_fd(), SockFlag::SOCK_CLOEXEC) else {
+      break;
+    };
+    count += usize::from(has_bytes(socket));
+    let _ = nix::unistd::close(socket);
+  }
+  count
 }
 
 /// Whether a read of `socket` would not wait: a listener holds a queued connection, or a connection holds bytes or
@@ -245,5 +335,24 @@ impl AsyncWrite for Connection {
 
   fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     Pin::new(&mut self.stream).poll_shutdown(cx)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io::Write;
+  use std::net::{TcpListener, TcpStream};
+  use std::os::fd::AsFd;
+
+  #[test]
+  fn only_queued_connections_with_bytes_count_as_lost_requests() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = || TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _silent = connect();
+    drop(connect());
+    let mut request = connect();
+    request.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+    assert_eq!(super::queued_with_bytes(listener.as_fd()), 1);
   }
 }

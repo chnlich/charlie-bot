@@ -227,10 +227,3 @@ not (binary_id(=charliebot-script-tests::improve_remote) and (
   test(=two_concurrent_runners_build_tools_once_and_preserve_one_shared_mock_home)
 ))
 '''
-
-# The stalled-server test sends its requests to a server that drains for a bounded time (DRAIN_BOUND of
-# connection_drain), so it runs first and alone, without the round's other tests taking the CPU the server needs.
-[[profile.improve-round.overrides]]
-filter = 'test(=a_stalled_stopping_server_answers_the_requests_that_arrived_in_time)'
-priority = 100
-threads-required = "num-test-threads"

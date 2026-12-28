@@ -164,9 +164,9 @@ function loginRow(id, fields) {
   };
 }
 
-// The text fields below are as long as the longest the live rows show, so the captures fill each view with the most
-// content a row can carry. Each string's length is the live maximum: the label (name and note) 219, the detail and the output 300,
-// the input prompt 92, the last attempt 61, and the next line 61 characters.
+// The text fields below are as long as the longest the live rows show, so the captures fill each view with
+// the most content a row can carry. Each string's length is the live maximum: the label (name and note) 219,
+// the detail and the output 300, the input prompt 92, the last attempt 61, and the next line 61 characters.
 const ACTIVE_LOGIN = loginRow('gh', {
   label_name: 'GitHub SSH certificate for the build pipeline',
   label_note: 'issued by the internal certificate authority and ' +

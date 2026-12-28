@@ -4,7 +4,7 @@
 //! so a long instruction does not stretch the name column.
 
 /// The marks that end the short name. An ASCII mark counts only before a space, so a URL or `host:22` stays whole.
-const SEPARATORS: [&str; 5] = [", ", ": ", "，", "：", "; "];
+const SEPARATORS: [&str; 6] = [", ", ": ", "; ", "，", "：", "；"];
 
 /// The short name of `label` and the text after the first separator. The second part is empty when the label has no
 /// separator, or when one side of it would be empty; the first part is then the whole label.
@@ -33,6 +33,7 @@ mod tests {
     );
     assert_eq!(split_label("https://a.invalid:8"), ("https://a.invalid:8", ""));
     assert_eq!(split_label("内网，先连 VPN"), ("内网", "先连 VPN"));
+    assert_eq!(split_label("内网；先连 VPN"), ("内网", "先连 VPN"));
     assert_eq!(split_label("AWS SSO, "), ("AWS SSO, ", ""));
   }
 }

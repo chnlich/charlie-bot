@@ -25,6 +25,49 @@ use super::triggers::{ranking_tokens, skill_triggers, title_entities};
 use super::{Recorded, due_items, matcher, push_session_signals, read_indices, record};
 use crate::test_fixtures;
 
+/// The events and runs that [`state::window`] admits from a whole history.
+pub(super) struct Window<'a> {
+  pub events: Vec<&'a ChatEvent>,
+  pub runs: Vec<RunRecord>,
+}
+
+pub(super) fn window_over<'a>(
+  history: &[&'a ChatEvent],
+  from_window_start: bool,
+  native_started: Option<UtcDateTime>,
+  native_id: Option<&str>,
+  runs: Vec<RunRecord>,
+) -> anyhow::Result<Window<'a>> {
+  let mut start = 0;
+  let mut boundary_at = None;
+  for (index, event) in history.iter().enumerate() {
+    if state::is_boundary(event) {
+      let at = state::event_time(event)?
+        .ok_or_else(|| anyhow::anyhow!("a context boundary event has no timestamp"))?;
+      start = index + 1;
+      boundary_at = Some(at);
+    }
+  }
+  let window = state::window(boundary_at, from_window_start, native_started, native_id, runs);
+  let mut events = Vec::new();
+  for event in &history[start..] {
+    let at = window.cutoff.map(|_| state::event_time(event)).transpose()?.flatten();
+    if window.cutoff.is_none_or(|cutoff| at.is_none_or(|at| at >= cutoff)) {
+      events.push(*event);
+    }
+  }
+  Ok(Window { events, runs: window.runs })
+}
+
+fn window_reads(window: &Window<'_>) -> Vec<ToolRead> {
+  window
+    .events
+    .iter()
+    .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(ASSISTANT))
+    .flat_map(|event| read_events::reads(&event.to_value()))
+    .collect()
+}
+
 const DOC: &str = "repo:demo-repo/CLAUDE.md";
 const MEMORY: &str = "memory:demo-topic/alpha";
 const SKILL: &str = "skill:synthetic-skill";
@@ -740,7 +783,7 @@ fn each_context_boundary_resets_the_window() {
       timed("after", USER, "2026-12-14T11:00:00Z"),
     ]);
     let history = refs(&events);
-    let window = state::window(&history, false, None, None, Vec::new()).unwrap();
+    let window = window_over(&history, false, None, None, Vec::new()).unwrap();
     assert_eq!(ids(&window.events), ["after"]);
   }
 }
@@ -753,7 +796,7 @@ fn a_prompt_change_does_not_reset_the_window() {
     timed("after", USER, "2026-12-14T11:00:00Z"),
   ]);
   let history = refs(&events);
-  let window = state::window(&history, false, None, None, Vec::new()).unwrap();
+  let window = window_over(&history, false, None, None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["before", "prompt", "after"]);
 }
 
@@ -766,7 +809,7 @@ fn the_later_of_the_boundary_and_the_native_start_sets_the_cutoff() {
   ]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, false, Some(started), None, Vec::new()).unwrap();
+  let window = window_over(&history, false, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["late"]);
 }
 
@@ -778,7 +821,7 @@ fn a_native_session_start_alone_sets_the_cutoff() {
   ]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, false, Some(started), None, Vec::new()).unwrap();
+  let window = window_over(&history, false, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["late"]);
 }
 
@@ -788,17 +831,17 @@ fn an_event_without_a_timestamp_stays_in_the_window() {
     chat(&[json!({"id": "untimed", "type": USER}), timed("late", USER, "2026-12-14T11:00:00Z")]);
   let history = refs(&events);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  let window = state::window(&history, false, Some(started), None, Vec::new()).unwrap();
+  let window = window_over(&history, false, Some(started), None, Vec::new()).unwrap();
   assert_eq!(ids(&window.events), ["untimed", "late"]);
 }
 
 #[test]
 fn a_boundary_without_a_timestamp_and_a_timestamp_that_does_not_parse_are_errors() {
   let untimed = chat(&[json!({"id": "b", "type": CONTEXT_COMPACTED})]);
-  assert!(state::window(&refs(&untimed), false, None, None, Vec::new()).is_err());
+  assert!(window_over(&refs(&untimed), false, None, None, Vec::new()).is_err());
   let malformed = chat(&[timed("bad", USER, "not a time")]);
   let started = UtcDateTime::parse("2026-12-14T10:30:00Z").unwrap();
-  assert!(state::window(&refs(&malformed), false, Some(started), None, Vec::new()).is_err());
+  assert!(window_over(&refs(&malformed), false, Some(started), None, Vec::new()).is_err());
 }
 
 /// A manager run of the session `session`, started at `started` and ended at `ended` when it has ended.
@@ -809,7 +852,7 @@ fn manager_run(run_id: &str, started: &str, ended: Option<&str>) -> RunRecord {
   run
 }
 
-fn run_ids(window: &state::Window<'_>) -> Vec<String> {
+fn run_ids(window: &Window<'_>) -> Vec<String> {
   window.runs.iter().map(|run| run.id.clone()).collect()
 }
 
@@ -822,7 +865,7 @@ fn a_first_turn_that_creates_the_native_session_stays_in_its_window_while_it_run
     let events = chat(&[timed("read", ASSISTANT, "2026-12-14T10:00:05Z")]);
     let history = refs(&events);
     let runs = vec![manager_run("turn-1", "2026-12-14T10:00:00Z", ended)];
-    let window = state::window(&history, false, Some(stamp), None, runs).unwrap();
+    let window = window_over(&history, false, Some(stamp), None, runs).unwrap();
     assert_eq!(run_ids(&window), ["turn-1"]);
     assert_eq!(ids(&window.events), ["read"]);
   }
@@ -837,8 +880,8 @@ fn a_first_turn_read_before_the_native_stamp_counts_in_the_window() {
   let events = chat(&[read]);
   let history = refs(&events);
   let runs = vec![manager_run("turn-1", "2026-12-14T10:00:00Z", None)];
-  let window = state::window(&history, false, Some(stamp), None, runs).unwrap();
-  assert_eq!(state::window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
+  let window = window_over(&history, false, Some(stamp), None, runs).unwrap();
+  assert_eq!(window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
 }
 
 #[test]
@@ -848,7 +891,7 @@ fn a_run_that_ended_before_the_native_start_is_outside_the_window() {
     manager_run("old", "2026-12-14T09:00:00Z", Some("2026-12-14T09:00:05Z")),
     manager_run("new", "2026-12-14T10:00:00Z", Some("2026-12-14T10:00:25Z")),
   ];
-  let window = state::window(&[], false, Some(stamp), None, runs).unwrap();
+  let window = window_over(&[], false, Some(stamp), None, runs).unwrap();
   assert_eq!(run_ids(&window), ["new"]);
 }
 
@@ -859,10 +902,9 @@ fn a_run_of_the_current_native_session_stays_in_the_window_when_it_ends_before_t
   let mut resumed = manager_run("resumed", "2026-12-14T09:59:50Z", Some("2026-12-14T10:00:10Z"));
   resumed.native_session_id = Some("claude-current".to_string());
   let runs = vec![resumed];
-  let window =
-    state::window(&[], false, Some(stamp), Some("claude-current"), runs.clone()).unwrap();
+  let window = window_over(&[], false, Some(stamp), Some("claude-current"), runs.clone()).unwrap();
   assert_eq!(run_ids(&window), ["resumed"]);
-  let window = state::window(&[], false, Some(stamp), Some("claude-other"), runs).unwrap();
+  let window = window_over(&[], false, Some(stamp), Some("claude-other"), runs).unwrap();
   assert!(run_ids(&window).is_empty());
 }
 
@@ -885,7 +927,7 @@ fn each_context_boundary_resets_the_runs_and_a_run_still_running_across_it_is_ou
       manager_run("across", "2026-12-14T09:59:00Z", None),
       manager_run("after", "2026-12-14T10:01:00Z", None),
     ];
-    let window = state::window(&history, false, None, None, runs).unwrap();
+    let window = window_over(&history, false, None, None, runs).unwrap();
     assert_eq!(run_ids(&window), ["after"]);
   }
 }
@@ -907,8 +949,8 @@ fn a_window_reads_come_from_its_assistant_events_only() {
   let user = json!({"id": "u", "type": USER, "timestamp": "2026-12-14T11:01:00Z", "message": {"content": [call]}});
   let events = chat(&[assistant, user]);
   let history = refs(&events);
-  let window = state::window(&history, false, None, None, Vec::new()).unwrap();
-  assert_eq!(state::window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
+  let window = window_over(&history, false, None, None, Vec::new()).unwrap();
+  assert_eq!(window_reads(&window), [ToolRead::Skill("global-skill".to_string())]);
 }
 
 #[test]

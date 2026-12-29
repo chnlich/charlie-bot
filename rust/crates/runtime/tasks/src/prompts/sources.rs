@@ -242,7 +242,7 @@ fn prompt_body_label(reference: &str) -> String {
 
 /// Reads one managed source file. A missing or unreadable file is a named error that says why.
 fn read_source_file(path: &Path, what: &str) -> anyhow::Result<String> {
-  spawner_prompt::read_text(path).map_err(|error| {
+  spawner_prompt::read_source(path).map_err(|error| {
     TaskPromptError::unreadable(format!(
       "{what} is unavailable: {} ({})",
       path.display(),

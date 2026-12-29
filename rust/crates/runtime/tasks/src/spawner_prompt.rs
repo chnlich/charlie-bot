@@ -1,7 +1,7 @@
 //! Worker and verify prompt support: the marker-section template reader, token substitution, and the per-task-type
 //! workflow section selection.
 //!
-//! A template splits on its `<!-- section: <id> -->` marker lines. Every call reads the file again, so an edit takes
+//! A template splits on its `<!-- section: <id> -->` marker lines. Every call checks the file again, so an edit takes
 //! effect on the next launch. A missing file or section fails with the path and the likely cause; there is no
 //! embedded-text fallback.
 
@@ -13,12 +13,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use charliebot_core::RepoRoot;
-use charliebot_core::str_methods::universal_newlines;
-use charliebot_core::text_repr::str_repr;
 use charliebot_store::metadata::{TaskSpec, TaskType};
 
 use crate::push_guard::task_type_allows_branch_push;
 use crate::verify_trailer;
+
+mod source_cache;
+pub(crate) use source_cache::read_source;
+pub use source_cache::{TextReadError, read_text};
 
 const SECTION_MARKER_PREFIX: &str = "<!-- section: ";
 const SECTION_MARKER_SUFFIX: &str = " -->";
@@ -56,66 +58,10 @@ pub const TASK_SPEC_SOURCE_FILES_COMMON_SECTION: &str = "task_spec_source_files_
 /// The section that holds the repo worker's write-scope bullet (`TASK_SPEC_SOURCE_FILES_SECTION`).
 pub const TASK_SPEC_SOURCE_FILES_SECTION: &str = "task_spec_source_files";
 
-/// A failed template or source read. A read raises either an `OSError` or a `UnicodeDecodeError`; the class name and
-/// the text this type reports match that error.
-#[derive(Debug)]
-pub enum TextReadError {
-  Io(io::Error),
-  Decode(String),
-}
-
-impl TextReadError {
-  /// The name of the exception class this failure raises.
-  pub fn class_name(&self) -> &'static str {
-    match self {
-      Self::Io(error) => match error.kind() {
-        ErrorKind::NotFound => "FileNotFoundError",
-        ErrorKind::PermissionDenied => "PermissionError",
-        ErrorKind::IsADirectory => "IsADirectoryError",
-        ErrorKind::NotADirectory => "NotADirectoryError",
-        _ => "OSError",
-      },
-      Self::Decode(_) => "UnicodeDecodeError",
-    }
-  }
-
-  /// The text of the exception for a read of `path`.
-  pub fn error_text(&self, path: &Path) -> String {
-    match self {
-      Self::Io(error) => {
-        charliebot_core::os_error::errno_text(error, &str_repr(&path.display().to_string()))
-          .unwrap_or_else(|| error.to_string())
-      }
-      Self::Decode(message) => message.clone(),
-    }
-  }
-
-  /// The error a feature reports for a failed read of `path`: an OS error keeps its own text, and a file that is not
-  /// UTF-8 names its path.
-  pub fn into_error(self, path: &Path) -> anyhow::Error {
-    match self {
-      Self::Io(error) => anyhow::Error::new(error),
-      Self::Decode(_) => anyhow::anyhow!("{} is not UTF-8", path.display()),
-    }
-  }
-}
-
-/// Reads a UTF-8 text file the way `Path.read_text(encoding="utf-8")` does: universal newlines turn `\r\n` and a lone
-/// `\r` into `\n`.
-pub fn read_text(path: &Path) -> Result<String, TextReadError> {
-  decode_text(fs::read(path).map_err(TextReadError::Io)?)
-}
-
 /// Reads a prompt document of the served tree: the file at `RepoRoot::served_path`, decoded as `read_text` decodes a
 /// file.
 pub fn read_prompt_text(repo: &RepoRoot, path: &str) -> Result<String, TextReadError> {
-  decode_text(fs::read(repo.served_path(path)).map_err(TextReadError::Io)?)
-}
-
-fn decode_text(bytes: Vec<u8>) -> Result<String, TextReadError> {
-  let text = String::from_utf8(bytes)
-    .map_err(|error| TextReadError::Decode(error.utf8_error().to_string()))?;
-  Ok(universal_newlines(&text))
+  read_source(&repo.served_path(path))
 }
 
 /// A managed instruction source that is unavailable, malformed, or hash-invalid. The message names the source and the

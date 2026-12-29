@@ -248,6 +248,7 @@ impl Store {
   /// Drop the cached events, live aggregator, projection, and feature-owned runtime state.
   pub fn drop_session_runtime_state(&self, session_id: &str) {
     self.clear_chat_events_cache(session_id);
+    self.drop_session_slots(session_id);
     self
       .session_events
       .aggregators

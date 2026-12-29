@@ -14,6 +14,7 @@ use charliebot_store::{ChatEvent, CompactValue};
 use serde_json::{Value, json};
 
 use super::state;
+use super::tests::window_over;
 use crate::test_fixtures;
 
 const NATIVE: &str = "native";
@@ -92,19 +93,21 @@ impl Log {
     mut during: impl FnMut(),
   ) -> (Vec<ChatEvent>, bool) {
     let started = native.map(|minute| UtcDateTime::parse(&at(minute)).unwrap());
-    self
+    let read = self
       .features
       .store
       .load_window_facts_sync(
         &self.session,
         &state::WINDOW_TYPES,
         state::first_window_input(started, Some(NATIVE), runs).as_deref(),
+        None,
         |event| {
           during();
           state::is_boundary(event)
         },
       )
-      .unwrap()
+      .unwrap();
+    (read.events, read.from_window_start)
   }
 
   fn full(&self) -> Vec<ChatEvent> {
@@ -136,15 +139,18 @@ fn window_of(
   native: Option<u32>,
   runs: &[RunRecord],
 ) -> (Vec<String>, Vec<String>) {
-  let history: Vec<&ChatEvent> = history.iter().collect();
   let started = native.map(|minute| UtcDateTime::parse(&at(minute)).unwrap());
-  let window =
-    state::window(&history, *from_window_start, started, Some(NATIVE), runs.to_vec()).unwrap();
-  let events = window
-    .events
+  let boundary = history.iter().rposition(state::is_boundary);
+  let boundary_at = boundary.map(|index| state::event_time(&history[index]).unwrap().unwrap());
+  let window = state::window(boundary_at, *from_window_start, started, Some(NATIVE), runs.to_vec());
+  let events = history[boundary.map_or(0, |index| index + 1)..]
     .iter()
     .filter(|event| event.get("type").and_then(CompactValue::as_str) == Some(ASSISTANT))
-    .map(|event| id_of(event))
+    .filter(|event| {
+      let at = state::event_time(event).unwrap();
+      window.cutoff.is_none_or(|cutoff| at.is_none_or(|at| at >= cutoff))
+    })
+    .map(id_of)
     .collect();
   (events, window.runs.into_iter().map(|run| run.id).collect())
 }
@@ -325,6 +331,6 @@ async fn an_error_before_the_window_start_does_not_reach_the_read() {
   let full = log.full();
   let full: Vec<&ChatEvent> = full.iter().collect();
   let started = UtcDateTime::parse(&at(100)).unwrap();
-  assert!(state::window(&full, false, Some(started), Some(NATIVE), runs.to_vec()).is_err());
+  assert!(window_over(&full, false, Some(started), Some(NATIVE), runs.to_vec()).is_err());
   assert_eq!(contract_window(&log, &runs), ["first"]);
 }

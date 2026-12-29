@@ -21,9 +21,9 @@ fn a_missing_input_reaches_the_oldest_archive_regardless_of_modification_time() 
     .unwrap()
     .set_modified(SystemTime::now() - hour * 48)
     .unwrap();
-  let (history, stopped) =
-    store.load_window_facts_sync(session_id, &["user"], Some("missing"), |_| false).unwrap();
-  assert!(!stopped);
-  let ids = history.iter().map(|event| event.to_value()["id"].clone()).collect::<Vec<_>>();
+  let read =
+    store.load_window_facts_sync(session_id, &["user"], Some("missing"), None, |_| false).unwrap();
+  assert!(!read.from_window_start);
+  let ids = read.events.iter().map(|event| event.to_value()["id"].clone()).collect::<Vec<_>>();
   assert_eq!(ids, ["old", "new", "live"]);
 }

@@ -7,9 +7,13 @@
 // connection uses 16 KB records once it has sent 128 KB. A Node TLS record carries whatever one write gives it, so the
 // front writes each record on its own, at the size Go would pick.
 
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import http2 from 'node:http2';
 import net from 'node:net';
+import path from 'node:path';
 
 // Hop-by-hop headers belong to one connection and are never forwarded (RFC 9113 section 8.2.2).
 const HOP_BY_HOP = new Set([
@@ -148,6 +152,35 @@ class RecordWriter {
       this.abort();
     }
   }
+}
+
+// A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name
+// (launchBrowser in chrome.mjs).
+export function makeCertificate(dir, opensslErrorPrefix) {
+  fs.mkdirSync(dir, { recursive: true });
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+        '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
+        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+  } catch (error) {
+    if (opensslErrorPrefix === undefined) throw error;
+    throw new Error(`${opensslErrorPrefix}: ${error.message}`);
+  }
+  const certPem = fs.readFileSync(cert);
+  const spkiDer = new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' });
+  return {
+    key: fs.readFileSync(key),
+    cert: certPem,
+    spki: crypto.createHash('sha256').update(spkiDer).digest('base64'),
+  };
 }
 
 // Serves `target` through TLS with the given key and certificate. Returns {port, close}.

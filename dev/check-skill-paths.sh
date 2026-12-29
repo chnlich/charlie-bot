@@ -12,6 +12,7 @@
 # path of each kind. Usage: dev/check-skill-paths.sh [--self-test]
 set -euo pipefail
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/self-test-expect.sh"
 scan=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/improve/rust-production-scan.mjs
 
 # One path segment of a concrete skill name or file: a placeholder starts with `<`, `{` or `$`.
@@ -146,15 +147,9 @@ self_test() {
     'src/lib.rs:8: names a skill file path; write `skill demo`' || return 1
 }
 
-# Compare the check's exit status, and the text it prints, with what the case expects.
+# Check the tree in the working directory for the case.
 expect() {  # <label> <wanted status: 0 or 1> <needle, empty for none>
-  local label=$1 wanted=$2 needle=$3 got=0 out
-  out=$(check_tree 2>&1) || got=$?
-  if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; }; then
-    printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
-    return 1
-  fi
-  printf 'self-test ok: %s\n' "$label"
+  expect_outcome "$1" "$2" "$3" '' check_tree
 }
 
 case "${1:-}" in

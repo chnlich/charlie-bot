@@ -6,6 +6,8 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/self-test-expect.sh"
+
 # The root configuration and the width it sets.
 ROOT_CONFIG=rust/rustfmt.toml
 ROOT_WIDTH=100
@@ -39,17 +41,9 @@ rustfmt_config() {  # <max_width>
   printf 'edition = "2024"\ntab_spaces = 2\nmax_width = %s\nuse_small_heuristics = "Max"\n' "$1"
 }
 
-# Check the copy at <root> and compare its exit status, and the text it prints, with what the case expects.
+# Check the copy at <root> for the case. A failure must also print the rule it enforces.
 expect() {  # <label> <root> <wanted status: 0 or 1> <needle, empty for none>
-  local label=$1 root=$2 wanted=$3 needle=$4 got=0 out
-  out=$(check_root "$root" 2>&1) || got=$?
-  if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; } ||
-    { [[ $wanted -eq 1 ]] && ! grep -qF -- "$RULE" <<< "$out"; }; then
-    printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
-    return 1
-  fi
-  printf 'self-test ok: %s\n' "$label"
-  return 0
+  expect_outcome "$1" "$3" "$4" "$RULE" check_root "$2"
 }
 
 # Commit every change in the copy at <root> under a fixed identity.

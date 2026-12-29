@@ -17,6 +17,7 @@
 # does. Usage: dev/check-lead-dispatch-rules.sh [--self-test]
 set -euo pipefail
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/self-test-expect.sh"
 cd "$(git rev-parse --show-toplevel)"
 
 RULE_FILES=(
@@ -133,16 +134,9 @@ running line included: work that hits the understanding row gets its page before
   return "$status"
 }
 
-# Check the copy at <root> and compare its exit status, and the text it prints, with what the case expects.
+# Check the copy at <root> for the case.
 expect() {  # <label> <root> <wanted status: 0 or 1> <needle, empty for none>
-  local label=$1 root=$2 wanted=$3 needle=$4 got=0 out
-  out=$(check_root "$root" 2>&1) || got=$?
-  if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; }; then
-    printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
-    return 1
-  fi
-  printf 'self-test ok: %s\n' "$label"
-  return 0
+  expect_outcome "$1" "$3" "$4" '' check_root "$2"
 }
 
 # Prove the guard on a copy of the rule files. Each case edits the copy, then restores it from the pristine copies.

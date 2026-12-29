@@ -26,11 +26,11 @@
 // Chrome resolves from LIVE_SHOT_CHROME, then the newest Playwright Chromium under ~/.cache/ms-playwright, then
 // `chromium`, `chromium-browser` and `google-chrome`. The key travels in the environment, as it does for scripts/live-shot.mjs.
 
-import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { chromeBinary, launchThrowawayChrome, loadAverage } from '../../dev/improve/chrome-pipe.mjs';
 import { armDeadline, msUntil, parseDeadline, trackBrowser } from '../action-deadline.mjs';
 
 const [baseUrl, sessionId, message, mark, outFile, deadlineText] = process.argv.slice(2);
@@ -47,78 +47,6 @@ const DEADLINE = parseDeadline(deadlineText);
 const REPLY_DEADLINE = DEADLINE - 1500;
 const STARTED = Date.now();
 const EXPECTED_WORD = 'hello';
-
-function chromeBinary() {
-  const candidates = [];
-  if (process.env.LIVE_SHOT_CHROME) {
-    candidates.push(process.env.LIVE_SHOT_CHROME);
-  } else {
-    for (const name of ['google-chrome', 'chromium-browser', 'chromium']) {
-      const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' });
-      if (found.status === 0 && found.stdout.trim()) candidates.push(found.stdout.trim());
-    }
-    const cache = path.join(os.homedir(), '.cache', 'ms-playwright');
-    if (fs.existsSync(cache)) {
-      for (const entry of fs.readdirSync(cache).filter((name) => name.startsWith('chromium-')).sort()) {
-        for (const layout of ['chrome-linux', 'chrome-linux64']) {
-          candidates.push(path.join(cache, entry, layout, 'chrome'));
-        }
-      }
-    }
-  }
-  for (const candidate of candidates.reverse()) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
-      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8', timeout: msUntil(DEADLINE) });
-      if (version.error?.code === 'ETIMEDOUT') throw new Error(noReply());
-      if (version.status === 0) return candidate;
-    }
-  }
-  throw new Error('no Chrome binary: set LIVE_SHOT_CHROME to one');
-}
-
-class Cdp {
-  constructor(writable, readable) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.buffer = '';
-    this.writable = writable;
-    readable.setEncoding('utf8');
-    readable.on('data', (chunk) => {
-      this.buffer += chunk;
-      for (;;) {
-        const end = this.buffer.indexOf('\0');
-        if (end < 0) return;
-        const message = JSON.parse(this.buffer.slice(0, end));
-        this.buffer = this.buffer.slice(end + 1);
-        if (message.id === undefined) {
-          this.listeners.get(message.method)?.(message);
-          continue;
-        }
-        const waiter = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
-        else waiter.resolve(message.result ?? {});
-      }
-    });
-  }
-  send(method, params = {}, sessionId = undefined) {
-    const id = this.nextId++;
-    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.writable.write(`${JSON.stringify(message)}\0`);
-    });
-  }
-  on(method, listener) {
-    this.listeners.set(method, listener);
-  }
-  close() {
-    for (const waiter of this.pending.values()) waiter.reject(new Error(`${waiter.method}: the browser closed`));
-    this.pending.clear();
-    this.writable.destroy();
-  }
-}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -142,15 +70,6 @@ async function refusedReply(page) {
   return String(evaluated.result?.value ?? '').slice(0, 300);
 }
 
-// The host's load average, which a timeout's message names, as ready-actions.sh's timeout_words prints it.
-function loadAverage() {
-  try {
-    return fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/).slice(0, 3).join(' ');
-  } catch {
-    return 'unavailable';
-  }
-}
-
 // What the check is doing, and what its last read of the page held; a missing reply's reason names both.
 let step = 'starting Chrome';
 let lastPoll = '';
@@ -161,42 +80,6 @@ function noReply(refused = '') {
     + ` (step: ${step}, loadavg ${loadAverage()}) (${lastPoll || 'no page state'})`
     + ` navigations=${JSON.stringify(navigations.slice(-4))}`
     + (refused ? ` refused reply: ${refused}` : '');
-}
-
-async function launch(binary) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-check-'));
-  const child = spawn(binary, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
-    '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
-    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
-    `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  child.stdio[3].on('error', () => {});
-  child.stdio[4].on('error', () => {});
-  const exited = new Promise((resolve) => {
-    child.once('exit', resolve);
-    child.once('error', resolve);
-  });
-  trackBrowser(child.pid, profile);
-  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
-  const failed = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`)));
-  });
-  failed.catch(() => {});
-  await Promise.race([cdp.send('Browser.getVersion'), failed]);
-  return {
-    cdp,
-    async close() {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-      await exited;
-      cdp.close();
-      fs.rmSync(profile, { recursive: true, force: true });
-    },
-  };
 }
 
 async function readPage(cdp, cdpSessionId) {
@@ -240,7 +123,11 @@ function fail(error) {
 }
 
 async function main() {
-  const browser = await launch(chromeBinary());
+  const binary = chromeBinary(() => msUntil(DEADLINE), noReply);
+  const browser = await launchThrowawayChrome(binary, {
+    profilePrefix: path.join(os.tmpdir(), 'chat-check-'), extraArgs: [], output: 'ignore', env: process.env,
+    track: trackBrowser,
+  });
   const pageErrors = [];
   try {
     step = 'signing in';

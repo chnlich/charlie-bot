@@ -20,8 +20,8 @@
 // before the key is set opens the app's own access-key prompt (`initAuth` in web/static/js/config.js), and a capture
 // that photographed it would show a login card for the app. The capture never waits on an earlier document.
 //
-// It drives Chrome over the DevTools protocol on a pipe, the same way `dev/readme-screenshots/capture.sh` does, so it
-// needs no npm package. The emulated viewport is the requested CSS size at device pixel ratio 1, so the PNG's pixel
+// It drives Chrome through dev/improve/chrome-pipe.mjs. The emulated viewport is the requested CSS size at device pixel
+// ratio 1, so the PNG's pixel
 // size must equal it; a capture that came out at another size fails here instead of passing a screenshot the release's
 // check would refuse.
 //
@@ -49,11 +49,11 @@
 // does not come in time names how long the capture waited, how many requests were still open and the host's load
 // average. A passing capture prints the page's hover and pointer answers on stdout, one line per capture.
 
-import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { chromeBinary, launchThrowawayChrome, loadAverage } from '../dev/improve/chrome-pipe.mjs';
 import { gateProbeStatus, refuseNonAppPage, renderedPageFacts } from '../dev/improve/live-page-facts.mjs';
 import { installCaptureGuard } from '../dev/improve/live-read-guard.mjs';
 import {
@@ -101,92 +101,11 @@ function deadlineReason() {
     + ` loadavg ${loadAverage()})`;
 }
 
-function chromeBinary() {
-  const candidates = [];
-  if (process.env.LIVE_SHOT_CHROME) {
-    candidates.push(process.env.LIVE_SHOT_CHROME);
-  } else {
-    for (const name of ['google-chrome', 'chromium-browser', 'chromium']) {
-      const found = spawnSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' });
-      if (found.status === 0 && found.stdout.trim()) candidates.push(found.stdout.trim());
-    }
-    const cache = path.join(os.homedir(), '.cache', 'ms-playwright');
-    if (fs.existsSync(cache)) {
-      for (const entry of fs.readdirSync(cache).filter((name) => name.startsWith('chromium-')).sort()) {
-        for (const layout of ['chrome-linux', 'chrome-linux64']) {
-          candidates.push(path.join(cache, entry, layout, 'chrome'));
-        }
-      }
-    }
-  }
-  for (const candidate of candidates.reverse()) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
-      const timeout = DEADLINE === undefined ? undefined : msUntil(DEADLINE);
-      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8', timeout });
-      if (version.error?.code === 'ETIMEDOUT') throw new Error(deadlineReason());
-      if (version.status === 0) return candidate;
-    }
-  }
-  throw new Error('no Chrome binary: set LIVE_SHOT_CHROME to one');
-}
-
-// The DevTools protocol over the pipe: one JSON message per NUL-terminated frame in each direction.
-class Cdp {
-  constructor(writable, readable) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.buffer = '';
-    this.writable = writable;
-    readable.setEncoding('utf8');
-    readable.on('data', (chunk) => {
-      this.buffer += chunk;
-      for (;;) {
-        const end = this.buffer.indexOf('\0');
-        if (end < 0) return;
-        const message = JSON.parse(this.buffer.slice(0, end));
-        this.buffer = this.buffer.slice(end + 1);
-        if (message.id === undefined) {
-          this.listeners.get(message.method)?.(message);
-          continue;
-        }
-        const waiter = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
-        else waiter.resolve(message.result ?? {});
-      }
-    });
-  }
-  send(method, params = {}, sessionId = undefined) {
-    const id = this.nextId++;
-    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.writable.write(`${JSON.stringify(message)}\0`);
-    });
-  }
-  // One listener per event method; it receives each event message of that method, with its sessionId.
-  on(method, listener) {
-    this.listeners.set(method, listener);
-  }
-  close() {
-    for (const waiter of this.pending.values()) waiter.reject(new Error(`${waiter.method}: the browser closed`));
-    this.pending.clear();
-    this.writable.destroy();
-  }
+function findChrome() {
+  return chromeBinary(() => (DEADLINE === undefined ? undefined : msUntil(DEADLINE)), deadlineReason);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// The host's load average, which a timeout's message names, as scripts/switch/ready-actions.sh's timeout_words
-// prints it.
-function loadAverage() {
-  try {
-    return fs.readFileSync('/proc/loadavg', 'utf8').trim().split(/\s+/).slice(0, 3).join(' ');
-  } catch {
-    return 'unavailable';
-  }
-}
 
 async function drainPausedRequests(pending) {
   let timeout;
@@ -205,42 +124,11 @@ async function drainPausedRequests(pending) {
   }
 }
 
-async function launch(binary) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'live-shot-'));
-  // Chrome keeps the page's scrollbars: a layout that wraps only with a scrollbar shows in the capture.
-  const child = spawn(binary, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
-    '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
-    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain', ...INPUT_BROWSER_ARGS,
-    `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  // A browser that exits resets both pipes. The exit reports the failure, so the pipes need no handler of their own.
-  child.stdio[3].on('error', () => {});
-  child.stdio[4].on('error', () => {});
-  const exited = new Promise((resolve) => {
-    child.once('exit', resolve);
-    child.once('error', resolve);
+function launch(binary) {
+  return launchThrowawayChrome(binary, {
+    profilePrefix: path.join(os.tmpdir(), 'live-shot-'), extraArgs: INPUT_BROWSER_ARGS, output: 'ignore',
+    env: process.env, track: trackBrowser,
   });
-  trackBrowser(child.pid, profile);
-  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
-  const failed = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`)));
-  });
-  failed.catch(() => {});
-  await Promise.race([cdp.send('Browser.getVersion'), failed]);
-  return {
-    cdp,
-    async close() {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-      await exited;
-      cdp.close();
-      fs.rmSync(profile, { recursive: true, force: true });
-    },
-  };
 }
 
 async function capture(browser, url) {
@@ -342,14 +230,14 @@ function pngSize(buffer) {
 }
 
 if (baseUrl === '--preflight' && process.argv.length === 3) {
-  const probe = await launch(chromeBinary());
+  const probe = await launch(findChrome());
   await probe.close();
   process.exit(0);
 }
 
 validateCapture();
 const disarm = DEADLINE === undefined ? () => {} : armDeadline(DEADLINE, () => console.error(deadlineReason()));
-const browser = await launch(chromeBinary());
+const browser = await launch(findChrome());
 try {
   const { png, readings } = await capture(browser, `${baseUrl}${view}`);
   const size = pngSize(png);

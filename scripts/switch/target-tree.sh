@@ -4,10 +4,12 @@
 set -euo pipefail
 
 # The files outside scripts/ that the exported scripts read at run time, each at its path in the target commit. The page
-# capture (scripts/live-shot.mjs) imports the request guard, the page facts and the input profile from dev/improve, and
-# the profile imports the window-size list. A commit that predates a file has no script that reads it, so the export
+# capture (scripts/live-shot.mjs) imports the request guard, the page facts and the input profile from dev/improve, it
+# and the chat check (scripts/switch/chat-check.mjs) import the Chrome driver from there, and the input profile imports
+# the window-size list. A commit that predates a file has no script that reads it, so the export
 # takes each path only when it holds it.
 TARGET_TREE_FILES=(
+  dev/improve/chrome-pipe.mjs
   dev/improve/live-read-guard.mjs
   dev/improve/live-page-facts.mjs
   dev/improve/ux-input-profile.mjs

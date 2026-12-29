@@ -83,6 +83,7 @@ paths = [
   "scripts/switch/ready-actions.sh",
   "scripts/switch/check-session.sh",
   "scripts/switch/chat-check.mjs",
+  "dev/improve/chrome-pipe.mjs",
   "rust/crates/features/web_reply/src/reply_post.rs",
   "rust/crates/runtime/store/src/**",
   "rust/crates/runtime/agents/src/usage.rs",
@@ -141,14 +142,16 @@ paths = ["scripts/switch-server.sh", "scripts/switch/**", "scripts/start-server.
 rust = "binary_id(charliebot-script-tests::switch_server) + binary_id(charliebot-script-tests::release) + binary_id(charliebot-script-tests::start_server) + binary_id(charliebot-script-tests::setup_scripts)"
 
 # The switch's common page check. The switch tests run the capture in a real Chrome, and the fresh-home test runs
-# live-capture.sh against a real server. The capture imports the request guard of dev/improve/live-read-guard.mjs, the
-# page facts of dev/improve/live-page-facts.mjs and the input profile of dev/improve/ux-input-profile.mjs, which the
-# kit's screenshot driver imports too, and the window-size list that profile reads.
+# live-capture.sh against a real server. The capture imports the Chrome driver of dev/improve/chrome-pipe.mjs, the
+# request guard of dev/improve/live-read-guard.mjs, the page facts of dev/improve/live-page-facts.mjs and the input
+# profile of dev/improve/ux-input-profile.mjs, which the kit's screenshot driver imports too, and the window-size list
+# that profile reads.
 [[entry]]
 paths = [
   "scripts/live-shot.mjs",
   "scripts/action-deadline.mjs",
   "scripts/live-capture.sh",
+  "dev/improve/chrome-pipe.mjs",
   "dev/improve/live-read-guard.mjs",
   "dev/improve/live-page-facts.mjs",
   "dev/improve/ux-input-profile.mjs",

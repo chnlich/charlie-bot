@@ -724,7 +724,12 @@ mod tests {
         }),
       )
       .unwrap();
-    let archive = store.archive_events_before(session_id, cutoff).await.unwrap();
+    // The recycle runs as its own task: its renames are not the holder's.
+    let recycle = tokio::spawn({
+      let store = Arc::clone(&store);
+      async move { store.archive_events_before(session_id, cutoff).await }
+    });
+    let archive = recycle.await.unwrap().unwrap();
     assert!(archive.is_some(), "the recycle archives the two old events");
     assert!(guard.release().await.is_err(), "the failed sync reaches the holder");
 

@@ -12,8 +12,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
-use std::thread::{self, ThreadId};
 
+use charliebot_core::control_hold::{ControlHold, Owner};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -24,19 +24,6 @@ pub(crate) enum Rank {
   Run,
   Control,
   Metadata,
-}
-
-/// The task that holds a lock, or the thread for code that no task runs.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Owner {
-  Task(tokio::task::Id),
-  Thread(ThreadId),
-}
-
-impl Owner {
-  fn current() -> Self {
-    tokio::task::try_id().map_or_else(|| Self::Thread(thread::current().id()), Self::Task)
-  }
 }
 
 /// `(session_id, run_id)` of a run lock, or `(platform, place key)` of a place lock.
@@ -66,19 +53,6 @@ impl LockOrder {
     debug_assert!(false, "lock order violated: took the {rank:?} lock while holding {held:?}");
   }
 
-  /// Report a wait for an fsync by a task that holds the control lock: every other writer would wait for the disk
-  /// with it. A holder releases with [`crate::ControlGuard::release`], which waits once the lock is free.
-  pub(crate) fn check_disk_wait(&self) {
-    let under_control = self
-      .held()
-      .get(&Owner::current())
-      .is_some_and(|locks| locks.iter().any(|lock| lock.rank == Rank::Control));
-    if under_control {
-      tracing::error!(target: STORE_LOG_TARGET, "disk_wait_under_control_lock");
-      debug_assert!(false, "waited for an fsync while holding the control lock");
-    }
-  }
-
   /// Record that the current task holds a `rank` lock until the returned entry drops.
   pub(crate) fn hold(self: &Arc<Self>, rank: Rank) -> Held {
     self.enter(rank, None)
@@ -87,7 +61,8 @@ impl LockOrder {
   fn enter(self: &Arc<Self>, rank: Rank, run: Option<RunKey>) -> Held {
     let owner = Owner::current();
     self.held().entry(owner).or_default().push(HeldLock { rank, run: run.clone() });
-    Held { order: Arc::clone(self), owner, rank, run }
+    let control = (rank == Rank::Control).then(ControlHold::enter);
+    Held { order: Arc::clone(self), owner, rank, run, _control: control }
   }
 
   pub(crate) fn holds_run(&self, key: &RunKey) -> bool {
@@ -108,6 +83,8 @@ pub(crate) struct Held {
   owner: Owner,
   rank: Rank,
   run: Option<RunKey>,
+  /// Set for the control lock, whose holders the shared file writers ask about.
+  _control: Option<ControlHold>,
 }
 
 impl Drop for Held {
@@ -184,6 +161,14 @@ impl PlaceGuard {
 
 #[cfg(test)]
 mod tests {
+  use std::fs;
+  use std::io;
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+  use std::path::Path;
+
+  use charliebot_core::fsutil::{self, StagedFile};
+  use charliebot_core::off_worker::off_worker;
+
   use crate::store::test_support::make_test_store;
   use crate::{RunOutcome, RunOutcomeKind};
 
@@ -246,5 +231,146 @@ mod tests {
       store.node_state("synthetic").unwrap().runs.terminal_outcome("run-a").unwrap(),
       Some(RunOutcomeKind::Interrupted)
     );
+  }
+
+  /// One shared writer of a file that holds content when `existing` is set.
+  struct Writer {
+    name: &'static str,
+    existing: bool,
+    write: fn(&Path) -> io::Result<()>,
+  }
+
+  fn publish_staged(path: &Path) -> io::Result<()> {
+    StagedFile::create(path)?.publish()
+  }
+
+  fn rename_over_without_exchange(path: &Path) -> io::Result<()> {
+    /// Restores the exchange when the check's panic unwinds through the write.
+    struct Restore;
+    impl Drop for Restore {
+      fn drop(&mut self) {
+        fsutil::refuse_exchange(false);
+      }
+    }
+    fsutil::refuse_exchange(true);
+    let _restore = Restore;
+    fsutil::atomic_write_text(path, "new")
+  }
+
+  /// The writers that wait for the disk: each syncs, or renames onto an existing file.
+  const WAITING: &[Writer] = &[
+    Writer { name: "staged publish", existing: true, write: publish_staged },
+    Writer {
+      name: "renamed",
+      existing: true,
+      write: |path| fsutil::atomic_write_text_renamed(path, "new"),
+    },
+    Writer {
+      name: "stream",
+      existing: true,
+      write: |path| fsutil::atomic_write_stream(path, |_| Ok(())),
+    },
+    Writer {
+      name: "build",
+      existing: true,
+      write: |path| fsutil::atomic_build_mode(path, 0o600, |_| Ok(())),
+    },
+    Writer { name: "no exchange", existing: true, write: rename_over_without_exchange },
+    Writer {
+      name: "synced",
+      existing: false,
+      write: |path| fsutil::atomic_write_text_synced(path, "new"),
+    },
+    Writer {
+      name: "mode",
+      existing: false,
+      write: |path| fsutil::atomic_write_mode(path, b"new", 0o600),
+    },
+    Writer {
+      name: "append",
+      existing: false,
+      write: |path| fsutil::append_line(path, b"new\n", 0o600).map(drop),
+    },
+    Writer { name: "sync data", existing: true, write: fsutil::sync_data },
+    Writer { name: "truncate", existing: true, write: |path| fsutil::truncate_locked(path, 0) },
+  ];
+
+  /// The writers that do not wait: an exchange, a rename to a new path and an unsynced append.
+  const FREE: &[Writer] = &[
+    Writer {
+      name: "exchange",
+      existing: true,
+      write: |path| fsutil::atomic_write_text(path, "new"),
+    },
+    Writer { name: "new staged publish", existing: false, write: publish_staged },
+    Writer {
+      name: "exchanged stream",
+      existing: true,
+      write: |path| fsutil::atomic_write_stream_exchanged(path, |_| Ok(())),
+    },
+    Writer {
+      name: "new exchange writer",
+      existing: false,
+      write: |path| fsutil::atomic_write_text(path, "new"),
+    },
+    Writer {
+      name: "new renamed",
+      existing: false,
+      write: |path| fsutil::atomic_write_text_renamed(path, "new"),
+    },
+    Writer {
+      name: "new stream",
+      existing: false,
+      write: |path| fsutil::atomic_write_stream(path, |_| Ok(())),
+    },
+    Writer {
+      name: "new build",
+      existing: false,
+      write: |path| fsutil::atomic_build_mode(path, 0o600, |_| Ok(())),
+    },
+    Writer {
+      name: "unsynced append",
+      existing: true,
+      write: |path| fsutil::append_line_unsynced(path, b"new\n", 0o600).map(drop),
+    },
+  ];
+
+  /// Run `writer` on a fresh file, and return whether the check failed it.
+  fn fails(writer: &Writer) -> bool {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("record");
+    if writer.existing {
+      fs::write(&path, "old").unwrap();
+    }
+    match catch_unwind(AssertUnwindSafe(|| (writer.write)(&path))) {
+      Ok(written) => {
+        written.unwrap_or_else(|error| panic!("{}: {error}", writer.name));
+        false
+      }
+      Err(panic) => {
+        let message = panic.downcast_ref::<&str>().expect("an assertion message");
+        assert!(message.contains("holding the control lock"), "{}: {message}", writer.name);
+        true
+      }
+    }
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn only_a_writer_that_waits_for_the_disk_fails_under_the_control_lock() {
+    let (_home, store) = make_test_store();
+    let check = |held: bool| {
+      for writer in WAITING {
+        assert_eq!(fails(writer), held, "{}, held: {held}", writer.name);
+        assert_eq!(off_worker(|| fails(writer)), held, "{} off worker, held: {held}", writer.name);
+      }
+      for writer in FREE {
+        assert!(!fails(writer), "{}, held: {held}", writer.name);
+      }
+    };
+    check(false);
+    let guard = store.control_lock().await;
+    check(true);
+    guard.release().await.unwrap();
+    check(false);
   }
 }

@@ -229,12 +229,12 @@ impl CheckpointFile {
   }
 
   /// Write the file to `path`. A torn or stale copy fails validation and the next cold read scans the log whole, so the
-  /// write takes no sync.
+  /// write takes no sync. A cold read can run under the control lock, so the swap is an exchange.
   pub(crate) fn write(&self, path: &Path) -> StoreResult<()> {
     if let Some(parent) = path.parent() {
       std::fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     }
-    fsutil::atomic_write_stream(path, |stream| {
+    fsutil::atomic_write_stream_exchanged(path, |stream| {
       stream.write_all(self.header.as_bytes())?;
       stream.write_all(b"\n")?;
       stream.write_all(self.facts.as_bytes())?;

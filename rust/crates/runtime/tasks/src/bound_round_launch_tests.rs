@@ -77,25 +77,23 @@ async fn bound_round_child_metadata_visible_at_launch() {
     TaskSpec { goal: "Synthetic bound round goal".to_string(), ..TaskSpec::default() };
 
   // The order of `routes::delegate_bound_round`: create, then register the run, then release the lock, then launch.
+  let caller = TaskCaller::Agent { session_id: parent.id.clone() };
+  let create = CreateTask {
+    request_id: round_request.to_string(),
+    task_parent_id: Some(parent.id.clone()),
+    profile: TaskProfile::Worker,
+    task: Some(task_spec),
+    name: None,
+    backend: Some("fable".to_string()),
+    group: None,
+    session_id: None,
+  };
+  // Staged before the lock, as the route does.
+  let prepared = features.store.prepare_task_create(&create, &caller).unwrap();
   let guard = features.store.control_lock().await;
   let child = features
     .store
-    .create_prepared_task_locked(
-      &guard,
-      CreateTask {
-        request_id: round_request.to_string(),
-        task_parent_id: Some(parent.id.clone()),
-        profile: TaskProfile::Worker,
-        task: Some(task_spec),
-        name: None,
-        backend: Some("fable".to_string()),
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::Agent { session_id: parent.id.clone() },
-      Map::new(),
-      None,
-    )
+    .create_prepared_task_locked(&guard, create, caller, Map::new(), prepared)
     .await
     .unwrap();
   let run_id = control_events::stable_run_id(&child.id, &format!("{round_request}:work"));

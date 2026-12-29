@@ -39,10 +39,12 @@ does not have. Skip such a topic in a round until a kit change adds that metric.
   `evidence/20261212T1440Z/chat-sidebar-first-screen-bcece5def.bundle`, a git bundle with prerequisite `9d51ad349`.
 - Date: 2026-12-12.
 
-- Topic: `Store::control_lock` holds queue every internal write for tens of seconds. Closed 2026-12-25 as met: on the
-  live server, no wait or hold reached 3 s after the repairs, and the longest hold in the last hours read was 1.26 s.
-  Reopen it when a `slow_control_lock` line shows a wait or hold of 3 s or more. Do not split the lock without the
-  approver's approval.
+- Topic: `Store::control_lock` holds queue every internal write. The lock stays one lock. Under it no code waits for
+  an fsync or replaces a file with a plain rename. `charliebot_core::control_hold` enforces both for the writers of
+  `fsutil` and for the append sync tickets: it fails a debug build and logs `disk_wait_under_control_lock`. It sees
+  neither a direct `std::fs` call nor a `spawn_blocking` closure. No code is meant to read a whole cold history under
+  the lock; nothing checks that, and a history change after the warm-up read can still force one. Reopen the topic when
+  a `slow_control_lock` line shows a wait or a hold of over 1 s. Splitting the lock still needs the approver's approval.
 
 ## Poor-network scenarios
 

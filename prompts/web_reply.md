@@ -60,7 +60,8 @@ nothing, so act on its findings and submit again.
 - **Remaining** holds one item for each open milestone whose next step is this session's or its workers', and what it waits on;
   the last item is the Goal's completion condition. A date appears when something real sets it. The list is empty once the Goal is
   delivered. An item that waits on another person or team names the message that asked them and when it was sent.
-- **Now** is one or two sentences, under 200 characters.
+- **Now** is one or two sentences, under 200 characters. A decision, answer, reading or action that the user
+  still owes goes to **Waiting on you** and stays out of Now, also when the work waits for it.
 - **Waiting on you** holds one item for each decision or action that only the user can settle, and drops it once settled. Its
   `text` opens with the problem or goal; `context` says what each answer changes, what the line does now, and why now. A
   reversible choice is yours: make it and name it in the reply. Before you store an item, check the user's earlier words as

@@ -61,7 +61,7 @@ The status tells a returning reader where the work stands:
 
 - **Goal**: the aligned goal, its boundary, any e2e handover that covers it (with its source), and the completion condition.
 - **Remaining**: the open milestones that this session or its workers own, in order.
-- **Now**: the agent side of the next milestone and what it waits on.
+- **Now**: the agent side of the next milestone and the job, worker, session or trigger it waits on.
 - **Waiting on you**: each item that only the user can settle, by kind: `takeoff` (a take off, or an approval a rule
   requires), `user_action` (an action or fact only the user has), `review` (a finished product that affects other
   people or cannot be undone), or `read` (a page or document this session handed the user to read).

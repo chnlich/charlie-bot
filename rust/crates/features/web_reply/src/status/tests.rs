@@ -3475,18 +3475,15 @@ async fn a_waiting_set_over_a_large_cold_log_runs_no_check_under_the_control_loc
   std::io::Write::write_all(&mut log, format!("{line}\n").repeat(100_000).as_bytes())
     .expect("the log grows");
   home.features.store.clear_chat_events_cache(&sid);
-  let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-  let probe = tokio::spawn({
-    let (store, done) = (Arc::clone(&home.features.store), Arc::clone(&done));
-    async move {
-      let mut longest = Duration::ZERO;
-      while !done.load(std::sync::atomic::Ordering::SeqCst) {
-        let queued = std::time::Instant::now();
-        drop(store.control_lock().await);
-        longest = longest.max(queued.elapsed());
-        tokio::time::sleep(Duration::from_millis(1)).await;
-      }
-      longest
+  // Each read of the log during the set: whether the control lock was held then.
+  let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+  charliebot_core::read_tally::watch(home.features.store.chat_events_path(&sid), {
+    let (store, reads) = (Arc::downgrade(&home.features.store), Arc::clone(&reads));
+    move || {
+      reads
+        .lock()
+        .unwrap()
+        .extend(store.upgrade().map(|store| store.control_lock_holder().is_some()))
     }
   });
   let before = check_runs(&sid).len();
@@ -3494,10 +3491,12 @@ async fn a_waiting_set_over_a_large_cold_log_runs_no_check_under_the_control_loc
   let patch = json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string();
   set_status(&home.features, &sid, &patch).await.expect("the set stores");
 
-  done.store(true, std::sync::atomic::Ordering::SeqCst);
   assert_eq!(check_runs(&sid)[before..], [false]);
-  let longest = probe.await.unwrap();
-  assert!(longest < Duration::from_millis(100), "the lock was held {longest:?}");
+  // Nothing is appended between the checks and the lock here, so the hold has nothing of the log to read.
+  let reads = reads.lock().unwrap();
+  assert!(!reads.is_empty(), "the watch saw no read of the log");
+  let locked = reads.iter().filter(|locked| **locked).count();
+  assert_eq!(locked, 0, "reads of the log under the control lock, of {}", reads.len());
 }
 
 /// What lands between a set's checks and its take of the control lock.
@@ -3525,7 +3524,11 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
       let (features, sid) = (Arc::clone(&home.features), sid.clone());
       async move { set_status(&features, &sid, &patch).await }
     });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The checks have begun, so each change below lands after what they rest on was read.
+    while check_runs(&sid).len() == before {
+      assert!(!set.is_finished(), "{between:?}: the set ended with no check");
+      tokio::time::sleep(Duration::from_millis(1)).await;
+    }
     match between {
       // The input makes the settle record stale, so the kept item needs a new cold read.
       Between::Input => {

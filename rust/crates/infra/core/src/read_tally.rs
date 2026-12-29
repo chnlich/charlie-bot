@@ -16,8 +16,26 @@ pub fn start() {
   ON.store(true, Ordering::Release);
 }
 
+#[cfg(feature = "test-support")]
+type Watch = (PathBuf, Box<dyn Fn() + Send>);
+
+#[cfg(feature = "test-support")]
+static WATCHES: Mutex<Vec<Watch>> = Mutex::new(Vec::new());
+
+/// Run `hook` at every later noted read of the file at `path`, on the reading thread. The hook must note no read.
+#[cfg(feature = "test-support")]
+pub fn watch(path: PathBuf, hook: impl Fn() + Send + 'static) {
+  WATCHES.lock().unwrap_or_else(PoisonError::into_inner).push((path, Box::new(hook)));
+}
+
 /// Record that the file at `path` is being read.
 pub fn note(path: &Path) {
+  #[cfg(feature = "test-support")]
+  for (watched, hook) in WATCHES.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+    if watched == path {
+      hook();
+    }
+  }
   if !ON.load(Ordering::Acquire) {
     return;
   }

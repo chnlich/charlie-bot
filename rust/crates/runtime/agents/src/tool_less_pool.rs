@@ -96,13 +96,11 @@ fn record_member_failure(
   let now = UtcDateTime::now();
   let refusal = provider_refusal::classify(&error.to_string(), None, now);
   let reason = if error.timed_out() {
-    QUOTA_REASON_TIMEOUT
+    Some(QUOTA_REASON_TIMEOUT)
   } else {
-    let Some(reason) = refusal.failure.availability_reason() else {
-      return Ok(());
-    };
-    reason
+    refusal.failure.availability_reason()
   };
+  let Some(reason) = reason else { return Ok(()) };
   let selector = call.pool.selector(call.cfg);
   slot_failure::record_slot_failure(
     &selector,
@@ -129,20 +127,16 @@ mod tests {
 
   const TIMEOUT: Duration = Duration::from_secs(30);
 
-  /// A host whose call class `Thread` selects the pool `thread`, over the scripted types answering with `responder`.
+  /// A host whose call class `Thread` selects a pool of all `options`, over the scripted types answering with
+  /// `responder`.
   fn scripted_fixture(
     home: &Path,
     options: &[(&str, &str)],
-    members: &[&str],
     responder: Arc<Responder>,
   ) -> ScriptedHost {
-    scripted_host(
-      home,
-      options,
-      &[("thread", members)],
-      &[(CallClass::Thread, "thread")],
-      responder,
-    )
+    let members: Vec<&str> = options.iter().map(|(id, _)| *id).collect();
+    let pools = [("thread", members.as_slice())];
+    scripted_host(home, options, &pools, &[(CallClass::Thread, "thread")], responder)
   }
 
   fn call_of(fixture: &ScriptedHost) -> ToolLessCall<'_> {
@@ -166,7 +160,6 @@ mod tests {
     let fixture = scripted_fixture(
       home.path(),
       &[("cap", TOOL_CAPABLE_TYPE), ("tl", TOOL_LESS_TYPE)],
-      &["cap", "tl"],
       Arc::new(answer_from_tool_less),
     );
     let answer = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap();
@@ -178,12 +171,8 @@ mod tests {
   #[tokio::test]
   async fn a_pool_of_refused_members_fails_without_a_run() {
     let home = tempfile::tempdir().unwrap();
-    let fixture = scripted_fixture(
-      home.path(),
-      &[("cap", TOOL_CAPABLE_TYPE)],
-      &["cap"],
-      Arc::new(answer_from_tool_less),
-    );
+    let fixture =
+      scripted_fixture(home.path(), &[("cap", TOOL_CAPABLE_TYPE)], Arc::new(answer_from_tool_less));
     let error = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap_err();
     assert!(error.to_string().contains("refused [cap (scripted_tool_capable)]"), "{error}");
     assert_eq!(fixture.record.tool_capable_builds(), 0);
@@ -205,7 +194,6 @@ mod tests {
     let fixture = scripted_fixture(
       home.path(),
       &[("alpha", TOOL_LESS_TYPE), ("beta", TOOL_LESS_TYPE)],
-      &["alpha", "beta"],
       responder,
     );
     let answer = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap();
@@ -222,12 +210,8 @@ mod tests {
   #[tokio::test]
   async fn an_unset_call_class_names_no_member_and_runs_nothing() {
     let home = tempfile::tempdir().unwrap();
-    let mut fixture = scripted_fixture(
-      home.path(),
-      &[("tl", TOOL_LESS_TYPE)],
-      &["tl"],
-      Arc::new(answer_from_tool_less),
-    );
+    let mut fixture =
+      scripted_fixture(home.path(), &[("tl", TOOL_LESS_TYPE)], Arc::new(answer_from_tool_less));
     fixture.cfg.backends.calls = Default::default();
     let error = tool_less_text(&call_of(&fixture), "prompt", "system").await.unwrap_err();
     assert!(error.to_string().contains("backends.calls.thread is unset"), "{error}");

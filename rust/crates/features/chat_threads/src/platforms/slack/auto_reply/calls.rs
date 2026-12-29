@@ -193,22 +193,19 @@ async fn ask<T: DeserializeOwned>(
   role: &str,
 ) -> Result<T> {
   let first = tool_less_text(call, prompt, system).await?;
-  match parse(&first.text, role) {
-    Ok(value) => {
-      trace(role, call, prompt, system, &first, None)?;
-      Ok(value)
-    }
-    Err(error) => {
-      tracing::info!(
-        event = "slack_auto_reply_malformed_answer",
-        role,
-        "the {role} answer was asked once more: {error:#}"
-      );
-      let again = tool_less_text(call, prompt, system).await?;
-      trace(role, call, prompt, system, &first, Some(&again))?;
-      parse(&again.text, role)
-    }
-  }
+  let parsed = parse(&first.text, role);
+  let Err(error) = &parsed else {
+    trace(role, call, prompt, system, &first, None)?;
+    return parsed;
+  };
+  tracing::info!(
+    event = "slack_auto_reply_malformed_answer",
+    role,
+    "the {role} answer was asked once more: {error:#}"
+  );
+  let again = tool_less_text(call, prompt, system).await?;
+  trace(role, call, prompt, system, &first, Some(&again))?;
+  parse(&again.text, role)
 }
 
 /// A labelled block of JSON data. The value is serialized as JSON, so every string in it stays inside its quotes and

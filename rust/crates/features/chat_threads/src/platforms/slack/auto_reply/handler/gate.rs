@@ -7,10 +7,9 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use charliebot_core::reply_to::{Place, ReplyTo};
-use charliebot_services::draft::DraftSent;
-use charliebot_services::draft::{AutomaticSendCheck, RegisteredDraft, Verdict};
+use charliebot_services::draft::{AutomaticSendCheck, DraftSent, RegisteredDraft, Verdict};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -24,6 +23,7 @@ use super::context::Run;
 use super::place;
 use super::policy::{AUTOMATIC_PER_DAY, INTERIM_AFTER_SECS, SEND_WITHIN_SECS};
 use super::posts;
+use super::sessions;
 use crate::platforms::slack::config;
 use crate::platforms::slack::posted_form::is_posted_body;
 
@@ -33,7 +33,9 @@ pub struct AutoSend<'r, 'a> {
   /// Set when the check returns a send. A send that finds the draft already posted returns the same outcome as one
   /// that posts it, so the caller counts a post only when this is set.
   returned_send: AtomicBool,
-  /// Set when the check's hold is final for the draft. See `Checked`.
+  /// Set when no later run can lift the check's hold: the draft's message is gone or its text changed, or the operator
+  /// answered its burst. The send path then records the draft as held, so no later run reads Slack for it. Every other
+  /// hold depends on the switches or the day's count, which a later run reads again.
   settled: AtomicBool,
 }
 
@@ -42,14 +44,52 @@ impl<'r, 'a> AutoSend<'r, 'a> {
     Self { run, returned_send: AtomicBool::new(false), settled: AtomicBool::new(false) }
   }
 
-  /// Whether the check let the draft through to the platform.
   pub(super) fn returned_send(&self) -> bool {
     self.returned_send.load(Ordering::SeqCst)
   }
 
-  /// Whether the check's hold is final for the draft.
   pub(super) fn settled(&self) -> bool {
     self.settled.load(Ordering::SeqCst)
+  }
+
+  fn settled_hold(&self, reason: &str) -> Verdict {
+    self.settled.store(true, Ordering::SeqCst);
+    Verdict::Hold(reason.to_string())
+  }
+
+  /// The verdict on a draft that the send path would send now. A draft that Slack already holds is recorded as sent
+  /// whatever the switches say, so that a later send never posts it twice. Slack holds it when an operator's post is what
+  /// Slack returns for the body the send path posts, unchanged: `posted_form::is_posted_body`.
+  async fn verdict(&self, draft: &RegisteredDraft, reply_to: &ReplyTo) -> Result<Verdict> {
+    let (run, slack) = (self.run, self.run.pipeline.slack());
+    let operator = run.pipeline.operator_id();
+    let direct = place::direct(reply_to.place);
+    let Some(burst) = anchor_of(run, reply_to, thread_of(&draft.target)?).await? else {
+      return Ok(self.settled_hold("the message is gone or its text changed"));
+    };
+    let posts =
+      operator_answer::posts_after(slack, operator, &burst, &burst, direct, |_| Ok(true)).await?;
+    if let Some(post) = posts.iter().find(|post| is_posted_body(&post.text, &draft.body)) {
+      let url = slack.permalink(&reply_to.channel, post.ts).await?;
+      return Ok(Verdict::AlreadyPosted(DraftSent { sender: operator.to_string(), url }));
+    }
+    if !automatic_allowed(run, reply_to.place)? {
+      return Ok(Verdict::Hold(
+        "the cron task is disabled or the place is not in slack.auto_send_places".to_string(),
+      ));
+    }
+    let operator_name = run.pipeline.operator_display_name();
+    if operator_answer::reacted(operator, &burst)?
+      || posts.iter().any(|post| !is_interim(&post.text, operator_name))
+    {
+      return Ok(self.settled_hold("the operator answered after the burst"));
+    }
+    let today = automatic_today(run, &reply_to.channel).await?;
+    if today >= AUTOMATIC_PER_DAY {
+      return Ok(Verdict::Hold(format!("{today} automatic replies went out here today")));
+    }
+    self.returned_send.store(true, Ordering::SeqCst);
+    Ok(Verdict::Send)
   }
 }
 
@@ -59,48 +99,18 @@ impl AutomaticSendCheck for AutoSend<'_, '_> {
     draft: &'a RegisteredDraft,
     reply_to: &'a ReplyTo,
   ) -> BoxFuture<'a, anyhow::Result<Verdict>> {
-    Box::pin(async move {
-      let checked = check_draft(self.run, draft, reply_to).await?;
-      self.returned_send.store(matches!(checked.verdict, Verdict::Send), Ordering::SeqCst);
-      self.settled.store(checked.settled, Ordering::SeqCst);
-      Ok(checked.verdict)
-    })
+    Box::pin(self.verdict(draft, reply_to))
   }
-}
-
-/// A send check's verdict. `settled` marks a hold that no later run can lift: the draft's message is gone or its text
-/// changed, or the operator answered its burst. The send path then records the draft as held, so no later run reads
-/// Slack for it. Every other hold depends on the switches or the day's count, which a later run reads again.
-struct Checked {
-  verdict: Verdict,
-  settled: bool,
-}
-
-impl Checked {
-  fn open(verdict: Verdict) -> Self {
-    Self { verdict, settled: false }
-  }
-
-  fn settled(verdict: Verdict) -> Self {
-    Self { verdict, settled: true }
-  }
-}
-
-/// Whether the cron task that binds the handler is still enabled.
-fn enabled(run: &Run<'_>) -> Result<bool> {
-  Ok(super::sessions::handler_sessions(run.features)?.iter().any(|session| session == run.session))
-}
-
-fn places(run: &Run<'_>) -> Result<Vec<Place>> {
-  let cfg = run.features.config.get()?;
-  Ok(config::auto_send_places(&cfg))
 }
 
 /// Whether the program may send drafts of `place` by itself now: the cron task is enabled and the place is in
 /// `slack.auto_send_places`. The send check and the interim sentence both rest on it, and a caller starts no automatic
 /// send for a place that fails it.
 pub(super) fn automatic_allowed(run: &Run<'_>, place: Place) -> Result<bool> {
-  Ok(enabled(run)? && places(run)?.contains(&place))
+  Ok(
+    sessions::is_bound(run.features, run.session)?
+      && config::auto_send_places(&*run.features.config.get()?).contains(&place),
+  )
 }
 
 /// Whether a post is the interim sentence as it is posted in `operator`'s name, in either language.
@@ -108,55 +118,6 @@ pub fn is_interim(text: &str, operator: &str) -> bool {
   [Language::English, Language::Chinese]
     .into_iter()
     .any(|language| text == fixed_text::marked(fixed_text::checking(language), operator))
-}
-
-/// The verdict on a draft that the send path would send now. A draft that Slack already holds is recorded as sent
-/// whatever the switches say, so that a later send never posts it twice. Slack holds it when an operator's post is what
-/// Slack returns for the body the send path posts, unchanged: `posted_form::is_posted_body`.
-async fn check_draft(
-  run: &Run<'_>,
-  draft: &RegisteredDraft,
-  reply_to: &ReplyTo,
-) -> Result<Checked> {
-  let thread = thread_of(&draft.target)?;
-  let Some(burst) = anchor_of(run, reply_to, thread).await? else {
-    return Ok(Checked::settled(Verdict::Hold(
-      "the message is gone or its text changed".to_string(),
-    )));
-  };
-  let posts = operator_answer::operator_posts_after(
-    run.pipeline.slack(),
-    run.pipeline.operator_id(),
-    &burst,
-    place::direct(reply_to.place),
-    |_| Ok(true),
-  )
-  .await?;
-  if let Some((ts, _)) = posts.iter().find(|(_, text)| is_posted_body(text, &draft.body)) {
-    let url = run.pipeline.slack().permalink(&reply_to.channel, *ts).await?;
-    let sent = DraftSent { sender: run.pipeline.operator_id().to_string(), url };
-    return Ok(Checked::open(Verdict::AlreadyPosted(sent)));
-  }
-  if !automatic_allowed(run, reply_to.place)? {
-    return Ok(Checked::open(Verdict::Hold(
-      "the cron task is disabled or the place is not in slack.auto_send_places".to_string(),
-    )));
-  }
-  let operator_name = run.pipeline.operator_display_name();
-  if operator_answer::reacted(run.pipeline.operator_id(), &burst)?
-    || posts.iter().any(|(_, text)| !is_interim(text, operator_name))
-  {
-    return Ok(Checked::settled(Verdict::Hold(
-      "the operator answered after the burst".to_string(),
-    )));
-  }
-  let today = automatic_today(run, &reply_to.channel).await?;
-  if today >= AUTOMATIC_PER_DAY {
-    return Ok(Checked::open(Verdict::Hold(format!(
-      "{today} automatic replies went out here today"
-    ))));
-  }
-  Ok(Checked::open(Verdict::Send))
 }
 
 /// After classification calls for a reply to an internal sender, post at most once before the hour.
@@ -175,13 +136,9 @@ pub async fn post_interim(
   {
     return Ok(false);
   }
-  let target = json!({
-    "channel": burst.channel,
-    "thread": burst.last.thread_ts.map(|thread| thread.to_string()),
-  });
   let platform = run.features.hooks.draft_ops()?.platform(run.features, config::NAME)?;
   let sent = platform
-    .send(&target, &sentence)
+    .send(&target_of(burst), &sentence)
     .await
     .map_err(|failure| anyhow!("the interim sentence failed: {failure:?}"))?;
   posts::note_interim(run, sent.url);
@@ -189,8 +146,8 @@ pub async fn post_interim(
 }
 
 /// Whether the interim sentence may go out now: the place allows automatic sends, the burst still reads as it did, the
-/// operator has put no emoji on it, no post of the operator would hold the answer in `check_draft`, the sentence is not
-/// already posted, and the conversation has room under the daily cap. The sentence does not count toward the cap.
+/// operator has put no emoji on it, no post of the operator would hold the answer in `AutoSend::verdict`, the sentence is
+/// not already posted, and the conversation has room under the daily cap. The sentence does not count toward the cap.
 async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<bool> {
   if !automatic_allowed(run, place)? {
     return Ok(false);
@@ -209,11 +166,12 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   // once, so a sentence that this run posted was for another burst too.
   let earliest_own = burst.last.ts.plus_secs(INTERIM_AFTER_SECS - 60);
   let operator_name = run.pipeline.operator_display_name();
-  // Every post that is not an interim sentence holds, as in `check_draft`. An interim sentence in a thread or a direct
-  // message holds too; at channel level only this burst's own does.
-  let posts = operator_answer::operator_posts_after(
+  // Every post that is not an interim sentence holds, as in `AutoSend::verdict`. An interim sentence in a thread or a
+  // direct message holds too; at channel level only this burst's own does.
+  let posts = operator_answer::posts_after(
     slack,
     run.pipeline.operator_id(),
+    &fresh,
     &fresh,
     place::direct(place),
     |post| {
@@ -227,10 +185,7 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
     },
   )
   .await?;
-  if !posts.is_empty() {
-    return Ok(false);
-  }
-  Ok(automatic_today(run, &burst.channel).await? < AUTOMATIC_PER_DAY)
+  Ok(posts.is_empty() && !cap_reached(run, &burst.channel).await?)
 }
 
 /// The burst of a draft as Slack holds it now, read from the draft's last covered message in the draft's thread when it
@@ -244,36 +199,19 @@ async fn anchor_of(
 ) -> Result<Option<Burst>> {
   let last = last_covered(reply_to)?;
   let reference = MessageRef { channel: reply_to.channel.clone(), ts: last, thread_ts: thread };
-  let burst = match burst_read::read(
-    run.pipeline.slack(),
-    &reference,
-    run.now,
-    place::direct(reply_to.place),
-  )
-  .await
-  {
-    Err(error) if error.is::<MessageGone>() => return Ok(None),
-    read => read?,
-  };
-  let Some(burst) = burst else {
-    return Ok(None);
-  };
-  if burst.last.ts != last || burst.text()? != reply_to.text {
-    return Ok(None);
+  let direct = place::direct(reply_to.place);
+  match burst_read::read(run.pipeline.slack(), &reference, run.now, direct).await {
+    Ok(Some(burst)) if burst.last.ts == last && burst.text()? == reply_to.text => Ok(Some(burst)),
+    Err(error) if !error.is::<MessageGone>() => Err(error),
+    _ => Ok(None),
   }
-  Ok(Some(burst))
 }
 
 /// The newest of the messages a draft covers: the burst's last message, which the draft's record time may not be.
 fn last_covered(reply_to: &ReplyTo) -> Result<SlackTs> {
-  reply_to
-    .covered
-    .iter()
-    .map(|ts| ts.parse::<SlackTs>())
-    .collect::<Result<Vec<_>, _>>()?
-    .into_iter()
-    .max()
-    .ok_or_else(|| anyhow!("the draft at {} covers no message", reply_to.ts))
+  let covered = reply_to.covered.iter().map(|ts| ts.parse()).collect::<Result<Vec<SlackTs>>>()?;
+  let last = covered.into_iter().max();
+  last.with_context(|| format!("the draft at {} covers no message", reply_to.ts))
 }
 
 /// The automatic replies this conversation holds today: the operator's labelled posts in the channel since the start of
@@ -286,7 +224,7 @@ async fn automatic_today(run: &Run<'_>, channel: &str) -> Result<usize> {
   let mut automatic = BTreeSet::new();
   for post in posts::operator_posts(run).await? {
     let ts = message::ts(post)?;
-    if post.pointer("/channel/id").and_then(Value::as_str) == Some(channel)
+    if message::channel_id(post) == Some(channel)
       && ts >= start
       && is_automatic(post, operator, run.pipeline.operator_display_name())?
     {
@@ -309,6 +247,11 @@ fn is_automatic(message: &Value, operator: &str, operator_name: &str) -> Result<
   }
   let text = message::text(message)?;
   Ok(fixed_text::is_ai_reply(text) && !is_interim(text, operator_name))
+}
+
+/// The target of a post that answers `burst`: its channel, and the thread its last message is in.
+pub(super) fn target_of(burst: &Burst) -> Value {
+  json!({"channel": burst.channel, "thread": burst.last.thread_ts})
 }
 
 /// The thread a draft's target names: its thread parent's time, or None for a top-level target.

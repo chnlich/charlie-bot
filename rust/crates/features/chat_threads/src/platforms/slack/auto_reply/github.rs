@@ -143,10 +143,7 @@ impl GithubReader {
   /// The issue or pull request `number` of `owner`'s `repo`, or None when GitHub does not show it.
   pub async fn linked(&self, owner: &str, repo: &str, number: u64) -> Result<Option<Hit>> {
     let path = format!("repos/{owner}/{repo}/issues/{number}");
-    match self.get(&path, &[]).await? {
-      Some(item) => Ok(Some(issue_hit(&item)?)),
-      None => Ok(None),
-    }
+    self.get(&path, &[]).await?.map(|item| issue_hit(&item)).transpose()
   }
 
   /// The newest commit of the default branch of `full_name` at `as_of`, or None when it had none
@@ -180,12 +177,9 @@ impl GithubReader {
 
   /// A GET of `path` as JSON. A 404 answers None; any other failure is an error.
   async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Option<Value>> {
-    let Some(bytes) = self.read(path, query, github_rest::ACCEPT_JSON).await? else {
-      return Ok(None);
-    };
-    let payload =
-      serde_json::from_slice(&bytes).with_context(|| format!("GitHub {path} is not JSON"))?;
-    Ok(Some(payload))
+    let bytes = self.read(path, query, github_rest::ACCEPT_JSON).await?;
+    let payload = bytes.map(|bytes| serde_json::from_slice(&bytes)).transpose();
+    payload.with_context(|| format!("GitHub {path} is not JSON"))
   }
 
   /// A GET of `path`. A 404 answers None; a rate-limit refusal is waited out and sent again; any
@@ -278,10 +272,8 @@ impl GithubReader {
   /// The visibility GitHub shows for `full_name` to the token, or None when the token cannot see
   /// the repository.
   pub async fn visibility(&self, full_name: &str) -> Result<Option<String>> {
-    let Some(repo) = self.get(&format!("repos/{full_name}"), &[]).await? else {
-      return Ok(None);
-    };
-    Ok(repo.get("visibility").and_then(Value::as_str).map(str::to_string))
+    let repo = self.get(&format!("repos/{full_name}"), &[]).await?;
+    Ok(repo.and_then(|repo| Some(repo.get("visibility")?.as_str()?.to_string())))
   }
 }
 

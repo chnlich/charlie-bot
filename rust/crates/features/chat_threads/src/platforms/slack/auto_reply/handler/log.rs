@@ -12,7 +12,8 @@ use charliebot_services::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_SYSTEM};
-use serde_json::{Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::super::ts::SlackTs;
@@ -52,6 +53,7 @@ pub enum Outcome {
 
 /// The records of one session, the drafts it sent or saw withdrawn, the rows it marked seen, and the drafts it marked held. `covering`
 /// finds the record whose decision covers a message, so an earlier burst keeps its messages covered.
+#[derive(Default)]
 pub struct Log {
   records: Vec<Record>,
   sent: BTreeSet<String>,
@@ -113,13 +115,7 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
     .store
     .copied_draft_outcomes(session, &history)
     .context("read the copied drafts for the auto-reply")?;
-  let mut log = Log {
-    records: Vec::new(),
-    sent: BTreeSet::new(),
-    withdrawn: BTreeSet::new(),
-    seen: BTreeSet::new(),
-    held: BTreeSet::new(),
-  };
+  let mut log = Log::default();
   for event in history.iter().chain(&copied) {
     match event.get("type").and_then(CompactValue::as_str) {
       Some(event_types::DRAFT_REGISTERED) => {
@@ -130,42 +126,38 @@ pub fn read(features: &FeatureContext, session: &str) -> Result<Log> {
           continue;
         }
         let reply: ReplyTo = from_stored(&reply).context("a draft's reply_to is unreadable")?;
-        let record = Record {
-          channel: reply.channel.clone(),
+        log.records.push(Record {
+          channel: reply.channel,
           ts: reply.ts.parse()?,
           place: reply.place,
-          covered: covered_of(&Value::from(reply.covered))?,
+          covered: covered_of(&reply.covered)?,
           outcome: Outcome::Draft {
-            draft_id: required(event, DRAFT_ID)?.to_string(),
+            draft_id: field(event, DRAFT_ID)?,
             needs_operator: reply.kind == Kind::NeedsOperator,
           },
-        };
-        log.records.push(record);
+        });
       }
       Some(event_types::DRAFT_SENT) => {
-        log.sent.insert(required(event, DRAFT_ID)?.to_string());
+        log.sent.insert(field(event, DRAFT_ID)?);
       }
       Some(event_types::DRAFT_WITHDRAWN) => {
-        log.withdrawn.insert(required(event, DRAFT_ID)?.to_string());
+        log.withdrawn.insert(field(event, DRAFT_ID)?);
       }
       Some(event_types::AUTO_REPLY_SKIPPED) => {
-        let record = Record {
-          channel: required(event, "channel")?.to_string(),
-          ts: required(event, "ts")?.parse()?,
-          place: serde_json::from_value(value_of(event, "place")?)
-            .context("a skipped row's place is unreadable")?,
-          covered: covered_of(&value_of(event, "covered")?)?,
-          outcome: Outcome::Skipped { reason: required(event, "reason")?.to_string() },
-        };
-        log.records.push(record);
+        let (channel, ts) = burst_named(event)?;
+        log.records.push(Record {
+          channel,
+          ts,
+          place: field(event, "place")?,
+          covered: covered_of(&field::<Vec<String>>(event, "covered")?)?,
+          outcome: Outcome::Skipped { reason: field(event, "reason")? },
+        });
       }
       Some(event_types::AUTO_REPLY_SEEN) => {
-        let key = (required(event, "channel")?.to_string(), required(event, "ts")?.parse()?);
-        log.seen.insert(key);
+        log.seen.insert(burst_named(event)?);
       }
       Some(event_types::AUTO_REPLY_HELD) => {
-        let key = (required(event, "channel")?.to_string(), required(event, "ts")?.parse()?);
-        log.held.insert(key);
+        log.held.insert(burst_named(event)?);
       }
       _ => {}
     }
@@ -212,66 +204,51 @@ pub async fn write_skipped(
 
 /// Appends the `auto_reply_seen` mark of a row.
 pub async fn write_seen(features: &FeatureContext, session: &str, key: &Key) -> Result<()> {
-  let event = json!({
-    "type": event_types::AUTO_REPLY_SEEN,
-    "id": Uuid::new_v4().to_string(),
-    ACTOR_FIELD: ACTOR_SYSTEM,
-    "channel": key.0,
-    "ts": key.1.to_string(),
-  });
-  features
-    .store
-    .persist_and_broadcast(session, event)
-    .await
-    .context("append the auto-reply seen mark")?;
-  Ok(())
+  write_mark(features, session, event_types::AUTO_REPLY_SEEN, key).await
 }
 
 /// Appends the `auto_reply_held` mark of a draft that Slack can no longer send.
 pub async fn write_held(features: &FeatureContext, session: &str, key: &Key) -> Result<()> {
+  write_mark(features, session, event_types::AUTO_REPLY_HELD, key).await
+}
+
+async fn write_mark(
+  features: &FeatureContext,
+  session: &str,
+  event_type: &str,
+  (channel, ts): &Key,
+) -> Result<()> {
   let event = json!({
-    "type": event_types::AUTO_REPLY_HELD,
+    "type": event_type,
     "id": Uuid::new_v4().to_string(),
     ACTOR_FIELD: ACTOR_SYSTEM,
-    "channel": key.0,
-    "ts": key.1.to_string(),
+    "channel": channel,
+    "ts": ts,
   });
   features
     .store
     .persist_and_broadcast(session, event)
     .await
-    .context("append the auto-reply held mark")?;
+    .with_context(|| format!("append the {event_type} mark"))?;
   Ok(())
 }
 
-/// One string field of an event. A missing field is an error: the handler's events always carry their fields.
-fn required<'a>(event: &'a ChatEvent, field: &str) -> Result<&'a str> {
-  match event.get(field).and_then(CompactValue::as_str) {
-    Some(text) => Ok(text),
-    None => bail!("a session event has no {field} field"),
-  }
+/// One field of an event. A missing field is an error: the handler's events always carry their fields.
+fn field<T: DeserializeOwned>(event: &ChatEvent, name: &str) -> Result<T> {
+  let value = event.get(name).with_context(|| format!("a session event has no {name} field"))?;
+  serde_json::from_value(value.to_value())
+    .with_context(|| format!("a session event's {name} field is unreadable"))
 }
 
-/// One field of an event as a JSON value. A missing field is an error.
-fn value_of(event: &ChatEvent, field: &str) -> Result<Value> {
-  match event.get(field) {
-    Some(value) => Ok(value.to_value()),
-    None => bail!("a session event has no {field} field"),
-  }
+/// The channel and the Slack time that a row or a mark names.
+fn burst_named(event: &ChatEvent) -> Result<(String, SlackTs)> {
+  Ok((field(event, "channel")?, field::<String>(event, "ts")?.parse()?))
 }
 
 /// The Slack times a record covers, in the order the record wrote them. A record covers at least one message.
-fn covered_of(value: &Value) -> Result<Vec<SlackTs>> {
-  let Some(list) = value.as_array() else {
-    bail!("a record's covered list is not a list");
-  };
-  if list.is_empty() {
+fn covered_of(times: &[String]) -> Result<Vec<SlackTs>> {
+  if times.is_empty() {
     bail!("a record covers no message");
   }
-  let mut covered = Vec::with_capacity(list.len());
-  for ts in list {
-    let text = ts.as_str().context("a covered message's time is not a string")?;
-    covered.push(text.parse()?);
-  }
-  Ok(covered)
+  times.iter().map(|ts| ts.parse()).collect()
 }

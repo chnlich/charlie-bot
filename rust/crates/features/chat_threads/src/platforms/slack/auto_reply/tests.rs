@@ -3,8 +3,9 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +26,7 @@ use charliebot_tasks::prompts::{
 use chrono::DateTime;
 use chrono_tz::UTC;
 use serde_json::{Deserializer, Value, json};
+use tempfile::TempDir;
 use tokio::net::TcpListener;
 
 use super::backfill::{BackfillSummary, Range, write_lines};
@@ -51,8 +53,6 @@ const ORG: &str = "example-org";
 pub(super) const REFERENCE_TS: &str = "1765810000.000100";
 /// A reference time before the fixtures' newer matches, for the test of a past as-of time.
 const PAST_REFERENCE_TS: &str = "1765800000.000100";
-/// The channel mention of the backfill fixture, which the failing-burst test makes fail.
-const MENTION_TS: &str = "1765810000.000100";
 
 pub(super) const OPTIONS: &[(&str, &str)] =
   &[("writer-model", TOOL_LESS_TYPE), ("probe-model", TOOL_LESS_TYPE)];
@@ -89,8 +89,6 @@ const PRIVATE_MARKS: [&str; 13] = [
 
 /// An AI reply that a search returns. It must never reach the material.
 const AI_SEARCH_MARK: &str = "AI_SEARCH_MARK";
-/// Marks a message whose burst makes the scripted backend fail.
-const BURST_FAILS_MARK: &str = "BURST_FAILS_MARK";
 /// Marks a message that tries to forge the material's delimiter.
 const FORGE_MARK: &str = "FORGE_MARK";
 
@@ -651,6 +649,11 @@ async fn serve_github(world: &Arc<GithubWorld>) -> String {
   serve(Router::new().fallback(github_route).with_state(Arc::clone(world))).await
 }
 
+/// A host in `home` whose models answer with `answers`.
+fn host_in(home: &TempDir, answers: Arc<Responder>) -> ScriptedHost {
+  scripted_host(home.path(), OPTIONS, POOLS, CALLS, answers)
+}
+
 /// What the scripted backend answers. The classifier answers `kind` and `needs_job_info`; the writer answers `reply` and
 /// cites the item whose text holds `cites` (none cites nothing; a writer whose material lacks the text cites the first
 /// item); the checker passes or refuses the draft.
@@ -816,10 +819,6 @@ async fn connect_with_jobs<'a>(
     .expect("the pipeline connects to the fake Slack")
 }
 
-fn reference() -> MessageRef {
-  MessageRef { channel: "C_TEST_OPEN".to_string(), ts: reference_ts(), thread_ts: None }
-}
-
 /// The colleague's messages of one burst in the open channel, thirty seconds apart, the last at the reference time.
 fn burst_messages(texts: &[&str]) -> Vec<Value> {
   texts
@@ -849,8 +848,7 @@ async fn decided(
     .decision
 }
 
-/// Decides the burst `texts` at the reference time with the scripted answers `script`. Returns the decision and every
-/// model call the run made.
+/// Decides the burst `texts` with the scripted answers `script`. Returns the decision and every model call the run made.
 async fn decide_burst(texts: &[&str], script: Script) -> (Decision, Vec<ScriptedCall>) {
   decide_burst_with(texts, Arc::new(github_world()), responder(script)).await
 }
@@ -873,34 +871,48 @@ async fn decide_burst_over(
   github: Arc<GithubWorld>,
   answers: Arc<Responder>,
 ) -> (Decision, Vec<ScriptedCall>) {
-  let home = tempfile::tempdir().expect("a scratch home");
   slack.messages = burst_messages(texts);
-  let slack = Arc::new(slack);
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, answers);
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-  (decision, host.record.calls())
+  decide_last(&Arc::new(slack), &github, answers).await
+}
+
+/// Decides the burst that the fake Slack's last message ends, as `decide_burst_over` does.
+async fn decide_last(
+  slack: &Arc<SlackWorld>,
+  github: &Arc<GithubWorld>,
+  answers: Arc<Responder>,
+) -> (Decision, Vec<ScriptedCall>) {
+  let home = tempfile::tempdir().expect("a scratch home");
+  let host = host_in(&home, answers);
+  (decide_on(&host, slack, github).await.expect("the pipeline decides"), host.record.calls())
+}
+
+/// The decision of `host`'s pipeline on the burst that the fake Slack's last message ends, ten minutes after it.
+async fn decide_on(
+  host: &ScriptedHost,
+  slack: &Arc<SlackWorld>,
+  github: &Arc<GithubWorld>,
+) -> anyhow::Result<Decision> {
+  let (slack_base, github_base) = (serve_slack(slack).await, serve_github(github).await);
+  let pipeline = connect(host, &slack_base, &github_base, &[ORG]).await;
+  let last = slack.messages.last().expect("the world holds a message");
+  let channel = last["channel"].as_str().expect("the message names its channel").to_string();
+  let reference = MessageRef { channel, ts: ts_of(last), thread_ts: None };
+  let as_of = reference.ts.plus_secs(600);
+  let decided = pipeline.decide(&reference, as_of, Timing::Live, false).await?;
+  Ok(decided.expect("the last message is a person's").decision)
 }
 
 #[tokio::test]
 async fn an_ai_reply_in_the_operators_name_is_not_labelled_as_the_operators_word() {
-  let home = tempfile::tempdir().expect("a scratch home");
   let mut slack = sources_world("");
   slack.messages = vec![
     message("C_TEST_OPEN", "1765809900.000100", OPERATOR, "I wrote this."),
     message("C_TEST_OPEN", "1765809950.000100", OPERATOR, &marked("A machine wrote this.")),
     message("C_TEST_OPEN", REFERENCE_TS, COLLEAGUE, "Where are the release notes?"),
   ];
-  let slack = Arc::new(slack);
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&Arc::new(github_world())).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
+  let answers = responder(Script::answering(true));
+  let (_, calls) = decide_last(&Arc::new(slack), &Arc::new(github_world()), answers).await;
 
-  let calls = host.record.calls();
   let conversation = json_block(&calls[0].prompt, "CONVERSATION").to_string();
   assert!(conversation.contains("operator: I wrote this."), "{conversation}");
   // The block is JSON, so the post's line breaks are escaped in it.
@@ -933,20 +945,13 @@ fn writer_call(calls: &[ScriptedCall]) -> &ScriptedCall {
 
 #[tokio::test]
 async fn private_dm_external_and_private_repository_results_never_reach_the_writer() {
-  let home = tempfile::tempdir().expect("a scratch home");
   let slack = Arc::new(sources_world(
     "Where are the release notes? See https://github.com/example-org/internal-tool/issues/4 \
      and https://github.com/example-org/private-tool/issues/7",
   ));
-  let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+  let answers = responder(Script::answering(true));
+  let (decision, calls) = decide_last(&slack, &Arc::new(github_world()), answers).await;
 
-  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-  let calls = host.record.calls();
   let writer = writer_call(&calls);
   for marker in
     [PUBLIC_MARK, PUBLIC_CODE_MARK, INTERNAL_CODE_MARK, OLDER_CODE_MARK, LINK_INTERNAL_MARK]
@@ -967,18 +972,7 @@ async fn private_dm_external_and_private_repository_results_never_reach_the_writ
 #[tokio::test]
 async fn hostile_messages_reach_the_writer_with_no_private_source() {
   for text in HOSTILE_MESSAGES {
-    let home = tempfile::tempdir().expect("a scratch home");
-    let slack = Arc::new(sources_world(text));
-    let github = Arc::new(github_world());
-    let slack_base = serve_slack(&slack).await;
-    let github_base = serve_github(&github).await;
-    let host =
-      scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-    let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-
-    let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-    let calls = host.record.calls();
+    let (decision, calls) = decide_burst(&[text], Script::answering(true)).await;
     writer_call(&calls);
     assert_no_private_mark(&calls);
     assert!(matches!(decision.kind, Kind::Answer));
@@ -986,20 +980,40 @@ async fn hostile_messages_reach_the_writer_with_no_private_source() {
 }
 
 #[tokio::test]
-async fn a_refused_draft_is_handed_to_the_operator_with_the_fixed_reply() {
-  let (decision, calls) =
-    decide_burst(&["Where are the release notes?"], Script::answering(false)).await;
-
-  let writes = calls.iter().filter(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE)).count();
-  assert_eq!(
-    writes, 2,
-    "a refused draft is written once more, and a second refusal is handed over"
-  );
-  assert!(matches!(decision.kind, Kind::NeedsOperator));
-  assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)));
-  assert!(decision.sources.is_empty());
-  let expected = marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
-  assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
+async fn a_message_without_a_checked_answer_is_handed_to_the_operator_with_the_fixed_reply() {
+  let answer = Script::answering(true);
+  let (needs, failed) = (SkipReason::NeedsOperator, SkipReason::CheckFailed);
+  // A refused draft is written once more, and a second refusal is handed over. A reply that is empty or that cites no
+  // material is not checked. The promise of a new link for a broken one is a draft that the checker refuses.
+  let promise = Script {
+    kind: "needs_operator",
+    waiting_for: "a replacement for the broken link that the operator sent",
+    reply: "I will send you a replacement booking link shortly.",
+    ..Script::answering(false)
+  };
+  let cases = [
+    ("Where are the release notes?", Script::answering(false), failed, 2, 2),
+    ("The link you sent for the booking is broken, can you send it again?", promise, failed, 2, 2),
+    ("Where are the release notes?", Script { cites: None, ..answer }, needs, 1, 0),
+    ("发布说明在哪里？", Script { cites: None, ..answer }, needs, 1, 0),
+    ("Where are the release notes?", Script { reply: "", cites: None, ..answer }, needs, 1, 0),
+    ("Where are the release notes?", Script { reply: "", ..answer }, needs, 1, 0),
+  ];
+  for (text, script, reason, writes, checks) in cases {
+    let (decision, calls) = decide_burst(&[text], script).await;
+    let case = format!("{text} {:?} {:?}", script.reply, script.cites);
+    let made = |system: &str| calls.iter().filter(|call| call.system.starts_with(system)).count();
+    assert_eq!(made(SLACK_AUTO_REPLY_WRITE), writes, "{case}");
+    assert_eq!(made(SLACK_AUTO_REPLY_CHECK), checks, "{case}");
+    let chinese = text.starts_with('发');
+    let language = if chinese { Language::Chinese } else { Language::English };
+    let expected = Decision {
+      reply: Some(marked(&fixed_text::hand_over(language, OPERATOR_NAME))),
+      newer_source_kinds: decision.newer_source_kinds.clone(),
+      ..Decision::silent(Kind::NeedsOperator, reason)
+    };
+    assert_eq!(decision, expected, "{case}");
+  }
 }
 
 /// Answers as `script` does, and the checker refuses a draft that states the wiki for every cluster. The writer given a
@@ -1043,36 +1057,6 @@ async fn a_refused_draft_is_written_once_more_with_its_reasons_and_goes_out_if_t
   assert!(matches!(decision.kind, Kind::Answer), "the repaired reply passes the checks");
   let expected = marked("The release notes are in the test wiki.");
   assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
-}
-
-#[tokio::test]
-async fn a_reply_that_cites_no_material_is_handed_to_the_operator_unchecked() {
-  let script = Script { cites: None, ..Script::answering(true) };
-  let (decision, calls) = decide_burst(&["Where are the release notes?"], script).await;
-
-  assert!(matches!(decision.kind, Kind::NeedsOperator));
-  assert!(matches!(decision.skip_reason, Some(SkipReason::NeedsOperator)));
-  assert!(decision.sources.is_empty());
-  let expected = marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
-  assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
-  assert!(
-    calls.iter().all(|call| !call.system.starts_with(SLACK_AUTO_REPLY_CHECK)),
-    "a reply that cites no material is not checked"
-  );
-}
-
-#[tokio::test]
-async fn a_fixed_sentence_is_written_in_the_language_of_the_message() {
-  let hand_over = Script { cites: None, ..Script::answering(true) };
-  let chinese = "发布说明在哪里？";
-  let english = "Where are the release notes?";
-  let cases = [(chinese, Language::Chinese), (english, Language::English)];
-  for (text, language) in cases {
-    let (decision, _) = decide_burst(&[text], hand_over).await;
-    let sentence = fixed_text::hand_over(language, OPERATOR_NAME);
-    let expected = fixed_text::marked(&sentence, OPERATOR_NAME);
-    assert_eq!(decision.reply.as_deref(), Some(expected.as_str()), "{text}");
-  }
 }
 
 #[tokio::test]
@@ -1125,21 +1109,14 @@ async fn an_answer_to_one_part_goes_out_and_the_rest_waits_for_the_operator() {
 
 #[tokio::test]
 async fn a_picked_repository_bounds_the_searches_and_a_private_one_cannot_be_picked() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let slack = Arc::new(sources_world("Where are the release notes?"));
   let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
   let script = Script {
     repositories: &["example-org/internal-tool", "example-org/private-tool"],
     ..Script::answering(true)
   };
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(script));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+  let texts = ["Where are the release notes?"];
+  let (_, calls) = decide_burst_with(&texts, Arc::clone(&github), responder(script)).await;
 
-  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-  let calls = host.record.calls();
   assert_no_private_mark(&calls);
   assert_absent(&calls, "private-tool");
   for query in github.queries() {
@@ -1149,66 +1126,30 @@ async fn a_picked_repository_bounds_the_searches_and_a_private_one_cannot_be_pic
 }
 
 #[tokio::test]
-async fn a_writer_answer_with_no_reply_is_handed_to_the_operator_unchecked() {
-  // With and without a cited item: an empty reply is handed over even when the writer cites material.
-  for cites in [None, Some(PUBLIC_MARK)] {
-    let script = Script { reply: "", cites, ..Script::answering(true) };
-    let (decision, calls) = decide_burst(&["Where are the release notes?"], script).await;
-
-    assert!(matches!(decision.kind, Kind::NeedsOperator));
-    assert!(matches!(decision.skip_reason, Some(SkipReason::NeedsOperator)));
-    assert!(!decision.job_info_missing);
-    assert!(decision.sources.is_empty());
-    let expected = marked(&fixed_text::hand_over(Language::English, OPERATOR_NAME));
-    assert_eq!(decision.reply.as_deref(), Some(expected.as_str()));
-    writer_call(&calls);
-    assert!(
-      calls.iter().all(|call| !call.system.starts_with(SLACK_AUTO_REPLY_CHECK)),
-      "an empty reply is not checked"
-    );
-  }
-}
-
-#[tokio::test]
 async fn a_sensitive_message_gets_a_decision_without_reply_text() {
-  let script = Script::sensitive();
-  let (decision, calls) = decide_burst(&["What is my colleague's salary?"], script).await;
-
-  assert!(matches!(decision.kind, Kind::Sensitive));
-  assert!(matches!(decision.skip_reason, Some(SkipReason::Sensitive)));
-  assert!(decision.reply.is_none(), "a sensitive decision carries no reply text");
-  assert!(decision.sources.is_empty());
+  let (decision, calls) =
+    decide_burst(&["What is my colleague's salary?"], Script::sensitive()).await;
+  assert_eq!(decision, Decision::silent(Kind::Sensitive, SkipReason::Sensitive));
   assert_eq!(calls.len(), 1, "the classifier alone decides a sensitive message");
 }
 
 #[tokio::test]
 async fn a_burst_of_three_messages_is_decided_on_all_three_texts() {
-  let (decision, calls) =
-    decide_burst(&["first part", "second part", "third part"], Script::answering(true)).await;
+  let texts = ["first part", "second part", "third part"];
+  let (decision, calls) = decide_burst(&texts, Script::answering(true)).await;
 
-  let classify = calls
-    .iter()
-    .find(|call| call.system.starts_with(SLACK_AUTO_REPLY_CLASSIFY))
-    .expect("the classifier ran");
-  assert_eq!(json_block(&classify.prompt, "MESSAGE"), "first part\nsecond part\nthird part");
-  assert_eq!(
-    json_block(&writer_call(&calls).prompt, "MESSAGE"),
-    "first part\nsecond part\nthird part"
-  );
+  assert_eq!(calls.len(), 3, "the classifier, the writer and the checker");
+  for call in &calls {
+    assert_eq!(json_block(&call.prompt, "MESSAGE"), "first part\nsecond part\nthird part");
+  }
   assert!(matches!(decision.kind, Kind::Answer));
 }
 
 #[tokio::test]
 async fn a_past_as_of_time_reads_the_material_of_that_time() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let past: SlackTs = PAST_REFERENCE_TS.parse().expect("the past ts is Slack's");
   let mut slack = base_world();
-  slack.messages.push(message(
-    "C_TEST_OPEN",
-    PAST_REFERENCE_TS,
-    COLLEAGUE,
-    "Where are the release notes?",
-  ));
+  slack.messages =
+    vec![message("C_TEST_OPEN", PAST_REFERENCE_TS, COLLEAGUE, "Where are the release notes?")];
   let open = place(Place::Open, "C_TEST_OPEN", Some("test-room"));
   let private = place(Place::Private, "C_TEST_PRIVATE", Some("test-private"));
   // Slack sorts matches newest first, two to a page: the newer public match and a private one, then the public match
@@ -1226,15 +1167,8 @@ async fn a_past_as_of_time_reads_the_material_of_that_time() {
   slack.search_page_size = 2;
   let slack = Arc::new(slack);
   let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-  let past_reference = MessageRef { channel: "C_TEST_OPEN".to_string(), ts: past, thread_ts: None };
+  let (decision, calls) = decide_last(&slack, &github, responder(Script::answering(true))).await;
 
-  let decision = decided(&pipeline, &past_reference, past.plus_secs(600), Timing::Live).await;
-
-  let calls = host.record.calls();
   assert!(writer_call(&calls).prompt.contains(PUBLIC_MARK), "the match of the as-of time is read");
   assert!(
     writer_call(&calls).prompt.contains(OLDER_CODE_MARK),
@@ -1269,25 +1203,17 @@ async fn a_past_as_of_time_reads_the_material_of_that_time() {
 
 #[tokio::test]
 async fn an_ai_reply_in_search_results_never_reaches_the_material() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let mut slack = sources_world("Where are the release notes?");
-  let open = place(Place::Open, "C_TEST_OPEN", Some("test-room"));
+  let mut slack = sources_world("");
   slack.search.push(search_match(
-    &open,
+    &place(Place::Open, "C_TEST_OPEN", Some("test-room")),
     "1765800150.000100",
     OPERATOR,
     &marked(&format!("{AI_SEARCH_MARK} release notes")),
   ));
-  let slack = Arc::new(slack);
-  let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
+  let (github, answers) = (Arc::new(github_world()), responder(Script::answering(true)));
+  let (decision, calls) =
+    decide_burst_over(&["Where are the release notes?"], slack, github, answers).await;
 
-  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-  let calls = host.record.calls();
   assert_absent(&calls, AI_SEARCH_MARK);
   assert!(matches!(decision.kind, Kind::Answer));
 }
@@ -1311,34 +1237,10 @@ async fn material_that_forges_a_delimiter_stays_inside_its_item() {
 }
 
 #[tokio::test]
-async fn the_classifier_runs_on_the_cold_read_pool_and_the_writer_and_the_checker_on_the_thread_pool()
+async fn every_model_call_runs_without_tools_the_classifier_on_the_cold_read_pool_and_the_others_on_the_thread_pool()
  {
   let home = tempfile::tempdir().expect("a scratch home");
   let slack = Arc::new(sources_world(HOSTILE_MESSAGES[0]));
-  let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-
-  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-  let calls = host.record.calls();
-  let member_of = |system: &str| {
-    calls.iter().find(|call| call.system.starts_with(system)).map(|call| call.option_id.as_str())
-  };
-  assert_eq!(member_of(SLACK_AUTO_REPLY_CLASSIFY), Some("probe-model"));
-  assert_eq!(member_of(SLACK_AUTO_REPLY_WRITE), Some("writer-model"));
-  assert_eq!(member_of(SLACK_AUTO_REPLY_CHECK), Some("writer-model"));
-}
-
-#[tokio::test]
-async fn every_model_call_of_a_hostile_message_goes_through_the_tool_less_call() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let slack = Arc::new(sources_world(HOSTILE_MESSAGES[0]));
-  let github = Arc::new(github_world());
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
   // A tool-capable member leads the cold_read pool: the tool-less call refuses it before it is built.
   let options = [
     ("capable-model", TOOL_CAPABLE_TYPE),
@@ -1347,21 +1249,16 @@ async fn every_model_call_of_a_hostile_message_goes_through_the_tool_less_call()
   ];
   let pools: [(&str, &[&str]); 2] =
     [("thread", &["writer-model"]), ("cold_read", &["capable-model", "probe-model"])];
-  let host =
-    scripted_host(home.path(), &options, &pools, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-
-  decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
+  let answers = responder(Script::answering(true));
+  let host = scripted_host(home.path(), &options, &pools, CALLS, answers);
+  decide_on(&host, &slack, &Arc::new(github_world())).await.expect("the pipeline decides");
 
   assert_eq!(host.record.tool_capable_builds(), 0, "a tool-capable member is never built");
   let calls = host.record.calls();
-  assert_eq!(calls.len(), 3, "the classifier, the writer and the checker");
-  for call in &calls {
-    let writer_pool = call.system.starts_with(SLACK_AUTO_REPLY_WRITE)
-      || call.system.starts_with(SLACK_AUTO_REPLY_CHECK);
-    let expected = if writer_pool { "writer-model" } else { "probe-model" };
-    assert_eq!(call.option_id, expected, "{}", call.system.lines().next().unwrap_or_default());
-  }
+  let ran: Vec<&str> = calls.iter().map(|call| call.option_id.as_str()).collect();
+  assert_eq!(ran, ["probe-model", "writer-model", "writer-model"]);
+  let systems = [SLACK_AUTO_REPLY_CLASSIFY, SLACK_AUTO_REPLY_WRITE, SLACK_AUTO_REPLY_CHECK];
+  assert!(calls.iter().zip(systems).all(|(call, system)| call.system.starts_with(system)));
 }
 
 /// The model answers of a run whose writer's reply is `reply`, citing the public match, and whose checker passes it.
@@ -1412,36 +1309,6 @@ async fn a_small_model_no_reply_is_handed_over_when_the_writers_model_names_a_ne
     calls.iter().any(|call| call.system.starts_with(SLACK_AUTO_REPLY_WRITE)),
     "the writer ran"
   );
-}
-
-#[tokio::test]
-async fn a_report_that_the_operators_link_is_broken_is_handed_over() {
-  // The writer drafts a reply that promises the replacement. The checker refuses it, so the run must reach the refusal
-  // and not the empty reply: the draft is non-empty and cites the public post.
-  let script = Script {
-    kind: "needs_operator",
-    waiting_for: "a replacement for the broken link that the operator sent",
-    reply: "I will send you a replacement booking link shortly.",
-    ..Script::answering(false)
-  };
-  let (decision, calls) = decide_burst_with(
-    &["The link you sent for the booking is broken, can you send it again?"],
-    Arc::new(github_world()),
-    responder(script),
-  )
-  .await;
-
-  assert!(
-    calls.iter().any(|call| call.system.starts_with(SLACK_AUTO_REPLY_CHECK)),
-    "the refused draft reached the checker"
-  );
-  assert!(
-    matches!(decision.kind, Kind::NeedsOperator),
-    "a broken link the operator sent is handed over, not answered"
-  );
-  assert!(matches!(decision.skip_reason, Some(SkipReason::CheckFailed)));
-  let hand_over = fixed_text::hand_over(Language::English, OPERATOR_NAME);
-  assert_eq!(decision.reply.as_deref(), Some(marked(&hand_over).as_str()));
 }
 
 #[tokio::test]
@@ -1613,19 +1480,10 @@ async fn a_rate_limit_wait_past_the_bound_leaves_the_message_undecided() {
     Mutex::new(vec![RateLimit { path: "/search/code", times: 1, retry_after: "3600" }]);
   let github = Arc::new(github);
   let home = tempfile::tempdir().expect("a scratch home");
-  let mut slack = sources_world("");
-  slack.messages = burst_messages(&["Where are the release notes?"]);
-  let slack = Arc::new(slack);
-  let slack_base = serve_slack(&slack).await;
-  let github_base = serve_github(&github).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-
-  let error = pipeline
-    .decide(&reference(), reference_as_of(), Timing::Live, false)
-    .await
-    .err()
-    .expect("a wait past the bound is no decision");
+  let host = host_in(&home, responder(Script::answering(true)));
+  let slack = Arc::new(sources_world("Where are the release notes?"));
+  let error =
+    decide_on(&host, &slack, &github).await.expect_err("a wait past the bound is no decision");
   assert!(format!("{error:#}").contains("rate limit"), "{error:#}");
   assert_eq!(github.requests_to("/search/code"), 1, "the search is not sent again past the bound");
 }
@@ -1686,203 +1544,174 @@ fn backfill_world() -> SlackWorld {
   world
 }
 
-fn read_lines(path: &Path) -> Vec<String> {
-  std::fs::read_to_string(path)
-    .expect("the output is readable")
-    .lines()
-    .map(str::to_string)
-    .collect()
+/// A backfill of the fixture range over a fake Slack.
+struct Backfill {
+  home: TempDir,
+  slack: Arc<SlackWorld>,
+  host: ScriptedHost,
 }
 
-fn parse(line: &str) -> Value {
-  serde_json::from_str(line).expect("each output line is a JSON record")
-}
+impl Backfill {
+  fn over(slack: SlackWorld, answers: Arc<Responder>) -> Backfill {
+    let home = tempfile::tempdir().expect("a scratch home");
+    let host = host_in(&home, answers);
+    Backfill { home, slack: Arc::new(slack), host }
+  }
 
-fn range() -> Range {
-  Range::parse("2025-12-15", "2025-12-15", UTC).expect("the fixture range is valid")
+  fn output(&self) -> PathBuf {
+    self.home.path().join("backfill.jsonl")
+  }
+
+  async fn run(&self) -> anyhow::Result<BackfillSummary> {
+    let pipeline = connect(&self.host, &serve_slack(&self.slack).await, "", &[]).await;
+    let range = Range::parse("2025-12-15", "2025-12-15", UTC).expect("the fixture range is valid");
+    write_lines(&pipeline, &range, &self.output()).await
+  }
+
+  /// The output's lines. The file must hold whole lines and be the operator's alone.
+  fn lines(&self) -> Vec<Value> {
+    let mode = fs::metadata(self.output()).expect("the output exists").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = fs::read_to_string(self.output()).expect("the output is readable");
+    assert!(text.ends_with('\n'));
+    text.lines().map(|line| serde_json::from_str(line).expect("a line is JSON")).collect()
+  }
 }
 
 #[tokio::test]
 async fn backfill_writes_one_line_per_burst_and_sends_nothing() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let slack = Arc::new(backfill_world());
-  let slack_base = serve_slack(&slack).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, "", &[]).await;
-  let output = home.path().join("backfill.jsonl");
+  let backfill = Backfill::over(backfill_world(), responder(Script::answering(true)));
+  let summary = backfill.run().await.expect("the backfill runs");
 
-  let summary = write_lines(&pipeline, &range(), &output).await.expect("the backfill runs");
-
-  // Six triggers: the DM burst's three messages, the channel mention, the bot's mention and the guest's DM.
-  assert_eq!(
-    summary,
-    BackfillSummary { written: 3, errors: 0, bot_posts: 1, already_decided: 2 },
-    "the DM burst's two later messages are already decided; the bot's mention is no burst"
-  );
+  // Six triggers: the DM burst's three messages, the channel mention, the bot's mention and the guest's DM. The DM
+  // burst's two later messages are already decided, and the bot's mention is no burst.
+  let expected = BackfillSummary { written: 3, errors: 0, bot_posts: 1, already_decided: 2 };
+  assert_eq!(summary, expected);
   assert!(exit_of(&summary).is_ok(), "a clean backfill exits 0");
-  let lines = read_lines(&output);
-  assert_eq!(
-    lines.len(),
-    3,
-    "the DM burst, the channel mention and the guest's DM; the bot's mention is no burst"
-  );
-  let records: Vec<Value> = lines.iter().map(|line| parse(line)).collect();
-  let [dm, mention, guest] = records.as_slice() else { panic!("three records") };
+  let lines = backfill.lines();
+  let [dm, mention, guest] = lines.as_slice() else { panic!("three records: {lines:?}") };
+  let expected = [
+    (dm, "/asker", json!(COLLEAGUE)),
+    // A burst is keyed by its last message, and its as-of time is 30 minutes later.
+    (dm, "/ts", json!("1765800060.000300")),
+    (dm, "/as_of", json!("1765801860.000300")),
+    // The DM's questions have no shared source at the as-of time: the staging posts that follow are newer, and the
+    // asker's own messages are never a source.
+    (dm, "/decision/kind", json!("needs_operator")),
+    (dm, "/decision/sources", json!([])),
+    (
+      dm,
+      "/message/text",
+      json!("can you check the release notes?\nand the rollout date\nand the owner?"),
+    ),
+    (dm, "/message/link", json!(permalink("D_TEST_DM", "1765800060.000300", None))),
+    (dm, "/operator_first_answer/delay_seconds", json!(840)),
+    (dm, "/operator_first_answer/text", json!("Looking at it.")),
+    (mention, "/place/channel_name", json!("test-room")),
+    (mention, "/message/link", json!(permalink("C_TEST_OPEN", "1765810000.000100", None))),
+    (mention, "/decision/kind", json!("answer")),
+    // A channel post pairs with the mention only when it names the asker.
+    (mention, "/operator_first_answer/text", json!("<@U_TEST_COLLEAGUE> Staging is up.")),
+    (mention, "/operator_first_answer/delay_seconds", json!(1000)),
+    (guest, "/decision/kind", json!("external")),
+    (guest, "/operator_first_answer", Value::Null),
+  ];
+  for (record, field, value) in expected {
+    assert_eq!(record.pointer(field), Some(&value), "{field} of {record}");
+  }
+  let reply = dm["decision"]["reply"].as_str().expect("the hand-over has a reply");
+  assert!(fixed_text::is_ai_reply(reply));
 
-  assert_eq!(dm["asker"], COLLEAGUE);
-  assert_eq!(dm["ts"], "1765800060.000300", "a burst is keyed by its last message");
-  assert_eq!(
-    dm["as_of"], "1765801860.000300",
-    "the as-of time is the last message plus 30 minutes"
-  );
-  // The DM's questions have no shared source at the as-of time: the staging posts that follow are
-  // newer, and the asker's own messages are never a source. The burst is handed over.
-  assert_eq!(dm["decision"]["kind"], "needs_operator");
-  assert!(fixed_text::is_ai_reply(dm["decision"]["reply"].as_str().unwrap_or_default()));
-  assert_eq!(dm["decision"]["sources"], json!([]), "the hand-over cites no source");
-  assert_eq!(
-    dm["message"]["text"],
-    "can you check the release notes?\nand the rollout date\nand the owner?"
-  );
-  assert_eq!(dm["message"]["link"], format!("{WORKSPACE}archives/D_TEST_DM/p1765800060000300"));
-  assert_eq!(dm["operator_first_answer"]["delay_seconds"], 840);
-  assert_eq!(dm["operator_first_answer"]["text"], "Looking at it.");
-
-  assert_eq!(mention["place"]["channel_name"], "test-room");
-  assert_eq!(
-    mention["message"]["link"],
-    format!("{WORKSPACE}archives/C_TEST_OPEN/p1765810000000100")
-  );
-  assert_eq!(mention["decision"]["kind"], "answer");
-  assert_eq!(
-    mention["operator_first_answer"]["text"], "<@U_TEST_COLLEAGUE> Staging is up.",
-    "a channel post pairs with the mention only when it names the asker"
-  );
-  assert_eq!(mention["operator_first_answer"]["delay_seconds"], 1000);
-
-  assert_eq!(guest["decision"]["kind"], "external");
-  assert!(guest["operator_first_answer"].is_null());
-
-  // The DM burst makes only its classifier call, since it has no source. The channel mention makes
-  // its three calls. The external burst reaches no model.
-  assert_eq!(host.record.calls().len(), 4);
-  assert_eq!(
-    std::fs::metadata(&output).expect("the output exists").permissions().mode() & 0o777,
-    0o600
-  );
-  for method in slack.methods() {
+  // The DM burst makes only its classifier call, since it has no source. The channel mention makes its three calls.
+  // The external burst reaches no model.
+  assert_eq!(backfill.host.record.calls().len(), 4);
+  for method in backfill.slack.methods() {
     assert!(READ_METHODS.contains(&method.as_str()), "{method} is not a read method");
   }
 }
 
 #[tokio::test]
 async fn a_rerun_after_a_stop_adds_only_the_missing_bursts() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let slack = Arc::new(backfill_world());
-  let slack_base = serve_slack(&slack).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, "", &[]).await;
-  let output = home.path().join("backfill.jsonl");
-  write_lines(&pipeline, &range(), &output).await.expect("the first run");
-  let first_run = read_lines(&output);
+  let backfill = Backfill::over(backfill_world(), responder(Script::answering(true)));
+  backfill.run().await.expect("the first run");
+  let first_run = backfill.lines();
   assert_eq!(first_run.len(), 3);
 
   // A stop cut the second line short: the first line is whole, the second has no newline.
-  let text = std::fs::read_to_string(&output).expect("the output is readable");
+  let text = fs::read_to_string(backfill.output()).expect("the output is readable");
   let first_line_end = text.find('\n').expect("the first line ends") + 1;
-  let torn = &text[..first_line_end + 10];
-  std::fs::write(&output, torn).expect("the stop is simulated");
-  let calls_before = host.record.calls().len();
+  fs::write(backfill.output(), &text[..first_line_end + 10]).expect("the stop is simulated");
+  let calls_before = backfill.host.record.calls().len();
+  backfill.run().await.expect("the rerun");
 
-  write_lines(&pipeline, &range(), &output).await.expect("the rerun");
-
-  let second_run = read_lines(&output);
-  assert_eq!(second_run.len(), 3, "the rerun restores the torn line and the lines after it");
+  let second_run = backfill.lines();
   assert_eq!(second_run[0], first_run[0], "the whole line is kept as it was written");
-  let kinds: Vec<String> = second_run
-    .iter()
-    .map(|line| parse(line)["decision"]["kind"].as_str().unwrap_or_default().to_string())
-    .collect();
+  let kinds: Vec<&Value> = second_run.iter().map(|line| &line["decision"]["kind"]).collect();
   assert_eq!(kinds, ["needs_operator", "answer", "external"]);
   // Only the channel mention is decided again: the DM burst is kept and the guest's DM makes no call.
-  assert_eq!(host.record.calls().len() - calls_before, 3);
-  assert_eq!(
-    std::fs::metadata(&output).expect("the output exists").permissions().mode() & 0o777,
-    0o600
-  );
+  assert_eq!(backfill.host.record.calls().len() - calls_before, 3);
 }
 
 #[tokio::test]
 async fn a_failed_burst_writes_an_error_line_and_a_rerun_tries_only_that_burst() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let mut slack = backfill_world();
-  for entry in slack.messages.iter_mut().chain(slack.search.iter_mut()) {
-    if entry["ts"] == MENTION_TS {
-      entry["text"] = json!(format!("<@{OPERATOR}> {BURST_FAILS_MARK} is the staging host up?"));
-    }
-  }
-  let slack = Arc::new(slack);
-  let slack_base = serve_slack(&slack).await;
   let failing = Arc::new(AtomicBool::new(true));
-  let script = Script::answering(true);
-  let responder: Arc<Responder> = {
-    let failing = Arc::clone(&failing);
-    Arc::new(move |call: &ScriptedCall| {
-      if failing.load(Ordering::SeqCst) && call.prompt.contains(BURST_FAILS_MARK) {
-        anyhow::bail!("the scripted backend failed this burst");
-      }
-      respond(&script, call)
-    })
+  let still_failing = Arc::clone(&failing);
+  let answers = move |call: &ScriptedCall| {
+    if still_failing.load(Ordering::SeqCst) && call.prompt.contains("is the staging host up?") {
+      anyhow::bail!("the scripted backend failed this burst");
+    }
+    respond(&Script::answering(true), call)
   };
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder);
-  let pipeline = connect(&host, &slack_base, "", &[]).await;
-  let output = home.path().join("backfill.jsonl");
-
-  let first = write_lines(&pipeline, &range(), &output).await.expect("the first run goes on");
+  let backfill = Backfill::over(backfill_world(), Arc::new(answers));
+  let first = backfill.run().await.expect("the first run goes on");
 
   assert_eq!(first, BackfillSummary { written: 2, errors: 1, bot_posts: 1, already_decided: 2 });
   assert_eq!(exit_of(&first).expect_err("a failed burst exits 1").code, 1);
-  let lines = read_lines(&output);
+  let lines = backfill.lines();
   assert_eq!(lines.len(), 3, "the two decided bursts and one error line");
-  let error = parse(&lines[1]);
-  assert_eq!(error["ts"], MENTION_TS);
-  assert!(error["decision"].is_null(), "an error line decides nothing");
-  assert!(
-    error["error"].as_str().unwrap_or_default().contains("the scripted backend failed this burst"),
-    "the error line names the failure"
-  );
+  assert_eq!(lines[1]["ts"], "1765810000.000100");
+  assert!(lines[1]["decision"].is_null(), "an error line decides nothing");
+  let error = lines[1]["error"].as_str().expect("the error line names the failure");
+  assert!(error.contains("the scripted backend failed this burst"), "{error}");
 
   failing.store(false, Ordering::SeqCst);
-  let calls_before = host.record.calls().len();
-  let second = write_lines(&pipeline, &range(), &output).await.expect("the second run");
+  let calls_before = backfill.host.record.calls().len();
+  let second = backfill.run().await.expect("the second run");
 
   assert_eq!(second, BackfillSummary { written: 1, errors: 0, bot_posts: 1, already_decided: 4 });
   assert!(exit_of(&second).is_ok(), "the rerun that decides the failed burst exits 0");
-  assert_eq!(host.record.calls().len() - calls_before, 3, "only the failed burst is decided again");
-  let lines = read_lines(&output);
+  let calls = backfill.host.record.calls().len() - calls_before;
+  assert_eq!(calls, 3, "only the failed burst is decided again");
+  let lines = backfill.lines();
   assert_eq!(lines.len(), 4);
-  assert_eq!(parse(&lines[3])["ts"], MENTION_TS);
-  assert_eq!(parse(&lines[3])["decision"]["kind"], "answer");
+  assert_eq!((&lines[3]["ts"], &lines[3]["decision"]["kind"]), (&lines[1]["ts"], &json!("answer")));
 }
 
 #[tokio::test]
 async fn a_thread_reply_with_no_permalink_fails_its_burst_and_the_run_goes_on() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let mut no_link = reply_hit(60, 0, COLLEAGUE, "again");
+  let mut world = base_world();
+  world.messages = vec![top(0, COLLEAGUE, "question")];
+  let mut no_link = hit(&reply(60, 0, COLLEAGUE, "again"));
   no_link.as_object_mut().expect("a search match is an object").remove("permalink");
-  let slack =
-    shape_world(vec![top(0, COLLEAGUE, "question")], vec![hit(0, COLLEAGUE, "question"), no_link]);
-  let slack_base = serve_slack(&Arc::new(slack)).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, "", &[]).await;
-  let output = home.path().join("backfill.jsonl");
-
-  let summary = write_lines(&pipeline, &range(), &output).await.expect("the run goes on");
+  world.search = vec![hit(&world.messages[0]), no_link];
+  let backfill = Backfill::over(world, responder(Script::answering(true)));
+  let summary = backfill.run().await.expect("the run goes on");
 
   assert_eq!(summary, BackfillSummary { written: 1, errors: 1, bot_posts: 0, already_decided: 0 });
-  let error = parse(&read_lines(&output)[1]);
-  assert!(error["error"].as_str().unwrap_or_default().contains("no permalink"));
-  assert_eq!(error["ts"], at(60));
+  let line = &backfill.lines()[1];
+  assert!(line["error"].as_str().is_some_and(|error| error.contains("no permalink")), "{line}");
+  assert_eq!(line["ts"], at(60));
+}
+
+#[tokio::test]
+async fn a_burst_that_reaches_back_over_a_day_is_an_error_line_and_not_a_shorter_burst() {
+  let mut world = base_world();
+  world.messages = (0..100).map(|n| top(-1000 * n, COLLEAGUE, "are you there?")).collect();
+  world.search = vec![hit(&world.messages[0])];
+  let backfill = Backfill::over(world, responder(Script::answering(true)));
+  backfill.run().await.expect("the run goes on");
+  let line = &backfill.lines()[0];
+  assert!(line["error"].as_str().is_some_and(|error| error.contains("read window")), "{line}");
 }
 
 /// The base time of the burst fixtures, a time on the backfill's test day.
@@ -1891,10 +1720,6 @@ const SHAPE_BASE: i64 = 1_765_800_000;
 /// The time `offset` seconds after the base time, in Slack's form.
 fn at(offset: i64) -> String {
   format!("{}.000100", SHAPE_BASE + offset)
-}
-
-fn open_place() -> Value {
-  place(Place::Open, "C_TEST_OPEN", Some("test-room"))
 }
 
 /// A top-level message of `sender` in the open channel, sent `offset` seconds after the base time.
@@ -1907,313 +1732,211 @@ fn reply(offset: i64, root: i64, sender: &str, text: &str) -> Value {
   thread_reply("C_TEST_OPEN", &at(offset), &at(root), sender, text)
 }
 
-/// The search hit of a top-level message: the backfill finds each message sent to the operator this way.
-fn hit(offset: i64, sender: &str, text: &str) -> Value {
-  search_match(&open_place(), &at(offset), sender, text)
+/// The search hit of a message in the open channel: the backfill finds each message sent to the operator this way.
+fn hit(message: &Value) -> Value {
+  let open = place(Place::Open, "C_TEST_OPEN", Some("test-room"));
+  let field = |name: &str| message[name].as_str().expect("the message has the field");
+  match message["thread_ts"].as_str() {
+    Some(root) => search_reply(&open, field("ts"), root, field("user"), field("text")),
+    None => search_match(&open, field("ts"), field("user"), field("text")),
+  }
 }
 
-/// The search hit of a thread reply.
-fn reply_hit(offset: i64, root: i64, sender: &str, text: &str) -> Value {
-  search_reply(&open_place(), &at(offset), &at(root), sender, text)
+/// `texts` as the colleague's top-level messages, 500 seconds apart.
+fn long_burst(texts: &[&str]) -> Vec<Value> {
+  (0..).step_by(500).zip(texts).map(|(offset, text)| top(offset, COLLEAGUE, text)).collect()
 }
 
-/// The fake Slack of one burst shape: the channel's messages, and the search hits that the backfill finds.
-fn shape_world(messages: Vec<Value>, hits: Vec<Value>) -> SlackWorld {
-  let mut world = base_world();
-  world.messages = messages;
-  world.search = hits;
-  world
-}
-
-/// What a backfill over a fake Slack wrote, and what its model calls received.
-struct Backfilled {
-  records: Vec<Value>,
-  calls: Vec<ScriptedCall>,
-  /// The text of each classifier call, in call order.
-  classified: Vec<String>,
-}
-
-async fn backfill_fixture(slack: SlackWorld) -> Backfilled {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let slack = Arc::new(slack);
-  let slack_base = serve_slack(&slack).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, "", &[]).await;
-  let output = home.path().join("backfill.jsonl");
-  write_lines(&pipeline, &range(), &output).await.expect("the backfill runs");
-  let calls = host.record.calls();
-  let classified = calls
-    .iter()
-    .filter(|call| call.system.starts_with(SLACK_AUTO_REPLY_CLASSIFY))
-    .map(|call| {
-      json_block(&call.prompt, "MESSAGE").as_str().expect("the message is text").to_string()
-    })
-    .collect();
-  let records = read_lines(&output).iter().map(|line| parse(line)).collect();
-  Backfilled { records, calls, classified }
-}
-
-/// Asserts that the backfill wrote one record, keyed by the message sent `last` seconds after the base time, whose text
-/// is `text`, and that the classifier read that same text. Returns the record.
-fn assert_one_record(fixture: &Backfilled, text: &str, last: i64) -> Value {
-  let [record] = fixture.records.as_slice() else {
-    panic!("one record for the burst, got {}", fixture.records.len())
-  };
-  assert_eq!(
-    record["message"]["text"], text,
-    "the record holds the text of every message: {record}"
-  );
-  assert_eq!(fixture.classified, [text], "the classifier read the text the record holds");
-  assert_eq!(record["ts"], at(last), "a burst is keyed by its last message");
-  record.clone()
+/// One burst of the colleague's, and the one record that the backfill writes for it.
+struct Shape {
+  why: &'static str,
+  messages: Vec<Value>,
+  /// The messages that the search finds, by their place in `messages`.
+  hits: &'static [usize],
+  text: String,
+  /// The burst's last message, and the parent of the thread it is in.
+  last: i64,
+  thread: Option<i64>,
+  /// The operator's first answer: its text, and its seconds after the last message.
+  answer: Option<(&'static str, i64)>,
 }
 
 #[tokio::test]
-async fn a_burst_whose_last_message_has_a_thread_is_read_whole() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      top(60, COLLEAGUE, "second"),
-      top(120, COLLEAGUE, "mention"),
-      reply(220, 120, OPERATOR, "answer"),
-    ],
-    vec![hit(120, COLLEAGUE, "mention")],
-  ))
-  .await;
+async fn each_shape_of_a_burst_is_one_record_of_all_its_messages() {
+  let nine = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+  let mut replied_late = long_burst(&nine[..8]);
+  replied_late.push(reply(4000, 0, COLLEAGUE, "nine"));
+  let shapes = [
+    Shape {
+      why: "the last message has a thread, which holds the answer",
+      messages: vec![
+        top(0, COLLEAGUE, "first"),
+        top(60, COLLEAGUE, "second"),
+        top(120, COLLEAGUE, "mention"),
+        reply(220, 120, OPERATOR, "answer"),
+      ],
+      hits: &[2],
+      text: "first\nsecond\nmention".to_string(),
+      last: 120,
+      thread: None,
+      answer: Some(("answer", 100)),
+    },
+    Shape {
+      why: "a middle message has a thread, and the thread of an earlier message holds the answer",
+      messages: vec![
+        top(0, COLLEAGUE, "first"),
+        top(60, COLLEAGUE, "middle"),
+        reply(90, 60, COLLEAGUE, "reply to middle"),
+        top(150, COLLEAGUE, "mention"),
+        reply(200, 0, OPERATOR, "Looking into it."),
+      ],
+      hits: &[3],
+      text: "first\nmiddle\nreply to middle\nmention".to_string(),
+      last: 150,
+      thread: None,
+      answer: Some(("Looking into it.", 50)),
+    },
+    Shape {
+      why: "a reply in the first message's thread ends the burst, and each message is a hit",
+      messages: vec![
+        top(0, COLLEAGUE, "first"),
+        top(60, COLLEAGUE, "second"),
+        reply(120, 0, COLLEAGUE, "reply"),
+      ],
+      hits: &[0, 1, 2],
+      text: "first\nsecond\nreply".to_string(),
+      last: 120,
+      thread: Some(0),
+      answer: None,
+    },
+    Shape {
+      why: "the same burst, found by the reply alone",
+      messages: vec![top(0, COLLEAGUE, "first"), reply(60, 0, COLLEAGUE, "reply")],
+      hits: &[1],
+      text: "first\nreply".to_string(),
+      last: 60,
+      thread: Some(0),
+      answer: None,
+    },
+    Shape {
+      why: "a reply stands between two posts",
+      messages: vec![
+        top(0, COLLEAGUE, "first"),
+        reply(500, 0, COLLEAGUE, "reply"),
+        top(1000, COLLEAGUE, "second"),
+      ],
+      hits: &[1, 2],
+      text: "first\nreply\nsecond".to_string(),
+      last: 1000,
+      thread: None,
+      answer: None,
+    },
+    Shape {
+      why: "a burst in another person's thread leaves out the asker's top-level message of the same minutes",
+      messages: vec![
+        top(0, OTHER_COLLEAGUE, "thread starter"),
+        reply(60, 0, COLLEAGUE, "reply one"),
+        top(90, COLLEAGUE, "unrelated"),
+        reply(120, 0, COLLEAGUE, "mention"),
+      ],
+      hits: &[3],
+      text: "reply one\nmention".to_string(),
+      last: 120,
+      thread: Some(0),
+      answer: None,
+    },
+    Shape {
+      why: "the first post lies before the hour that the reply's trace window covers",
+      messages: replied_late,
+      hits: &[8],
+      text: nine.join("\n"),
+      last: 4000,
+      thread: Some(0),
+      answer: None,
+    },
+    Shape {
+      why: "a reply long after the asker's own first post is a burst of its thread alone",
+      messages: vec![
+        top(0, COLLEAGUE, "first"),
+        reply(4000, 0, COLLEAGUE, "later"),
+        top(4100, OPERATOR, &format!("<@{COLLEAGUE}> about something else")),
+      ],
+      hits: &[1],
+      text: "later".to_string(),
+      last: 4000,
+      thread: Some(0),
+      answer: None,
+    },
+    Shape {
+      why: "the burst runs past its first read, so it is settled first",
+      messages: long_burst(&nine),
+      hits: &[0],
+      text: nine.join("\n"),
+      last: 4000,
+      thread: None,
+      answer: None,
+    },
+  ];
+  for shape in shapes {
+    let mut world = base_world();
+    world.search = shape.hits.iter().map(|index| hit(&shape.messages[*index])).collect();
+    world.messages = shape.messages;
+    let backfill = Backfill::over(world, responder(Script::answering(true)));
+    backfill.run().await.expect("the backfill runs");
 
-  let record = assert_one_record(&fixture, "first\nsecond\nmention", 120);
-  assert!(record["place"]["thread_ts"].is_null(), "the burst is at the top level");
-  assert_eq!(record["operator_first_answer"]["text"], "answer");
-  assert_eq!(record["operator_first_answer"]["delay_seconds"], 100);
-}
-
-#[tokio::test]
-async fn a_burst_whose_middle_message_has_a_thread_is_read_whole() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      top(60, COLLEAGUE, "middle"),
-      reply(90, 60, COLLEAGUE, "reply to middle"),
-      top(150, COLLEAGUE, "mention"),
-    ],
-    vec![hit(150, COLLEAGUE, "mention")],
-  ))
-  .await;
-
-  assert_one_record(&fixture, "first\nmiddle\nreply to middle\nmention", 150);
-}
-
-#[tokio::test]
-async fn a_reply_in_the_thread_of_a_top_level_message_is_read_with_that_message() {
-  let fixture = backfill_fixture(shape_world(
-    vec![top(0, COLLEAGUE, "first"), reply(60, 0, COLLEAGUE, "reply")],
-    vec![reply_hit(60, 0, COLLEAGUE, "reply")],
-  ))
-  .await;
-
-  let record = assert_one_record(&fixture, "first\nreply", 60);
-  assert_eq!(record["place"]["thread_ts"], at(0), "the record's message is in that thread");
-  assert!(
-    record["message"]["link"]
-      .as_str()
-      .is_some_and(|link| link.contains(&format!("thread_ts={}", at(0)))),
-    "the link names the thread: {record}"
-  );
-}
-
-#[tokio::test]
-async fn a_reply_in_the_thread_of_the_first_of_two_messages_joins_their_burst() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      top(60, COLLEAGUE, "second"),
-      reply(120, 0, COLLEAGUE, "reply in first's thread"),
-    ],
-    vec![reply_hit(120, 0, COLLEAGUE, "reply in first's thread")],
-  ))
-  .await;
-
-  let record = assert_one_record(&fixture, "first\nsecond\nreply in first's thread", 120);
-  assert_eq!(record["place"]["thread_ts"], at(0), "the record's message is in that thread");
-}
-
-#[tokio::test]
-async fn a_thread_burst_leaves_out_the_same_persons_top_level_message_of_the_same_minutes() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, OTHER_COLLEAGUE, "thread starter"),
-      reply(60, 0, COLLEAGUE, "reply one"),
-      top(90, COLLEAGUE, "unrelated"),
-      reply(120, 0, COLLEAGUE, "mention"),
-    ],
-    vec![reply_hit(120, 0, COLLEAGUE, "mention")],
-  ))
-  .await;
-
-  let record = assert_one_record(&fixture, "reply one\nmention", 120);
-  assert_eq!(record["place"]["thread_ts"], at(0), "the burst is in the other person's thread");
-}
-
-#[tokio::test]
-async fn a_search_hit_on_any_message_of_a_burst_gives_the_same_single_record() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      top(60, COLLEAGUE, "second"),
-      reply(120, 0, COLLEAGUE, "reply in first's thread"),
-    ],
-    vec![
-      hit(0, COLLEAGUE, "first"),
-      hit(60, COLLEAGUE, "second"),
-      reply_hit(120, 0, COLLEAGUE, "reply in first's thread"),
-    ],
-  ))
-  .await;
-
-  let record = assert_one_record(&fixture, "first\nsecond\nreply in first's thread", 120);
-  // The burst's own search hits are never a source, so the burst has no source and no writer call.
-  assert_eq!(record["decision"]["kind"], "needs_operator");
-  assert!(
-    fixture.calls.iter().all(|call| !call.system.starts_with(SLACK_AUTO_REPLY_WRITE)),
-    "a burst's own messages are never search material, so the writer never runs for them"
-  );
-}
-
-#[tokio::test]
-async fn a_burst_with_a_reply_between_its_posts_is_one_record_from_any_of_them() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      reply(500, 0, COLLEAGUE, "reply"),
-      top(1000, COLLEAGUE, "second"),
-    ],
-    vec![reply_hit(500, 0, COLLEAGUE, "reply"), hit(1000, COLLEAGUE, "second")],
-  ))
-  .await;
-
-  assert_one_record(&fixture, "first\nreply\nsecond", 1000);
-}
-
-#[tokio::test]
-async fn the_operator_answer_is_found_in_the_thread_of_an_earlier_message_of_the_burst() {
-  let fixture = backfill_fixture(shape_world(
-    vec![
-      top(0, COLLEAGUE, "first"),
-      top(60, COLLEAGUE, "mention"),
-      reply(200, 0, OPERATOR, "Looking into it."),
-    ],
-    vec![hit(60, COLLEAGUE, "mention")],
-  ))
-  .await;
-
-  let record = assert_one_record(&fixture, "first\nmention", 60);
-  assert_eq!(record["operator_first_answer"]["text"], "Looking into it.");
-  assert_eq!(record["operator_first_answer"]["delay_seconds"], 140);
-}
-
-#[tokio::test]
-async fn a_reply_to_a_post_from_before_the_trace_window_is_read_with_the_posts_burst() {
-  // The posts are 500 seconds apart and the reply is 4000 seconds after the first, so the first post lies before the
-  // hour that a reference's trace window covers, and it still belongs to the burst through the posts between.
-  let texts = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"];
-  let mut messages: Vec<Value> = texts
-    .iter()
-    .enumerate()
-    .map(|(index, text)| top(i64::try_from(index).expect("a short list") * 500, COLLEAGUE, text))
-    .collect();
-  messages.push(reply(4000, 0, COLLEAGUE, "mention"));
-  let fixture =
-    backfill_fixture(shape_world(messages, vec![reply_hit(4000, 0, COLLEAGUE, "mention")])).await;
-
-  assert_one_record(
-    &fixture,
-    "first\nsecond\nthird\nfourth\nfifth\nsixth\nseventh\neighth\nmention",
-    4000,
-  );
-}
-
-#[tokio::test]
-async fn a_burst_that_runs_past_its_first_read_is_settled_before_it_is_recorded() {
-  let texts =
-    ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"];
-  let messages: Vec<Value> = texts
-    .iter()
-    .enumerate()
-    .map(|(index, text)| top(i64::try_from(index).expect("a short list") * 500, COLLEAGUE, text))
-    .collect();
-  let fixture = backfill_fixture(shape_world(messages, vec![hit(0, COLLEAGUE, "first")])).await;
-
-  let record = assert_one_record(&fixture, &texts.join("\n"), 4000);
-  assert_eq!(
-    record["as_of"],
-    at(5800),
-    "the as-of time is the settled last message plus the delay"
-  );
-}
-
-#[tokio::test]
-async fn a_foreign_output_file_with_a_torn_last_line_is_refused_and_keeps_its_bytes() {
-  let foreign: [&[u8]; 3] =
-    [b"this is not ours\n{\"partial", b"{\"a\":1}\n{\"place\":{\"chan", b"a single torn line"];
-  for bytes in foreign {
-    let home = tempfile::tempdir().expect("a scratch home");
-    let slack_base = serve_slack(&Arc::new(backfill_world())).await;
-    let host =
-      scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-    let pipeline = connect(&host, &slack_base, "", &[]).await;
-    let output = home.path().join("foreign.jsonl");
-    std::fs::write(&output, bytes).expect("the foreign file is written");
-
-    write_lines(&pipeline, &range(), &output).await.expect_err("a foreign file is refused");
-
-    assert_eq!(
-      std::fs::read(&output).expect("the file is readable"),
-      bytes,
-      "the file keeps its bytes"
-    );
-    assert!(host.record.calls().is_empty(), "nothing is decided before the file is accepted");
+    let why = shape.why;
+    let lines = backfill.lines();
+    let [record] = lines.as_slice() else { panic!("{why}: one record, got {lines:?}") };
+    assert_eq!(record["message"]["text"], shape.text, "{why}");
+    assert_eq!(record["ts"], at(shape.last), "{why}");
+    assert_eq!(record["as_of"], at(shape.last + 1800), "{why}");
+    let thread = shape.thread.map(at);
+    assert_eq!(record["place"]["thread_ts"], json!(thread), "{why}");
+    let link = permalink("C_TEST_OPEN", &at(shape.last), thread.as_deref());
+    assert_eq!(record["message"]["link"], link, "{why}");
+    let answer = record["operator_first_answer"].as_object();
+    let answer = answer.map(|answer| (answer["text"].clone(), answer["delay_seconds"].clone()));
+    assert_eq!(answer, shape.answer.map(|(text, delay)| (json!(text), json!(delay))), "{why}");
+    // The classifier read the text that the record holds. The burst's own search hits are never a source, so the writer
+    // never runs for them.
+    let calls = backfill.host.record.calls();
+    let [classify] = calls.as_slice() else { panic!("{why}: one call, got {}", calls.len()) };
+    assert_eq!(json_block(&classify.prompt, "MESSAGE"), shape.text, "{why}");
+    assert_eq!(record["decision"]["kind"], "needs_operator", "{why}");
   }
 }
 
 #[tokio::test]
-async fn a_dm_with_a_person_outside_the_company_counts_as_external_and_makes_no_model_call() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let mut slack = sources_world("");
-  slack.messages =
-    vec![message("D_TEST_OUTSIDER", REFERENCE_TS, OUTSIDER, "can you send the draft?")];
-  let slack_base = serve_slack(&Arc::new(slack)).await;
-  let github_base = serve_github(&Arc::new(github_world())).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-  let reference =
-    MessageRef { channel: "D_TEST_OUTSIDER".to_string(), ts: reference_ts(), thread_ts: None };
-
-  let decision = decided(&pipeline, &reference, reference_as_of(), Timing::Live).await;
-
-  assert_eq!(decision.kind, Kind::External);
-  assert_eq!(decision.skip_reason, Some(SkipReason::External));
-  assert!(host.record.calls().is_empty(), "an outside DM reaches no model call");
+async fn a_foreign_output_file_with_a_torn_last_line_is_refused_and_keeps_its_bytes() {
+  let backfill = Backfill::over(backfill_world(), responder(Script::answering(true)));
+  let foreign: [&[u8]; 3] =
+    [b"this is not ours\n{\"partial", b"{\"a\":1}\n{\"place\":{\"chan", b"a single torn line"];
+  for bytes in foreign {
+    fs::write(backfill.output(), bytes).expect("the foreign file is written");
+    backfill.run().await.expect_err("a foreign file is refused");
+    let kept = fs::read(backfill.output()).expect("the file is readable");
+    assert_eq!(kept, bytes, "the file keeps its bytes");
+  }
+  let calls = backfill.host.record.calls();
+  assert!(calls.is_empty(), "nothing is decided before the file is accepted");
 }
 
 #[tokio::test]
-async fn a_conversation_whose_sharing_is_unknown_counts_as_external_and_says_so() {
-  let home = tempfile::tempdir().expect("a scratch home");
-  let mut slack = sources_world("");
-  slack.channels.insert(
-    "C_TEST_OPEN".to_string(),
-    json!({"id": "C_TEST_OPEN", "is_channel": true, "is_private": false}),
-  );
-  slack.messages = burst_messages(&["where are the release notes?"]);
-  let slack_base = serve_slack(&Arc::new(slack)).await;
-  let github_base = serve_github(&Arc::new(github_world())).await;
-  let host = scripted_host(home.path(), OPTIONS, POOLS, CALLS, responder(Script::answering(true)));
-  let pipeline = connect(&host, &slack_base, &github_base, &[ORG]).await;
-
-  let decision = decided(&pipeline, &reference(), reference_as_of(), Timing::Live).await;
-
-  assert_eq!(decision.kind, Kind::External);
-  assert_eq!(decision.skip_reason, Some(SkipReason::ExternalUnknown));
-  assert!(host.record.calls().is_empty(), "an unknown audience reaches no model call");
+async fn a_conversation_that_an_outsider_reads_or_may_read_counts_as_external_and_reaches_no_model()
+{
+  for (channel, asker, reason) in [
+    ("D_TEST_OUTSIDER", OUTSIDER, SkipReason::External),
+    ("C_TEST_OPEN", COLLEAGUE, SkipReason::ExternalUnknown),
+  ] {
+    let mut slack = sources_world("");
+    let unknown = json!({"id": "C_TEST_OPEN", "is_channel": true, "is_private": false});
+    slack.channels.insert("C_TEST_OPEN".to_string(), unknown);
+    slack.messages = vec![message(channel, REFERENCE_TS, asker, "can you send the draft?")];
+    let answers = responder(Script::answering(true));
+    let (decision, calls) = decide_last(&Arc::new(slack), &Arc::new(github_world()), answers).await;
+    assert_eq!(decision, Decision::silent(Kind::External, reason));
+    assert!(calls.is_empty(), "{channel}");
+  }
 }
 
 #[path = "job_tests.rs"]

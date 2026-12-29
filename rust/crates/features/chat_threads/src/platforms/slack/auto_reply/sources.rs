@@ -31,12 +31,9 @@ pub fn admit_slack_match(channel: Option<&Value>) -> bool {
 /// Whether a Slack search match is a message of `burst`: the same channel and the asker's message of the burst. Such a
 /// match is the question itself, which the burst already gives as context, so it is never a source.
 pub fn is_burst_message(hit: &Value, burst: &Burst) -> Result<bool> {
-  let channel = hit
-    .pointer("/channel/id")
-    .and_then(Value::as_str)
-    .context("Slack search match has no channel id")?;
+  let channel = message::channel_id(hit).context("Slack search match has no channel id")?;
   let ts = message::ts(hit)?;
-  Ok(channel == burst.channel && burst.holds(ts))
+  Ok(channel == burst.channel && burst.messages.contains_key(&ts))
 }
 
 /// Whether a GitHub result from `owner`'s repository may reach the writer: the owner is one of `orgs` (compared without
@@ -93,17 +90,18 @@ mod tests {
   fn only_a_public_channel_match_is_admitted() {
     let public = json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_ext_shared": false});
     assert!(admit_slack_match(Some(&public)));
-    let hostile_cases = [
-      json!({"is_channel": true, "is_private": true, "is_im": false, "is_mpim": false, "is_ext_shared": false}),
-      json!({"is_channel": false, "is_private": true, "is_im": false, "is_mpim": false, "is_ext_shared": false}),
-      json!({"is_channel": false, "is_private": false, "is_im": true, "is_mpim": false, "is_ext_shared": false}),
-      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": true, "is_ext_shared": false}),
-      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false, "is_ext_shared": true}),
-      json!({"is_channel": true, "is_private": false, "is_im": false, "is_mpim": false}),
-      json!({"is_channel": "true"}),
-    ];
-    for case in &hostile_cases {
-      assert!(!admit_slack_match(Some(case)), "admitted {case}");
+    for (flag, value) in [
+      ("is_channel", json!(false)),
+      ("is_channel", json!("true")),
+      ("is_private", json!(true)),
+      ("is_im", json!(true)),
+      ("is_mpim", json!(true)),
+      ("is_ext_shared", json!(true)),
+      ("is_ext_shared", json!(null)),
+    ] {
+      let mut hostile = public.clone();
+      hostile[flag] = value;
+      assert!(!admit_slack_match(Some(&hostile)), "admitted {hostile}");
     }
     assert!(!admit_slack_match(None));
   }

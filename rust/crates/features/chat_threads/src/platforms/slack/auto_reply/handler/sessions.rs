@@ -15,8 +15,12 @@ pub(super) fn bound_session(features: &FeatureContext) -> Result<Option<String>>
   }
 }
 
-/// The sessions that enabled cron tasks bind to the handler, read from the task files as they are now.
-pub(super) fn handler_sessions(features: &FeatureContext) -> Result<Vec<String>> {
+/// Whether an enabled cron task binds `session` to the handler.
+pub(super) fn is_bound(features: &FeatureContext, session: &str) -> Result<bool> {
+  Ok(handler_sessions(features)?.iter().any(|bound| bound == session))
+}
+
+fn handler_sessions(features: &FeatureContext) -> Result<Vec<String>> {
   let reader = features.hooks.handler_sessions_reader()?;
   reader(features, HANDLER)
 }

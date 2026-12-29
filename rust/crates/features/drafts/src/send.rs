@@ -300,6 +300,7 @@ mod tests {
   use charliebot_core::run_token::RunTokenClaims;
   use charliebot_services::caller_identity::CallerIdentity;
   use charliebot_services::draft::{AutomaticSendCheck, NewDraft, OperatorPost};
+  use charliebot_tasks::task_runtime::TaskRuntime;
   use futures_util::future::BoxFuture;
 
   /// A check that gives the same verdict for every draft.
@@ -329,102 +330,95 @@ mod tests {
     }
   }
 
-  async fn register(features: &FeatureContext, session_id: &str, reply: Option<ReplyTo>) -> String {
-    register_text(features, session_id, "the reply", reply).await
+  /// One draft on the synthetic platform.
+  struct Draft {
+    platform: Arc<SyntheticPlatform>,
+    features: Arc<FeatureContext>,
+    tasks: Arc<TaskRuntime>,
+    session: String,
+    id: String,
+    _home: tempfile::TempDir,
   }
 
-  async fn register_text(
-    features: &FeatureContext,
-    session_id: &str,
-    body: &str,
-    reply: Option<ReplyTo>,
-  ) -> String {
-    register_draft(
-      features,
-      NewDraft {
+  impl Draft {
+    async fn of(platform: Arc<SyntheticPlatform>, reply_to: Option<ReplyTo>) -> Self {
+      let (home, features, tasks) = test_support::home(Arc::clone(&platform));
+      let session = test_support::create_session(&features, "send").await;
+      let draft = NewDraft {
         asked_by: None,
-        session_id: session_id.to_string(),
+        session_id: session.clone(),
         platform: "synthetic".to_string(),
         target: json!({"channel": "C1"}),
-        body: body.to_string(),
+        body: format!("{AI_AUTO_REPLY_PREFIX} the reply"),
         replaces: None,
-        reply_to: reply,
+        reply_to,
         actor: ACTOR_SYSTEM,
-      },
-    )
-    .await
-    .expect("the draft registers")
-  }
+      };
+      let id = register_draft(&features, draft).await.expect("the draft registers");
+      Self { platform, features, tasks, session, id, _home: home }
+    }
 
-  fn count(events: &[Value], kind: &str) -> usize {
-    events.iter().filter(|event| event["type"] == kind).count()
+    /// An automatic reply whose posts get `replies`.
+    async fn automatic(replies: Vec<Reply>) -> Self {
+      Self::of(SyntheticPlatform::scripted(replies), Some(reply_to())).await
+    }
+
+    async fn send(&self, origin: Origin<'_>) -> Result<SendOutcome, DraftError> {
+      send_draft(&self.features, &self.tasks.dispatch, &self.session, &self.id, origin).await
+    }
+
+    async fn send_checked(&self, verdict: Verdict) -> Result<SendOutcome, DraftError> {
+      self.send(Origin::Automatic(&Fixed(verdict))).await
+    }
+
+    async fn click(&self) -> Result<SendOutcome, DraftError> {
+      self.send(Origin::Caller { caller: &CallerIdentity::Operator, answers: None }).await
+    }
+
+    fn posts(&self) -> usize {
+      self.platform.calls().len()
+    }
+
+    fn logged(&self, kind: &str) -> Vec<Value> {
+      let events = logged(&self.features, &self.session);
+      events.into_iter().filter(|event| event["type"] == kind).collect()
+    }
   }
 
   #[tokio::test]
   async fn an_automatic_send_posts_the_draft_once_and_logs_it_sent() {
-    let platform = SyntheticPlatform::scripted(vec![Reply::sent()]);
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-send").await;
-    let draft_id = register(&features, &session, Some(reply_to())).await;
-    let check = Fixed(Verdict::Send);
-
-    let outcome =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
-        .await
-        .expect("the automatic send goes out");
-
-    assert!(matches!(outcome, SendOutcome::Sent(_)));
-    assert_eq!(platform.calls().len(), 1, "the platform posts the draft once");
-    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 1);
-    let again =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check)).await;
+    let draft = Draft::automatic(vec![Reply::sent()]).await;
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Ok(SendOutcome::Sent(_))));
+    let again = draft.send_checked(Verdict::Send).await;
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not sent again");
-    assert_eq!(platform.calls().len(), 1);
+    assert_eq!(draft.posts(), 1);
+    assert_eq!(draft.logged(event_types::DRAFT_SENT).len(), 1);
   }
 
   #[tokio::test]
   async fn a_held_automatic_send_posts_and_logs_nothing() {
-    let platform = SyntheticPlatform::scripted(Vec::new());
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-hold").await;
-    let draft_id = register(&features, &session, Some(reply_to())).await;
-    let before = logged(&features, &session).len();
-    let check = Fixed(Verdict::Hold("the operator answered".to_string()));
-
-    let outcome =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
-        .await
-        .expect("the held send is not an error");
-
+    let draft = Draft::automatic(Vec::new()).await;
+    let before = logged(&draft.features, &draft.session).len();
+    let outcome = draft.send_checked(Verdict::Hold("the operator answered".to_string())).await;
     assert!(
-      matches!(outcome, SendOutcome::Held(held) if held.reason == "the operator answered" && held.posts.is_empty())
+      matches!(outcome, Ok(SendOutcome::Held(held)) if held.reason == "the operator answered" && held.posts.is_empty())
     );
-    assert!(platform.calls().is_empty(), "a held draft is not posted");
-    assert_eq!(logged(&features, &session).len(), before, "a held draft writes no event");
+    assert_eq!(draft.posts(), 0, "a held draft is not posted");
+    let after = logged(&draft.features, &draft.session).len();
+    assert_eq!(after, before, "a held draft writes no event");
   }
 
   #[tokio::test]
   async fn a_post_that_slack_already_holds_is_recorded_without_a_second_post() {
-    let platform = SyntheticPlatform::scripted(Vec::new());
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-posted").await;
-    let draft_id = register(&features, &session, Some(reply_to())).await;
+    let draft = Draft::automatic(Vec::new()).await;
     let posted = DraftSent {
       sender: "the operator".to_string(),
       url: "https://example.com/posted".to_string(),
     };
-    let check = Fixed(Verdict::AlreadyPosted(posted.clone()));
-
-    let outcome =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
-        .await
-        .expect("the recorded send goes through");
-
-    assert!(matches!(outcome, SendOutcome::Sent(ref sent) if *sent == posted));
-    assert!(platform.calls().is_empty(), "the message is already in Slack, so nothing is posted");
-    let events = logged(&features, &session);
-    let sent = events.iter().find(|event| event["type"] == event_types::DRAFT_SENT).unwrap();
-    assert_eq!(sent["url"], "https://example.com/posted");
+    let outcome = draft.send_checked(Verdict::AlreadyPosted(posted.clone())).await;
+    assert!(matches!(outcome, Ok(SendOutcome::Sent(sent)) if sent == posted));
+    assert_eq!(draft.posts(), 0, "the message is already in Slack, so nothing is posted");
+    assert_eq!(draft.logged(event_types::DRAFT_SENT)[0]["url"], "https://example.com/posted");
   }
 
   #[tokio::test]
@@ -437,128 +431,61 @@ mod tests {
         text: "I will review it".to_string(),
       }],
     };
-    let platform = SyntheticPlatform::holding(held.clone());
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "agent-hold-click").await;
-    let body = format!("{AI_AUTO_REPLY_PREFIX} the reply");
-    let draft_id = register_text(&features, &session, &body, None).await;
+    let draft = Draft::of(SyntheticPlatform::holding(held.clone()), None).await;
     let agent = CallerIdentity::Agent {
       claims: RunTokenClaims {
-        session_id: session.clone(),
+        session_id: draft.session.clone(),
         run_id: "run-1".to_string(),
         agent: "synthetic".to_string(),
       },
     };
     let answered = "1700000000.000100";
+    let outcome = draft.send(Origin::Caller { caller: &agent, answers: Some(answered) }).await;
+    assert!(matches!(outcome, Ok(SendOutcome::Held(got)) if got == held));
+    assert_eq!(draft.posts(), 0, "a held agent send posts nothing");
+    assert_eq!(draft.platform.answer_checks(), [Some(answered.to_string())]);
+    assert!(draft.logged(event_types::DRAFT_SENT).is_empty());
 
-    let outcome = send_draft(
-      &features,
-      &tasks.dispatch,
-      &session,
-      &draft_id,
-      Origin::Caller { caller: &agent, answers: Some(answered) },
-    )
-    .await
-    .expect("the held agent send is not an error");
-
-    assert!(matches!(outcome, SendOutcome::Held(ref got) if *got == held));
-    assert!(platform.calls().is_empty(), "a held agent send posts nothing");
-    assert_eq!(platform.answer_checks(), vec![Some(answered.to_string())]);
-    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 0);
-
-    let operator = CallerIdentity::Operator;
-    let click = send_draft(
-      &features,
-      &tasks.dispatch,
-      &session,
-      &draft_id,
-      Origin::Caller { caller: &operator, answers: None },
-    )
-    .await
-    .expect("the operator's click sends the held draft");
-
-    assert!(matches!(click, SendOutcome::Sent(_)));
-    assert_eq!(platform.calls().len(), 1, "the click posts the draft once");
-    assert_eq!(count(&logged(&features, &session), event_types::DRAFT_SENT), 1);
-
-    let again = send_draft(
-      &features,
-      &tasks.dispatch,
-      &session,
-      &draft_id,
-      Origin::Caller { caller: &operator, answers: None },
-    )
-    .await;
+    assert!(matches!(draft.click().await, Ok(SendOutcome::Sent(_))));
+    let again = draft.click().await;
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not clicked again");
-    assert_eq!(platform.calls().len(), 1);
-    assert_eq!(platform.answer_checks().len(), 1, "the click checks no answer");
+    assert_eq!(draft.posts(), 1, "the click posts the draft once");
+    assert_eq!(draft.logged(event_types::DRAFT_SENT).len(), 1);
+    assert_eq!(draft.platform.answer_checks().len(), 1, "the click checks no answer");
   }
 
   #[tokio::test]
   async fn an_automatic_send_of_a_draft_without_reply_to_is_refused_before_the_check() {
-    let platform = SyntheticPlatform::scripted(Vec::new());
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-no-reply").await;
-    let draft_id = register(&features, &session, None).await;
-    let check = Fixed(Verdict::Send);
-
-    let error =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
-        .await
-        .expect_err("only a reply may be sent by the program");
-
-    assert!(matches!(error, DraftError::Internal(ref detail) if detail.contains("no reply_to")));
-    assert!(platform.calls().is_empty());
+    let draft = Draft::of(SyntheticPlatform::scripted(Vec::new()), None).await;
+    let error = draft.send_checked(Verdict::Send).await;
+    assert!(matches!(error, Err(DraftError::Internal(detail)) if detail.contains("no reply_to")));
+    assert_eq!(draft.posts(), 0);
   }
 
   #[tokio::test]
   async fn an_automatic_send_does_not_post_again_after_an_unknown_outcome() {
-    let platform =
-      SyntheticPlatform::scripted(vec![Reply::unknown("timed out"), Reply::rejected("refused")]);
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-unknown").await;
-    let draft_id = register(&features, &session, Some(reply_to())).await;
-    let check = Fixed(Verdict::Send);
-    let operator = CallerIdentity::Operator;
-    let automatic =
-      || send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check));
-
-    assert!(matches!(automatic().await, Err(DraftError::Failed(_))));
-    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
+    let replies = vec![Reply::unknown("timed out"), Reply::rejected("refused")];
+    let draft = Draft::automatic(replies).await;
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Err(DraftError::Failed(_))));
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Ok(SendOutcome::Held(_))));
     // A later refusal says nothing about the earlier post.
-    let click = Origin::Caller { caller: &operator, answers: None };
-    let clicked = send_draft(&features, &tasks.dispatch, &session, &draft_id, click).await;
-    assert!(matches!(clicked, Err(DraftError::Failed(_))));
-    assert!(matches!(automatic().await, Ok(SendOutcome::Held(_))));
-    assert_eq!(platform.calls().len(), 2);
+    assert!(matches!(draft.click().await, Err(DraftError::Failed(_))));
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Ok(SendOutcome::Held(_))));
+    assert_eq!(draft.posts(), 2);
     // The card keeps saying that the message may be out.
-    let events = features.store.load_all_facts_view_sync(&session).unwrap();
-    let state = log::state(events.iter(), &draft_id).map(|(_, state)| state);
+    let events = draft.features.store.load_all_facts_view_sync(&draft.session).unwrap();
+    let state = log::state(events.iter(), &draft.id).map(|(_, state)| state);
     assert!(matches!(state, Some(log::DraftState::Unknown { .. })), "{state:?}");
   }
 
   #[tokio::test]
   async fn a_failed_automatic_post_logs_the_failure_and_leaves_the_draft_sendable() {
-    let platform = SyntheticPlatform::scripted(vec![
-      Reply::rejected("the platform refused the post"),
-      Reply::sent(),
-    ]);
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "automatic-failed").await;
-    let draft_id = register(&features, &session, Some(reply_to())).await;
-    let check = Fixed(Verdict::Send);
-
-    let failed =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check)).await;
-
-    assert!(matches!(failed, Err(DraftError::Failed(_))));
-    let events = logged(&features, &session);
-    assert_eq!(count(&events, event_types::DRAFT_FAILED), 1);
-    assert_eq!(count(&events, event_types::DRAFT_SENT), 0);
-    let retried =
-      send_draft(&features, &tasks.dispatch, &session, &draft_id, Origin::Automatic(&check))
-        .await
-        .expect("the draft is still sendable after a failed post");
-    assert!(matches!(retried, SendOutcome::Sent(_)));
+    let replies = vec![Reply::rejected("the platform refused the post"), Reply::sent()];
+    let draft = Draft::automatic(replies).await;
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Err(DraftError::Failed(_))));
+    assert_eq!(draft.logged(event_types::DRAFT_FAILED).len(), 1);
+    assert!(draft.logged(event_types::DRAFT_SENT).is_empty());
+    let retried = draft.send_checked(Verdict::Send).await;
+    assert!(matches!(retried, Ok(SendOutcome::Sent(_))), "the draft is still sendable");
   }
 }

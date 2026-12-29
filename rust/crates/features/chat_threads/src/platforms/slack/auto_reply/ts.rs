@@ -4,10 +4,17 @@
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use charliebot_core::config::CharlieBotConfig;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{Serialize, Serializer};
+
+/// The configured timezone.
+pub fn timezone(cfg: &CharlieBotConfig) -> Result<Tz> {
+  let name = &cfg.timezone;
+  name.parse().map_err(|error| anyhow!("timezone {name} is not known: {error}"))
+}
 
 const MICROS_PER_SEC: i64 = 1_000_000;
 

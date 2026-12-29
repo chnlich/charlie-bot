@@ -13,24 +13,20 @@ use serde::{Deserialize, Serialize};
 /// the operator's presence in a channel or thread decides whether the bot replies there. Unknown keys fail the load, so a
 /// retired key (`colleague_user_ids`) must leave the config before the server reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct SlackConfig {
   /// Set this to the Slack user ids of the operators. A mention or thread message from a listed id may start or
   /// continue a session. A message from a user in neither list is ignored. While this list is empty, the Slack listener
   /// does not start. The first id is the host owner, and a failed backup sends that id a DM.
-  #[serde(default)]
   pub allowed_user_ids: Vec<String>,
   /// The GitHub organizations whose public and internal repositories the auto-reply may read. Empty means no GitHub
   /// material reaches a reply.
-  #[serde(default)]
   pub auto_reply_orgs: Vec<String>,
   /// The ssh aliases of the Slurm hosts the auto-reply may read a job's status and readable log from. Empty means no job
   /// material reaches a reply, and no ssh process starts. Each alias is a plain ssh host alias, with no user or port.
-  #[serde(default)]
   pub auto_reply_job_hosts: Vec<String>,
   /// The places where an automatic reply is sent without a click. A place not listed keeps its reply as a draft for the
   /// operator. Empty means every reply stays a draft.
-  #[serde(default = "default_auto_send_places")]
   pub auto_send_places: Vec<Place>,
 }
 
@@ -40,13 +36,9 @@ impl Default for SlackConfig {
       allowed_user_ids: Vec::new(),
       auto_reply_orgs: Vec::new(),
       auto_reply_job_hosts: Vec::new(),
-      auto_send_places: default_auto_send_places(),
+      auto_send_places: vec![Place::PublicChannel],
     }
   }
-}
-
-fn default_auto_send_places() -> Vec<Place> {
-  vec![Place::PublicChannel]
 }
 
 /// The profile's `slack:` section read from `<home>`, for a CLI process that loads no server config. An absent or

@@ -1,9 +1,7 @@
 //! What one pipeline run decides: the class, the reply that goes out, the sources the reply relies on, and why no
 //! answer went out.
 
-use std::time::Duration;
-
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 
 /// The class of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -44,21 +42,6 @@ pub enum SourceKind {
   JobLog,
 }
 
-impl SourceKind {
-  /// The name the material list shows for this kind.
-  pub fn label(self) -> &'static str {
-    match self {
-      SourceKind::Conversation => "conversation",
-      SourceKind::SlackSearch => "slack_search",
-      SourceKind::GithubCode => "github_code",
-      SourceKind::GithubPull => "github_pull",
-      SourceKind::GithubIssue => "github_issue",
-      SourceKind::JobStatus => "job_status",
-      SourceKind::JobLog => "job_log",
-    }
-  }
-}
-
 /// A source the reply relies on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Source {
@@ -78,13 +61,11 @@ pub struct Decision {
   pub job_info_missing: bool,
   /// The kinds of sources that had material newer than the as-of time. Their material was left out.
   pub newer_source_kinds: Vec<SourceKind>,
-  #[serde(rename = "elapsed_ms", serialize_with = "as_millis")]
-  pub elapsed: Duration,
 }
 
 impl Decision {
   /// A decision that sends no reply, with no source read.
-  pub fn silent(kind: Kind, reason: SkipReason, elapsed: Duration) -> Decision {
+  pub fn silent(kind: Kind, reason: SkipReason) -> Decision {
     Decision {
       kind,
       reply: None,
@@ -92,26 +73,6 @@ impl Decision {
       skip_reason: Some(reason),
       job_info_missing: false,
       newer_source_kinds: Vec::new(),
-      elapsed,
     }
-  }
-}
-
-fn as_millis<S: Serializer>(elapsed: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
-  serializer.serialize_u128(elapsed.as_millis())
-}
-
-#[cfg(test)]
-mod tests {
-  use std::time::Duration;
-
-  use super::{Decision, Kind, SkipReason};
-
-  #[test]
-  fn a_silent_decision_carries_a_skip_reason_and_no_reply() {
-    let decision =
-      Decision::silent(Kind::Sensitive, SkipReason::Sensitive, Duration::from_millis(5));
-    assert!(decision.reply.is_none());
-    assert_eq!(decision.skip_reason, Some(SkipReason::Sensitive));
   }
 }

@@ -188,17 +188,12 @@ impl BackendFactory for ScriptedFactory {
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let option_id =
       option.expect("the scripted backend is built for a configured option").id.clone();
-    let Some(responder) = &self.responder else {
+    if self.responder.is_none() {
       self.record.tool_capable_builds.fetch_add(1, Ordering::SeqCst);
-      return Ok(Box::new(ScriptedBackend {
-        option_id,
-        responder: None,
-        record: Arc::clone(&self.record),
-      }));
-    };
+    }
     Ok(Box::new(ScriptedBackend {
       option_id,
-      responder: Some(Arc::clone(responder)),
+      responder: self.responder.clone(),
       record: Arc::clone(&self.record),
     }))
   }

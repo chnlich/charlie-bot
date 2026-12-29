@@ -1,8 +1,6 @@
 //! The material the writer reads: each admitted source as one numbered item. The writer and the checker read the same
 //! list, and a citation outside it fails the run.
 
-use std::collections::BTreeSet;
-
 use anyhow::{Result, bail};
 use serde::Serialize;
 
@@ -42,7 +40,7 @@ pub struct Item {
 #[derive(Clone, Debug, Serialize)]
 pub struct Rendered {
   pub n: usize,
-  pub kind: &'static str,
+  pub kind: SourceKind,
   pub link: Option<String>,
   /// When the source said it, as RFC 3339 in UTC.
   pub time: String,
@@ -54,7 +52,7 @@ pub struct Rendered {
 /// the newer material, so a model can tell which part of the message it could bear on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Newer {
-  pub kind: &'static str,
+  pub kind: SourceKind,
   pub hint: String,
 }
 
@@ -67,7 +65,7 @@ const MAX_HINT_CHARS: usize = 200;
 #[derive(Default)]
 pub struct Material {
   items: Vec<Item>,
-  newer: Vec<(SourceKind, String)>,
+  newer: Vec<Newer>,
 }
 
 impl Material {
@@ -82,25 +80,26 @@ impl Material {
       return;
     }
     let hint: String = hint.chars().take(MAX_HINT_CHARS).collect();
-    if !self.newer.iter().any(|(held, text)| *held == kind && *text == hint) {
-      self.newer.push((kind, hint));
+    let newer = Newer { kind, hint };
+    if !self.newer.contains(&newer) {
+      self.newer.push(newer);
     }
   }
 
   /// The kinds whose newer material was left out, each once, for the decision's record.
   pub fn newer_kinds(&self) -> Vec<SourceKind> {
     let mut kinds = Vec::new();
-    for (kind, _) in &self.newer {
-      if !kinds.contains(kind) {
-        kinds.push(*kind);
+    for newer in &self.newer {
+      if !kinds.contains(&newer.kind) {
+        kinds.push(newer.kind);
       }
     }
     kinds
   }
 
   /// The newer-left-out sources as the writer and the checker read them.
-  pub fn newer_rendered(&self) -> Vec<Newer> {
-    self.newer.iter().map(|(kind, hint)| Newer { kind: kind.label(), hint: hint.clone() }).collect()
+  pub fn newer(&self) -> &[Newer] {
+    &self.newer
   }
 
   /// Whether any item is a source the reply may rest on.
@@ -117,7 +116,7 @@ impl Material {
       .map(|(index, item)| {
         Ok(Rendered {
           n: index + 1,
-          kind: item.kind.label(),
+          kind: item.kind,
           link: item.link.clone(),
           time: item.time.rfc3339()?,
           host: item.host.clone(),
@@ -130,44 +129,25 @@ impl Material {
   /// The sources of the 1-based item numbers `used`: only the shared ones, so a number that names
   /// the conversation alone yields none. A number outside the list fails the run.
   pub fn sources(&self, used: &[usize]) -> Result<Vec<Source>> {
-    Ok(
-      self
-        .cited(used)?
-        .into_iter()
-        .filter(|item| is_shared_source(item))
-        .map(|item| Source { kind: item.kind, link: item.link.clone() })
-        .collect(),
-    )
+    let cited = self.cited(used)?.into_iter();
+    Ok(cited.map(|item| Source { kind: item.kind, link: item.link.clone() }).collect())
   }
 
   /// The full text of each shared source that the numbers `used` cite. A reply may name a private
   /// system only when one of these holds the name.
   pub fn shared_texts(&self, used: &[usize]) -> Result<Vec<String>> {
-    Ok(
-      self
-        .cited(used)?
-        .into_iter()
-        .filter(|item| is_shared_source(item))
-        .map(|item| item.text.clone())
-        .collect(),
-    )
+    Ok(self.cited(used)?.into_iter().map(|item| item.text.clone()).collect())
   }
 
-  /// The items of the 1-based numbers `used`, each once and in list order. A number outside the list fails the run.
+  /// The shared items of the 1-based numbers `used`, each once and in list order.
   fn cited(&self, used: &[usize]) -> Result<Vec<&Item>> {
-    let numbers: BTreeSet<usize> = used.iter().copied().collect();
-    numbers
-      .into_iter()
-      .map(|number| {
-        if number == 0 || number > self.items.len() {
-          bail!(
-            "the writer cites material [{number}], which is not in the list of {}",
-            self.items.len()
-          );
-        }
-        Ok(&self.items[number - 1])
-      })
-      .collect()
+    let listed = self.items.len();
+    if let Some(number) = used.iter().filter(|number| !(1..=listed).contains(*number)).min() {
+      bail!("the writer cites material [{number}], which is not in the list of {listed}");
+    }
+    let numbered = self.items.iter().enumerate();
+    let cited = numbered.filter(|(index, _)| used.contains(&(index + 1))).map(|(_, item)| item);
+    Ok(cited.filter(|item| is_shared_source(item)).collect())
   }
 }
 
@@ -207,29 +187,17 @@ mod tests {
   }
 
   #[test]
-  fn a_context_only_item_is_never_a_source() {
-    let mut material = Material::default();
-    material.admit(Item { context_only: true, ..item(SourceKind::Conversation, "ai post") });
-    assert!(material.sources(&[1]).unwrap().is_empty());
-    assert!(material.shared_texts(&[1]).unwrap().is_empty());
-  }
-
-  #[test]
-  fn a_shared_text_is_a_cited_item_that_is_not_the_conversation() {
+  fn neither_a_context_only_item_nor_the_conversation_is_a_source() {
     let mut material = Material::default();
     material.admit(item(SourceKind::Conversation, "the asker's message"));
-    material.admit(item(SourceKind::SlackSearch, "the public post"));
-    assert_eq!(material.shared_texts(&[1, 2]).unwrap(), vec!["the public post".to_string()]);
-    assert!(material.shared_texts(&[3]).is_err());
-  }
-
-  #[test]
-  fn a_reply_that_cites_only_the_conversation_has_no_source() {
-    let mut material = Material::default();
-    material.admit(item(SourceKind::Conversation, "the asker's message"));
+    material.admit(Item { context_only: true, ..item(SourceKind::SlackSearch, "ai post") });
     assert!(!material.has_source());
-    assert!(material.sources(&[1]).unwrap().is_empty());
-    assert!(material.shared_texts(&[1]).unwrap().is_empty());
+    assert!(material.sources(&[1, 2]).unwrap().is_empty());
+    assert!(material.shared_texts(&[1, 2]).unwrap().is_empty());
+    material.admit(item(SourceKind::SlackSearch, "the public post"));
+    assert!(material.has_source());
+    assert_eq!(material.shared_texts(&[1, 2, 3]).unwrap(), ["the public post"]);
+    assert!(material.shared_texts(&[4]).is_err());
   }
 
   #[test]
@@ -240,10 +208,10 @@ mod tests {
     material.note_newer(SourceKind::GithubCode, "org/repo file.rs");
     assert_eq!(material.newer_kinds(), vec![SourceKind::SlackSearch, SourceKind::GithubCode]);
     assert_eq!(
-      material.newer_rendered(),
-      vec![
-        Newer { kind: "slack_search", hint: "a hit".to_string() },
-        Newer { kind: "github_code", hint: "org/repo file.rs".to_string() },
+      material.newer(),
+      [
+        Newer { kind: SourceKind::SlackSearch, hint: "a hit".to_string() },
+        Newer { kind: SourceKind::GithubCode, hint: "org/repo file.rs".to_string() },
       ]
     );
     assert!(material.rendered().unwrap().is_empty());

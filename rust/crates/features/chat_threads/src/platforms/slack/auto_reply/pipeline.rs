@@ -7,11 +7,10 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::cli_host::CliHost;
 use charliebot_agents::tool_less_pool::ToolLessCall;
 use charliebot_core::config::{CallClass, CharlieBotConfig, GITHUB_USER_TOKEN_COMMAND_PATH};
 use charliebot_core::github_rest::WEB_BASE;
@@ -25,7 +24,7 @@ use tokio::sync::Notify;
 
 use super::audience::{self, Audience};
 use super::burst_read::{self, Burst};
-use super::calls::{self, Choice, ModelKind, OperatorName, Refused, Verdict};
+use super::calls::{self, Choice, Classification, ModelKind, OperatorName, Refused, Verdict};
 use super::citations::{self, Names};
 use super::decision::{Decision, Kind, SkipReason, Source, SourceKind};
 use super::fixed_text::{self, Language, Unread};
@@ -34,10 +33,10 @@ use super::github::{
   GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
 };
 use super::job_source::{JobMaterial, JobSource};
-use super::material::{self, Item, Material, Newer, Rendered};
+use super::material::{self, Item, Material, Rendered};
 use super::message::{self, MessageRef};
 use super::passages;
-use super::reader::{Operator, SearchSort, SlackReader};
+use super::reader::{Operator, SlackReader};
 use super::sources::{self, SEARCH_PAGE_LIMIT};
 use super::ts::SlackTs;
 use crate::platforms::slack::config::{NAME, SlackConfig};
@@ -113,19 +112,9 @@ pub struct Decided {
 }
 
 impl<'a> Pipeline<'a> {
-  /// The pipeline of the process host: the operator's user token, the GitHub token when `slack.auto_reply_orgs` names an
-  /// org, the operator's name from `ui.user_name`, and the preference note from the profile home.
-  pub async fn open(host: &'a CliHost) -> Result<Pipeline<'a>> {
-    Self::open_with(
-      &host.cfg,
-      Arc::clone(&host.registry),
-      &host.base_env.values,
-      Arc::clone(&host.pool),
-    )
-    .await
-  }
-
-  /// A pipeline over the process's config, hooks, base environment and backend pool: the parts `open` reads from a host.
+  /// The pipeline over a host's config, hooks, base environment and backend pool: the operator's user token, the GitHub
+  /// token when `slack.auto_reply_orgs` names an org, the operator's name from `ui.user_name`, and the preference note
+  /// from the profile home.
   pub async fn open_with(
     cfg: &'a CharlieBotConfig,
     registry: Arc<RuntimeHooks>,
@@ -222,11 +211,10 @@ impl<'a> Pipeline<'a> {
     direct: bool,
     reply_due: Option<&Notify>,
   ) -> Result<Option<Decided>> {
-    let started = Instant::now();
     let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
       return Ok(None);
     };
-    let decision = self.decide_burst(&burst, as_of, timing, started, reply_due).await?;
+    let decision = self.decide_burst(&burst, as_of, timing, reply_due).await?;
     Ok(Some(Decided { burst, decision }))
   }
 
@@ -237,21 +225,14 @@ impl<'a> Pipeline<'a> {
     burst: &Burst,
     as_of: SlackTs,
     timing: Timing,
-    started: Instant,
     reply_due: Option<&Notify>,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
     match self.audience(&burst.asker, &channel).await? {
       Audience::Internal => {}
-      Audience::External => {
-        return Ok(Decision::silent(Kind::External, SkipReason::External, started.elapsed()));
-      }
+      Audience::External => return Ok(Decision::silent(Kind::External, SkipReason::External)),
       Audience::Unknown => {
-        return Ok(Decision::silent(
-          Kind::External,
-          SkipReason::ExternalUnknown,
-          started.elapsed(),
-        ));
+        return Ok(Decision::silent(Kind::External, SkipReason::ExternalUnknown));
       }
     }
 
@@ -268,40 +249,28 @@ impl<'a> Pipeline<'a> {
       .collect();
     let conversation = material.rendered()?;
     let place = place_of(&channel);
-    let mut classified = calls::classify(
-      &self.classifier(),
-      self.operator_name(),
-      &choices,
-      &burst_text,
-      &conversation,
-      place,
-    )
-    .await?;
-    if classified.kind == ModelKind::NoReply && classified.waiting_for.trim().is_empty() {
+    let classify = async |call: ToolLessCall<'_>| {
+      let operator = self.operator_name();
+      calls::classify(&call, operator, &choices, &burst_text, &conversation, place).await
+    };
+    let silent = |classified: &Classification| {
+      classified.kind == ModelKind::NoReply && classified.waiting_for.trim().is_empty()
+    };
+    let mut classified = classify(self.classifier()).await?;
+    if silent(&classified) {
       // Silence is the small model's word alone unless the writer's model agrees: a sender who waits for the operator
       // is handed over, whatever the small model said.
-      classified = calls::classify(
-        &self.writer(),
-        self.operator_name(),
-        &choices,
-        &burst_text,
-        &conversation,
-        place,
-      )
-      .await?;
+      classified = classify(self.writer()).await?;
     }
-    match classified.kind {
-      ModelKind::NoReply if classified.waiting_for.trim().is_empty() => {
-        return Ok(Decision::silent(Kind::NoReply, SkipReason::NoReply, started.elapsed()));
-      }
-      ModelKind::Sensitive => {
-        return Ok(Decision::silent(Kind::Sensitive, SkipReason::Sensitive, started.elapsed()));
-      }
-      // The classifier has read no source, so it cannot know that the operator alone can answer. A
-      // sender who waits for the operator gets a reply, whatever class the model named.
-      ModelKind::NoReply | ModelKind::NeedsOperator | ModelKind::Answer => {}
+    if silent(&classified) {
+      return Ok(Decision::silent(Kind::NoReply, SkipReason::NoReply));
     }
-    // Every decision from here on carries an answer or a handover.
+    if classified.kind == ModelKind::Sensitive {
+      return Ok(Decision::silent(Kind::Sensitive, SkipReason::Sensitive));
+    }
+    // The classifier has read no source, so it cannot know that the operator alone can answer. A sender who waits for
+    // the operator gets a reply, whatever class the model named: every decision from here on carries an answer or a
+    // handover.
     if let Some(reply_due) = reply_due {
       reply_due.notify_one();
     }
@@ -333,8 +302,7 @@ impl<'a> Pipeline<'a> {
       self.admit_issues(&mut material, &lookup).await?;
       self.admit_links(&mut material, &lookup, &burst_text).await?;
     }
-    let decision =
-      self.answer(&burst_text, language, &material, &jobs.unread, &names, started).await?;
+    let decision = self.answer(&burst_text, language, &material, &jobs.unread, &names).await?;
     Ok(Decision { job_info_missing, ..decision })
   }
 
@@ -348,31 +316,27 @@ impl<'a> Pipeline<'a> {
     material: &Material,
     unread: &[(String, Unread)],
     names: &Names,
-    started: Instant,
   ) -> Result<Decision> {
-    let newer = material.newer_kinds();
-    let newer_rendered = material.newer_rendered();
+    let handed_over = |reason| Decision {
+      reply: Some(self.marked(&fixed_text::hand_over(language, &self.operator_name))),
+      newer_source_kinds: material.newer_kinds(),
+      ..Decision::silent(Kind::NeedsOperator, reason)
+    };
     if !material.has_source() {
       // No source settles any part of the message, so the writer has nothing to write from, and the
       // burst goes to the operator.
-      return Ok(self.handed_over(SkipReason::NeedsOperator, language, started, newer));
+      return Ok(handed_over(SkipReason::NeedsOperator));
     }
-    let rendered = material.rendered()?;
     // A draft that the checks refuse is written once more, with the reasons. A second refusal is a hand-over.
-    let round =
-      match self.draft_round(message, material, &rendered, &newer_rendered, names, None).await? {
-        Round::Refused(refused) => {
-          self
-            .draft_round(message, material, &rendered, &newer_rendered, names, Some(&refused))
-            .await?
+    let mut refused = None;
+    let (reply, sources, left_for_operator) = loop {
+      match self.draft_round(message, material, names, refused.as_ref()).await? {
+        Round::Passed { reply, sources, left_for_operator } => {
+          break (reply, sources, left_for_operator);
         }
-        round => round,
-      };
-    let (reply, sources, left_for_operator) = match round {
-      Round::Passed { reply, sources, left_for_operator } => (reply, sources, left_for_operator),
-      Round::Handed(reason) => return Ok(self.handed_over(reason, language, started, newer)),
-      Round::Refused(_) => {
-        return Ok(self.handed_over(SkipReason::CheckFailed, language, started, newer));
+        Round::Handed => return Ok(handed_over(SkipReason::NeedsOperator)),
+        Round::Refused(_) if refused.is_some() => return Ok(handed_over(SkipReason::CheckFailed)),
+        Round::Refused(first) => refused = Some(first),
       }
     };
     let answered = Decision {
@@ -381,8 +345,7 @@ impl<'a> Pipeline<'a> {
       sources,
       skip_reason: None,
       job_info_missing: false,
-      newer_source_kinds: newer,
-      elapsed: started.elapsed(),
+      newer_source_kinds: material.newer_kinds(),
     };
     if !left_for_operator && unread.is_empty() {
       return Ok(answered);
@@ -405,35 +368,29 @@ impl<'a> Pipeline<'a> {
     &self,
     message: &str,
     material: &Material,
-    rendered: &[Rendered],
-    newer: &[Newer],
     names: &Names,
     refused: Option<&Refused>,
   ) -> Result<Round> {
+    let (rendered, newer) = (material.rendered()?, material.newer());
     let draft = calls::write(
       &self.writer(),
       self.operator_name(),
       message,
-      rendered,
+      &rendered,
       newer,
       self.preferences.as_deref(),
       refused,
     )
     .await?;
     let reply = draft.reply.trim();
-    if reply.is_empty() {
-      // The material does not answer the message: the writer gives no reply, and the burst goes to
-      // the operator.
-      return Ok(Round::Handed(SkipReason::NeedsOperator));
-    }
-    let sources = material.sources(&draft.used)?;
+    // An empty reply says that the material does not answer the message. An answer rests on the material it cites, so a
+    // reply that cites no citable source is a hand-over too.
+    let sources = if reply.is_empty() { Vec::new() } else { material.sources(&draft.used)? };
     if sources.is_empty() {
-      // An answer rests on the material it cites. A reply that cites no citable source is a
-      // hand-over.
-      return Ok(Round::Handed(SkipReason::NeedsOperator));
+      return Ok(Round::Handed);
     }
     let cited: Vec<Rendered> =
-      rendered.iter().filter(|item| draft.used.contains(&item.n)).cloned().collect();
+      rendered.into_iter().filter(|item| draft.used.contains(&item.n)).collect();
     let verdict = calls::check(&self.writer(), message, &cited, newer, reply).await?;
     let unsupported: Vec<&String> = verdict
       .facts
@@ -492,18 +449,14 @@ impl<'a> Pipeline<'a> {
     burst: &Burst,
   ) -> Result<()> {
     let mut seen = HashSet::new();
-    let mut slack_total = 0;
     for search in searches {
       let dated = sources::dated_slack_query(search, as_of.utc_date()?)?;
       let mut admitted = 0;
-      let mut page: u64 = 1;
-      let mut pages: u64 = 1;
-      while admitted < MAX_SLACK_MATCHES
-        && slack_total < MAX_SLACK_MATERIAL
-        && page <= pages.min(SEARCH_PAGE_LIMIT)
-      {
-        let (matches, total) = self.slack.search(&dated, SearchSort::Score, page).await?;
-        pages = total;
+      for page in 1..=SEARCH_PAGE_LIMIT {
+        if admitted == MAX_SLACK_MATCHES || seen.len() == MAX_SLACK_MATERIAL {
+          break;
+        }
+        let (matches, pages) = self.slack.search(&dated, "score", page).await?;
         for hit in &matches {
           if !sources::admit_slack_match(hit.get("channel"))
             || sources::is_burst_message(hit, burst)?
@@ -526,13 +479,12 @@ impl<'a> Pipeline<'a> {
           }
           let link = sources::link_of(hit.get("permalink").and_then(Value::as_str));
           if admitted == MAX_SLACK_MATCHES
-            || slack_total == MAX_SLACK_MATERIAL
+            || seen.len() == MAX_SLACK_MATERIAL
             || !seen.insert(link.clone())
           {
             continue;
           }
           admitted += 1;
-          slack_total += 1;
           let user = hit
             .get("username")
             .and_then(Value::as_str)
@@ -546,7 +498,9 @@ impl<'a> Pipeline<'a> {
             host: None,
           });
         }
-        page += 1;
+        if page >= pages {
+          break;
+        }
       }
     }
     Ok(())
@@ -659,26 +613,6 @@ impl<'a> Pipeline<'a> {
     sources::admit_repository(owner(&repo.full_name), repo.visibility.as_deref(), &self.orgs)
   }
 
-  /// The decision that hands the burst to the operator: the hand-over sentence in the burst's
-  /// language, with no sources.
-  fn handed_over(
-    &self,
-    reason: SkipReason,
-    language: Language,
-    started: Instant,
-    newer_source_kinds: Vec<SourceKind>,
-  ) -> Decision {
-    Decision {
-      kind: Kind::NeedsOperator,
-      reply: Some(self.marked(&fixed_text::hand_over(language, &self.operator_name))),
-      sources: Vec::new(),
-      skip_reason: Some(reason),
-      job_info_missing: false,
-      newer_source_kinds,
-      elapsed: started.elapsed(),
-    }
-  }
-
   /// The operator's name from `ui.user_name`, as replies state it.
   pub fn operator_display_name(&self) -> &str {
     &self.operator_name
@@ -733,7 +667,7 @@ enum Round {
   /// The reply passed the checks. `left_for_operator` says that a part of the message still waits for the operator.
   Passed { reply: String, sources: Vec<Source>, left_for_operator: bool },
   /// The material gives no answer, or the reply cites no source: a hand-over.
-  Handed(SkipReason),
+  Handed,
   /// The checker or the citation check refused the draft, and the reasons go to the writer.
   Refused(Refused),
 }

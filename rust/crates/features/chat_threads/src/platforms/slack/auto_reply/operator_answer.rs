@@ -21,7 +21,7 @@ const ANSWER_WINDOW_SECS: i64 = 7 * 24 * 3600;
 
 /// Whether the operator has put an emoji on any message of `burst`, as the burst was read.
 pub fn reacted(operator: &str, burst: &Burst) -> Result<bool> {
-  for (_, message) in &burst.messages {
+  for message in burst.messages.values() {
     if message::has_reaction_of(message, operator)? {
       return Ok(true);
     }
@@ -37,10 +37,8 @@ pub fn is_answer(text: &str, in_own_thread: bool) -> bool {
   !fixed_text::is_ai_reply(text) || (in_own_thread && fixed_text::is_agent_reply(text))
 }
 
-/// The first answer to `burst`: its time and text. `count_agent_replies` false leaves agent sessions' replies out, so
-/// the answer is the operator's own. `read` is the newest
-/// read of the burst, `burst` itself when there is no newer one: it shows the threads that began since `burst` was read.
-/// `direct` says the burst's channel is a direct message or a group direct message.
+/// The first answer to `burst`. `count_agent_replies` false leaves agent sessions' replies out, so the answer is the
+/// operator's own. `read` and `direct` are those of [`posts_after`].
 pub async fn first_answer(
   slack: &SlackReader,
   operator: &str,
@@ -48,49 +46,35 @@ pub async fn first_answer(
   read: &Burst,
   direct: bool,
   count_agent_replies: bool,
-) -> Result<Option<(SlackTs, String)>> {
-  let mut answers = Vec::new();
-  for post in
-    posts_after(slack, operator, burst, read, |post| names_asker(post, &burst.asker), direct)
-      .await?
-  {
-    if is_answer(&post.text, count_agent_replies && post.in_own_thread) {
-      answers.push((post.ts, post.text));
-    }
-  }
-  Ok(answers.into_iter().min_by_key(|(ts, _)| *ts))
-}
-
-/// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week:
-/// its time and text, automatic replies included, in the order of Slack's replies. `include_channel_post` chooses among
-/// the top-level posts of a channel, which are listed whether or not they answer the burst; every post of a thread or of
-/// a direct message is listed. `direct` says the burst's channel is a direct message or a group direct message.
-pub async fn operator_posts_after(
-  slack: &SlackReader,
-  operator: &str,
-  burst: &Burst,
-  direct: bool,
-  include_channel_post: impl Fn(&Value) -> Result<bool>,
-) -> Result<Vec<(SlackTs, String)>> {
-  let posts = posts_after(slack, operator, burst, burst, include_channel_post, direct).await?;
-  Ok(posts.into_iter().map(|post| (post.ts, post.text)).collect())
+) -> Result<Option<OperatorPost>> {
+  let names_asker = |post: &Value| names_asker(post, &burst.asker);
+  let posts = posts_after(slack, operator, burst, read, direct, names_asker).await?;
+  let answers = posts
+    .into_iter()
+    .filter(|post| is_answer(&post.text, count_agent_replies && post.in_own_thread));
+  Ok(answers.min_by_key(|post| post.ts))
 }
 
 /// A message of the operator's in a place that can hold an answer to a burst.
-struct OperatorPost {
-  ts: SlackTs,
-  text: String,
+pub struct OperatorPost {
+  pub ts: SlackTs,
+  pub text: String,
   /// It stands in the burst's thread or, for a top-level burst, in the thread of one of the burst's messages.
   in_own_thread: bool,
 }
 
-async fn posts_after(
+/// Every message of the operator in the place `burst` can hold an answer in, after its last message and within a week,
+/// automatic replies included, in the order of Slack's replies. `read` is the newest read of the burst, `burst` itself
+/// when there is no newer one: it shows the threads that began since `burst` was read. `include_channel_post` chooses
+/// among the top-level posts of a channel, which are listed whether or not they answer the burst; every post of a thread
+/// or of a direct message is listed. `direct` says the burst's channel is a direct message or a group direct message.
+pub async fn posts_after(
   slack: &SlackReader,
   operator: &str,
   burst: &Burst,
   read: &Burst,
-  include_channel_post: impl Fn(&Value) -> Result<bool>,
   direct: bool,
+  include_channel_post: impl Fn(&Value) -> Result<bool>,
 ) -> Result<Vec<OperatorPost>> {
   let after = burst.last.ts;
   let until = after.plus_secs(ANSWER_WINDOW_SECS);
@@ -104,7 +88,7 @@ async fn posts_after(
       }
       for (root, message) in &burst.messages {
         let threaded = message::has_replies(message)
-          || read.messages.iter().any(|(ts, newer)| ts == root && message::has_replies(newer));
+          || read.messages.get(root).is_some_and(message::has_replies);
         if message::reply_root(message)?.is_none() && threaded {
           replies.extend(slack.thread(&burst.channel, *root).await?);
         }
@@ -127,7 +111,7 @@ async fn posts_after(
     let in_own_thread = match (message::reply_root(message)?, burst.place) {
       (None, _) => false,
       (Some(root), BurstPlace::Thread(thread)) => root == thread,
-      (Some(root), BurstPlace::TopLevel) => burst.messages.iter().any(|(ts, _)| *ts == root),
+      (Some(root), BurstPlace::TopLevel) => burst.messages.contains_key(&root),
     };
     posts.push(OperatorPost { ts, text: message::text(message)?.to_string(), in_own_thread });
   }

@@ -91,7 +91,7 @@ test(=the_index_build_runs_beside_the_port_open_and_the_first_request_joins_it)
 '''
 priority = 80
 
-# These tests run first and alone, so that no long test shares the runner with them. The improve test gives its round 10
+# These tests run first and alone, so that no long test shares the runner with them. The improve test gives its round 60
 # seconds to start, and runs for about a second. The dialog walk gives its CLI process 20 seconds and takes about 9 of
 # them alone; beside the reply test with four busy threads per core it passes the limit.
 [[profile.integration.overrides]]

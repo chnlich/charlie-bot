@@ -440,10 +440,10 @@ function renderMessage(msg, sessionId) {
     return '<div class="text-[10px] ' + cls + ' mt-1">' + formatBubbleTime(msg.timestamp) + '</div>';
   }
 
-  // The web-reply bubble's time row: time on the left, the round's button
+  // An agent reply bubble's time row: time on the left, the round's button
   // group on the right once the For-you projection hangs it there. The
   // bubble-time-row class is the projection's hook into the row.
-  function webReplyTimeRow() {
+  function replyTimeRow() {
     const time = msg.timestamp
       ? '<span>' + formatBubbleTime(msg.timestamp) + '</span>' : '';
     return '<div class="text-[10px] ' + BUBBLE_TIME_CLASS + ' mt-1 flex items-center justify-between bubble-time-row">'
@@ -502,7 +502,7 @@ function renderMessage(msg, sessionId) {
       + '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
       + platformBadgeHtml(threadReply.platform)
       + '<span>Posted to ' + escapeHtml(platformLabel(threadReply.platform)) + ' thread</span></div>'
-      + mentionNamesHtml(mdDiv(threadReply.content), threadReply.platform) + timeDiv() + '</div></div>';
+      + mentionNamesHtml(mdDiv(threadReply.content), threadReply.platform) + replyTimeRow() + '</div></div>';
   }
   // A message from a platform thread that summoned this session: the thread's own text, under its platform badge. The
   // user's own stands on the right like a typed message; the server's sender_role says whose it is, and every GitHub
@@ -664,7 +664,7 @@ function renderMessage(msg, sessionId) {
       : '<div class="text-[10px] font-semibold tracking-wider text-slate-400 mb-1">Reply</div>';
     return openMessageWrapper('flex justify-start', msg) + '<div class="max-w-[90%] overflow-hidden bg-slate-700 rounded-2xl rounded-bl-md px-4 py-2.5 text-sm">'
       + replyHeader
-      + mdDiv(msg.content) + webReplyTimeRow() + '</div></div>';
+      + mdDiv(msg.content) + replyTimeRow() + '</div></div>';
   }
   if (msg.role === 'web_reply_notice') {
     return openMessageWrapper('flex justify-center', msg) + '<div class="' + SYSTEM_PILL_CLASS + '">'

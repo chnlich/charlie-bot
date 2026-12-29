@@ -88,9 +88,24 @@ function isRefusedSendRow(msg) {
   return msg.refused_send === true;
 }
 
+// An agent reply: a web reply, or the reply a chat thread received, a legacy line included. The roles come from
+// FOR_YOU_RULE, and threadReplyOf reads the legacy line.
+function isAgentReply(msg) {
+  return FOR_YOU_RULE.reply_roles.includes(msg.role) || SHOWN_KINDS.legacy_thread_reply(msg);
+}
+
+// Every kind of row a manager's For you shows, by name. chat_round_buttons.integration.test.js walks these names, and
+// each one must be listed there as an agent reply or as another row.
+const SHOWN_KINDS = {
+  ...Object.fromEntries(SHOWN_ROLES.map((role) => [role, (msg) => msg.role === role])),
+  error: isErrorRow,
+  legacy_thread_reply: (msg) => msg.role !== FOR_YOU_RULE.thread.reply_role && threadReplyOf(msg) !== null,
+  summon: (msg) => summonPlatformOf(msg) !== null,
+  refused_send: isRefusedSendRow,
+};
+
 function showsInForYou(msg) {
-  return SHOWN_ROLES.includes(msg.role) || isErrorRow(msg) || threadReplyOf(msg) !== null
-    || summonPlatformOf(msg) !== null || isRefusedSendRow(msg);
+  return Object.values(SHOWN_KINDS).some((isKind) => isKind(msg));
 }
 
 // The entries the last projection was handed. The engine passes every entry of the session to items()
@@ -119,7 +134,7 @@ function items(entries) {
   return ordered.filter((entry) => showsInForYou(entry.msg));
 }
 
-// The round-end message of every reply in a completed round, keyed by the
+// The round-end message of every agent reply in a completed round, keyed by the
 // reply's entry: each of those replies carries the round's button group in its
 // bubble. The entries are the head rows followed by the store's rows, in order.
 // A round still running has no end event, so its replies carry no group. A
@@ -131,7 +146,7 @@ function roundButtonRows(entries) {
   let replies = [];
   entries.forEach((entry) => {
     const msg = entry.msg;
-    if (msg.role === 'web_reply') replies.push(entry);
+    if (isAgentReply(msg)) replies.push(entry);
     if (msg.role !== SEPARATOR_ROLE) return;
     if (msg.kind !== 'run_end' && msg.id && msg.event_index != null) {
       replies.forEach((reply) => rows.set(reply, msg));
@@ -279,6 +294,7 @@ const ForYou = {
   EVERYTHING,
   setSession,
   items,
+  SHOWN_KINDS,
   roundButtonRows,
   isWorker,
   registerSummaryCardRenderer,

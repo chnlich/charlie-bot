@@ -3002,6 +3002,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "draft body is empty",
+    owner: "runtime/services",
+    hint: "Use `charliebot_services::draft::EMPTY_BODY`.",
+  },
+  OwnerRow {
     name: "[User message]",
     owner: "infra/core",
     hint: "Use `charliebot_core::turn_labels::USER_MESSAGE`; the usage waste scan reads the label back from a run's launch \

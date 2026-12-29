@@ -31,23 +31,27 @@ const proseParseCache = new Map();
 const PROSE_MATH_CACHE_CAP = 64;
 const proseMathCache = new Map();
 
-function renderProseMarkdown(text) {
-  let html = proseParseCache.get(text);
+// `breaks` ends a line at every newline, as Slack, Discord and Feishu show a thread reply. That parse stays off the memo,
+// which holds the bubbles' parse of the same text.
+function renderProseMarkdown(text, breaks = false) {
+  let html = breaks ? undefined : proseParseCache.get(text);
   if (html !== undefined) {
     proseParseCache.delete(text);
     proseParseCache.set(text, html);
     return html;
   }
   deferCodeHighlights = true;
-  deferredBodyText = text;
+  deferredBodyText = breaks ? null : text;
   try {
-    html = marked.parse(fixNestedFences(text));
+    html = marked.parse(fixNestedFences(text), breaks ? {breaks: true} : undefined);
   } finally {
     deferCodeHighlights = false;
   }
-  proseParseCache.set(text, html);
-  if (proseParseCache.size > PROSE_PARSE_CACHE_CAP) {
-    proseParseCache.delete(proseParseCache.keys().next().value);
+  if (!breaks) {
+    proseParseCache.set(text, html);
+    if (proseParseCache.size > PROSE_PARSE_CACHE_CAP) {
+      proseParseCache.delete(proseParseCache.keys().next().value);
+    }
   }
   scheduleCodeHighlightFlush();
   return html;

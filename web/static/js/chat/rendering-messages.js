@@ -364,9 +364,9 @@ function openMessageWrapper(layoutClass, msg) {
 
 // The one markdown bubble body: chat bubbles and a separator panel's answer body
 // render through the same escape + renderProseMarkdown + data-raw round-trip.
-function mdDiv(text) {
+function mdDiv(text, breaks) {
   const raw = escapeHtml(text || '').replace(/"/g, '&quot;');
-  return '<div class="prose-msg" data-raw="' + raw + '">' + renderProseMarkdown(text || '') + '</div>';
+  return '<div class="prose-msg" data-raw="' + raw + '">' + renderProseMarkdown(text || '', breaks) + '</div>';
 }
 
 // The markdown bubbles' time line. The slate-300 tone reads at 6.97:1 on the slate-700
@@ -503,7 +503,7 @@ function renderMessage(msg, sessionId) {
       + '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
       + platformBadgeHtml(threadReply.platform)
       + '<span>Posted to ' + escapeHtml(platformLabel(threadReply.platform)) + ' thread</span></div>'
-      + mentionNamesHtml(mdDiv(threadReply.content), threadReply.platform) + replyTimeRow() + '</div></div>';
+      + mentionNamesHtml(mdDiv(threadReply.content, true), threadReply.platform) + replyTimeRow() + '</div></div>';
   }
   // A message from a platform thread that summoned this session: the thread's own text, under its platform badge. The
   // user's own stands on the right like a typed message; the server's sender_role says whose it is, and every GitHub

@@ -9,6 +9,19 @@ use std::path::PathBuf;
 
 use charliebot_core::config::CharlieBotConfig;
 
+const MEMORY_REF_PREFIX: &str = "memory:";
+
+/// The ref of the memory entry `id` (`<topic>/<slug>`), as `memory:<id>`. A delivered prompt source and an on-demand
+/// catalog item both name the entry by it.
+pub fn memory_ref(id: &str) -> String {
+  format!("{MEMORY_REF_PREFIX}{id}")
+}
+
+/// The entry id in a memory ref, or `None` for any other ref.
+pub fn memory_ref_id(reference: &str) -> Option<&str> {
+  reference.strip_prefix(MEMORY_REF_PREFIX)
+}
+
 /// One memory entry as the on-demand context engine sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryEntryView {

@@ -2233,6 +2233,16 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "memory:",
+    owner: "runtime/services",
+    hint: "Read a memory ref through `charliebot_services::memory_hooks::memory_ref_id`.",
+  },
+  OwnerRow {
+    name: "memory:{}",
+    owner: "runtime/services",
+    hint: "Build a memory ref through `charliebot_services::memory_hooks::memory_ref`.",
+  },
+  OwnerRow {
     name: "extra_forbidden",
     owner: "infra/compat",
     hint: "Answer through `charliebot_compat::extract::extra_forbidden`.",

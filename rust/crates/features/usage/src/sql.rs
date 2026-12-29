@@ -1,3 +1,5 @@
+use crate::record_id::{MASTER_PREFIX, RUN_PREFIX, THREAD_PREFIX};
+use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS};
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS usage (
   record_id TEXT PRIMARY KEY,
@@ -17,6 +19,11 @@ CREATE TABLE IF NOT EXISTS usage (
   captured_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_group_cover ON usage(kind, source, model, account, ts, in_fresh, cache_write, cache_read, in_unsplit, output);
+CREATE INDEX IF NOT EXISTS usage_captured ON usage(captured_at);
+CREATE TABLE IF NOT EXISTS price_chunk (
+  chunk INTEGER PRIMARY KEY,
+  rows BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS captured_files (
   host TEXT NOT NULL,
   path TEXT NOT NULL,
@@ -203,6 +210,15 @@ pub const AGG_SUM_TRIGGER_NAMES: [&str; 5] = [
   "usage_agg_after_fallback_session",
 ];
 
+/// A record read again with the values its row already holds moves only its origin and capture stamp. It runs before
+/// `UPSERT_USAGE_SQL`, on the same parameters, because an `UPDATE` rewrites every index entry whose columns it assigns,
+/// unchanged ones too.
+pub const RESEEN_USAGE_SQL: &str = r#"
+UPDATE usage SET origin = ?14, captured_at = ?15
+WHERE record_id = ?1 AND (kind, source, model, account, host, ts, in_fresh, cache_write, cache_write_1h, cache_read,
+                          in_unsplit, output) IS (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+"#;
+
 pub const UPSERT_USAGE_SQL: &str = r#"
 INSERT INTO usage (record_id, kind, source, model, account, host, ts,
                    in_fresh, cache_write, cache_write_1h, cache_read, in_unsplit, output, origin, captured_at)
@@ -243,14 +259,81 @@ pub fn model_rows_sql() -> String {
   )
 }
 
-/// Every counted row, unsummed, for the list-price figures of the page. A request is priced on its own, so the rows
-/// are read one by one. The columns are record id, source, model, account, ts, the four token counts, the 1-hour part
-/// of the cache writes (NULL when the split is unknown), the input and output counts and the capture stamp.
+/// The counted rows of the rowids `?1 <= rowid < ?2`, unsummed, for the list-price figures of the page. A request is
+/// priced on its own, so the rows are read one by one. The columns are `CountedRow`'s fields. Of `ts` the figures compare
+/// only the first 19 characters.
 pub fn priced_rows_sql() -> String {
   format!(
-    "SELECT u.record_id, u.source, u.model, u.account, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, \
-     u.in_unsplit, u.output, u.captured_at FROM usage u WHERE {COUNTED_ROW}"
+    "SELECT CASE WHEN u.record_id GLOB '{RUN_PREFIX}*' THEN u.record_id \
+     WHEN u.record_id GLOB '{THREAD_PREFIX}*' THEN '{THREAD_PREFIX}' \
+     WHEN u.record_id GLOB '{MASTER_PREFIX}*' THEN '{MASTER_PREFIX}' ELSE '' END, \
+     u.source, u.model, u.account, substr(u.ts, 1, 19), u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, u.in_unsplit, \
+     u.output FROM usage u WHERE u.rowid >= ?1 AND u.rowid < ?2 AND {COUNTED_ROW} ORDER BY u.rowid"
   )
+}
+
+/// The newest capture stamp of host `?1`. It and `first_capture_sql` name their index: left to itself, SQLite reads the
+/// whole table for this one.
+pub(crate) const LAST_CAPTURE_SQL: &str = "SELECT captured_at FROM usage INDEXED BY usage_captured WHERE host = ?1 ORDER BY captured_at DESC LIMIT 1";
+
+/// The earliest capture stamp of a counted row that names a time, read along `usage_captured`.
+pub(crate) fn first_capture_sql() -> String {
+  format!(
+    "SELECT u.captured_at FROM usage u INDEXED BY usage_captured WHERE length(u.captured_at) >= 19 AND {COUNTED_ROW} \
+     ORDER BY u.captured_at LIMIT 1"
+  )
+}
+
+/// A price chunk holds the rows whose rowid shifted right by this is the chunk's number.
+pub(crate) const CHUNK_BITS: u32 = 12;
+
+/// Triggers that drop a price chunk (`price_chunks`) when one of its rows changes a field the chunk holds, or when a
+/// session changes whether one of its fallback rows counts.
+pub(crate) fn price_chunk_trigger_sql() -> String {
+  let changed = [
+    "rowid",
+    "record_id",
+    "kind",
+    "source",
+    "model",
+    "account",
+    "ts",
+    "in_fresh",
+    SNAPSHOT_CACHE_WRITE_TOKENS,
+    "cache_write_1h",
+    SNAPSHOT_CACHE_READ_TOKENS,
+    "in_unsplit",
+    "output",
+  ]
+  .map(|column| format!("old.{column} IS NOT new.{column}"))
+  .join(" OR ");
+  let row = |name: &str| format!("= {name}.rowid >> {CHUNK_BITS}");
+  let rows_of = |from: &str| format!("IN (SELECT u.rowid >> {CHUNK_BITS} FROM {from})");
+  let of_session = |name: &str| {
+    rows_of(&format!(
+      "fallback_sessions f CROSS JOIN usage u ON u.record_id = f.record_id WHERE f.session = {name}.session"
+    ))
+  };
+  let of_record = |name: &str| rows_of(&format!("usage u WHERE u.record_id = {name}.record_id"));
+  [
+    ("usage", "INSERT", String::new(), vec![row("new")]),
+    ("usage", "UPDATE", format!("WHEN {changed} "), vec![row("old"), row("new")]),
+    ("usage", "DELETE", String::new(), vec![row("old")]),
+    ("native_sessions", "INSERT", String::new(), vec![of_session("new")]),
+    ("native_sessions", "DELETE", String::new(), vec![of_session("old")]),
+    ("fallback_sessions", "INSERT", String::new(), vec![of_record("new")]),
+    ("fallback_sessions", "DELETE", String::new(), vec![of_record("old")]),
+  ]
+  .map(|(table, event, condition, chunks)| {
+    let deletes =
+      chunks.iter().map(|chunk| format!("DELETE FROM price_chunk WHERE chunk {chunk}; ")).collect::<String>();
+    format!(
+      "CREATE TRIGGER IF NOT EXISTS price_chunk_after_{table}_{} AFTER {event} ON {table} {condition}\
+       BEGIN {deletes}END;\n",
+      event.to_lowercase()
+    )
+  })
+  .concat()
 }
 
 /// The counted rows of the window `?1 <= ts < ?2` (UTC text), grouped as `model_rows_sql` groups them. A week carries

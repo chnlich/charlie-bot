@@ -29,6 +29,7 @@ mod page_rows;
 mod page_snapshot;
 mod page_snapshot_service;
 mod poller;
+mod price_chunks;
 mod quota_line;
 mod quota_store;
 mod rebuild;

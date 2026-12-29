@@ -13,11 +13,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::Context;
 use charliebot_core::list_price::{self, PriceError, TokenCounts};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::Week;
 use crate::curves::{Builder, Cost, CurveRow};
+use crate::price_chunks::{self, CountedRow};
 use crate::record_id::{self, RUN_PREFIX};
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
@@ -167,21 +168,6 @@ impl Bounds {
   }
 }
 
-/// One counted row, as the figures read it.
-struct CountedRow {
-  record_id: String,
-  source: String,
-  model: String,
-  account: String,
-  ts: String,
-  in_fresh: i64,
-  cache_write: i64,
-  cache_write_1h: Option<i64>,
-  cache_read: i64,
-  in_unsplit: i64,
-  output: i64,
-}
-
 impl CountedRow {
   fn is_whole(&self) -> bool {
     record_id::is_whole(&self.record_id)
@@ -296,27 +282,17 @@ pub(crate) fn price_page(
   let kept = kept_whole_records(conn)?;
   let mut maps = [UsdMap::default(), UsdMap::default(), UsdMap::default(), UsdMap::default()];
   let mut unpriced_models = BTreeSet::new();
-  let mut statement = conn.prepare(&sql::priced_rows_sql())?;
-  let mut rows = statement.query([])?;
+  if let Some(curves) = curves.as_deref_mut()
+    && let Some(first) =
+      conn.query_row(&sql::first_capture_sql(), [], |row| row.get::<_, String>(0)).optional()?
+  {
+    curves.captured_at(&first);
+  }
   let mut priced = 0;
-  while let Some(row) = rows.next()? {
+  price_chunks::for_each(conn, |counted| {
     priced += 1;
-    let counted = CountedRow {
-      record_id: row.get(0)?,
-      source: row.get(1)?,
-      model: row.get(2)?,
-      account: row.get(3)?,
-      ts: row.get(4)?,
-      in_fresh: row.get(5)?,
-      cache_write: row.get(6)?,
-      cache_write_1h: row.get(7)?,
-      cache_read: row.get(8)?,
-      in_unsplit: row.get(9)?,
-      output: row.get(10)?,
-    };
-    let placed = place(&counted, &kept);
+    let placed = place(counted, &kept);
     if let Some(curves) = curves.as_deref_mut() {
-      curves.captured_at(row.get_ref(11)?.as_str()?);
       counted.feed(curves, &placed);
     }
     if matches!(placed, Placed::Unpriced) {
@@ -343,7 +319,7 @@ pub(crate) fn price_page(
         }
       }
     }
-  }
+  })?;
   for model in &unpriced_models {
     tracing::warn!(model = %model, "{}", NO_LIST_PRICE_EVENT);
   }

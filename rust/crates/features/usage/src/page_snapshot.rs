@@ -23,6 +23,7 @@ use crate::count::Count;
 use crate::curves::Curves;
 use crate::ledger::{LedgerRow, PageSnapshot, UsageLedger, parse_capture_time};
 use crate::list_usd::{Unlisted, UsdFigure, UsdMap, WindowUsd};
+use crate::price_chunks;
 use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 
 /// The format tag of the stored value. A change to the stored fields, or to how a figure is computed from the rows,
@@ -90,6 +91,7 @@ pub(crate) fn batch_storing_snapshot<T>(
     let earlier = stored_text(ledger)?;
     let result = capture(ledger);
     let stored = Week::containing(Timestamp::now()).and_then(|this_week| {
+      price_chunks::fill(ledger.connection())?;
       let snapshot = compute(ledger, this_week, host, "capture")?;
       store(ledger, host, &snapshot)
     });

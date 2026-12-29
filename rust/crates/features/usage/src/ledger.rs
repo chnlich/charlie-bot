@@ -285,6 +285,7 @@ impl UsageLedger {
     ledger.refresh_agg_triggers()?;
     // After the column migration, which can rebuild the usage table and drop its triggers with it.
     ledger.conn.execute_batch(&sql::snapshot_trigger_sql())?;
+    ledger.conn.execute_batch(&sql::price_chunk_trigger_sql())?;
     ledger.enter_wal()?;
     Ok(ledger)
   }
@@ -332,7 +333,9 @@ impl UsageLedger {
   }
 
   pub fn captured_sigs(&self, host: &str) -> anyhow::Result<BTreeMap<String, String>> {
-    let mut statement = self.conn.prepare("SELECT path, sig FROM captured_files WHERE host = ?")?;
+    // A scan of the table reads less from disk than the key index and a lookup per row.
+    let mut statement =
+      self.conn.prepare("SELECT path, sig FROM captured_files NOT INDEXED WHERE host = ?")?;
     let rows = statement.query_map([host], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect::<rusqlite::Result<BTreeMap<_, _>>>().map_err(Into::into)
   }
@@ -469,26 +472,26 @@ impl UsageLedger {
           }
         }
       }
-      self.conn.execute(
-        sql::UPSERT_USAGE_SQL,
-        params![
-          record.record_id,
-          kind_value(record.kind),
-          record.source,
-          record.model,
-          record.account,
-          host,
-          record.ts,
-          record.in_fresh,
-          record.cache_write,
-          record.cache_write_1h,
-          record.cache_read,
-          record.in_unsplit,
-          record.output,
-          path,
-          captured_at,
-        ],
-      )?;
+      let values = params![
+        record.record_id,
+        kind_value(record.kind),
+        record.source,
+        record.model,
+        record.account,
+        host,
+        record.ts,
+        record.in_fresh,
+        record.cache_write,
+        record.cache_write_1h,
+        record.cache_read,
+        record.in_unsplit,
+        record.output,
+        path,
+        captured_at,
+      ];
+      if self.conn.prepare_cached(sql::RESEEN_USAGE_SQL)?.execute(values)? == 0 {
+        self.conn.prepare_cached(sql::UPSERT_USAGE_SQL)?.execute(values)?;
+      }
     }
     Ok(())
   }
@@ -540,9 +543,8 @@ impl UsageLedger {
   fn last_captured_row_at(&self, host: &str) -> anyhow::Result<Option<OffsetDateTime>> {
     self
       .conn
-      .query_row("SELECT MAX(captured_at) FROM usage WHERE host = ?", [host], |row| {
-        row.get::<_, Option<String>>(0)
-      })?
+      .query_row(sql::LAST_CAPTURE_SQL, [host], |row| row.get::<_, String>(0))
+      .optional()?
       .map(|value| parse_capture_time(&value))
       .transpose()
   }
